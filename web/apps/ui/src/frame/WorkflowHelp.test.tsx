@@ -172,4 +172,14 @@ describe("Point-of-use workflow help", () => {
     expect(WORKFLOW_TOPICS["draft-accept"].steps).toBe(PLAN_HELP);
     expect(WORKFLOW_TOPICS.checkoff.steps).toContain(CHECKOFF_KEY_SUMMARY);
   });
+
+  it("tells users to copy unsaved Plan text before following the sign-in link", async () => {
+    renderRoute("/login");
+    fireEvent.click(await screen.findByRole("button", { name: "Sign-in help" }));
+    expect(
+      screen.getByText(
+        "If your session expires and a Plan edit does not save, copy the unsaved text before following the sign-in link beside the save status.",
+      ),
+    ).toBeTruthy();
+  });
 });

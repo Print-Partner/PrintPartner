@@ -61,7 +61,7 @@ export const WORKFLOW_TOPICS = {
       "Sign in with your owner email and password to open Today, or return to the screen you asked for.",
     steps: [
       "On a new installation, Setup creates the single owner account and opens Today right after registration.",
-      "If your session expires while you edit a Plan draft, use the sign-in link shown beside the save status or copy unsaved text first.",
+      "If your session expires and a Plan edit does not save, copy the unsaved text before following the sign-in link beside the save status.",
       "Password reset links go by email only when mail transport is configured; the confirmation screen never prints a reset link.",
     ],
   },

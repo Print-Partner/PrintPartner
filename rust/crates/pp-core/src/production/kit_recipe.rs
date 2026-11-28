@@ -1,5 +1,5 @@
 use pp_services::kit::{
-    AcceptedKitBundlePart, EditableKitRecipe, KitBundlePart, build_accepted_kit_bundle,
+    AcceptedKitBundlePart, EditableKitRecipe, KitBundle, KitBundlePart, build_accepted_kit_bundle,
     source_refs::KitSourceRef,
 };
 use pp_storage::{
@@ -9,41 +9,9 @@ use pp_storage::{
     },
     manifest_text::JsText,
 };
-use serde_json::{Value, json};
-use std::fmt;
+use serde_json::{Value, json, value::RawValue};
 
-#[derive(Debug)]
-pub enum KitRecipeEncodingError {
-    Manifest(serde_json::Error),
-    PartManifest(&'static str),
-}
-
-impl fmt::Display for KitRecipeEncodingError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Manifest(_) => {
-                f.write_str("kit manifest cannot be represented by the bundle encoder")
-            }
-            Self::PartManifest(field) => write!(
-                f,
-                "part manifest field {field} cannot be represented by the bundle encoder"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for KitRecipeEncodingError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Manifest(error) => Some(error),
-            Self::PartManifest(_) => None,
-        }
-    }
-}
-
-pub fn project(
-    capture: EditableKitRecipeCapture,
-) -> Result<EditableKitRecipe, KitRecipeEncodingError> {
+pub fn project(capture: EditableKitRecipeCapture) -> serde_json::Result<EditableKitRecipe> {
     project_recipe(
         capture.recipe,
         capture
@@ -57,7 +25,7 @@ pub fn project(
 pub fn encode_accepted(
     capture: AcceptedKitRecipeCapture,
     exported_at: &str,
-) -> Result<Value, KitRecipeEncodingError> {
+) -> serde_json::Result<KitBundle> {
     let recipe = project_recipe(capture.recipe, Vec::new())?;
     let parts = capture
         .basis
@@ -65,12 +33,10 @@ pub fn encode_accepted(
         .flat_map(|basis| basis.parts)
         .map(project_accepted_part)
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(build_accepted_kit_bundle(&recipe, &parts, exported_at))
+    build_accepted_kit_bundle(&recipe, &parts, exported_at)
 }
 
-fn project_accepted_part(
-    capture: AcceptedKitPart,
-) -> Result<AcceptedKitBundlePart, KitRecipeEncodingError> {
+fn project_accepted_part(capture: AcceptedKitPart) -> serde_json::Result<AcceptedKitBundlePart> {
     Ok(AcceptedKitBundlePart {
         part: part(capture.part)?,
         print_units: capture.print_units,
@@ -80,7 +46,7 @@ fn project_accepted_part(
 fn project_recipe(
     capture: KitRecipe,
     working_parts: Vec<KitBundlePart>,
-) -> Result<EditableKitRecipe, KitRecipeEncodingError> {
+) -> serde_json::Result<EditableKitRecipe> {
     let sources: Vec<Value> = capture.sources.into_iter().map(source).collect();
     let layers = capture
         .layers
@@ -95,8 +61,7 @@ fn project_recipe(
         .collect();
     let mut manifest = Vec::new();
     capture.manifest.write_json(&mut manifest);
-    let kit_manifest =
-        serde_json::from_slice(&manifest).map_err(KitRecipeEncodingError::Manifest)?;
+    let kit_manifest = serde_json::from_slice(&manifest)?;
     Ok(EditableKitRecipe {
         profile_name: capture.name,
         order_number: capture.order_number,
@@ -124,15 +89,7 @@ fn source(source: KitSource) -> Value {
     .to_export_record()
 }
 
-fn part(part: KitPart) -> Result<KitBundlePart, KitRecipeEncodingError> {
-    let text = |value: Option<JsText>, field| {
-        value
-            .map(|text| {
-                text.as_scalar()
-                    .ok_or(KitRecipeEncodingError::PartManifest(field))
-            })
-            .transpose()
-    };
+fn part(part: KitPart) -> serde_json::Result<KitBundlePart> {
     Ok(KitBundlePart {
         match_key: part.match_key,
         relative_path: part.relative_path,
@@ -148,14 +105,22 @@ fn part(part: KitPart) -> Result<KitBundlePart, KitRecipeEncodingError> {
         included: part.included,
         notes: part.notes,
         geometry_same: part.geometry_same,
-        requirement: text(
-            part.manifest.requirement.map(|value| value.0),
-            "requirement",
-        )?,
-        option_group_id: text(
-            part.manifest.option_group_id.map(|value| value.0),
-            "option_group_id",
-        )?,
+        requirement: part
+            .manifest
+            .requirement
+            .map(|value| json_text(value.0))
+            .transpose()?,
+        option_group_id: part
+            .manifest
+            .option_group_id
+            .map(|value| json_text(value.0))
+            .transpose()?,
         manifest_source: part.manifest.manifest_source,
     })
+}
+
+fn json_text(text: JsText) -> serde_json::Result<Box<RawValue>> {
+    let mut json = Vec::new();
+    text.write_json(&mut json);
+    serde_json::from_slice(&json)
 }

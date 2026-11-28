@@ -83,7 +83,7 @@ impl KitBundleWorker {
 fn encode(capture: CapturedKitJob) -> anyhow::Result<(Vec<u8>, Option<KitRevision>)> {
     let (data, revision) = match capture.recipe {
         KitJobCapture::Editable(recipe) => (
-            build_editable_kit_bundle(&project(recipe)?, &capture.exported_at),
+            build_editable_kit_bundle(&project(recipe)?, &capture.exported_at)?,
             None,
         ),
         KitJobCapture::Accepted(recipe) => {

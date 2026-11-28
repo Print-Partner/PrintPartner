@@ -104,8 +104,9 @@ uses one durable job kind for both editable recipes and accepted progress. It
 publishes under `exports/kit-bundles/` and records the result only after the
 ZIP is durable. Restart removes an interrupted job's uncommitted file before
 retrying; completed files are kept. No aliases or download routes use the
-worker yet. The encoder still refuses lone UTF-16 surrogates rather than
-rewriting them; handle them losslessly before wiring the aliases.
+worker yet. The encoder preserves lone UTF-16 surrogates in part metadata
+and kit manifests as lowercase JSON escapes, matching Node's
+`JSON.stringify`. Valid pairs are emitted as UTF-8.
 
 Pulled forward in the November 8
 plan: the Rust-only Docker image,

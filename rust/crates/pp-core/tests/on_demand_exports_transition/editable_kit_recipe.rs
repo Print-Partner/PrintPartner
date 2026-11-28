@@ -2,7 +2,7 @@ use pp_core::{
     DesktopRebuild,
     production::{
         kit_bundle::KitBundleWorker,
-        kit_recipe::{KitRecipeEncodingError, encode_accepted, project},
+        kit_recipe::{encode_accepted, project},
     },
 };
 use pp_services::kit::{build_editable_kit_bundle, kit_bundle_zip, kit_json_text, stringify};
@@ -16,7 +16,7 @@ use pp_storage::{
     jobs::{
         CompletedResult, Credential as JobCredential, Outcome as JobOutcome, Payload, UserOperation,
     },
-    manifest_text::JsText,
+    manifest_text::{JsText, OptionGroupId},
     ownership_marker::WriterGate,
     read_model::Credential,
 };
@@ -240,13 +240,13 @@ fn captures_accepted_kit_progress_in_revision_and_required_unit_order() {
     assert!(empty.basis.is_none());
     assert_eq!(
         kit_json_text(&encode_accepted(empty, EXPORTED_AT).unwrap()),
-        kit_json_text(&expected("no_accepted_basis"))
+        stringify(&expected("no_accepted_basis"), true)
     );
     let capture = read(&owner, 1, credential()).unwrap();
     let basis = capture.basis.as_ref().unwrap();
     assert_eq!((basis.plan_version, basis.revision_id), (1, 7));
     let data = encode_accepted(capture, EXPORTED_AT).unwrap();
-    let bytes = kit_json_text(&accepted);
+    let bytes = stringify(&accepted, true);
     assert_eq!(kit_json_text(&data), bytes);
     let mut archive = zip::ZipArchive::new(Cursor::new(kit_bundle_zip(&data).unwrap())).unwrap();
     assert_eq!(archive.len(), 1);
@@ -270,10 +270,24 @@ fn captures_accepted_kit_progress_in_revision_and_required_unit_order() {
         .unwrap();
     drop(db);
     let updated = encode_accepted(read(&reopened, 1, credential()).unwrap(), EXPORTED_AT).unwrap();
+    let updated: Value = serde_json::from_str(kit_json_text(&updated)).unwrap();
     assert_eq!(
         updated["parts"][0]["print_units"],
         json!([true, false, false])
     );
+
+    let mut capture = read(&reopened, 1, credential()).unwrap();
+    let part = &mut capture.basis.as_mut().unwrap().parts[0].part;
+    part.manifest.option_group_id = Some(OptionGroupId(JsText::from_units(vec![0xdfff])));
+    let updated = encode_accepted(capture, EXPORTED_AT).unwrap();
+    let mut member = String::new();
+    zip::ZipArchive::new(Cursor::new(kit_bundle_zip(&updated).unwrap()))
+        .unwrap()
+        .by_name("kit.json")
+        .unwrap()
+        .read_to_string(&mut member)
+        .unwrap();
+    assert!(member.contains(r#""option_group_id": "\udfff","#));
     reopened.shutdown().unwrap();
     assert_eq!(
         std::fs::read_dir(installation.path().join("exports"))
@@ -393,10 +407,12 @@ fn captures_only_saved_owned_recipe_and_remains_stable_after_reopen() {
         .editable_kit_recipe(credential(), plan, &running, WAIT)
         .unwrap();
     assert_eq!(reopened_recipe, recipe);
-    let encode =
-        |recipe| build_editable_kit_bundle(&project(recipe).unwrap(), "2026-11-01T12:00:00.000Z");
-    let bundle = encode(reopened_recipe);
-    assert_eq!(stringify(&bundle, true), stringify(&encode(recipe), true));
+    let encode = |recipe| {
+        build_editable_kit_bundle(&project(recipe).unwrap(), "2026-11-01T12:00:00.000Z").unwrap()
+    };
+    let data = encode(reopened_recipe);
+    assert_eq!(kit_json_text(&data), kit_json_text(&encode(recipe)));
+    let bundle: Value = serde_json::from_str(kit_json_text(&data)).unwrap();
     assert_eq!(
         bundle["profile"],
         json!({"name":"Fixture Kit","order_number":"ORDER-7"})
@@ -434,7 +450,7 @@ fn captures_only_saved_owned_recipe_and_remains_stable_after_reopen() {
         bundle["kit_manifest"]["selections"],
         json!({"group":"variant"})
     );
-    let mut archive = zip::ZipArchive::new(Cursor::new(kit_bundle_zip(&bundle).unwrap())).unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(kit_bundle_zip(&data).unwrap())).unwrap();
     assert_eq!(archive.len(), 1);
     let mut document = String::new();
     archive
@@ -442,7 +458,7 @@ fn captures_only_saved_owned_recipe_and_remains_stable_after_reopen() {
         .unwrap()
         .read_to_string(&mut document)
         .unwrap();
-    assert_eq!(document, stringify(&bundle, true));
+    assert_eq!(document, kit_json_text(&data));
     assert!(!document.contains("/private/"));
 
     let db = Connection::open(installation.database_path()).unwrap();
@@ -468,10 +484,7 @@ fn captures_only_saved_owned_recipe_and_remains_stable_after_reopen() {
             .units(),
         [0xd800]
     );
-    assert!(matches!(
-        project(non_scalar),
-        Err(KitRecipeEncodingError::PartManifest("requirement"))
-    ));
+    assert!(kit_json_text(&encode(non_scalar)).contains(r#""requirement": "\ud800","#));
     reopened.shutdown().unwrap();
 }
 
@@ -542,11 +555,17 @@ fn durable_kit_job_publishes_both_modes_and_recovers_uncommitted_files() {
     assert!(accepted_result.download_url.is_none());
     let published = installation.path().join(&accepted_result.path);
     let before = fs::read(&published).unwrap();
-    let read_kit = |bytes| {
+    let read_member = |bytes| {
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
         assert_eq!(zip.len(), 1);
-        serde_json::from_reader::<_, Value>(zip.by_name("kit.json").unwrap()).unwrap()
+        let mut member = String::new();
+        zip.by_name("kit.json")
+            .unwrap()
+            .read_to_string(&mut member)
+            .unwrap();
+        member
     };
+    let read_kit = |bytes| serde_json::from_str::<Value>(&read_member(bytes)).unwrap();
     assert_eq!(read_kit(before.clone())["parts"], document["parts"]);
 
     let editable = enqueue(&owner, "editable", 1, false);
@@ -614,21 +633,58 @@ fn durable_kit_job_publishes_both_modes_and_recovers_uncommitted_files() {
 
     let db = Connection::open(installation.database_path()).unwrap();
     db.execute(
-        "UPDATE parts SET requirement=?1 WHERE tenant_id=?2",
-        params![
-            JsText::from_units(vec![0xd800]).sqlite_value().unwrap(),
-            tenant,
-        ],
+        "INSERT INTO app_settings(tenant_id,key,value) VALUES (?1,'kit_manifest_1',?2)",
+        params![tenant, r#"{"name":"\ud800","choice_tree":[{"\udfff":["\ud800","\ud83d\ude80","\\ud800","{,\":}"]}]}"#],
     )
     .unwrap();
-    let refused = enqueue(&owner, "unsupported-manifest", 1, false);
-    assert!(run(&refused).is_err());
-    let snapshot = jobs
-        .read_public(credential(), refused, &running, WAIT)
-        .unwrap();
-    assert_eq!(snapshot.status, "error");
-    assert!(snapshot.result.is_none());
-    assert_eq!(fs::read_dir(exports).unwrap().count(), 3);
+    drop(db);
+    let node_manifest_fragment = r#"    "choice_tree": [
+      {
+        "\udfff": [
+          "\ud800",
+          "🚀",
+          "\\ud800",
+          "{,\":}"
+        ]
+      }
+    ],"#;
+    for mode in [true, false] {
+        if !mode {
+            let db = Connection::open(installation.database_path()).unwrap();
+            db.execute(
+                "UPDATE parts SET requirement=?1 WHERE tenant_id=?2",
+                params![
+                    JsText::from_units(vec![0xd800]).sqlite_value().unwrap(),
+                    tenant,
+                ],
+            )
+            .unwrap();
+        }
+        let job = enqueue(
+            &owner,
+            if mode {
+                "accepted-utf16"
+            } else {
+                "editable-utf16"
+            },
+            1,
+            mode,
+        );
+        let result = run(&job).unwrap();
+        let member = read_member(fs::read(installation.path().join(result.path)).unwrap());
+        assert!(member.contains(r#""name": "\ud800","#), "{member}");
+        assert!(member.contains(node_manifest_fragment), "{member}");
+        assert_eq!(member.contains(r#""requirement": "\ud800","#), !mode);
+        assert_eq!(member.contains(r#""print_units":"#), mode);
+        assert!(!member.contains('\u{fffd}'));
+        assert_eq!(
+            jobs.read_public(credential(), job, &running, WAIT)
+                .unwrap()
+                .status,
+            "done"
+        );
+    }
+    assert_eq!(fs::read_dir(exports).unwrap().count(), 5);
     assert!(worker.claim(&running, WAIT).unwrap().is_none());
     owner.shutdown().unwrap();
 }

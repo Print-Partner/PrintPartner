@@ -108,8 +108,8 @@ order. References carry portable URLs and import rules, not local Source
 locations or model bytes. This does not read open draft edits, accepted
 progress, or Checkoff history, and does not create a job or an archive.
 `pp-core::production::kit_recipe` projects the captured fields into the existing
-editable bundle encoder. The capture preserves non-scalar UTF-16 manifest
-text; the current encoder refuses it rather than changing the text.
+editable bundle encoder. The capture and export preserve non-scalar UTF-16
+manifest text without substituting replacement characters.
 Nothing calls this read from a runtime route yet; the runtime switch remains
 off by default and production exports still run in Node.
 

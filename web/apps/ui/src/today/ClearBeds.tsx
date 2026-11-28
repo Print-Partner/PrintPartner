@@ -1,4 +1,5 @@
 import { useEffect, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { CHECKOFF_EMPTY_HINT } from "../frame/workflowHelp";
 import { MutationButton } from "../screen/ScreenTemplate";
 import {
   listWords,
@@ -71,10 +72,7 @@ function Preview({
   return (
     <div className="pp-burst-preview" aria-live="polite">
       {units.length === 0 ? (
-        <p className="pp-muted">
-          Nothing picked. On a unit: P picks its plate, F fills its Part, 0 to 9 set a count, Space
-          ticks it and Shift with Space or a click picks a run.
-        </p>
+        <p className="pp-muted">{CHECKOFF_EMPTY_HINT}</p>
       ) : (
         <>
           <p>

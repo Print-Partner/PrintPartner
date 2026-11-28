@@ -27,6 +27,7 @@ Step counts, measured before and counted after:
 The plate assumption must be validated against Build 22's accepted plates before these numbers are quoted as achieved. If a burst is not a plate, part fill carries the saving, and the number rises toward the count of distinct parts touched.
 
 Checkoff is not a Plan change, so it does not pass the Accept gate. It is undoable as a burst.
+`Checkoff help` under the Build tabs and the empty burst preview share the key summary from `workflowHelp.ts`.
 
 ## Handle prints the app could not match
 

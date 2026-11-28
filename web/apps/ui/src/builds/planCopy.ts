@@ -6,12 +6,9 @@
  * behavior and is not copied here.
  */
 
-/** Help's "Plan changes" section, one sentence group per item. */
-export const PLAN_HELP: readonly string[] = [
-  "Changes to a Plan save to a draft as you make them: a checkbox saves at once, and a typed field, such as a name or a quantity, saves when you leave it or press Enter. A saved draft is kept if the app closes.",
-  "The Build does not change until you accept the draft. Review and accept shows what would change first.",
-  "Accept first saves a snapshot of the accepted Plan it replaces, when it can; the Accept preview says whether it will. History lists each snapshot, and Restore as draft can bring one back as a new draft.",
-];
+import { FIRST_BUILD_STEPS, PLAN_HELP } from "../frame/workflowHelp";
+
+export { FIRST_BUILD_STEPS, PLAN_HELP };
 
 /** The Plan tab's line while a draft is open. */
 export const DRAFT_OPEN =
@@ -32,13 +29,3 @@ export const HISTORY_EMPTY =
  */
 export const PLATES_CLEARED =
   "The Plan's units change, so Accept clears these Plates. Laying Plates out again is not available in this UI yet.";
-
-/**
- * The first-run walk from an empty install to a first Build (GRE-1401). Help and the empty
- * Builds list both show it.
- */
-export const FIRST_BUILD_STEPS: readonly string[] = [
-  "In Library, press Add Source and name the kit. Upload its ZIP, or add its GitHub repository and let it sync.",
-  "In Builds, press Create Build, name the Build and choose that Source as its base.",
-  "The new Build opens on its Overview. On its Plan tab, changes save to a draft, and the Build changes only when you accept it.",
-];

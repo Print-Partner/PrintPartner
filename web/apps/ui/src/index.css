@@ -887,6 +887,53 @@ a.pp-header-button {
   margin-top: 4px;
 }
 
+.pp-help-topic + .pp-help-topic {
+  margin-top: 12px;
+}
+
+.pp-help-topic h4 {
+  margin: 0 0 4px;
+  font-size: var(--text-base);
+}
+
+.pp-help-topic p {
+  margin: 0 0 4px;
+}
+
+.pp-context-help-wrap {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.pp-context-help {
+  box-sizing: border-box;
+  max-width: 48rem;
+  padding: 12px 16px;
+  border: 1px solid var(--line-strong);
+  border-left: 4px solid var(--interaction-accent);
+  border-radius: 4px;
+  background: var(--surface-raised);
+}
+
+.pp-context-help h2 {
+  margin: 0 0 4px;
+  font-size: var(--text-md);
+}
+
+.pp-context-help p {
+  margin: 0 0 8px;
+}
+
+.pp-context-help ul {
+  margin: 0 0 12px;
+  padding-left: 1.25rem;
+}
+
+.pp-context-help li + li {
+  margin-top: 4px;
+}
+
 .pp-experiment {
   margin-top: 8px;
 }

@@ -14,7 +14,7 @@ mod ticket_t_58_kit {
         MAX_KIT_JSON_BYTES, build_accepted_kit_bundle, build_editable_kit_bundle, kit_bundle_zip,
         kit_json_text, parse_kit_bundle, stringify,
     };
-    use serde_json::{Map, Value, json};
+    use serde_json::{Map, Value, json, value::to_raw_value};
     use sha2::{Digest, Sha256};
 
     fn golden() -> Value {
@@ -263,8 +263,8 @@ mod ticket_t_58_kit {
             included: part["included"].as_bool().unwrap(),
             notes: text(&part["notes"]).unwrap(),
             geometry_same: part["geometrySame"].as_bool(),
-            requirement: text(&part["requirement"]),
-            option_group_id: text(&part["optionGroupId"]),
+            requirement: text(&part["requirement"]).map(|s| to_raw_value(&s).unwrap()),
+            option_group_id: text(&part["optionGroupId"]).map(|s| to_raw_value(&s).unwrap()),
             manifest_source: text(&part["manifestSource"]),
         }
     }
@@ -281,7 +281,7 @@ mod ticket_t_58_kit {
             order_number: text(&raw["profile"]["orderNumber"]),
             layers: raw["layers"].as_array().unwrap().clone(),
             sources: raw["sources"].as_array().unwrap().clone(),
-            kit_manifest: raw["kitManifest"].clone(),
+            kit_manifest: to_raw_value(&raw["kitManifest"]).unwrap(),
             working_parts: parts.collect(),
         }
     }
@@ -325,7 +325,7 @@ mod ticket_t_58_kit {
                     })
                     .collect()
             };
-            let data = build_accepted_kit_bundle(&recipe, &parts, exported_at);
+            let data = build_accepted_kit_bundle(&recipe, &parts, exported_at).unwrap();
             let expected = case["kit_json"].as_str().unwrap().as_bytes();
             let node_zip = hex::decode(case["zip_hex"].as_str().unwrap()).unwrap();
             let rust_zip = kit_bundle_zip(&data).unwrap();
@@ -334,7 +334,7 @@ mod ticket_t_58_kit {
             assert_eq!(only_kit_json(&rust_zip), expected, "{id}");
             assert_eq!(
                 Value::Object(parse_kit_bundle(&rust_zip, None).unwrap()),
-                data,
+                serde_json::from_str::<Value>(kit_json_text(&data)).unwrap(),
                 "{id}"
             );
         }
@@ -349,7 +349,8 @@ mod ticket_t_58_kit {
         let data = build_editable_kit_bundle(
             &recipe(&build["recipe"]),
             build["exported_at"].as_str().unwrap(),
-        );
+        )
+        .unwrap();
 
         // kit.json is byte-identical to Node's JSON.stringify(data, null, 2).
         assert_eq!(kit_json_text(&data), node_text);
@@ -357,7 +358,10 @@ mod ticket_t_58_kit {
         // Node's zip parses to the same document in Rust.
         let node_zip = hex::decode(build["zip_hex"].as_str().unwrap()).unwrap();
         let from_node = parse_kit_bundle(&node_zip, Some("x.print-partner-kit.zip")).unwrap();
-        assert_eq!(kit_json_text(&Value::Object(from_node.clone())), node_text);
+        assert_eq!(
+            stringify(&Value::Object(from_node.clone()), true),
+            node_text
+        );
 
         // Rust's zip reads back to the same document, by name and by magic.
         let rust_zip = kit_bundle_zip(&data).unwrap();
@@ -377,7 +381,8 @@ mod ticket_t_58_kit {
     fn ticket_t_58_kit_bundle_holds_only_kit_json() {
         let golden = golden();
         let build = &golden["build"];
-        let data = build_editable_kit_bundle(&recipe(&build["recipe"]), "2026-10-30T01:02:03.004Z");
+        let data = build_editable_kit_bundle(&recipe(&build["recipe"]), "2026-10-30T01:02:03.004Z")
+            .unwrap();
         let bytes = kit_bundle_zip(&data).unwrap();
         let archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
         assert_eq!(

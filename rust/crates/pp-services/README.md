@@ -33,6 +33,11 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 `pp-api` uses `mcp_domain` behind its own `desktop_rebuild` feature. No binaries.
 
+Both kit export modes keep typed manifest JSON and part manifest text
+lossless through ZIP creation. Like Node, `kit.json` emits isolated UTF-16
+surrogates as lowercase JSON escapes and valid pairs as UTF-8. This is an
+export guarantee; it does not change the upload parser.
+
 ## Effects and flags
 
 - Reads files: `discovery`, `native_slicers` (bundle `Info.plist`, executables) and `profile_sync` read paths the caller passes. Nothing reads env vars or spawns processes.

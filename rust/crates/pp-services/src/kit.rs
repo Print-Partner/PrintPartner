@@ -14,7 +14,8 @@ pub mod source_refs;
 use std::fmt;
 use std::io::{Cursor, Read, Write};
 
-use serde_json::{Map, Value, json};
+use serde::Serialize;
+use serde_json::{Map, Value, value::RawValue};
 
 pub use js::stringify;
 
@@ -139,7 +140,7 @@ fn parse_kit_json(bytes: &[u8]) -> Result<Map<String, Value>, KitBundleError> {
 }
 
 /// One working part in an editable kit bundle (`KitBundlePartWithoutProgress`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Serialize)]
 pub struct KitBundlePart {
     pub match_key: String,
     pub relative_path: String,
@@ -150,75 +151,44 @@ pub struct KitBundlePart {
     pub filament_color_id: Option<String>,
     pub filament_custom_hex: Option<String>,
     /// Quantities are integers: Node reads them from integer columns.
+    #[serde(rename = "quantity_auto")]
     pub quantity_inferred: i64,
     pub quantity_override: Option<i64>,
     pub quantity_effective: i64,
     pub included: bool,
     pub notes: String,
     pub geometry_same: Option<bool>,
-    pub requirement: Option<String>,
-    pub option_group_id: Option<String>,
+    pub requirement: Option<Box<RawValue>>,
+    pub option_group_id: Option<Box<RawValue>>,
     pub manifest_source: Option<String>,
-}
-
-impl KitBundlePart {
-    fn to_json(&self) -> Value {
-        json!({
-            "match_key": self.match_key,
-            "relative_path": self.relative_path,
-            "filename": self.filename,
-            "source_layer": self.source_layer,
-            "status": self.status,
-            "role": self.role,
-            "filament_color_id": self.filament_color_id,
-            "filament_custom_hex": self.filament_custom_hex,
-            "quantity_auto": self.quantity_inferred,
-            "quantity_override": self.quantity_override,
-            "quantity_effective": self.quantity_effective,
-            "included": self.included,
-            "notes": self.notes,
-            "geometry_same": self.geometry_same,
-            "requirement": self.requirement,
-            "option_group_id": self.option_group_id,
-            "manifest_source": self.manifest_source,
-        })
-    }
 }
 
 /// The editable recipe a kit bundle shares (`EditableKitRecipe`). `layers`,
 /// `sources` and `kit_manifest` are already in their bundle shape.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct EditableKitRecipe {
     pub profile_name: String,
     pub order_number: Option<String>,
     pub layers: Vec<Value>,
     pub sources: Vec<Value>,
-    pub kit_manifest: Value,
+    pub kit_manifest: Box<RawValue>,
     pub working_parts: Vec<KitBundlePart>,
 }
 
 /// `buildKitBundleData` in editable mode.
-pub fn build_editable_kit_bundle(recipe: &EditableKitRecipe, exported_at: &str) -> Value {
-    bundle_data(
-        recipe,
-        exported_at,
-        recipe.working_parts.iter().map(KitBundlePart::to_json),
-    )
+pub fn build_editable_kit_bundle(
+    recipe: &EditableKitRecipe,
+    exported_at: &str,
+) -> serde_json::Result<KitBundle> {
+    bundle_data(recipe, exported_at, &recipe.working_parts)
 }
 
 /// A part from the accepted basis, with Checkoff state in Required-unit order.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Serialize)]
 pub struct AcceptedKitBundlePart {
+    #[serde(flatten)]
     pub part: KitBundlePart,
     pub print_units: Vec<bool>,
-}
-
-impl AcceptedKitBundlePart {
-    fn to_json(&self) -> Value {
-        let mut data = self.part.to_json();
-        data["print_units"] = json!(self.print_units);
-        data
-    }
 }
 
 /// Combine editable recipe metadata with accepted parts and their progress.
@@ -228,39 +198,62 @@ pub fn build_accepted_kit_bundle(
     recipe: &EditableKitRecipe,
     accepted_parts: &[AcceptedKitBundlePart],
     exported_at: &str,
-) -> Value {
-    bundle_data(
-        recipe,
-        exported_at,
-        accepted_parts.iter().map(AcceptedKitBundlePart::to_json),
-    )
+) -> serde_json::Result<KitBundle> {
+    bundle_data(recipe, exported_at, accepted_parts)
 }
 
-fn bundle_data(
+#[derive(Debug)]
+pub struct KitBundle(String);
+
+fn bundle_data<T: Serialize>(
     recipe: &EditableKitRecipe,
     exported_at: &str,
-    parts: impl Iterator<Item = Value>,
-) -> Value {
-    json!({
-        "format": KIT_FORMAT,
-        "version": KIT_VERSION,
-        "exported_at": exported_at,
-        "profile": { "name": recipe.profile_name, "order_number": recipe.order_number },
-        "layers": recipe.layers,
-        "parts": parts.collect::<Vec<_>>(),
-        "kit_manifest": recipe.kit_manifest,
-        "sources": recipe.sources,
-    })
+    parts: &[T],
+) -> serde_json::Result<KitBundle> {
+    #[derive(Serialize)]
+    struct Profile<'a> {
+        name: &'a str,
+        order_number: Option<&'a str>,
+    }
+
+    #[derive(Serialize)]
+    struct Document<'a, T> {
+        format: &'static str,
+        version: u32,
+        exported_at: &'a str,
+        profile: Profile<'a>,
+        layers: &'a RawValue,
+        parts: &'a [T],
+        kit_manifest: &'a RawValue,
+        sources: &'a RawValue,
+    }
+
+    let layers = RawValue::from_string(stringify(&Value::Array(recipe.layers.clone()), false))?;
+    let sources = RawValue::from_string(stringify(&Value::Array(recipe.sources.clone()), false))?;
+    let compact = serde_json::to_string(&Document {
+        format: KIT_FORMAT,
+        version: KIT_VERSION,
+        exported_at,
+        profile: Profile {
+            name: &recipe.profile_name,
+            order_number: recipe.order_number.as_deref(),
+        },
+        layers: &layers,
+        parts,
+        kit_manifest: &recipe.kit_manifest,
+        sources: &sources,
+    })?;
+    Ok(KitBundle(js::pretty_export(&compact)))
 }
 
 /// `kit.json` exactly as Node writes it: `JSON.stringify(data, null, 2)`.
-pub fn kit_json_text(data: &Value) -> String {
-    stringify(data, true)
+pub fn kit_json_text(data: &KitBundle) -> &str {
+    &data.0
 }
 
 /// A kit zip holding only `kit.json`, deflated. Node writes the same entry
 /// with fflate, so the archive bytes differ but `kit.json` does not.
-pub fn kit_bundle_zip(data: &Value) -> zip::result::ZipResult<Vec<u8>> {
+pub fn kit_bundle_zip(data: &KitBundle) -> zip::result::ZipResult<Vec<u8>> {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);

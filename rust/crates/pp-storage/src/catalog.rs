@@ -1,6 +1,8 @@
 #[cfg(feature = "desktop_rebuild")]
 pub(crate) mod activity;
 #[cfg(feature = "desktop_rebuild")]
+pub mod cover;
+#[cfg(feature = "desktop_rebuild")]
 mod location;
 #[cfg(feature = "desktop_rebuild")]
 mod rebuild;
@@ -24,7 +26,7 @@ pub use rebuild::{
     CategorySettings, IMPORT_RULE_BODY_LIMIT, NumericCategoryCommand,
 };
 
-mod categories;
+pub(crate) mod categories;
 mod json;
 pub(crate) mod naming;
 
@@ -760,12 +762,7 @@ pub(super) fn execute(
         }
     }
 }
-fn js_space(c: char) -> bool {
-    matches!(c,'\u{0009}'..='\u{000d}'|' '|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}')
-}
-fn trim(s: &str) -> &str {
-    s.trim_matches(js_space)
-}
+use crate::read_model::views::js_trim as trim;
 #[cfg(feature = "desktop_rebuild")]
 const CATALOG_METADATA_VERSION: &str = "catalog_metadata_version";
 
@@ -835,6 +832,7 @@ fn stored_catalog_metadata_version(tx: &Transaction<'_>, tenant: &str, id: i64) 
 /// `categories::normalize` over WTF-8. Lone surrogates are not whitespace, so trimming stops at them.
 #[cfg(feature = "desktop_rebuild")]
 pub(crate) fn normalize_category_path(category: &[u8]) -> Vec<u8> {
+    use crate::read_model::views::JS_SPACE as js_space;
     category
         .split(|byte| *byte == b'/')
         .map(|segment| {
@@ -1063,7 +1061,9 @@ pub(crate) fn rules(raw: Option<String>) -> (Vec<String>, bool) {
         false,
     )
 }
-fn normalize_rule(s: &str) -> String {
+/// Shared import-rule normalization: JavaScript trim, forward slashes, no
+/// leading slash, and a trailing slash unless the rule ends in `.stl`.
+pub(crate) fn normalize_rule(s: &str) -> String {
     let s = s.replace('\\', "/");
     let s = trim(&s).trim_start_matches('/');
     if s.is_empty() || s.ends_with('/') || s.to_lowercase().ends_with(".stl") {

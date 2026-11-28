@@ -65,8 +65,10 @@ Binaries:
 
 Cargo features:
 
-- `desktop_rebuild` (default off): compiles every module except `auth`, switches `auth` errors to problem responses, adds `pp-services`, `rmcp`, `rusqlite`, `http-body`, `ryu-js`, `serde_path_to_error`, and forwards to `pp-storage/desktop_rebuild`.
+- `desktop_rebuild` (default on; `--no-default-features` builds the auth-only crate): compiles every module except `auth`, switches `auth` errors to problem responses, adds `pp-services`, `rmcp`, `rusqlite`, `http-body`, `ryu-js`, `serde_path_to_error`, and forwards to `pp-storage/desktop_rebuild`.
 - `codegen`: implies `desktop_rebuild`, adds `schemars`, forwards to `pp-storage/codegen`, and enables `export-rust-client`.
+
+Route DTOs and client routes live once in `export-rust-client`; regenerate `web/packages/rust-client` with its generator instead of hand-editing TypeScript copies. Map every new storage family error through `ToProblem` in `src/problem/` ([New code](../../AGENTS.md#new-code)).
 
 ## Tests
 
@@ -76,9 +78,10 @@ Cargo features:
 - `tests/builds_http.rs`, `catalog_http.rs`, `jobs_http.rs`, `manifest_options_http.rs`: mostly `desktop_rebuild`-gated tests against `fixtures/parity/*-http` and related directories.
 - `tests/node_fixture_replay.rs`, `accepted_plan_checkoff_http.rs`, `admin_http.rs`: gated parity suites.
 - Unit tests: `src/auth/tests/` (provider and SMTP, with `tests/fixtures/loopback-*.der`), `src/drafts/http/tests.rs`, `src/mcp/tests.rs`. Lib tests share scratch helpers from `pp-storage/tests/common`.
+- Sandbox permissions: tests opening `WriterOwner` require `umask 0022` and a `0700` `TMPDIR` ([Sandbox test environment](../../AGENTS.md#sandbox-test-environment)).
 - Dev-dependencies: `tokio-rustls`, `rusqlite`, `tempfile`.
 
 ```sh
 cargo nextest run --manifest-path rust/Cargo.toml -p pp-api
-cargo nextest run --manifest-path rust/Cargo.toml -p pp-api --features desktop_rebuild
+cargo nextest run --manifest-path rust/Cargo.toml -p pp-api --no-default-features
 ```

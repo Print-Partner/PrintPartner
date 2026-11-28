@@ -26,6 +26,8 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 Start with `WriterOwner::open(directory, limits)`. It takes the lease, migrates the database, recovers jobs, starts the writer thread, and returns the owner plus `SchemaReady`. `open_at` takes a fixed seed timestamp for tests. Every family handle is a method on `WriterOwner`.
 
+New operation families run writes through `Shared::write` (`src/write.rs`) and reads through `SettingsClient::read` (`src/read.rs`), keeping both helpers `pub(crate)`. Family error enums wrap `WriterFailure` and never implement `From<anyhow::Error>` ([New code](../../AGENTS.md#new-code)).
+
 | Item | What it does |
 | --- | --- |
 | `WriterOwner` | Owns the lease, writer thread and pools. `client`, `backup`, `create_archive`, `database_pages`, `admit_disk_quota`, `shutdown`. |
@@ -83,20 +85,21 @@ Binaries are test fixtures that the parity and process tests run: `storage-fixtu
 
 Cargo features:
 
-- `desktop_rebuild` (default off): enables the gated modules, the optional `pp-domain`, `pp-contracts` and `saphyr-parser` dependencies, and schema version 42 instead of 35. Runtime callers must also check `PP_DESKTOP_REBUILD`.
+- `desktop_rebuild` (default on; `--no-default-features` builds the old path): enables the gated modules, the optional `pp-domain`, `pp-contracts` and `saphyr-parser` dependencies, and schema version 42 instead of 35. Runtime callers must also check `PP_DESKTOP_REBUILD`.
 - `codegen`: adds `schemars` schemas for the TypeScript generator without turning on the gated edges.
 
 ## Tests
 
-- Unit tests: `src/tests.rs` and per-module `tests` modules.
+- Unit tests: `src/tests.rs` and per-module `tests.rs` or `tests/` directories. Keep `.unwrap()`, `.expect(...)`, and Node family literals in out-of-line test files rather than inline `#[cfg(test)]` blocks so [check-ast-grep.py](../../scripts/check-ast-grep.py) does not flag them.
 - Integration tests in `tests/`: auth, jobs (`durable_jobs`, `job_*`, `jobs_*`), catalog, imports and uploads, `working_draft_*`, Required units, Checkoff, archive and retention, writer and lease, and Node parity (`*_parity`). Shared helpers live in `tests/common`.
+- Sandbox permissions: `WriterOwner::open` refuses group- or world-writable directories with `Unsafe data directory permissions`. On Unix, run tests with `umask 0022` and `TMPDIR` pointing to a `0700` directory ([Sandbox test environment](../../AGENTS.md#sandbox-test-environment)).
 - Fixtures: `tests/fixtures` holds Node generators (`*-node.mjs`, `*-node.mts`) and their recorded output. `tests/fixtures/required-units/README.md` explains how to regenerate them.
 - Dev-dependencies: `pp-testkit` (disposable installations, see `tests/testkit_installations.rs`) and `tempfile`.
 - Some parity tests run Node. Set `PP_SCHEMA_PARITY_NODE` to the Node 22.23.3 binary; otherwise they use `node` from `PATH`.
 
 ```sh
 cargo nextest run --manifest-path rust/Cargo.toml -p pp-storage
-cargo nextest run --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild
+cargo nextest run --manifest-path rust/Cargo.toml -p pp-storage --no-default-features
 ```
 
 ## Editable kit recipe (GRE-2041)

@@ -47,7 +47,7 @@ export guarantee; it does not change the upload parser.
 
 Cargo features:
 
-- `desktop_rebuild`: compiles `kit`. The default-off runtime switch
+- `desktop_rebuild` (default on; `--no-default-features` omits `kit`): compiles `kit`. The default-off runtime switch
   `PP_DESKTOP_REBUILD` is checked by runtime callers, not by format helpers.
 
 ### Kit-bundle export (GRE-2035)
@@ -80,5 +80,5 @@ Fixture paths under `fixtures/` are at the repo root. No `pp-testkit` dev-depend
 
 ```sh
 cargo nextest run --manifest-path rust/Cargo.toml -p pp-services
-cargo nextest run --manifest-path rust/Cargo.toml -p pp-services --features desktop_rebuild
+cargo nextest run --manifest-path rust/Cargo.toml -p pp-services --no-default-features
 ```

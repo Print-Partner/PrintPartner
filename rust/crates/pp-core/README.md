@@ -57,7 +57,7 @@ Binary `pp-perf-capture` (`src/bin/pp-perf-capture.rs`, Linux only): `--kind --n
 - Child processes: the Node child through `pp-compat`. `perf_launch` spawns the measured command and reads `/proc`; `perf_seed` runs loopback Moonraker simulators on threads.
 - Env: `PP_DESKTOP_REBUILD` turns the rebuild on only when it is exactly `1` or `true` and the crate is built with `desktop_rebuild`. `layout` reads `PP_PORTABLE_DIR`, `APPDATA`, `LOCALAPPDATA`, and `XDG_*_HOME`. Desktop settings pass `PP_EXCHANGE_DIR`, `PP_COMPOSE_FILE`, and other paths to the Node child.
 - With the rebuild on: admits `ownership-manifest.json`, and `review_observations` makes outbound HTTP checked by `pp_net::outbound`, and `spoolman` makes Spoolman GETs through `pp_net::outbound::HttpGuard`.
-- Cargo feature `desktop_rebuild` (default off): enables the gated modules, the optional `pp-api`, `pp-source`, `pp-net`, `reqwest`, and `axum` dependencies, and `desktop_rebuild` in `pp-compat`, `pp-storage`, `pp-source`, and `pp-api`. See [Desktop rebuild flag](../../../docs/desktop-rebuild.md).
+- Cargo feature `desktop_rebuild` (default on; `--no-default-features` builds the Node-only path): enables the gated modules, the optional `pp-api`, `pp-source`, `pp-net`, `reqwest`, and `axum` dependencies, and `desktop_rebuild` in `pp-compat`, `pp-storage`, `pp-source`, and `pp-api`. See [Desktop rebuild flag](../../../docs/desktop-rebuild.md).
 
 ## Tests
 
@@ -80,9 +80,9 @@ parent receipts remain in the GRE-409 follow-ups.
 - Lifecycle: `runtime_m0.rs` (with `runtime_m0/`), `single_owner.rs`, `process_group_drain.rs`, `shutdown_gate_wait_idle.rs`, `source_sync_process_admission.rs`, `app_launch_capture.rs`.
 - Feature-only: `production_geometry.rs`, `profile_interpreter*.rs`, `source_acquisition_*.rs`, `source_import_*.rs`, and `rebuild_*_http.rs` (empty stubs without the feature).
 - Fixtures: `tests/fixtures/drain_child.rs` (compiled with `RUSTC`), `tests/fixtures/profile-parser/node-capture.json`, `tests/support/scratch.rs`, `tests/support/process.rs` (kill, stop and resume by PID: Unix signals, or `TerminateProcess`, `NtSuspendProcess` and `NtResumeProcess` on Windows), `tests/support/process_tree.rs` (descendants from `/proc`, `ps` or a Windows ToolHelp snapshot) and `src/tests.rs` (unit-test links, special entries, file access and self-termination per platform).
-- The tests run on Linux, macOS and Windows. A test that checks a Unix-only fact names its Windows counterpart in a comment. Runtime tests need built web assets and `rust/bundle-manifest.json`, and use `PP_TEST_NODE` (default `/usr/bin/node`).
+- The tests run on Linux, macOS and Windows. A test that checks a Unix-only fact names its Windows counterpart in a comment. Runtime tests need built web assets and `rust/bundle-manifest.json`, and use `PP_TEST_NODE` (default `/usr/bin/node`). For `cargo clippy` or unit tests that do not launch Node, set `PP_DESKTOP_RELEASE_MANIFEST` to a temporary `{}` file, and run with `umask 0022` and a `0700` `TMPDIR` ([Sandbox test environment](../../AGENTS.md#sandbox-test-environment)).
 
 ```sh
 cargo nextest run --manifest-path rust/Cargo.toml -p pp-core
-cargo nextest run --manifest-path rust/Cargo.toml -p pp-core --features desktop_rebuild
+cargo nextest run --manifest-path rust/Cargo.toml -p pp-core --no-default-features
 ```

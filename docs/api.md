@@ -546,7 +546,7 @@ http://127.0.0.1:8080/api/v1/mcp
 
 Inline file content in MCP tools, such as `propose_import_source_files` and `propose_import_3mf_checkoff`, is limited to 64 MiB of decoded bytes. Upload larger Sources through `POST /sources/{id}/upload-zip` or `POST /sources/{id}/upload-files`.
 
-See [MCP setup](assistant-mcp.md) for client configuration and the confirmation flow.
+See [MCP setup](assistant-mcp.md) for client configuration and the confirmation flow, and [Source discovery MCP tools](gre-1960-source-discovery-mcp.md) for the read-only Source discovery and provenance tools.
 
 ## Browser route fallback
 

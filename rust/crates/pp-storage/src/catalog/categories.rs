@@ -17,7 +17,7 @@ const DEFAULTS: [&str; 6] = [
     "Hardware",
     "Other",
 ];
-pub(super) fn normalize(s: &str) -> String {
+pub(crate) fn normalize(s: &str) -> String {
     s.split('/')
         .map(trim)
         .filter(|s| !s.is_empty())
@@ -68,7 +68,7 @@ fn paths(input: &[String], strict: bool) -> Result<Vec<String>> {
     }
     Ok(out)
 }
-pub(super) fn load(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<String>> {
+pub(crate) fn load(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<String>> {
     let input = get_setting(tx, tenant, "source_categories")?
         .and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok())
         .map(|v| {

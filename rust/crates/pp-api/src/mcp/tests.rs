@@ -38,6 +38,8 @@ mod rebuild_plan;
 mod role_filament;
 #[path = "tests/session_keys.rs"]
 mod session_keys;
+#[path = "tests/source_discovery.rs"]
+mod source_discovery;
 #[path = "tests/source_roles.rs"]
 mod source_roles;
 #[path = "tests/web_discovery.rs"]

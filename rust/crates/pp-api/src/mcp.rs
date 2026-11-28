@@ -767,6 +767,12 @@ impl ServerHandler for ProductMcp {
                     result = web_discovery::call(name, &arguments, self.reads.web_discovery.as_deref()) => result,
                 }
             }
+            name if source_discovery::TOOLS.contains(&name) => {
+                tokio::select! {
+                    () = context.ct.cancelled() => return Err(internal("Source discovery cancelled")),
+                    result = self.source_discovery_tool(name, &arguments, presented) => result,
+                }
+            }
             name if planning_reads::TOOLS.contains(&name) => {
                 self.planning_read(&request.name, &arguments, presented)
                     .await
@@ -866,6 +872,8 @@ mod role_filament;
 #[path = "mcp/session_keys.rs"]
 mod session_keys;
 mod sliced_checkoff;
+#[path = "mcp/source_discovery.rs"]
+mod source_discovery;
 #[path = "mcp/source_roles.rs"]
 mod source_roles;
 #[path = "mcp/write_result.rs"]

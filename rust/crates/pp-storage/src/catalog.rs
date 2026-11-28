@@ -24,7 +24,7 @@ pub use rebuild::{
     CategorySettings, IMPORT_RULE_BODY_LIMIT, NumericCategoryCommand,
 };
 
-mod categories;
+pub(crate) mod categories;
 mod json;
 pub(crate) mod naming;
 
@@ -184,7 +184,7 @@ pub use naming::{
 };
 #[cfg(feature = "desktop_rebuild")]
 pub use naming::{NamingOverride, NamingPreview, QuantityOverride, RoleOverride, SlugOverride};
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 /// The schema needs `pp_contracts`, which only `desktop_rebuild` brings in.
 #[cfg_attr(
     all(feature = "codegen", feature = "desktop_rebuild"),
@@ -945,7 +945,7 @@ pub(crate) fn validate_capture_create(
 fn require(tx: &Transaction<'_>, tenant: &str, id: i64) -> Result<SourceSummary> {
     get(tx, tenant, id)?.ok_or_else(|| anyhow!("Source not found"))
 }
-fn list(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<SourceSummary>> {
+pub(crate) fn list(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<SourceSummary>> {
     Ok(tx
         .prepare(&format!(
             "{SELECT} WHERE p.tenant_id=?1 ORDER BY p.name ASC"

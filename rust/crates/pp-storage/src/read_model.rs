@@ -526,7 +526,7 @@ pub(crate) fn read_tenant(
 }
 
 /// The Accepted Plan of `profile`, with integrity failures as a read result.
-fn accepted_read(
+pub(crate) fn accepted_read(
     tx: &rusqlite::Transaction<'_>,
     tenant: &str,
     profile: i64,

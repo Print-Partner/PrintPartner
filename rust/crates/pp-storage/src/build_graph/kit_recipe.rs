@@ -3,7 +3,7 @@ use crate::{
     build_graph::{self, PositiveId},
     manifest_options::KitManifest,
     manifest_text::{ManifestText, OptionGroupId, PartManifestMetadata, read_manifest_text},
-    read_model::{Credential, ReadClient},
+    read_model::{AcceptedRead, Credential, Part, ReadClient, accepted_read, graph::Budget},
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, de::IgnoredAny};
@@ -17,12 +17,36 @@ const MAX_PARTS: usize = 200_000;
 
 #[derive(Debug, PartialEq)]
 pub struct EditableKitRecipeCapture {
+    pub recipe: KitRecipe,
+    pub parts: Vec<KitPart>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct KitRecipe {
     pub name: String,
     pub order_number: Option<String>,
     pub layers: Vec<KitLayer>,
     pub sources: Vec<KitSource>,
     pub manifest: KitManifest,
-    pub parts: Vec<KitPart>,
+}
+
+#[derive(Debug)]
+pub struct AcceptedKitRecipeCapture {
+    pub recipe: KitRecipe,
+    pub basis: Option<AcceptedKitBasis>,
+}
+
+#[derive(Debug)]
+pub struct AcceptedKitBasis {
+    pub revision_id: i64,
+    pub plan_version: i64,
+    pub parts: Vec<AcceptedKitPart>,
+}
+
+#[derive(Debug)]
+pub struct AcceptedKitPart {
+    pub part: KitPart,
+    pub print_units: Vec<bool>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -73,6 +97,12 @@ pub enum KitRecipeFailure {
     TooManyParts,
     #[error("Kit recipe exceeds the layer limit")]
     TooManyLayers,
+    #[error("Accepted Plan compatibility state is dirty")]
+    CompatibilityDirty,
+    #[error("Accepted Plan is not initialized")]
+    Uninitialized,
+    #[error("Accepted Plan integrity check failed: {code}")]
+    Integrity { code: String },
     #[error(transparent)]
     Storage(#[from] WriterFailure),
 }
@@ -89,8 +119,79 @@ impl ReadClient {
         self.storage
             .read("kit_recipe.read", cancelled, wait, |tx| {
                 let tenant = crate::write::authorize(tx, &credential, self.policy)?;
-                capture(tx, tenant.id(), plan.get() as i64, cancelled)
+                let plan = plan.get() as i64;
+                let recipe = capture(tx, tenant.id(), plan, cancelled)?;
+                let parts = parts(tx, tenant.id(), plan, cancelled)?;
+                check_cancelled(cancelled)?;
+                Ok(EditableKitRecipeCapture { recipe, parts })
             })?
+    }
+
+    pub fn accepted_kit_recipe(
+        &self,
+        credential: Credential,
+        plan: PositiveId,
+        cancelled: &AtomicBool,
+        wait: Duration,
+    ) -> Result<AcceptedKitRecipeCapture, KitRecipeFailure> {
+        self.storage
+            .read("kit_recipe.read_accepted", cancelled, wait, |tx| {
+                let tenant = crate::write::authorize(tx, &credential, self.policy)?;
+                let tenant = tenant.id();
+                let plan = plan.get() as i64;
+                let accepted = accepted_read(tx, tenant, plan, &self.repos, &mut Budget::default())
+                    .map_err(WriterFailure::from)?;
+                let basis = match accepted {
+                    AcceptedRead::Ready { snapshot } => {
+                        let mut parts = Vec::with_capacity(snapshot.parts.len());
+                        for part in snapshot.parts {
+                            check_cancelled(cancelled)?;
+                            parts.push(accepted_part(part));
+                        }
+                        Some(AcceptedKitBasis {
+                            revision_id: snapshot.revision_id,
+                            plan_version: snapshot.plan_version,
+                            parts,
+                        })
+                    }
+                    AcceptedRead::Empty { .. } => None,
+                    AcceptedRead::Missing => return Err(KitRecipeFailure::MissingPlan),
+                    AcceptedRead::CompatibilityDirty => {
+                        return Err(KitRecipeFailure::CompatibilityDirty);
+                    }
+                    AcceptedRead::Uninitialized => return Err(KitRecipeFailure::Uninitialized),
+                    AcceptedRead::IntegrityFailure { code, .. } => {
+                        return Err(KitRecipeFailure::Integrity { code });
+                    }
+                };
+                check_cancelled(cancelled)?;
+                let recipe = capture(tx, tenant, plan, cancelled)?;
+                check_cancelled(cancelled)?;
+                Ok(AcceptedKitRecipeCapture { recipe, basis })
+            })?
+    }
+}
+
+fn accepted_part(part: Part) -> AcceptedKitPart {
+    AcceptedKitPart {
+        part: KitPart {
+            match_key: part.part_key,
+            relative_path: part.relative_path,
+            filename: part.filename,
+            source_layer: part.source_layer,
+            status: part.status,
+            role: part.effective_role,
+            filament_color_id: part.filament_color_id,
+            filament_custom_hex: part.filament_custom_hex,
+            quantity_inferred: part.quantity_inferred,
+            quantity_override: part.quantity_override,
+            quantity_effective: part.quantity_effective,
+            included: part.included,
+            notes: part.notes,
+            geometry_same: part.geometry_same,
+            manifest: part.manifest,
+        },
+        print_units: part.units.into_iter().map(|unit| unit.completed).collect(),
     }
 }
 
@@ -99,7 +200,7 @@ fn capture(
     tenant: &str,
     plan: i64,
     cancelled: &AtomicBool,
-) -> Result<EditableKitRecipeCapture, KitRecipeFailure> {
+) -> Result<KitRecipe, KitRecipeFailure> {
     let (name, order_number) = tx
         .query_row(
             "SELECT name,order_number FROM build_profiles WHERE tenant_id=?1 AND id=?2",
@@ -144,15 +245,12 @@ fn capture(
     }
     let manifest =
         build_graph::manifest_options::read_kit(tx, tenant, plan).map_err(WriterFailure::from)?;
-    let parts = parts(tx, tenant, plan, cancelled)?;
-    check_cancelled(cancelled)?;
-    Ok(EditableKitRecipeCapture {
+    Ok(KitRecipe {
         name,
         order_number,
         layers: kit_layers,
         sources,
         manifest,
-        parts,
     })
 }
 

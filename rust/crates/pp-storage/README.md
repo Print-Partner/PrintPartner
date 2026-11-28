@@ -116,3 +116,17 @@ off by default and production exports still run in Node.
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core --test on_demand_exports_transition -E 'test(captures_only_saved_owned_recipe)'
 ```
+
+## Accepted kit progress (GRE-2038)
+
+With `desktop_rebuild`, `ReadClient::accepted_kit_recipe` reads recipe
+metadata, the verified accepted revision, and Checkoff completion in the same
+read transaction as authorization. It preserves revision Part order and
+Required-unit order. A clean Plan with no accepted basis returns no parts;
+dirty, uninitialized, or corrupt accepted state is refused. It does not read
+working parts for the bundle, open model files, or publish an export. No
+runtime caller or production owner changes.
+
+```sh
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core --test on_demand_exports_transition -E 'test(captures_accepted_kit_progress)'
+```

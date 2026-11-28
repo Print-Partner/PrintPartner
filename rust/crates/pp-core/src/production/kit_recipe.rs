@@ -1,6 +1,12 @@
-use pp_services::kit::{EditableKitRecipe, KitBundlePart, source_refs::KitSourceRef};
+use pp_services::kit::{
+    AcceptedKitBundlePart, EditableKitRecipe, KitBundlePart, build_accepted_kit_bundle,
+    source_refs::KitSourceRef,
+};
 use pp_storage::{
-    build_graph::kit_recipe::{EditableKitRecipeCapture, KitPart, KitSource},
+    build_graph::kit_recipe::{
+        AcceptedKitPart, AcceptedKitRecipeCapture, EditableKitRecipeCapture, KitPart, KitRecipe,
+        KitSource,
+    },
     manifest_text::JsText,
 };
 use serde_json::{Value, json};
@@ -38,6 +44,43 @@ impl std::error::Error for KitRecipeEncodingError {
 pub fn project(
     capture: EditableKitRecipeCapture,
 ) -> Result<EditableKitRecipe, KitRecipeEncodingError> {
+    project_recipe(
+        capture.recipe,
+        capture
+            .parts
+            .into_iter()
+            .map(part)
+            .collect::<Result<_, _>>()?,
+    )
+}
+
+pub fn encode_accepted(
+    capture: AcceptedKitRecipeCapture,
+    exported_at: &str,
+) -> Result<Value, KitRecipeEncodingError> {
+    let recipe = project_recipe(capture.recipe, Vec::new())?;
+    let parts = capture
+        .basis
+        .into_iter()
+        .flat_map(|basis| basis.parts)
+        .map(project_accepted_part)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(build_accepted_kit_bundle(&recipe, &parts, exported_at))
+}
+
+fn project_accepted_part(
+    capture: AcceptedKitPart,
+) -> Result<AcceptedKitBundlePart, KitRecipeEncodingError> {
+    Ok(AcceptedKitBundlePart {
+        part: part(capture.part)?,
+        print_units: capture.print_units,
+    })
+}
+
+fn project_recipe(
+    capture: KitRecipe,
+    working_parts: Vec<KitBundlePart>,
+) -> Result<EditableKitRecipe, KitRecipeEncodingError> {
     let sources: Vec<Value> = capture.sources.into_iter().map(source).collect();
     let layers = capture
         .layers
@@ -54,11 +97,6 @@ pub fn project(
     capture.manifest.write_json(&mut manifest);
     let kit_manifest =
         serde_json::from_slice(&manifest).map_err(KitRecipeEncodingError::Manifest)?;
-    let working_parts = capture
-        .parts
-        .into_iter()
-        .map(part)
-        .collect::<Result<_, _>>()?;
     Ok(EditableKitRecipe {
         profile_name: capture.name,
         order_number: capture.order_number,

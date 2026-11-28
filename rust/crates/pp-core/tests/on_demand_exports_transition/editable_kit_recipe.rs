@@ -1,5 +1,5 @@
-use pp_core::production::kit_recipe::{KitRecipeEncodingError, project};
-use pp_services::kit::{build_editable_kit_bundle, kit_bundle_zip, stringify};
+use pp_core::production::kit_recipe::{KitRecipeEncodingError, encode_accepted, project};
+use pp_services::kit::{build_editable_kit_bundle, kit_bundle_zip, kit_json_text, stringify};
 use pp_storage::{
     Limits, WriterFailure, WriterOwner,
     auth::{FirstUserTenant, Outcome, Request, Secret},
@@ -10,7 +10,8 @@ use pp_storage::{
 };
 use pp_testkit::{Fixture, Installation};
 use rusqlite::{Connection, params};
-use serde_json::json;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     io::{Cursor, Read},
     sync::{Arc, atomic::AtomicBool},
@@ -18,6 +19,12 @@ use std::{
 };
 
 const WAIT: Duration = Duration::from_secs(5);
+
+fn open(installation: &Installation) -> WriterOwner {
+    WriterOwner::open_with_gate(installation.path(), Limits::default(), WriterGate::SwitchOn)
+        .unwrap()
+        .0
+}
 
 fn register(owner: &WriterOwner, email: &str) -> (String, Secret) {
     let outcome = owner
@@ -39,6 +46,228 @@ fn register(owner: &WriterOwner, email: &str) -> (String, Secret) {
         panic!("session expected");
     };
     (user.tenant_id, token)
+}
+
+const EXPORTED_AT: &str = "2026-10-30T01:02:03.004Z";
+
+fn seed_accepted(db: &Connection, tenant: &str, golden_parts: &[Value]) {
+    db.execute(
+        "INSERT INTO build_profiles(id,tenant_id,name) VALUES (1,?1,'Fixture Kit'),(2,?1,'Empty Kit'),(3,?1,'Dirty')",
+        [tenant],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE build_profiles SET accepted_plan_version=1 WHERE id=3",
+        [],
+    )
+    .unwrap();
+    let revision_parts: Vec<_> = golden_parts.iter().map(|p| json!({
+        "part_key": p["match_key"], "relative_path": p["relative_path"], "filename": p["filename"],
+        "source_layer": p["source_layer"], "status": p["status"], "role_inferred": p["role"],
+        "role_override": null, "filament_color_id": p["filament_color_id"],
+        "filament_custom_hex": p["filament_custom_hex"], "spoolman_spool_id": null,
+        "quantity_inferred": 1, "quantity_override": p["quantity_override"],
+        "quantity_effective": p["quantity_effective"], "included": p["included"],
+        "notes": p["notes"], "github_blob_url": "file:///private/accepted-model.stl",
+        "geometry_same": p["geometry_same"], "requirement": p["requirement"],
+        "option_group_id": p["option_group_id"], "manifest_source": p["manifest_source"],
+        "artifact_digest": null
+    })).collect();
+    let mut canonical: Vec<_> = revision_parts.iter().map(Value::to_string).collect();
+    canonical.sort();
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(format!(
+            r#"{{"format":"plan-revision-parts-v1","parts":[{}]}}"#,
+            canonical.join(",")
+        ))
+    );
+    db.execute(
+        "INSERT INTO plan_revisions(id,tenant_id,profile_id,revision_number,provenance_kind,
+          digest_format,snapshot_digest,created_by,accepted_by,created_at,accepted_at)
+         VALUES (7,?1,1,1,'legacy','plan-revision-parts-v1',?2,'fixture','fixture',?3,?3)",
+        params![tenant, digest, EXPORTED_AT],
+    )
+    .unwrap();
+    let mut mapping = Vec::new();
+    for (i, p) in revision_parts.iter().enumerate() {
+        let projection = 2 - i;
+        let revision_part = i + 1;
+        db.execute(
+            "INSERT INTO parts(id,tenant_id,profile_id,match_key,relative_path,filename,source_layer,
+                 status,role,filament_color_id,filament_custom_hex,quantity_auto,quantity_override,
+                 quantity_effective,included,notes,github_blob_url,geometry_same,requirement,option_group_id,manifest_source)
+             SELECT ?1,?2,1,json_extract(?3,'$.part_key'),json_extract(?3,'$.relative_path'),json_extract(?3,'$.filename'),
+                 json_extract(?3,'$.source_layer'),json_extract(?3,'$.status'),json_extract(?3,'$.role_inferred'),
+                 json_extract(?3,'$.filament_color_id'),json_extract(?3,'$.filament_custom_hex'),
+                 1,json_extract(?3,'$.quantity_override'),json_extract(?3,'$.quantity_effective'),
+                 json_extract(?3,'$.included'),json_extract(?3,'$.notes'),json_extract(?3,'$.github_blob_url'),
+                 json_extract(?3,'$.geometry_same'),json_extract(?3,'$.requirement'),
+                 json_extract(?3,'$.option_group_id'),json_extract(?3,'$.manifest_source')",
+            params![projection as i64, tenant, p.to_string()],
+        ).unwrap();
+        db.execute(
+            "INSERT INTO plan_revision_parts(id,tenant_id,revision_id,projection_part_id,part_key,relative_path,
+                 filename,source_layer,status,role_inferred,filament_color_id,filament_custom_hex,
+                 quantity_inferred,quantity_override,quantity_effective,included,notes,github_blob_url,
+                 geometry_same,requirement,option_group_id,manifest_source)
+             SELECT ?1,tenant_id,7,id,match_key,relative_path,filename,source_layer,status,role,
+                 filament_color_id,filament_custom_hex,quantity_auto,quantity_override,quantity_effective,
+                 included,notes,github_blob_url,geometry_same,requirement,option_group_id,manifest_source
+             FROM parts WHERE id=?2",
+            params![revision_part as i64, projection as i64],
+        ).unwrap();
+        let units = golden_parts[i]["print_units"].as_array().unwrap();
+        for index in (0..units.len()).rev() {
+            let token = format!("ppu_{:032x}", revision_part * 10 + index);
+            let name = format!("fixture__{token}");
+            db.execute(
+                "INSERT INTO required_units VALUES (?1,?2,1,7,?3,?4)",
+                params![token, tenant, name, EXPORTED_AT],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO plan_revision_required_units VALUES (?1,7,?2,?3,?4)",
+                params![tenant, revision_part as i64, index as i64, token],
+            )
+            .unwrap();
+            if units[index] == true {
+                db.execute(
+                    "INSERT INTO print_progress(tenant_id,part_id,unit_index,completed) VALUES (?1,?2,?3,1)",
+                    params![tenant, projection as i64, index as i64],
+                ).unwrap();
+            }
+            mapping.push(json!({"revision_part_id": revision_part, "unit_index": index, "token": token, "object_name": name}));
+        }
+    }
+    mapping.sort_by_key(|row| (row["revision_part_id"].as_i64(), row["unit_index"].as_i64()));
+    let digest = format!("{:x}", Sha256::digest(json!({
+        "format": "required-unit-map-v1", "revision_id": 7, "expected_unit_count": mapping.len(), "rows": mapping
+    }).to_string()));
+    db.execute(
+        "INSERT INTO plan_revision_required_unit_sets VALUES (7,?1,1,'required-unit-map-v1',?2,?3,?4)",
+        params![tenant, mapping.len() as i64, digest, EXPORTED_AT],
+    ).unwrap();
+    db.execute(
+        "UPDATE build_profiles SET accepted_plan_version=1,accepted_plan_revision_id=7 WHERE id=1",
+        [],
+    )
+    .unwrap();
+}
+
+#[test]
+fn captures_accepted_kit_progress_in_revision_and_required_unit_order() {
+    let golden: Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/parity/kit-bundle/kit-bundle.json"
+    ))
+    .unwrap();
+    let expected = |id| {
+        let case = golden["accepted_builds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["id"] == id)
+            .unwrap();
+        let mut expected: Value = serde_json::from_str(case["kit_json"].as_str().unwrap()).unwrap();
+        let name = if id == "no_accepted_basis" {
+            "Empty Kit"
+        } else {
+            "Fixture Kit"
+        };
+        expected["profile"] = json!({"name":name, "order_number":null});
+        expected["layers"] = json!([]);
+        expected["sources"] = json!([]);
+        expected["kit_manifest"] = json!({
+            "name": null, "layers": [], "base_source_id": null, "addon_source_ids": [],
+            "selections": {}, "include": [], "exclude": [], "replacements": {},
+            "choice_tree": [], "category_links": []
+        });
+        expected
+    };
+    let mut accepted = expected("accepted_basis");
+    let parts = accepted["parts"].as_array_mut().unwrap();
+    // The encoder golden has synthetic quantities the accepted graph cannot store.
+    for part in &mut *parts {
+        part["quantity_auto"] = json!(1);
+    }
+    let installation = Installation::create(Fixture::Empty).unwrap();
+    let owner = open(&installation);
+    let (tenant, token) = register(&owner, "accepted-kit@example.test");
+    let (_, other_token) = register(&owner, "other-kit@example.test");
+    let db = Connection::open(installation.database_path()).unwrap();
+    seed_accepted(&db, &tenant, parts);
+    drop(db);
+    let running = AtomicBool::new(false);
+    let credential = || Credential::Session(Secret::new(token.expose().to_owned()));
+    let read = |owner: &WriterOwner, plan, credential| {
+        owner.accepted_reads().unwrap().accepted_kit_recipe(
+            credential,
+            PositiveId::new(plan).unwrap(),
+            &running,
+            WAIT,
+        )
+    };
+    assert!(matches!(
+        read(&owner, 1, Credential::Session(other_token)),
+        Err(KitRecipeFailure::MissingPlan)
+    ));
+    assert!(matches!(
+        read(
+            &owner,
+            1,
+            Credential::Session(Secret::new("not-a-session".into()))
+        ),
+        Err(KitRecipeFailure::Storage(WriterFailure::Auth(_)))
+    ));
+    assert!(matches!(
+        read(&owner, 3, credential()),
+        Err(KitRecipeFailure::CompatibilityDirty)
+    ));
+    let empty = read(&owner, 2, credential()).unwrap();
+    assert!(empty.basis.is_none());
+    assert_eq!(
+        kit_json_text(&encode_accepted(empty, EXPORTED_AT).unwrap()),
+        kit_json_text(&expected("no_accepted_basis"))
+    );
+    let capture = read(&owner, 1, credential()).unwrap();
+    let basis = capture.basis.as_ref().unwrap();
+    assert_eq!((basis.plan_version, basis.revision_id), (1, 7));
+    let data = encode_accepted(capture, EXPORTED_AT).unwrap();
+    let bytes = kit_json_text(&accepted);
+    assert_eq!(kit_json_text(&data), bytes);
+    let mut archive = zip::ZipArchive::new(Cursor::new(kit_bundle_zip(&data).unwrap())).unwrap();
+    assert_eq!(archive.len(), 1);
+    let mut member = String::new();
+    archive
+        .by_name("kit.json")
+        .unwrap()
+        .read_to_string(&mut member)
+        .unwrap();
+    assert_eq!(member, bytes);
+    owner.shutdown().unwrap();
+    let reopened = open(&installation);
+    assert_eq!(
+        kit_json_text(
+            &encode_accepted(read(&reopened, 1, credential()).unwrap(), EXPORTED_AT).unwrap()
+        ),
+        bytes
+    );
+    let db = Connection::open(installation.database_path()).unwrap();
+    db.execute("UPDATE print_progress SET unit_index=0 WHERE part_id=2", [])
+        .unwrap();
+    drop(db);
+    let updated = encode_accepted(read(&reopened, 1, credential()).unwrap(), EXPORTED_AT).unwrap();
+    assert_eq!(
+        updated["parts"][0]["print_units"],
+        json!([true, false, false])
+    );
+    reopened.shutdown().unwrap();
+    assert_eq!(
+        std::fs::read_dir(installation.path().join("exports"))
+            .unwrap()
+            .count(),
+        0
+    );
 }
 
 fn seed(db: &Connection, owner: &str, other: &str) {
@@ -95,12 +324,7 @@ fn seed(db: &Connection, owner: &str, other: &str) {
 #[test]
 fn captures_only_saved_owned_recipe_and_remains_stable_after_reopen() {
     let installation = Installation::create(Fixture::Empty).unwrap();
-    let open = || {
-        WriterOwner::open_with_gate(installation.path(), Limits::default(), WriterGate::SwitchOn)
-            .unwrap()
-            .0
-    };
-    let owner = open();
+    let owner = open(&installation);
     let (tenant, token) = register(&owner, "kit-owner@example.test");
     let (other_tenant, other_token) = register(&owner, "kit-other@example.test");
     let db = Connection::open(installation.database_path()).unwrap();
@@ -137,8 +361,10 @@ fn captures_only_saved_owned_recipe_and_remains_stable_after_reopen() {
         Err(KitRecipeFailure::Storage(WriterFailure::Cancelled))
     ));
     let empty = read(3, credential(), &running).unwrap();
-    assert!(empty.layers.is_empty() && empty.sources.is_empty() && empty.parts.is_empty());
-    assert_eq!(empty.manifest, Default::default());
+    assert!(
+        empty.recipe.layers.is_empty() && empty.recipe.sources.is_empty() && empty.parts.is_empty()
+    );
+    assert_eq!(empty.recipe.manifest, Default::default());
     assert_eq!(
         std::fs::read_dir(installation.path().join("exports"))
             .unwrap()
@@ -147,7 +373,7 @@ fn captures_only_saved_owned_recipe_and_remains_stable_after_reopen() {
     );
 
     owner.shutdown().unwrap();
-    let reopened = open();
+    let reopened = open(&installation);
     let reopened_recipe = reopened
         .accepted_reads()
         .unwrap()

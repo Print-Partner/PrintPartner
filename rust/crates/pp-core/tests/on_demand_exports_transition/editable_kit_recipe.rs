@@ -1,9 +1,21 @@
-use pp_core::production::kit_recipe::{KitRecipeEncodingError, encode_accepted, project};
+use pp_core::{
+    DesktopRebuild,
+    production::{
+        kit_bundle::KitBundleWorker,
+        kit_recipe::{KitRecipeEncodingError, encode_accepted, project},
+    },
+};
 use pp_services::kit::{build_editable_kit_bundle, kit_bundle_zip, kit_json_text, stringify};
 use pp_storage::{
     Limits, WriterFailure, WriterOwner,
-    auth::{FirstUserTenant, Outcome, Request, Secret},
+    auth::{
+        AuthPolicy, FirstUserTenant, Outcome, RegistrationPolicy, Request, Secret,
+        SessionTenantPolicy,
+    },
     build_graph::{PositiveId, kit_recipe::KitRecipeFailure},
+    jobs::{
+        CompletedResult, Credential as JobCredential, Outcome as JobOutcome, Payload, UserOperation,
+    },
     manifest_text::JsText,
     ownership_marker::WriterGate,
     read_model::Credential,
@@ -13,6 +25,7 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    fs,
     io::{Cursor, Read},
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
@@ -460,4 +473,162 @@ fn captures_only_saved_owned_recipe_and_remains_stable_after_reopen() {
         Err(KitRecipeEncodingError::PartManifest("requirement"))
     ));
     reopened.shutdown().unwrap();
+}
+
+#[test]
+fn durable_kit_job_publishes_both_modes_and_recovers_uncommitted_files() {
+    let installation = Installation::create(Fixture::Empty).unwrap();
+    let owner = open(&installation);
+    let (tenant, token) = register(&owner, "durable-kit@example.test");
+    let (_, outsider) = register(&owner, "durable-kit-outsider@example.test");
+    let golden: Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/parity/kit-bundle/kit-bundle.json"
+    ))
+    .unwrap();
+    let mut document: Value =
+        serde_json::from_str(golden["accepted_builds"][0]["kit_json"].as_str().unwrap()).unwrap();
+    let parts = document["parts"].as_array_mut().unwrap();
+    for part in &mut *parts {
+        part["quantity_auto"] = json!(1);
+    }
+    let db = Connection::open(installation.database_path()).unwrap();
+    seed_accepted(&db, &tenant, parts);
+    drop(db);
+    let policy = AuthPolicy {
+        registration: RegistrationPolicy::Open,
+        session_tenant: SessionTenantPolicy::AccountTenant,
+        first_user: FirstUserTenant::NewUser,
+    };
+    let running = AtomicBool::new(false);
+    let gate = DesktopRebuild::from_value(Some("1"));
+    assert!(
+        KitBundleWorker::new(DesktopRebuild::default(), &owner, policy)
+            .unwrap()
+            .is_none()
+    );
+    let worker = KitBundleWorker::new(gate, &owner, policy).unwrap().unwrap();
+    let credential = || JobCredential::Session(Secret::new(token.expose().to_owned()));
+    let enqueue = |owner: &WriterOwner, key: &str, profile_id, include_print_progress| {
+        let JobOutcome::Job(job, _) = owner
+            .jobs(policy)
+            .unwrap()
+            .submit(
+                credential(),
+                UserOperation::Enqueue {
+                    key: key.into(),
+                    payload_version: 1,
+                    payload: Payload::ExportKitBundle {
+                        profile_id,
+                        include_print_progress,
+                    },
+                },
+                &running,
+                WAIT,
+            )
+            .unwrap()
+            .receive()
+            .unwrap()
+        else {
+            panic!("expected durable job")
+        };
+        job.job_id
+    };
+    let accepted = enqueue(&owner, "accepted", 1, true);
+    let attempt = worker.claim(&running, WAIT).unwrap().unwrap();
+    assert_eq!(attempt.job.job_id, accepted);
+    let accepted_result = worker.run(attempt, &running, WAIT).unwrap();
+    assert_eq!(accepted_result.plan_version, Some(1));
+    assert_eq!(accepted_result.revision_id, Some(7));
+    assert!(accepted_result.download_url.is_none());
+    let published = installation.path().join(&accepted_result.path);
+    let before = fs::read(&published).unwrap();
+    let read_kit = |bytes| {
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(zip.len(), 1);
+        serde_json::from_reader::<_, Value>(zip.by_name("kit.json").unwrap()).unwrap()
+    };
+    assert_eq!(read_kit(before.clone())["parts"], document["parts"]);
+
+    let editable = enqueue(&owner, "editable", 1, false);
+    let interrupted = worker.claim(&running, WAIT).unwrap().unwrap();
+    assert_eq!(interrupted.job.job_id, editable);
+    let exports = published.parent().unwrap();
+    let pending = exports.join(format!(".{editable}.pending"));
+    let orphan = exports.join(format!("{editable}.print-partner-kit.zip"));
+    fs::write(&pending, b"partial write").unwrap();
+    fs::write(&orphan, b"renamed before SQLite commit").unwrap();
+    owner.shutdown().unwrap();
+
+    let owner = open(&installation);
+    assert!(!pending.exists() && !orphan.exists());
+    assert_eq!(fs::read(&published).unwrap(), before);
+    let jobs = owner.jobs(policy).unwrap();
+    let snapshot = jobs
+        .read_public(credential(), accepted.clone(), &running, WAIT)
+        .unwrap();
+    let Some(CompletedResult::KitBundle(result)) = snapshot.result else {
+        panic!("expected persisted typed kit result");
+    };
+    assert_eq!(result.path, accepted_result.path);
+    assert!(
+        jobs.read_public(JobCredential::Session(outsider), accepted, &running, WAIT)
+            .is_err()
+    );
+    let worker = KitBundleWorker::new(gate, &owner, policy).unwrap().unwrap();
+    let run = |job: &str| {
+        let attempt = worker.claim(&running, WAIT).unwrap().unwrap();
+        assert_eq!(attempt.job.job_id, job);
+        worker.run(attempt, &running, WAIT)
+    };
+    let result = run(&editable).unwrap();
+    assert!(result.plan_version.is_none() && result.revision_id.is_none());
+    let editable_kit = read_kit(fs::read(installation.path().join(result.path)).unwrap());
+    let editable_parts = editable_kit["parts"].as_array().unwrap();
+    assert!(!editable_parts.is_empty());
+    assert!(
+        editable_parts
+            .iter()
+            .all(|part| part.get("print_units").is_none())
+    );
+
+    let empty = enqueue(&owner, "no-accepted-basis", 2, true);
+    let result = run(&empty).unwrap();
+    assert!(result.plan_version.is_none() && result.revision_id.is_none());
+    assert_eq!(
+        read_kit(fs::read(installation.path().join(result.path)).unwrap())["parts"],
+        json!([])
+    );
+
+    let failed = enqueue(&owner, "publication-failure", 1, false);
+    let blocked = exports.join(format!("{failed}.print-partner-kit.zip"));
+    fs::write(&blocked, b"existing file").unwrap();
+    assert!(run(&failed).is_err());
+    assert_eq!(fs::read(&blocked).unwrap(), b"existing file");
+    assert!(!exports.join(format!(".{failed}.pending")).exists());
+    fs::remove_file(blocked).unwrap();
+    let snapshot = jobs
+        .read_public(credential(), failed, &running, WAIT)
+        .unwrap();
+    assert_eq!(snapshot.status, "error");
+    assert!(snapshot.result.is_none());
+
+    let db = Connection::open(installation.database_path()).unwrap();
+    db.execute(
+        "UPDATE parts SET requirement=?1 WHERE tenant_id=?2",
+        params![
+            JsText::from_units(vec![0xd800]).sqlite_value().unwrap(),
+            tenant,
+        ],
+    )
+    .unwrap();
+    let refused = enqueue(&owner, "unsupported-manifest", 1, false);
+    assert!(run(&refused).is_err());
+    let snapshot = jobs
+        .read_public(credential(), refused, &running, WAIT)
+        .unwrap();
+    assert_eq!(snapshot.status, "error");
+    assert!(snapshot.result.is_none());
+    assert_eq!(fs::read_dir(exports).unwrap().count(), 3);
+    assert!(worker.claim(&running, WAIT).unwrap().is_none());
+    owner.shutdown().unwrap();
 }

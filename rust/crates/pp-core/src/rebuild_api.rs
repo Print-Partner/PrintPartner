@@ -518,6 +518,10 @@ fn read_router_with_updates(
             .source_files(policy)?,
         accepted: accepted_client,
         filaments: filament_client,
+        jobs: owner
+            .lock()
+            .map_err(|_| anyhow!("rebuild owner lock poisoned"))?
+            .jobs(policy)?,
         web_discovery: runtime.web_discovery,
         review_observer: Some(Arc::new(review_observer)),
         farm: mcp_farm(farm_clients, runtime.farm, settings)?,

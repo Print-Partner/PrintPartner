@@ -266,6 +266,8 @@ feed returns every open Build's next action, most urgent first, and lists
 Builds it could not read under `unavailable`. MCP
 `get_build_workflow` returns the same workflow body.
 [Build workflow and task feed](build-workflow.md) describes the rules.
+For MCP workspace tools (`analyze_stl_mesh`, `check_hardware_interfaces`,
+`get_job_status`, and `get_workflow_help`), see [Workspace reads](mcp.md#workspace-reads).
 
 ### Plates and exports
 

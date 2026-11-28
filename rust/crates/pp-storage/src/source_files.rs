@@ -329,7 +329,7 @@ fn walk(root: &Path, internal: &[String]) -> Result<Vec<SourceFile>, SourceFiles
 }
 
 mod thumbnail;
-pub use thumbnail::{SourceThumbnail, THUMBNAIL_CONCURRENCY};
+pub use thumbnail::{SourceThumbnail, StlReadError, THUMBNAIL_CONCURRENCY};
 
 #[cfg(test)]
 mod tests;

@@ -30,6 +30,11 @@ pub(super) const TOOLS: [&str; 4] = [
 ];
 
 const MAX_INTERFACES: usize = 500;
+const MAX_INTERFACE_NAME_BYTES: usize = 256;
+const MAX_INTERFACE_VALUE_BYTES: usize = 1024;
+const MAX_INTERFACE_BYTES: usize = 8192;
+const MAX_CONFLICTS: usize = 500;
+const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 const INTERFACE_FIELDS: [&str; 5] = [
     "mounting_pattern",
     "connector",
@@ -92,6 +97,7 @@ pub(super) fn describe(catalog: &mut Value) {
                 tool["description"] = json!(
                     "Inspect an STL in a synchronized Source revision for dimensions, triangle count, watertightness, and mesh validity without modifying it."
                 );
+                tool["inputSchema"]["required"] = json!(["source_id", "path"]);
             }
             _ => {}
         }
@@ -136,6 +142,11 @@ impl MeshToolError {
 enum HardwareCheckError {
     InterfacesRequired,
     TooManyInterfaces,
+    InterfaceNameTooLong,
+    InterfaceValueTooLarge,
+    InterfaceTooLarge,
+    TooManyConflicts,
+    OutputTooLarge,
 }
 
 impl HardwareCheckError {
@@ -143,6 +154,19 @@ impl HardwareCheckError {
         let message = match self {
             Self::InterfacesRequired => "interfaces required",
             Self::TooManyInterfaces => "Too many hardware interfaces to compare (max 500)",
+            Self::InterfaceNameTooLong => {
+                "Hardware interface name exceeds maximum length (max 256 bytes)"
+            }
+            Self::InterfaceValueTooLarge => {
+                "Hardware interface field value exceeds maximum size (max 1024 bytes)"
+            }
+            Self::InterfaceTooLarge => {
+                "Hardware interface object exceeds maximum size (max 8192 bytes)"
+            }
+            Self::TooManyConflicts => "Too many hardware interface conflicts to report (max 500)",
+            Self::OutputTooLarge => {
+                "Hardware interface comparison output exceeds maximum size (max 262144 bytes)"
+            }
         };
         ToolResult::error(json!({ "error": message }))
     }
@@ -222,7 +246,7 @@ struct StlAnalysis {
     vertices: usize,
     bounds_mm: BoundsMm,
     dimensions_um: Option<DimensionsUm>,
-    shells_estimate: Option<u8>,
+    shells_estimate: Option<usize>,
     watertight: bool,
     boundary_edges: usize,
 }
@@ -372,6 +396,57 @@ fn canonical_vertex(vertex: [f64; 3]) -> [u64; 3] {
     ]
 }
 
+#[derive(Clone, Copy)]
+enum EdgeIncident {
+    One(usize),
+    Two(usize, usize),
+    Many,
+}
+
+impl EdgeIncident {
+    fn push(&mut self, face_idx: usize) {
+        *self = match *self {
+            Self::One(first) => Self::Two(first, face_idx),
+            Self::Two(_, _) | Self::Many => Self::Many,
+        };
+    }
+
+    fn count(self) -> usize {
+        match self {
+            Self::One(_) => 1,
+            Self::Two(_, _) => 2,
+            Self::Many => 3,
+        }
+    }
+}
+
+fn find_root(parent: &mut [usize], mut node: usize) -> usize {
+    while parent[node] != node {
+        parent[node] = parent[parent[node]];
+        node = parent[node];
+    }
+    node
+}
+
+fn count_connected_shells(
+    triangles: usize,
+    edges: &HashMap<([u64; 3], [u64; 3]), EdgeIncident>,
+) -> usize {
+    let mut parent: Vec<usize> = (0..triangles).collect();
+    let mut components = triangles;
+    for incident in edges.values() {
+        if let EdgeIncident::Two(a, b) = *incident {
+            let root_a = find_root(&mut parent, a);
+            let root_b = find_root(&mut parent, b);
+            if root_a != root_b {
+                parent[root_b] = root_a;
+                components -= 1;
+            }
+        }
+    }
+    components
+}
+
 fn analyze_stl_bytes(
     path: String,
     bytes: &[u8],
@@ -379,8 +454,8 @@ fn analyze_stl_bytes(
 ) -> Result<StlAnalysis, MeshToolError> {
     let (vertices, bounds) = mesh(bytes, limits).map_err(|_| MeshToolError::InvalidMesh)?;
     let triangles = vertices.len() / 3;
-    let mut edges: HashMap<([u64; 3], [u64; 3]), usize> = HashMap::new();
-    for face in vertices.as_chunks::<3>().0 {
+    let mut edges: HashMap<([u64; 3], [u64; 3]), EdgeIncident> = HashMap::new();
+    for (face_idx, face) in vertices.as_chunks::<3>().0.iter().enumerate() {
         let [a, b, c] = [
             canonical_vertex(face[0]),
             canonical_vertex(face[1]),
@@ -392,11 +467,15 @@ fn analyze_stl_bytes(
             } else {
                 (right, left)
             };
-            *edges.entry(key).or_insert(0) += 1;
+            edges
+                .entry(key)
+                .and_modify(|incident| incident.push(face_idx))
+                .or_insert(EdgeIncident::One(face_idx));
         }
     }
-    let boundary_edges = edges.values().filter(|&&count| count == 1).count();
-    let watertight = boundary_edges == 0;
+    let boundary_edges = edges.values().filter(|entry| entry.count() == 1).count();
+    let watertight = edges.values().all(|entry| entry.count() == 2);
+    let shells_estimate = watertight.then(|| count_connected_shells(triangles, &edges));
     let parsed = ParsedMesh { triangles, bounds };
     let dimensions_um = dimensions_um(&parsed).ok().map(|dims| DimensionsUm {
         width_um: dims.width_um.get(),
@@ -410,7 +489,7 @@ fn analyze_stl_bytes(
         vertices: vertices.len(),
         bounds_mm: BoundsMm::from(bounds),
         dimensions_um,
-        shells_estimate: watertight.then_some(1),
+        shells_estimate,
         watertight,
         boundary_edges,
     })
@@ -418,19 +497,69 @@ fn analyze_stl_bytes(
 
 fn check_hardware_interfaces(arguments: &Value) -> ToolResult {
     match compare_hardware_interfaces(arguments) {
-        Ok(body) => ToolResult::ok(body.to_string()),
+        Ok(body) => ToolResult::ok(body),
         Err(error) => error.into_result(),
     }
 }
 
-fn compare_hardware_interfaces(arguments: &Value) -> Result<Value, HardwareCheckError> {
+struct ByteLimitWriter {
+    written: usize,
+    limit: usize,
+}
+
+impl std::io::Write for ByteLimitWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.written = self.written.saturating_add(buf.len());
+        if self.written > self.limit {
+            return Err(std::io::Error::other("byte limit exceeded"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn exceeds_json_limit<T: Serialize + ?Sized>(value: &T, limit: usize) -> bool {
+    let mut writer = ByteLimitWriter { written: 0, limit };
+    serde_json::to_writer(&mut writer, value).is_err()
+}
+
+fn validate_interface(interface: &Map<String, Value>) -> Result<(), HardwareCheckError> {
+    if let Some(name) = interface.get("name").filter(|value| !value.is_null()) {
+        let too_long = match name.as_str() {
+            Some(text) => text.len() > MAX_INTERFACE_NAME_BYTES,
+            None => exceeds_json_limit(name, MAX_INTERFACE_NAME_BYTES),
+        };
+        if too_long {
+            return Err(HardwareCheckError::InterfaceNameTooLong);
+        }
+    }
+    for field in INTERFACE_FIELDS {
+        if let Some(value) = interface.get(field).filter(|value| !value.is_null())
+            && exceeds_json_limit(value, MAX_INTERFACE_VALUE_BYTES)
+        {
+            return Err(HardwareCheckError::InterfaceValueTooLarge);
+        }
+    }
+    if exceeds_json_limit(interface, MAX_INTERFACE_BYTES) {
+        return Err(HardwareCheckError::InterfaceTooLarge);
+    }
+    Ok(())
+}
+
+fn compare_hardware_interfaces(arguments: &Value) -> Result<String, HardwareCheckError> {
     let Some(raw_interfaces) = arguments.get("interfaces").and_then(Value::as_array) else {
         return Err(HardwareCheckError::InterfacesRequired);
     };
+    if raw_interfaces.len() > MAX_INTERFACES {
+        return Err(HardwareCheckError::TooManyInterfaces);
+    }
     let interfaces: Vec<&Map<String, Value>> =
         raw_interfaces.iter().filter_map(Value::as_object).collect();
-    if interfaces.len() > MAX_INTERFACES {
-        return Err(HardwareCheckError::TooManyInterfaces);
+    for interface in &interfaces {
+        validate_interface(interface)?;
     }
     let mut conflicts = Vec::new();
     for (i, left) in interfaces.iter().enumerate() {
@@ -443,6 +572,9 @@ fn compare_hardware_interfaces(arguments: &Value) -> Result<Value, HardwareCheck
                     continue;
                 };
                 if !json_values_equal(left_value, right_value) {
+                    if conflicts.len() >= MAX_CONFLICTS {
+                        return Err(HardwareCheckError::TooManyConflicts);
+                    }
                     conflicts.push(HardwareConflict {
                         field,
                         left: interface_label(left, i),
@@ -455,11 +587,17 @@ fn compare_hardware_interfaces(arguments: &Value) -> Result<Value, HardwareCheck
             }
         }
     }
-    Ok(json!({
+    let output = json!({
         "interfaces": interfaces,
         "compatible": conflicts.is_empty(),
         "conflicts": conflicts,
-    }))
+    });
+    let serialized =
+        serde_json::to_string(&output).map_err(|_| HardwareCheckError::OutputTooLarge)?;
+    if serialized.len() > MAX_OUTPUT_BYTES {
+        return Err(HardwareCheckError::OutputTooLarge);
+    }
+    Ok(serialized)
 }
 
 fn interface_label(interface: &Map<String, Value>, index: usize) -> Value {

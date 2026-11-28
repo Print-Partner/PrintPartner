@@ -22,18 +22,20 @@ UPDATE projects SET current_source_revision_id = 100 WHERE id = 10;
 UPDATE projects SET current_source_revision_id = 101 WHERE id = 12;
 "#;
 
-fn closed_tetrahedron_ascii() -> String {
-    let faces = [
-        [[0, 0, 0], [2, 0, 0], [0, 3, 0]],
-        [[0, 0, 0], [0, 0, 4], [2, 0, 0]],
-        [[0, 0, 0], [0, 3, 0], [0, 0, 4]],
-        [[2, 0, 0], [0, 0, 4], [0, 3, 0]],
-    ];
+fn tetrahedron_faces(offset_x: i32, scale_y: i32, scale_z: i32) -> [[[i32; 3]; 3]; 4] {
+    let a = [offset_x, 0, 0];
+    let b = [offset_x + 2, 0, 0];
+    let c = [offset_x, 3 * scale_y, 0];
+    let d = [offset_x, 0, 4 * scale_z];
+    [[a, b, c], [a, d, b], [a, c, d], [b, d, c]]
+}
+
+fn ascii_stl(name: &str, faces: &[[[i32; 3]; 3]]) -> String {
     let body = faces
-        .into_iter()
+        .iter()
         .map(|face| {
             let vertices = face
-                .into_iter()
+                .iter()
                 .map(|[x, y, z]| format!("vertex {x} {y} {z}"))
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -41,7 +43,11 @@ fn closed_tetrahedron_ascii() -> String {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    format!("solid tetrahedron\n{body}\nendsolid tetrahedron\n")
+    format!("solid {name}\n{body}\nendsolid {name}\n")
+}
+
+fn closed_tetrahedron_ascii() -> String {
+    ascii_stl("tetrahedron", &tetrahedron_faces(0, 1, 1))
 }
 
 fn binary_single_triangle(coords: [f32; 9]) -> Vec<u8> {
@@ -69,6 +75,22 @@ async fn analyze_stl_mesh_inspects_bounded_source_geometry_and_blocks_escapes() 
 
     let ascii = closed_tetrahedron_ascii();
     std::fs::write(rev_root.join("closed.stl"), &ascii).unwrap();
+    let mut shared_edge_faces = Vec::new();
+    shared_edge_faces.extend_from_slice(&tetrahedron_faces(0, 1, 1));
+    shared_edge_faces.extend_from_slice(&tetrahedron_faces(0, -1, -1));
+    std::fs::write(
+        rev_root.join("shared-edge.stl"),
+        ascii_stl("shared_edge", &shared_edge_faces),
+    )
+    .unwrap();
+    let mut two_shell_faces = Vec::new();
+    two_shell_faces.extend_from_slice(&tetrahedron_faces(0, 1, 1));
+    two_shell_faces.extend_from_slice(&tetrahedron_faces(10, 1, 1));
+    std::fs::write(
+        rev_root.join("two-shells.stl"),
+        ascii_stl("two_shells", &two_shell_faces),
+    )
+    .unwrap();
     std::fs::write(
         rev_root.join("open.stl"),
         binary_single_triangle([0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 4.0]),
@@ -95,6 +117,19 @@ async fn analyze_stl_mesh_inspects_bounded_source_geometry_and_blocks_escapes() 
         json!({ "source_id": 10, "path": "closed.stl" }),
     )
     .await;
+
+    let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+    let (status, body, _) = server.post("/api/v1/mcp", &pairs(&headers), &list).await;
+    assert_eq!(status, 200);
+    let tools = rpc(&body)["result"]["tools"].as_array().unwrap().clone();
+    let analyze_spec = tools
+        .iter()
+        .find(|entry| entry["name"] == "analyze_stl_mesh")
+        .unwrap();
+    assert_eq!(
+        analyze_spec["inputSchema"]["required"],
+        json!(["source_id", "path"])
+    );
 
     for missing in [json!({}), json!({ "source_id": 10, "path": " \n " })] {
         let (body, is_error) = tool(&server, &headers, "analyze_stl_mesh", missing).await;
@@ -169,6 +204,35 @@ async fn analyze_stl_mesh_inspects_bounded_source_geometry_and_blocks_escapes() 
     assert_eq!(open["watertight"], false);
     assert_eq!(open["shells_estimate"], Value::Null);
     assert_eq!(open["boundary_edges"], 3);
+
+    // Non-manifold mesh: two tetrahedra sharing a 4-face edge have 0 boundary edges
+    // but are not watertight.
+    let (shared, is_error) = tool(
+        &server,
+        &headers,
+        "analyze_stl_mesh",
+        json!({ "source_id": 10, "path": "shared-edge.stl" }),
+    )
+    .await;
+    assert!(!is_error, "{shared}");
+    assert_eq!(shared["triangles"], 8);
+    assert_eq!(shared["boundary_edges"], 0);
+    assert_eq!(shared["watertight"], false);
+    assert_eq!(shared["shells_estimate"], Value::Null);
+
+    // Multi-shell closed mesh: two disconnected closed tetrahedra report shells_estimate == 2.
+    let (two_shells, is_error) = tool(
+        &server,
+        &headers,
+        "analyze_stl_mesh",
+        json!({ "source_id": 10, "path": "two-shells.stl" }),
+    )
+    .await;
+    assert!(!is_error, "{two_shells}");
+    assert_eq!(two_shells["triangles"], 8);
+    assert_eq!(two_shells["boundary_edges"], 0);
+    assert_eq!(two_shells["watertight"], true);
+    assert_eq!(two_shells["shells_estimate"], 2);
 
     // Zero-height flat mesh still succeeds with dimensions_um: null.
     let (flat, is_error) = tool(
@@ -340,6 +404,77 @@ async fn check_hardware_interfaces_compares_declared_interfaces_passively() {
     .await;
     assert!(is_error);
     assert!(bounded["error"].as_str().unwrap().contains("500"));
+
+    // Oversized interface name is rejected cleanly.
+    let (long_name, is_error) = tool(
+        &server,
+        &headers,
+        "check_hardware_interfaces",
+        json!({ "interfaces": [{ "name": "x".repeat(257), "voltage": 24 }] }),
+    )
+    .await;
+    assert!(is_error);
+    assert!(long_name["error"].as_str().unwrap().contains("256"));
+
+    // Oversized compared field value is rejected cleanly.
+    let (long_value, is_error) = tool(
+        &server,
+        &headers,
+        "check_hardware_interfaces",
+        json!({ "interfaces": [{ "name": "A", "connector": "c".repeat(1025) }] }),
+    )
+    .await;
+    assert!(is_error);
+    assert!(long_value["error"].as_str().unwrap().contains("1024"));
+
+    // Oversized interface object (extra fields) is rejected cleanly.
+    let (long_obj, is_error) = tool(
+        &server,
+        &headers,
+        "check_hardware_interfaces",
+        json!({ "interfaces": [{ "name": "A", "notes": "n".repeat(8193) }] }),
+    )
+    .await;
+    assert!(is_error);
+    assert!(long_obj["error"].as_str().unwrap().contains("8192"));
+
+    // Exceeding max conflict count (35 distinct voltages => 595 > 500 conflicts) is rejected.
+    let conflicting_batch: Vec<Value> = (0..35)
+        .map(|i| json!({ "name": format!("i{i}"), "voltage": i }))
+        .collect();
+    let (too_many_conflicts, is_error) = tool(
+        &server,
+        &headers,
+        "check_hardware_interfaces",
+        json!({ "interfaces": conflicting_batch }),
+    )
+    .await;
+    assert!(is_error);
+    assert!(
+        too_many_conflicts["error"]
+            .as_str()
+            .unwrap()
+            .contains("500")
+    );
+
+    // Exceeding max serialized output size (100 compatible interfaces * ~3 KB > 256 KiB) is rejected.
+    let big_output_batch: Vec<Value> = (0..100)
+        .map(|i| json!({ "name": format!("i{i}"), "notes": "m".repeat(3000) }))
+        .collect();
+    let (output_too_large, is_error) = tool(
+        &server,
+        &headers,
+        "check_hardware_interfaces",
+        json!({ "interfaces": big_output_batch }),
+    )
+    .await;
+    assert!(is_error);
+    assert!(
+        output_too_large["error"]
+            .as_str()
+            .unwrap()
+            .contains("262144")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -87,8 +87,8 @@ These four read-only tools run on the Rust server (GRE-2061). They write nothing
 
 | Tool | Behavior |
 | --- | --- |
-| `analyze_stl_mesh` `{ source_id?, path }` | Inspects an STL inside the named Library Source's current synchronized revision for the request's tenant. Reads are confined to that revision directory with symlinks refused and a 64 MiB byte cap, so arbitrary filesystem paths are rejected with `STL path not found`. Returns triangle count, vertex count, `bounds_mm`, `dimensions_um`, `boundary_edges`, `watertight`, and `shells_estimate`. |
-| `check_hardware_interfaces` `{ interfaces }` | Compares declared interface objects in memory across `mounting_pattern`, `connector`, `voltage`, `envelope`, and `clearance` (up to 500 objects) and reports `compatible` and `conflicts`. |
+| `analyze_stl_mesh` `{ source_id, path }` | Inspects an STL inside the named Library Source's current synchronized revision for the request's tenant. Reads are confined to that revision directory with symlinks refused and a 64 MiB byte cap, so arbitrary filesystem paths are rejected with `STL path not found`. Returns triangle count, vertex count, `bounds_mm`, `dimensions_um`, `boundary_edges`, `watertight`, and `shells_estimate` (connected closed component count when watertight, otherwise `null`). |
+| `check_hardware_interfaces` `{ interfaces }` | Compares declared interface objects in memory across `mounting_pattern`, `connector`, `voltage`, `envelope`, and `clearance` (up to 500 objects, with bounded name/value sizes, conflict count, and output size) and reports `compatible` and `conflicts`. |
 | `get_job_status` `{ job_id?, status?, profile_id?, since? }` | Reads durable jobs scoped to the request's tenant through `AtomicJobClient`. A `job_id` lookup returns `{ job }` without `updated_at`, or `Job not found` for missing or foreign jobs. Listing filters by `status`, `profile_id`, and `since` (RFC 3339 or `YYYY-MM-DD`). |
 | `get_workflow_help` `{}` | Returns the workflow guide covering Library and Sources, Draft and Accept Plan review, Checkoff verification, explicit Production Send and Send reconciliation, MCP proposals, and keyboard shortcuts. |
 

@@ -105,7 +105,7 @@ pub(crate) struct HostConfig {
 /// The address a view shows. Rust's create refuses credentials in a URL, but a
 /// row another writer stored can hold a username, password or a query such as
 /// `?api_key=`: those parts are removed. Text that is not a URL is not shown.
-fn shown_url(stored: &str) -> Option<String> {
+pub(crate) fn shown_url(stored: &str) -> Option<String> {
     let mut url = url::Url::parse(stored).ok()?;
     let plain = url.username().is_empty()
         && url.password().is_none()

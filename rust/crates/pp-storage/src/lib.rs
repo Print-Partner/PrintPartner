@@ -36,6 +36,8 @@ pub mod manifest_text;
 #[cfg(feature = "desktop_rebuild")]
 pub mod native_secrets;
 #[cfg(feature = "desktop_rebuild")]
+pub mod notifications;
+#[cfg(feature = "desktop_rebuild")]
 pub mod order_authority;
 pub mod ownership_marker;
 #[cfg(feature = "desktop_rebuild")]
@@ -334,6 +336,7 @@ struct Shared {
     /// Called on the writer thread after a verify burst commits. It must not
     /// use storage: the writer is still in this turn.
     deduction_wake: DeductionWake,
+    notification_wake: DeductionWake,
 }
 #[cfg(feature = "desktop_rebuild")]
 type DeductionWake = Mutex<Option<Arc<dyn Fn() + Send + Sync>>>;
@@ -406,6 +409,11 @@ impl From<ReaderFailure> for anyhow::Error {
 pub(crate) const PRINTER_SETUP_SETTINGS: [&str; 2] = [INTEGRATIONS_SETTING, FLEET_SETTING];
 pub(crate) const INTEGRATIONS_SETTING: &str = "integrations";
 pub(crate) const FLEET_SETTING: &str = "printer.fleet";
+/// Settings owned by [`notifications::NotificationsClient`].
+pub(crate) const NOTIFICATION_SETTINGS: [&str; 2] = [
+    "notifications.enabled",
+    "notifications.allow_private_targets",
+];
 
 pub struct WriterOwner {
     client: SettingsClient,
@@ -539,6 +547,26 @@ impl Shared {
         }
     }
 
+    #[cfg(feature = "desktop_rebuild")]
+    pub(crate) fn set_notification_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        *self
+            .notification_wake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(wake);
+    }
+
+    #[cfg(feature = "desktop_rebuild")]
+    pub(crate) fn notify_notification_wake(&self) {
+        let wake = self
+            .notification_wake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
     /// Waits up to `wait` for room in the writer queue, then queues `envelope`.
     fn admit(
         &self,
@@ -607,6 +635,11 @@ impl SettingsClient {
         ensure!(
             !PRINTER_SETUP_SETTINGS.contains(&setting.key.as_str()),
             "Setting {} is owned by printer setup and changes only through printer setup requests",
+            setting.key
+        );
+        ensure!(
+            !NOTIFICATION_SETTINGS.contains(&setting.key.as_str()),
+            "Setting {} is owned by notifications and changes only through notifications requests",
             setting.key
         );
         self.enqueue(Work::Setting(command), cancelled, wait)
@@ -874,6 +907,7 @@ impl WriterOwner {
                 seed: seed_timestamp.to_owned(),
             },
             deduction_wake: Default::default(),
+            notification_wake: Default::default(),
             job_admission: Mutex::new(None),
             #[cfg(feature = "desktop_rebuild")]
             orphaned_source_leases: Mutex::new(Vec::new()),

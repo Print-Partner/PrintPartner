@@ -711,6 +711,7 @@ impl ServerHandler for ProductMcp {
         plan_history_changes::describe(&mut tools);
         filament_catalog::describe(&mut tools);
         guide::describe(&mut tools);
+        source_discovery::describe(&mut tools);
         let mut tools: ListToolsResult = serde_json::from_value(tools).map_err(internal)?;
         tools.tools.retain(|tool| {
             (tool.name != guide::URL || self.reads.web_discovery.is_some())

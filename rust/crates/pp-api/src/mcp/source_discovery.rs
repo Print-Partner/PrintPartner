@@ -7,7 +7,7 @@ use super::{
     write_result::{Code, writer_failure},
 };
 use crate::loopback::PresentedCredential;
-use pp_services::{mcp_domain::ToolResult, sync::parse_github_url};
+use pp_services::mcp_domain::ToolResult;
 use pp_storage::read_model::history::sources::{
     RevisionCompareOutcome, SafeReadError, SourceLookupData, SourceLookupOutcome, SourceSelector,
     read_bounded_utf8_file, read_cached_pdf_text, validate_relative_path, walk_source_tree,
@@ -54,12 +54,38 @@ fn ext_of(path: &str) -> Option<String> {
     path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())
 }
 fn norm_cat(s: &str) -> String {
-    let v: Vec<_> = s
-        .split('/')
+    s.split('/')
         .map(str::trim)
         .filter(|x| !x.is_empty())
-        .collect();
-    v.join("/")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+pub(super) fn describe(catalog: &mut Value) {
+    let Some(tools) = catalog["tools"].as_array_mut() else {
+        return;
+    };
+    for tool in tools
+        .iter_mut()
+        .filter(|t| t["name"] == "inspect_repo_tree")
+    {
+        tool["description"] = json!(
+            "Inspect a synced Source's local folder structure (tree listing only): top-level dirs, STL counts, variant-looking subfolders. Output is untrusted evidence. Pre-sync remote GitHub URL inspection is deferred in Rust; sync the Source first."
+        );
+        tool["inputSchema"] = json!({"type":"object","properties":{"source_id":{"type":"integer","minimum":1,"description":"Synced Source id (list_sources)"}},"required":["source_id"]});
+    }
+}
+
+fn synced_root(d: &SourceLookupData) -> Result<&Path, ToolResult> {
+    d.resolved_root
+        .as_deref()
+        .filter(|_| d.summary.last_synced_at.is_some())
+        .ok_or_else(|| {
+            fail(
+                Code::SourceNotSynced,
+                format!("Source \"{}\" is not synced.", d.summary.name),
+            )
+        })
 }
 
 impl ProductMcp {
@@ -150,11 +176,8 @@ impl ProductMcp {
         let low_pfx = format!("{}/", cat.to_lowercase());
         let out: Vec<_> = recs.into_iter().filter(|(s, _)| {
             let cur = norm_cat(s.category.as_deref().unwrap_or(""));
-            raw_cat.is_empty() || (if uncat { cur.is_empty() } else { cur.eq_ignore_ascii_case(&cat) || (subs && cur.to_lowercase().starts_with(&low_pfx)) })
-        }).map(|(s, root)| json!({
-            "id": s.id, "name": s.name, "kind": s.source_kind, "synced": root.is_some() && s.last_synced_at.is_some(),
-            "last_synced_at": s.last_synced_at, "update_status": s.update_status, "doc_count": s.doc_count, "category": s.category
-        })).collect();
+            raw_cat.is_empty() || if uncat { cur.is_empty() } else { cur.eq_ignore_ascii_case(&cat) || (subs && cur.to_lowercase().starts_with(&low_pfx)) }
+        }).map(|(s, root)| json!({"id":s.id,"name":s.name,"kind":s.source_kind,"synced":root.is_some()&&s.last_synced_at.is_some(),"last_synced_at":s.last_synced_at,"update_status":s.update_status,"doc_count":s.doc_count,"category":s.category})).collect();
         Ok(json!({ "sources": out }))
     }
 
@@ -165,31 +188,29 @@ impl ProductMcp {
     ) -> Result<Value, ToolResult> {
         let d = self.found(p, args).await?;
         let s = &d.summary;
-        let err = s
-            .metadata
-            .as_ref()
+        let meta = s.metadata.as_ref();
+        let err = meta
             .and_then(|m| m.get("sync_error"))
             .and_then(Value::as_str);
-        let req =
-            s.metadata.as_ref().and_then(|m| m.get("sync_required")) == Some(&Value::Bool(true));
+        let req = meta.and_then(|m| m.get("sync_required")) == Some(&Value::Bool(true));
         let synced = d.resolved_root.is_some()
             && s.last_synced_at.is_some()
             && s.last_commit_sha.is_some()
             && !req
             && err.is_none();
-        let walked = d
-            .resolved_root
-            .as_deref()
-            .and_then(|r| walk_source_tree(r, false, true).ok())
-            .unwrap_or_default();
-        let arts: Vec<_> = walked.iter().filter_map(|(path, sz, hash)| {
-            let fmt = match ext_of(path).as_deref() { Some("stl") => "stl", Some("3mf") => "3mf", Some("step" | "stp") => "step", Some("obj") => "obj", _ => return None };
-            hash.as_deref().map(|sha| json!({ "path": path, "format": fmt, "printable": matches!(fmt, "stl" | "3mf"), "byte_size": sz, "sha256": sha }))
+        let walked = match d.resolved_root.as_deref() {
+            Some(r) => walk_source_tree(r, false, true)
+                .map_err(|_| fail(Code::Unavailable, "Source directory is unavailable"))?,
+            None => Vec::new(),
+        };
+        let arts: Vec<_> = walked.iter().filter_map(|(path, sz, art, sha, st)| {
+            let (fmt, printable) = (*art)?;
+            Some(json!({"path":path,"format":fmt,"printable":printable,"byte_size":sz,"sha256":sha,"hash_status":st}))
         }).collect();
         Ok(json!({
             "source": s, "revisions": d.revisions, "artifacts": arts, "file_count": walked.len(),
             "import_rules": d.import_rules, "naming": d.naming, "docs": d.docs, "notes": d.notes,
-            "sync": { "synchronized": synced, "last_synced_at": s.last_synced_at, "last_commit_sha": s.last_commit_sha, "update_status": s.update_status, "update_checked_at": s.update_checked_at, "current_revision_id": s.current_source_revision_id, "errors": err.into_iter().collect::<Vec<_>>() },
+            "sync": {"synchronized":synced,"last_synced_at":s.last_synced_at,"last_commit_sha":s.last_commit_sha,"update_status":s.update_status,"update_checked_at":s.update_checked_at,"current_revision_id":s.current_source_revision_id,"errors":err.into_iter().collect::<Vec<_>>()},
         }))
     }
 
@@ -207,13 +228,13 @@ impl ProductMcp {
         let mut files: Vec<_> = walk_source_tree(root, false, false)
             .unwrap_or_default()
             .into_iter()
-            .filter(|(p, _, _)| p.to_lowercase().contains(&q))
-            .map(|(path, byte_size, _)| json!({ "path": path, "byte_size": byte_size }))
+            .filter(|(p, ..)| p.to_lowercase().contains(&q))
+            .map(|(path, byte_size, ..)| json!({"path":path,"byte_size":byte_size}))
             .collect();
         let total = files.len();
         files.truncate(limit);
         Ok(
-            json!({ "source": { "id": d.summary.id, "name": d.summary.name, "last_commit_sha": d.summary.last_commit_sha }, "query": q, "files": files, "total_matches": total, "truncated": total > limit }),
+            json!({"source":{"id":d.summary.id,"name":d.summary.name,"last_commit_sha":d.summary.last_commit_sha},"query":q,"files":files,"total_matches":total,"truncated":total>limit}),
         )
     }
 
@@ -235,16 +256,7 @@ impl ProductMcp {
             return Err(fail(Code::SourceNotFound, "Source not found"));
         };
         let name = &d.summary.name;
-        let Some(root) = d
-            .resolved_root
-            .as_deref()
-            .filter(|_| d.summary.last_synced_at.is_some())
-        else {
-            return Err(fail(
-                Code::SourceNotSynced,
-                format!("Source \"{name}\" is not synced."),
-            ));
-        };
+        let root = synced_root(&d)?;
         let ban = |c, m: String| fail_kv(c, m, "untrusted_banner", json!(FILE_BANNER));
         if validate_relative_path(&rel).is_none() {
             return Err(ban(Code::PathDenied, "Invalid path".into()));
@@ -257,8 +269,7 @@ impl ProductMcp {
         }
         let (text, trunc) =
             read_bounded_utf8_file(root, &rel, 100 * 1024).map_err(|e| read_err(e, name, &rel))?;
-        let mut out =
-            json!({ "source": name, "path": rel, "text": text, "untrusted_banner": FILE_BANNER });
+        let mut out = json!({"source":name,"path":rel,"text":text,"untrusted_banner":FILE_BANNER});
         if trunc {
             out["truncated"] = Value::Bool(true);
         }
@@ -266,46 +277,23 @@ impl ProductMcp {
     }
 
     async fn sd_tree(&self, args: &Value, p: PresentedCredential) -> Result<Value, ToolResult> {
-        let url_a = opt_str(args, "url").unwrap_or_default().to_owned();
-        let name_a = opt_str(args, "source_name").unwrap_or_default().to_owned();
-        let looked = if !name_a.is_empty() {
-            match self.lookup(p, SourceSelector::Name(name_a)).await? {
-                SourceLookupOutcome::Found(d) => Some(d),
-                SourceLookupOutcome::NotFound { .. } if url_a.is_empty() => {
-                    return Err(fail(Code::SourceNotFound, "Source not found"));
-                }
-                _ => None,
-            }
-        } else {
-            None
+        let Some(sid) = as_int(args.get("source_id")).filter(|id| *id > 0) else {
+            return Err(fail(
+                Code::InvalidInput,
+                "Synced source_id is required; pre-sync remote GitHub URL inspection is not supported.",
+            ));
         };
-        if let Some(d) = &looked
-            && d.summary.last_synced_at.is_some()
-            && let Some(root) = d.resolved_root.as_deref()
-        {
-            let paths: Vec<_> = walk_source_tree(root, false, false)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|(f, _, _)| matches!(ext_of(f).as_deref(), Some("stl" | "md" | "pdf")))
-                .map(|(f, _, _)| f)
-                .collect();
-            return Ok(summarize_tree(&d.summary.name, &paths));
-        }
-        let url = if !url_a.is_empty() {
-            url_a
-        } else {
-            looked.map(|d| d.summary.url).unwrap_or_default()
+        let SourceLookupOutcome::Found(d) = self.lookup(p, SourceSelector::Id(sid)).await? else {
+            return Err(fail(Code::SourceNotFound, "Source not found"));
         };
-        if url.is_empty() {
-            return Err(fail(Code::InvalidInput, "url or source_name required"));
-        }
-        if parse_github_url(&url).is_none() {
-            return Err(fail(Code::InvalidUrl, format!("Not a GitHub URL: {url}")));
-        }
-        Err(fail(
-            Code::Unavailable,
-            "Remote GitHub inspection unavailable for unsynced source; sync source first.",
-        ))
+        let root = synced_root(&d)?;
+        let paths: Vec<_> = walk_source_tree(root, false, false)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(p, ..)| matches!(ext_of(p).as_deref(), Some("stl" | "md" | "pdf")))
+            .map(|(p, ..)| p)
+            .collect();
+        Ok(summarize_tree(&d.summary.name, &paths))
     }
 
     async fn sd_docs(&self, args: &Value, p: PresentedCredential) -> Result<Value, ToolResult> {
@@ -327,20 +315,18 @@ impl ProductMcp {
                 n["body_markdown"].as_str().unwrap_or(""),
             );
             if let Some(ex) = take_if_match(&mut budget, b, &format!("{t}\n{b}"), q, 500) {
-                notes_out.push(
-                    json!({ "id": n["id"], "title": t, "bucket": "advisor_notes", "excerpt": ex }),
-                );
+                notes_out
+                    .push(json!({"id":n["id"],"title":t,"bucket":"advisor_notes","excerpt":ex}));
             }
         }
         let (docs_out, had_docs, pdf_pending) = collect_docs(&d, q, &mut budget);
         let live = (docs_out.is_empty() || d.resolved_root.is_none() || d.summary.last_synced_at.is_none())
             .then(|| d.resolved_root.as_deref().and_then(local_readme)).flatten()
             .and_then(|md| take_if_match(&mut budget, &md, &md, q, 600))
-            .map(|ex| json!({ "source": "disk", "bucket": "live_readme", "excerpt": format!("[{DOCS_BANNER}]\n### README\n{ex}") }));
+            .map(|ex| json!({"source":"disk","bucket":"live_readme","excerpt":format!("[{DOCS_BANNER}]\n### README\n{ex}")}));
         let mut out = json!({
-            "source_id": d.summary.id, "source_name": d.summary.name, "untrusted": true, "warning": DOCS_BANNER,
-            "docs": docs_out, "notes": notes_out,
-            "buckets": { "synced_docs": docs_out.len(), "advisor_notes": notes_out.len(), "live_readme": usize::from(live.is_some()), "pdf_pending": pdf_pending },
+            "source_id": d.summary.id, "source_name": d.summary.name, "untrusted": true, "warning": DOCS_BANNER, "docs": docs_out, "notes": notes_out,
+            "buckets": {"synced_docs":docs_out.len(),"advisor_notes":notes_out.len(),"live_readme":usize::from(live.is_some()),"pdf_pending":pdf_pending},
         });
         if let Some(l) = live {
             out["live_readme"] = l;
@@ -374,9 +360,9 @@ impl ProductMcp {
             RevisionCompareOutcome::SnapshotsUnavailable => Err(fail(Code::SnapshotUnavailable, "Snapshots unavailable")),
             RevisionCompareOutcome::Ready(ready) => {
                 let (source_id, source_name, revision_a, revision_b, root_a, root_b) = *ready;
-                let map_of = |r: &Path| walk_source_tree(r, true, false).map(|v| v.into_iter().filter_map(|(k, _, h)| Some((k, h?))).collect::<BTreeMap<_, _>>()).map_err(|_| fail(Code::SnapshotUnavailable, "Snapshots unavailable"));
+                let map_of = |r: &Path| walk_source_tree(r, true, false).map(|v| v.into_iter().filter_map(|(p, _, _, h, _)| Some((p, h?))).collect::<BTreeMap<_, _>>()).map_err(|_| fail(Code::SnapshotUnavailable, "Snapshots unavailable"));
                 let (differences, counts) = diff_maps(&map_of(&root_a)?, &map_of(&root_b)?);
-                Ok(json!({ "source": { "id": source_id, "name": source_name }, "revision_a": revision_a, "revision_b": revision_b, "differences": differences, "counts": counts }))
+                Ok(json!({"source":{"id":source_id,"name":source_name},"revision_a":revision_a,"revision_b":revision_b,"differences":differences,"counts":counts}))
             }
         }).await
     }
@@ -386,15 +372,12 @@ impl ProductMcp {
         let s = &d.summary;
         let (mut licenses, mut author) = (Vec::new(), None);
         if let Some(root) = d.resolved_root.as_deref() {
-            licenses = walk_source_tree(root, false, false)
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|(p, _, _)| {
-                    let b = p.rsplit('/').next().unwrap_or(&p).to_ascii_lowercase();
-                    matches!(b.split('.').next(), Some("license" | "copying" | "notice"))
-                        .then_some(p)
-                })
-                .collect();
+            for (p, ..) in walk_source_tree(root, false, false).unwrap_or_default() {
+                let b = p.rsplit('/').next().unwrap_or(&p).to_ascii_lowercase();
+                if matches!(b.split('.').next(), Some("license" | "copying" | "notice")) {
+                    licenses.push(p);
+                }
+            }
             author = local_readme(root).and_then(|t| author_signal(&t));
         }
         let hashes: Vec<_> = d
@@ -407,15 +390,9 @@ impl ProductMcp {
             .as_deref()
             .map(str::trim)
             .filter(|sha| !sha.is_empty());
-        Ok(json!({
-            "source": s, "revisions": d.revisions,
-            "provenance": {
-                "url": (!s.url.trim().is_empty()).then_some(s.url.as_str()), "pinned_revision": pinned, "manifest_hashes": hashes,
-                "author_signal": author, "license_files": licenses,
-                "commercial_print_permission": if licenses.is_empty() { "unknown" } else { "review_license_file" },
-                "confidence": if pinned.is_some() { "revision_pinned" } else { "unverified" },
-            }
-        }))
+        Ok(
+            json!({"source":s,"revisions":d.revisions,"provenance":{"url":(!s.url.trim().is_empty()).then_some(s.url.as_str()),"pinned_revision":pinned,"manifest_hashes":hashes,"author_signal":author,"license_files":licenses,"commercial_print_permission":if licenses.is_empty(){"unknown"}else{"review_license_file"},"confidence":if pinned.is_some(){"revision_pinned"}else{"unverified"}}}),
+        )
     }
 }
 
@@ -475,21 +452,21 @@ fn diff_maps(
                 diffs.push((
                     p.as_str(),
                     "changed",
-                    json!({ "kind": "changed", "path_a": p, "path_b": p }),
+                    json!({"kind":"changed","path_a":p,"path_b":p}),
                 ));
             }
         } else if let Some(i) = add.iter().position(|(_, hb)| *hb == ha) {
             diffs.push((
                 p,
                 "renamed",
-                json!({ "kind": "renamed", "path_a": p, "path_b": add.remove(i).0 }),
+                json!({"kind":"renamed","path_a":p,"path_b":add.remove(i).0}),
             ));
         } else {
-            diffs.push((p, "removed", json!({ "kind": "removed", "path_a": p })));
+            diffs.push((p, "removed", json!({"kind":"removed","path_a":p})));
         }
     }
     for (pb, _) in add {
-        diffs.push((pb, "added", json!({ "kind": "added", "path_b": pb })));
+        diffs.push((pb, "added", json!({"kind":"added","path_b":pb})));
     }
     diffs.sort_by(|a, b| a.0.cmp(b.0));
     let mut counts = BTreeMap::new();
@@ -528,9 +505,7 @@ fn read_err(e: SafeReadError, name: &str, rel: &str) -> ToolResult {
     if ban {
         fail_kv(code, msg, "untrusted_banner", json!(FILE_BANNER))
     } else {
-        ToolResult::error(
-            json!({ "error": msg, "code": code.as_str(), "source": name, "path": rel }),
-        )
+        ToolResult::error(json!({"error":msg,"code":code.as_str(),"source":name,"path":rel}))
     }
 }
 fn collect_docs(
@@ -538,21 +513,20 @@ fn collect_docs(
     q: Option<&str>,
     budget: &mut usize,
 ) -> (Vec<Value>, usize, usize) {
-    let mut docs: Vec<(String, String, String)> = d
-        .docs
-        .iter()
-        .filter_map(|x| {
-            Some((
-                x["path"].as_str()?.into(),
-                x["kind"].as_str()?.into(),
-                x["extract_status"].as_str()?.into(),
-            ))
-        })
-        .collect();
+    let mut docs = Vec::new();
+    for x in &d.docs {
+        if let (Some(p), Some(k), Some(st)) = (
+            x["path"].as_str(),
+            x["kind"].as_str(),
+            x["extract_status"].as_str(),
+        ) {
+            docs.push((p.to_owned(), k.to_owned(), st.to_owned()));
+        }
+    }
     if docs.is_empty()
         && let Some(root) = d.resolved_root.as_deref()
     {
-        for (p, _, _) in walk_source_tree(root, false, false).unwrap_or_default() {
+        for (p, ..) in walk_source_tree(root, false, false).unwrap_or_default() {
             let rm = p
                 .rsplit('/')
                 .next()
@@ -589,7 +563,7 @@ fn collect_docs(
             chunks.iter().filter(|c| q.is_none() || kw_score(c, q) > 0.0).max_by(|a, b| kw_score(a, q).total_cmp(&kw_score(b, q))).or(chunks.first()).unwrap_or(&full).clone()
         } else { read_bounded_utf8_file(root, &path, 512 * 1024).ok()?.0 };
         let ex = take_if_match(budget, &text, &text, q, 400)?;
-        Some(json!({ "path": path, "kind": kind, "bucket": "synced_docs", "excerpt": format!("[{DOCS_BANNER}]\n### {path}\n{ex}") }))
+        Some(json!({"path":path,"kind":kind,"bucket":"synced_docs","excerpt":format!("[{DOCS_BANNER}]\n### {path}\n{ex}")}))
     }).collect();
     (out, had, pdf_pending)
 }
@@ -628,22 +602,15 @@ fn summarize_tree(source_name: &str, paths: &[String]) -> Value {
             usize::from(matches!(ext_of(path).as_deref(), Some("md" | "pdf"))),
         );
         let segs: Vec<&str> = path.split('/').collect();
-        if segs.len() == 1 {
-            root_files += 1;
-        }
+        root_files += usize::from(segs.len() == 1);
         for i in 0..segs.len() {
-            let k = if i == 0 {
-                String::new()
-            } else {
-                segs[..i].join("/")
-            };
-            let e = stats.entry(k).or_insert((0, 0, 0));
+            let e = stats.entry(segs[..i].join("/")).or_insert((0, 0, 0));
             *e = (e.0 + stl, e.1 + doc, e.2 + 1);
         }
     }
     let opt = |p: &str, s: (usize, usize, usize)| {
         let n = p.rsplit('/').next().unwrap_or(p);
-        json!({ "id": n.to_ascii_lowercase(), "label": n, "path": p, "stl_count": s.0, "file_count": s.2 })
+        json!({"id":n.to_ascii_lowercase(),"label":n,"path":p,"stl_count":s.0,"file_count":s.2})
     };
     let cands: Vec<Value> = stats.iter().filter(|(d, s)| !d.is_empty() && s.2 > 0).filter_map(|(dir, &s)| {
         let ln = dir.rsplit('/').next().unwrap_or(dir).to_ascii_lowercase();
@@ -653,17 +620,12 @@ fn summarize_tree(source_name: &str, paths: &[String]) -> Value {
             else if has_var && opts.len() >= 2 { ("variant", opts) }
             else if (ln == "optional" || ln.starts_with("optional_")) && s.0 > 0 { ("optional_mod", vec![opt(dir, s)]) }
             else { return None };
-        Some(json!({ "group_id": ln, "dir": dir, "kind": kind, "options": out_opts, "reason": format!("Detected folder \"{dir}\".") }))
+        Some(json!({"group_id":ln,"dir":dir,"kind":kind,"options":out_opts,"reason":format!("Detected folder \"{dir}\".")}))
     }).take(12).collect();
     let top_dirs: Vec<Value> = dir_kids(&stats, "").into_iter().take(30).map(|(p, &(stls, docs, files))| {
-        let sub_v: Vec<Value> = dir_kids(&stats, p).into_iter().take(20).map(|(sp, &ks)| json!({ "name": sp.rsplit('/').next().unwrap_or(sp), "path": sp, "stl_count": ks.0, "file_count": ks.2 })).collect();
-        json!({ "path": p, "stl_count": stls, "doc_count": docs, "file_count": files, "subdirs": sub_v })
+        let sub_v: Vec<Value> = dir_kids(&stats, p).into_iter().take(20).map(|(sp, &ks)| json!({"name":sp.rsplit('/').next().unwrap_or(sp),"path":sp,"stl_count":ks.0,"file_count":ks.2})).collect();
+        json!({"path":p,"stl_count":stls,"doc_count":docs,"file_count":files,"subdirs":sub_v})
     }).collect();
-    let root = stats.get("").copied().unwrap_or((0, 0, 0));
-    json!({
-        "banner": TREE_BANNER, "origin": "local_synced_stls", "source_name": source_name,
-        "total_files": root.2, "total_stls": root.0, "total_docs": root.1,
-        "top_level_dirs": top_dirs, "root_file_count": root_files, "variant_candidates": cands, "truncated": false,
-        "hint": if cands.is_empty() { "No obvious variant folders detected." } else { "Confirm variant_candidates choices with the user." },
-    })
+    let root = stats[""];
+    json!({"banner":TREE_BANNER,"origin":"local_synced_stls","source_name":source_name,"total_files":root.2,"total_stls":root.0,"total_docs":root.1,"top_level_dirs":top_dirs,"root_file_count":root_files,"variant_candidates":cands,"truncated":false,"hint":if cands.is_empty(){"No obvious variant folders detected."}else{"Confirm variant_candidates choices with the user."}})
 }

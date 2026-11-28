@@ -8,7 +8,6 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
     fs::{self, File},
     io::{ErrorKind, Read},
     path::{Component, Path, PathBuf},
@@ -51,6 +50,30 @@ pub enum RevisionCompareOutcome {
 }
 
 const REV_SQL: &str = "SELECT id,project_id,upstream_revision_key,manifest_digest,snapshot_locator,synced_at,completeness FROM source_revisions WHERE tenant_id=?1 AND project_id=?2";
+const SNAPSHOT_MANIFEST: &str = ".printpartner-source-snapshot.json";
+pub const HASH_FILE_MAX_BYTES: u64 = 256 * 1024 * 1024;
+pub const HASH_TOTAL_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+pub fn classify_artifact(path: &str) -> Option<(&'static str, bool)> {
+    Some(
+        match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+            "stl" => ("stl", true),
+            "3mf" => ("3mf", true),
+            "step" | "stp" => ("step", false),
+            "obj" => ("obj", false),
+            "zip" => ("zip", false),
+            _ => return None,
+        },
+    )
+}
+
+pub type WalkedSourceFile = (
+    String,
+    u64,
+    Option<(&'static str, bool)>,
+    Option<String>,
+    &'static str,
+);
 
 impl ReadClient {
     pub fn source_list(
@@ -95,8 +118,7 @@ impl ReadClient {
             let resolved_root = attach_root(repos, SourceFilesystemPolicy::for_auth(&policy), &mut summary);
             let raw_rules: Option<String> = tx.query_row("SELECT imported_paths FROM projects WHERE tenant_id=?1 AND id=?2", params![tenant, sid], |r| r.get(0)).map_err(WriterFailure::from)?;
             Ok(SourceLookupOutcome::Found(Box::new(SourceLookupData {
-                summary, resolved_root, workspace_root: repos.join(sid.to_string()),
-                import_rules: catalog::rules(raw_rules).0,
+                summary, resolved_root, workspace_root: repos.join(sid.to_string()), import_rules: catalog::rules(raw_rules).0,
                 naming: catalog::naming::get(tx, &tenant, sid).map_err(WriterFailure::from)?,
                 revisions: q_rows(tx, &format!("{REV_SQL} ORDER BY synced_at DESC,id DESC"), &tenant, sid, rev_json)?,
                 docs: q_rows(tx, "SELECT id,path,kind,size_bytes,extract_status,page_count FROM source_docs WHERE tenant_id=?1 AND project_id=?2 ORDER BY path ASC", &tenant, sid, doc_json)?,
@@ -214,15 +236,14 @@ fn pick_source<'a>(
 ) -> Option<&'a SourceSummary> {
     let by_name = |needle: &str| {
         let t = needle.trim();
-        (!t.is_empty())
-            .then(|| {
-                let low = t.to_lowercase();
-                sources
-                    .iter()
-                    .find(|s| s.name == t)
-                    .or_else(|| sources.iter().find(|s| s.name.to_lowercase() == low))
-            })
-            .flatten()
+        if t.is_empty() {
+            return None;
+        }
+        let low = t.to_lowercase();
+        sources
+            .iter()
+            .find(|s| s.name == t)
+            .or_else(|| sources.iter().find(|s| s.name.to_lowercase() == low))
     };
     match sel {
         SourceSelector::Id(id) => sources.iter().find(|s| s.id == *id),
@@ -244,18 +265,54 @@ pub fn validate_relative_path(raw: &str) -> Option<Vec<&str>> {
         .then_some(segs)
 }
 
-fn sha256_bounded(file: &mut File, max: u64) -> Option<(u64, String)> {
+fn sha256_bounded_io(file: &mut File, max: u64) -> std::io::Result<Option<(u64, String)>> {
     let (mut h, mut buf, mut tot) = (Sha256::new(), [0u8; 64 * 1024], 0u64);
     loop {
-        let n = file.read(&mut buf).ok()?;
+        let n = file.read(&mut buf)?;
         if n == 0 {
-            return Some((tot, hex::encode(h.finalize())));
+            return Ok(Some((tot, hex::encode(h.finalize()))));
         }
         tot = tot.saturating_add(n as u64);
         if tot > max {
-            return None;
+            return Ok(None);
         }
         h.update(&buf[..n]);
+    }
+}
+
+fn hash_entry(
+    file: &mut File,
+    len: u64,
+    tot: &mut u64,
+    max_f: u64,
+    max_t: u64,
+    strict: bool,
+) -> Result<(Option<String>, &'static str), SafeReadError> {
+    let fail = |st| {
+        if strict {
+            Err(SafeReadError::Unavailable)
+        } else {
+            Ok((None, st))
+        }
+    };
+    if len > max_f {
+        return fail("omitted_file_too_large");
+    }
+    if tot.saturating_add(len) > max_t {
+        return fail("omitted_budget_exceeded");
+    }
+    let cap = max_f.min(max_t.saturating_sub(*tot));
+    match sha256_bounded_io(file, cap) {
+        Ok(Some((sz, d))) => {
+            *tot = tot.saturating_add(sz);
+            Ok((Some(d), "hashed"))
+        }
+        Ok(None) => fail(if cap < max_f {
+            "omitted_budget_exceeded"
+        } else {
+            "omitted_file_too_large"
+        }),
+        Err(_) => fail("omitted_unreadable"),
     }
 }
 
@@ -263,10 +320,25 @@ pub fn walk_source_tree(
     root: &Path,
     hash_all: bool,
     hash_art: bool,
-) -> Result<Vec<(String, u64, Option<String>)>, SafeReadError> {
+) -> Result<Vec<WalkedSourceFile>, SafeReadError> {
+    walk_source_tree_with_limits(
+        root,
+        hash_all,
+        hash_art,
+        HASH_FILE_MAX_BYTES,
+        HASH_TOTAL_MAX_BYTES,
+    )
+}
+
+pub fn walk_source_tree_with_limits(
+    root: &Path,
+    hash_all: bool,
+    hash_art: bool,
+    max_f: u64,
+    max_t: u64,
+) -> Result<Vec<WalkedSourceFile>, SafeReadError> {
     let dir = pp_os::Dir::open(root).map_err(|_| SafeReadError::Unavailable)?;
-    let (mut pending, mut out, mut seen, mut tot) =
-        (vec![(dir, String::new())], Vec::new(), HashSet::new(), 0u64);
+    let (mut pending, mut out, mut tot) = (vec![(dir, String::new())], Vec::new(), 0u64);
     while let Some((cur, pfx)) = pending.pop() {
         let Ok(entries) = cur.entries() else { continue };
         for os_name in entries.flatten() {
@@ -274,6 +346,7 @@ pub fn walk_source_tree(
                 continue;
             };
             if matches!(name, ".git" | "node_modules" | ".docs-text")
+                || (pfx.is_empty() && name == SNAPSHOT_MANIFEST)
                 || (!hash_all && matches!(name, "derived" | "revisions"))
             {
                 continue;
@@ -301,25 +374,13 @@ pub fn walk_source_tree(
                 }
                 continue;
             }
-            let art = rel.rsplit_once('.').is_some_and(|(_, e)| {
-                matches!(
-                    e.to_ascii_lowercase().as_str(),
-                    "stl" | "3mf" | "step" | "stp" | "obj"
-                )
-            });
-            let mut digest = None;
-            if hash_all || (hash_art && art) {
-                let (sz, d) =
-                    sha256_bounded(&mut f, 256 * 1024 * 1024).ok_or(SafeReadError::Unavailable)?;
-                tot = tot.saturating_add(sz);
-                if hash_all && tot > 512 * 1024 * 1024 {
-                    return Err(SafeReadError::Unavailable);
-                }
-                if hash_all || seen.insert(d.clone()) {
-                    digest = Some(d);
-                }
-            }
-            out.push((rel, meta.len(), digest));
+            let art = classify_artifact(&rel);
+            let (sha, st_hash) = if hash_all || (hash_art && art.is_some()) {
+                hash_entry(&mut f, meta.len(), &mut tot, max_f, max_t, hash_all)?
+            } else {
+                (None, "not_requested")
+            };
+            out.push((rel, meta.len(), art, sha, st_hash));
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -330,7 +391,8 @@ fn open_rel_nofollow(root: &Path, rel: &str) -> Result<File, SafeReadError> {
     let segs = validate_relative_path(rel).ok_or(SafeReadError::InvalidPath)?;
     let croot = fs::canonicalize(root).map_err(|_| SafeReadError::Unavailable)?;
     let mut dir = pp_os::Dir::open(&croot).map_err(|_| SafeReadError::Unavailable)?;
-    for (i, seg) in segs.iter().enumerate() {
+    let (parents, last) = segs.split_at(segs.len() - 1);
+    for seg in parents {
         let st = dir.status_nofollow(seg).map_err(|e| {
             if e.kind() == ErrorKind::NotFound {
                 SafeReadError::NotFound
@@ -338,36 +400,39 @@ fn open_rel_nofollow(root: &Path, rel: &str) -> Result<File, SafeReadError> {
                 SafeReadError::Unavailable
             }
         })?;
-        if i + 1 < segs.len() {
-            if !st.is_dir() {
-                return Err(if st.is_file() {
-                    SafeReadError::NotFound
-                } else {
-                    SafeReadError::InvalidPath
-                });
-            }
-            dir = dir
-                .open_dir_nofollow(seg)
-                .map_err(|_| SafeReadError::InvalidPath)?;
-            continue;
+        if !st.is_dir() {
+            return Err(if st.is_file() {
+                SafeReadError::NotFound
+            } else {
+                SafeReadError::InvalidPath
+            });
         }
-        if st.is_dir() {
-            return Err(SafeReadError::NotAFile);
-        }
-        let f = st
-            .is_file()
-            .then(|| dir.open_read_nofollow(seg).ok())
-            .flatten()
-            .ok_or(SafeReadError::InvalidPath)?;
-        let ok = pp_os::status_of(&f).is_ok_and(|s| s.is_file())
-            && fs::canonicalize(croot.join(rel.trim())).is_ok_and(|cf| cf.starts_with(&croot));
-        return if ok {
-            Ok(f)
-        } else {
-            Err(SafeReadError::InvalidPath)
-        };
+        dir = dir
+            .open_dir_nofollow(seg)
+            .map_err(|_| SafeReadError::InvalidPath)?;
     }
-    Err(SafeReadError::InvalidPath)
+    let st = dir.status_nofollow(last[0]).map_err(|e| {
+        if e.kind() == ErrorKind::NotFound {
+            SafeReadError::NotFound
+        } else {
+            SafeReadError::Unavailable
+        }
+    })?;
+    if st.is_dir() {
+        return Err(SafeReadError::NotAFile);
+    }
+    let f = st
+        .is_file()
+        .then(|| dir.open_read_nofollow(last[0]).ok())
+        .flatten()
+        .ok_or(SafeReadError::InvalidPath)?;
+    let ok = pp_os::status_of(&f).is_ok_and(|s| s.is_file())
+        && fs::canonicalize(croot.join(rel.trim())).is_ok_and(|cf| cf.starts_with(&croot));
+    if ok {
+        Ok(f)
+    } else {
+        Err(SafeReadError::InvalidPath)
+    }
 }
 
 pub fn read_bounded_utf8_file(
@@ -414,7 +479,10 @@ pub fn read_cached_pdf_text(
     rel: &str,
 ) -> Option<(String, Vec<String>)> {
     let mut f = open_rel_nofollow(root, rel).ok()?;
-    let h24 = &sha256_bounded(&mut f, 64 * 1024 * 1024)?.1[..24];
+    let h24 = &sha256_bounded_io(&mut f, 64 * 1024 * 1024)
+        .ok()
+        .flatten()?
+        .1[..24];
     let mut dirs = vec![ws.join(".docs-text"), root.join(".docs-text")];
     if let Some(d) = digest.map(str::trim).filter(|s| !s.is_empty()) {
         dirs.insert(0, ws.join("derived").join(d).join("pdf-text"));
@@ -455,4 +523,25 @@ pub fn read_cached_pdf_text(
         return Some((text, chunks));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn budget_exceeded_marks_remaining_artifacts_without_dropping_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.stl"), b"12345").unwrap();
+        std::fs::write(dir.path().join("b.zip"), b"123456").unwrap();
+        let w = walk_source_tree_with_limits(dir.path(), false, true, 100, 8).unwrap();
+        assert_eq!((w.len(), w[0].4, w[0].3.is_some()), (2, "hashed", true));
+        assert_eq!(
+            (w[1].2, w[1].4, w[1].3.as_deref()),
+            (Some(("zip", false)), "omitted_budget_exceeded", None)
+        );
+        assert_eq!(
+            walk_source_tree_with_limits(dir.path(), true, false, 100, 8),
+            Err(SafeReadError::Unavailable)
+        );
+    }
 }

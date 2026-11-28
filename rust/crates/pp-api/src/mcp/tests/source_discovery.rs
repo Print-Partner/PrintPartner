@@ -34,6 +34,8 @@ async fn setup() -> (McpServer, Vec<(String, String)>) {
         ("revisions/b/new.stl", b"new"),
         ("revisions/b/part.stl", b"v2"),
         ("revisions/b/moved.stl", b"same"),
+        ("revisions/a/.printpartner-source-snapshot.json", b"rev-a"),
+        ("revisions/b/.printpartner-source-snapshot.json", b"rev-b"),
     ] {
         w(p, b);
     }
@@ -74,9 +76,12 @@ async fn setup() -> (McpServer, Vec<(String, String)>) {
     (s, h)
 }
 
+fn arr(v: &Value) -> &[Value] {
+    v.as_array().unwrap()
+}
+
 async fn ok(s: &McpServer, h: &[(String, String)], t: &str, raw: &str) -> Value {
-    let a = serde_json::from_str(raw).unwrap();
-    let (v, err) = json_call(s, h, t, a).await;
+    let (v, err) = json_call(s, h, t, serde_json::from_str(raw).unwrap()).await;
     assert!(!err, "{t}: {v}");
     v
 }
@@ -91,55 +96,61 @@ async fn source_discovery_tools_end_to_end() {
     let r: Vec<_> = h.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let tools = s.tool_names(&r).await;
     assert!(TOOLS.split(',').all(|t| tools.iter().any(|x| x == t)));
+    macro_rules! run {
+        ($t:expr, $a:expr) => {
+            ok(&s, &h, $t, $a).await
+        };
+    }
+    let list_req = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+    let (st, body, _) = s.post("/api/v1/mcp", &r, &list_req).await;
+    assert_eq!(st, 200, "{body}");
+    let listed = rpc(&body)["result"]["tools"].clone();
+    let tt = arr(&listed)
+        .iter()
+        .find(|e| e["name"] == "inspect_repo_tree")
+        .unwrap();
+    let props = tt["inputSchema"]["properties"].as_object().unwrap();
+    assert_eq!(tt["inputSchema"]["required"], json!(["source_id"]));
+    assert!(
+        props["source_id"]["type"] == "integer"
+            && !props.contains_key("url")
+            && !props.contains_key("ref")
+    );
 
-    let res = ok(&s, &h, "list_sources", "{}").await;
-    let ns: Vec<_> = res["sources"]
-        .as_array()
-        .unwrap()
+    let res = run!("list_sources", "{}");
+    let ns: Vec<_> = arr(&res["sources"])
         .iter()
         .map(|v| v["name"].as_str().unwrap())
         .collect();
-    assert_eq!(ns, vec!["EMU-Kit", "Fixture Source", "Unsynced-Mod"]);
-    let sub = ok(&s, &h, "list_sources", r#"{"category":"Printers"}"#).await;
-    assert_eq!(sub["sources"].as_array().unwrap().len(), 1);
-    let ex = ok(
-        &s,
-        &h,
+    assert_eq!(ns, ["EMU-Kit", "Fixture Source", "Unsynced-Mod"]);
+    let sub = run!("list_sources", r#"{"category":"Printers"}"#);
+    assert_eq!(arr(&sub["sources"]).len(), 1);
+    let ex = run!(
         "list_sources",
-        r#"{"category":"Printers","include_subcategories":false}"#,
-    )
-    .await;
-    assert!(ex["sources"].as_array().unwrap().is_empty());
+        r#"{"category":"Printers","include_subcategories":false}"#
+    );
+    assert!(arr(&ex["sources"]).is_empty());
 
-    let inv = ok(&s, &h, "get_source_inventory", r#"{"source_id":101}"#).await;
-    assert!(inv["sync"]["synchronized"] == true && inv["artifacts"].as_array().unwrap().len() == 2);
-    let uns = ok(&s, &h, "get_source_inventory", r#"{"source_id":102}"#).await;
+    let inv = run!("get_source_inventory", r#"{"source_id":101}"#);
+    assert!(inv["sync"]["synchronized"] == true && arr(&inv["artifacts"]).len() == 2);
+    let uns = run!("get_source_inventory", r#"{"source_id":102}"#);
     assert_eq!(uns["sync"]["synchronized"], false);
 
-    let sf = ok(
-        &s,
-        &h,
+    let sf = run!(
         "search_source_files",
-        r#"{"source_name":"EMU-Kit","query":"frame"}"#,
-    )
-    .await;
+        r#"{"source_name":"EMU-Kit","query":"frame"}"#
+    );
     assert_eq!(sf["files"][0]["path"], "STLs/Base/frame.stl");
-    let lim = ok(
-        &s,
-        &h,
+    let lim = run!(
         "search_source_files",
-        r#"{"source_id":101,"query":".","limit":2}"#,
-    )
-    .await;
+        r#"{"source_id":101,"query":".","limit":2}"#
+    );
     assert_eq!(lim["truncated"], true);
 
-    let rd = ok(
-        &s,
-        &h,
+    let rd = run!(
         "read_source_file",
-        r#"{"source":"EMU-Kit","path":"README.md"}"#,
-    )
-    .await;
+        r#"{"source":"EMU-Kit","path":"README.md"}"#
+    );
     assert!(rd["text"].as_str().unwrap().contains("Poitee Builders"));
     assert!(
         rd["untrusted_banner"]
@@ -147,54 +158,38 @@ async fn source_discovery_tools_end_to_end() {
             .unwrap()
             .contains("UNTRUSTED")
     );
-    let big = ok(
-        &s,
-        &h,
-        "read_source_file",
-        r#"{"source":"101","path":"big.txt"}"#,
-    )
-    .await;
+    let big = run!("read_source_file", r#"{"source":"101","path":"big.txt"}"#);
     assert!(big["truncated"] == true && big["text"].as_str().unwrap().len() == 100 * 1024);
 
-    let tree = ok(&s, &h, "inspect_repo_tree", r#"{"source_name":"EMU-Kit"}"#).await;
+    let tree = run!("inspect_repo_tree", r#"{"source_id":101}"#);
     assert!(tree["origin"] == "local_synced_stls" && tree["total_stls"] == 2);
     assert!(
-        tree["variant_candidates"]
-            .as_array()
-            .unwrap()
+        arr(&tree["variant_candidates"])
             .iter()
             .any(|c| c["dir"] == "Mods")
     );
 
-    let docs = ok(
-        &s,
-        &h,
+    let docs = run!(
         "get_source_docs",
-        r#"{"source_name":"EMU-Kit","query":"Torque"}"#,
-    )
-    .await;
+        r#"{"source_name":"EMU-Kit","query":"Torque"}"#
+    );
     assert!(docs["untrusted"] == true && docs["buckets"]["pdf_pending"] == 1);
     assert!(
-        docs["docs"]
-            .as_array()
-            .unwrap()
+        arr(&docs["docs"])
             .iter()
             .any(|d| d["path"] == "docs/manual.pdf")
     );
 
-    let diff = ok(
-        &s,
-        &h,
+    let diff = run!(
         "compare_source_revisions",
-        r#"{"source_id":101,"revision_a_id":200,"revision_b_id":201}"#,
-    )
-    .await;
+        r#"{"source_id":101,"revision_a_id":200,"revision_b_id":201}"#
+    );
     assert_eq!(
         diff["counts"],
-        json!({ "added": 1, "changed": 1, "removed": 1, "renamed": 1 })
+        json!({"added":1,"changed":1,"removed":1,"renamed":1})
     );
 
-    let audit = ok(&s, &h, "audit_source_provenance", r#"{"source_id":101}"#).await;
+    let audit = run!("audit_source_provenance", r#"{"source_id":101}"#);
     let p = &audit["provenance"];
     assert!(p["confidence"] == "revision_pinned" && p["license_files"] == json!(["LICENSE.md"]));
     assert!(
@@ -215,8 +210,10 @@ async fn source_discovery_tools_end_to_end() {
         r#"list_sources|{"category":"Missing"}|category_not_found"#,
         r#"get_source_inventory|{"source_id":103}|source_not_found"#,
         r#"read_source_file|{"source":"Unsynced-Mod","path":"README.md"}|source_not_synced"#,
-        r#"inspect_repo_tree|{"url":"https://gitlab.com/a/b"}|invalid_url"#,
-        r#"inspect_repo_tree|{"url":"https://github.com/example/unsynced"}|unavailable"#,
+        r#"inspect_repo_tree|{"source_id":102}|source_not_synced"#,
+        r#"inspect_repo_tree|{"source_id":103}|source_not_found"#,
+        r#"inspect_repo_tree|{"url":"https://github.com/example/unsynced"}|invalid_input"#,
+        r#"inspect_repo_tree|{}|invalid_input"#,
         r#"get_source_docs|{"source_name":"DoesNotExist"}|source_not_found"#,
         r#"compare_source_revisions|{"source_id":101,"revision_a_id":200,"revision_b_id":9999}|not_found"#,
     ] {
@@ -225,4 +222,59 @@ async fn source_discovery_tools_end_to_end() {
         let (v, err) = json_call(&s, &h, t, serde_json::from_str(raw).unwrap()).await;
         assert!(err && v["code"] == want, "{t} expected {want}: {v}");
     }
+
+    let put = |p: &str, b: &[u8]| {
+        let f = s._directory.join("repos/101").join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, b).unwrap();
+    };
+    let nest = "nested/.printpartner-source-snapshot.json";
+    put(&format!("revisions/a/{nest}"), b"u1");
+    put(&format!("revisions/b/{nest}"), b"u2");
+    put("left/bracket.stl", b"solid identical-bracket\n");
+    put("right/bracket.stl", b"solid identical-bracket\n");
+    put("accessories.zip", b"PK\x03\x04fixture-zip");
+
+    let cmp_args = r#"{"source_id":101,"revision_a_id":200,"revision_b_id":201}"#;
+    let d2 = run!("compare_source_revisions", cmp_args);
+    let diffs = arr(&d2["differences"]);
+    let has = |p: &str| diffs.iter().any(|d| d["path_a"] == p);
+    assert!(!has(".printpartner-source-snapshot.json") && has(nest));
+    assert_eq!(
+        d2["counts"],
+        json!({"added":1,"changed":2,"removed":1,"renamed":1})
+    );
+
+    let src = s._directory.join("repos/101");
+    let mk_huge = |p| {
+        std::fs::File::create(src.join(p))
+            .unwrap()
+            .set_len(256 * 1024 * 1024 + 1)
+            .unwrap()
+    };
+    mk_huge("STLs/huge.stl");
+    let inv2 = run!("get_source_inventory", r#"{"source_id":101}"#);
+    let arts = arr(&inv2["artifacts"]);
+    assert_eq!(arts.len(), 6, "{inv2}");
+    let art = |k: &str| arts.iter().find(|a| a["path"] == k).unwrap();
+    let (h_art, l, r, z) = (
+        art("STLs/huge.stl"),
+        art("left/bracket.stl"),
+        art("right/bracket.stl"),
+        art("accessories.zip"),
+    );
+    assert!(h_art["sha256"].is_null() && h_art["hash_status"] == "omitted_file_too_large");
+    assert!(l["sha256"].as_str().is_some() && l["sha256"] == r["sha256"]);
+    let zip_sha = hex::encode(Sha256::digest(b"PK\x03\x04fixture-zip"));
+    assert!(
+        z["format"] == "zip"
+            && z["printable"] == false
+            && z["hash_status"] == "hashed"
+            && z["sha256"] == zip_sha
+    );
+
+    mk_huge("revisions/b/huge.stl");
+    let cmp_val: Value = serde_json::from_str(cmp_args).unwrap();
+    let (e, is_err) = json_call(&s, &h, "compare_source_revisions", cmp_val).await;
+    assert!(is_err && e["code"] == "snapshot_unavailable", "{e}");
 }

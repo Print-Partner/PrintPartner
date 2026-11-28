@@ -9,6 +9,7 @@ import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import { BambuConnectHandoff } from "./BambuConnectHandoff";
 import { BuildTabs, type WorkspaceContext } from "./BuildWorkspace";
 import { ExportActions } from "./ExportActions";
+import { ManagedPlatesHandoff } from "./ManagedPlatesHandoff";
 import { SendRowActions } from "./SendRowActions";
 import { SendSheet, type SendOutcome } from "./SendSheet";
 import { buildSends, sendPrintersQuery, type SendPrinter } from "./sends";
@@ -139,6 +140,7 @@ export function BuildProduction() {
           <>
             <BuildTabs id={id} />
             <ExportActions build={id} />
+            <ManagedPlatesHandoff key={`plates-${id}`} build={id} />
             <BambuConnectHandoff key={id} build={id} />
           </>
         }

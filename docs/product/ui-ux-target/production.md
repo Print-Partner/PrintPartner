@@ -58,6 +58,21 @@ Each send row offers actions for its state. Only Send now on an Upload and start
 - **Answers from the core:** a 4xx, including 409 `send_changed` for an answer about an earlier send, re-reads the queue and shows the problem's detail on the row. A 5xx or no answer re-reads and says Print Partner could not confirm what the core did. Nothing is repeated on its own.
 - **One write at a time:** a row's buttons are off, and say so, from the press until the queue has been read again. Offline, they say why. A row's last notice stays until its next action, so a refusal's reason is still shown after the re-read changes the row.
 
+## Managed Plates and local slicer handoff (GRE-1990)
+
+In `/builds/:id/production`, the **Managed Plates** section reads `GET /api/v2/plans/{id}/plates`
+and shows empty-plan, setup, unplaced-unit, loading, error, and ready states. For a ready
+Plate revision, **Download managed 3MF** (`GET /api/v2/plans/{id}/exports/managed-3mf?plate_revision_id=`)
+stays available regardless of local slicer availability.
+
+When `GET /api/v2/slicer-instances` is mounted (local Rust desktop), the section shows the
+local slicer picker and an explicit **Send Plate N to slicer** button per Plate (`POST
+/api/v2/plans/{id}/exports/slicer-handoff`). If `default_instance_id` is `null` or a
+previously selected instance becomes unavailable, the UI keeps the selection empty and states
+why without silently switching to another slicer. On headless servers or shared listeners
+(`404` or `403`), the section explains that local slicer handoff is desktop-only while
+keeping managed 3MF download available.
+
 ## Downloads (GRE-1534, GRE-426 part 1)
 
 At the top of the Production tab, above the sends: **Download STL pack**, with **Remaining units only**, and **Download checklist**. They call `GET /api/v2/plans/{id}/exports/stl-pack` (`?scope=remaining` when ticked) and `GET /api/v2/plans/{id}/exports/checklist`. Both answer a file, so neither is in the generated client.

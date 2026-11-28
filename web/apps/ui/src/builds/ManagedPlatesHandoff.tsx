@@ -320,12 +320,25 @@ function ManagedPlatesReady({
   });
 
   useEffect(() => {
-    if (chosenInstanceId !== undefined || !pickerQuery.data) return;
-    const initial = resolvePickerSelection(pickerQuery.data, undefined);
-    if (initial.kind === "ready") {
-      setChosenInstanceId(initial.selected?.id ?? "");
+    if (
+      chosenInstanceId !== undefined ||
+      !pickerQuery.isSuccess ||
+      !pickerQuery.isFetchedAfterMount ||
+      pickerQuery.isFetching
+    ) {
+      return;
     }
-  }, [chosenInstanceId, pickerQuery.data]);
+    const initial = resolvePickerSelection(pickerQuery.data, undefined);
+    if (initial.kind === "ready" && initial.selected) {
+      setChosenInstanceId(initial.selected.id);
+    }
+  }, [
+    chosenInstanceId,
+    pickerQuery.data,
+    pickerQuery.isFetchedAfterMount,
+    pickerQuery.isFetching,
+    pickerQuery.isSuccess,
+  ]);
 
   const download = useMutation({
     mutationFn: () => downloadCoreFile(managedArchivePath(build, workspace.plate_revision_id)),
@@ -378,6 +391,9 @@ function ManagedPlatesReady({
 
   const triggerHandoff = (ordinal: number) => {
     if (anyBusy || handoffReason !== null || !activeInstance) return;
+    if (chosenInstanceId === undefined) {
+      setChosenInstanceId(activeInstance.id);
+    }
     handoff.reset();
     handoff.mutate({ ordinal, instanceId: activeInstance.id });
   };

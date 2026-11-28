@@ -385,6 +385,103 @@ describe("Managed Plates local slicer picker and handoff", () => {
     );
   });
 
+  it("updates to a newly configured default when reopening Production with cached picker data", async () => {
+    let pickerCalls = 0;
+    let resolveReopenPicker: ((response: Response) => void) | null = null;
+    const { fetchMock, router } = setup({
+      picker: () => {
+        pickerCalls += 1;
+        if (pickerCalls === 1) {
+          return json({
+            default_instance_id: "orca",
+            instances: [
+              { id: "orca", name: "OrcaSlicer", available: true },
+              { id: "prusa", name: "PrusaSlicer", available: true },
+            ],
+          });
+        }
+        return new Promise<Response>((resolve) => {
+          resolveReopenPicker = resolve;
+        });
+      },
+    });
+
+    const firstVisit = await section();
+    const firstPicker = await firstVisit.findByLabelText<HTMLSelectElement>("Local slicer");
+    expect(firstPicker.value).toBe("orca");
+    expect(firstVisit.getByText("Configured default: OrcaSlicer.").textContent).toBe(
+      "Configured default: OrcaSlicer.",
+    );
+
+    await act(() => router.navigate("/type"));
+    expect(screen.queryByRole("region", { name: "Managed Plates" })).toBeNull();
+
+    await act(() => router.navigate("/builds/2/production"));
+    const reopened = await section();
+    const reopenedPicker = await reopened.findByLabelText<HTMLSelectElement>("Local slicer");
+    expect(reopenedPicker.value).toBe("orca");
+    expect(resolveReopenPicker).not.toBeNull();
+
+    await act(async () => {
+      resolveReopenPicker?.(
+        json({
+          default_instance_id: "prusa",
+          instances: [
+            { id: "orca", name: "OrcaSlicer", available: true },
+            { id: "prusa", name: "PrusaSlicer", available: true },
+          ],
+        }),
+      );
+    });
+
+    await waitFor(() => expect(reopenedPicker.value).toBe("prusa"));
+    expect(reopened.getByText("Configured default: PrusaSlicer.").textContent).toBe(
+      "Configured default: PrusaSlicer.",
+    );
+
+    fireEvent.click(reopened.getByRole("button", { name: "Send Plate 1 to slicer" }));
+    await waitFor(() =>
+      expect(reopened.getByRole("status").textContent).toBe(
+        "Handed off Plate 1 to PrusaSlicer as revision-4-plate-2-abc123.3mf. Open or copy it in your slicer; no print was sent.",
+      ),
+    );
+    expect(postedHandoffBodies(fetchMock)).toEqual([
+      {
+        plate_revision_id: 4,
+        plate_ordinal: 1,
+        instance_id: "prusa",
+      },
+    ]);
+  });
+
+  it("does not lock an absent default as an explicit choice, while preserving explicit blank selection", async () => {
+    let defaultId: string | null = null;
+    const { queryClient } = setup({
+      picker: () =>
+        json({
+          default_instance_id: defaultId,
+          instances: [
+            { id: "orca", name: "OrcaSlicer", available: true },
+            { id: "prusa", name: "PrusaSlicer", available: true },
+          ],
+        }),
+    });
+
+    const ui = await section();
+    const picker = await ui.findByLabelText<HTMLSelectElement>("Local slicer");
+    expect(picker.value).toBe("");
+
+    defaultId = "prusa";
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "slicer-instances"] }));
+    await waitFor(() => expect(picker.value).toBe("prusa"));
+
+    fireEvent.change(picker, { target: { value: "" } });
+    expect(picker.value).toBe("");
+
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "slicer-instances"] }));
+    await waitFor(() => expect(picker.value).toBe(""));
+  });
+
   it("clears preselected default instead of silently switching when a failed handoff refreshes to a different default", async () => {
     let refreshed = false;
     const { fetchMock } = setup({

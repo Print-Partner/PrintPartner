@@ -99,7 +99,15 @@ the operation inventory in report mode. Deferred until after cutover: the
 Windows follow-ups, Home Assistant and webhooks, profile sync, the
 reference-sharing routes, 3MF and kit-bundle exports, farm reflow, queue move,
 and Bambu beyond status-only. The owner subsequently pulled kit-bundle export
-back into the pre-cutover build (GRE-2035). Pulled forward in the November 8
+back into the pre-cutover build (GRE-2035). The gated Rust kit-bundle worker
+uses one durable job kind for both editable recipes and accepted progress. It
+publishes under `exports/kit-bundles/` and records the result only after the
+ZIP is durable. Restart removes an interrupted job's uncommitted file before
+retrying; completed files are kept. No aliases or download routes use the
+worker yet. The encoder still refuses lone UTF-16 surrogates rather than
+rewriting them; handle them losslessly before wiring the aliases.
+
+Pulled forward in the November 8
 plan: the Rust-only Docker image,
 unsigned Mac and Linux try-it builds on copied data, and a measured
 Node-versus-Rust baseline of the four operations the owner named as slow:

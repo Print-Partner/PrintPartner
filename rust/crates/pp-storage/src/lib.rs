@@ -828,7 +828,10 @@ impl WriterOwner {
         filaments::cleanup_temporary_files(lease.data_dir());
         jobs::recover(&mut connection)?;
         #[cfg(feature = "desktop_rebuild")]
-        send_queue::recover(&mut connection)?;
+        {
+            jobs::kit_bundle::recover(&connection, lease.data_dir())?;
+            send_queue::recover(&mut connection)?;
+        }
         #[cfg(feature = "desktop_rebuild")]
         let event_feed = domain_events::Feed::open(&connection)?;
         let mut idle = Vec::new();

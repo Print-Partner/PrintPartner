@@ -1,6 +1,8 @@
 #[cfg(feature = "desktop_rebuild")]
 mod checklist;
 mod filename;
+#[cfg(feature = "desktop_rebuild")]
+pub mod kit_bundle;
 mod model;
 #[cfg(feature = "desktop_rebuild")]
 mod results;

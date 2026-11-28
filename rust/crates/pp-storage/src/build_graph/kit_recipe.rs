@@ -119,11 +119,7 @@ impl ReadClient {
         self.storage
             .read("kit_recipe.read", cancelled, wait, |tx| {
                 let tenant = crate::write::authorize(tx, &credential, self.policy)?;
-                let plan = plan.get() as i64;
-                let recipe = capture(tx, tenant.id(), plan, cancelled)?;
-                let parts = parts(tx, tenant.id(), plan, cancelled)?;
-                check_cancelled(cancelled)?;
-                Ok(EditableKitRecipeCapture { recipe, parts })
+                editable(tx, tenant.id(), plan.get() as i64, cancelled)
             })?
     }
 
@@ -137,39 +133,59 @@ impl ReadClient {
         self.storage
             .read("kit_recipe.read_accepted", cancelled, wait, |tx| {
                 let tenant = crate::write::authorize(tx, &credential, self.policy)?;
-                let tenant = tenant.id();
-                let plan = plan.get() as i64;
-                let accepted = accepted_read(tx, tenant, plan, &self.repos, &mut Budget::default())
-                    .map_err(WriterFailure::from)?;
-                let basis = match accepted {
-                    AcceptedRead::Ready { snapshot } => {
-                        let mut parts = Vec::with_capacity(snapshot.parts.len());
-                        for part in snapshot.parts {
-                            check_cancelled(cancelled)?;
-                            parts.push(accepted_part(part));
-                        }
-                        Some(AcceptedKitBasis {
-                            revision_id: snapshot.revision_id,
-                            plan_version: snapshot.plan_version,
-                            parts,
-                        })
-                    }
-                    AcceptedRead::Empty { .. } => None,
-                    AcceptedRead::Missing => return Err(KitRecipeFailure::MissingPlan),
-                    AcceptedRead::CompatibilityDirty => {
-                        return Err(KitRecipeFailure::CompatibilityDirty);
-                    }
-                    AcceptedRead::Uninitialized => return Err(KitRecipeFailure::Uninitialized),
-                    AcceptedRead::IntegrityFailure { code, .. } => {
-                        return Err(KitRecipeFailure::Integrity { code });
-                    }
-                };
-                check_cancelled(cancelled)?;
-                let recipe = capture(tx, tenant, plan, cancelled)?;
-                check_cancelled(cancelled)?;
-                Ok(AcceptedKitRecipeCapture { recipe, basis })
+                accepted(tx, tenant.id(), plan.get() as i64, &self.repos, cancelled)
             })?
     }
+}
+
+pub(crate) fn editable(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    plan: i64,
+    cancelled: &AtomicBool,
+) -> Result<EditableKitRecipeCapture, KitRecipeFailure> {
+    let recipe = capture(tx, tenant, plan, cancelled)?;
+    let parts = parts(tx, tenant, plan, cancelled)?;
+    check_cancelled(cancelled)?;
+    Ok(EditableKitRecipeCapture { recipe, parts })
+}
+
+pub(crate) fn accepted(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    plan: i64,
+    repos: &std::path::Path,
+    cancelled: &AtomicBool,
+) -> Result<AcceptedKitRecipeCapture, KitRecipeFailure> {
+    let accepted = accepted_read(tx, tenant, plan, repos, &mut Budget::default())
+        .map_err(WriterFailure::from)?;
+    let basis = match accepted {
+        AcceptedRead::Ready { snapshot } => {
+            let mut parts = Vec::with_capacity(snapshot.parts.len());
+            for part in snapshot.parts {
+                check_cancelled(cancelled)?;
+                parts.push(accepted_part(part));
+            }
+            Some(AcceptedKitBasis {
+                revision_id: snapshot.revision_id,
+                plan_version: snapshot.plan_version,
+                parts,
+            })
+        }
+        AcceptedRead::Empty { .. } => None,
+        AcceptedRead::Missing => return Err(KitRecipeFailure::MissingPlan),
+        AcceptedRead::CompatibilityDirty => {
+            return Err(KitRecipeFailure::CompatibilityDirty);
+        }
+        AcceptedRead::Uninitialized => return Err(KitRecipeFailure::Uninitialized),
+        AcceptedRead::IntegrityFailure { code, .. } => {
+            return Err(KitRecipeFailure::Integrity { code });
+        }
+    };
+    check_cancelled(cancelled)?;
+    let recipe = capture(tx, tenant, plan, cancelled)?;
+    check_cancelled(cancelled)?;
+    Ok(AcceptedKitRecipeCapture { recipe, basis })
 }
 
 fn accepted_part(part: Part) -> AcceptedKitPart {

@@ -5,7 +5,7 @@ import {
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { CoreError } from "../core/client";
 import { reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
@@ -318,6 +318,14 @@ function ManagedPlatesReady({
     ...slicerPickerQuery(),
     enabled: workspace.plates.length > 0,
   });
+
+  useEffect(() => {
+    if (chosenInstanceId !== undefined || !pickerQuery.data) return;
+    const initial = resolvePickerSelection(pickerQuery.data, undefined);
+    if (initial.kind === "ready") {
+      setChosenInstanceId(initial.selected?.id ?? "");
+    }
+  }, [chosenInstanceId, pickerQuery.data]);
 
   const download = useMutation({
     mutationFn: () => downloadCoreFile(managedArchivePath(build, workspace.plate_revision_id)),

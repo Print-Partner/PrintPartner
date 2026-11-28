@@ -385,6 +385,95 @@ describe("Managed Plates local slicer picker and handoff", () => {
     );
   });
 
+  it("clears preselected default instead of silently switching when a failed handoff refreshes to a different default", async () => {
+    let refreshed = false;
+    const { fetchMock } = setup({
+      picker: () =>
+        json(
+          refreshed
+            ? {
+                default_instance_id: "prusa",
+                instances: [
+                  { id: "orca", name: "OrcaSlicer", available: false },
+                  { id: "prusa", name: "PrusaSlicer", available: true },
+                ],
+              }
+            : {
+                default_instance_id: "orca",
+                instances: [
+                  { id: "orca", name: "OrcaSlicer", available: true },
+                  { id: "prusa", name: "PrusaSlicer", available: true },
+                ],
+              },
+        ),
+      handoff: (body) => {
+        const instanceId =
+          typeof body === "object" &&
+          body !== null &&
+          "instance_id" in body &&
+          typeof body.instance_id === "string"
+            ? body.instance_id
+            : null;
+        if (instanceId === "orca") {
+          refreshed = true;
+          return problem(503, "slicer_instance_unavailable", "OrcaSlicer inbox is unavailable");
+        }
+        return json({
+          instance_id: instanceId,
+          filename: "revision-4-plate-1-deadbeef.3mf",
+          already_delivered: false,
+        });
+      },
+    });
+    const ui = await section();
+    const picker = await ui.findByLabelText<HTMLSelectElement>("Local slicer");
+    expect(picker.value).toBe("orca");
+
+    const sendPlate1 = ui.getByRole("button", { name: "Send Plate 1 to slicer" });
+    fireEvent.click(sendPlate1);
+
+    expect((await ui.findByRole("alert")).textContent).toBe("OrcaSlicer inbox is unavailable");
+    await waitFor(() => expect(picker.value).toBe(""));
+    expect(
+      ui.getByText(/Your previously selected slicer is no longer available/).textContent,
+    ).toBe(
+      "Your previously selected slicer is no longer available. Choose an available local slicer, or use Download managed 3MF.",
+    );
+    expect(sendPlate1.getAttribute("aria-disabled")).toBe("true");
+    expect(describedByText(sendPlate1)).toBe("Choose an available local slicer first.");
+
+    fireEvent.click(sendPlate1);
+    expect(postedHandoffBodies(fetchMock)).toEqual([
+      {
+        plate_revision_id: 4,
+        plate_ordinal: 1,
+        instance_id: "orca",
+      },
+    ]);
+
+    fireEvent.change(picker, { target: { value: "prusa" } });
+    expect(sendPlate1.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(sendPlate1);
+
+    await waitFor(() =>
+      expect(ui.getByRole("status").textContent).toBe(
+        "Handed off Plate 1 to PrusaSlicer as revision-4-plate-1-deadbeef.3mf. Open or copy it in your slicer; no print was sent.",
+      ),
+    );
+    expect(postedHandoffBodies(fetchMock)).toEqual([
+      {
+        plate_revision_id: 4,
+        plate_ordinal: 1,
+        instance_id: "orca",
+      },
+      {
+        plate_revision_id: 4,
+        plate_ordinal: 1,
+        instance_id: "prusa",
+      },
+    ]);
+  });
+
   it("reports handoff refusals and refreshes plates or picker when state changed", async () => {
     let platesRevision = 4;
     let pickerRefreshed = false;

@@ -45,7 +45,7 @@ pub(super) async fn session(server: &McpServer, bearer: &str) -> Vec<(String, St
     headers
 }
 
-fn pairs(headers: &[(String, String)]) -> Vec<(&str, &str)> {
+pub(super) fn pairs(headers: &[(String, String)]) -> Vec<(&str, &str)> {
     headers
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))

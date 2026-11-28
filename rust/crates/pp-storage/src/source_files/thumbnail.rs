@@ -61,7 +61,55 @@ pub struct SourceThumbnail {
     pub png: Vec<u8>,
 }
 
+/// Errors from reading one STL file in a Source's current revision.
+#[derive(Debug, thiserror::Error)]
+pub enum StlReadError {
+    #[error("Source is not synchronized")]
+    NotSynchronized,
+    #[error("STL path not found")]
+    FileNotFound,
+    #[error("STL exceeds byte limit")]
+    TooLarge,
+    #[error(transparent)]
+    Writer(#[from] crate::WriterFailure),
+}
+
 impl SourceFilesClient {
+    /// Reads an STL file's bytes from `source_id`'s current revision without
+    /// following symlinks or reading past `max_bytes`.
+    pub fn read_stl_bytes(
+        &self,
+        credential: Credential,
+        source_id: i64,
+        path: &str,
+        max_bytes: usize,
+        cancelled: &AtomicBool,
+        wait: Duration,
+    ) -> Result<Vec<u8>, StlReadError> {
+        if !self.requestable(path) {
+            return Err(StlReadError::FileNotFound);
+        }
+        let root = match self.snapshot("source_files.stl", &credential, source_id, cancelled, wait)
+        {
+            Ok(Some((_, root))) => root,
+            Ok(None) => return Err(StlReadError::NotSynchronized),
+            Err(SourceFilesError::NotFound | SourceFilesError::SnapshotUnavailable) => {
+                return Err(StlReadError::NotSynchronized);
+            }
+            Err(SourceFilesError::Writer(failure)) => return Err(StlReadError::Writer(failure)),
+            Err(
+                SourceFilesError::FileNotFound
+                | SourceFilesError::TooManyFiles
+                | SourceFilesError::Unrenderable,
+            ) => return Err(StlReadError::FileNotFound),
+        };
+        let file = stl_file(&root, path).map_err(|_| StlReadError::FileNotFound)?;
+        read_stl(&file, max_bytes).map_err(|error| match error {
+            SourceFilesError::Unrenderable => StlReadError::TooLarge,
+            _ => StlReadError::FileNotFound,
+        })
+    }
+
     /// The 256 x 256 PNG of the STL at `path` in Source `source_id`'s
     /// current revision.
     pub fn thumbnail(

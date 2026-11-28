@@ -506,18 +506,22 @@ fn read_router_with_updates(
         // ast-grep-ignore: no-writer-family-literal -- Observe existing thumbnails without writing them.
         Some(data.join("thumbs")),
     )?;
+    let (sources_client, jobs_client) = {
+        let guard = owner
+            .lock()
+            .map_err(|_| anyhow!("rebuild owner lock poisoned"))?;
+        (guard.source_files(policy)?, guard.jobs(policy)?)
+    };
     let proposal_clients = McpClients {
         builds: builds_client,
         workflow: workflow_client,
         drafts: drafts_client,
         planning: planning_client,
         progress: checkoff_client,
-        sources: owner
-            .lock()
-            .map_err(|_| anyhow!("rebuild owner lock poisoned"))?
-            .source_files(policy)?,
+        sources: sources_client,
         accepted: accepted_client,
         filaments: filament_client,
+        jobs: jobs_client,
         web_discovery: runtime.web_discovery,
         review_observer: Some(Arc::new(review_observer)),
         farm: mcp_farm(farm_clients, runtime.farm, settings)?,
@@ -1442,6 +1446,39 @@ mod tests {
         assert_eq!(status().await, json!({"setup_required": false}));
         server.stop().await.unwrap();
         owner.shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn product_router_with_updates_and_read_router_complete_without_deadlock() {
+        let (owner, directory) = owner();
+        let owner = Arc::new(Mutex::new(owner));
+        let rebuild = DesktopRebuild::from_value(Some("1"));
+        let origin = "http://127.0.0.1:9";
+        let product = product_router_with_updates(
+            rebuild,
+            Arc::clone(&owner),
+            origin,
+            None,
+            RuntimeInputs::detached(),
+        )
+        .unwrap();
+        assert!(product.is_some());
+        drop(product);
+        let reads = read_router_with_updates(
+            rebuild,
+            Arc::clone(&owner),
+            routes(origin),
+            origin,
+            DESKTOP_TENANT,
+            None,
+            RuntimeInputs::detached(),
+        )
+        .unwrap();
+        assert!(reads.is_some());
+        drop(reads);
+        let owner = Arc::into_inner(owner).expect("routers dropped");
+        owner.into_inner().unwrap().shutdown().unwrap();
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

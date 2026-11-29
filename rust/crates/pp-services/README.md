@@ -31,6 +31,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `profile_sync` | `parse_slicer_json`, `parse_slicer_ini`, `parse_profile_file`, `resolve_inherited`, `read_profile`, `scan_root`, `locate`, `WatchRoot`, `FlatConfig`. Matches Node's JS number and property-order output. |
 | `mcp_domain` | `McpSession<P: DomainPort>` (`list_tools`, `call_tool`, `list_prompts`, `get_prompt`, `pending_ids`), `DomainPort`, `UnportedDomain`, `server_info`, `list_custom_filaments`. The catalog is `src/mcp_domain/catalog.json`. |
 | `kit` (`desktop_rebuild`) | `parse_kit_bundle`, `build_editable_kit_bundle`, `build_accepted_kit_bundle`, `kit_json_text`, `kit_bundle_zip`, `source_refs::collect_kit_bundle_source_refs`. |
+| `notifications` (`desktop_rebuild`) | Outbound notification validation, signing, redaction, and `digest` (opt-in `DigestConfig` disabled by default, window deduplication, PII/path/secret scrubbing, bounded Discord webhook batches). |
 
 `pp-api` uses `mcp_domain` behind its own `desktop_rebuild` feature. No binaries.
 
@@ -75,6 +76,8 @@ routing are separate slices.
 - `tests/native_discovery.rs`: profile and bundle discovery on `tests/fixtures/discovery/{present,absent,unsupported}`; most cases are Unix-only.
 - `tests/mcp_dispatch_parity.rs`: replays `fixtures/parity/mcp-proposals/*.json` and diffs `tools/list` against `web/apps/server/fixtures/mcp/tools-inventory.json`.
 - `tests/kit_bundle_golden.rs` (`desktop_rebuild`): replays `fixtures/parity/kit-bundle`. Regenerate with `node fixtures/parity/kit-bundle/generate.mjs`.
+- `tests/ticket_t_60_notifications.rs` (`desktop_rebuild`): outbound notification policy, signing, redaction, and single-attempt outcome classification.
+- `tests/ticket_gre_1959_discord_digest.rs` (`desktop_rebuild`): opt-in Discord digest filtering, window grouping/dedup, redaction, bounds, and fake transport delivery.
 - Unit tests in `src/discovery.rs`, `src/profile_sync.rs`, `src/sync/github_url.rs` and `src/kit/js.rs`.
 
 Fixture paths under `fixtures/` are at the repo root. No `pp-testkit` dev-dependency.

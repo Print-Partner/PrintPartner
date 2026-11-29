@@ -190,6 +190,12 @@ problem_codes! {
     DirectPackingConflict = "direct_packing_conflict";
     ArtifactGeometryMismatch = "artifact_geometry_mismatch";
     SourceFilesUnavailable = "source_files_unavailable";
+    InvalidNotification = "invalid_notification";
+    NotificationWebhookNotFound = "notification_webhook_not_found";
+    NotificationWebhookLimit = "notification_webhook_limit";
+    NotificationDeliveryNotFound = "notification_delivery_not_found";
+    NotificationDeliveryState = "notification_delivery_state";
+    NotificationUnreadable = "notification_unreadable";
 }
 
 impl ProblemType {

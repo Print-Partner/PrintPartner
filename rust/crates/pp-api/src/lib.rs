@@ -96,6 +96,8 @@ pub mod modules;
 #[cfg(feature = "desktop_rebuild")]
 mod multipart_form;
 #[cfg(feature = "desktop_rebuild")]
+pub mod notifications;
+#[cfg(feature = "desktop_rebuild")]
 pub mod planning;
 #[cfg(feature = "desktop_rebuild")]
 pub mod plates;

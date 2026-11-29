@@ -11,6 +11,7 @@
 
 pub mod addon;
 mod custom_filaments;
+pub mod interaction_graph;
 
 pub use custom_filaments::list as list_custom_filaments;
 

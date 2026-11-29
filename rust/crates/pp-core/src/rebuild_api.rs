@@ -17,6 +17,7 @@ use pp_api::{
     jobs::{JobsHttpConfig, jobs_router as api_jobs_router},
     mcp::{McpClients, McpFarm, McpHttpConfig, product_proposal_routes},
     modules::modules_router,
+    notifications::notifications_router,
     planning::planning_router,
     plates::plates_router,
     printers::printers_router,
@@ -359,8 +360,8 @@ fn settings_routes(
 }
 
 /// The Settings screen's routes outside `/settings`: the Module switches,
-/// the integration writes, the printer routes and the Spoolman deduction
-/// list, from the same owner.
+/// the integration writes, the printer routes, the Spoolman deduction
+/// list, and the outbound notification routes, from the same owner.
 fn setup_routes(
     owner: &Mutex<WriterOwner>,
     policy: AuthPolicy,
@@ -378,10 +379,16 @@ fn setup_routes(
         guard.spoolman_deductions(policy)?,
         Arc::new(crate::spoolman::SpoolmanInventory::new()?),
     );
+    let notifications = notifications_router(
+        config.clone(),
+        guard.notifications(policy)?,
+        Arc::new(crate::notifications::CheckedNotificationTransport::new()?),
+    );
     Ok(modules_router(config, features)
         .merge(integrations)
         .merge(printers)
-        .merge(deductions))
+        .merge(deductions)
+        .merge(notifications))
 }
 
 /// Library's file list of a Source's current revision.

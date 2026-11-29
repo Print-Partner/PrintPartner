@@ -72,6 +72,9 @@ pub mod send_worker;
 mod sync_worker;
 
 #[cfg(feature = "desktop_rebuild")]
+pub mod notifications;
+
+#[cfg(feature = "desktop_rebuild")]
 pub mod source_acquisition;
 
 #[cfg(feature = "desktop_rebuild")]
@@ -294,6 +297,12 @@ enum Backend {
         ),
         /// Spoolman deduction sends, stopped the same way as sends.
         deductions: (
+            Arc<std::sync::atomic::AtomicBool>,
+            Arc<tokio::sync::Notify>,
+            tokio::task::JoinHandle<()>,
+        ),
+        /// Outbound notification deliveries, stopped the same way as sends.
+        notifications: (
             Arc<std::sync::atomic::AtomicBool>,
             Arc<tokio::sync::Notify>,
             tokio::task::JoinHandle<()>,
@@ -620,6 +629,11 @@ async fn start_rust_resources(
         rebuild_api::desktop_policy(),
         github::GithubTransport::new()?,
     )?;
+    let notification_worker = notifications::NotificationWorker::new(
+        &writer,
+        rebuild_api::desktop_policy(),
+        notifications::CheckedNotificationTransport::new()?,
+    )?;
     let status_routes = printer_status::StatusRoutes::new(&writer, &origin, send_worker.waker())?;
     let writer = Arc::new(std::sync::Mutex::new(writer));
     let (imports, uploads) = start_imports(&writer, &origin).await?;
@@ -675,6 +689,12 @@ async fn start_rust_resources(
         deduction_worker.waker(),
         deduction_worker.spawn(stop_deductions),
     );
+    let stop_notifications = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let notification_handle = (
+        Arc::clone(&stop_notifications),
+        notification_worker.waker(),
+        notification_worker.spawn(stop_notifications),
+    );
     Ok(Resources {
         owners,
         origin_change,
@@ -686,6 +706,7 @@ async fn start_rust_resources(
             sends,
             syncs,
             deductions,
+            notifications: notification_handle,
             imports,
         },
         gate: ShutdownGate::new(),
@@ -1035,15 +1056,30 @@ async fn stop_resources(
             sends,
             syncs,
             deductions,
+            notifications,
             imports,
         } => {
             status.send_replace(RustStatus::Stopping);
-            let receipt = stop_rust(gateway, gate, writer, sends, syncs, deductions, imports).await;
+            let receipt = stop_rust(
+                gateway,
+                gate,
+                writer,
+                [sends, syncs, deductions, notifications],
+                imports,
+            )
+            .await;
             status.send_replace(RustStatus::Stopped);
             (receipt, None)
         }
     }
 }
+
+#[cfg(feature = "desktop_rebuild")]
+type RustWorkerHandle = (
+    Arc<std::sync::atomic::AtomicBool>,
+    Arc<tokio::sync::Notify>,
+    tokio::task::JoinHandle<()>,
+);
 
 /// No child to reap, so `compat_reaped` holds trivially. Storage is released
 /// by shutting the writer down once the gateway has dropped its routes.
@@ -1052,31 +1088,17 @@ async fn stop_rust(
     gateway: Gateway,
     gate: ShutdownGate,
     writer: Arc<std::sync::Mutex<pp_storage::WriterOwner>>,
-    (stop_sends, wake, sends): (
-        Arc<std::sync::atomic::AtomicBool>,
-        Arc<tokio::sync::Notify>,
-        tokio::task::JoinHandle<()>,
-    ),
-    (stop_syncs, sync_wake, syncs): (
-        Arc<std::sync::atomic::AtomicBool>,
-        Arc<tokio::sync::Notify>,
-        tokio::task::JoinHandle<()>,
-    ),
-    (stop_deductions, deduction_wake, deductions): (
-        Arc<std::sync::atomic::AtomicBool>,
-        Arc<tokio::sync::Notify>,
-        tokio::task::JoinHandle<()>,
-    ),
+    workers: [RustWorkerHandle; 4],
     imports: Arc<source_acquisition::SourceAcquisitions>,
 ) -> ShutdownReceipt {
-    // No new upload, sync or deduction send starts from here; one in flight
-    // may finish below.
-    stop_sends.store(true, std::sync::atomic::Ordering::Release);
-    stop_syncs.store(true, std::sync::atomic::Ordering::Release);
-    stop_deductions.store(true, std::sync::atomic::Ordering::Release);
-    wake.notify_one();
-    sync_wake.notify_one();
-    deduction_wake.notify_one();
+    // No new upload, sync, deduction or notification send starts from here;
+    // one in flight may finish below.
+    let mut handles = Vec::with_capacity(4);
+    for (stop, wake, handle) in workers {
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        wake.notify_one();
+        handles.push(handle);
+    }
     // Source uploads close and their workers stop, within the same bound as
     // the gateway drain; an upload still streaming is discarded, and an
     // admitted import resumes at the next start.
@@ -1096,20 +1118,11 @@ async fn stop_rust(
     let gateway_stopped = gateway.stop().await.is_ok();
     // An upload in flight finishes; one still running at the bound is
     // dropped, and startup recovery marks it for reconciliation.
-    let abort = sends.abort_handle();
-    if tokio::time::timeout(MUTATION_DRAIN, sends).await.is_err() {
-        abort.abort();
-    }
-    let abort = syncs.abort_handle();
-    if tokio::time::timeout(MUTATION_DRAIN, syncs).await.is_err() {
-        abort.abort();
-    }
-    let abort = deductions.abort_handle();
-    if tokio::time::timeout(MUTATION_DRAIN, deductions)
-        .await
-        .is_err()
-    {
-        abort.abort();
+    for handle in handles {
+        let abort = handle.abort_handle();
+        if tokio::time::timeout(MUTATION_DRAIN, handle).await.is_err() {
+            abort.abort();
+        }
     }
     let mut receipt = ShutdownReceipt::drained(tracked_idle, gateway_idle, None, gateway_stopped);
     receipt.compat_reaped = true;

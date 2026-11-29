@@ -690,6 +690,12 @@ optimistic compare-and-swap on `expected_revision` and boundary size/entry caps
 presets, `64`-byte `[a-zA-Z0-9._-]` IDs) plus cross-reference validation.
 
 When no row exists for `tenant_id`, reads return the embedded shipped default
-with `revision = 0` and `is_default = true`. `ReadClient::plan_history` and
-`BuildGraphClient::mcp_addon_documents` read `kit_catalogs` first before
-falling back.
+with `revision = 0` and `is_default = true`. `ReadClient::plan_history`,
+`BuildGraphClient::mcp_addon_documents`, and
+`BuildGraphClient::apply_stack_preset` read `kit_catalogs` first before falling
+back (`GRE-2065`, `GRE-2069`). `apply_stack_preset` observes projected option
+groups outside the writer lock, refuses missing bases or invalid/over-limit
+default selections with zero writes, and commits source ref updates, base and
+`pick_one` addon layer replacements, `kit_manifest_<id>` selections and
+`suggested_excludes`, `config_modified_at`, and optional `plan_decisions`
+entries in one transaction.

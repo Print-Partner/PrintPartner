@@ -22,6 +22,11 @@ pub mod header;
 pub use header::{ArchiveRefusal, BuildPatch, SpecialRequest};
 pub mod variants;
 pub use variants::{VariantCommand, VariantOutcome};
+pub mod stack_preset;
+pub use stack_preset::{
+    AppliedPresetDecision, ApplyStackPresetOutcome, ApplyStackPresetRequest, BaseGitRef,
+    StackPresetError, resolve_stack_preset_id, stack_preset_base_ref,
+};
 mod decisions;
 pub mod mcp;
 pub use decisions::DecisionOutcome;
@@ -364,7 +369,7 @@ fn source_name(tx: &Transaction<'_>, tenant: &str, source: i64) -> Result<Option
     .map_err(Into::into)
 }
 
-fn duplicate_source(
+pub(super) fn duplicate_source(
     tx: &Transaction<'_>,
     tenant: &str,
     build: i64,
@@ -407,7 +412,12 @@ pub(crate) fn layers(
     Ok(layers)
 }
 
-fn mark_modified(tx: &Transaction<'_>, tenant: &str, build: i64, now: &str) -> Result<()> {
+pub(super) fn mark_modified(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    build: i64,
+    now: &str,
+) -> Result<()> {
     ensure!(
         tx.execute(
             "UPDATE build_profiles SET config_modified_at=?1 WHERE tenant_id=?2 AND id=?3",

@@ -540,7 +540,7 @@ fn write_catalog(
     Ok(StoredKitCatalog::row(next, Some(now), catalog))
 }
 
-fn read_row_opt(
+pub(crate) fn read_row_opt(
     tx: &Transaction<'_>,
     tenant: &str,
 ) -> Result<Option<StoredKitCatalog>, KitCatalogError> {

@@ -16,4 +16,5 @@ pub mod native_slicers;
 #[cfg(feature = "desktop_rebuild")]
 pub mod notifications;
 pub mod profile_sync;
+pub mod reference_sharing;
 pub mod sync;

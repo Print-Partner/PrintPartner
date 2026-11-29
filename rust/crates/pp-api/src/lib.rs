@@ -88,6 +88,8 @@ pub mod integrations;
 #[cfg(feature = "desktop_rebuild")]
 pub mod jobs;
 #[cfg(feature = "desktop_rebuild")]
+pub mod kit_catalog;
+#[cfg(feature = "desktop_rebuild")]
 mod loopback;
 #[cfg(feature = "desktop_rebuild")]
 pub mod mcp;

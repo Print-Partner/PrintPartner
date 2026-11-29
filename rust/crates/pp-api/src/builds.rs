@@ -4,6 +4,7 @@ mod features;
 mod header;
 mod http;
 mod manifest_options;
+pub mod stack_preset;
 mod variants;
 
 pub use header::DuplicateBuildRequest;

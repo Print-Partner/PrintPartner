@@ -196,6 +196,19 @@ problem_codes! {
     NotificationDeliveryNotFound = "notification_delivery_not_found";
     NotificationDeliveryState = "notification_delivery_state";
     NotificationUnreadable = "notification_unreadable";
+    // Writable kit catalog (`/api/v2/kit-catalog*`).
+    InvalidKitCatalog = "invalid_kit_catalog";
+    KitCatalogChanged = "kit_catalog_changed";
+    KitCatalogTooLarge = "kit_catalog_too_large";
+    KitCatalogUnreadable = "kit_catalog_unreadable";
+    // Stack preset application (`POST /api/v2/plans/{id}/apply-stack-preset`).
+    InvalidStackPreset = "invalid_stack_preset";
+    StackPresetNotFound = "stack_preset_not_found";
+    BuildNotFound = "build_not_found";
+    StackPresetBaseSourceMissing = "stack_preset_base_source_missing";
+    StackPresetDuplicateAttachment = "stack_preset_duplicate_attachment";
+    StaleObservation = "stale_observation";
+    SourceObservationFailed = "source_observation_failed";
 }
 
 impl ProblemType {

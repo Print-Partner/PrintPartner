@@ -11,5 +11,7 @@ pub mod guide;
 pub mod kit;
 pub mod mcp_domain;
 pub mod native_slicers;
+#[cfg(feature = "desktop_rebuild")]
+pub mod notifications;
 pub mod profile_sync;
 pub mod sync;

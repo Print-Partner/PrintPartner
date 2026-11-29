@@ -1,5 +1,7 @@
 //! Move deferred until after #171.
 
+#[cfg(feature = "desktop_rebuild")]
+pub mod build_analysis;
 pub mod build_url;
 pub mod catalog;
 #[cfg(feature = "desktop_rebuild")]

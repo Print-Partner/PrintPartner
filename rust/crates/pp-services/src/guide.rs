@@ -54,6 +54,20 @@ pub struct Extract {
     notes: [&'static str; 1],
 }
 
+impl Extract {
+    pub fn required_addons(&self) -> &[String] {
+        &self.required_addons
+    }
+
+    pub fn replacements(&self) -> &[String] {
+        &self.replacements
+    }
+
+    pub fn open_questions(&self) -> &[&'static str] {
+        &self.open_questions
+    }
+}
+
 #[derive(Serialize)]
 struct Link {
     url: String,

@@ -1,9 +1,10 @@
 //! Node's addon replacement warnings over captured domain-pack documents.
+use super::interaction_graph::replacements_when_adding;
 use serde_json::{Value, json};
-fn trim(s: &str) -> &str {
+pub(crate) fn trim(s: &str) -> &str {
     s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
 }
-fn list(v: &Value) -> Vec<String> {
+pub(crate) fn list(v: &Value) -> Vec<String> {
     v.as_array()
         .into_iter()
         .flatten()
@@ -49,7 +50,7 @@ fn prose_parts(line: &str) -> Vec<(String, Option<String>)> {
         .map(|m| (line[m.range()].to_owned(), None))
         .collect()
 }
-fn parts(row: &Value) -> Vec<(String, Option<String>)> {
+pub(crate) fn parts(row: &Value) -> Vec<(String, Option<String>)> {
     let mut out = Vec::new();
     for part in row["replaces_parts"].as_array().into_iter().flatten() {
         if let Some(line) = part.as_str() {
@@ -81,7 +82,7 @@ fn parts(row: &Value) -> Vec<(String, Option<String>)> {
     }
     out
 }
-fn unique(items: impl IntoIterator<Item = String>) -> Vec<String> {
+pub(crate) fn unique(items: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut out = Vec::new();
     for item in items {
         if !out.contains(&item) {
@@ -90,20 +91,27 @@ fn unique(items: impl IntoIterator<Item = String>) -> Vec<String> {
     }
     out
 }
-struct Source {
-    name: String,
-    conflicts: Vec<String>,
-    slots: Vec<String>,
-    not_for: Vec<String>,
-    parts: Vec<(String, Option<String>)>,
+pub(crate) struct Source {
+    pub(crate) name: String,
+    pub(crate) raw_conflicts: Vec<String>,
+    pub(crate) conflicts: Vec<String>,
+    pub(crate) slots: Vec<String>,
+    pub(crate) not_for: Vec<String>,
+    pub(crate) parts: Vec<(String, Option<String>)>,
+    pub(crate) replaces: Vec<String>,
+    pub(crate) kind: Option<String>,
+    pub(crate) attaches_to_bases: Vec<String>,
+    pub(crate) catalog_category: Option<String>,
+    pub(crate) catalog_slot: Option<String>,
 }
 fn source_name(row: &Value) -> Option<&str> {
     row["source_name"]
         .as_str()
         .or_else(|| row["name"].as_str())
         .map(trim)
+        .filter(|s| !s.is_empty())
 }
-fn explain(name: &str, docs: &Value) -> Option<Source> {
+pub(crate) fn explain(name: &str, docs: &Value) -> Option<Source> {
     let rows = docs["sources"].as_array();
     let row = rows
         .into_iter()
@@ -133,10 +141,12 @@ fn explain(name: &str, docs: &Value) -> Option<Source> {
     if row.is_none() && category.is_none() {
         return None;
     }
+    let has_row = row.is_some();
     let empty = Value::Null;
     let row = row.unwrap_or(&empty);
     conflicts.extend(list(&row["conflicts_with"]));
     conflicts.extend(list(&row["conflicts"]));
+    let raw_conflicts = unique(conflicts.clone());
     slots.extend(list(
         row.get("replaces_slots")
             .filter(|v| !v.is_null())
@@ -171,7 +181,7 @@ fn explain(name: &str, docs: &Value) -> Option<Source> {
             slots.push("power_inlet".into());
         }
     }
-    if let Some((id, cat)) = category {
+    let (catalog_category, catalog_slot) = if let Some((id, cat)) = category {
         conflicts.extend(
             cat["sources"]
                 .as_array()
@@ -181,101 +191,57 @@ fn explain(name: &str, docs: &Value) -> Option<Source> {
                 .filter(|s| *s != resolved)
                 .map(str::to_owned),
         );
-        slots.push(
-            docs["catalog"]["addon_categories"][id]["replaces_slot"]
-                .as_str()
-                .unwrap_or(id)
-                .into(),
-        );
-    }
-    let parts = parts(row);
-    Some(Source {
-        name: resolved.into(),
-        conflicts: unique(conflicts),
-        slots: unique(slots),
-        not_for: list(&row["not_for"]),
-        parts,
-    })
-}
-pub fn check(name: &str, layers: &[String], docs: &Value) -> Value {
-    let mut warnings = Vec::new();
-    let mut excludes = Vec::new();
-    let mut conflicts = Vec::new();
-    if let Some(addon) = explain(name, docs) {
-        let layers = unique(
-            layers
-                .iter()
-                .map(|s| trim(s).to_owned())
-                .filter(|s| !s.is_empty()),
-        );
-        for peer in &addon.conflicts {
-            if layers
-                .iter()
-                .any(|l| l.to_lowercase() == peer.to_lowercase())
-            {
-                warnings.push(json!({"severity":"warning","code":"compat_conflict","message":format!("\"{}\" conflicts with \"{peer}\" (pick one).",addon.name),"sources":[addon.name,peer]}));
-                conflicts.push(json!({"a":addon.name,"b":peer,"reason":"conflicts_with"}));
-            }
-        }
-        for slot in &addon.slots {
-            let holders: Vec<_> = layers
-                .iter()
-                .filter_map(|l| explain(l, docs))
-                .filter(|s| {
-                    s.slots.contains(slot) && s.name.to_lowercase() != addon.name.to_lowercase()
-                })
-                .map(|s| s.name)
-                .collect();
-            if !holders.is_empty() {
-                let mut sources = vec![addon.name.clone()];
-                sources.extend(holders.clone());
-                warnings.push(json!({"severity":"warning","code":"compat_slot","message":format!("Slot \"{slot}\" already occupied by {}; adding {} may require removing them.",holders.join(", "),addon.name),"sources":sources,"slot":slot}));
-                for holder in holders {
-                    conflicts
-                        .push(json!({"a":addon.name,"b":holder,"reason":format!("slot:{slot}")}));
-                }
-            }
-        }
-        for base in &addon.not_for {
-            if let Some(hit) = layers.iter().find(|l| {
-                l.to_lowercase() == base.to_lowercase()
-                    || base.to_lowercase().contains(&l.to_lowercase())
-            }) {
-                warnings.push(json!({"severity":"warning","code":"compat_not_for","message":format!("\"{}\" is marked not_for {base} (plan has {hit}).",addon.name),"sources":[addon.name,hit]}));
-            }
-        }
-        for (from, to) in addon.parts {
-            let clean = from.replace('\\', "/");
-            let hint = clean.rsplit('/').next().unwrap_or_default().to_lowercase();
-            if !hint.is_empty() && !excludes.contains(&hint) {
-                excludes.push(hint);
-            }
-            let message = if let Some(to) = to.filter(|s| !s.is_empty()) {
-                format!("{} suggests replacing {from} → {to}", addon.name)
-            } else {
-                format!("{} suggests excluding/replacing {from}", addon.name)
-            };
-            warnings.push(json!({"severity":"info","code":"compat_replace_part","message":message,"sources":[addon.name]}));
-        }
-        for row in docs["merge_conflicts"]["conflicts"]
+        let slot = docs["catalog"]["addon_categories"][id]["replaces_slot"]
+            .as_str()
+            .unwrap_or(id)
+            .to_owned();
+        slots.push(slot.clone());
+        (Some(id.clone()), Some(slot))
+    } else {
+        (None, None)
+    };
+    let attaches_to_bases = unique(
+        row.get("attaches_to")
+            .filter(|v| !v.is_null())
+            .unwrap_or(&row["attaches_to_bases"])
             .as_array()
             .into_iter()
             .flatten()
-        {
-            let id = row["slug_or_path"]
-                .as_str()
-                .or_else(|| row["id"].as_str())
-                .or_else(|| row["paths"][0].as_str())
-                .unwrap_or("?");
-            let sources = list(row.get("sources").unwrap_or(&row["stacks"]));
-            let resolution = row["resolution"].as_str().unwrap_or_default();
-            let hay = format!("{id} {} {resolution}", sources.join(" ")).to_lowercase();
-            if hay.contains(&addon.name.to_lowercase()) && !layers.is_empty() {
-                warnings.push(json!({"severity":"info","code":"merge_conflict_curated","message":format!("{id}: {}",resolution.chars().take(160).collect::<String>()),"sources":[addon.name],"conflict_id":id}));
-            }
-        }
-    }
-    json!({"warnings":warnings,"suggested_excludes":excludes,"conflicts":conflicts})
+            .filter_map(|v| {
+                if v.is_string() {
+                    Some(super::js_string(v))
+                } else {
+                    v.get("base").filter(|x| !x.is_null()).map(super::js_string)
+                }
+            })
+            .map(|s| trim(&s).to_owned())
+            .filter(|s| !s.is_empty())
+            .chain(list(&row["attaches_to_bases"])),
+    );
+    let kind = has_row
+        .then(|| {
+            row.get("kind")
+                .filter(|v| !v.is_null())
+                .map(|v| trim(&super::js_string(v)).to_owned())
+        })
+        .flatten();
+    Some(Source {
+        name: resolved.into(),
+        raw_conflicts,
+        conflicts: unique(conflicts),
+        slots: unique(slots),
+        not_for: list(&row["not_for"]),
+        parts: parts(row),
+        replaces: list(&row["replaces"]),
+        kind,
+        attaches_to_bases,
+        catalog_category,
+        catalog_slot,
+    })
+}
+pub fn check(name: &str, layers: &[String], docs: &Value) -> Value {
+    serde_json::to_value(replacements_when_adding(name, layers, docs))
+        .unwrap_or_else(|_| json!({"warnings":[],"suggested_excludes":[],"conflicts":[]}))
 }
 #[test]
 fn addon_compatibility_preserves_node_aliases_and_category_order() {

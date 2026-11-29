@@ -448,5 +448,4 @@ impl StlInventory for Inventory {
 }
 
 mod mcp_documents;
-pub(crate) use mcp_documents::infer_stack_preset;
-pub(crate) use mcp_documents::load as mcp_documents;
+pub(crate) use mcp_documents::{load_with_catalog as mcp_documents_with_catalog, parse_yaml_value};

@@ -4,7 +4,7 @@ use super::super::yaml::{Document, Node};
 use super::*;
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
-fn yaml(bytes: &[u8]) -> Option<Value> {
+pub(crate) fn parse_yaml_value(bytes: &[u8]) -> Option<Value> {
     let flag = AtomicBool::new(false);
     let mut budget = PreparationBudget::new(&flag, Default::default()).ok()?;
     let doc = Document::parse(bytes, &mut budget).ok()?;
@@ -18,7 +18,19 @@ fn yaml(bytes: &[u8]) -> Option<Value> {
         Ok(match doc.node(id, budget)? {
             Node::Null => Value::Null,
             Node::Bool(b) => json!(b),
-            Node::Number(n) => json!(n),
+            Node::Number(n) => {
+                if n.is_finite()
+                    && n.fract() == 0.0
+                    && *n >= (i64::MIN as f64)
+                    && *n <= (i64::MAX as f64)
+                {
+                    let integer = *n as i64;
+                    if (integer as f64) == *n {
+                        return Ok(json!(integer));
+                    }
+                }
+                json!(n)
+            }
             Node::String(s) => json!(String::from_utf16_lossy(s.units())),
             Node::Sequence(ids) => Value::Array(
                 ids.iter()
@@ -36,7 +48,7 @@ fn yaml(bytes: &[u8]) -> Option<Value> {
                     })
                     .collect::<ReadResult<_>>()?,
             ),
-            Node::Alias(_) => unreachable!(),
+            Node::Alias(_) => return Err(super::super::observation::ReadFailure::InvalidDocument),
         })
     }
     value(&doc, doc.root, 0, &mut budget).ok()
@@ -55,11 +67,11 @@ fn read(path: &Path) -> Option<Value> {
     if path.extension().is_some_and(|s| s == "json") {
         serde_json::from_slice(&bytes).ok()
     } else {
-        yaml(&bytes)
+        parse_yaml_value(&bytes)
     }
 }
 fn shipped_catalog() -> Value {
-    yaml(include_bytes!(
+    parse_yaml_value(include_bytes!(
         // ast-grep-ignore: no-writer-family-literal -- Read-only addon evidence; no catalog or domain-pack writes.
         "../../../../../../web/apps/server/src/data/kit-catalog.yaml"
     ))
@@ -81,9 +93,11 @@ fn installed_catalog(data: &Path) -> Option<Value> {
     .find_map(|p| read(&data.join(p)).filter(Value::is_object))
 }
 
-pub(crate) fn load(data: &Path) -> Value {
+pub(crate) fn load_with_catalog(data: &Path, catalog_override: Option<Value>) -> Value {
     let shipped_catalog = shipped_catalog();
-    let catalog = installed_catalog(data).unwrap_or_else(|| shipped_catalog.clone());
+    let catalog = catalog_override
+        .or_else(|| installed_catalog(data))
+        .unwrap_or_else(|| shipped_catalog.clone());
     // ast-grep-ignore: no-writer-family-literal -- Read-only addon evidence; no catalog or domain-pack writes.
     let root = data.join("assistant-domain");
     let sources: Vec<_> = fs::read_dir(root.join("sources"))
@@ -94,52 +108,6 @@ pub(crate) fn load(data: &Path) -> Value {
         .filter_map(|d| read(&d.path().join("compatibility.yaml")))
         .collect();
     // ast-grep-ignore: no-writer-family-literal -- Read-only addon evidence; no catalog or domain-pack writes.
-    let conflicts=read(&root.join("_global/merge_conflicts.yaml")).unwrap_or_else(||yaml(include_bytes!("../../../../../../web/apps/server/src/data/assistant-domain/_global/merge_conflicts.yaml")).unwrap_or_default());
+    let conflicts=read(&root.join("_global/merge_conflicts.yaml")).unwrap_or_else(||parse_yaml_value(include_bytes!("../../../../../../web/apps/server/src/data/assistant-domain/_global/merge_conflicts.yaml")).unwrap_or_default());
     json!({"catalog":catalog,"default_catalog":shipped_catalog,"sources":sources,"merge_conflicts":conflicts})
-}
-
-pub(crate) fn infer_stack_preset(data: &Path, base: &str, addons: &[&str]) -> Option<String> {
-    use serde::Deserialize;
-    use std::collections::BTreeMap;
-
-    #[derive(Deserialize)]
-    struct Base {
-        source_name: Option<String>,
-    }
-    #[derive(Deserialize)]
-    struct Preset {
-        base: Option<String>,
-        #[serde(default)]
-        addon_sources: Vec<String>,
-    }
-    let catalog = installed_catalog(data).unwrap_or_else(shipped_catalog);
-    let bases: BTreeMap<String, Base> =
-        serde_json::from_value(catalog.get("bases")?.clone()).ok()?;
-    let (base_id, _) = bases
-        .iter()
-        .find(|(_, entry)| entry.source_name.as_deref() == Some(base))?;
-    let presets: BTreeMap<String, Preset> =
-        serde_json::from_value(catalog.get("stack_presets")?.clone()).ok()?;
-    let mut best = None;
-    let mut best_score = 0;
-    for (id, preset) in presets {
-        if preset.base.as_ref() != Some(base_id) {
-            continue;
-        }
-        let wanted = &preset.addon_sources;
-        let matches = wanted
-            .iter()
-            .filter(|name| addons.contains(&name.as_str()))
-            .count() as i64;
-        let extras = addons
-            .iter()
-            .filter(|addon| !wanted.iter().any(|name| name == **addon))
-            .count() as i64;
-        let score = 3 * matches - wanted.len() as i64 - extras;
-        if score > best_score {
-            best = Some(id);
-            best_score = score;
-        }
-    }
-    best
 }

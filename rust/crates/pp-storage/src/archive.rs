@@ -798,7 +798,10 @@ pub(crate) fn extract_documents(
         open_archive(archive)?,
         limits,
         (&into, destination),
-        |path| root_for(path).is_some_and(|(_, kind)| kind == RootKind::File),
+        |path| {
+            root_for(path).is_some_and(|(_, kind)| kind == RootKind::File)
+                || crate::import::kit_catalog::is_archive_document(path)
+        },
     )
 }
 

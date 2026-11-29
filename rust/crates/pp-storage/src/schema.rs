@@ -12,7 +12,7 @@ pub use working_copy::InsufficientSpace;
 pub(crate) use working_copy::sweep as sweep_preflight_leftovers;
 
 #[cfg(feature = "desktop_rebuild")]
-pub(crate) const CURRENT_VERSION: u64 = 53;
+pub(crate) const CURRENT_VERSION: u64 = 54;
 /// The newest step that writes its own `pre-schema{N}.db` copy. Every step
 /// from 38 does.
 ///
@@ -23,7 +23,7 @@ pub(crate) const CURRENT_VERSION: u64 = 53;
 /// whose run left `pre-schema38.db` to `pre-schema41.db` and no marker, so an
 /// open from 41 without a marker skips retention.
 #[cfg(feature = "desktop_rebuild")]
-pub(crate) const LAST_COPIED_STEP: u64 = 53;
+pub(crate) const LAST_COPIED_STEP: u64 = 54;
 #[cfg(feature = "desktop_rebuild")]
 const _: () = assert!(CURRENT_VERSION == LAST_COPIED_STEP);
 /// The last step a release without the run marker installs. Its interrupted
@@ -610,6 +610,8 @@ fn install_steps(
     };
     let install_notifications: fn(&Connection) -> Result<()> =
         |connection| Ok(connection.execute_batch(include_str!("notifications/schema.sql"))?);
+    let install_kit_catalogs: fn(&Connection) -> Result<()> =
+        |connection| Ok(connection.execute_batch(include_str!("kit_catalog/schema.sql"))?);
     for (step, install) in crate::uploads::SCHEMA_STEPS.into_iter().chain([
         (40, install_scan),
         (41, install_sync),
@@ -628,6 +630,7 @@ fn install_steps(
         (crate::pending_actions::SCHEMA_STEP, install_pending_actions),
         (REVISION_SPOOLMAN_COLOR_STEP, install_revision_colors),
         (crate::notifications::SCHEMA_STEP, install_notifications),
+        (crate::kit_catalog::SCHEMA_STEP, install_kit_catalogs),
     ]) {
         if version < step {
             let target = (populated && step <= LAST_COPIED_STEP)
@@ -658,7 +661,7 @@ fn install_steps(
 /// Rust-only side tables: each step's objects must match its reference SQL
 /// from that step on and be absent before it.
 #[cfg(feature = "desktop_rebuild")]
-const SIDE_SCHEMAS: [(u64, &str, &str, &str, &str); 11] = [
+const SIDE_SCHEMAS: [(u64, &str, &str, &str, &str); 12] = [
     (
         crate::domain_events::SCHEMA_STEP,
         "name LIKE 'domain_event%'",
@@ -735,6 +738,13 @@ const SIDE_SCHEMAS: [(u64, &str, &str, &str, &str); 11] = [
         include_str!("notifications/schema.sql"),
         "Unexpected notifications schema",
         "Notifications schema mismatch",
+    ),
+    (
+        crate::kit_catalog::SCHEMA_STEP,
+        "tbl_name = 'kit_catalogs'",
+        include_str!("kit_catalog/schema.sql"),
+        "Unexpected kit catalog schema",
+        "Kit catalog schema mismatch",
     ),
 ];
 

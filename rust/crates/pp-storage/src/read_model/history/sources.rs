@@ -341,30 +341,33 @@ pub fn walk_source_tree_with_limits(
     let (mut pending, mut out, mut tot) = (vec![(dir, String::new())], Vec::new(), 0u64);
     while let Some((cur, pfx)) = pending.pop() {
         let Ok(entries) = cur.entries() else { continue };
-        for os_name in entries.flatten() {
-            let Some(name) = os_name.to_str() else {
-                continue;
-            };
-            if matches!(name, ".git" | "node_modules" | ".docs-text")
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|os_name| os_name.to_str().map(str::to_owned))
+            .collect();
+        names.sort();
+        let mut subdirs = Vec::new();
+        for name in names {
+            if matches!(name.as_str(), ".git" | "node_modules" | ".docs-text")
                 || (pfx.is_empty() && name == SNAPSHOT_MANIFEST)
-                || (!hash_all && matches!(name, "derived" | "revisions"))
+                || (!hash_all && matches!(name.as_str(), "derived" | "revisions"))
             {
                 continue;
             }
-            let Ok(st) = cur.status_nofollow(name) else {
+            let Ok(st) = cur.status_nofollow(&name) else {
                 continue;
             };
             let rel = format!("{pfx}{name}");
             if st.is_dir() {
-                if let Ok(c) = cur.open_dir_nofollow(name) {
-                    pending.push((c, format!("{rel}/")));
+                if let Ok(c) = cur.open_dir_nofollow(&name) {
+                    subdirs.push((c, format!("{rel}/")));
                 }
                 continue;
             }
             if !st.is_file() || out.len() >= MAX_FILES {
                 continue;
             }
-            let Ok(mut f) = cur.open_read_nofollow(name) else {
+            let Ok(mut f) = cur.open_read_nofollow(&name) else {
                 continue;
             };
             let Ok(meta) = f.metadata() else { continue };
@@ -382,6 +385,7 @@ pub fn walk_source_tree_with_limits(
             };
             out.push((rel, meta.len(), art, sha, st_hash));
         }
+        pending.extend(subdirs.into_iter().rev());
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)

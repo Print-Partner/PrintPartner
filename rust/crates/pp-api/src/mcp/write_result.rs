@@ -97,6 +97,12 @@ pub(super) enum Code {
     PrintRemaining,
     BuildLimitReached,
     InputsChanged,
+    // source discovery & provenance
+    SourceNotSynced,
+    PathDenied,
+    BinaryFileRefused,
+    SnapshotUnavailable,
+    CategoryNotFound,
 }
 
 impl Code {
@@ -170,6 +176,11 @@ impl Code {
             Self::PrintRemaining => "print_remaining",
             Self::BuildLimitReached => "build_limit_reached",
             Self::InputsChanged => "inputs_changed",
+            Self::SourceNotSynced => "source_not_synced",
+            Self::PathDenied => "path_denied",
+            Self::BinaryFileRefused => "binary_file_refused",
+            Self::SnapshotUnavailable => "snapshot_unavailable",
+            Self::CategoryNotFound => "category_not_found",
         }
     }
 }

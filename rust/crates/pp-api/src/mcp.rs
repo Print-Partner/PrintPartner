@@ -715,6 +715,7 @@ impl ServerHandler for ProductMcp {
         plan_history_changes::describe(&mut tools);
         filament_catalog::describe(&mut tools);
         guide::describe(&mut tools);
+        source_discovery::describe(&mut tools);
         workspace_tools::describe(&mut tools);
         let mut tools: ListToolsResult = serde_json::from_value(tools).map_err(internal)?;
         tools.tools.retain(|tool| {
@@ -770,6 +771,12 @@ impl ServerHandler for ProductMcp {
                 tokio::select! {
                     () = context.ct.cancelled() => return Err(internal("Web discovery cancelled")),
                     result = web_discovery::call(name, &arguments, self.reads.web_discovery.as_deref()) => result,
+                }
+            }
+            name if source_discovery::TOOLS.contains(&name) => {
+                tokio::select! {
+                    () = context.ct.cancelled() => return Err(internal("Source discovery cancelled")),
+                    result = self.source_discovery_tool(name, &arguments, presented) => result,
                 }
             }
             name if planning_reads::TOOLS.contains(&name) => {
@@ -876,6 +883,8 @@ mod role_filament;
 #[path = "mcp/session_keys.rs"]
 mod session_keys;
 mod sliced_checkoff;
+#[path = "mcp/source_discovery.rs"]
+mod source_discovery;
 #[path = "mcp/source_roles.rs"]
 mod source_roles;
 #[path = "mcp/write_result.rs"]

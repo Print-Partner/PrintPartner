@@ -21,6 +21,7 @@
 //! entries, in the same transaction.
 
 pub mod plan;
+pub mod sources;
 
 use super::Credential;
 use crate::working_drafts::restore::snapshot_revision;

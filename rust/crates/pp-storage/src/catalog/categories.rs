@@ -68,7 +68,7 @@ fn paths(input: &[String], strict: bool) -> Result<Vec<String>> {
     }
     Ok(out)
 }
-pub(super) fn load(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<String>> {
+pub(crate) fn load(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<String>> {
     let input = get_setting(tx, tenant, "source_categories")?
         .and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok())
         .map(|v| {

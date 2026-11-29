@@ -17,6 +17,8 @@ pub(super) fn contract_routes() -> impl Iterator<Item = &'static ClientRoute> {
         .chain(std::iter::once(&pp_api::printer_host::probe::CLIENT_ROUTE))
         .chain(&pp_api::catalog::contract::CLIENT_ROUTES)
         .chain(&pp_api::send_queue::CLIENT_ROUTES)
+        .chain(&pp_api::kit_catalog::CLIENT_ROUTES)
+        .chain(&pp_api::builds::stack_preset::CLIENT_ROUTES)
 }
 
 /// Builds one sample body.
@@ -31,6 +33,10 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
             "expected_lifecycle_version": 0,
             "expected_base": {"revision_id": null, "plan_version": 0}})
     }),
+    (
+        "applyStackPreset",
+        || json!({"preset_id": "missing_contract_preset"}),
+    ),
     ("autosaveDraft", || {
         json!({"expected_base": {"revision_id": null, "plan_version": 0},
             "expected_draft": null, "remap_checkoff_links": false, "decisions": [{"kind": "set_included",
@@ -65,6 +71,10 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
         json!({"expected_snapshot_digest": "0".repeat(64),
             "decision": {"kind": "set_included", "draft_part_ids": [1], "value": true}})
     }),
+    (
+        "importKitCatalog",
+        || json!({"document": "version: 1\n", "format": "yaml"}),
+    ),
     // An unsupported kind opens no outbound connection.
     (
         "probePrinter",
@@ -103,9 +113,14 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
         || json!({"email": "second@example.com", "password": "password-1234"}),
     ),
     (
+        "replaceKitCatalog",
+        || json!({"catalog": {"version": 1, "bases": {}, "addon_categories": {}, "stack_presets": {}}}),
+    ),
+    (
         "requestPasswordReset",
         || json!({"email": "absent@example.test"}),
     ),
+    ("resetKitCatalog", || json!({})),
     // A wrong confirmation is refused before any stage is looked up.
     (
         "restoreInstallation",

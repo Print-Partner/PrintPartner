@@ -193,6 +193,25 @@ Each `PATCH` body is one typed command: `set_preferred_slicer_instance`,
 retry. The former full-record `PUT` operation was removed; clients that used it
 must send the corresponding field commands instead.
 
+### Kit catalog and stack presets (Rust-only)
+
+```text
+GET  /api/v2/kit-catalog
+PUT  /api/v2/kit-catalog
+POST /api/v2/kit-catalog/import
+POST /api/v2/kit-catalog/reset
+POST /api/v2/plans/:id/apply-stack-preset
+```
+
+Served only by the Rust core when `desktop_rebuild` is compiled and `PP_DESKTOP_REBUILD` is `1` or `true`, behind a session or API key (401 without a valid credential). Each tenant owns its own SQLite row in `kit_catalogs`; when none exists, reads return the embedded shipped default (`revision = 0`, `is_default = true`, `updated_at = null`), and Rust never writes `kit-catalog.yaml` or `kit-catalog.json` on disk.
+
+- `PUT /api/v2/kit-catalog` takes `{ "catalog": ..., "expected_revision"?: number | null }` and validates caps (`512 KiB`, 256 bases, 128 addon categories, 256 sources per category, 256 presets, 64-byte `[a-zA-Z0-9._-]` IDs) and cross-references.
+- `POST /api/v2/kit-catalog/import` takes `{ "document": string, "format"?: "json" | "yaml" | "auto", "expected_revision"?: number | null }`.
+- `POST /api/v2/kit-catalog/reset` takes `{ "expected_revision"?: number | null }` (or an empty body) and deletes the tenant row so reads return the shipped default again.
+- Optimistic revision mismatches answer `409` `kit_catalog_changed` with `current_revision`; invalid catalogs answer `400` `invalid_kit_catalog`; catalogs over `512 KiB` answer `413` `kit_catalog_too_large`.
+
+`POST /api/v2/plans/:id/apply-stack-preset` takes `{ "preset_id": string, "suggested_excludes"?: string[] }`, reads the tenant's SQLite kit catalog, validates projected option groups before any write, and atomically updates the base Source git ref (`base_tag` / `base_branch`), base and `pick_one` addon layers, `kit_manifest_<id>` selections and `suggested_excludes`, and `config_modified_at`. Missing builds answer `404` `build_not_found`, unknown presets answer `404` `stack_preset_not_found`, missing base Sources answer `409` `stack_preset_base_source_missing`, duplicate attachments answer `409` `stack_preset_duplicate_attachment`, and invalid default selections answer `400` `invalid_stack_preset`.
+
 ### Checkoff
 
 ```text

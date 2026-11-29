@@ -15,6 +15,7 @@ use pp_api::{
     history::history_router,
     integrations::integrations_router,
     jobs::{JobsHttpConfig, jobs_router as api_jobs_router},
+    kit_catalog::kit_catalog_router,
     mcp::{McpClients, McpFarm, McpHttpConfig, product_proposal_routes},
     modules::modules_router,
     notifications::notifications_router,
@@ -436,6 +437,7 @@ fn read_router_with_updates(
         (checkoff_client, settings),
         plates_client,
         farm_clients,
+        kit_catalog_client,
     ) = {
         let guard = owner
             .lock()
@@ -459,6 +461,7 @@ fn read_router_with_updates(
             (guard.checkoff_progress_with_policy(policy)?, guard.client()),
             guard.accepted_plates(policy)?,
             (guard.farm_reads(policy)?, guard.print_activity(policy)?),
+            guard.kit_catalog(policy)?,
         )
     };
     let endpoint = (origin, api_key_tenant);
@@ -509,6 +512,7 @@ fn read_router_with_updates(
         policy,
         config.clone(),
     )?);
+    let kit_catalog = kit_catalog_router(config.clone(), kit_catalog_client);
     let data = admin_files.data_directory();
     let review_observer = crate::review_observations::SnapshotReviewObserver::new(
         data.join("repos"),
@@ -556,6 +560,7 @@ fn read_router_with_updates(
             .merge(events)
             .merge(checkoff)
             .merge(plates)
+            .merge(kit_catalog)
             .merge(product_proposal_routes(
                 config,
                 mcp_config(origin, api_key_tenant, runtime.server)?,
@@ -1216,7 +1221,7 @@ mod tests {
     /// print, proposal, queue item or Source to set as a Build's base, so those
     /// handlers answer their own 404 with a code or detail.
     fn handler_not_found(status: u16, body: &Value) -> bool {
-        const CODES: [&str; 8] = [
+        const CODES: [&str; 9] = [
             "integration_not_found",
             "printer_not_found",
             "draft_not_found",
@@ -1225,6 +1230,7 @@ mod tests {
             "print_not_found",
             "source_not_found",
             "deduction_not_found",
+            "stack_preset_not_found",
         ];
         const DETAILS: [&str; 8] = [
             "beds[0]: Checkoff link not found",

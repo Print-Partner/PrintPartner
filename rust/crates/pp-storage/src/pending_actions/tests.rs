@@ -443,7 +443,8 @@ fn schema_51_keeps_a_schema_50_database_and_a_failed_step_leaves_it_there() {
     let path = directory.path();
     sql(
         path,
-        "DROP TABLE kit_catalogs;
+        "DROP TABLE path_hints;
+         DROP TABLE kit_catalogs;
          DROP TABLE notification_deliveries;
          DROP TABLE notification_webhooks;
          DROP TABLE plan_revision_spoolman_colors;
@@ -470,8 +471,8 @@ fn schema_51_keeps_a_schema_50_database_and_a_failed_step_leaves_it_there() {
 
     sql(path, "DROP TRIGGER reject_schema51");
     let (owner, ready) = WriterOwner::open(path, Limits::default()).unwrap();
-    assert_eq!((ready.version, ready.previous_version), (54, 50));
-    assert_eq!(version(&database), "54");
+    assert_eq!((ready.version, ready.previous_version), (55, 50));
+    assert_eq!(version(&database), "55");
     assert_eq!(users(path), kept);
     let queue = Queue::with(&owner, session);
     queue.stage("a", &[]).unwrap();

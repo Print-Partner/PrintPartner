@@ -15,6 +15,7 @@ mod convert;
 mod copy;
 pub mod inventory;
 pub(crate) mod kit_catalog;
+pub(crate) mod path_hints;
 mod sources;
 mod verify;
 

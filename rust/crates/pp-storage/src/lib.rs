@@ -43,6 +43,8 @@ pub mod notifications;
 pub mod order_authority;
 pub mod ownership_marker;
 #[cfg(feature = "desktop_rebuild")]
+pub mod path_hints;
+#[cfg(feature = "desktop_rebuild")]
 pub mod pending_actions;
 #[cfg(feature = "desktop_rebuild")]
 pub mod plan_publication;

@@ -175,6 +175,9 @@ impl<'a> PreparationBudget<'a> {
     pub(crate) fn limit_comparisons_after(&mut self, work: usize) {
         self.limits.comparison_work = self.compared.saturating_add(work);
     }
+    pub(crate) fn cancelled(&self) -> &AtomicBool {
+        self.cancelled
+    }
     pub fn check(&self) -> ReadResult<()> {
         #[cfg(test)]
         match self.checks_until_cancel.load(Ordering::Relaxed) {
@@ -389,10 +392,14 @@ pub enum CatalogPurpose {
 /// ```
 pub struct OwnedCatalogReadRequest {
     pub(crate) purpose: CatalogPurpose,
+    pub(crate) tenant: Option<String>,
 }
 impl OwnedCatalogReadRequest {
     pub fn purpose(&self) -> &CatalogPurpose {
         &self.purpose
+    }
+    pub(crate) fn tenant(&self) -> Option<&str> {
+        self.tenant.as_deref()
     }
 }
 pub enum DocumentRead {

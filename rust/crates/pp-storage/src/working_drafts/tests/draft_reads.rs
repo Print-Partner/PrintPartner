@@ -53,7 +53,10 @@ fn checkout(source: i64, path: &Path) -> OwnedCheckoutReadRequest {
     }
 }
 fn catalog(purpose: CatalogPurpose) -> OwnedCatalogReadRequest {
-    OwnedCatalogReadRequest { purpose }
+    OwnedCatalogReadRequest {
+        purpose,
+        tenant: None,
+    }
 }
 fn document(read: ReadResult<DocumentRead>) -> String {
     match read {

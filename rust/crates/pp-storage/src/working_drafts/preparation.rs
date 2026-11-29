@@ -733,6 +733,7 @@ fn checkout(source: &Value, tenant: &str) -> Option<OwnedCheckoutReadRequest> {
     })
 }
 fn inferred(
+    tenant: &str,
     paths: &[String],
     reads: &dyn DraftReads,
     b: &mut PreparationBudget<'_>,
@@ -742,9 +743,13 @@ fn inferred(
         CatalogPurpose::ShippedHintsFirst,
         CatalogPurpose::ShippedHintsSecond,
     ] {
-        if let DocumentRead::Bytes(bytes) =
-            reads.read_catalog_document(&OwnedCatalogReadRequest { purpose }, b)?
-        {
+        if let DocumentRead::Bytes(bytes) = reads.read_catalog_document(
+            &OwnedCatalogReadRequest {
+                purpose,
+                tenant: Some(tenant.to_owned()),
+            },
+            b,
+        )? {
             match manifest::hints(&bytes, b) {
                 Ok(v) => {
                     rules = v;
@@ -758,6 +763,7 @@ fn inferred(
     match reads.read_catalog_document(
         &OwnedCatalogReadRequest {
             purpose: CatalogPurpose::CustomHints,
+            tenant: Some(tenant.to_owned()),
         },
         b,
     )? {
@@ -1047,7 +1053,7 @@ pub(super) fn prepare(
         let paths: Vec<_> = paths.into_iter().map(|(_, path)| path).collect();
         let declared = doc.groups;
         let resolved = if declared.is_empty() {
-            inferred(&paths, reads, b)?
+            inferred(tenant, &paths, reads, b)?
         } else {
             declared
         };
@@ -1081,6 +1087,7 @@ pub(super) fn prepare(
             let observed = reads.read_catalog_document(
                 &OwnedCatalogReadRequest {
                     purpose: CatalogPurpose::Community(slug),
+                    tenant: Some(tenant.to_owned()),
                 },
                 b,
             )?;

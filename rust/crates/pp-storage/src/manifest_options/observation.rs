@@ -19,6 +19,7 @@ pub(crate) struct CapturedManifestGraph {
     build: i64,
     config_modified_at: Option<String>,
     stored_kit: Option<String>,
+    stored_path_hints: Option<String>,
     sources: Vec<CapturedSource>,
 }
 
@@ -72,7 +73,7 @@ pub(crate) fn capture(
     tenant: &str,
     build: i64,
 ) -> rusqlite::Result<Option<CapturedManifestGraph>> {
-    let Some((config_modified_at, stored_kit)) = capture_build_header(tx, tenant, build)? else {
+    let Some(header) = capture_build_header(tx, tenant, build)? else {
         return Ok(None);
     };
     let mut statement = tx.prepare(
@@ -98,8 +99,9 @@ pub(crate) fn capture(
     Ok(Some(CapturedManifestGraph {
         tenant: tenant.into(),
         build,
-        config_modified_at,
-        stored_kit,
+        config_modified_at: header.config_modified_at,
+        stored_kit: header.stored_kit,
+        stored_path_hints: header.stored_path_hints,
         sources,
     }))
 }
@@ -110,7 +112,7 @@ pub(crate) fn capture_projected(
     build: i64,
     projected: &[(i64, bool)],
 ) -> rusqlite::Result<Option<CapturedManifestGraph>> {
-    let Some((config_modified_at, stored_kit)) = capture_build_header(tx, tenant, build)? else {
+    let Some(header) = capture_build_header(tx, tenant, build)? else {
         return Ok(None);
     };
     let mut statement = tx.prepare(
@@ -142,17 +144,24 @@ pub(crate) fn capture_projected(
     Ok(Some(CapturedManifestGraph {
         tenant: tenant.into(),
         build,
-        config_modified_at,
-        stored_kit,
+        config_modified_at: header.config_modified_at,
+        stored_kit: header.stored_kit,
+        stored_path_hints: header.stored_path_hints,
         sources,
     }))
+}
+
+struct CapturedBuildHeader {
+    config_modified_at: Option<String>,
+    stored_kit: Option<String>,
+    stored_path_hints: Option<String>,
 }
 
 fn capture_build_header(
     tx: &Transaction<'_>,
     tenant: &str,
     build: i64,
-) -> rusqlite::Result<Option<(Option<String>, Option<String>)>> {
+) -> rusqlite::Result<Option<CapturedBuildHeader>> {
     let Some(config_modified_at) = tx
         .query_row(
             "SELECT config_modified_at FROM build_profiles WHERE tenant_id=?1 AND id=?2",
@@ -170,7 +179,12 @@ fn capture_build_header(
             |row| row.get(0),
         )
         .optional()?;
-    Ok(Some((config_modified_at, stored_kit)))
+    let stored_path_hints = crate::path_hints::read_stored_rules_json(tx, tenant)?;
+    Ok(Some(CapturedBuildHeader {
+        config_modified_at,
+        stored_kit,
+        stored_path_hints,
+    }))
 }
 
 pub(crate) fn basis_matches(
@@ -200,7 +214,15 @@ pub(crate) fn observe(
             continue;
         };
         let reads = reads.ok_or(ReadFailure::Unavailable)?;
-        let Some(observed) = observe_source(&captured.tenant, source, path, reads, budget)? else {
+        let Some(observed) = observe_source(
+            &captured.tenant,
+            source,
+            path,
+            captured.stored_path_hints.as_deref(),
+            reads,
+            budget,
+        )?
+        else {
             continue;
         };
         for (group, value) in &observed.groups {
@@ -252,6 +274,7 @@ fn observe_source(
     tenant: &str,
     source: &CapturedSource,
     path: &str,
+    stored_path_hints: Option<&str>,
     reads: &dyn DraftReads,
     budget: &mut PreparationBudget<'_>,
 ) -> ReadResult<Option<SourceObservation>> {
@@ -295,7 +318,14 @@ fn observe_source(
         stamp_text(&mut stamp, part);
     }
     let groups = if declared.is_empty() {
-        inferred_groups(&scanned_parts, reads, budget, &mut stamp)?
+        inferred_groups(
+            tenant,
+            &scanned_parts,
+            reads,
+            stored_path_hints,
+            budget,
+            &mut stamp,
+        )?
     } else {
         declared.clone()
     };
@@ -308,6 +338,7 @@ fn observe_source(
         let community = reads.read_catalog_document(
             &OwnedCatalogReadRequest {
                 purpose: CatalogPurpose::Community(slug.clone()),
+                tenant: Some(tenant.to_owned()),
             },
             budget,
         )?;
@@ -365,40 +396,56 @@ fn load_manifest(
 }
 
 fn inferred_groups(
+    tenant: &str,
     paths: &[String],
     reads: &dyn DraftReads,
+    stored_path_hints: Option<&str>,
     budget: &mut PreparationBudget<'_>,
     stamp: &mut Sha256,
 ) -> ReadResult<BuilderGroups> {
     let mut hints = Vec::new();
-    for purpose in [
-        CatalogPurpose::ShippedHintsFirst,
-        CatalogPurpose::ShippedHintsSecond,
-    ] {
-        let read = reads.read_catalog_document(&OwnedCatalogReadRequest { purpose }, budget)?;
-        stamp_document(stamp, &read);
-        if let DocumentRead::Bytes(bytes) = read {
-            match parse_builder_hints(&bytes, budget) {
-                Ok(shipped) => {
-                    hints = shipped;
-                    break;
+    if let Some(raw_json) = stored_path_hints {
+        let bytes = raw_json.as_bytes();
+        budget.document(bytes.len(), bytes.len())?;
+        stamp_document(stamp, &DocumentRead::Bytes(bytes.to_vec()));
+        hints = parse_builder_hints(bytes, budget)?;
+    } else {
+        for purpose in [
+            CatalogPurpose::ShippedHintsFirst,
+            CatalogPurpose::ShippedHintsSecond,
+        ] {
+            let read = reads.read_catalog_document(
+                &OwnedCatalogReadRequest {
+                    purpose,
+                    tenant: Some(tenant.to_owned()),
+                },
+                budget,
+            )?;
+            stamp_document(stamp, &read);
+            if let DocumentRead::Bytes(bytes) = read {
+                match parse_builder_hints(&bytes, budget) {
+                    Ok(shipped) => {
+                        hints = shipped;
+                        break;
+                    }
+                    Err(ReadFailure::InvalidDocument) => {}
+                    Err(error) => return Err(error),
                 }
-                Err(ReadFailure::InvalidDocument) => {}
-                Err(error) => return Err(error),
             }
         }
-    }
-    let custom = reads.read_catalog_document(
-        &OwnedCatalogReadRequest {
-            purpose: CatalogPurpose::CustomHints,
-        },
-        budget,
-    )?;
-    stamp_document(stamp, &custom);
-    match custom {
-        DocumentRead::Missing => {}
-        DocumentRead::Skipped(error) => return Err(ReadFailure::Io(error)),
-        DocumentRead::Bytes(bytes) => hints.extend(parse_builder_hints(&bytes, budget)?),
+        let custom = reads.read_catalog_document(
+            &OwnedCatalogReadRequest {
+                purpose: CatalogPurpose::CustomHints,
+                tenant: Some(tenant.to_owned()),
+            },
+            budget,
+        )?;
+        stamp_document(stamp, &custom);
+        match custom {
+            DocumentRead::Missing => {}
+            DocumentRead::Skipped(error) => return Err(ReadFailure::Io(error)),
+            DocumentRead::Bytes(bytes) => hints.extend(parse_builder_hints(&bytes, budget)?),
+        }
     }
     let mut groups = BuilderGroups::new();
     for (pattern, group, variant, label) in hints {

@@ -995,3 +995,91 @@ fn kit_catalog_converts_valid_absent_and_malformed() {
         );
     }
 }
+
+#[test]
+fn path_hints_converts_valid_absent_and_malformed() {
+    let parent = tempfile::tempdir().unwrap();
+    let imp = |src: &Path, name: &str| import(src, &parent.path().join(name));
+    assert_eq!(
+        imp(node_folder().path(), "absent")
+            .unwrap()
+            .tables
+            .get("path_hints")
+            .copied()
+            .unwrap_or(0),
+        0
+    );
+
+    let folder = node_folder();
+    let yaml = "version: 1\nrules:\n  - path: \"**/rail_mount.stl\"\n    option_group: rail_mounts\n    variant_id: printed_mount\n    label: Printed Mount\n";
+    std::fs::write(folder.path().join("path-hints.yaml"), yaml).unwrap();
+    let archive = archive_of(folder.path(), 2, "full");
+    for report in [run(folder.path()).unwrap(), run(archive.path()).unwrap()] {
+        let t = report.to_string();
+        assert!(
+            t.contains("file path-hints.yaml = 1")
+                && t.contains("path_hints.rules_json = 1")
+                && !t.contains("would refuse")
+                && report.unnamed.is_empty(),
+            "{t}"
+        );
+    }
+    assert_eq!(
+        imp(folder.path(), "from-yaml").unwrap().tables["path_hints"],
+        1
+    );
+    let raw: String = Connection::open(parent.path().join("from-yaml/print-partner.db"))
+        .unwrap()
+        .query_row(
+            "SELECT rules_json FROM path_hints WHERE tenant_id = 'default'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let parsed: crate::path_hints::PathHints = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        (
+            parsed.version,
+            parsed.rules.len(),
+            parsed.rules[0].option_group.as_str()
+        ),
+        (1, 1, "rail_mounts")
+    );
+
+    for (body, fault) in [
+        ("version: [unclosed", "path hints is not valid YAML = 1"),
+        ("[]", "path hints is not an object = 1"),
+        (
+            "version: 1\nrules: []\nextra: true\n",
+            "path hints failed validation = 1",
+        ),
+        (
+            "version: 2\nrules: []\n",
+            "path hints failed validation = 1",
+        ),
+        (
+            "version: 1\nrules:\n  - path: \"  \"\n    option_group: g\n    variant_id: v\n",
+            "path hints failed validation = 1",
+        ),
+    ] {
+        let bad = node_folder();
+        std::fs::write(bad.path().join("path-hints.yaml"), body).unwrap();
+        let text = run(bad.path()).unwrap().to_string();
+        assert!(
+            text.contains(fault) && text.contains("The import would refuse this installation."),
+            "{text}"
+        );
+        let dest_name = fault.replace([' ', '='], "_");
+        assert!(matches!(
+            imp(bad.path(), &dest_name).unwrap_err(),
+            ImportError::Settings(_)
+        ));
+        assert!(
+            !parent
+                .path()
+                .join(dest_name)
+                .join(ownership_marker::MARKER_FILE)
+                .exists()
+        );
+    }
+}

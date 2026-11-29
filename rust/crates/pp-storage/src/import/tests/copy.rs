@@ -169,8 +169,8 @@ fn the_import_report_is_saved_without_stored_values() {
     );
     assert_eq!(report.rows.len(), inventory::ROWS.len());
     let statuses: Vec<&str> = report.rows.iter().map(|row| row.status.as_str()).collect();
-    assert_eq!(&statuses[..16], &["converted"; 16]);
-    assert_eq!(statuses[16], "checked");
+    assert_eq!(&statuses[..17], &["converted"; 17]);
+    assert_eq!(statuses[17], "checked");
     let summary = report.to_string();
     assert!(
         summary.contains("complete: true. 0 inventory rows are not converted yet."),

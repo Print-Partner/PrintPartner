@@ -646,7 +646,8 @@ impl WriterOwner {
                 .as_ref()
                 .ok_or_else(|| anyhow!("Storage owner is closed"))?
                 .data_dir(),
-        ))
+        )
+        .with_readers(self.client()))
     }
     /// A client that can also recompute, reading Sources through `reads`.
     pub fn working_drafts_with_observations(

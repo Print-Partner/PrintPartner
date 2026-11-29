@@ -57,19 +57,27 @@ pub struct SourceReads {
     custom_hints: PathBuf,
     community: Option<PathBuf>,
     filesystem: SourceFilesystemPolicy,
+    readers: Option<crate::SettingsClient>,
 }
 impl SourceReads {
-    /// Sources under `<data_dir>/repos`; custom hints in
-    /// `<data_dir>/path-hints.yaml`. Community manifests read as missing until
-    /// [`Self::with_community_manifests`] names Node's `data/manifests`.
+    /// Sources under `<data_dir>/repos`; custom hints in SQLite `path_hints`
+    /// when opened from storage (falling back to shipped hints, or legacy
+    /// `<data_dir>/path-hints.yaml` when SQLite has no row). Community manifests
+    /// read as missing until [`Self::with_community_manifests`] names Node's
+    /// `data/manifests`.
     pub fn new(data_dir: &Path) -> Self {
         Self {
             repos: data_dir.join("repos"),
-            // ast-grep-ignore: no-writer-family-literal -- Node's custom hints file, read only; Rust never writes it.
+            // ast-grep-ignore: no-writer-family-literal -- Read-only legacy fallback when SQLite path_hints has no row; Rust never writes it.
             custom_hints: data_dir.join("path-hints.yaml"),
             community: None,
             filesystem: SourceFilesystemPolicy::Isolated,
+            readers: None,
         }
+    }
+    pub(crate) fn with_readers(mut self, readers: crate::SettingsClient) -> Self {
+        self.readers = Some(readers);
+        self
     }
     pub fn with_community_manifests(mut self, root: impl Into<PathBuf>) -> Self {
         self.community = Some(root.into());
@@ -264,12 +272,24 @@ impl DraftReads for SourceReads {
         b.check()?;
         match request.purpose() {
             CatalogPurpose::ShippedHintsFirst => {
+                if let Some(readers) = &self.readers
+                    && let Some(bytes) = read_sqlite_path_hints(readers, request.tenant(), b)?
+                {
+                    b.document(bytes.len(), bytes.len())?;
+                    return Ok(DocumentRead::Bytes(bytes));
+                }
                 b.document(SHIPPED_HINTS.len(), SHIPPED_HINTS.len())?;
                 Ok(DocumentRead::Bytes(SHIPPED_HINTS.to_vec()))
             }
             CatalogPurpose::ShippedHintsSecond => Ok(DocumentRead::Missing),
-            // Node reads `path-hints.yaml` whenever `existsSync` finds it.
-            CatalogPurpose::CustomHints => read_document(&self.custom_hints, b),
+            CatalogPurpose::CustomHints => {
+                if let Some(readers) = &self.readers
+                    && read_sqlite_path_hints(readers, request.tenant(), b)?.is_some()
+                {
+                    return Ok(DocumentRead::Missing);
+                }
+                read_document(&self.custom_hints, b)
+            }
             CatalogPurpose::Community(slug) => {
                 let Some(root) = self
                     .community
@@ -282,6 +302,37 @@ impl DraftReads for SourceReads {
                 file_under_root(&root, &file, b)
             }
         }
+    }
+}
+fn read_sqlite_path_hints(
+    readers: &crate::SettingsClient,
+    tenant: Option<&str>,
+    b: &mut PreparationBudget<'_>,
+) -> ReadResult<Option<Vec<u8>>> {
+    b.check()?;
+    let tenant = tenant.map(str::to_owned);
+    let result = readers.read(
+        "source_reads.path_hints",
+        b.cancelled(),
+        std::time::Duration::from_secs(5),
+        move |tx| {
+            let tenant = match tenant {
+                Some(tenant) => tenant,
+                None => match crate::write::single_account(tx) {
+                    Ok(installation) => installation.id().to_owned(),
+                    Err(_) => "default".to_owned(),
+                },
+            };
+            crate::path_hints::read_stored_rules_json(tx, &tenant)
+                .map_err(crate::WriterFailure::from)
+        },
+    );
+    match result {
+        Ok(Ok(stored)) => Ok(stored.map(String::into_bytes)),
+        Ok(Err(crate::WriterFailure::Cancelled)) | Err(crate::WriterFailure::Cancelled) => {
+            Err(ReadFailure::Cancelled)
+        }
+        Ok(Err(_)) | Err(_) => Err(ReadFailure::Unavailable),
     }
 }
 /// Node's `resolvedFileUnderRoot`: `file` must resolve under canonical `root`.

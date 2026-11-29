@@ -81,7 +81,7 @@ const fn pending(step: u8, shapes: &'static [Shape], target: &'static str) -> Ro
 
 /// The rows the import converts or checks, in step order.
 #[rustfmt::skip]
-pub const ROWS: [Row; 17] = [
+pub const ROWS: [Row; 18] = [
     Row { status: Status::Converted, ..pending(2, &[Column("projects", "local_path")], "<data>/repos/<snapshot_locator>") },
     Row { status: Status::Converted, ..pending(3, &[Setting("printer.fleet")], "typed fleet document") },
     Row { status: Status::Converted, ..pending(3, &[Setting("integrations")], "typed integrations document") },
@@ -109,6 +109,11 @@ pub const ROWS: [Row; 17] = [
         File("manifests/kit-catalog.yaml"),
         Column("kit_catalogs", "catalog_json"),
     ], "KitCatalog in kit_catalogs") },
+    Row { status: Status::Converted, ..pending(6, &[
+        // ast-grep-ignore: no-writer-family-literal -- Names the Node file the import reads; this module writes nothing.
+        File("path-hints.yaml"),
+        Column("path_hints", "rules_json"),
+    ], "PathHints in path_hints") },
     Row { status: Status::Checked, ..pending(6, &[
         Setting("stl_naming_defaults"),
         SettingPrefix("build_planning.v1."),

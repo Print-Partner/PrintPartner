@@ -170,7 +170,10 @@ fn schema_55_migration_rollback_and_side_schema_validation() {
     assert!(dir.path().join("backups/pre-schema55.db").is_file());
     exec("DROP TRIGGER reject_schema55");
     let (owner, ready) = WriterOwner::open(dir.path(), Limits::default()).unwrap();
-    assert_eq!((ready.version, ready.previous_version), (55, 54));
+    assert_eq!(
+        (ready.version, ready.previous_version),
+        (crate::schema::CURRENT_VERSION, 54)
+    );
     drop(owner);
     let conn = Connection::open(&db).unwrap();
     let bad_array = "INSERT INTO path_hints VALUES ('default', 1, '[]', '2026-01-01T00:00:00Z')";

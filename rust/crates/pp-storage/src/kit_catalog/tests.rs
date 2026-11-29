@@ -154,7 +154,7 @@ fn schema_54_migration_rollback_and_side_schema_validation() {
         )
     };
     exec(
-        "DROP TABLE kit_catalogs; UPDATE app_settings SET value='53' WHERE tenant_id='default' AND key='schema_version';
+        "DROP TABLE IF EXISTS path_hints; DROP TABLE kit_catalogs; UPDATE app_settings SET value='53' WHERE tenant_id='default' AND key='schema_version';
          CREATE TRIGGER reject_schema54 BEFORE UPDATE OF value ON app_settings WHEN NEW.tenant_id='default' AND NEW.key='schema_version' AND NEW.value='54'
          BEGIN SELECT RAISE(ABORT, 'schema54 stamp rejected'); END;",
     );
@@ -162,7 +162,10 @@ fn schema_54_migration_rollback_and_side_schema_validation() {
     assert!(dir.path().join("backups/pre-schema54.db").is_file());
     exec("DROP TRIGGER reject_schema54");
     let (owner, ready) = WriterOwner::open(dir.path(), Limits::default()).unwrap();
-    assert_eq!((ready.version, ready.previous_version), (54, 53));
+    assert_eq!(
+        (ready.version, ready.previous_version),
+        (crate::schema::CURRENT_VERSION, 53)
+    );
     drop(owner);
     let conn = Connection::open(&db).unwrap();
     let bad_array = "INSERT INTO kit_catalogs VALUES ('default', 1, '[]', '2026-01-01T00:00:00Z')";

@@ -107,6 +107,9 @@ impl Served {
             auth.clone(),
             McpClients {
                 sources: owner.source_files(mcp_rpc::policy()).unwrap(),
+                catalog: owner
+                    .catalog_key_access(mcp_rpc::policy(), "default".into())
+                    .unwrap(),
                 builds: owner
                     .build_graph_with_observations(
                         mcp_rpc::policy(),

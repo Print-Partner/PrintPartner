@@ -1,0 +1,11 @@
+# GRE-1968 / GRE-2066: Source category and naming MCP tools
+
+`pp-api/src/mcp/source_mutations.rs` implements the Slice 1 Source category and naming MCP tools over `ReadClient::source_list` and `CatalogKeyAccess` (`SourceCatalogClient`), keeping all writes gated behind `pending_actions` and `confirm_apply`:
+
+- `list_source_categories` `{}` (read-only): returns `separator`, `note`, flat `categories` with direct and subtree Source counts, nested `tree`, and `uncategorized_sources`.
+- `preview_source_naming` `{ paths, source_id?, profile? }` (read-only): previews inferred `role`, `quantity`, `part_slug`, and `filename` for up to 200 paths without modifying settings or Sources. Uses `profile` merged over global defaults, else `source_id` settings (falling back to global defaults when missing or unowned), else global defaults.
+- `propose_set_source_category` `{ source_id? | source_name?, category }` -> `confirm_apply`: stages filing a Library Source under an existing category path, or clearing its category with `""` (`unchanged` when already filed there). Confirmation updates `projects.metadata_json` via `CatalogRequest::UpdateCatalogSource`.
+- `propose_create_source_category` `{ path? | name?, parent? }` -> `confirm_apply`: stages adding a category path (creating missing ancestors up to depth 8 / 9 segments) and reports `resulting_categories`. Confirmation saves `source_categories` via `CatalogRequest::SaveCategories`.
+- `propose_rename_source_category` `{ path, new_name?, new_parent? }` -> `confirm_apply`: stages renaming or reparenting a category subtree (`""` for `new_parent` promotes to top level). Confirmation atomically updates `source_categories` and moves affected subcategories and Sources in one transaction.
+- `propose_delete_source_category` `{ path, reassign_to? }` -> `confirm_apply`: stages deleting a category subtree (refusing to delete the last category), moving filed Sources to `reassign_to`, the surviving parent, or Uncategorised.
+- `propose_update_source_naming` `{ source_id? | source_name?, use_defaults?, profile? }` -> `confirm_apply`: stages restoring global naming defaults (`use_defaults: true`) or applying a validated merged `NamingProfile` override via `CatalogRequest::SaveNaming`.

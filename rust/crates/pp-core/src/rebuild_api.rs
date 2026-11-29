@@ -508,11 +508,15 @@ fn read_router_with_updates(
         // ast-grep-ignore: no-writer-family-literal -- Observe existing thumbnails without writing them.
         Some(data.join("thumbs")),
     )?;
-    let (sources_client, jobs_client) = {
+    let (sources_client, jobs_client, catalog_client) = {
         let guard = owner
             .lock()
             .map_err(|_| anyhow!("rebuild owner lock poisoned"))?;
-        (guard.source_files(policy)?, guard.jobs(policy)?)
+        (
+            guard.source_files(policy)?,
+            guard.jobs(policy)?,
+            guard.catalog_key_access(policy, api_key_tenant.into())?,
+        )
     };
     let proposal_clients = McpClients {
         builds: builds_client,
@@ -521,6 +525,7 @@ fn read_router_with_updates(
         planning: planning_client,
         progress: checkoff_client,
         sources: sources_client,
+        catalog: catalog_client,
         accepted: accepted_client,
         filaments: filament_client,
         jobs: jobs_client,

@@ -169,6 +169,7 @@ struct Reads {
     planning: PlanningClient,
     progress: ProgressClient,
     sources: pp_storage::source_files::SourceFilesClient,
+    catalog: pp_storage::catalog::CatalogKeyAccess,
     accepted: ReadClient,
     filaments: pp_storage::filaments::FilamentClient,
     jobs: pp_storage::jobs::AtomicJobClient,
@@ -190,6 +191,7 @@ pub struct McpClients {
     pub planning: PlanningClient,
     pub progress: ProgressClient,
     pub sources: pp_storage::source_files::SourceFilesClient,
+    pub catalog: pp_storage::catalog::CatalogKeyAccess,
     pub accepted: ReadClient,
     pub filaments: pp_storage::filaments::FilamentClient,
     pub jobs: pp_storage::jobs::AtomicJobClient,
@@ -207,6 +209,7 @@ impl McpClients {
             planning: self.planning,
             progress: self.progress,
             sources: self.sources,
+            catalog: self.catalog,
             accepted: self.accepted,
             filaments: self.filaments,
             jobs: self.jobs,
@@ -395,6 +398,9 @@ pub(crate) fn test_router_watching(
         planning,
         progress,
         sources: owner.source_files(policy).unwrap(),
+        catalog: owner
+            .catalog_key_access(policy, config.api_key_tenant.clone())
+            .unwrap(),
         accepted,
         filaments: owner.filaments_with_policy(policy).unwrap(),
         jobs: owner.jobs(policy).unwrap(),
@@ -779,6 +785,12 @@ impl ServerHandler for ProductMcp {
                     result = self.source_discovery_tool(name, &arguments, presented) => result,
                 }
             }
+            name if source_mutations::READ_TOOLS.contains(&name)
+                || source_mutations::PROPOSE_TOOLS.contains(&name) =>
+            {
+                self.source_mutation_tool(name, &arguments, presented, staged_by)
+                    .await
+            }
             name if planning_reads::TOOLS.contains(&name) => {
                 self.planning_read(&request.name, &arguments, presented)
                     .await
@@ -885,6 +897,8 @@ mod session_keys;
 mod sliced_checkoff;
 #[path = "mcp/source_discovery.rs"]
 mod source_discovery;
+#[path = "mcp/source_mutations.rs"]
+mod source_mutations;
 #[path = "mcp/source_roles.rs"]
 mod source_roles;
 #[path = "mcp/write_result.rs"]

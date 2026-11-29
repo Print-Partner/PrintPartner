@@ -1,6 +1,6 @@
 use pp_storage::catalog::{
     CategorySettings, CreateSource, Deletion, NamingCommand, NamingOverride, NamingPreview,
-    NamingProfile, SourceActivityEvent, SourcePatch, SourceSummary,
+    NamingProfile, NumericCategoryCommand, SourceActivityEvent, SourcePatch, SourceSummary,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -284,6 +284,65 @@ pub(super) fn source_deletion(outcome: Deletion) -> DeletionHttp {
             status: 409,
             detail: "Source has active work and cannot be deleted",
         },
+    }
+}
+
+/// Node `POST /sources/bulk-category` body: `{ source_ids: unknown[], category?: string | null }`.
+/// Applies `Number(v)` coercion and filters finite selectors before delegating to storage.
+pub(super) fn bulk_category(body: &Value) -> Result<NumericCategoryCommand, &'static str> {
+    let raw_ids = match body.get("source_ids") {
+        Some(Value::Array(items)) => items.as_slice(),
+        _ => &[],
+    };
+    let mut seen_bits = Vec::new();
+    let mut selectors = Vec::new();
+    for value in raw_ids {
+        let Some(number) = js_finite_number(value) else {
+            continue;
+        };
+        let normalized = if number == 0.0 { 0.0 } else { number };
+        let bits = normalized.to_bits();
+        if !seen_bits.contains(&bits) {
+            seen_bits.push(bits);
+            selectors.push(normalized);
+        }
+    }
+    if selectors.is_empty() {
+        return Err("source_ids must be a non-empty array");
+    }
+    let category = match body.get("category") {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Null) => None,
+        _ => Some(String::new()),
+    };
+    NumericCategoryCommand::from_finite_numbers(selectors, category)
+        .map_err(|_| "source_ids must be a non-empty array")
+}
+
+fn js_finite_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Null => Some(0.0),
+        Value::Bool(true) => Some(1.0),
+        Value::Bool(false) => Some(0.0),
+        Value::Number(number) => number.as_f64().filter(|n| n.is_finite()),
+        Value::String(text) => {
+            let trimmed = pp_storage::read_model::views::js_trim(text);
+            if trimmed.is_empty() {
+                return Some(0.0);
+            }
+            if trimmed.starts_with(['+', '-'])
+                && !trimmed[1..].starts_with(|c: char| c.is_ascii_digit() || c == '.')
+            {
+                return None;
+            }
+            trimmed.parse::<f64>().ok().filter(|n| n.is_finite())
+        }
+        Value::Array(items) => match items.as_slice() {
+            [] => Some(0.0),
+            [single] => js_finite_number(single),
+            _ => None,
+        },
+        Value::Object(_) => None,
     }
 }
 

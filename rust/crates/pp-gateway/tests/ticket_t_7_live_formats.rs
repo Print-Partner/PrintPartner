@@ -92,6 +92,10 @@ fn declared_versions_match_the_node_and_rust_sources() {
         include_str!("../../pp-storage/src/filaments.rs"),
         "pub const FORMAT_VERSION: u32 = ",
     );
+    let rust_covers = number_after(
+        include_str!("../../pp-storage/src/catalog/cover.rs"),
+        "pub const FORMAT_VERSION: u32 = ",
+    );
     assert_eq!((node_schema, rust_schema), (34, 35));
     assert_eq!((node_thumbnails, rust_thumbnail_reader), (3, 3));
     assert_eq!((node_snapshot, rust_snapshot), (1, 1));
@@ -101,7 +105,7 @@ fn declared_versions_match_the_node_and_rust_sources() {
         &json!({
             "sqlite-schema": {"node_reads": node_schema, "rust_writes": rust_schema},
             "source-revision-workspace": {"node_reads": node_snapshot, "rust_writes": rust_snapshot},
-            "source-covers": {"node_reads": 1, "rust_writes": "none"},
+            "source-covers": {"node_reads": 1, "rust_writes": rust_covers},
             "kit-catalog": {"node_reads": 1, "rust_writes": "none"},
             "path-hints": {"node_reads": node_path_hints, "rust_writes": "none"},
             "community-manifests": {"node_reads": 1, "rust_writes": "none"},
@@ -334,13 +338,14 @@ fn no_writer_declarations_have_family_literal_rules() {
     let expected_no_writers: std::collections::BTreeSet<_> = families
         .keys()
         .copied()
-        .filter(|name| *name != "custom-filaments")
+        .filter(|name| !matches!(*name, "custom-filaments" | "source-covers"))
         .collect();
     assert_eq!(no_writers, expected_no_writers);
     assert_eq!(
         manifest["live_formats"]["custom-filaments"]["rust_writes"],
         1
     );
+    assert_eq!(manifest["live_formats"]["source-covers"]["rust_writes"], 1);
 
     let rule = include_str!("../../../rules/no-writer-family-literal.yml");
     let mut regexes = rule

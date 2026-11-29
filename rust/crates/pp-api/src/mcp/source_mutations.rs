@@ -1,8 +1,9 @@
-//! Source category and naming preview/proposal MCP tools (GRE-2066).
+//! Source category, naming, and Source catalog mutation MCP tools (GRE-2066, GRE-2074).
 
 use super::{
     ProductMcp,
     pending_actions::Decision,
+    positive_id,
     reads::as_int,
     write_result::{Code, Refusal, writer_failure},
 };
@@ -11,23 +12,34 @@ use pp_services::mcp_domain::{ProposedAction, ToolResult};
 use pp_storage::{
     WriterFailure,
     auth::{AuthFailure, Secret},
+    build_graph::{
+        BuildCommand, BuildGraphClient, BuildOutcome, Failure as BuildFailure,
+        ManifestOptionsCommand, ManifestOptionsOutcome, PositiveId,
+    },
     catalog::{
-        CatalogFailure, NamingCommand, NamingOverride, NamingProfile, Outcome,
+        CatalogFailure, CreateSource, NamingCommand, NamingOverride, NamingProfile, Outcome,
         Request as CatalogRequest, Role, RoleId, SourceCatalogClient, SourcePatch, SourceSummary,
     },
     pending_actions::StagedBy,
     read_model::views::js_trim,
 };
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, sync::atomic::AtomicBool};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::{Arc, atomic::AtomicBool},
+};
 
 pub(super) const READ_TOOLS: [&str; 2] = ["list_source_categories", "preview_source_naming"];
-pub(super) const PROPOSE_TOOLS: [&str; 5] = [
+pub(super) const PROPOSE_TOOLS: [&str; 9] = [
     "propose_set_source_category",
     "propose_create_source_category",
     "propose_rename_source_category",
     "propose_delete_source_category",
     "propose_update_source_naming",
+    "propose_add_source",
+    "propose_update_source",
+    "set_source_git_ref",
+    "propose_source_mapping",
 ];
 
 const MAX_DEPTH: usize = 8;
@@ -35,6 +47,21 @@ const MAX_TEXT: usize = 512;
 const MAX_CATS: usize = 500;
 const MAX_PREVIEW_PATHS: usize = 200;
 const MAX_PATH_BYTES: usize = 4096;
+const MAX_OPTION_VARIANTS: usize = 200;
+const MAX_METADATA_BYTES: usize = 64 * 1024;
+const MAX_SAFE_INT: i64 = 9_007_199_254_740_991;
+const SOURCE_KINDS: [&str; 4] = ["github", "printables", "makerworld", "local"];
+const PATCH_FIELDS: [&str; 9] = [
+    "name",
+    "url",
+    "branch",
+    "tag",
+    "source_kind",
+    "source_type",
+    "role",
+    "metadata",
+    "metadata_version",
+];
 const UNKNOWN_MSG: &str =
     "The result is unknown. Check Sources and categories before proposing again.";
 
@@ -74,17 +101,151 @@ fn check_str(raw: &str, field: &str, max: usize) -> Result<(), ToolResult> {
     }
     Ok(())
 }
-fn opt_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, ToolResult> {
+fn opt_str_max<'a>(args: &'a Value, key: &str, max: usize) -> Result<Option<&'a str>, ToolResult> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => check_str(s, key, MAX_TEXT).map(|()| Some(s.as_str())),
+        Some(Value::String(s)) => check_str(s, key, max).map(|()| Some(s.as_str())),
         Some(_) => Err(fail(Code::InvalidInput, format!("{key} must be a string."))),
     }
+}
+fn opt_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, ToolResult> {
+    opt_str_max(args, key, MAX_TEXT)
+}
+fn opt_trimmed(args: &Value, key: &str, max: usize) -> Result<Option<String>, ToolResult> {
+    Ok(opt_str_max(args, key, max)?
+        .map(js_trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned))
 }
 fn req_cat_path(args: &Value) -> Result<&str, ToolResult> {
     opt_str(args, "path")?
         .filter(|p| !norm_cat(p).is_empty())
         .ok_or_else(|| fail(Code::InvalidInput, "path required"))
+}
+
+fn is_gh_seg(s: &str) -> bool {
+    !s.is_empty()
+        && !matches!(s, "." | "..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+fn strip_git_ext(s: &str) -> &str {
+    s.len()
+        .checked_sub(4)
+        .filter(|&n| s[n..].eq_ignore_ascii_case(".git"))
+        .map_or(s, |n| &s[..n])
+}
+fn parse_gh_ssh(raw: &str) -> Option<(&str, &str)> {
+    let rest = raw
+        .get(..15)
+        .filter(|p| p.eq_ignore_ascii_case("git@github.com:"))
+        .map(|_| &raw[15..])?;
+    let (owner, tail) = rest.split_once('/')?;
+    let repo = (!tail.contains('/')).then(|| strip_git_ext(tail))?;
+    (is_gh_seg(owner) && is_gh_seg(repo)).then_some((owner, repo))
+}
+fn host_matches(h: &str, d: &str) -> bool {
+    h == d || h.ends_with(&format!(".{d}"))
+}
+fn is_gh_host(h: &str) -> bool {
+    h == "github.com" || h == "www.github.com"
+}
+fn gh_owner_repo(p: &reqwest::Url) -> Option<(&str, &str)> {
+    let mut s = p.path_segments()?.filter(|x| !x.is_empty());
+    Some((s.next()?, strip_git_ext(s.next()?)))
+}
+fn validate_source_url(
+    raw: &str,
+    strict: Option<&str>,
+) -> Result<(), (Code, String, Option<&'static str>)> {
+    let e = |m: String| (Code::InvalidUrl, m, None);
+    let h = |m: String, hint: &'static str| (Code::InvalidUrl, m, Some(hint));
+    if raw
+        .get(..15)
+        .is_some_and(|p| p.eq_ignore_ascii_case("git@github.com:"))
+    {
+        if matches!(strict, None | Some("github" | "git")) && parse_gh_ssh(raw).is_some() {
+            return Ok(());
+        }
+        return Err(e(format!("Invalid GitHub SSH url: {raw}")));
+    }
+    let parsed = reqwest::Url::parse(raw).map_err(|_| h(format!("Invalid url: {raw}"), "Pass a GitHub / Printables / Makerworld URL, or use ingest_guide_url for product/docs pages."))?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(e(format!(
+            "url must be http/https without credentials: {raw}"
+        )));
+    }
+    let host = parsed.host_str().unwrap_or_default().to_lowercase();
+    if host.is_empty() {
+        return Err(e(format!("Invalid url: {raw}")));
+    }
+    let gh = is_gh_host(&host);
+    if gh && !gh_owner_repo(&parsed).is_some_and(|(o, r)| is_gh_seg(o) && is_gh_seg(r)) {
+        return Err(e(format!("Invalid GitHub owner/repo in url: {raw}")));
+    }
+    let known = |d: &str| host_matches(&host, d);
+    match strict {
+        Some("github") if !gh => Err(h(
+            format!("Not a GitHub source URL (host={host})."),
+            "Call ingest_guide_url for kit constraints, then detect_build_decisions on the plan's base.",
+        )),
+        Some(k @ ("printables" | "makerworld")) if !known(&format!("{k}.com")) => {
+            Err(e(format!("url host {host} does not match source_kind={k}")))
+        }
+        Some("local") if !gh && !known("printables.com") && !known("makerworld.com") => Err(h(
+            "Storefront/product URLs cannot be local sources.".into(),
+            "Use ingest_guide_url for kit product pages.",
+        )),
+        _ => Ok(()),
+    }
+}
+fn url_tool_err((c, m, h): (Code, String, Option<&'static str>)) -> ToolResult {
+    match h {
+        Some(hint) => fail_kv(c, m, "hint", json!(hint)),
+        None => fail(c, m),
+    }
+}
+fn source_repo_key(raw: &str) -> Option<String> {
+    let t = js_trim(raw);
+    if t.is_empty() {
+        return None;
+    }
+    if let Some((o, r)) = parse_gh_ssh(t) {
+        return Some(format!("github.com/{o}/{r}").to_lowercase());
+    }
+    if let Ok(p) = reqwest::Url::parse(t)
+        && matches!(p.scheme(), "http" | "https")
+        && p.host_str().is_some_and(|h| is_gh_host(&h.to_lowercase()))
+        && let Some((o, r)) = gh_owner_repo(&p)
+    {
+        return Some(format!("github.com/{o}/{r}").to_lowercase());
+    }
+    Some(
+        pp_services::build_url::repo_key(t)
+            .map(|k| k.to_lowercase())
+            .unwrap_or_else(|| t.trim_end_matches('/').to_lowercase()),
+    )
+}
+fn existing_source_for<'a>(
+    sources: &'a [SourceSummary],
+    name: Option<&str>,
+    url: Option<&str>,
+    exclude: Option<i64>,
+) -> Option<&'a SourceSummary> {
+    let wn = name
+        .filter(|n| !js_trim(n).is_empty())
+        .map(|n| fold_sep(n, false));
+    let wr = url.and_then(source_repo_key);
+    sources.iter().find(|s| {
+        Some(s.id) != exclude
+            && (wn.as_ref().is_some_and(|w| fold_sep(&s.name, false) == *w)
+                || wr
+                    .as_ref()
+                    .is_some_and(|w| source_repo_key(&s.url).as_deref() == Some(w.as_str())))
+    })
 }
 fn segs(path: &str) -> Vec<&str> {
     path.split('/')
@@ -396,43 +557,291 @@ fn merge_naming(
     Ok(base)
 }
 
-fn catalog_refusal(error: anyhow::Error) -> Refusal {
-    let busy = || {
-        Refusal::new(
-            Code::Unavailable,
-            "Storage is busy. Nothing was written; try again.",
-        )
-    };
-    let unauth = || Refusal::new(Code::Unauthorized, "The API key was not accepted.");
+const BUSY_MSG: &str = "Storage is busy. Nothing was written; try again.";
+fn common_refusal(error: &anyhow::Error) -> Option<Refusal> {
     if let Some(f) = error.downcast_ref::<WriterFailure>() {
-        return writer_failure(f);
+        return Some(writer_failure(f));
     }
-    if let Some(f) = error.downcast_ref::<AuthFailure>() {
-        return match f {
-            AuthFailure::QueueFull | AuthFailure::Stopped => busy(),
-            AuthFailure::CommitUnknown => Refusal::new(Code::OutcomeUnknown, UNKNOWN_MSG),
-            _ => unauth(),
-        };
+    error.downcast_ref::<AuthFailure>().map(|f| match f {
+        AuthFailure::QueueFull | AuthFailure::Stopped => Refusal::new(Code::Unavailable, BUSY_MSG),
+        AuthFailure::CommitUnknown => Refusal::new(Code::OutcomeUnknown, UNKNOWN_MSG),
+        _ => Refusal::new(Code::Unauthorized, "The API key was not accepted."),
+    })
+}
+fn catalog_refusal(error: anyhow::Error) -> Refusal {
+    if let Some(r) = common_refusal(&error) {
+        return r;
     }
+    let r = Refusal::new;
     if let Some(f) = error.downcast_ref::<CatalogFailure>() {
         return match f {
-            CatalogFailure::NotFound => Refusal::new(Code::SourceNotFound, "Source not found."),
-            _ => Refusal::new(
+            CatalogFailure::NotFound => r(Code::SourceNotFound, "Source not found."),
+            CatalogFailure::DuplicateName(_) => {
+                r(Code::NameTaken, "A Source with that name already exists.")
+            }
+            CatalogFailure::Referenced => r(
                 Code::InvalidInput,
-                "The Source category or naming input is invalid.",
+                "Source historical name is referenced and cannot be changed.",
             ),
+            CatalogFailure::Conflict => r(
+                Code::InputsChanged,
+                "Source metadata changed; propose again from the current version.",
+            ),
+            CatalogFailure::InvalidStoredNaming => {
+                r(Code::Internal, "Stored Source naming settings are invalid.")
+            }
+            _ => r(Code::InvalidInput, "The Source input is invalid."),
         };
     }
     match error.to_string().as_str() {
-        "Authentication required" | "Invalid session" => unauth(),
+        "Authentication required" | "Invalid session" => {
+            r(Code::Unauthorized, "The API key was not accepted.")
+        }
         "Writer queue full"
         | "Storage stopped"
         | "Cancelled before admission"
         | "Writer admission poisoned"
-        | "Writer stopped without catalog result" => busy(),
-        "Source not found" => Refusal::new(Code::SourceNotFound, "Source not found."),
-        _ => Refusal::new(Code::Internal, "Storage failed. Nothing was written."),
+        | "Writer stopped without catalog result" => r(Code::Unavailable, BUSY_MSG),
+        "Source not found" => r(Code::SourceNotFound, "Source not found."),
+        _ => r(Code::Internal, "Storage failed. Nothing was written."),
     }
+}
+fn build_refusal(error: &anyhow::Error) -> Refusal {
+    if let Some(r) = common_refusal(error) {
+        return r;
+    }
+    match error.downcast_ref::<BuildFailure>() {
+        Some(BuildFailure::QueueFull | BuildFailure::Stopped | BuildFailure::Cancelled) => {
+            Refusal::new(Code::Unavailable, BUSY_MSG)
+        }
+        Some(BuildFailure::OutcomeUnknown) => Refusal::new(Code::OutcomeUnknown, UNKNOWN_MSG),
+        Some(_) => Refusal::new(Code::Unavailable, "Build storage is unavailable."),
+        None => Refusal::new(Code::Internal, "Storage failed. Nothing was written."),
+    }
+}
+fn inv_t(m: impl Into<String>) -> ToolResult {
+    fail(Code::InvalidInput, m)
+}
+fn inv_p(m: impl Into<String>) -> (Code, String) {
+    (Code::InvalidInput, m.into())
+}
+fn parse_opt_plan_id(args: &Value) -> Result<Option<PositiveId>, ToolResult> {
+    match args.get("plan_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => positive_id(args, "plan_id")
+            .map(Some)
+            .ok_or_else(|| fail(Code::InvalidPlanId, "plan_id must be a positive integer.")),
+    }
+}
+fn check_opt_s(raw: &str, what: &str) -> Result<String, (Code, String)> {
+    let t = js_trim(raw);
+    if raw.len() > MAX_TEXT || raw.chars().any(char::is_control) || t.is_empty() {
+        return Err(inv_p(format!("{what} is invalid or empty.")));
+    }
+    Ok(t.to_owned())
+}
+fn parse_option_groups(raw: Option<&Value>) -> Result<Map<String, Value>, (Code, String)> {
+    let Some(val) = raw.filter(|v| !v.is_null()) else {
+        return Ok(Map::new());
+    };
+    let obj = val
+        .as_object()
+        .ok_or_else(|| inv_p("option_groups must be an object."))?;
+    let mut out = Map::new();
+    for (rg, entry) in obj {
+        let g = check_opt_s(rg, "option_groups key")?;
+        let clean = match entry {
+            Value::String(s) => json!(check_opt_s(s, "variant")?),
+            Value::Array(xs) if xs.len() <= MAX_OPTION_VARIANTS => {
+                let (mut seen, mut ids) = (BTreeSet::new(), Vec::with_capacity(xs.len()));
+                for x in xs {
+                    let v = check_opt_s(
+                        x.as_str().ok_or_else(|| inv_p("variant must be string."))?,
+                        "variant",
+                    )?;
+                    if !seen.insert(v.clone()) {
+                        return Err(inv_p("Duplicate variant id."));
+                    }
+                    ids.push(v);
+                }
+                json!(ids)
+            }
+            Value::Array(_) => return Err(inv_p("Too many option_groups variants.")),
+            _ => return Err(inv_p("option_groups entry must be string or string array.")),
+        };
+        out.insert(g, clean);
+    }
+    Ok(out)
+}
+fn validate_option_groups_body(
+    body: &[u8],
+    groups: &Map<String, Value>,
+) -> Result<(), (Code, String)> {
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let parsed: Value = serde_json::from_slice(body)
+        .map_err(|_| (Code::Internal, "Plan option groups unreadable.".into()))?;
+    let bg = parsed
+        .get("option_groups")
+        .and_then(Value::as_object)
+        .ok_or_else(|| inv_p("No option_groups."))?;
+    for (gid, sel) in groups {
+        let g = bg
+            .get(gid)
+            .ok_or_else(|| inv_p(format!("Unknown group: {gid}")))?;
+        let picked: Vec<&str> = match sel {
+            Value::String(s) => vec![s],
+            Value::Array(xs) => xs.iter().filter_map(Value::as_str).collect(),
+            _ => vec![],
+        };
+        let rule = g.get("rule").and_then(Value::as_str).unwrap_or("");
+        if rule == "pick_one" && picked.is_empty() {
+            return Err(inv_p(format!("{gid} empty.")));
+        }
+        let max = g.get("max").and_then(Value::as_u64);
+        let lim = if rule == "pick_one" {
+            Some(max.map_or(1, |m| m.min(1)))
+        } else {
+            max
+        };
+        if lim.is_some_and(|m| (picked.len() as u64) > m) {
+            return Err(inv_p("Too many variants."));
+        }
+        let vars = g
+            .get("variants")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        if let Some(b) = picked.into_iter().find(|v| {
+            !vars
+                .iter()
+                .any(|x| x.get("id").and_then(Value::as_str) == Some(*v))
+        }) {
+            return Err(inv_p(format!("Unknown variant: {b}")));
+        }
+    }
+    Ok(())
+}
+fn parse_add_input(args: &Value) -> Result<CreateSource, ToolResult> {
+    if args.get("local_path").is_some_and(|v| !v.is_null()) {
+        return Err(inv_t("local_path not supported via MCP."));
+    }
+    let name = opt_trimmed(args, "name", MAX_TEXT)?
+        .ok_or_else(|| fail(Code::BlankName, "name required"))?;
+    let kind = opt_trimmed(args, "source_kind", MAX_TEXT)?
+        .map(|k| k.to_lowercase())
+        .unwrap_or_else(|| "github".into());
+    if !SOURCE_KINDS.contains(&kind.as_str()) {
+        return Err(inv_t("Invalid source_kind."));
+    }
+    let url = opt_trimmed(args, "url", MAX_PATH_BYTES)?;
+    if matches!(kind.as_str(), "printables" | "makerworld") && url.is_none() {
+        return Err(fail(
+            Code::InvalidUrl,
+            format!("url required for source_kind={kind}"),
+        ));
+    }
+    if let Some(u) = url.as_deref() {
+        validate_source_url(u, Some(&kind)).map_err(url_tool_err)?;
+    }
+    Ok(CreateSource {
+        name,
+        url,
+        branch: opt_trimmed(args, "branch", MAX_TEXT)?,
+        tag: opt_trimmed(args, "tag", MAX_TEXT)?,
+        source_kind: Some(kind),
+        source_type: None,
+        role: opt_trimmed(args, "role", MAX_TEXT)?,
+        metadata: None,
+    })
+}
+type MappingInput = (String, Map<String, Value>, Option<PositiveId>);
+fn parse_mapping_input(args: &Value) -> Result<MappingInput, ToolResult> {
+    let cat = norm_cat(opt_str(args, "category")?.ok_or_else(|| inv_t("category required"))?);
+    if cat.is_empty() {
+        return Err(inv_t("category required"));
+    }
+    check_depth(&cat).map_err(|(c, m)| fail(c, m))?;
+    let og = parse_option_groups(args.get("option_groups")).map_err(|(c, m)| fail(c, m))?;
+    let plan = parse_opt_plan_id(args)?;
+    if !og.is_empty() && plan.is_none() {
+        return Err(fail(Code::InvalidPlanId, "plan_id required."));
+    }
+    Ok((cat, og, plan))
+}
+
+fn parse_patch(raw: &Value) -> Result<(Map<String, Value>, SourcePatch), ToolResult> {
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| inv_t("patch must be an object."))?;
+    if obj.get("local_path").is_some_and(|v| !v.is_null()) {
+        return Err(inv_t("local_path is not supported via MCP."));
+    }
+    let mut clean = Map::new();
+    for key in PATCH_FIELDS {
+        let Some(val) = obj.get(key) else { continue };
+        let trim_s = |max: usize| -> Result<&str, ToolResult> {
+            let s = val
+                .as_str()
+                .ok_or_else(|| inv_t(format!("{key} must be a string.")))?;
+            check_str(s, key, max)?;
+            Ok(js_trim(s))
+        };
+        let mapped = match key {
+            "tag" if val.is_null() => Value::Null,
+            "tag" => match trim_s(MAX_TEXT)? {
+                "" => Value::Null,
+                t => json!(t),
+            },
+            _ if val.is_null() && key != "name" => continue,
+            "url" => {
+                let t = trim_s(MAX_PATH_BYTES)?;
+                if !t.is_empty() {
+                    validate_source_url(t, None).map_err(url_tool_err)?;
+                }
+                json!(t)
+            }
+            "metadata" => {
+                let m = val
+                    .as_object()
+                    .ok_or_else(|| inv_t("metadata must be an object."))?;
+                if serde_json::to_vec(m).map_or(true, |b| b.len() > MAX_METADATA_BYTES) {
+                    return Err(inv_t("metadata exceeds size limit."));
+                }
+                Value::Object(m.clone())
+            }
+            "metadata_version" => json!(
+                val.as_i64()
+                    .filter(|n| (0..=MAX_SAFE_INT).contains(n))
+                    .ok_or_else(|| inv_t("metadata_version must be non-negative int."))?
+            ),
+            _ => {
+                let t = trim_s(MAX_TEXT)?;
+                if t.is_empty() {
+                    return Err(fail(
+                        if key == "name" {
+                            Code::BlankName
+                        } else {
+                            Code::InvalidInput
+                        },
+                        format!("{key} cannot be blank."),
+                    ));
+                }
+                json!(if key == "source_kind" {
+                    t.to_lowercase()
+                } else {
+                    t.to_owned()
+                })
+            }
+        };
+        clean.insert(key.into(), mapped);
+    }
+    if clean.is_empty() {
+        return Err(inv_t("patch has no supported fields."));
+    }
+    let patch =
+        serde_json::from_value(Value::Object(clean.clone())).map_err(|e| inv_t(e.to_string()))?;
+    Ok((clean, patch))
 }
 
 fn parse_ov(v: &Value) -> Result<NamingOverride, ToolResult> {
@@ -697,9 +1106,223 @@ impl ProductMcp {
                 }
             }
             "propose_update_source_naming" => self.propose_update_source_naming(args, p, by).await,
+            "propose_add_source" => self.propose_add_source(args, p, by).await,
+            "propose_update_source" => self.propose_update_source(args, p, by).await,
+            "set_source_git_ref" => self.propose_set_source_git_ref(args, p, by).await,
+            "propose_source_mapping" => self.propose_source_mapping(args, p, by).await,
             _ => Err(fail(Code::InvalidInput, "Unknown source tool.")),
         };
         res.unwrap_or_else(|e| e)
+    }
+
+    async fn check_plan(
+        &self,
+        p: &PresentedCredential,
+        build: PositiveId,
+        og: Option<Map<String, Value>>,
+    ) -> Result<(), ToolResult> {
+        let (builds, wait, cred) = (self.reads.builds.clone(), self.reads.wait, p.clone());
+        tokio::task::spawn_blocking(move || -> Result<(), ToolResult> {
+            let stop = AtomicBool::new(false);
+            match og {
+                None => {
+                    if matches!(
+                        build_exec(&builds, &cred, BuildCommand::Read { build }, wait)
+                            .map_err(ref_err)?,
+                        BuildOutcome::MissingBuild
+                    ) {
+                        return Err(fail(Code::PlanNotFound, "No Build has this Plan ID."));
+                    }
+                }
+                Some(g) => match builds
+                    .plan_option_groups(cred.into_credential(), build, &stop, wait)
+                    .map_err(|e| ref_err(writer_failure(&e)))?
+                {
+                    ManifestOptionsOutcome::Builder(body) => {
+                        validate_option_groups_body(&body.into_bytes(), &g)
+                            .map_err(|(c, m)| fail(c, m))?
+                    }
+                    other => {
+                        manifest_outcome(BuildOutcome::Manifest(other)).map_err(ref_err)?;
+                    }
+                },
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| fail(Code::Internal, "Plan check failed."))?
+    }
+
+    async fn propose_add_source(
+        &self,
+        args: &Value,
+        p: PresentedCredential,
+        by: StagedBy,
+    ) -> Result<ToolResult, ToolResult> {
+        let src = parse_add_input(args)?;
+        let (rationale, plan) = (
+            opt_trimmed(args, "rationale", MAX_TEXT)?,
+            parse_opt_plan_id(args)?,
+        );
+        let (_, sources) = self.read_sources(&p).await?;
+        if let Some(ex) = existing_source_for(&sources, Some(&src.name), src.url.as_deref(), None) {
+            return Err(fail_kv(
+                Code::NameTaken,
+                format!("Source already exists: {}", ex.name),
+                "hint",
+                json!("Use set_base / add_addon / set_source_git_ref instead."),
+            ));
+        }
+        if let Some(b) = plan {
+            self.check_plan(&p, b, None).await?;
+        }
+        let kind = src.source_kind.as_deref().unwrap_or("github");
+        let summary = rationale.unwrap_or_else(|| {
+            let f = src
+                .url
+                .as_deref()
+                .map_or_else(String::new, |u| format!(" from {u}"));
+            let a = src
+                .tag
+                .as_deref()
+                .or(src.branch.as_deref())
+                .map_or_else(String::new, |r| format!(" @{r}"));
+            format!(
+                "Create {kind} source \"{}\"{f}{a}. Sync after Apply.",
+                src.name
+            )
+        });
+        let mut params: Map<String, Value> = serde_json::from_value(json!(src)).unwrap_or_default();
+        params.retain(|_, v| !v.is_null());
+        let act = ProposedAction::new(
+            "propose_add_source",
+            plan.map_or(0, |b| b.get() as i64),
+            format!("Add source {}", src.name),
+            &summary,
+            params,
+        );
+        Ok(self.stage_action(act, None, p, by).await)
+    }
+
+    async fn propose_update_source(
+        &self,
+        args: &Value,
+        p: PresentedCredential,
+        by: StagedBy,
+    ) -> Result<ToolResult, ToolResult> {
+        let (clean, parsed) =
+            parse_patch(args.get("patch").ok_or_else(|| inv_t("patch required"))?)?;
+        let (_, sources) = self.read_sources(&p).await?;
+        let src = resolve_src(&sources, args)?.clone();
+        if let Some(nn) = parsed.name.as_deref()
+            && let Some(c) = existing_source_for(&sources, Some(nn), None, Some(src.id))
+        {
+            return Err(fail(
+                Code::NameTaken,
+                format!("Source already exists: {}", c.name),
+            ));
+        }
+        let params = Map::from_iter([
+            ("source_id".into(), json!(src.id)),
+            ("patch".into(), Value::Object(clean)),
+        ]);
+        let act = ProposedAction::new(
+            "propose_update_source",
+            0,
+            format!("update Source {}", src.name),
+            "Apply the reviewed Source metadata change.",
+            params,
+        );
+        Ok(self.stage_action(act, None, p, by).await)
+    }
+
+    async fn propose_set_source_git_ref(
+        &self,
+        args: &Value,
+        p: PresentedCredential,
+        by: StagedBy,
+    ) -> Result<ToolResult, ToolResult> {
+        let (tag, branch) = (
+            opt_trimmed(args, "tag", MAX_TEXT)?,
+            opt_trimmed(args, "branch", MAX_TEXT)?,
+        );
+        if tag.is_none() && branch.is_none() {
+            return Err(inv_t("tag or branch required"));
+        }
+        let plan = parse_opt_plan_id(args)?;
+        let (_, src) = self.resolve_read_src(&p, args).await?;
+        if let Some(b) = plan {
+            self.check_plan(&p, b, None).await?;
+        }
+        let mut params = Map::from_iter([
+            ("source_id".into(), json!(src.id)),
+            ("source_name".into(), json!(src.name)),
+        ]);
+        let bits: Vec<_> = [("tag", tag), ("branch", branch)]
+            .into_iter()
+            .filter_map(|(k, v)| {
+                v.map(|s| {
+                    params.insert(k.into(), json!(s));
+                    format!("{k}={s}")
+                })
+            })
+            .collect();
+        let rb = bits.join(", ");
+        let sum = format!(
+            "Update Git ref on \"{}\" ({rb}). Sync the source after Apply so files match.",
+            src.name
+        );
+        let act = ProposedAction::new(
+            "set_source_git_ref",
+            plan.map_or(0, |b| b.get() as i64),
+            format!("Set {} -> {rb}", src.name),
+            &sum,
+            params,
+        );
+        Ok(self.stage_action(act, None, p, by).await)
+    }
+
+    async fn propose_source_mapping(
+        &self,
+        args: &Value,
+        p: PresentedCredential,
+        by: StagedBy,
+    ) -> Result<ToolResult, ToolResult> {
+        let (cat, og, plan) = parse_mapping_input(args)?;
+        let rationale = opt_trimmed(args, "rationale", MAX_TEXT)?;
+        let (_, src) = self.resolve_read_src(&p, args).await?;
+        if let Some(b) = plan {
+            self.check_plan(&p, b, (!og.is_empty()).then(|| og.clone()))
+                .await?;
+        }
+        let sum = rationale.unwrap_or_else(|| {
+            if og.is_empty() {
+                format!("Set Library category to \"{cat}\".")
+            } else {
+                format!(
+                    "Set Library category to \"{cat}\" and propose kit selections ({}).",
+                    og.keys().cloned().collect::<Vec<_>>().join(", ")
+                )
+            }
+        });
+        let params = Map::from_iter([
+            ("source_id".into(), json!(src.id)),
+            ("source_name".into(), json!(src.name)),
+            ("category".into(), json!(cat)),
+            ("option_groups".into(), Value::Object(og)),
+            (
+                "plan_id".into(),
+                plan.map_or(Value::Null, |b| json!(b.get())),
+            ),
+        ]);
+        let act = ProposedAction::new(
+            "propose_source_mapping",
+            plan.map_or(0, |b| b.get() as i64),
+            format!("Map {} -> {cat}", src.name),
+            &sum,
+            params,
+        );
+        Ok(self.stage_action(act, None, p, by).await)
     }
 
     async fn preview_source_naming(
@@ -853,7 +1476,12 @@ impl ProductMcp {
                 Refusal::new(Code::Unauthorized, "The API key was not accepted.").confirmation(),
             );
         };
-        match tokio::task::spawn_blocking(move || apply_mutation(&client, &action)).await {
+        let (builds, wait) = (self.reads.builds.clone(), self.reads.wait);
+        match tokio::task::spawn_blocking(move || {
+            apply_mutation(&client, &builds, &p, wait, &action)
+        })
+        .await
+        {
             Ok(Ok(result)) => Decision::confirmed(json!({ "ok": true, "result": result })),
             Ok(Err(r)) if r.code == Code::OutcomeUnknown => Decision::unknown(UNKNOWN_MSG),
             Ok(Err(r)) => Decision::confirmed(r.confirmation()),
@@ -872,9 +1500,102 @@ fn cat_refusal(code: Code) -> Refusal {
     Refusal::new(code, msg)
 }
 
-fn apply_mutation(client: &SourceCatalogClient, action: &ProposedAction) -> Result<Value, Refusal> {
+fn catalog_sources(c: &SourceCatalogClient) -> Result<Vec<SourceSummary>, Refusal> {
+    match c
+        .execute(CatalogRequest::List {})
+        .map_err(catalog_refusal)?
+    {
+        Outcome::Sources(l) => Ok(l),
+        _ => Err(Refusal::new(Code::Internal, "Unexpected catalog outcome.")),
+    }
+}
+fn catalog_src(c: &SourceCatalogClient, req: CatalogRequest) -> Result<SourceSummary, Refusal> {
+    match c.execute(req).map_err(catalog_refusal)? {
+        Outcome::Source(Some(s)) => Ok(*s),
+        Outcome::Source(None) => Err(Refusal::new(Code::SourceNotFound, "Source not found.")),
+        _ => Err(Refusal::new(Code::Internal, "Unexpected catalog outcome.")),
+    }
+}
+fn build_exec(
+    b: &BuildGraphClient,
+    p: &PresentedCredential,
+    cmd: BuildCommand,
+    w: std::time::Duration,
+) -> Result<BuildOutcome, Refusal> {
+    b.execute(
+        p.clone().into_credential(),
+        cmd,
+        Arc::new(AtomicBool::new(false)),
+        w,
+    )
+    .map_err(|e| build_refusal(&e))
+}
+fn manifest_outcome(
+    out: BuildOutcome,
+) -> Result<Option<pp_storage::manifest_options::KitManifest>, Refusal> {
+    use ManifestOptionsOutcome as M;
+    let r = Refusal::new;
+    match out {
+        BuildOutcome::Manifest(M::Kit { kit, .. }) => Ok(Some(*kit)),
+        BuildOutcome::Manifest(M::Saved { .. }) => Ok(None),
+        BuildOutcome::MissingBuild | BuildOutcome::Manifest(M::MissingBuild) => {
+            Err(r(Code::PlanNotFound, "No Build has this Plan ID."))
+        }
+        BuildOutcome::Manifest(M::StaleObservation) => {
+            Err(r(Code::StalePlan, "Plan inputs changed; try again."))
+        }
+        BuildOutcome::Manifest(M::InvalidInput { .. }) => {
+            Err(r(Code::InvalidInput, "Kit option selection is invalid."))
+        }
+        BuildOutcome::Manifest(M::ObservationFailed { .. }) => {
+            Err(r(Code::Unavailable, "Manifest observation failed."))
+        }
+        _ => Err(r(Code::Internal, "Unexpected kit manifest outcome.")),
+    }
+}
+fn save_kit_selections(
+    b: &BuildGraphClient,
+    p: &PresentedCredential,
+    build: PositiveId,
+    og: &Map<String, Value>,
+    w: std::time::Duration,
+) -> Result<(), Refusal> {
+    let man = |cmd| manifest_outcome(build_exec(b, p, BuildCommand::Manifest(cmd), w)?);
+    let kit = man(ManifestOptionsCommand::ReadKit { build })?
+        .ok_or_else(|| Refusal::new(Code::Internal, "Stored kit manifest unreadable."))?;
+    let mut raw = Vec::new();
+    kit.write_json(&mut raw);
+    let mut kv: Value = serde_json::from_slice(&raw)
+        .map_err(|_| Refusal::new(Code::Internal, "Stored kit manifest invalid."))?;
+    let sel = kv
+        .as_object_mut()
+        .and_then(|o| o.get_mut("selections"))
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| Refusal::new(Code::Internal, "Stored kit manifest invalid."))?;
+    for (gid, v) in og {
+        sel.insert(gid.clone(), v.clone());
+    }
+    let request = serde_json::to_vec(&json!({ "kit": kv }))
+        .map_err(|_| Refusal::new(Code::Internal, "Kit serialization failed."))?;
+    man(ManifestOptionsCommand::SaveKit { build, request })?;
+    Ok(())
+}
+
+fn apply_mutation(
+    client: &SourceCatalogClient,
+    builds: &BuildGraphClient,
+    p: &PresentedCredential,
+    wait: std::time::Duration,
+    action: &ProposedAction,
+) -> Result<Value, Refusal> {
     let m = &action.params;
     let str_arg = |k: &str| m.get(k).and_then(Value::as_str);
+    let opt_param = |k: &str| {
+        str_arg(k)
+            .map(js_trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
     let inv = |msg: &'static str| Refusal::new(Code::InvalidProposal, msg);
     let req_path = || {
         str_arg("path")
@@ -903,12 +1624,10 @@ fn apply_mutation(client: &SourceCatalogClient, action: &ProposedAction) -> Resu
                 metadata: Some(Map::from_iter([("category".into(), json!(saved))])),
                 ..Default::default()
             };
-            let Outcome::Source(Some(src)) = client
-                .execute(CatalogRequest::UpdateCatalogSource { id: sid, patch })
-                .map_err(catalog_refusal)?
-            else {
-                return Err(Refusal::new(Code::SourceNotFound, "Source not found."));
-            };
+            let src = catalog_src(
+                client,
+                CatalogRequest::UpdateCatalogSource { id: sid, patch },
+            )?;
             Ok(json!({ "source": src, "category": (!saved.is_empty()).then_some(&saved) }))
         }
         "propose_create_source_category" => {
@@ -918,8 +1637,12 @@ fn apply_mutation(client: &SourceCatalogClient, action: &ProposedAction) -> Resu
         }
         "propose_rename_source_category" => {
             let cur = cats_rpc(client, None)?;
-            let (nn, np) = (str_arg("new_name"), str_arg("new_parent"));
-            match move_cat(&cur, req_path()?, nn, np) {
+            match move_cat(
+                &cur,
+                req_path()?,
+                str_arg("new_name"),
+                str_arg("new_parent"),
+            ) {
                 Ok(MoveResult::Unchanged(_)) => Ok(json!({ "renamed": {}, "categories": cur })),
                 Ok(MoveResult::Changed(_, edit)) => {
                     let renamed = edit.reps.clone();
@@ -946,12 +1669,105 @@ fn apply_mutation(client: &SourceCatalogClient, action: &ProposedAction) -> Resu
                     .get("profile")
                     .filter(|v| v.is_object())
                     .ok_or_else(|| inv("use_defaults or profile is required."))?;
-                let profile = serde_json::from_value(raw.clone())
-                    .map_err(|_| inv("Invalid naming profile proposal."))?;
-                NamingCommand::Override { profile }
+                NamingCommand::Override {
+                    profile: serde_json::from_value(raw.clone())
+                        .map_err(|_| inv("Invalid naming profile proposal."))?,
+                }
             };
-            let naming = run_data(client, CatalogRequest::SaveNaming { id: sid, settings })?;
-            Ok(json!({ "source_id": sid, "naming": naming }))
+            Ok(
+                json!({ "source_id": sid, "naming": run_data(client, CatalogRequest::SaveNaming { id: sid, settings })? }),
+            )
+        }
+        "propose_add_source" => {
+            let src = parse_add_input(&Value::Object(m.clone()))
+                .map_err(|_| inv("Invalid source proposal."))?;
+            if existing_source_for(
+                &catalog_sources(client)?,
+                Some(&src.name),
+                src.url.as_deref(),
+                None,
+            )
+            .is_some()
+            {
+                return Err(Refusal::new(
+                    Code::NameTaken,
+                    "A Source with that name or URL already exists.",
+                ));
+            }
+            let created = catalog_src(client, CatalogRequest::CreateCatalogSource { source: src })?;
+            let ns = created.source_kind != "local" || created.last_synced_at.is_none();
+            Ok(
+                json!({ "source": created, "needs_sync": ns, "source_name": created.name, "follow_up_hint": "After Sync, use propose_source_mapping / set_base or add_addon / set_source_git_ref as needed." }),
+            )
+        }
+        "propose_update_source" => {
+            let sid = req_sid()?;
+            let (_, patch) = parse_patch(m.get("patch").ok_or_else(|| inv("patch is required."))?)
+                .map_err(|_| inv("The Source patch proposal is invalid."))?;
+            let prev = catalog_src(client, CatalogRequest::Get { id: sid })?;
+            if let Some(nn) = patch.name.as_deref()
+                && existing_source_for(&catalog_sources(client)?, Some(nn), None, Some(sid))
+                    .is_some()
+            {
+                return Err(Refusal::new(
+                    Code::NameTaken,
+                    "A Source with that name already exists.",
+                ));
+            }
+            Ok(
+                json!({ "source": catalog_src(client, CatalogRequest::UpdateCatalogSource { id: sid, patch })?, "previous_source": prev }),
+            )
+        }
+        "set_source_git_ref" => {
+            let (sid, tag, branch) = (req_sid()?, opt_param("tag"), opt_param("branch"));
+            if tag.is_none() && branch.is_none() {
+                return Err(inv("tag or branch is required."));
+            }
+            let patch = SourcePatch {
+                branch,
+                tag: tag.map(Some),
+                ..Default::default()
+            };
+            let updated = catalog_src(
+                client,
+                CatalogRequest::UpdateCatalogSource { id: sid, patch },
+            )?;
+            let sn = updated.name.clone();
+            Ok(
+                json!({ "source": updated, "needs_sync": true, "source_name": sn, "message": format!("Ref updated. Sync \"{sn}\" before using STLs from this release.") }),
+            )
+        }
+        "propose_source_mapping" => {
+            let sid = req_sid()?;
+            let mut av = Value::Object(m.clone());
+            if action.plan_id > 0 && matches!(m.get("plan_id"), None | Some(Value::Null)) {
+                av["plan_id"] = json!(action.plan_id);
+            }
+            let (cat, og, plan) =
+                parse_mapping_input(&av).map_err(|_| inv("Source mapping proposal is invalid."))?;
+            let _ = catalog_src(client, CatalogRequest::Get { id: sid })?;
+            if let Some(build) = plan {
+                if og.is_empty()
+                    && matches!(
+                        build_exec(builds, p, BuildCommand::Read { build }, wait)?,
+                        BuildOutcome::MissingBuild
+                    )
+                {
+                    return Err(Refusal::new(
+                        Code::PlanNotFound,
+                        "No Build has this Plan ID.",
+                    ));
+                } else if !og.is_empty() {
+                    save_kit_selections(builds, p, build, &og, wait)?;
+                }
+            }
+            let patch = SourcePatch {
+                metadata: Some(Map::from_iter([("category".into(), json!(cat))])),
+                ..Default::default()
+            };
+            Ok(
+                json!({ "source": catalog_src(client, CatalogRequest::UpdateCatalogSource { id: sid, patch })?, "option_groups": og }),
+            )
         }
         _ => Err(inv("Unknown Source mutation proposal.")),
     }

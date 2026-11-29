@@ -2,6 +2,8 @@ use super::*;
 use reqwest::{Client, Method, RequestBuilder};
 use std::net::SocketAddr;
 
+#[path = "tests/analysis.rs"]
+mod analysis;
 #[path = "tests/create_build.rs"]
 mod create_build;
 #[path = "tests/draft_parts.rs"]

@@ -154,9 +154,29 @@ impl BuildGraphClient {
         )
     }
     /// Local domain packs and kit catalog, read off the writer thread.
+    /// Reads SQLite `kit_catalogs` first, falling back when no row exists.
     pub fn mcp_addon_documents(&self) -> Value {
-        crate::working_drafts::source_reads::mcp_documents(
+        let cancel = AtomicBool::new(false);
+        let stored_catalog = self
+            .settings
+            .read(
+                "build_graph.mcp_addon_documents",
+                &cancel,
+                Duration::from_secs(5),
+                |tx| {
+                    let tenant = match crate::write::single_account(tx) {
+                        Ok(installation) => installation.id().to_owned(),
+                        Err(_) => "default".to_owned(),
+                    };
+                    crate::kit_catalog::read_catalog_json_for_tenant(tx, &tenant)
+                },
+            )
+            .ok()
+            .and_then(Result::ok)
+            .flatten();
+        crate::working_drafts::source_reads::mcp_documents_with_catalog(
             self.repos.parent().unwrap_or(&self.repos),
+            stored_catalog,
         )
     }
 }

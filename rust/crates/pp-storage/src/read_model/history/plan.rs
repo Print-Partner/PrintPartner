@@ -95,7 +95,7 @@ impl ReadClient {
         cancelled: &AtomicBool,
         wait: Duration,
     ) -> Result<(Option<PlanHistory>, Option<PlanHistory>), WriterFailure> {
-        let (mut first, second) = self.storage.read(
+        self.storage.read(
             "plan_history.read",
             cancelled,
             wait,
@@ -116,35 +116,34 @@ impl ReadClient {
                         other.is_some(),
                     )
                 };
-                let first = read(build)?;
+                let mut first = read(build)?;
                 let second = if first.is_some() {
                     other.map(read).transpose()?.flatten()
                 } else {
                     None
                 };
+                if other.is_none()
+                    && let Some(plan) = &mut first
+                    && let Some(base) = plan
+                        .layers
+                        .iter()
+                        .find(|layer| layer.layer_type == "base")
+                        .and_then(|layer| layer.project_name.as_deref())
+                {
+                    let addons = plan
+                        .layers
+                        .iter()
+                        .filter(|layer| layer.layer_type != "base")
+                        .filter_map(|layer| layer.project_name.as_deref())
+                        .collect::<Vec<_>>();
+                    let catalog = crate::kit_catalog::read_catalog_or_default(tx, tenant)
+                        .map_err(crate::kit_catalog::KitCatalogError::into_writer_failure)?;
+                    plan.inferred_stack_preset =
+                        crate::kit_catalog::infer_stack_preset(&catalog, base, &addons);
+                }
                 Ok((first, second))
             },
-        )??;
-        if other.is_none()
-            && let Some(plan) = &mut first
-        {
-            let base = plan
-                .layers
-                .iter()
-                .find(|layer| layer.layer_type == "base")
-                .and_then(|layer| layer.project_name.as_deref());
-            if let (Some(base), Some(data)) = (base, self.repos.parent()) {
-                let addons = plan
-                    .layers
-                    .iter()
-                    .filter(|layer| layer.layer_type != "base")
-                    .filter_map(|layer| layer.project_name.as_deref())
-                    .collect::<Vec<_>>();
-                plan.inferred_stack_preset =
-                    crate::working_drafts::source_reads::infer_stack_preset(data, base, &addons);
-            }
-        }
-        Ok((first, second))
+        )?
     }
 
     pub fn plan_revision(

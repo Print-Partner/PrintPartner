@@ -217,6 +217,7 @@ pub(super) fn rewrite(
     let (checkoff, drop_queue) = super::checkoff::convert(connection, source)?;
     let (sources, filaments) = super::sources::convert(connection, documents)?;
     let builds = super::builds::convert(connection, documents)?;
+    let kit_catalog = super::kit_catalog::convert(connection, documents)?;
     let mut report = notes.report();
     report.changes.extend(checkoff.changes);
     report.notes.extend(checkoff.notes);
@@ -227,6 +228,9 @@ pub(super) fn rewrite(
     report.changes.extend(builds.changes);
     report.notes.extend(builds.notes);
     report.faults.extend(builds.faults);
+    report.changes.extend(kit_catalog.changes);
+    report.notes.extend(kit_catalog.notes);
+    report.faults.extend(kit_catalog.faults);
     report.changes.sort_by(|left, right| {
         (&left.field, &left.stored, &left.converted).cmp(&(
             &right.field,

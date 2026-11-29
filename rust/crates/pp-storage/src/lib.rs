@@ -28,6 +28,8 @@ pub mod domain_events;
 #[cfg(feature = "desktop_rebuild")]
 pub mod features;
 pub mod jobs;
+#[cfg(feature = "desktop_rebuild")]
+pub mod kit_catalog;
 pub mod lease;
 #[cfg(feature = "desktop_rebuild")]
 pub mod manifest_options;

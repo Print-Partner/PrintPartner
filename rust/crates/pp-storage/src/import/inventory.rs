@@ -81,7 +81,7 @@ const fn pending(step: u8, shapes: &'static [Shape], target: &'static str) -> Ro
 
 /// The rows the import converts or checks, in step order.
 #[rustfmt::skip]
-pub const ROWS: [Row; 16] = [
+pub const ROWS: [Row; 17] = [
     Row { status: Status::Converted, ..pending(2, &[Column("projects", "local_path")], "<data>/repos/<snapshot_locator>") },
     Row { status: Status::Converted, ..pending(3, &[Setting("printer.fleet")], "typed fleet document") },
     Row { status: Status::Converted, ..pending(3, &[Setting("integrations")], "typed integrations document") },
@@ -98,6 +98,17 @@ pub const ROWS: [Row; 16] = [
     Row { status: Status::Converted, ..pending(6, &[SettingPrefix("role_filaments_"), SettingPrefix("plan_variant_selection_"), SettingPrefix("kit_manifest_")], "one struct per setting") },
     Row { status: Status::Converted, ..pending(6, &[Column("plan_snapshots", "payload_json")], "SnapshotPayload") },
     Row { status: Status::Converted, ..pending(6, &[Setting("api_keys_v1")], "StoredKey") },
+    Row { status: Status::Converted, ..pending(6, &[
+        // ast-grep-ignore: no-writer-family-literal -- Names the Node files the import reads; this module writes nothing.
+        File("kit-catalog.json"),
+        // ast-grep-ignore: no-writer-family-literal -- Names the Node files the import reads; this module writes nothing.
+        File("kit-catalog.yaml"),
+        // ast-grep-ignore: no-writer-family-literal -- Names the Node files the import reads; this module writes nothing.
+        File("manifests/kit-catalog.json"),
+        // ast-grep-ignore: no-writer-family-literal -- Names the Node files the import reads; this module writes nothing.
+        File("manifests/kit-catalog.yaml"),
+        Column("kit_catalogs", "catalog_json"),
+    ], "KitCatalog in kit_catalogs") },
     Row { status: Status::Checked, ..pending(6, &[
         Setting("stl_naming_defaults"),
         SettingPrefix("build_planning.v1."),

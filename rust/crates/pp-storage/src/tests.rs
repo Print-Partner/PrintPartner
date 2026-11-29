@@ -3149,6 +3149,8 @@ fn omit_source_schema(graph: &mut SchemaGraph) {
                     || name.starts_with("trg_plan_revision_spoolman_colors_")
                     || name.starts_with("notification_")
                     || name.starts_with("sqlite_autoindex_notification_")
+                    || name == "kit_catalogs"
+                    || name == "sqlite_autoindex_kit_catalogs_1"
                     || name == "spoolman_deductions"
                     || name == "spoolman_deductions_burst"
                     || name == "spoolman_deductions_link"

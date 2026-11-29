@@ -102,16 +102,16 @@ The test-only Cargo feature `pp-storage/test-unmarked-writer` turns the decision
 | --- | --- |
 | No database, an empty file, or no `schema_version` row | `Fresh`: install the full schema. |
 | 31 to 34 (Node; 31 shipped in Print Partner v3.3.0) | `NodeUpgrade`: replay Node's migrations, then the Rust steps. |
-| 35 to 53, `desktop_rebuild` builds only | `RustUpgrade`: run only the later Rust steps. |
-| The build's newest: 35 without `desktop_rebuild`, 54 with it | `Current`: nothing to migrate. |
+| 35 to 54, `desktop_rebuild` builds only | `RustUpgrade`: run only the later Rust steps. |
+| The build's newest: 35 without `desktop_rebuild`, 55 with it | `Current`: nothing to migrate. |
 | 1 to 30, or above the newest (a value above `u64::MAX` counts as `u64::MAX`) | Refused with `IncompatibleSchema`. |
 
 `ticket_t_7_migrations` opens a fresh directory and Node-built schema 31, 32, 33 and 34 databases through the writer and checks each against its named path.
 
 The refusal is terminal. The version is read from the preflight copy, made in a private `.pp-preflight-<id>` folder inside the data folder, before the integrity check, so a refused database, its `-wal` and its `-journal` keep their bytes. The message names the version found, the supported range and the recovery step:
 
-- Too old: `Incompatible storage: cannot upgrade database schema version 30 (this release opens schema 31 to 54). Install Print Partner v3.3.0, start it once so it upgrades the database, then install this release. The database was not changed.`
-- Too new: `Incompatible storage: database schema version 55 is newer than supported version 54 (this release opens schema 31 to 54). Install the Print Partner release that last opened this data folder, or restore a backup made by this release. The database was not changed.`
+- Too old: `Incompatible storage: cannot upgrade database schema version 30 (this release opens schema 31 to 55). Install Print Partner v3.3.0, start it once so it upgrades the database, then install this release. The database was not changed.`
+- Too new: `Incompatible storage: database schema version 56 is newer than supported version 55 (this release opens schema 31 to 55). Install the Print Partner release that last opened this data folder, or restore a backup made by this release. The database was not changed.`
 
 Each runtime stops on it instead of reopening the database:
 
@@ -699,3 +699,18 @@ default selections with zero writes, and commits source ref updates, base and
 `pick_one` addon layer replacements, `kit_manifest_<id>` selections and
 `suggested_excludes`, `config_modified_at`, and optional `plan_decisions`
 entries in one transaction.
+
+## Writable path hints
+
+Schema 55, compiled only with `desktop_rebuild`, adds `path_hints`
+(`tenant_id` primary key, integer `revision`, validated `rules_json`, and
+`updated_at`) for `pp_storage::path_hints` (`GRE-2072`). Rust never writes
+`path-hints.yaml` on disk; mutations (`replace`, `import_document`, and
+`reset_to_default`) persist only in SQLite with optimistic compare-and-swap on
+`expected_revision`, v1 schema validation (`version == 1`, non-blank rule
+fields, unknown-field rejection), and boundary caps (`512 KiB`, `1024` rules).
+
+When no row exists for `tenant_id`, reads return the embedded shipped default
+with `revision = 0` and `is_default = true`. `working_drafts::source_reads` and
+`manifest_options::observation` read SQLite `path_hints` first before falling
+back to the shipped default.

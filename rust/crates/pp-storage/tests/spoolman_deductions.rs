@@ -698,6 +698,7 @@ fn schema_50_keeps_a_step_49_database_and_a_failed_step_leaves_it_there() {
              {schema}
              INSERT INTO spoolman_deductions ({columns}) SELECT {columns} FROM spoolman_deductions_kept;
              DROP TABLE spoolman_deductions_kept;
+             DROP TABLE path_hints;
              DROP TABLE kit_catalogs;
              DROP TABLE notification_deliveries;
              DROP TABLE notification_webhooks;
@@ -732,9 +733,9 @@ fn schema_50_keeps_a_step_49_database_and_a_failed_step_leaves_it_there() {
         .execute_batch("DROP TRIGGER reject_schema50")
         .unwrap();
     let (owner, ready) = WriterOwner::open(&fixture.path, Limits::default()).unwrap();
-    assert_eq!((ready.version, ready.previous_version), (54, 49));
+    assert_eq!((ready.version, ready.previous_version), (55, 49));
     drop(owner);
-    assert_eq!(version(&fixture), "54");
+    assert_eq!(version(&fixture), "55");
     assert!(column_present(&fixture, "failure"));
     assert!(column_present(&fixture, "failure_status"));
     assert!(column_present(&fixture, "spool_grams_before"));

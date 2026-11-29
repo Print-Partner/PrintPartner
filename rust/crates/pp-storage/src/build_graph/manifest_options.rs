@@ -90,7 +90,7 @@ pub(super) struct PreparedManifestCommand {
     kit: Option<KitManifest>,
 }
 impl BuildGraphClient {
-    fn observe_manifest_pair(
+    pub(super) fn observe_manifest_pair(
         &self,
         captured: &CapturedManifestGraph,
         budget: &mut PreparationBudget<'_>,
@@ -244,7 +244,7 @@ impl BuildGraphClient {
         unreachable!("bounded manifest observation returns an outcome")
     }
 }
-fn duplicate_credential(credential: &read_model::Credential) -> read_model::Credential {
+pub(super) fn duplicate_credential(credential: &read_model::Credential) -> read_model::Credential {
     match credential {
         read_model::Credential::Session(secret) => {
             read_model::Credential::Session(auth::Secret::new(secret.expose().to_owned()))

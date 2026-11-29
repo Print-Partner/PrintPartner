@@ -98,6 +98,12 @@ mod writer_admission;
 pub use writer_admission::WriterFailure;
 
 #[cfg(feature = "desktop_rebuild")]
+pub use build_graph::stack_preset::{
+    AppliedPresetDecision, ApplyStackPresetOutcome, ApplyStackPresetRequest, BaseGitRef,
+    StackPresetError, resolve_stack_preset_id, stack_preset_base_ref,
+};
+
+#[cfg(feature = "desktop_rebuild")]
 use restore::recover as recover_restore;
 
 #[cfg(not(feature = "desktop_rebuild"))]

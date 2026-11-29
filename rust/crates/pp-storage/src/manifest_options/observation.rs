@@ -72,23 +72,9 @@ pub(crate) fn capture(
     tenant: &str,
     build: i64,
 ) -> rusqlite::Result<Option<CapturedManifestGraph>> {
-    let Some(config_modified_at) = tx
-        .query_row(
-            "SELECT config_modified_at FROM build_profiles WHERE tenant_id=?1 AND id=?2",
-            params![tenant, build],
-            |row| row.get(0),
-        )
-        .optional()?
-    else {
+    let Some((config_modified_at, stored_kit)) = capture_build_header(tx, tenant, build)? else {
         return Ok(None);
     };
-    let stored_kit = tx
-        .query_row(
-            "SELECT value FROM app_settings WHERE tenant_id=?1 AND key=?2",
-            params![tenant, format!("kit_manifest_{build}")],
-            |row| row.get(0),
-        )
-        .optional()?;
     let mut statement = tx.prepare(
         "SELECT layer.id,layer.layer_order,layer.layer_type,source.id,source.name,coalesce(source.role,'unassigned'),coalesce(source.url,''),source.local_path,source.imported_paths,source.manifest_community_slug,source.current_source_revision_id FROM profile_layers layer JOIN projects source ON source.tenant_id=layer.tenant_id AND source.id=layer.project_id WHERE layer.tenant_id=?1 AND layer.profile_id=?2 ORDER BY layer.layer_order,layer.id",
     )?;
@@ -116,6 +102,75 @@ pub(crate) fn capture(
         stored_kit,
         sources,
     }))
+}
+
+pub(crate) fn capture_projected(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    build: i64,
+    projected: &[(i64, bool)],
+) -> rusqlite::Result<Option<CapturedManifestGraph>> {
+    let Some((config_modified_at, stored_kit)) = capture_build_header(tx, tenant, build)? else {
+        return Ok(None);
+    };
+    let mut statement = tx.prepare(
+        "SELECT id,name,coalesce(role,'unassigned'),coalesce(url,''),local_path,imported_paths,manifest_community_slug,current_source_revision_id FROM projects WHERE tenant_id=?1 AND id=?2",
+    )?;
+    let mut sources = Vec::with_capacity(projected.len());
+    for (order, (source_id, is_base)) in projected.iter().enumerate() {
+        let row = statement
+            .query_row(params![tenant, source_id], |row| {
+                Ok(CapturedSource {
+                    layer_id: 0,
+                    layer_order: order as i64,
+                    layer_type: if *is_base { "base" } else { "addon" }.to_owned(),
+                    source_id: row.get(0)?,
+                    name: row.get(1)?,
+                    role: row.get(2)?,
+                    url: row.get(3)?,
+                    local_path: row.get(4)?,
+                    imported_paths: row.get(5)?,
+                    community_slug: row.get(6)?,
+                    current_revision_id: row.get(7)?,
+                })
+            })
+            .optional()?;
+        if let Some(source) = row {
+            sources.push(source);
+        }
+    }
+    Ok(Some(CapturedManifestGraph {
+        tenant: tenant.into(),
+        build,
+        config_modified_at,
+        stored_kit,
+        sources,
+    }))
+}
+
+fn capture_build_header(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    build: i64,
+) -> rusqlite::Result<Option<(Option<String>, Option<String>)>> {
+    let Some(config_modified_at) = tx
+        .query_row(
+            "SELECT config_modified_at FROM build_profiles WHERE tenant_id=?1 AND id=?2",
+            params![tenant, build],
+            |row| row.get(0),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let stored_kit = tx
+        .query_row(
+            "SELECT value FROM app_settings WHERE tenant_id=?1 AND key=?2",
+            params![tenant, format!("kit_manifest_{build}")],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(Some((config_modified_at, stored_kit)))
 }
 
 pub(crate) fn basis_matches(
@@ -529,13 +584,22 @@ pub(crate) fn validate_known_selections(
     kit: &KitManifest,
     groups: &BuilderGroups,
 ) -> Result<(), ManifestInputDetail> {
+    validate_known_selections_at(kit, groups, "kit.selections.")
+}
+
+pub(crate) fn validate_known_selections_at(
+    kit: &KitManifest,
+    groups: &BuilderGroups,
+    path_prefix: &str,
+) -> Result<(), ManifestInputDetail> {
     for (group_id, selection) in kit.selection_projection() {
         let Some((_, group)) = groups.iter().find(|(id, _)| *id == group_id) else {
             continue;
         };
         let pick_one = group.rule == "pick_one";
         if pick_one && selection.is_empty() {
-            return Err(ManifestInputDetail::group(
+            return Err(ManifestInputDetail::keyed(
+                path_prefix,
                 &group_id.0,
                 " must contain at least one variant id",
             ));
@@ -553,7 +617,8 @@ pub(crate) fn validate_known_selections(
             } else {
                 "variant ids"
             };
-            return Err(ManifestInputDetail::group(
+            return Err(ManifestInputDetail::keyed(
+                path_prefix,
                 &group_id.0,
                 &format!(" must contain no more than {maximum} {unit}"),
             ));

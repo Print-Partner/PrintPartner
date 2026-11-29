@@ -967,7 +967,12 @@ fn save_metadata(tx: &Transaction<'_>, tenant: &str, id: i64, m: Map<String, Val
     )?;
     Ok(())
 }
-fn patch(tx: &Transaction<'_>, tenant: &str, id: i64, p: SourcePatch) -> Result<SourceSummary> {
+pub(crate) fn patch(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    id: i64,
+    p: SourcePatch,
+) -> Result<SourceSummary> {
     let mut row = require(tx, tenant, id)?;
     #[cfg(feature = "desktop_rebuild")]
     if metadata_guard_enabled()

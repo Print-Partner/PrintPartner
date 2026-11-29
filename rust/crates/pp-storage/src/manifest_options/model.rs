@@ -259,6 +259,56 @@ impl KitManifest {
         self.selections.insert(group.0, selection);
     }
 
+    pub(crate) fn set_catalog_selections(
+        &mut self,
+        selections: &std::collections::BTreeMap<String, crate::kit_catalog::SelectionValue>,
+    ) {
+        let mut next = OrderedObject::default();
+        for (group, value) in selections {
+            let entry = match value {
+                crate::kit_catalog::SelectionValue::Single(id) => {
+                    Selection::Scalar(JsText::scalar(crate::read_model::views::js_trim(id)))
+                }
+                crate::kit_catalog::SelectionValue::Multiple(ids) => Selection::Array(
+                    ids.iter()
+                        .map(|id| JsText::scalar(crate::read_model::views::js_trim(id)))
+                        .collect(),
+                ),
+            };
+            next.insert(JsText::scalar(group), entry);
+        }
+        self.selections = next;
+    }
+
+    pub(crate) fn merge_excludes(&mut self, excludes: &[String]) -> Option<Vec<String>> {
+        let incoming: Vec<String> = excludes
+            .iter()
+            .map(|value| crate::read_model::views::js_trim(value).to_owned())
+            .filter(|value| !value.is_empty())
+            .collect();
+        if incoming.is_empty() {
+            return None;
+        }
+        let mut merged = Vec::new();
+        for value in self
+            .exclude
+            .iter()
+            .cloned()
+            .chain(incoming.into_iter().map(|value| JsText::scalar(&value)))
+        {
+            if !merged.contains(&value) {
+                merged.push(value);
+            }
+        }
+        self.exclude = merged;
+        Some(
+            self.exclude
+                .iter()
+                .map(|value| String::from_utf16_lossy(value.units()))
+                .collect(),
+        )
+    }
+
     pub(super) fn write_selections_json(&self, output: &mut Vec<u8>) {
         self.selections
             .write_json(output, |selection, output| selection.write_json(output));

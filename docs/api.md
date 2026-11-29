@@ -71,9 +71,12 @@ GET    /sources/:id
 PATCH  /sources/:id
 DELETE /sources/:id
 GET    /sources/:id/stl-tree
+GET    /sources/:id/cover
 GET    /sources/stl-search
 GET    /sources/:id/docs
 PUT    /sources/:id/import-rules
+POST   /sources/bulk-category
+GET    /sources/maintenance
 POST   /jobs/sync
 ```
 

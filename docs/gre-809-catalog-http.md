@@ -3,9 +3,9 @@
 With the default-off `desktop_rebuild` feature compiled, these routes are mounted
 at the root and `/api/v1` only when the stored `PP_DESKTOP_REBUILD` value is
 exactly `1` or `true`. Otherwise they answer 404 and do not open the catalog.
-Global `GET`/`PUT /settings/stl-naming` stay unregistered (GRE-810). Sync,
-upload, and location stay unregistered. The desktop gateway does not mount this
-router.
+Location stays unregistered. Global STL naming, bulk category assignment, covers,
+and upload/sync routes live on the catalog/rebuild routers when enabled. The
+desktop gateway does not mount this router.
 
 | Method | Path | Catalog request |
 | --- | --- | --- |

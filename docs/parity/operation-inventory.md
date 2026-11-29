@@ -33,7 +33,7 @@ coverage, current stored formats, work order, or cutover readiness.
 |---|---|---|---|---|---|
 | sqlite-schema | 34 | 35 | Rust writes a newer version than Node reads | Uncategorized | - |
 | source-revision-workspace | 1 | 1 | in step | Uncategorized | - |
-| source-covers | 1 | none | Node only; Rust writes nothing | Uncategorized | - |
+| source-covers | 1 | 1 | in step | Uncategorized | - |
 | kit-catalog | 1 | none | Node only; Rust writes nothing | Uncategorized | - |
 | path-hints | 1 | none | Node only; Rust writes nothing | Uncategorized | - |
 | community-manifests | 1 | none | Node only; Rust writes nothing | Uncategorized | - |
@@ -584,8 +584,8 @@ A route counts as migrated only when its owner in the generated inputs is Rust.
 
 | Input | SHA-256 |
 |---|---|
-| docs/architecture.md (family table) | 666997b111de27336afa25d7918dcb0db67a5714125a452198d7d5edc0bd953e |
+| docs/architecture.md (family table) | 1f857380364863526be71c3204919886d1a1a323e86140bd314306c5fbed07d6 |
 | docs/parity/journey-route-misses.json | b5a462bb575e9fc8b78eb71f31c5b250fd0b320cb5fd52b0bb752ef39a41883b |
 | docs/plan/inventory-roster.json | f7ecdf4874753d68c84c33417283afe70f8ace32b752fabe59a03534d1452b99 |
 | rust/crates/pp-gateway/operations.json | 0fc32f72f8ec0ebe34793d190ad530f52a5d46fc9a0ab272b193028f82d727fc |
-| rust/crates/pp-gateway/ownership-manifest.json | 5ba8243bdcecebc1f69d025c2e42b320cd0d88903dcc618e37db9feeeec102f0 |
+| rust/crates/pp-gateway/ownership-manifest.json | 95191cc6231b479ed93fa8cbf3b042e42759a7f2a58e91e8db131687faf777ee |

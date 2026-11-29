@@ -6,7 +6,7 @@ use pp_api::{
     admin::{AdminHttpConfig, admin_router},
     auth::auth_router,
     builds::{BuildHttpConfig, build_router},
-    catalog::{CatalogHttpConfig, admit_catalog_routes},
+    catalog::{CatalogHttpConfig, admit_catalog_routes_with_covers},
     checkoff::checkoff_router,
     drafts::{DraftHttpConfig, draft_router as api_draft_router},
     events::{StreamLimits, events_router},
@@ -51,6 +51,7 @@ use std::{
 };
 
 mod bambu_connect;
+mod cover;
 
 /// Whether an absolute path names an existing Bambu Connect staged print file.
 pub fn is_bambu_connect_staged_file(data: &std::path::Path, path: &std::path::Path) -> bool {
@@ -461,9 +462,10 @@ fn read_router_with_updates(
         BuildHttpConfig::from_startup(origin, api_key_tenant, Some("1"))?,
         builds_client.clone(),
     );
-    let catalog = admit_catalog_routes(
+    let catalog = admit_catalog_routes_with_covers(
         CatalogHttpConfig::from_startup(origin, api_key_tenant, policy, Some("1"))?,
         Arc::clone(&owner),
+        cover::CoverTransport::new()?,
     );
     let admin = admin_routes(
         AdminHttpConfig::from_startup(origin, api_key_tenant, Some("1"))?,

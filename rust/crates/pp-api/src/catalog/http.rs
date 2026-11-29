@@ -20,8 +20,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod cover;
 #[cfg(feature = "desktop_rebuild")]
 pub(super) mod upload;
+pub use cover::{CoverFetcher, CoverFuture};
 
 #[derive(Clone)]
 pub struct CatalogHttpConfig {
@@ -91,25 +93,48 @@ impl CatalogHttpConfig {
 struct App {
     config: CatalogHttpConfig,
     owner: Arc<Mutex<WriterOwner>>,
+    covers: Option<Arc<dyn cover::DynCoverFetcher>>,
 }
 
-/// Mounts Source list, detail, create, metadata patch, delete, import-rules,
-/// Source activity, Source category settings, Source naming get/put, global STL
-/// naming get/put, and STL naming preview at `/` and `/api/v1` when
-/// `PP_DESKTOP_REBUILD` was exactly `1` or `true` at startup. Otherwise nothing
-/// is mounted. Loose-file and ZIP upload are [`upload::admit_upload_routes`].
-/// Location stays unregistered. Sync is `POST /jobs/sync`.
+/// Mounts Source list, detail, create, metadata patch, delete, bulk category,
+/// import-rules, cover, maintenance 501, Source activity, Source category
+/// settings, Source naming get/put, global STL naming get/put, and STL naming
+/// preview at `/` and `/api/v1` when `PP_DESKTOP_REBUILD` was exactly `1` or
+/// `true` at startup. Otherwise nothing is mounted. Loose-file and ZIP upload
+/// are [`upload::admit_upload_routes`]. Location stays unregistered. Sync is
+/// `POST /jobs/sync`.
 pub fn admit_catalog_routes(config: CatalogHttpConfig, owner: Arc<Mutex<WriterOwner>>) -> Router {
+    admit_routes(config, owner, None)
+}
+
+/// Same as [`admit_catalog_routes`], plus an outbound [`CoverFetcher`] for
+/// remote Source cover resolution on `GET /sources/{id}/cover`.
+pub fn admit_catalog_routes_with_covers<F: CoverFetcher>(
+    config: CatalogHttpConfig,
+    owner: Arc<Mutex<WriterOwner>>,
+    fetcher: F,
+) -> Router {
+    admit_routes(config, owner, Some(Arc::new(fetcher)))
+}
+
+fn admit_routes(
+    config: CatalogHttpConfig,
+    owner: Arc<Mutex<WriterOwner>>,
+    covers: Option<Arc<dyn cover::DynCoverFetcher>>,
+) -> Router {
     if !config.enabled {
         return Router::new();
     }
     let routes = Router::new()
         .route("/sources/activity", get(list_activity))
+        .route("/sources/maintenance", get(maintenance_unsupported))
+        .route("/sources/bulk-category", post(bulk_category))
         .route("/sources", get(list).post(create))
         .route(
             "/sources/{id}",
             get(detail).patch(patch_source).delete(delete_source),
         )
+        .route("/sources/{id}/cover", get(cover::get_cover))
         .route(
             "/sources/{id}/import-rules",
             get(get_import_rules).put(put_import_rules),
@@ -124,7 +149,11 @@ pub fn admit_catalog_routes(config: CatalogHttpConfig, owner: Arc<Mutex<WriterOw
             get(get_global_naming).put(put_global_naming),
         )
         .route("/settings/stl-naming/preview", post(preview_naming));
-    let app = App { config, owner };
+    let app = App {
+        config,
+        owner,
+        covers,
+    };
     Router::new()
         .merge(routes.clone())
         .nest("/api/v1", routes)
@@ -382,6 +411,34 @@ async fn list_activity(
     .await
 }
 
+async fn maintenance_unsupported() -> Response {
+    crate::problem::coded(
+        StatusCode::NOT_IMPLEMENTED,
+        "Source maintenance reporting is not supported by this web API.",
+        "source_maintenance_unsupported",
+    )
+}
+
+async fn bulk_category(
+    State(app): State<App>,
+    Extension(principal): Extension<Principal>,
+    body: Bytes,
+) -> Response {
+    let Some(body) = object_body(&body) else {
+        return reject(StatusCode::BAD_REQUEST, "Invalid JSON body");
+    };
+    let command = match wire::bulk_category(&body) {
+        Ok(command) => command,
+        Err(detail) => return reject(StatusCode::BAD_REQUEST, detail),
+    };
+    execute(
+        &app,
+        credentials(principal),
+        CatalogRequest::ApplyNumericCategory { command },
+    )
+    .await
+}
+
 async fn get_import_rules(
     State(app): State<App>,
     Extension(principal): Extension<Principal>,
@@ -616,8 +673,8 @@ async fn execute(app: &App, credentials: Credentials, request: CatalogRequest) -
                 Ok(value) => Json(value).into_response(),
                 Err(_) => reject(StatusCode::INTERNAL_SERVER_ERROR, "Catalog unavailable"),
             },
+            Outcome::BulkCategory(result) => Json(result).into_response(),
             Outcome::Deletion(outcome) => deletion_response(wire::source_deletion(outcome)),
-            _ => reject(StatusCode::INTERNAL_SERVER_ERROR, "Catalog unavailable"),
         },
         Err(response) => *response,
     }
@@ -683,6 +740,9 @@ fn deletion_response(mapped: wire::DeletionHttp) -> Response {
 }
 
 pub(crate) fn catalog_error(error: anyhow::Error) -> Response {
+    if let Some(failure) = error.downcast_ref::<pp_storage::WriterFailure>() {
+        return crate::problem::writer_failure(failure);
+    }
     if let Some(failure) = error.downcast_ref::<AuthFailure>() {
         return match failure {
             AuthFailure::QueueFull => crate::problem::overloaded("Catalog temporarily unavailable"),

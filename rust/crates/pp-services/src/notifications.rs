@@ -2,6 +2,8 @@
 //! classification (GRE-436). Off by default; Home Assistant outbound targets
 //! carry `AutomationPurpose::OutboundNotification` with no printer `Send` role.
 
+pub mod digest;
+
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};

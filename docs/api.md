@@ -212,6 +212,25 @@ Served only by the Rust core when `desktop_rebuild` is compiled and `PP_DESKTOP_
 
 `POST /api/v2/plans/:id/apply-stack-preset` takes `{ "preset_id": string, "suggested_excludes"?: string[] }`, reads the tenant's SQLite kit catalog, validates projected option groups before any write, and atomically updates the base Source git ref (`base_tag` / `base_branch`), base and `pick_one` addon layers, `kit_manifest_<id>` selections and `suggested_excludes`, and `config_modified_at`. Missing builds answer `404` `build_not_found`, unknown presets answer `404` `stack_preset_not_found`, missing base Sources answer `409` `stack_preset_base_source_missing`, duplicate attachments answer `409` `stack_preset_duplicate_attachment`, and invalid default selections answer `400` `invalid_stack_preset`.
 
+### Path hints and editable build recipe (Rust-only)
+
+```text
+GET  /api/v2/path-hints
+PUT  /api/v2/path-hints
+POST /api/v2/path-hints/import
+POST /api/v2/path-hints/reset
+GET  /api/v2/plans/:id/recipe
+```
+
+Served only by the Rust core when `desktop_rebuild` is compiled and `PP_DESKTOP_REBUILD` is `1` or `true`, behind a session or API key (401 without a valid credential). Each tenant owns its own SQLite row in `path_hints`; when none exists, reads return the embedded shipped default (`revision = 0`, `is_default = true`, `updated_at = null`), and Rust never writes `path-hints.yaml` or `path-hints.json` on disk.
+
+- `PUT /api/v2/path-hints` takes `{ "hints": { "version": 1, "rules": [...] }, "expected_revision"?: number | null }` and validates caps (`512 KiB`, 1,024 rules, non-blank `path`, `option_group`, `variant_id`, and optional `label`).
+- `POST /api/v2/path-hints/import` takes `{ "document": string, "format"?: "json" | "yaml" | "auto", "expected_revision"?: number | null }`.
+- `POST /api/v2/path-hints/reset` takes `{ "expected_revision"?: number | null }` (or an empty body) and deletes the tenant row so reads return the shipped default again.
+- Optimistic revision mismatches answer `409` `path_hints_changed` with `current_revision`; invalid documents answer `400` `invalid_path_hints`; documents over `512 KiB` answer `413` `path_hints_too_large`.
+
+`GET /api/v2/plans/:id/recipe` captures the Build's saved editable kit recipe (`profile_id`, `name`, `order_number`, `layers`, `sources`, `manifest`, and `parts`) without reading open drafts or Checkoff progress. Missing or inaccessible builds answer `404` `build_not_found`, builds over the layer or part cap answer `422` `kit_recipe_too_many_layers` or `kit_recipe_too_many_parts`, and corrupt stored manifest text answers `500` `kit_recipe_unreadable`.
+
 ### Checkoff
 
 ```text

@@ -56,6 +56,8 @@ Each URN is `urn:print-partner:problem:<suffix>`. `ProblemType::classify(status,
 | `send_units_changed` | `POST /api/v2/printer-send-queue` with `link_checkoff`: the units its `checkoff_binding` preview named are no longer the units the file links. The send sheet reads the preview again ([Checkoff units a send links](send-queue.md#checkoff-units-a-send-links-gre-1896)). |
 | `invalid_kit_catalog`, `kit_catalog_changed`, `kit_catalog_too_large`, `kit_catalog_unreadable` | `GET`/`PUT /api/v2/kit-catalog` and `POST /api/v2/kit-catalog/{import,reset}` ([Kit catalog and stack presets](api.md#kit-catalog-and-stack-presets-rust-only)). |
 | `invalid_stack_preset`, `stack_preset_not_found`, `build_not_found`, `stack_preset_base_source_missing`, `stack_preset_duplicate_attachment`, `stale_observation`, `source_observation_failed` | `POST /api/v2/plans/:id/apply-stack-preset` ([Kit catalog and stack presets](api.md#kit-catalog-and-stack-presets-rust-only)). |
+| `invalid_path_hints`, `path_hints_changed`, `path_hints_too_large`, `path_hints_unreadable` | `GET`/`PUT /api/v2/path-hints` and `POST /api/v2/path-hints/{import,reset}` ([Path hints and editable build recipe](api.md#path-hints-and-editable-build-recipe-rust-only)). |
+| `kit_recipe_too_many_parts`, `kit_recipe_too_many_layers`, `kit_recipe_unavailable`, `kit_recipe_unreadable`, `build_not_found` | `GET /api/v2/plans/:id/recipe` ([Path hints and editable build recipe](api.md#path-hints-and-editable-build-recipe-rust-only)). |
 
 MCP keeps its own code list, in [MCP](mcp.md). A family served both ways has two mappings from the same typed error, one per surface, both in `pp-api`.
 

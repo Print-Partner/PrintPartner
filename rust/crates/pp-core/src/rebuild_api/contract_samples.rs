@@ -18,7 +18,9 @@ pub(super) fn contract_routes() -> impl Iterator<Item = &'static ClientRoute> {
         .chain(&pp_api::catalog::contract::CLIENT_ROUTES)
         .chain(&pp_api::send_queue::CLIENT_ROUTES)
         .chain(&pp_api::kit_catalog::CLIENT_ROUTES)
+        .chain(&pp_api::path_hints::CLIENT_ROUTES)
         .chain(&pp_api::builds::stack_preset::CLIENT_ROUTES)
+        .chain(&pp_api::builds::recipe::CLIENT_ROUTES)
 }
 
 /// Builds one sample body.
@@ -75,6 +77,10 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
         "importKitCatalog",
         || json!({"document": "version: 1\n", "format": "yaml"}),
     ),
+    (
+        "importPathHints",
+        || json!({"document": "version: 1\nrules: []\n", "format": "yaml"}),
+    ),
     // An unsupported kind opens no outbound connection.
     (
         "probePrinter",
@@ -117,10 +123,15 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
         || json!({"catalog": {"version": 1, "bases": {}, "addon_categories": {}, "stack_presets": {}}}),
     ),
     (
+        "replacePathHints",
+        || json!({"hints": {"version": 1, "rules": []}}),
+    ),
+    (
         "requestPasswordReset",
         || json!({"email": "absent@example.test"}),
     ),
     ("resetKitCatalog", || json!({})),
+    ("resetPathHints", || json!({})),
     // A wrong confirmation is refused before any stage is looked up.
     (
         "restoreInstallation",

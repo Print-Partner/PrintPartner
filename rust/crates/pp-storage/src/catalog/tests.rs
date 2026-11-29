@@ -37,6 +37,7 @@ fn ticket_t_59_catalog_private_full_queue_retains_unreleased_work() {
         #[cfg(feature = "desktop_rebuild")]
         restoration: crate::restore::activation::Context::for_test(),
         deduction_wake: Default::default(),
+        notification_wake: Default::default(),
     });
     let readers = Arc::new(ReaderPool {
         state: Mutex::new(ReaderState {

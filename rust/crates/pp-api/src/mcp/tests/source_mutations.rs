@@ -9,7 +9,11 @@ const C: &str = "propose_create_source_category";
 const R: &str = "propose_rename_source_category";
 const D: &str = "propose_delete_source_category";
 const N: &str = "propose_update_source_naming";
-const TOOLS: [&str; 7] = [L, P, S, C, R, D, N];
+const A: &str = "propose_add_source";
+const U: &str = "propose_update_source";
+const G: &str = "set_source_git_ref";
+const M: &str = "propose_source_mapping";
+const TOOLS: [&str; 11] = [L, P, S, C, R, D, N, A, U, G, M];
 const SEED: &str = "
 INSERT INTO app_settings(tenant_id, key, value) VALUES
   ('default', 'source_categories', '[\"Printers\",\"Printers/Frame\",\"Mods\"]'),
@@ -242,4 +246,179 @@ async fn category_and_naming_proposals_stage_before_confirm_and_apply_atomically
     execute(&c.s, "DELETE FROM projects WHERE id=103");
     c.cerr(&sp2, "source_not_found").await;
     assert_eq!(pending(&c.s, &c.h).await.len(), 1);
+}
+
+fn projects_snapshot(s: &McpServer) -> Vec<String> {
+    let c = database(s);
+    let mut st = c.prepare("SELECT json_object('id',id,'name',name,'url',url,'branch',branch,'tag',tag,'kind',source_kind,'type',source_type,'role',role,'meta',metadata_json) FROM projects WHERE tenant_id='default' ORDER BY id").unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn source_add_update_git_ref_and_mapping_schemas_auth_and_validation() {
+    let c = Ctx::new().await;
+    execute(
+        &c.s,
+        "INSERT INTO build_profiles(id,tenant_id,name) VALUES (50,'default','S2a Default Build'),(51,'foreign','S2a Foreign Build');",
+    );
+    for t in [A, U, G, M] {
+        assert_needs_key(&c.s, t, json!({})).await;
+    }
+    let hdrs: Vec<_> = c.h.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let (st, body, _) =
+        c.s.post(
+            "/api/v1/mcp",
+            &hdrs,
+            &json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{body}");
+    let tools = rpc(&body)["result"]["tools"].as_array().unwrap().clone();
+    let schema = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap()["inputSchema"].clone();
+    for (t, r) in [
+        (A, vec!["name"]),
+        (U, vec!["patch"]),
+        (G, vec!["source_name"]),
+        (M, vec!["source_name", "category"]),
+    ] {
+        assert_eq!(schema(t)["required"], json!(r));
+    }
+    assert_eq!(
+        schema(A)["properties"]["source_kind"]["enum"],
+        json!(["github", "printables", "makerworld", "local"])
+    );
+
+    let before = projects_snapshot(&c.s);
+    for case in concat!(
+        r#"A|blank_name|{};A|blank_name|{"name":"  "};A|invalid_input|{"name":"X","source_kind":"svn"};A|invalid_input|{"name":"X","source_kind":"local","local_path":"/tmp/x"};"#,
+        r#"A|invalid_url|{"name":"X","source_kind":"printables"};A|invalid_url|{"name":"X","source_kind":"makerworld"};A|invalid_url|{"name":"X","url":"not a url"};A|invalid_url|{"name":"X","url":"javascript:alert(1)"};"#,
+        r#"A|invalid_url|{"name":"X","url":"https://store.example.com/item"};A|invalid_url|{"name":"X","source_kind":"local","url":"https://store.example.com/item"};A|invalid_url|{"name":"X","source_kind":"printables","url":"https://makerworld.com/en/1"};A|invalid_url|{"name":"X","url":"https://github.com/onlyowner"};"#,
+        r#"A|name_taken|{"name":"voron trident","url":"https://github.com/other/repo"};A|name_taken|{"name":"X","url":"git@github.com:Example/Trident.git"};A|invalid_plan_id|{"name":"X","plan_id":0};A|invalid_plan_id|{"name":"X","plan_id":"50"};A|plan_not_found|{"name":"X","plan_id":51};"#,
+        r#"U|source_not_found|{"source_id":104,"patch":{"role":"addon"}};U|invalid_input|{"source_id":101};U|invalid_input|{"source_id":101,"patch":{}};U|invalid_input|{"source_id":101,"patch":{"unknown":1}};U|invalid_input|{"source_id":101,"patch":{"local_path":"/tmp/x"}};"#,
+        r#"U|blank_name|{"source_id":101,"patch":{"name":"  "}};U|name_taken|{"source_id":101,"patch":{"name":"stealthburner"}};U|invalid_url|{"source_id":101,"patch":{"url":"not-a-url"}};U|invalid_input|{"source_id":101,"patch":{"tag":123}};U|invalid_input|{"source_id":101,"patch":{"metadata":"bad"}};U|invalid_input|{"source_id":101,"patch":{"metadata_version":-1}};"#,
+        r#"G|invalid_input|{"source_id":101};G|invalid_input|{"source_id":101,"tag":"  ","branch":""};G|source_not_found|{"source_name":"Foreign-Kit","tag":"v1"};G|invalid_plan_id|{"source_id":101,"tag":"v1","plan_id":0};G|plan_not_found|{"source_id":101,"tag":"v1","plan_id":51};"#,
+        r#"M|invalid_input|{"source_id":102};M|invalid_input|{"source_id":102,"category":"///"};M|source_not_found|{"source_name":"Foreign-Kit","category":"Mods"};M|invalid_input|{"source_id":102,"category":"Mods","option_groups":"bad"};M|invalid_input|{"source_id":102,"category":"Mods","option_groups":{"g":["a","a"]}};M|invalid_plan_id|{"source_id":102,"category":"Mods","option_groups":{"g":"v"}};M|plan_not_found|{"source_id":102,"category":"Mods","plan_id":51}"#,
+    ).split(';') {
+        let mut p = case.splitn(3, '|');
+        let tool = match p.next().unwrap() { "A" => A, "U" => U, "G" => G, _ => M };
+        c.err(tool, serde_json::from_str(p.nth(1).unwrap()).unwrap(), case.split('|').nth(1).unwrap()).await;
+    }
+
+    assert_eq!(projects_snapshot(&c.s), before);
+    assert!(pending(&c.s, &c.h).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn source_add_update_git_ref_and_mapping_propose_confirm_idempotent_and_stale() {
+    let c = Ctx::new().await;
+    let src105 = c.s._directory.join("repos/105");
+    std::fs::create_dir_all(&src105).unwrap();
+    let yaml = "option_groups:\n  mount:\n    rule: pick_one\n    variants:\n      - id: afterburner\n        parts: [ab.stl]\n      - id: stealthburner\n        parts: [sb.stl]\n  extras:\n    rule: pick_any\n    max: 2\n    variants:\n      - id: led\n        parts: [led.stl]\n      - id: adxl\n        parts: [adxl.stl]\n";
+    for (f, b) in [
+        ("print-partner.manifest.yaml", yaml.as_bytes()),
+        ("ab.stl", b"solid a\nendsolid a\n".as_slice()),
+        ("sb.stl", b"solid s\nendsolid s\n".as_slice()),
+    ] {
+        std::fs::write(src105.join(f), b).unwrap();
+    }
+    let s105 = src105.to_string_lossy().replace('\'', "''");
+    execute(
+        &c.s,
+        &format!(
+            "INSERT INTO projects(id,tenant_id,name,url,source_kind,source_type,role,local_path,last_synced_at,metadata_json) VALUES (105,'default','Mount-Base','https://github.com/example/mount','github','git','base','{s105}','2026-11-01T00:00:00.000Z','{{\"category\":\"Printers\"}}'); INSERT INTO build_profiles(id,tenant_id,name) VALUES (50,'default','S2a SB Build'); INSERT INTO profile_layers(id,tenant_id,profile_id,layer_order,layer_type,project_id) VALUES (500,'default',50,0,'base',105); INSERT INTO app_settings(tenant_id,key,value) VALUES ('default','kit_manifest_50','{{\"exclude\":[\"keep.stl\"],\"selections\":{{\"mount\":\"afterburner\"}}}}');"
+        ),
+    );
+
+    let snap = projects_snapshot(&c.s);
+    let add_p = c.ok(A, json!({"name":"A4Tv2","url":"https://github.com/DW-Tas/A4Tv2/tree/release-2","source_kind":"github","tag":"v2.0","role":"base","plan_id":50})).await;
+    assert_eq!(add_p["status"], "proposed");
+    assert_eq!(add_p["action"]["plan_id"], 50);
+    assert_eq!(projects_snapshot(&c.s), snap);
+    let add_stale = c
+        .ok(
+            A,
+            json!({"name":"a4t v2","url":"https://github.com/other/fork"}),
+        )
+        .await;
+    let ar = &c.conf(&add_p).await["result"];
+    let asrc = &ar["source"];
+    assert!(ar["needs_sync"] == true && ar["source_name"] == "A4Tv2");
+    assert!(
+        asrc["url"] == "https://github.com/DW-Tas/A4Tv2"
+            && asrc["branch"] == "release-2"
+            && asrc["tag"] == "v2.0"
+    );
+    c.cerr(&add_p, "already_applied").await;
+    c.cerr(&add_stale, "name_taken").await;
+    let ls = &c
+        .apply(A, json!({"name":"LocalUpload","source_kind":"local"}))
+        .await["result"]["source"];
+    assert!(ls["source_kind"] == "local" && ls["source_type"] == "local");
+
+    let snap = projects_snapshot(&c.s);
+    let upd_p = c.ok(U, json!({"source_name":"Unfiled-Kit","patch":{"name":"Filed-Kit","url":"https://github.com/example/filed","branch":"dev","tag":"v1.0","role":"addon","metadata":{"category":"Mods"}}})).await;
+    assert_eq!(projects_snapshot(&c.s), snap);
+    let ur = &c.conf(&upd_p).await["result"];
+    let us = &ur["source"];
+    assert!(ur["previous_source"]["name"] == "Unfiled-Kit" && us["name"] == "Filed-Kit");
+    assert!(us["branch"] == "dev" && us["tag"] == "v1.0" && us["category"] == "Mods");
+    assert!(
+        c.apply(U, json!({"source_id":103,"patch":{"tag":null}}))
+            .await["result"]["source"]["tag"]
+            .is_null()
+    );
+
+    let snap = projects_snapshot(&c.s);
+    let ref_p = c
+        .ok(
+            G,
+            json!({"source_name":"Voron-Trident","branch":"main-v2","tag":"v2.4","plan_id":50}),
+        )
+        .await;
+    assert_eq!(projects_snapshot(&c.s), snap);
+    let rr = &c.conf(&ref_p).await["result"];
+    let rs = &rr["source"];
+    assert!(
+        rr["needs_sync"] == true
+            && rs["branch"] == "main-v2"
+            && rs["tag"] == "v2.4"
+            && rs["metadata"]["sync_required"] == true
+    );
+    let ts = &c
+        .apply(G, json!({"source_name":"Voron-Trident","tag":"v2.5"}))
+        .await["result"]["source"];
+    assert!(ts["branch"] == "main-v2" && ts["tag"] == "v2.5");
+
+    c.err(M, json!({"source_name":"StealthBurner","category":"Toolheads","plan_id":50,"option_groups":{"mount":"nonexistent"}}), "invalid_input").await;
+    c.err(M, json!({"source_name":"StealthBurner","category":"Toolheads","plan_id":50,"option_groups":{"mount":[]}}), "invalid_input").await;
+    let map_p = c.ok(M, json!({"source_name":"StealthBurner","category":"Toolheads","plan_id":50,"option_groups":{"mount":"stealthburner","extras":["led"]},"rationale":"Select StealthBurner with LED."})).await;
+    let mr = &c.conf(&map_p).await["result"];
+    assert!(
+        map_p["action"]["summary"] == "Select StealthBurner with LED."
+            && mr["source"]["category"] == "Toolheads"
+            && mr["option_groups"] == json!({"mount":"stealthburner","extras":["led"]})
+    );
+    let kit_raw: String = database(&c.s)
+        .query_row(
+            "SELECT value FROM app_settings WHERE tenant_id='default' AND key='kit_manifest_50'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let kv: Value = serde_json::from_str(&kit_raw).unwrap();
+    assert!(
+        kv["exclude"] == json!(["keep.stl"])
+            && kv["selections"] == json!({"mount":"stealthburner","extras":["led"]})
+    );
+
+    let stale_src = c.ok(G, json!({"source_name":"Filed-Kit","tag":"v9"})).await;
+    execute(&c.s, "DELETE FROM projects WHERE id=103");
+    c.cerr(&stale_src, "source_not_found").await;
+
+    let stale_plan = c.ok(M, json!({"source_name":"StealthBurner","category":"Toolheads","plan_id":50,"option_groups":{"extras":[]}})).await;
+    execute(&c.s, "DELETE FROM build_profiles WHERE id=50");
+    c.cerr(&stale_plan, "plan_not_found").await;
 }

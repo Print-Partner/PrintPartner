@@ -812,6 +812,9 @@ impl ServerHandler for ProductMcp {
             name if analysis::TOOLS.contains(&name) => {
                 self.analysis_tool(name, &arguments, presented).await
             }
+            name if analysis_reads::TOOLS.contains(&name) => {
+                self.analysis_read_tool(name, &arguments, presented).await
+            }
             plan_accept::PROPOSE => self.propose_accept(&arguments, presented, staged_by).await,
             name if plan_history_changes::TOOLS.contains(&name) => {
                 self.propose_history_change(name, &arguments, presented, staged_by)
@@ -838,6 +841,8 @@ impl ServerHandler for ProductMcp {
 
 #[path = "mcp/analysis.rs"]
 mod analysis;
+#[path = "mcp/analysis_reads.rs"]
+mod analysis_reads;
 #[path = "mcp/checkoff.rs"]
 mod checkoff;
 #[path = "mcp/create_build.rs"]

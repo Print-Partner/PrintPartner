@@ -11,6 +11,7 @@ import { useModule } from "../core/modules";
 import { readCore, RequestContractError, writeCore } from "../core/rust";
 import { tasksQuery, type Task } from "../core/workflow";
 import { useConnection } from "../frame/connection";
+import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { queryScreenState } from "../screen/queryState";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import {
@@ -588,6 +589,11 @@ export function TodayScreen() {
   return (
     <ScreenTemplate
       title="Today"
+      subnav={
+        <div className="pp-screen-actions">
+          <PointOfUseHelp topic="today" />
+        </div>
+      }
       state={queryScreenState(results, connection)}
       renderData={(data) => {
         const beds = bedsToClear(data.results, printerName);

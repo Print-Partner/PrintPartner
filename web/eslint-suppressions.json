@@ -594,11 +594,6 @@
       "count": 1
     }
   },
-  "apps/ui/src/frame/HelpDialog.tsx": {
-    "print-partner/ui-boundary": {
-      "count": 1
-    }
-  },
   "apps/ui/src/library/BuildSources.tsx": {
     "print-partner/ui-boundary": {
       "count": 1

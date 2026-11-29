@@ -1,15 +1,14 @@
 import { useId } from "react";
 import { Link } from "react-router";
-import { FIRST_BUILD_STEPS, PLAN_HELP } from "../builds/planCopy";
-import { DESTINATIONS, shortcutLabel } from "./destinations";
+import { DESTINATIONS } from "./destinations";
 import { Dialog } from "./Dialog";
-
-const GLOBAL_SHORTCUTS: readonly { keys: string; action: string }[] = [
-  ...DESTINATIONS.map((d) => ({ keys: shortcutLabel(d), action: `Go to ${d.label}` })),
-  { keys: "Cmd/Ctrl K", action: "Open or close the command palette" },
-  { keys: "?", action: "Show keyboard shortcuts and help" },
-  { keys: "Esc", action: "Close the open dialog" },
-];
+import {
+  FIRST_BUILD_STEPS,
+  GLOBAL_SHORTCUTS,
+  HELP_WORKFLOW_TOPICS,
+  SHORTCUT_SCOPE_NOTE,
+  WORKFLOW_TOPICS,
+} from "./workflowHelp";
 
 /** Shared Help for the header, command palette and keyboard shortcut. */
 export function HelpDialog({
@@ -21,7 +20,14 @@ export function HelpDialog({
   characterKeys: boolean;
   setCharacterKeys: (on: boolean) => void;
 }) {
-  const ids = { destinations: useId(), first: useId(), plan: useId(), keys: useId() };
+  const ids = {
+    destinations: useId(),
+    first: useId(),
+    plan: useId(),
+    workflow: useId(),
+    keys: useId(),
+  };
+  const planTopic = WORKFLOW_TOPICS["draft-accept"];
   return (
     <Dialog title="Help" onClose={onClose}>
       <section aria-labelledby={ids.destinations} className="pp-help-section">
@@ -48,19 +54,30 @@ export function HelpDialog({
         </ol>
       </section>
       <section aria-labelledby={ids.plan} className="pp-help-section">
-        <h3 id={ids.plan}>Plan changes</h3>
+        <h3 id={ids.plan}>{planTopic.title}</h3>
         <ul>
-          {PLAN_HELP.map((line) => (
+          {planTopic.steps.map((line) => (
             <li key={line}>{line}</li>
           ))}
         </ul>
       </section>
+      <section aria-labelledby={ids.workflow} className="pp-help-section">
+        <h3 id={ids.workflow}>Workflow</h3>
+        {HELP_WORKFLOW_TOPICS.map((topic) => (
+          <div key={topic.id} className="pp-help-topic">
+            <h4>{topic.title}</h4>
+            <p>{topic.summary}</p>
+            <ul>
+              {topic.steps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </section>
       <section aria-labelledby={ids.keys} className="pp-help-section">
         <h3 id={ids.keys}>Keyboard shortcuts</h3>
-        <p>
-          G sequences and ? work outside text fields when no dialog is open. Cmd/Ctrl K also works
-          in text fields. Escape closes the open dialog.
-        </p>
+        <p>{SHORTCUT_SCOPE_NOTE}</p>
         <label className="pp-setting">
           <input
             type="checkbox"

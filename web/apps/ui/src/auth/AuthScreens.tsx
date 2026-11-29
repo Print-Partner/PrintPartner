@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router";
 import { CoreError } from "../core/client";
 import { readCore, writeCore, writeCoreAnswer } from "../core/rust";
+import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { routes } from "../routes";
 import {
   MISMATCH,
@@ -190,6 +191,7 @@ export function LoginScreen() {
       {status.isSuccess && (
         <Link to={withNext(FORGOT_PASSWORD, next === HOME ? undefined : next)}>Forgot password?</Link>
       )}
+      {status.isSuccess && <PointOfUseHelp topic="sign-in" />}
     </AuthLayout>
   );
 }
@@ -264,6 +266,7 @@ export function SetupScreen() {
           </button>
         </form>
       )}
+      {status.isSuccess && <PointOfUseHelp topic="sign-in" />}
     </AuthLayout>
   );
 }

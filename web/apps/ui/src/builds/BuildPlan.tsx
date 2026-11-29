@@ -29,6 +29,7 @@ import { proposalsQuery } from "../core/proposals";
 import { readCore, writeCore } from "../core/rust";
 import { newKey, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
+import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { queryScreenState } from "../screen/queryState";
 import { NotFound } from "../screen/screens";
@@ -1064,16 +1065,25 @@ function PlanBody({
             Accepted. The Plan is now version <span className="num">{accepted.plan_version}</span>.
           </p>
         )}
-        {stale ? null : draft ? (
-          <MutationButton primary onClick={() => !sourceRef.current && setGate(true)}>
-            Review and accept
-          </MutationButton>
+        {stale ? (
+          <div className="pp-row-actions">
+            <PointOfUseHelp topic="draft-accept" />
+          </div>
         ) : (
-          <MutationButton
-            onClick={() => !saving() && writes.header.mutate({ changes: {}, key: newKey() })}
-          >
-            Start a draft
-          </MutationButton>
+          <div className="pp-row-actions">
+            {draft ? (
+              <MutationButton primary onClick={() => !sourceRef.current && setGate(true)}>
+                Review and accept
+              </MutationButton>
+            ) : (
+              <MutationButton
+                onClick={() => !saving() && writes.header.mutate({ changes: {}, key: newKey() })}
+              >
+                Start a draft
+              </MutationButton>
+            )}
+            <PointOfUseHelp topic="draft-accept" />
+          </div>
         )}
       </div>
       {stale ? (

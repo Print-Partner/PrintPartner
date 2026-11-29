@@ -27,6 +27,12 @@ pub use stack_preset::{
     AppliedPresetDecision, ApplyStackPresetOutcome, ApplyStackPresetRequest, BaseGitRef,
     StackPresetError, resolve_stack_preset_id, stack_preset_base_ref,
 };
+pub mod kit_import;
+pub use kit_import::{
+    ImportedPartProgressIntent, KitImportError, KitImportLayer, KitImportLayerProject,
+    KitImportPart, KitImportProgressIntent, KitImportRequest, KitImportResult, KitImportSourceRef,
+    KitUnmatchedSource,
+};
 mod decisions;
 pub mod mcp;
 pub use decisions::DecisionOutcome;

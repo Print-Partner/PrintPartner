@@ -171,6 +171,7 @@ struct Reads {
     sources: pp_storage::source_files::SourceFilesClient,
     accepted: ReadClient,
     filaments: pp_storage::filaments::FilamentClient,
+    jobs: pp_storage::jobs::AtomicJobClient,
     web_discovery: Option<Arc<dyn web_discovery::Discovery>>,
     review_observer: Option<Arc<dyn McpReviewObserver>>,
     farm: McpFarm,
@@ -191,6 +192,7 @@ pub struct McpClients {
     pub sources: pp_storage::source_files::SourceFilesClient,
     pub accepted: ReadClient,
     pub filaments: pp_storage::filaments::FilamentClient,
+    pub jobs: pp_storage::jobs::AtomicJobClient,
     pub web_discovery: Option<Arc<dyn web_discovery::Discovery>>,
     pub review_observer: Option<Arc<dyn McpReviewObserver>>,
     pub farm: McpFarm,
@@ -207,6 +209,7 @@ impl McpClients {
             sources: self.sources,
             accepted: self.accepted,
             filaments: self.filaments,
+            jobs: self.jobs,
             web_discovery: self.web_discovery,
             review_observer: self.review_observer,
             farm: self.farm,
@@ -394,6 +397,7 @@ pub(crate) fn test_router_watching(
         sources: owner.source_files(policy).unwrap(),
         accepted,
         filaments: owner.filaments_with_policy(policy).unwrap(),
+        jobs: owner.jobs(policy).unwrap(),
         web_discovery: config.web_discovery.clone(),
         review_observer: Some(Arc::new(FixtureReviewObserver)),
         farm: McpFarm {
@@ -712,6 +716,7 @@ impl ServerHandler for ProductMcp {
         filament_catalog::describe(&mut tools);
         guide::describe(&mut tools);
         source_discovery::describe(&mut tools);
+        workspace_tools::describe(&mut tools);
         let mut tools: ListToolsResult = serde_json::from_value(tools).map_err(internal)?;
         tools.tools.retain(|tool| {
             (tool.name != guide::URL || self.reads.web_discovery.is_some())
@@ -789,6 +794,9 @@ impl ServerHandler for ProductMcp {
                 self.progress_tool(&request.name, &arguments, presented)
                     .await
             }
+            name if workspace_tools::TOOLS.contains(&name) => {
+                self.workspace_tool(name, &arguments, presented).await
+            }
             plan_accept::PROPOSE => self.propose_accept(&arguments, presented, staged_by).await,
             name if plan_history_changes::TOOLS.contains(&name) => {
                 self.propose_history_change(name, &arguments, presented, staged_by)
@@ -831,6 +839,8 @@ mod import_inputs;
 mod pending_actions;
 #[path = "mcp/web_discovery.rs"]
 pub mod web_discovery;
+#[path = "mcp/workspace_tools.rs"]
+mod workspace_tools;
 use pending_actions::http::proposal_router;
 
 /// Mounts MCP and the replacement UI's proposal endpoints over the same clients.

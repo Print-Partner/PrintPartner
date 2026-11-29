@@ -259,6 +259,44 @@ a.pp-header-button {
   margin: 0;
 }
 
+.pp-managed-plates {
+  display: grid;
+  gap: 12px;
+  margin: 16px 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-raised);
+}
+
+.pp-managed-plates h2,
+.pp-managed-plates-revision {
+  margin: 0;
+}
+
+.pp-managed-plates-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pp-managed-plate-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.pp-managed-plate-info {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* A send row's actions: separate buttons, none styled as the default. */
 .pp-row-actions {
   display: flex;

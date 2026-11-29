@@ -624,7 +624,7 @@ fn retained_response(
         })
 }
 
-fn job_credential(presented: PresentedCredential) -> Credential {
+pub(crate) fn job_credential(presented: PresentedCredential) -> Credential {
     match presented {
         PresentedCredential::Session(value) => Credential::Session(Secret::new(value)),
         PresentedCredential::ApiKey { tenant, secret } => Credential::RoutedKey {

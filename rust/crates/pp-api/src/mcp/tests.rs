@@ -44,6 +44,8 @@ mod source_discovery;
 mod source_roles;
 #[path = "tests/web_discovery.rs"]
 mod web_reads;
+#[path = "tests/workspace_tools.rs"]
+mod workspace_tools;
 #[path = "tests/writer_failures.rs"]
 mod writer_failures;
 use mcp_rpc::{policy, rpc};

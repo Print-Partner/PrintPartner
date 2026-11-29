@@ -3733,6 +3733,7 @@ dependencies = [
  "base64 0.22.1",
  "crc32fast",
  "hex",
+ "hmac",
  "icu_collator",
  "plist",
  "quick-xml",

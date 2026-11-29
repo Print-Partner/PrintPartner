@@ -2,7 +2,7 @@
   "version": 2,
   "crates": {
     "pp-services": {
-      "module": 4,
+      "module": 6,
       "item": 0,
       "statement": 0
     }

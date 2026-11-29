@@ -3,6 +3,7 @@
 Print Partner plans and tracks layered STL kit builds for one user. The backend is moving from Node to one Rust core, served to a Tauri 2 desktop window and a headless Docker image. The old React UI in `web/apps/web` is frozen to correctness and data-safety fixes. The replacement UI in `web/apps/ui` talks only to Rust.
 
 - When choosing Rust parity work, follow the [cutover order](docs/development/contributing.md#pick-a-ticket).
+- When changing Rust crates, follow [Rust core rules](rust/AGENTS.md) for typed errors, `ast-grep`, and sandbox setup.
 - When changing runtime ownership, read [Architecture](docs/architecture.md#operation-families-and-write-ownership).
 - When updating a task brief, use the [agent workflow](docs/development/agent-workflow.md#start-from-a-task-brief).
 

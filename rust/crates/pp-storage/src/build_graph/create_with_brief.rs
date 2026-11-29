@@ -165,12 +165,6 @@ impl From<rusqlite::Error> for CreateBuildError {
     }
 }
 
-impl From<anyhow::Error> for CreateBuildError {
-    fn from(error: anyhow::Error) -> Self {
-        Self::Writer(error.into())
-    }
-}
-
 impl BuildGraphClient {
     /// Refuses what [`Self::create_with_brief`] would refuse now, in a read
     /// transaction. `Ok` is no promise: confirm checks again.
@@ -223,10 +217,13 @@ impl BuildGraphClient {
             let id = u64::try_from(row)
                 .ok()
                 .and_then(|id| PositiveId::new(id).ok())
-                .ok_or_else(|| anyhow::anyhow!("new Build id {row} is not positive"))?;
+                .ok_or_else(|| {
+                    WriterFailure::Internal(anyhow::anyhow!("new Build id {row} is not positive"))
+                })?;
             let mut brief = BuildPlanningBrief::new(row, new.request.clone(), now);
             brief.evidence = brief_evidence(&new.urls);
-            save(tx, tenant, &brief_key(id), &brief.stored_text()?)?;
+            let text = brief.stored_text().map_err(WriterFailure::from)?;
+            save(tx, tenant, &brief_key(id), &text)?;
             if let Some(key) = new.idempotency_key() {
                 save(tx, tenant, &record_key(key), &id.get().to_string())?;
             }
@@ -308,7 +305,7 @@ fn decide(
         Err(error) if error.is::<InvalidLayer>() => {
             return Err(CreateBuildError::ModuleSettingsInvalid);
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(WriterFailure::from(error).into()),
     };
     if !view.effective().enabled(Feature::Orders) {
         return Err(CreateBuildError::OrdersOff);

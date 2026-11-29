@@ -677,4 +677,3 @@ configured Discord webhook settings, and enabled `home_assistant` entries in
 ambiguous deliveries. `NotificationsClient::reconcile` moves `unknown` or
 `failed` rows according to `ReconcileAnswer::Retry`, `Dismiss`, or
 `MarkDelivered` (`unknown` only).
-

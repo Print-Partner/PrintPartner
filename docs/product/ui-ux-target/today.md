@@ -21,6 +21,7 @@ When the burst confirmation is available, it takes that
 style. Each bed keeps its own confirmation button. Unit labels use the Checkoff
 touch target size at narrow widths, and keyboard selection previews a burst before
 the operator explicitly confirms it. One Undo reverses the confirmed burst.
+`Today help` under the heading discloses the shared Today guidance from `workflowHelp.ts` inline.
 
 ## Delivery slices
 

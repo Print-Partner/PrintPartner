@@ -259,6 +259,44 @@ a.pp-header-button {
   margin: 0;
 }
 
+.pp-managed-plates {
+  display: grid;
+  gap: 12px;
+  margin: 16px 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-raised);
+}
+
+.pp-managed-plates h2,
+.pp-managed-plates-revision {
+  margin: 0;
+}
+
+.pp-managed-plates-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pp-managed-plate-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.pp-managed-plate-info {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* A send row's actions: separate buttons, none styled as the default. */
 .pp-row-actions {
   display: flex;
@@ -884,6 +922,53 @@ a.pp-header-button {
 }
 
 .pp-help-section li + li {
+  margin-top: 4px;
+}
+
+.pp-help-topic + .pp-help-topic {
+  margin-top: 12px;
+}
+
+.pp-help-topic h4 {
+  margin: 0 0 4px;
+  font-size: var(--text-base);
+}
+
+.pp-help-topic p {
+  margin: 0 0 4px;
+}
+
+.pp-context-help-wrap {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.pp-context-help {
+  box-sizing: border-box;
+  max-width: 48rem;
+  padding: 12px 16px;
+  border: 1px solid var(--line-strong);
+  border-left: 4px solid var(--interaction-accent);
+  border-radius: 4px;
+  background: var(--surface-raised);
+}
+
+.pp-context-help h2 {
+  margin: 0 0 4px;
+  font-size: var(--text-md);
+}
+
+.pp-context-help p {
+  margin: 0 0 8px;
+}
+
+.pp-context-help ul {
+  margin: 0 0 12px;
+  padding-left: 1.25rem;
+}
+
+.pp-context-help li + li {
   margin-top: 4px;
 }
 

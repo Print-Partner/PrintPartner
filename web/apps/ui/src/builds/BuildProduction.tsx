@@ -4,11 +4,13 @@ import { useOutletContext } from "react-router";
 import { useModule } from "../core/modules";
 import { SENDING_POLL_MS, sendQueueQuery, sendStatus, type QueuedSend } from "../core/sendQueue";
 import { useConnection } from "../frame/connection";
+import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { queryScreenState } from "../screen/queryState";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import { BambuConnectHandoff } from "./BambuConnectHandoff";
 import { BuildTabs, type WorkspaceContext } from "./BuildWorkspace";
 import { ExportActions } from "./ExportActions";
+import { ManagedPlatesHandoff } from "./ManagedPlatesHandoff";
 import { SendRowActions } from "./SendRowActions";
 import { SendSheet, type SendOutcome } from "./SendSheet";
 import { buildSends, sendPrintersQuery, type SendPrinter } from "./sends";
@@ -138,7 +140,11 @@ export function BuildProduction() {
         subnav={
           <>
             <BuildTabs id={id} />
+            <div className="pp-screen-actions">
+              <PointOfUseHelp topic="send" />
+            </div>
             <ExportActions build={id} />
+            <ManagedPlatesHandoff key={`plates-${id}`} build={id} />
             <BambuConnectHandoff key={id} build={id} />
           </>
         }

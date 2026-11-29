@@ -25,6 +25,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | Module | Main items |
 | --- | --- |
 | `sync` | `GithubPort`, `plan_github_sync`, `list_branches`, `list_tags`, `resolve_ref_name`, `check_source_update`, `remote_update_status`, `update_event_due`. Submodules `github_url` (`parse_github_url`), `plan` (`plan_snapshot`, `SyncLimits`, `SnapshotPlan`) and `repos_txt` (`parse_repos_txt_text`), re-exported from `sync`. |
+| `catalog` | `CoverProject`, `CoverCandidate`, `resolve_cover_candidates`, `find_repo_cover_path`, `extract_og_image_url`, `cover_media_type`, `github_repo_slug`, `github_opengraph_image_url`. |
 | `discovery` | `SlicerKind`, `DiscoveryRoots`, `discover`, `discover_kind`, `discover_all`. The caller supplies the home dir and config root. |
 | `native_slicers` | `NativeRoots`, `discover_native_kind`, `discover_macos`. Off macOS, `discover_native_kind` returns `Unsupported`; `NativeRoots::for_home` exists only on macOS. |
 | `profile_sync` | `parse_slicer_json`, `parse_slicer_ini`, `parse_profile_file`, `resolve_inherited`, `read_profile`, `scan_root`, `locate`, `WatchRoot`, `FlatConfig`. Matches Node's JS number and property-order output. |
@@ -47,7 +48,7 @@ export guarantee; it does not change the upload parser.
 
 Cargo features:
 
-- `desktop_rebuild`: compiles `kit`. The default-off runtime switch
+- `desktop_rebuild` (default on; `--no-default-features` omits `kit`): compiles `kit`. The default-off runtime switch
   `PP_DESKTOP_REBUILD` is checked by runtime callers, not by format helpers.
 
 ### Kit-bundle export (GRE-2035)
@@ -80,5 +81,5 @@ Fixture paths under `fixtures/` are at the repo root. No `pp-testkit` dev-depend
 
 ```sh
 cargo nextest run --manifest-path rust/Cargo.toml -p pp-services
-cargo nextest run --manifest-path rust/Cargo.toml -p pp-services --features desktop_rebuild
+cargo nextest run --manifest-path rust/Cargo.toml -p pp-services --no-default-features
 ```

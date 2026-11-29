@@ -1,35 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
-import { CoreError, fetchCore, type UnavailableSourceFile } from "../core/client";
+import { CoreError, type UnavailableSourceFile } from "../core/client";
 import { reason } from "../core/writes";
 import { buildQuery } from "./BuildWorkspace";
+import { downloadCoreFile } from "./exportDownload";
 
 type Download = "stl-pack" | "checklist";
 
 /** The two accepted Plan exports (GRE-1447, GRE-1525). They answer files, not JSON. */
 const exportPath = (build: number, download: Download, remaining = false) =>
   `/api/v2/plans/${build}/exports/${download}${download === "stl-pack" && remaining ? "?scope=remaining" : ""}`;
-
-/**
- * Downloads one export in two steps, so the page never holds the file:
- * 1. Request it with `fetchCore`. A refusal throws a `CoreError` (a 401 also opens sign-in)
- *    and nothing is saved. On success, abort without reading the body.
- * 2. Start a browser download of the same path. The session cookie authenticates a
- *    same-origin GET, and the browser saves the file under the server's filename.
- * The core builds the file twice for one download; the ticket accepts that cost.
- */
-async function download(path: string): Promise<void> {
-  const controller = new AbortController();
-  await fetchCore(path, { headers: { accept: "*/*" }, signal: controller.signal });
-  controller.abort();
-  const anchor = document.createElement("a");
-  anchor.href = path;
-  anchor.download = "";
-  anchor.hidden = true;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-}
 
 const REASONS: Readonly<Record<string, string>> = {
   missing: "is missing",
@@ -96,7 +76,7 @@ export function ExportActions({ build }: { build: number }) {
     setBusy(which);
     setRefusal(null);
     try {
-      await download(exportPath(build, which, remaining));
+      await downloadCoreFile(exportPath(build, which, remaining));
     } catch (error) {
       // A 401 opens sign-in through fetchCore's listener; there is nothing to add here.
       if (!(error instanceof CoreError && error.status === 401)) {

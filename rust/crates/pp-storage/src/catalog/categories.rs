@@ -17,7 +17,7 @@ const DEFAULTS: [&str; 6] = [
     "Hardware",
     "Other",
 ];
-pub(super) fn normalize(s: &str) -> String {
+pub(crate) fn normalize(s: &str) -> String {
     s.split('/')
         .map(trim)
         .filter(|s| !s.is_empty())

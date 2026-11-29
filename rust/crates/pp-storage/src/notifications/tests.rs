@@ -312,7 +312,7 @@ fn invalid_payload_deleted_target_skip_and_settings_ownership() {
             cred(&s),
             NewWebhook {
                 url: "https://hooks.example.com/active".into(),
-                events: vec!["job.done".into()],
+                events: vec!["job.error".into()],
                 secret: None,
             },
             &c,
@@ -333,7 +333,7 @@ fn invalid_payload_deleted_target_skip_and_settings_ownership() {
     n.enqueue_event(
         cred(&s),
         "evt-active".into(),
-        "job.done".into(),
+        "job.error".into(),
         "{}".into(),
         &c,
         WAIT,

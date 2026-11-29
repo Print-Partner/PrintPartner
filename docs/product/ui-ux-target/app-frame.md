@@ -24,3 +24,7 @@ Numbers preserve the [product build order](../ui-ux-target.md#build-order); Line
 | 11 | Phone bench and Share on network pairing | Confirm beds from a phone |
 | 12 | Native menus, notifications and tray | See alerts outside the window |
 | 13 | First run, help, empty states and copy | Set up a new install and create the first Build |
+
+## Point-of-use workflow help
+
+`web/apps/ui/src/frame/workflowHelp.ts` holds the shared workflow guidance for sign-in and setup, Today, Plan changes (`planCopy.ts`), Checkoff (`P`, `F`, `0` to `9`, `Space`, `Shift`), Production and explicit Send, and global keyboard shortcuts (`destinations.ts`). `HelpDialog` renders all workflow sections alongside destinations, first-Build steps, and shortcut controls. `PointOfUseHelp` exposes the matching topic inline at the point of use on Sign-in, Setup, Today, Plan, Checkoff, and Production.

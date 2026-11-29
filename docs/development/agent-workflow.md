@@ -83,6 +83,27 @@ cargo nextest run --manifest-path rust/Cargo.toml -p <crate>   # review fix only
 
 For the last two rows, hosted CI at the pushed head is the full check: do not rerun `just ci --fast` or `just ci`. Local runs share each machine's cargo queue and took 80 to 90 minutes when this was decided, and every landing on `main` made open PRs pay that again. If hosted CI fails, fix it and push again; that push is not a review round. In the PR description, list the commands you ran, their summaries, and for the last two rows that hosted CI is the full check. [Run the required checks with one command](ci.md#run-the-required-checks-with-one-command) says what `--fast` leaves out.
 
+### Rust sandbox environment
+
+When running Rust builds, Clippy, or unit tests in a clean worktree or sandbox, match the directory permissions and manifest setup documented in [Rust core](../../rust/AGENTS.md#sandbox-test-environment):
+
+```sh
+umask 0022
+mkdir -p "$HOME/.cache/pp-tmp" && chmod 700 "$HOME/.cache/pp-tmp"
+export TMPDIR="$HOME/.cache/pp-tmp"
+printf '{}' > "$TMPDIR/pp-manifest.json"
+export PP_DESKTOP_RELEASE_MANIFEST="$TMPDIR/pp-manifest.json"
+```
+
+Remove the temporary manifest file after the run. Runtime tests that launch Node or verify release bytes need the real `rust/bundle-manifest.json` and `PP_TEST_NODE` from [Run a job locally](ci.md#run-a-job-locally) instead of `{}`.
+
+Every Rust PR also checks workspace edges and the ast-grep ratchet ([Ast-grep ratchet](../../rust/AGENTS.md#ast-grep-ratchet)):
+
+```sh
+python3 rust/scripts/check-boundaries.py
+python3 -B rust/scripts/check-ast-grep.py
+```
+
 A full local CI run exits 0 even when steps print SKIP, because a tool or platform is missing. A SKIP is not a pass. List each one in the PR description. For steps that must run on your machine, add `--fail-on-skip`:
 
 ```sh

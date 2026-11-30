@@ -70,6 +70,8 @@ pub mod profiles;
 mod read;
 pub mod read_model;
 #[cfg(feature = "desktop_rebuild")]
+pub mod reference_sharing;
+#[cfg(feature = "desktop_rebuild")]
 pub mod required_units;
 #[cfg(feature = "desktop_rebuild")]
 pub mod restore;

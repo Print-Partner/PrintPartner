@@ -1671,6 +1671,77 @@ fn recompute(
 
 /// Prepares a draft snapshot from the Build's layers, or the recompute
 /// outcome a preparation refusal answers.
+pub(crate) struct PreparedImportSnapshot {
+    pub inputs: Vec<Value>,
+    pub parts: Vec<crate::manifest_text::DraftPart>,
+}
+
+pub(crate) fn prepare_snapshot_in_tx(
+    mut tx: &Transaction<'_>,
+    tenant: &str,
+    profile_id: i64,
+    apply_manifest: bool,
+    repos: &std::path::Path,
+    reads: &dyn observation::DraftReads,
+    budget: &mut observation::PreparationBudget<'_>,
+) -> Result<Option<PreparedImportSnapshot>> {
+    use observation::ReadFailure as RF;
+    use preparation::Failure as PF;
+    let base = json!({ "baseRevisionId": Value::Null, "basePlanVersion": 0 });
+    let opts = preparation::PreparationOptions {
+        apply_manifest,
+        ..Default::default()
+    };
+    let ctx = preparation::PreparationContext {
+        options: &opts,
+        repos,
+    };
+    match preparation::prepare(&mut tx, tenant, profile_id, base, ctx, reads, budget) {
+        Ok(p) => Ok(Some(PreparedImportSnapshot {
+            inputs: p.capture.inputs,
+            parts: p.parts,
+        })),
+        Err(e)
+            if matches!(
+                e.downcast_ref(),
+                Some(PF::NoLayers | PF::NoStls | PF::WouldWipe)
+            ) || matches!(
+                e.downcast_ref(),
+                Some(RF::Unavailable | RF::UnsafeLocator | RF::Io(_))
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn insert_draft_in_tx(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    actor: &str,
+    profile_id: i64,
+    key: &str,
+    prepared: &PreparedImportSnapshot,
+    digest: &str,
+) -> Result<i64> {
+    let base = json!({ "baseRevisionId": Value::Null, "basePlanVersion": 0 });
+    insert_snapshot(
+        tx,
+        tenant,
+        actor,
+        profile_id,
+        key,
+        DraftRows {
+            base: &base,
+            inputs: &prepared.inputs,
+            parts: &prepared.parts,
+            digest,
+        },
+        Origin::New,
+    )
+}
+
 fn prepare_draft(
     connection: &mut impl preparation::PreparationSql,
     tenant: &str,

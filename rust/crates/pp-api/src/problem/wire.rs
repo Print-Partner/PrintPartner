@@ -209,6 +209,16 @@ problem_codes! {
     StackPresetDuplicateAttachment = "stack_preset_duplicate_attachment";
     StaleObservation = "stale_observation";
     SourceObservationFailed = "source_observation_failed";
+    // Writable path hints (`/api/v2/path-hints*`).
+    InvalidPathHints = "invalid_path_hints";
+    PathHintsChanged = "path_hints_changed";
+    PathHintsTooLarge = "path_hints_too_large";
+    PathHintsUnreadable = "path_hints_unreadable";
+    // Editable kit recipe (`GET /api/v2/plans/{id}/recipe`).
+    KitRecipeTooManyParts = "kit_recipe_too_many_parts";
+    KitRecipeTooManyLayers = "kit_recipe_too_many_layers";
+    KitRecipeUnavailable = "kit_recipe_unavailable";
+    KitRecipeUnreadable = "kit_recipe_unreadable";
 }
 
 impl ProblemType {

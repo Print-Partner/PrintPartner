@@ -5,7 +5,7 @@ use pp_api::{
     accepted::{AcceptedHttpConfig, accepted_router},
     admin::{AdminHttpConfig, admin_router},
     auth::auth_router,
-    builds::{BuildHttpConfig, build_router},
+    builds::{BuildHttpConfig, build_router, recipe_router},
     catalog::{CatalogHttpConfig, admit_catalog_routes_with_covers},
     checkoff::checkoff_router,
     drafts::{DraftHttpConfig, draft_router as api_draft_router},
@@ -19,6 +19,7 @@ use pp_api::{
     mcp::{McpClients, McpFarm, McpHttpConfig, product_proposal_routes},
     modules::modules_router,
     notifications::notifications_router,
+    path_hints::path_hints_router,
     planning::planning_router,
     plates::plates_router,
     printers::printers_router,
@@ -438,6 +439,7 @@ fn read_router_with_updates(
         plates_client,
         farm_clients,
         kit_catalog_client,
+        path_hints_client,
     ) = {
         let guard = owner
             .lock()
@@ -462,6 +464,7 @@ fn read_router_with_updates(
             guard.accepted_plates(policy)?,
             (guard.farm_reads(policy)?, guard.print_activity(policy)?),
             guard.kit_catalog(policy)?,
+            guard.path_hints(policy)?,
         )
     };
     let endpoint = (origin, api_key_tenant);
@@ -513,6 +516,8 @@ fn read_router_with_updates(
         config.clone(),
     )?);
     let kit_catalog = kit_catalog_router(config.clone(), kit_catalog_client);
+    let path_hints = path_hints_router(config.clone(), path_hints_client);
+    let recipe = recipe_router(config.clone(), accepted_client.clone());
     let data = admin_files.data_directory();
     let review_observer = crate::review_observations::SnapshotReviewObserver::new(
         data.join("repos"),
@@ -561,6 +566,8 @@ fn read_router_with_updates(
             .merge(checkoff)
             .merge(plates)
             .merge(kit_catalog)
+            .merge(path_hints)
+            .merge(recipe)
             .merge(product_proposal_routes(
                 config,
                 mcp_config(origin, api_key_tenant, runtime.server)?,

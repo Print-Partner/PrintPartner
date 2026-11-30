@@ -552,7 +552,12 @@ fn durable_kit_job_publishes_both_modes_and_recovers_uncommitted_files() {
     let accepted_result = worker.run(attempt, &running, WAIT).unwrap();
     assert_eq!(accepted_result.plan_version, Some(1));
     assert_eq!(accepted_result.revision_id, Some(7));
-    assert!(accepted_result.download_url.is_none());
+    assert_eq!(
+        accepted_result.download_url,
+        Some(format!(
+            "/exports/kit-bundles/{accepted}.print-partner-kit.zip"
+        ))
+    );
     let published = installation.path().join(&accepted_result.path);
     let before = fs::read(&published).unwrap();
     let read_member = |bytes| {
@@ -589,6 +594,7 @@ fn durable_kit_job_publishes_both_modes_and_recovers_uncommitted_files() {
         panic!("expected persisted typed kit result");
     };
     assert_eq!(result.path, accepted_result.path);
+    assert_eq!(result.download_url, accepted_result.download_url);
     assert!(
         jobs.read_public(JobCredential::Session(outsider), accepted, &running, WAIT)
             .is_err()

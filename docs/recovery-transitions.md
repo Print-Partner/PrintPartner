@@ -136,29 +136,34 @@ cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core \
   and provider proofs when implemented. Do not count an absent endpoint or a
   generic job policy as evidence of a supported Rust integration.
 
-### Kit bundle compatibility (GRE-2031)
+### Kit bundle export (`GRE-2039`)
 
 With the rebuild gate off, the desktop launcher routes both
 `POST /jobs/export-kit-bundle` and `POST /api/v1/jobs/export-kit-bundle`
-to Node. The proof creates a disposable Plan, sends an editable request
-through one alias and a request for accepted progress through the other,
-and follows each distinct job to completion. The Node worker publishes a
-downloadable `.print-partner-kit.zip` containing only `kit.json`. The
-download matches the published bytes. Restart leaves the files downloadable
-and does not rerun the old in-memory jobs. The Plan has no accepted
-revision; this does not prove parity for exporting accepted progress.
+to Node. With the rebuild gate on, the Rust-only launcher mounts both POST
+aliases, serves downloads under `/exports/kit-bundles/{filename}` and
+`/api/v1/exports/kit-bundles/{filename}`, and starts `KitBundleWorker` over
+the same owner without Node. Both launcher proofs create a disposable Plan,
+send an editable request (`include_print_progress: false`) through one alias
+and a request for accepted progress (`include_print_progress: true`) through
+the other, and follow each distinct job to completion. Both workers publish
+downloadable `.print-partner-kit.zip` archives containing only `kit.json`,
+matching disk bytes and surviving restart cleanly.
 
-In a separate Rust-owned directory, the launcher runs with the rebuild
-gate on and no Node executable. Both aliases refuse both request forms
-for an existing Plan. No Rust job or export file appears before or
-after restart. This is a compatibility boundary proof, not a Rust kit
-bundle replacement, an import test, or a production ownership switch.
+In the Rust-only proof, unauthenticated calls answer `401`, missing Plans
+answer `404` (`build_not_found`), invalid request payloads answer `400`, path
+traversal (`400`) and missing or foreign-tenant downloads (`404`) are refused,
+`compat` reports `not_used` with a nonexistent Node executable, and no
+`.pp-cutover` record or extra export files appear before or after restart. The
+disposable Plan has no accepted revision; this launcher proof does not establish
+accepted-progress recipe parity, kit-bundle import parity, or a production
+Node cutover.
 
 Run the launcher proof against the built desktop release assets:
 
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core \
-  --test runtime_m0 -E 'test(kit_bundle_aliases_and_worker_remain_with_node)'
+  --test runtime_m0 -E 'test(kit_bundle_aliases_and_worker_run_in_both_launchers)'
 ```
 
 ## Manual Source Sync receipt

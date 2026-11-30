@@ -7,11 +7,25 @@ use crate::{
 };
 use pp_os::Dir;
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
 const DIRECTORY: &str = "kit-bundles";
+const ARCHIVE_SUFFIX: &str = ".print-partner-kit.zip";
+const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum KitBundleError {
+    #[error("Profile not found")]
+    ProfileNotFound,
+    #[error("Export file not found")]
+    NotFound,
+    #[error("Export file exceeds size limit")]
+    TooLarge,
+    #[error(transparent)]
+    Storage(#[from] WriterFailure),
+}
 
 pub enum KitJobCapture {
     Editable(EditableKitRecipeCapture),
@@ -80,7 +94,7 @@ impl KitJobStore {
         self.worker
             .storage
             .read("kit_bundle.capture", cancelled, wait, |tx| {
-                let job = current(tx, lease, &self.worker.identity, self.policy)?;
+                let job = current(tx, lease, &self.worker.identity, self.policy, true)?;
                 let Payload::ExportKitBundle {
                     profile_id,
                     include_print_progress,
@@ -123,9 +137,8 @@ impl KitJobStore {
         let content = hex::encode(Sha256::digest(&bytes));
         self.worker
             .storage
-            .shared
-            .write("kit_bundle.publish", cancelled, wait, move |tx, _| {
-                let mut job = current(tx, &lease, &identity, policy)?;
+            .write_job("kit_bundle.publish", cancelled, wait, move |tx, _| {
+                let mut job = current(tx, &lease, &identity, policy, false)?;
                 let Payload::ExportKitBundle {
                     profile_id,
                     include_print_progress,
@@ -139,6 +152,7 @@ impl KitJobStore {
                 let mut file = publish(&root, &job.job_id, job.attempt > 1, &bytes)
                     .map_err(KitJobFailure::Publication)?;
                 let path = format!("exports/{DIRECTORY}/{}", file.name);
+                let download_url = Some(format!("/exports/{DIRECTORY}/{}", file.name));
                 let receipt = ResultArtifact {
                     receipt_id: job.job_id.clone(),
                     content_hash: content.clone(),
@@ -164,7 +178,7 @@ impl KitJobStore {
                 });
                 let result = KitBundleResult {
                     path,
-                    download_url: None,
+                    download_url,
                     profile_id,
                     plan_version: revision.map(|r| r.plan_version),
                     revision_id: revision.map(|r| r.revision_id),
@@ -186,11 +200,222 @@ impl KitJobStore {
     }
 }
 
+impl AtomicJobClient {
+    /// Admits an `export-kit-bundle` job once the caller is authenticated and
+    /// owns `profile_id`.
+    pub fn enqueue_kit_bundle(
+        &self,
+        credential: Credential,
+        key: String,
+        profile_id: u64,
+        include_print_progress: bool,
+        cancelled: &AtomicBool,
+        wait: Duration,
+    ) -> Result<JobRecord, KitBundleError> {
+        model::text(&key, 128).map_err(WriterFailure::from)?;
+        let plan = i64::try_from(profile_id).ok().filter(|id| *id > 0);
+        let policy = self.policy;
+        let storage = Arc::clone(&self.storage.shared);
+        self.storage
+            .write_job("kit_bundle.enqueue", cancelled, wait, move |tx, _| {
+                let (tenant, subject, authority) =
+                    auth::authority::admit(tx, credential, policy, &storage)
+                        .map_err(WriterFailure::from)?;
+                let Some(plan) = plan else {
+                    return Err(KitBundleError::ProfileNotFound);
+                };
+                let exists: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM build_profiles WHERE tenant_id=?1 AND id=?2)",
+                        params![&tenant, plan],
+                        |row| row.get(0),
+                    )
+                    .map_err(WriterFailure::from)?;
+                if !exists {
+                    return Err(KitBundleError::ProfileNotFound);
+                }
+                let outcome = user(
+                    tx,
+                    &tenant,
+                    &subject,
+                    authority,
+                    UserOperation::Enqueue {
+                        key,
+                        payload_version: 1,
+                        payload: Payload::ExportKitBundle {
+                            profile_id,
+                            include_print_progress,
+                        },
+                    },
+                )
+                .map_err(WriterFailure::from)?;
+                match outcome {
+                    Outcome::Job(job, _) => Ok(job),
+                    _ => Err(KitBundleError::Storage(WriterFailure::Internal(anyhow!(
+                        "Unexpected kit bundle enqueue outcome"
+                    )))),
+                }
+            })?
+    }
+
+    /// Reads one published `.print-partner-kit.zip` owned by the caller's
+    /// tenant, after proving the job is completed and bound to `filename`.
+    pub fn read_kit_bundle_download(
+        &self,
+        credential: Credential,
+        filename: &str,
+        cancelled: &AtomicBool,
+        wait: Duration,
+    ) -> Result<Vec<u8>, KitBundleError> {
+        self.storage
+            .read("kit_bundle.download", cancelled, wait, |tx| {
+                let tenant =
+                    authorize_readonly(tx, &credential, self.policy, &self.storage.shared)?;
+                let Some(id) = filename.strip_suffix(ARCHIVE_SUFFIX) else {
+                    return Err(KitBundleError::NotFound);
+                };
+                if !job_filename_id(id) {
+                    return Err(KitBundleError::NotFound);
+                }
+                let Some(job) = load_owned_kit_job(tx, id, &tenant)? else {
+                    return Err(KitBundleError::NotFound);
+                };
+                let expected_path = format!("exports/{DIRECTORY}/{filename}");
+                let published = job.tenant == tenant
+                    && job.job_id == id
+                    && job.kind == JobKind::ExportKitBundle
+                    && job.state == PersistentState::Succeeded
+                    && matches!(
+                        &job.public_result,
+                        Some(CompletedResult::KitBundle(result)) if result.path == expected_path
+                    );
+                if !published {
+                    return Err(KitBundleError::NotFound);
+                }
+                Ok(())
+            })??;
+        read_archive(&self.storage.shared.restoration.directory, filename)
+    }
+}
+
+fn authorize_readonly(
+    tx: &Transaction<'_>,
+    credential: &Credential,
+    policy: AuthPolicy,
+    storage: &Arc<crate::Shared>,
+) -> Result<String, KitBundleError> {
+    match credential {
+        Credential::Session(secret) => Ok(crate::write::authorize(
+            tx,
+            &crate::read_model::Credential::Session(Secret::new(secret.expose().to_owned())),
+            policy,
+        )?
+        .id()
+        .to_owned()),
+        Credential::RoutedKey { tenant, key } => Ok(crate::write::authorize(
+            tx,
+            &crate::read_model::Credential::ApiKey {
+                routed_tenant: tenant.clone(),
+                secret: Secret::new(key.expose().to_owned()),
+            },
+            policy,
+        )?
+        .id()
+        .to_owned()),
+        Credential::PhysicalOwner(owner) => {
+            if !Arc::ptr_eq(storage, owner.storage_identity()) {
+                return Err(KitBundleError::Storage(WriterFailure::Auth(
+                    auth::AuthFailure::SessionRequired,
+                )));
+            }
+            Ok("default".to_owned())
+        }
+    }
+}
+
+fn load_owned_kit_job(
+    tx: &Transaction<'_>,
+    id: &str,
+    tenant: &str,
+) -> Result<Option<JobRecord>, KitBundleError> {
+    if let Some(job) = load(tx, id).map_err(WriterFailure::from)? {
+        return Ok((job.tenant == tenant).then_some(job));
+    }
+    let archived: Option<String> = tx
+        .query_row(
+            "SELECT archived_document FROM durable_job_keys WHERE tenant=?1 AND job_id=?2 AND archived_document IS NOT NULL LIMIT 1",
+            params![tenant, id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(WriterFailure::from)?;
+    Ok(archived
+        .map(|document| decode(&document))
+        .transpose()
+        .map_err(WriterFailure::from)?)
+}
+
+fn read_archive(root: &Path, filename: &str) -> Result<Vec<u8>, KitBundleError> {
+    let dir = match exports(root) {
+        Ok(exports_dir) => match exports_dir.open_dir_nofollow(DIRECTORY) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(KitBundleError::NotFound);
+            }
+            Err(error) => {
+                return Err(KitBundleError::Storage(WriterFailure::Internal(
+                    error.into(),
+                )));
+            }
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(KitBundleError::NotFound);
+        }
+        Err(error) => {
+            return Err(KitBundleError::Storage(WriterFailure::Internal(
+                error.into(),
+            )));
+        }
+    };
+    let file = match dir.open_read_nofollow(filename) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(KitBundleError::NotFound);
+        }
+        Err(error) => {
+            return Err(KitBundleError::Storage(WriterFailure::Internal(
+                error.into(),
+            )));
+        }
+    };
+    let status = pp_os::status_of(&file)
+        .map_err(|error| KitBundleError::Storage(WriterFailure::Internal(error.into())))?;
+    if !status.is_file() {
+        return Err(KitBundleError::NotFound);
+    }
+    let length = file
+        .metadata()
+        .map_err(|error| KitBundleError::Storage(WriterFailure::Internal(error.into())))?
+        .len();
+    if length > MAX_DOWNLOAD_BYTES {
+        return Err(KitBundleError::TooLarge);
+    }
+    let mut bytes = Vec::with_capacity(length as usize);
+    file.take(MAX_DOWNLOAD_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| KitBundleError::Storage(WriterFailure::Internal(error.into())))?;
+    if bytes.len() as u64 > MAX_DOWNLOAD_BYTES {
+        return Err(KitBundleError::TooLarge);
+    }
+    Ok(bytes)
+}
+
 fn current(
     tx: &Transaction<'_>,
     lease: &AttemptLease,
     identity: &str,
     policy: AuthPolicy,
+    readonly: bool,
 ) -> Result<JobRecord, KitJobFailure> {
     if lease.worker != identity {
         return Err(KitJobFailure::Attempt);
@@ -204,8 +429,30 @@ fn current(
     {
         return Err(KitJobFailure::Attempt);
     }
-    require_original_authority(tx, &job, policy).map_err(WriterFailure::from)?;
+    if readonly {
+        ensure_readonly_authority(tx, &job, policy).map_err(WriterFailure::from)?;
+    } else {
+        require_original_authority(tx, &job, policy).map_err(WriterFailure::from)?;
+    }
     Ok(job)
+}
+
+fn ensure_readonly_authority(
+    tx: &Transaction<'_>,
+    job: &JobRecord,
+    policy: AuthPolicy,
+) -> Result<()> {
+    ensure!(
+        job.authority_disposition == AuthorityDisposition::Original,
+        auth::AuthorityFailure::Missing
+    );
+    let basis = job
+        .authority
+        .as_ref()
+        .ok_or(auth::AuthorityFailure::Missing)?;
+    let (tenant, _) = auth::authority::resolve_readonly(tx, basis, policy)?;
+    ensure!(tenant == job.tenant, auth::AuthorityFailure::TenantChanged);
+    Ok(())
 }
 
 fn job_filename_id(id: &str) -> bool {

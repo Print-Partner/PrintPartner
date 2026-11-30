@@ -6,13 +6,25 @@ use pp_storage::{
     auth::AuthPolicy,
     build_graph::kit_recipe::KitRecipeFailure,
     jobs::{
-        ClaimedAttempt, JobKind, KitBundleResult, WorkerAdmission,
+        ClaimedAttempt, KitBundleResult,
         kit_bundle::{CapturedKitJob, KitJobCapture, KitJobFailure, KitJobStore, KitRevision},
     },
 };
-use std::{sync::atomic::AtomicBool, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::Notify;
 
-pub struct KitBundleWorker(KitJobStore);
+const IDLE: Duration = Duration::from_millis(250);
+
+pub struct KitBundleWorker {
+    store: Arc<KitJobStore>,
+    wake: Arc<Notify>,
+}
 
 impl KitBundleWorker {
     pub fn new(
@@ -23,13 +35,44 @@ impl KitBundleWorker {
         if !gate.enabled() {
             return Ok(None);
         }
-        let admission = WorkerAdmission {
-            kinds: vec![(JobKind::ExportKitBundle, 1)],
-            total: crate::uploads::worker_admission().total.saturating_add(1),
-            per_resource: 1,
-            lease_seconds: 120,
-        };
-        Ok(Some(Self(KitJobStore::new(owner, policy, admission)?)))
+        let store = KitJobStore::new(owner, policy, crate::uploads::worker_admission())?;
+        Ok(Some(Self {
+            store: Arc::new(store),
+            wake: Arc::new(Notify::new()),
+        }))
+    }
+
+    pub fn waker(&self) -> Arc<Notify> {
+        Arc::clone(&self.wake)
+    }
+
+    /// Claims and publishes kit-bundle export jobs until `cancelled` is set.
+    pub fn spawn(self, cancelled: Arc<AtomicBool>) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            while !cancelled.load(Ordering::Acquire) {
+                let store = Arc::clone(&self.store);
+                let flag = Arc::clone(&cancelled);
+                let ran = tokio::task::spawn_blocking(move || {
+                    let Some(attempt) = store.claim(&flag, Duration::from_secs(1))? else {
+                        return Ok::<_, anyhow::Error>(false);
+                    };
+                    let _ = run_attempt(&store, attempt, &flag, Duration::from_secs(5))?;
+                    Ok(true)
+                })
+                .await;
+                match ran {
+                    Ok(Ok(true)) => {}
+                    Ok(Ok(false)) => {
+                        let _ = tokio::time::timeout(IDLE, self.wake.notified()).await;
+                    }
+                    Ok(Err(error)) => {
+                        tracing::warn!(error = %error, "Kit bundle export failed");
+                        let _ = tokio::time::timeout(IDLE, self.wake.notified()).await;
+                    }
+                    Err(_) => break,
+                }
+            }
+        })
     }
 
     pub fn claim(
@@ -37,45 +80,49 @@ impl KitBundleWorker {
         cancelled: &AtomicBool,
         wait: Duration,
     ) -> anyhow::Result<Option<ClaimedAttempt>> {
-        self.0.claim(cancelled, wait)
+        self.store.claim(cancelled, wait)
     }
 
     pub fn run(
         &self,
-        mut attempt: ClaimedAttempt,
+        attempt: ClaimedAttempt,
         cancelled: &AtomicBool,
         wait: Duration,
     ) -> anyhow::Result<KitBundleResult> {
-        let capture = match self.0.capture(&attempt.lease, cancelled, wait) {
-            Ok(capture) => capture,
-            Err(error) => {
-                if matches!(error, KitJobFailure::Capture(ref failure) if !matches!(failure, KitRecipeFailure::Storage(_)))
-                {
-                    self.0.fail(&mut attempt.lease, "Kit recipe unavailable")?;
-                }
-                return Err(error.into());
+        run_attempt(&self.store, attempt, cancelled, wait)
+    }
+}
+
+fn run_attempt(
+    store: &KitJobStore,
+    mut attempt: ClaimedAttempt,
+    cancelled: &AtomicBool,
+    wait: Duration,
+) -> anyhow::Result<KitBundleResult> {
+    let capture = match store.capture(&attempt.lease, cancelled, wait) {
+        Ok(capture) => capture,
+        Err(error) => {
+            if matches!(error, KitJobFailure::Capture(ref failure) if !matches!(failure, KitRecipeFailure::Storage(_)))
+            {
+                store.fail(&mut attempt.lease, "Kit recipe unavailable")?;
             }
-        };
-        let (bytes, revision) = match encode(capture) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                self.0
-                    .fail(&mut attempt.lease, "Kit recipe cannot be encoded")?;
-                return Err(error);
+            return Err(error.into());
+        }
+    };
+    let (bytes, revision) = match encode(capture) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            store.fail(&mut attempt.lease, "Kit recipe cannot be encoded")?;
+            return Err(error);
+        }
+    };
+    match store.publish(&attempt.lease, revision, bytes, cancelled, wait) {
+        Ok(result) => Ok(result),
+        Err(error) => {
+            if matches!(error, KitJobFailure::Publication(_)) {
+                store.fail(&mut attempt.lease, "Kit bundle publication failed")?;
             }
-        };
-        match self
-            .0
-            .publish(&attempt.lease, revision, bytes, cancelled, wait)
-        {
-            Ok(result) => Ok(result),
-            Err(error) => {
-                if matches!(error, KitJobFailure::Publication(_)) {
-                    self.0
-                        .fail(&mut attempt.lease, "Kit bundle publication failed")?;
-                }
-                Err(error.into())
-            }
+            Err(error.into())
         }
     }
 }

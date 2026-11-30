@@ -56,6 +56,25 @@ pub(crate) fn resolve_reference(
     id: &str,
     original_hash: &str,
 ) -> Result<Option<KeyPrincipal>> {
+    resolve_reference_with(tx, tenant, id, original_hash, true)
+}
+
+pub(crate) fn resolve_reference_readonly(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    id: &str,
+    original_hash: &str,
+) -> Result<Option<KeyPrincipal>> {
+    resolve_reference_with(tx, tenant, id, original_hash, false)
+}
+
+fn resolve_reference_with(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    id: &str,
+    original_hash: &str,
+    touch: bool,
+) -> Result<Option<KeyPrincipal>> {
     ensure!(
         !tenant.is_empty()
             && tenant.len() <= 512
@@ -72,14 +91,16 @@ pub(crate) fn resolve_reference(
             && bool::from(key.key_hash.as_bytes().ct_eq(original_hash.as_bytes()))
     });
     let principal = found.map(|key| {
-        key.last_used_at = Some(timestamp(0));
-        changed = true;
+        if touch {
+            key.last_used_at = Some(timestamp(0));
+            changed = true;
+        }
         KeyPrincipal {
             tenant_id: tenant.to_owned(),
             key_id: key.id.clone(),
         }
     });
-    if changed {
+    if touch && changed {
         save(tx, tenant, &keys)?;
     }
     Ok(principal)

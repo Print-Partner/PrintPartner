@@ -15,7 +15,7 @@
 //! the older envelopes. A panic in the closure is not caught here either.
 
 use crate::{
-    Shared, WriteJob, WriterFailure,
+    SettingsClient, Shared, WriteJob, WriterFailure,
     auth::{self, AuthFailure, AuthPolicy},
     read_model::Credential,
     writer_admission::{Deadline, begin_immediate},
@@ -122,6 +122,37 @@ impl Shared {
     }
 }
 
+impl SettingsClient {
+    /// Runs `operation` on the writer thread in one write transaction and
+    /// publishes any job snapshot changes (`jobs::save`) to live job streams
+    /// once SQLite commits.
+    pub(crate) fn write_job<T, E>(
+        &self,
+        name: &'static str,
+        cancelled: &AtomicBool,
+        wait: Duration,
+        operation: impl FnOnce(&Transaction<'_>, Deadline) -> Result<T, E> + Send + 'static,
+    ) -> Result<Result<T, E>, WriterFailure>
+    where
+        T: Send + 'static,
+        E: Send + 'static,
+    {
+        let (reply, receiver) = mpsc::channel();
+        let shared = std::sync::Arc::clone(&self.shared);
+        let job: WriteJob = Box::new(move |connection, deadline| {
+            let _span = tracing::debug_span!("write_job", operation = name).entered();
+            let _ = reply.send(run_job(
+                connection,
+                deadline,
+                &shared.job_subscriptions,
+                operation,
+            ));
+        });
+        self.shared.admit(job.into(), cancelled, wait)?;
+        receiver.recv().map_err(|_| WriterFailure::Stopped)?
+    }
+}
+
 fn run<T, E>(
     connection: &mut Connection,
     deadline: Deadline,
@@ -132,6 +163,35 @@ fn run<T, E>(
     let result = operation(&tx, deadline);
     if result.is_ok() {
         tx.commit()?;
+    }
+    Ok(result)
+}
+
+fn run_job<T, E>(
+    connection: &mut Connection,
+    deadline: Deadline,
+    subscriptions: &crate::jobs::JobSubscriptions,
+    operation: impl FnOnce(&Transaction<'_>, Deadline) -> Result<T, E>,
+) -> Result<Result<T, E>, WriterFailure> {
+    crate::jobs::begin_job_collection();
+    let tx = match begin_immediate(connection, deadline) {
+        Ok(tx) => tx,
+        Err(error) => {
+            crate::jobs::end_job_collection(subscriptions, false, None);
+            return Err(error.into());
+        }
+    };
+    let result = operation(&tx, deadline);
+    if result.is_ok() {
+        if tx.commit().is_err() {
+            let unknown = anyhow::anyhow!(crate::jobs::JobFailure::CommitUnknown);
+            crate::jobs::end_job_collection(subscriptions, false, Some(&unknown));
+            return Err(WriterFailure::Auth(AuthFailure::CommitUnknown));
+        }
+        crate::jobs::end_job_collection(subscriptions, true, None);
+    } else {
+        drop(tx);
+        crate::jobs::end_job_collection(subscriptions, false, None);
     }
     Ok(result)
 }

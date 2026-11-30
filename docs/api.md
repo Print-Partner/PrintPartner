@@ -78,7 +78,14 @@ PUT    /sources/:id/import-rules
 POST   /sources/bulk-category
 GET    /sources/maintenance
 POST   /jobs/sync
+POST   /jobs/export-kit-bundle
 ```
+
+`POST /jobs/export-kit-bundle` (and `/api/v1/jobs/export-kit-bundle`) with
+`{ "profile_id": <id>, "include_print_progress": false }` enqueues a
+kit-bundle export and answers `200` with `{ "job_id" }`. Once done,
+`GET /exports/kit-bundles/{filename}` (also under `/api/v1`) downloads the
+`.print-partner-kit.zip` archive.
 
 `POST /jobs/sync` with `{ "project_ids": [<id>, ...] }` enqueues a sync of those
 GitHub Sources. The Rust runtime answers `202` with `{ "job_id" }`. The

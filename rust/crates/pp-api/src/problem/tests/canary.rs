@@ -316,3 +316,27 @@ async fn problem_response_writer_failure_types_each_variant_and_hides_the_cause(
         assert_clean(&format!("writer#{index}"), response).await;
     }
 }
+
+#[tokio::test]
+async fn problem_response_kit_bundle_error_never_leaks_and_preserves_codes() {
+    use pp_storage::jobs::kit_bundle::KitBundleError;
+
+    let profile = refused(&KitBundleError::ProfileNotFound);
+    assert_eq!(profile.status(), StatusCode::NOT_FOUND);
+    let profile_problem = problem_of(profile).await;
+    assert_eq!(profile_problem.code.as_deref(), Some("build_not_found"));
+
+    let missing = refused(&KitBundleError::NotFound);
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    let too_large = refused(&KitBundleError::TooLarge);
+    assert_eq!(too_large.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    for (index, error) in underlying().await.into_iter().enumerate() {
+        let response = refused(&KitBundleError::from(pp_storage::WriterFailure::Internal(
+            error,
+        )));
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_clean(&format!("kit-bundle#{index}"), response).await;
+    }
+}

@@ -449,7 +449,7 @@ fn delete_cat(
     Ok((path, CatEdit { cats: next, reps }))
 }
 
-fn fold_sep(value: &str, keep_space: bool) -> String {
+pub(super) fn fold_sep(value: &str, keep_space: bool) -> String {
     let (mut out, mut sp) = (String::new(), false);
     for ch in js_trim(value).to_lowercase().chars() {
         if ch.is_whitespace() || ch == '_' || ch == '-' {
@@ -568,7 +568,7 @@ fn common_refusal(error: &anyhow::Error) -> Option<Refusal> {
         _ => Refusal::new(Code::Unauthorized, "The API key was not accepted."),
     })
 }
-fn catalog_refusal(error: anyhow::Error) -> Refusal {
+pub(super) fn catalog_refusal(error: anyhow::Error) -> Refusal {
     if let Some(r) = common_refusal(&error) {
         return r;
     }
@@ -1034,7 +1034,7 @@ impl ProductMcp {
         }
     }
 
-    async fn read_sources(
+    pub(super) async fn read_sources(
         &self,
         p: &PresentedCredential,
     ) -> Result<(Vec<String>, Vec<SourceSummary>), ToolResult> {
@@ -1516,7 +1516,7 @@ fn catalog_src(c: &SourceCatalogClient, req: CatalogRequest) -> Result<SourceSum
         _ => Err(Refusal::new(Code::Internal, "Unexpected catalog outcome.")),
     }
 }
-fn build_exec(
+pub(super) fn build_exec(
     b: &BuildGraphClient,
     p: &PresentedCredential,
     cmd: BuildCommand,

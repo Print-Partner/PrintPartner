@@ -52,6 +52,8 @@ mod source_discovery;
 mod source_mutations;
 #[path = "tests/source_roles.rs"]
 mod source_roles;
+#[path = "tests/source_uploads.rs"]
+mod source_uploads;
 #[path = "tests/web_discovery.rs"]
 mod web_reads;
 #[path = "tests/workspace_tools.rs"]
@@ -99,6 +101,35 @@ impl McpServer {
     /// The flag on for `default`, with `seed` run on the fixture first.
     async fn seeded(seed: &str) -> Self {
         Self::open(Some("1"), "default", seed, |config| config).await
+    }
+
+    async fn seeded_with_uploads(
+        seed: &str,
+        uploads: Option<Arc<dyn crate::catalog::SourceUploads>>,
+    ) -> Self {
+        let directory = crate::scratch::Scratch::new("pp-mcp-http-");
+        let database = directory.join("print-partner.db");
+        std::fs::write(
+            &database,
+            include_bytes!("../../../pp-storage/tests/fixtures/required-units/unchanged.db"),
+        )
+        .unwrap();
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch(&seed.replace(
+                "<data-dir>",
+                &directory.to_string_lossy().replace('\'', "''"),
+            ))
+            .unwrap();
+        Self::serve_with(
+            directory,
+            Some("1"),
+            "default",
+            |config| config,
+            None,
+            uploads,
+        )
+        .await
     }
 
     async fn configured(
@@ -163,15 +194,31 @@ impl McpServer {
         configure: impl FnOnce(McpHttpConfig) -> McpHttpConfig,
         observations: Option<Arc<dyn crate::farm::FarmObservations>>,
     ) -> Self {
+        Self::serve_with(directory, flag, tenant, configure, observations, None).await
+    }
+
+    async fn serve_with(
+        directory: crate::scratch::Scratch,
+        flag: Option<&str>,
+        tenant: &str,
+        configure: impl FnOnce(McpHttpConfig) -> McpHttpConfig,
+        observations: Option<Arc<dyn crate::farm::FarmObservations>>,
+        uploads: Option<Arc<dyn crate::catalog::SourceUploads>>,
+    ) -> Self {
         let owner = pp_storage::WriterOwner::open(&directory, pp_storage::Limits::default())
             .unwrap()
             .0;
         let (listener, origin) = mcp_rpc::listen().await;
         let config = configure(McpHttpConfig::from_startup(&origin, tenant, flag).unwrap());
         let explicit = config.explicit_listener;
-        let (router, _) = match observations {
-            Some(observations) => test_router_watching(&owner, config, policy(), observations),
-            None => test_router(&owner, config, policy()),
+        let (router, _) = match (observations, uploads) {
+            (Some(observations), None) => {
+                test_router_watching(&owner, config, policy(), observations)
+            }
+            (None, uploads) => test_router_with_uploads(&owner, config, policy(), uploads),
+            (Some(observations), uploads) => {
+                test_router_watching_uploads(&owner, config, policy(), observations, uploads)
+            }
         };
         let router = if explicit {
             lan_peers(router, &origin)

@@ -136,6 +136,7 @@ impl Served {
                 jobs: owner.jobs(mcp_rpc::policy()).unwrap(),
                 web_discovery: None,
                 review_observer: None,
+                source_uploads: None,
                 farm: pp_api::mcp::McpFarm {
                     reads: owner.farm_reads(mcp_rpc::policy()).unwrap(),
                     observations: Arc::new(pp_api::farm::Unwatched),

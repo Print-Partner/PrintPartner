@@ -79,7 +79,7 @@ enum CatStep {
 }
 type CatErr = (Code, String);
 
-fn fail(code: Code, msg: impl Into<String>) -> ToolResult {
+pub(super) fn fail(code: Code, msg: impl Into<String>) -> ToolResult {
     ToolResult::error(json!({ "error": msg.into(), "code": code.as_str() }))
 }
 fn fail_kv(code: Code, msg: impl Into<String>, k: &str, v: Value) -> ToolResult {
@@ -1061,7 +1061,7 @@ impl ProductMcp {
         Ok((cats, resolve_src(&sources, args)?.clone()))
     }
 
-    async fn stage_action(
+    pub(super) async fn stage_action(
         &self,
         action: ProposedAction,
         resulting_cats: Option<Vec<String>>,

@@ -4,6 +4,8 @@ use std::net::SocketAddr;
 
 #[path = "tests/analysis.rs"]
 mod analysis;
+#[path = "tests/analysis_reads.rs"]
+mod analysis_reads;
 #[path = "tests/create_build.rs"]
 mod create_build;
 #[path = "tests/draft_parts.rs"]

@@ -663,3 +663,171 @@ async fn secret_settings_match_node_bytes_redact_responses_and_restart() {
     }
     server.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn source_update_check_settings_match_node_share_discord_flag_and_restart() {
+    let cases: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/admin/source-update-check-cases.json"
+    ))
+    .unwrap();
+    let oracle: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/admin/source-update-check-oracle.json"
+    ))
+    .unwrap();
+    let (directory, mut server) = seeded().await;
+    server.keys = cases["keys"].clone();
+    let steps = cases["steps"].as_array().unwrap();
+    let replies = oracle["replies"].as_array().unwrap();
+    assert_eq!(steps.len(), replies.len());
+    for (index, (step, node)) in steps.iter().zip(replies).enumerate() {
+        let reply = server.send(step, &[COOKIE]).await;
+        assert_eq!(
+            reply.status,
+            node["status"].as_u64().unwrap() as u16,
+            "step {index}"
+        );
+        let actual = if reply.status >= 400 {
+            pp_api::problem::without_envelope(reply.json())
+        } else {
+            reply.json()
+        };
+        assert_eq!(actual, node["body"], "step {index}");
+        assert_eq!(server.stored(), node["stored"], "step {index}");
+    }
+
+    let before_malformed = server.stored();
+    for malformed in ["null", "{bad"] {
+        let step = json!({
+            "method": "PUT",
+            "path": "/settings/source-update-check",
+            "content_type": "application/json",
+            "body": malformed,
+        });
+        assert_eq!(server.send(&step, &[COOKIE]).await.status, 400);
+        assert_eq!(server.stored(), before_malformed);
+    }
+
+    let database = directory.path().join("print-partner.db");
+    let conn = rusqlite::Connection::open(&database).unwrap();
+    conn.execute(
+        "INSERT INTO app_settings(tenant_id,key,value) VALUES('default','source_update_check_last_run_at',?1)
+         ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value",
+        ["2026-11-30T12:00:00.000Z"],
+    )
+    .unwrap();
+    assert_eq!(
+        server
+            .send(
+                &json!({"method":"GET","path":"/settings/source-update-check"}),
+                &[COOKIE],
+            )
+            .await
+            .json(),
+        json!({"interval_hours":6,"auto_sync_updates":false,"last_checked_at":"2026-11-30T12:00:00.000Z"})
+    );
+    conn.execute(
+        "INSERT INTO app_settings(tenant_id,key,value) VALUES('default','source_update_check_last_run_at','')
+         ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value",
+        [],
+    )
+    .unwrap();
+    for invalid_hours in ["nope", "169", "-1", "1.5"] {
+        conn.execute(
+            "INSERT INTO app_settings(tenant_id,key,value) VALUES('default','source_update_check_hours',?1)
+             ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value",
+            [invalid_hours],
+        )
+        .unwrap();
+        assert_eq!(
+            server
+                .send(
+                    &json!({"method":"GET","path":"/settings/source-update-check"}),
+                    &[COOKIE],
+                )
+                .await
+                .json(),
+            json!({"interval_hours":24,"auto_sync_updates":false,"last_checked_at":null})
+        );
+    }
+    drop(conn);
+
+    assert_eq!(
+        server
+            .send(
+                &json!({
+                    "method": "PUT",
+                    "path": "/settings/source-update-check",
+                    "content_type": "application/json",
+                    "body": r#"{"interval_hours":48,"auto_sync_updates":true}"#,
+                }),
+                &[COOKIE],
+            )
+            .await
+            .status,
+        200
+    );
+
+    let before = server.stored();
+    for prefix in ["", "/api/v1"] {
+        let get_step =
+            json!({"method":"GET","path":format!("{prefix}/settings/source-update-check")});
+        assert_eq!(server.send(&get_step, &[]).await.status, 401);
+        let put_step = json!({
+            "method": "PUT",
+            "path": format!("{prefix}/settings/source-update-check"),
+            "content_type": "application/json",
+            "body": r#"{"interval_hours":12}"#,
+        });
+        assert_eq!(server.send(&put_step, &[]).await.status, 401);
+        let mut cross = put_step.clone();
+        cross["cross_site"] = json!(true);
+        assert_eq!(server.send(&cross, &[COOKIE]).await.status, 403);
+    }
+    assert_eq!(server.stored(), before);
+    server.stop().await;
+
+    let mut server = Server::start(directory.path(), Some("true")).await;
+    server.keys = cases["keys"].clone();
+    assert_eq!(server.stored(), before);
+    assert_eq!(
+        server
+            .send(
+                &json!({"method":"GET","path":"/api/v1/settings/source-update-check"}),
+                &[COOKIE],
+            )
+            .await
+            .json(),
+        json!({"interval_hours":48,"auto_sync_updates":true,"last_checked_at":null})
+    );
+    server.stop().await;
+
+    let server = Server::start(directory.path(), None).await;
+    for prefix in ["", "/api/v1"] {
+        assert_eq!(
+            server
+                .send(
+                    &json!({"method":"GET","path":format!("{prefix}/settings/source-update-check")}),
+                    &[COOKIE],
+                )
+                .await
+                .status,
+            404
+        );
+        assert_eq!(
+            server
+                .send(
+                    &json!({
+                        "method": "PUT",
+                        "path": format!("{prefix}/settings/source-update-check"),
+                        "content_type": "application/json",
+                        "body": "{}",
+                    }),
+                    &[COOKIE],
+                )
+                .await
+                .status,
+            404
+        );
+    }
+    server.stop().await;
+}

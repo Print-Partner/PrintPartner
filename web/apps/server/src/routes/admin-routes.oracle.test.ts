@@ -85,7 +85,9 @@ describe("admin routes oracle", () => {
     matchOracle("node-oracle.json", `${JSON.stringify(out, null, 2)}\n`);
   });
 
-  it.each(["settings", "secret-settings"])("%s replies match the Node oracle", async (suite) => {
+  it.each(["settings", "secret-settings", "source-update-check"])(
+    "%s replies match the Node oracle",
+    async (suite) => {
     dir = mkdtempSync(join(tmpdir(), "pp-settings-oracle-"));
     const { app, ports } = await makeApp(dir);
     const cases = JSON.parse(readFileSync(new URL(`${suite}-cases.json`, here), "utf8")) as SettingsCases;

@@ -5,7 +5,7 @@ use pp_api::{
     accepted::{AcceptedHttpConfig, accepted_router},
     admin::{AdminHttpConfig, admin_router},
     auth::auth_router,
-    builds::{BuildHttpConfig, build_router, recipe_router},
+    builds::{BuildHttpConfig, build_router, kit_import_router, recipe_router},
     catalog::{CatalogHttpConfig, admit_catalog_routes_with_covers},
     checkoff::checkoff_router,
     drafts::{DraftHttpConfig, draft_router as api_draft_router},
@@ -526,6 +526,7 @@ fn read_router_with_updates(
     let kit_catalog = kit_catalog_router(config.clone(), kit_catalog_client);
     let path_hints = path_hints_router(config.clone(), path_hints_client);
     let recipe = recipe_router(config.clone(), accepted_client.clone());
+    let kit_import = kit_import_router(config.clone(), builds_client.clone());
     let data = admin_files.data_directory();
     let review_observer = crate::review_observations::SnapshotReviewObserver::new(
         data.join("repos"),
@@ -576,6 +577,7 @@ fn read_router_with_updates(
             .merge(kit_catalog)
             .merge(path_hints)
             .merge(recipe)
+            .merge(kit_import)
             .merge(product_proposal_routes(
                 config,
                 mcp_config(origin, api_key_tenant, runtime.server)?,

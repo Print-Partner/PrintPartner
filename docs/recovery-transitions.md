@@ -154,10 +154,19 @@ In the Rust-only proof, unauthenticated calls answer `401`, missing Plans
 answer `404` (`build_not_found`), invalid request payloads answer `400`, path
 traversal (`400`) and missing or foreign-tenant downloads (`404`) are refused,
 `compat` reports `not_used` with a nonexistent Node executable, and no
-`.pp-cutover` record or extra export files appear before or after restart. The
-disposable Plan has no accepted revision; this launcher proof does not establish
-accepted-progress recipe parity, kit-bundle import parity, or a production
-Node cutover.
+`.pp-cutover` record or extra export files appear before or after restart.
+
+### Kit bundle import & round-trip (`GRE-2084`)
+
+With the rebuild gate on, the Rust-only launcher mounts both
+`POST /imports/kit-bundle` and `POST /api/v1/imports/kit-bundle`. The launcher
+proof also covers `401` unauthenticated uploads, `400` unexpected fields or
+invalid slugs, `413` oversized declared archives, and full export-then-import
+round-trips over both editable (`include_print_progress: false`) and
+accepted-progress (`include_print_progress: true`) bundles with a local
+disposable Source: editable choices restore cleanly, accepted progress intent
+remains separated from physical Checkoff (`0` printed units on the imported
+Build), and both imported Builds survive restart cleanly.
 
 Run the launcher proof against the built desktop release assets:
 

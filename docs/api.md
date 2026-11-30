@@ -79,6 +79,7 @@ POST   /sources/bulk-category
 GET    /sources/maintenance
 POST   /jobs/sync
 POST   /jobs/export-kit-bundle
+POST   /imports/kit-bundle
 ```
 
 `POST /jobs/export-kit-bundle` (and `/api/v1/jobs/export-kit-bundle`) with
@@ -86,6 +87,13 @@ POST   /jobs/export-kit-bundle
 kit-bundle export and answers `200` with `{ "job_id" }`. Once done,
 `GET /exports/kit-bundles/{filename}` (also under `/api/v1`) downloads the
 `.print-partner-kit.zip` archive.
+
+`POST /imports/kit-bundle` (and `/api/v1/imports/kit-bundle`) takes a
+`multipart/form-data` upload with required `file` (up to `64 MiB`, JSON/ZIP
+payload up to `16 MiB` expanded `kit.json`) and optional `new_name`, creates
+the new Build atomically without touching physical Checkoff, and answers `200`
+with the created Build summary (`progress_intent` recorded separately when
+accepted progress was supplied).
 
 `POST /jobs/sync` with `{ "project_ids": [<id>, ...] }` enqueues a sync of those
 GitHub Sources. The Rust runtime answers `202` with `{ "job_id" }`. The

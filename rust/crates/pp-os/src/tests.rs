@@ -988,6 +988,75 @@ mod windows {
             dir.status_nofollow("renamed").unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+
+        // Classic delete refuses read-only files unless the retry clears READONLY on the handle.
+        use std::os::windows::ffi::OsStrExt;
+        drop(dir.create_new_nofollow("ro-classic").unwrap());
+        let mut ro_perm = std::fs::metadata(root.path().join("ro-classic"))
+            .unwrap()
+            .permissions();
+        ro_perm.set_readonly(true);
+        std::fs::set_permissions(root.path().join("ro-classic"), ro_perm).unwrap();
+        let ro_wide: Vec<u16> = OsStr::new("ro-classic").encode_wide().collect();
+        let ro_victim = dir
+            .inner
+            .open_entry_wide(
+                &ro_wide,
+                windows_sys::Win32::Storage::FileSystem::DELETE
+                    | windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES,
+                windows_sys::Wdk::Storage::FileSystem::FILE_OPEN,
+                windows_sys::Wdk::Storage::FileSystem::FILE_NON_DIRECTORY_FILE
+                    | windows_sys::Wdk::Storage::FileSystem::FILE_OPEN_REPARSE_POINT,
+            )
+            .unwrap();
+        assert_eq!(
+            delete_classic(&ro_victim).unwrap(),
+            windows_sys::Win32::Foundation::STATUS_CANNOT_DELETE
+        );
+        nt_result(
+            crate::windows::delete_classic_with_readonly_retry(&ro_victim, || {
+                dir.inner.open_entry_wide(
+                    &ro_wide,
+                    windows_sys::Win32::Storage::FileSystem::DELETE
+                        | windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES
+                        | windows_sys::Win32::Storage::FileSystem::FILE_WRITE_ATTRIBUTES,
+                    windows_sys::Wdk::Storage::FileSystem::FILE_OPEN,
+                    windows_sys::Wdk::Storage::FileSystem::FILE_NON_DIRECTORY_FILE
+                        | windows_sys::Wdk::Storage::FileSystem::FILE_OPEN_REPARSE_POINT,
+                )
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        drop(ro_victim);
+        assert_eq!(
+            dir.status_nofollow("ro-classic").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn remove_all_removes_readonly_children_and_junction_without_touching_target() {
+        let root = scratch();
+        let outside = scratch();
+        std::fs::write(outside.path().join("keep"), b"keep").unwrap();
+        let tree = root.path().join("tree");
+        std::fs::create_dir_all(tree.join("sub")).unwrap();
+        let ro_file = tree.join("sub/readonly.txt");
+        std::fs::write(&ro_file, b"ro").unwrap();
+        let mut permissions = std::fs::metadata(&ro_file).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&ro_file, permissions).unwrap();
+        let mut dir_permissions = std::fs::metadata(tree.join("sub")).unwrap().permissions();
+        dir_permissions.set_readonly(true);
+        std::fs::set_permissions(tree.join("sub"), dir_permissions).unwrap();
+        junction(outside.path(), &tree.join("junction"));
+
+        let dir = Dir::open(root.path()).unwrap();
+        dir.remove_all("tree").unwrap();
+        assert!(dir.entries().unwrap().next().is_none());
+        assert!(!tree.exists());
+        assert_eq!(std::fs::read(outside.path().join("keep")).unwrap(), b"keep");
     }
 
     #[test]

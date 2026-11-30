@@ -31,20 +31,22 @@ use windows_sys::{
     Win32::{
         Foundation::{
             ERROR_LOCK_VIOLATION, ERROR_NO_MORE_FILES, ERROR_NOT_LOCKED, HANDLE, NTSTATUS,
-            OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_INVALID_INFO_CLASS,
-            STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED, UNICODE_STRING,
+            OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_CANNOT_DELETE,
+            STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED,
+            UNICODE_STRING,
         },
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ACCESS_RIGHTS, FILE_APPEND_DATA,
-            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO,
-            FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-            FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-            FileFullDirectoryInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-            GetVolumeInformationByHandleW, LOCK_FILE_FLAGS, LOCKFILE_EXCLUSIVE_LOCK,
-            LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING,
-            MOVEFILE_WRITE_THROUGH, MoveFileExW, READ_CONTROL, SYNCHRONIZE, UnlockFileEx,
-            WRITE_DAC,
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_GENERIC_READ,
+            FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+            FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+            FileBasicInfo, FileFullDirectoryInfo, GetFileInformationByHandle,
+            GetFileInformationByHandleEx, GetVolumeInformationByHandleW, LOCK_FILE_FLAGS,
+            LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, MOVE_FILE_FLAGS,
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, READ_CONTROL,
+            SYNCHRONIZE, SetFileInformationByHandle, UnlockFileEx, WRITE_DAC,
         },
         System::IO::{IO_STATUS_BLOCK, OVERLAPPED},
     },
@@ -322,12 +324,70 @@ pub(crate) fn with_fallback(
 /// Delete the object `file` is open on. POSIX semantics remove the name at
 /// once, even while other handles stay open, as `unlink` does. Without them
 /// the name stays until the last handle closes and cannot be opened again.
-/// The read-only attribute does not block the delete, as it does not block
-/// `unlink`; `std::fs::remove_file` uses the same flags. File systems without
-/// the extended class get the classic delete, which a read-only entry refuses,
-/// as `DeleteFileW` does there.
-fn delete_open(file: &File) -> io::Result<()> {
-    with_fallback(|| delete_posix(file), || delete_classic(file))
+/// The read-only attribute does not block the extended delete; when a file
+/// system falls back to classic delete and refuses with `STATUS_CANNOT_DELETE`,
+/// callers using `delete_classic_with_readonly_retry` clear `FILE_ATTRIBUTE_READONLY`
+/// on the entry handle and retry classic delete.
+fn clear_readonly_attribute(file: &File) -> io::Result<bool> {
+    let mut basic = FILE_BASIC_INFO::default();
+    let info_size = u32::try_from(size_of::<FILE_BASIC_INFO>()).unwrap_or(u32::MAX);
+    // SAFETY: `file` is open for `FILE_READ_ATTRIBUTES` and `basic` is sized for `FileBasicInfo`.
+    let got = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as HANDLE,
+            FileBasicInfo,
+            (&raw mut basic).cast(),
+            info_size,
+        )
+    };
+    if got == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if (basic.FileAttributes & FILE_ATTRIBUTE_READONLY) == 0 {
+        return Ok(false);
+    }
+    // Zero timestamps instruct Windows to leave every file timestamp unchanged.
+    let updated = FILE_BASIC_INFO {
+        CreationTime: 0,
+        LastAccessTime: 0,
+        LastWriteTime: 0,
+        ChangeTime: 0,
+        FileAttributes: match basic.FileAttributes & !FILE_ATTRIBUTE_READONLY {
+            0 => FILE_ATTRIBUTE_NORMAL,
+            other => other,
+        },
+    };
+    // SAFETY: `file` is open for `FILE_WRITE_ATTRIBUTES` and `updated` holds valid basic info.
+    let set = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle() as HANDLE,
+            FileBasicInfo,
+            (&raw const updated).cast(),
+            info_size,
+        )
+    };
+    if set == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
+}
+
+pub(crate) fn delete_classic_with_readonly_retry<F>(
+    file: &File,
+    reopen_writable_attributes: F,
+) -> io::Result<NTSTATUS>
+where
+    F: FnOnce() -> io::Result<File>,
+{
+    let status = delete_classic(file)?;
+    if status != STATUS_CANNOT_DELETE {
+        return Ok(status);
+    }
+    let writable = reopen_writable_attributes()?;
+    if !clear_readonly_attribute(&writable)? {
+        return Ok(status);
+    }
+    delete_classic(&writable)
 }
 
 fn delete_posix(file: &File) -> io::Result<NTSTATUS> {
@@ -596,7 +656,7 @@ impl Dir {
         Ok(unsafe { File::from_raw_handle(handle) })
     }
 
-    fn open_entry_wide(
+    pub(crate) fn open_entry_wide(
         &self,
         wide: &[u16],
         access: FILE_ACCESS_RIGHTS,
@@ -666,12 +726,46 @@ impl Dir {
     /// directory link is refused, as `unlinkat` without `AT_REMOVEDIR` refuses
     /// a directory.
     pub(crate) fn remove_file(&self, name: &str) -> io::Result<()> {
-        delete_open(&self.open_entry(
-            name,
-            DELETE | FILE_READ_ATTRIBUTES,
-            FILE_OPEN,
+        let wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
+        self.delete_relative(
+            &wide,
             FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
-        )?)
+            false,
+        )
+    }
+
+    fn delete_relative(
+        &self,
+        wide: &[u16],
+        options: NTCREATEFILE_CREATE_OPTIONS,
+        expected_directory: bool,
+    ) -> io::Result<()> {
+        let file = self.open_entry_wide(wide, DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, options)?;
+        let initial = status_of(&file)?;
+        if expected_directory && initial.kind != Kind::Directory {
+            return Err(io::Error::from(io::ErrorKind::NotADirectory));
+        }
+        with_fallback(
+            || delete_posix(&file),
+            || {
+                delete_classic_with_readonly_retry(&file, || {
+                    let reopened = self.open_entry_wide(
+                        wide,
+                        DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                        FILE_OPEN,
+                        options,
+                    )?;
+                    let current = status_of(&reopened)?;
+                    if current.identity != initial.identity {
+                        return Err(io::Error::from(io::ErrorKind::NotFound));
+                    }
+                    if expected_directory && current.kind != Kind::Directory {
+                        return Err(io::Error::from(io::ErrorKind::NotADirectory));
+                    }
+                    Ok(reopened)
+                })
+            },
+        )
     }
 }
 
@@ -822,24 +916,14 @@ impl Dir {
                 child.remove_all(&entry?)?;
             }
             drop(child);
-            let directory = self.open_entry_wide(
+            return self.delete_relative(
                 &wide,
-                DELETE | FILE_READ_ATTRIBUTES,
-                FILE_OPEN,
                 FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
-            )?;
-            if status_of(&directory)?.kind != Kind::Directory {
-                return Err(io::Error::from(io::ErrorKind::NotADirectory));
-            }
-            return delete_open(&directory);
+                true,
+            );
         }
         // A file, or a link or junction itself, never its target.
-        delete_open(&self.open_entry_wide(
-            &wide,
-            DELETE | FILE_READ_ATTRIBUTES,
-            FILE_OPEN,
-            FILE_OPEN_REPARSE_POINT,
-        )?)
+        self.delete_relative(&wide, FILE_OPEN_REPARSE_POINT, false)
     }
 
     pub(crate) fn rename_source(&self, from: &str) -> io::Result<File> {
@@ -854,16 +938,8 @@ impl Dir {
     /// Remove the empty directory `name`. A junction or directory symbolic
     /// link is refused, as `unlinkat` with `AT_REMOVEDIR` refuses a link.
     pub(crate) fn remove_dir(&self, name: &str) -> io::Result<()> {
-        let directory = self.open_entry(
-            name,
-            DELETE | FILE_READ_ATTRIBUTES,
-            FILE_OPEN,
-            FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
-        )?;
-        if status_of(&directory)?.kind != Kind::Directory {
-            return Err(io::Error::from(io::ErrorKind::NotADirectory));
-        }
-        delete_open(&directory)
+        let wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
+        self.delete_relative(&wide, FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT, true)
     }
 
     /// True only on NTFS, whose file IDs carry a reuse sequence number.

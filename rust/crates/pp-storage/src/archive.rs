@@ -772,7 +772,8 @@ pub(crate) fn extract(archive: &Path, limits: Limits, destination: &Path) -> Res
 /// is written outside `destination` and no link is created or followed.
 /// `archive` is read from its start. Both extraction and SQLite's
 /// `integrity_check` operate solely through the held `destination` directory
-/// handle.
+/// handle; `same_directory` checks pathname-vs-handle identity before opening
+/// SQLite so an in-place directory swap is refused.
 #[cfg(feature = "desktop_rebuild")]
 pub(crate) fn extract_into(
     mut archive: File,
@@ -841,9 +842,9 @@ fn check_stream_end(mut decoder: GzDecoder<BufReader<File>>) -> Result<()> {
     Ok(())
 }
 
-/// Checks that `path` names the directory `handle` holds: SQLite opens
-/// files by pathname, so a caller that wrote through the handle checks this
-/// before SQLite opens anything under `path`.
+/// Checks by pathname metadata (`nofollow`) that `path` still names the
+/// directory `handle` holds, refusing if the directory was replaced in place
+/// before handle-backed SQLite validation or recovery proceeds.
 pub(crate) fn same_directory(handle: &pp_os::Dir, path: &Path) -> Result<()> {
     let moved = || {
         format!(

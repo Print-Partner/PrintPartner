@@ -12,14 +12,15 @@ use rusqlite::{
     ffi::{
         SQLITE_ACCESS_EXISTS, SQLITE_ACCESS_READWRITE, SQLITE_BUSY, SQLITE_CANTOPEN, SQLITE_ERROR,
         SQLITE_FCNTL_SIZE_HINT, SQLITE_IOERR_ACCESS, SQLITE_IOERR_DELETE,
-        SQLITE_IOERR_DELETE_NOENT, SQLITE_IOERR_FSTAT, SQLITE_IOERR_READ, SQLITE_IOERR_SHMMAP,
-        SQLITE_IOERR_SHORT_READ, SQLITE_IOERR_TRUNCATE, SQLITE_IOERR_WRITE, SQLITE_LOCK_NONE,
-        SQLITE_NOTFOUND, SQLITE_OK, SQLITE_OPEN_CREATE, SQLITE_OPEN_DELETEONCLOSE,
-        SQLITE_OPEN_EXCLUSIVE, SQLITE_OPEN_MAIN_DB, SQLITE_OPEN_MAIN_JOURNAL, SQLITE_OPEN_READONLY,
-        SQLITE_OPEN_READWRITE, SQLITE_OPEN_SUBJOURNAL, SQLITE_OPEN_SUPER_JOURNAL,
-        SQLITE_OPEN_TEMP_DB, SQLITE_OPEN_TEMP_JOURNAL, SQLITE_OPEN_TRANSIENT_DB, SQLITE_OPEN_WAL,
-        SQLITE_SHM_NLOCK, sqlite3_file, sqlite3_int64, sqlite3_io_methods, sqlite3_vfs,
-        sqlite3_vfs_find, sqlite3_vfs_register,
+        SQLITE_IOERR_DELETE_NOENT, SQLITE_IOERR_FSTAT, SQLITE_IOERR_FSYNC, SQLITE_IOERR_READ,
+        SQLITE_IOERR_SHMMAP, SQLITE_IOERR_SHORT_READ, SQLITE_IOERR_TRUNCATE, SQLITE_IOERR_WRITE,
+        SQLITE_LOCK_NONE, SQLITE_NOTFOUND, SQLITE_OK, SQLITE_OPEN_CREATE,
+        SQLITE_OPEN_DELETEONCLOSE, SQLITE_OPEN_EXCLUSIVE, SQLITE_OPEN_MAIN_DB,
+        SQLITE_OPEN_MAIN_JOURNAL, SQLITE_OPEN_READONLY, SQLITE_OPEN_READWRITE,
+        SQLITE_OPEN_SUBJOURNAL, SQLITE_OPEN_SUPER_JOURNAL, SQLITE_OPEN_TEMP_DB,
+        SQLITE_OPEN_TEMP_JOURNAL, SQLITE_OPEN_TRANSIENT_DB, SQLITE_OPEN_WAL, SQLITE_SHM_NLOCK,
+        sqlite3_file, sqlite3_int64, sqlite3_io_methods, sqlite3_vfs, sqlite3_vfs_find,
+        sqlite3_vfs_register,
     },
 };
 use std::{
@@ -589,15 +590,21 @@ unsafe extern "C" fn io_truncate(file: *mut sqlite3_file, size: sqlite3_int64) -
     }
 }
 
+fn sync_result(result: io::Result<()>) -> c_int {
+    match result {
+        Ok(()) => SQLITE_OK,
+        Err(error) => io_kind_error(&error, SQLITE_IOERR_FSYNC),
+    }
+}
+
 unsafe extern "C" fn io_sync(file: *mut sqlite3_file, _flags: c_int) -> c_int {
     let Some(state) = (unsafe { file_state(file) }) else {
-        return SQLITE_OK;
+        return SQLITE_IOERR_FSYNC;
     };
     if !state.writable {
         return SQLITE_OK;
     }
-    let _ = state.file.sync_all();
-    SQLITE_OK
+    sync_result(state.file.sync_all())
 }
 
 unsafe extern "C" fn io_file_size(file: *mut sqlite3_file, p_size: *mut sqlite3_int64) -> c_int {
@@ -783,5 +790,47 @@ mod tests {
             std::fs::read(outside.path().join("sentinel")).unwrap(),
             b"untouched"
         );
+    }
+
+    #[test]
+    fn io_sync_propagates_flush_errors_and_invalid_handles() {
+        assert_eq!(sync_result(Ok(())), SQLITE_OK);
+        assert_eq!(
+            sync_result(Err(io::Error::other("flush failed"))),
+            SQLITE_IOERR_FSYNC
+        );
+        assert_eq!(
+            sync_result(Err(io::Error::from(io::ErrorKind::WouldBlock))),
+            SQLITE_BUSY
+        );
+        // SAFETY: Passing null exercises the invalid-handle guard in `io_sync`.
+        assert_eq!(
+            unsafe { io_sync(std::ptr::null_mut(), 0) },
+            SQLITE_IOERR_FSYNC
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = File::options()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(dir.path().join("flush.db"))
+            .unwrap();
+        let state = Box::new(FileState {
+            file,
+            writable: true,
+            lock_level: SQLITE_LOCK_NONE,
+            shm_regions: Vec::new(),
+        });
+        let mut wrapper = DirVfsFile {
+            base: unsafe { std::mem::zeroed() },
+            state: Box::into_raw(state),
+        };
+        let ptr: *mut sqlite3_file = (&raw mut wrapper.base).cast();
+        // SAFETY: `wrapper` holds an initialized `FileState` pointer.
+        assert_eq!(unsafe { io_sync(ptr, 0) }, SQLITE_OK);
+        // SAFETY: Matching cleanup for `wrapper`.
+        assert_eq!(unsafe { io_close(ptr) }, SQLITE_OK);
     }
 }

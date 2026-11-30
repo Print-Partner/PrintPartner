@@ -998,6 +998,8 @@ mod windows {
         ro_perm.set_readonly(true);
         std::fs::set_permissions(root.path().join("ro-classic"), ro_perm).unwrap();
         let ro_wide: Vec<u16> = OsStr::new("ro-classic").encode_wide().collect();
+        let ro_options = windows_sys::Wdk::Storage::FileSystem::FILE_NON_DIRECTORY_FILE
+            | windows_sys::Wdk::Storage::FileSystem::FILE_OPEN_REPARSE_POINT;
         let ro_victim = dir
             .inner
             .open_entry_wide(
@@ -1005,25 +1007,18 @@ mod windows {
                 windows_sys::Win32::Storage::FileSystem::DELETE
                     | windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES,
                 windows_sys::Wdk::Storage::FileSystem::FILE_OPEN,
-                windows_sys::Wdk::Storage::FileSystem::FILE_NON_DIRECTORY_FILE
-                    | windows_sys::Wdk::Storage::FileSystem::FILE_OPEN_REPARSE_POINT,
+                ro_options,
             )
             .unwrap();
+        let ro_initial = status_of(&ro_victim).unwrap();
         assert_eq!(
             delete_classic(&ro_victim).unwrap(),
             windows_sys::Win32::Foundation::STATUS_CANNOT_DELETE
         );
         nt_result(
             crate::windows::delete_classic_with_readonly_retry(&ro_victim, || {
-                dir.inner.open_entry_wide(
-                    &ro_wide,
-                    windows_sys::Win32::Storage::FileSystem::DELETE
-                        | windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES
-                        | windows_sys::Win32::Storage::FileSystem::FILE_WRITE_ATTRIBUTES,
-                    windows_sys::Wdk::Storage::FileSystem::FILE_OPEN,
-                    windows_sys::Wdk::Storage::FileSystem::FILE_NON_DIRECTORY_FILE
-                        | windows_sys::Wdk::Storage::FileSystem::FILE_OPEN_REPARSE_POINT,
-                )
+                dir.inner
+                    .reopen_for_readonly_clear(&ro_wide, ro_options, false, ro_initial)
             })
             .unwrap(),
         )
@@ -1033,6 +1028,73 @@ mod windows {
             dir.status_nofollow("ro-classic").unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+
+        // Replacing the named entry after the initial open causes production reopen to refuse.
+        drop(dir.create_new_nofollow("swap-classic").unwrap());
+        let swap_wide: Vec<u16> = OsStr::new("swap-classic").encode_wide().collect();
+        let swap_victim = dir
+            .inner
+            .open_entry_wide(
+                &swap_wide,
+                windows_sys::Win32::Storage::FileSystem::DELETE
+                    | windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES,
+                windows_sys::Wdk::Storage::FileSystem::FILE_OPEN,
+                ro_options,
+            )
+            .unwrap();
+        let swap_initial = status_of(&swap_victim).unwrap();
+        drop(swap_victim);
+        dir.remove_file("swap-classic").unwrap();
+        drop(dir.create_new_nofollow("swap-classic").unwrap());
+        assert_eq!(
+            dir.inner
+                .reopen_for_readonly_clear(&swap_wide, ro_options, false, swap_initial)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+
+        // Multiply linked read-only files refuse classic attribute clearing so surviving hard links stay read-only.
+        let outside = scratch();
+        drop(dir.create_new_nofollow("linked-ro").unwrap());
+        let linked_path = root.path().join("linked-ro");
+        let outside_keep = outside.path().join("ro-keep");
+        std::fs::hard_link(&linked_path, &outside_keep).unwrap();
+        let mut linked_perm = std::fs::metadata(&linked_path).unwrap().permissions();
+        linked_perm.set_readonly(true);
+        std::fs::set_permissions(&linked_path, linked_perm.clone()).unwrap();
+        let linked_wide: Vec<u16> = OsStr::new("linked-ro").encode_wide().collect();
+        let linked_victim = dir
+            .inner
+            .open_entry_wide(
+                &linked_wide,
+                windows_sys::Win32::Storage::FileSystem::DELETE
+                    | windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES,
+                windows_sys::Wdk::Storage::FileSystem::FILE_OPEN,
+                ro_options,
+            )
+            .unwrap();
+        assert_eq!(status_of(&linked_victim).unwrap().links(), 2);
+        assert_eq!(
+            delete_classic(&linked_victim).unwrap(),
+            windows_sys::Win32::Foundation::STATUS_CANNOT_DELETE
+        );
+        assert_eq!(
+            crate::windows::delete_classic_with_readonly_retry(&linked_victim, || Err(
+                io::Error::other("multiply linked entry must refuse before reopen")
+            ))
+            .unwrap(),
+            windows_sys::Win32::Foundation::STATUS_CANNOT_DELETE
+        );
+        assert!(
+            std::fs::metadata(&outside_keep)
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
+        drop(linked_victim);
+        linked_perm.set_readonly(false);
+        std::fs::set_permissions(&outside_keep, linked_perm).unwrap();
     }
 
     #[test]

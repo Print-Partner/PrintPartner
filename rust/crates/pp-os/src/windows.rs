@@ -383,7 +383,15 @@ where
     if status != STATUS_CANNOT_DELETE {
         return Ok(status);
     }
+    // Clearing FILE_ATTRIBUTE_READONLY changes attributes shared across every hard link;
+    // refuse when another link exists so recovery cleanup never strips read-only elsewhere.
+    if status_of(file)?.links > 1 {
+        return Ok(status);
+    }
     let writable = reopen_writable_attributes()?;
+    if status_of(&writable)?.links > 1 {
+        return Ok(status);
+    }
     if !clear_readonly_attribute(&writable)? {
         return Ok(status);
     }
@@ -734,6 +742,29 @@ impl Dir {
         )
     }
 
+    pub(crate) fn reopen_for_readonly_clear(
+        &self,
+        wide: &[u16],
+        options: NTCREATEFILE_CREATE_OPTIONS,
+        expected_directory: bool,
+        initial: Status,
+    ) -> io::Result<File> {
+        let reopened = self.open_entry_wide(
+            wide,
+            DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+            FILE_OPEN,
+            options,
+        )?;
+        let current = status_of(&reopened)?;
+        if current.identity != initial.identity {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
+        }
+        if expected_directory && current.kind != Kind::Directory {
+            return Err(io::Error::from(io::ErrorKind::NotADirectory));
+        }
+        Ok(reopened)
+    }
+
     fn delete_relative(
         &self,
         wide: &[u16],
@@ -749,20 +780,7 @@ impl Dir {
             || delete_posix(&file),
             || {
                 delete_classic_with_readonly_retry(&file, || {
-                    let reopened = self.open_entry_wide(
-                        wide,
-                        DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
-                        FILE_OPEN,
-                        options,
-                    )?;
-                    let current = status_of(&reopened)?;
-                    if current.identity != initial.identity {
-                        return Err(io::Error::from(io::ErrorKind::NotFound));
-                    }
-                    if expected_directory && current.kind != Kind::Directory {
-                        return Err(io::Error::from(io::ErrorKind::NotADirectory));
-                    }
-                    Ok(reopened)
+                    self.reopen_for_readonly_clear(wide, options, expected_directory, initial)
                 })
             },
         )

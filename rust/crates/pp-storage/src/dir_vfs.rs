@@ -832,5 +832,44 @@ mod tests {
         assert_eq!(unsafe { io_sync(ptr, 0) }, SQLITE_OK);
         // SAFETY: Matching cleanup for `wrapper`.
         assert_eq!(unsafe { io_close(ptr) }, SQLITE_OK);
+
+        // Read-only handles report SQLITE_OK without flushing.
+        let ro_file = File::open(dir.path().join("flush.db")).unwrap();
+        let ro_state = Box::new(FileState {
+            file: ro_file,
+            writable: false,
+            lock_level: SQLITE_LOCK_NONE,
+            shm_regions: Vec::new(),
+        });
+        let mut ro_wrapper = DirVfsFile {
+            base: unsafe { std::mem::zeroed() },
+            state: Box::into_raw(ro_state),
+        };
+        let ro_ptr: *mut sqlite3_file = (&raw mut ro_wrapper.base).cast();
+        // SAFETY: `ro_wrapper` holds an initialized `FileState` pointer.
+        assert_eq!(unsafe { io_sync(ro_ptr, 0) }, SQLITE_OK);
+        // SAFETY: Matching cleanup for `ro_wrapper`.
+        assert_eq!(unsafe { io_close(ro_ptr) }, SQLITE_OK);
+
+        // Exercise a real OS flush error through `io_sync` (`/dev/null` rejects fsync with EINVAL).
+        #[cfg(target_os = "linux")]
+        {
+            let null_file = File::options().write(true).open("/dev/null").unwrap();
+            let err_state = Box::new(FileState {
+                file: null_file,
+                writable: true,
+                lock_level: SQLITE_LOCK_NONE,
+                shm_regions: Vec::new(),
+            });
+            let mut err_wrapper = DirVfsFile {
+                base: unsafe { std::mem::zeroed() },
+                state: Box::into_raw(err_state),
+            };
+            let err_ptr: *mut sqlite3_file = (&raw mut err_wrapper.base).cast();
+            // SAFETY: `err_wrapper` holds an initialized `FileState` pointer.
+            assert_eq!(unsafe { io_sync(err_ptr, 0) }, SQLITE_IOERR_FSYNC);
+            // SAFETY: Matching cleanup for `err_wrapper`.
+            assert_eq!(unsafe { io_close(err_ptr) }, SQLITE_OK);
+        }
     }
 }

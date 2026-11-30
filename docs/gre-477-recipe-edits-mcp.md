@@ -18,7 +18,14 @@
 - `set_base` `{ plan_id, source_name, tag?, branch? }`: verifies plan ownership, resolves `source_name` against tenant sources, refuses unsynced sources unless a `tag`/`branch` pin changes the ref (`synced: false`), blocks dismissed fingerprints (`user_dismissed`), and on `confirm_apply` re-checks ownership, updates the source ref when specified, verifies sync readiness, applies `BuildCommand::SetBase`, and logs `applied_action` in `plan_decisions`.
 - `remove_layer` `{ plan_id, layer_id }`: verifies plan ownership, blocks dismissed fingerprints (`user_dismissed`), stages `{ layer_id }`, and on `confirm_apply` detaches the layer via `BuildCommand::Detach`, reloads layers via `BuildCommand::ListLayers`, and logs `applied_action` in `plan_decisions`.
 
-## Remaining Follow-up
+## Slice B2 (`GRE-2086`, MCP Adapters)
 
-- **Slice B2 (`GRE-477` follow-up)**: expose `update_kit_selections`, `propose_exclude_replaced_parts`, and `apply_build_recipe` in `pp-api`.
+[`recipe_replay.rs`](../rust/crates/pp-api/src/mcp/recipe_replay.rs) completes `GRE-477` Rust MCP parity on `ProductMcp` over existing `ManifestOptionsCommand` and recipe handlers:
+
+- `update_kit_selections` `{ plan_id, selections }`: parses selection syntax, validates against `ManifestOptionsCommand::ReadBuilder` `merged_option_groups` (`pick_one` non-empty and group `max`), blocks dismissed fingerprints, stages `{ selections }`, and atomically merges into `kit_manifest_<id>` via `ManifestOptionsCommand::ReadKit` / `SaveKit` on `confirm_apply` while logging `applied_action` in `plan_decisions`.
+- `propose_exclude_replaced_parts` `{ plan_id, excludes, rationale? }`: verifies plan ownership, validates non-empty string excludes, blocks dismissed fingerprints, stages `{ excludes }`, and deduplicates/merges into `kit_manifest_<id>.exclude` on `confirm_apply` while logging `applied_action` in `plan_decisions`.
+- `apply_build_recipe` `{ plan_id, source_plan_id? }`: verifies target plan ownership, derives the source recipe via `analysis_reads::build_recipe_sync` and catalog presets, emits ordered replay steps (`apply_stack_preset`, `set_base`, `add_addon`, `update_kit_selections`), blocks dismissed fingerprints, rejects `start_recompute` steps on `confirm_apply`, executes each step in sequence (halting with `completed_steps` on failure and propagating `needs_sync`), and logs `applied_action` in `plan_decisions`.
+
+## Remaining Cutover Gate
+
 - **Node cutover (`GRE-1682`)**: Node handlers remain untouched until Rust parity and cutover criteria are complete.

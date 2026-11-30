@@ -40,21 +40,21 @@ pub(super) const TOOLS: [&str; 5] = [
 ];
 
 const MAX_TEXT: usize = 512;
-const UNKNOWN_BUILD: &str =
+pub(super) const UNKNOWN_BUILD: &str =
     "The result of this action is unknown. Check the Build before proposing it again.";
 const UNKNOWN_MIXED: &str =
     "The result is unknown. Check Sources and the Build before proposing again.";
 
-fn err_code(code: Code, msg: impl Into<String>) -> ToolResult {
+pub(super) fn err_code(code: Code, msg: impl Into<String>) -> ToolResult {
     ToolResult::error(json!({ "error": msg.into(), "code": code.as_str() }))
 }
-fn refusal_tool(r: Refusal) -> ToolResult {
+pub(super) fn refusal_tool(r: Refusal) -> ToolResult {
     err_code(r.code, r.detail)
 }
-fn confirm_err(code: Code, detail: impl Into<String>) -> Decision {
+pub(super) fn confirm_err(code: Code, detail: impl Into<String>) -> Decision {
     Decision::confirmed(json!({ "ok": false, "code": code.as_str(), "detail": detail.into() }))
 }
-fn to_decision(r: Refusal, unknown_msg: &str) -> Decision {
+pub(super) fn to_decision(r: Refusal, unknown_msg: &str) -> Decision {
     if r.code == Code::OutcomeUnknown {
         Decision::unknown(unknown_msg)
     } else {
@@ -62,7 +62,7 @@ fn to_decision(r: Refusal, unknown_msg: &str) -> Decision {
     }
 }
 
-fn plan_ids(args: &Value, msg: &'static str) -> Result<(PositiveId, i64), ToolResult> {
+pub(super) fn plan_ids(args: &Value, msg: &'static str) -> Result<(PositiveId, i64), ToolResult> {
     let Some(plan) = positive_id(args, "plan_id") else {
         return Err(err_code(Code::InvalidInput, msg));
     };
@@ -72,7 +72,7 @@ fn plan_ids(args: &Value, msg: &'static str) -> Result<(PositiveId, i64), ToolRe
     Ok((plan, plan_id))
 }
 
-fn opt_str(raw: Option<&Value>, type_err: &str) -> Result<Option<String>, String> {
+pub(super) fn opt_str(raw: Option<&Value>, type_err: &str) -> Result<Option<String>, String> {
     match raw {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => {
@@ -140,14 +140,14 @@ fn sync_follow_up(plan_id: i64, project_ids: Vec<i64>, source_name: &str) -> Val
     .to_json()
 }
 
-fn action_plan(action: &ProposedAction) -> Result<PositiveId, Decision> {
+pub(super) fn action_plan(action: &ProposedAction) -> Result<PositiveId, Decision> {
     u64::try_from(action.plan_id)
         .ok()
         .and_then(|id| PositiveId::new(id).ok())
         .ok_or_else(|| confirm_err(Code::PlanNotFound, "Plan not found"))
 }
 
-fn log_decision(
+pub(super) fn log_decision(
     builds: &BuildGraphClient,
     p: &PresentedCredential,
     build: PositiveId,
@@ -348,7 +348,7 @@ impl ProductMcp {
         }
     }
 
-    async fn exec_build(
+    pub(super) async fn exec_build(
         &self,
         p: &PresentedCredential,
         cmd: BuildCommand,
@@ -359,7 +359,7 @@ impl ProductMcp {
             .map_err(|_| Refusal::new(Code::Unavailable, "Build storage is unavailable."))?
     }
 
-    async fn ensure_plan_owned(
+    pub(super) async fn ensure_plan_owned(
         &self,
         p: &PresentedCredential,
         build: PositiveId,
@@ -375,7 +375,7 @@ impl ProductMcp {
         }
     }
 
-    async fn stage_checked(
+    pub(super) async fn stage_checked(
         &self,
         p: PresentedCredential,
         by: StagedBy,
@@ -602,7 +602,7 @@ impl ProductMcp {
             .await
     }
 
-    async fn confirm_apply_stack_preset(
+    pub(super) async fn confirm_apply_stack_preset(
         &self,
         action: ProposedAction,
         presented: PresentedCredential,
@@ -750,7 +750,7 @@ impl ProductMcp {
             .await
     }
 
-    async fn confirm_set_base(
+    pub(super) async fn confirm_set_base(
         &self,
         action: ProposedAction,
         presented: PresentedCredential,
@@ -820,7 +820,7 @@ impl ProductMcp {
             .await
     }
 
-    async fn confirm_remove_layer(
+    pub(super) async fn confirm_remove_layer(
         &self,
         action: ProposedAction,
         presented: PresentedCredential,

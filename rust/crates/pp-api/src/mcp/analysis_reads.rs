@@ -611,7 +611,7 @@ fn detect_variant_folder_candidates(paths: &[String]) -> Vec<RepoVariantCandidat
     cands.0
 }
 
-fn build_recipe_sync(
+pub(super) fn build_recipe_sync(
     r: &Reads,
     build: PositiveId,
     presented: PresentedCredential,

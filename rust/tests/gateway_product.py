@@ -133,7 +133,11 @@ def main():
             assert value["id"] == build
             aliases[path] = sorted(value.keys())
 
-        request(f"/plans/{build}/layers/base", "PUT", {"project_id": source["id"]})
+        request(
+            f"/plans/{build}/layers/base",
+            "PUT",
+            {"project_id": source["id"], "expected_base_project_id": None},
+        )
         workspace, _ = request(f"/plans/{build}/drafts/recompute", "POST", {"apply_manifest": True}, {"Idempotency-Key": "m0-prepare"})
         draft = workspace["draft"]
         receipt, _ = request(f'/plans/{build}/drafts/{draft["draft_id"]}/apply', "POST", {

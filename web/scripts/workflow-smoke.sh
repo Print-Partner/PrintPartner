@@ -123,7 +123,7 @@ PLAN_ID=$(echo "$PLAN_RESP" | body_only | python3 -c "import sys,json; print(jso
 echo "== 4. PUT /plans/$PLAN_ID/layers/base =="
 LAYER_RESP=$(request -s -w "\nHTTP:%{http_code}" -X PUT "$BASE/plans/$PLAN_ID/layers/base" \
   -H 'Content-Type: application/json' \
-  -d "{\"project_id\": $SOURCE_ID}")
+  -d "{\"project_id\": $SOURCE_ID, \"expected_base_project_id\": null}")
 echo "$LAYER_RESP" | body_only
 echo "HTTP:$(echo "$LAYER_RESP" | http_code)"
 

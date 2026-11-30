@@ -508,6 +508,7 @@ fn mutation_create_touch_attachments_and_delete() {
         BuildCommand::SetBase {
             build,
             source: id(2),
+            expected_base: Some(id(1)),
         },
     );
     assert_eq!(layers[0].id, initial[0].id);
@@ -561,18 +562,47 @@ fn mutation_create_touch_attachments_and_delete() {
         BuildOutcome::MissingBuild
     ));
     let (empty, layers) = create(&f, "Empty", None);
-    assert_eq!(layers.len(), 0);
+    assert!(layers.is_empty());
+    let bid = empty.get() as i64;
+    let stamp = |t: Option<&str>| match t {
+        Some(tag) => {
+            let sql = "UPDATE build_profiles SET config_modified_at=?1 WHERE id=?2";
+            f.raw().execute(sql, rusqlite::params![tag, bid]).unwrap();
+            tag.to_string()
+        }
+        None => {
+            let sql = "SELECT config_modified_at FROM build_profiles WHERE id=?1";
+            f.raw().query_row(sql, [bid], |r| r.get(0)).unwrap()
+        }
+    };
+    let sb = |s, expected_base| {
+        let cmd = BuildCommand::SetBase {
+            build: empty,
+            source: id(s),
+            expected_base,
+        };
+        f.run(cmd).unwrap()
+    };
+    stamp(Some("sentinel"));
+    assert!(matches!(sb(2, Some(id(1))), BuildOutcome::BaseChanged));
+    assert_eq!(stamp(None), "sentinel");
+    let BuildOutcome::Layers { layers: set, .. } = sb(1, None) else {
+        panic!("set")
+    };
     assert_eq!(
-        layer_result(
-            &f,
-            BuildCommand::SetBase {
-                build: empty,
-                source: id(1)
-            }
-        )[0]
-        .layer_type,
-        "base"
+        (set[0].layer_type.as_str(), set[0].project_id),
+        ("base", Some(1))
     );
+    stamp(Some("after-set"));
+    for stale in [None, Some(id(3))] {
+        assert!(matches!(sb(2, stale), BuildOutcome::BaseChanged));
+    }
+    let layers = layer_result(&f, BuildCommand::ListLayers { build: empty });
+    assert_eq!(
+        (layers.len(), layers[0].id, layers[0].project_id),
+        (1, set[0].id, Some(1))
+    );
+    assert_eq!(stamp(None), "after-set");
     assert_eq!(read_build(&f, id(1)).id, 1);
 }
 
@@ -607,6 +637,7 @@ fn mutation_duplicate_missing_membership_and_tenant_cases() {
             BuildCommand::SetBase {
                 build,
                 source: id(source),
+                expected_base: Some(id(1)),
             },
             BuildCommand::AttachAddon {
                 build,
@@ -661,6 +692,7 @@ fn mutation_duplicate_missing_membership_and_tenant_cases() {
         BuildCommand::SetBase {
             build,
             source: id(2),
+            expected_base: Some(id(1)),
         },
         BuildCommand::ReplaceAttachment {
             build,
@@ -691,6 +723,7 @@ fn mutation_duplicate_missing_membership_and_tenant_cases() {
             BuildCommand::SetBase {
                 build,
                 source: id(1),
+                expected_base: None,
             },
             BuildCommand::AttachAddon {
                 build,

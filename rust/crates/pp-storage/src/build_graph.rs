@@ -125,6 +125,7 @@ pub enum BuildCommand {
     SetBase {
         build: PositiveId,
         source: PositiveId,
+        expected_base: Option<PositiveId>,
     },
     AttachAddon {
         build: PositiveId,
@@ -198,6 +199,8 @@ pub enum BuildOutcome {
     DuplicateAttachment {
         source_name: String,
     },
+    /// The Build's stored base Source did not match `expected_base`; nothing was written.
+    BaseChanged,
 }
 #[derive(Clone)]
 pub struct BuildGraphClient {
@@ -511,24 +514,36 @@ pub(crate) fn mutation(
             patch,
             legacy,
         } => header::update(tx, tenant, *build, patch, *legacy, repos),
-        BuildCommand::SetBase { build, source } => {
+        BuildCommand::SetBase {
+            build,
+            source,
+            expected_base,
+        } => {
             let build = build.get() as i64;
             let source = source.get() as i64;
             if !build_exists(tx, tenant, build)? {
                 return Ok(BuildOutcome::MissingBuild);
             }
+            let existing: Option<(i64, Option<i64>)> = tx
+                .query_row(
+                    "SELECT id, project_id FROM profile_layers WHERE tenant_id=?1 AND profile_id=?2 AND layer_type='base' ORDER BY id LIMIT 1",
+                    params![tenant, build],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let stored_base = existing.and_then(|(_, project_id)| project_id);
+            let expected_base = expected_base.map(|id| id.get() as i64);
+            if stored_base != expected_base {
+                return Ok(BuildOutcome::BaseChanged);
+            }
             let Some(source_name) = source_name(tx, tenant, source)? else {
                 return Ok(BuildOutcome::MissingSource);
             };
-            let existing: Option<i64> = tx.query_row(
-                "SELECT id FROM profile_layers WHERE tenant_id=?1 AND profile_id=?2 AND layer_type='base' ORDER BY id LIMIT 1",
-                params![tenant, build],
-                |row| row.get(0),
-            ).optional()?;
-            if duplicate_source(tx, tenant, build, source, existing)? {
+            let existing_id = existing.map(|(id, _)| id);
+            if duplicate_source(tx, tenant, build, source, existing_id)? {
                 return Ok(BuildOutcome::DuplicateAttachment { source_name });
             }
-            if let Some(layer) = existing {
+            if let Some(layer) = existing_id {
                 tx.execute(
                     "UPDATE profile_layers SET project_id=?1,layer_order=0 WHERE tenant_id=?2 AND profile_id=?3 AND id=?4",
                     params![source, tenant, build, layer],
@@ -818,6 +833,7 @@ mod tests {
             BuildCommand::SetBase {
                 build,
                 source: build,
+                expected_base: None,
             },
             BuildCommand::AttachAddon {
                 build,

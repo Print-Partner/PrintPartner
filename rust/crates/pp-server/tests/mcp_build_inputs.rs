@@ -431,7 +431,7 @@ async fn seed(gateway: &Gateway) -> Seeded {
         sources[index] = gateway.create_source(name, &url, role).await;
     }
     sources[2] = gateway.synced_source("S3").await;
-    let base = json!({ "project_id": sources[0] });
+    let base = json!({ "project_id": sources[0], "expected_base_project_id": null });
     let path = format!("/api/v2/plans/{build}/layers/base");
     let (status, body) = gateway.rest(Method::PUT, &path, Some(base)).await;
     assert_eq!(status, 200, "{body}");

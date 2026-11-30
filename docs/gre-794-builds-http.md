@@ -9,8 +9,11 @@ read-one aliases are `docs/gre-796-jobs-http.md`.
 Plan-manifest-builder ReadBuilder is GRE-803 (`docs/gre-803-manifest-http.md`).
 
 Admission matches GRE-791. Each request runs one existing `BuildGraphClient`
-command in the writer transaction. Bodies use `SourceAttachmentRequest`
-(`{"project_id": <positive id>}`).
+command in the writer transaction. Addon and replace bodies use
+`SourceAttachmentRequest` (`{"project_id": <positive id>}`), while `set_base`
+uses `SetBaseRequest`
+(`{"project_id": <positive id>, "expected_base_project_id": <positive id | null>}`,
+refusing omitted/invalid expectations with `400`).
 
 | Method | Path | Command | Success |
 | --- | --- | --- | --- |
@@ -20,8 +23,11 @@ command in the writer transaction. Bodies use `SourceAttachmentRequest`
 | `DELETE` | `/plans/{id}/layers/{layer_id}` | `Detach` | `204` |
 
 Refusals leave Plan rows and files unchanged: missing/cross-tenant plan → `404`
-`Profile not found`; unknown source → `404` `Project not found`; unknown layer →
-`404` `Layer not found`; duplicate addon attach → `409` with
+`Profile not found`; base mismatch (`expected_base_project_id` differs from the
+stored base Source) → `409` `base_changed`; omitted/invalid
+`expected_base_project_id` on `set_base` → `400` `Request is invalid`; unknown
+source → `404` `Project not found`; unknown layer → `404` `Layer not found`;
+duplicate addon attach → `409` with
 `Source "{name}" is already attached to this build`; duplicate on base/replace →
 `404` with the same detail; unauthenticated → `401` `Authentication required`.
 

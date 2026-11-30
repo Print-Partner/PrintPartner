@@ -42,7 +42,23 @@ The same bytes at another path, in another Source, or after a restart reuse the 
 
 The cache sits inside `thumbs/sources`, which a full backup leaves out (`archive::SOURCE_THUMBNAIL_CACHE`). The thumbnail prune removes only folders named by a revision id, so it never removes `step`. The cache is regenerable and is not pruned.
 
+## HTTP (GRE-1785)
+
+`GET /api/v1/sources/{id}/step-conversion?path=` (and `/sources/{id}/step-conversion?path=`), `readStepPartTree` in the generated client, behind the same read gate as the file list. It never waits for a conversion.
+
+| Field | Meaning |
+| --- | --- |
+| `state` | `queued`, `converting`, `done` or `failed` |
+| `sha256` | The file's hash, set when `done` |
+| `failure` | `not_step`, `malformed`, `no_products`, `too_large`, `cycle`, `unreadable` or `cache_unwritable`, set when `failed` |
+| `parts` | When `done`, every node depth first: `name`, `product_id`, `instance` (null at a root) and `depth` (0 at a root). The generated client cannot express a recursive schema, so the nesting is carried by `depth`; the cached file is the nested tree |
+
+A missing or empty `path` is 400 `source_file_path_required`. A path that is not a regular file of the current revision (including STL or missing files) is 404 `source_file_not_found`.
+
+## UI (GRE-1785)
+
+Library's file list (`web/apps/ui/src/library/SourceFiles.tsx` and `web/apps/ui/src/library/StepPartTree.tsx`) gives each `.step`/`.stp` file a **Part tree** button. Expanding it calls `readStepPartTree` and polls every second while `queued` or `converting`, then shows the nested tree (`name` and optional `(instance)`), or **Conversion failed.** with the failure reason.
+
 ## Not in this change
 
-- GRE-1785: the gateway route `GET /api/v1/sources/{id}/step-conversion?path=`, `readStepPartTree` in the generated client, and Library's **Part tree** view with its queued, converting, done and failed states.
 - GRE-1784: the cache holds the part tree only. Tessellating the STEP geometry into a cached GLB mesh for a 3D view needs a native B-rep tessellator (OCCT).

@@ -40,6 +40,8 @@ mod reads;
 mod rebuild_plan;
 #[path = "tests/recipe_edits.rs"]
 mod recipe_edits;
+#[path = "tests/recipe_replay.rs"]
+mod recipe_replay;
 #[path = "tests/role_filament.rs"]
 mod role_filament;
 #[path = "tests/session_keys.rs"]

@@ -824,6 +824,10 @@ impl ServerHandler for ProductMcp {
                 self.recipe_edit_tool(name, &arguments, presented, staged_by)
                     .await
             }
+            name if recipe_replay::TOOLS.contains(&name) => {
+                self.recipe_replay_tool(name, &arguments, presented, staged_by)
+                    .await
+            }
             "confirm_apply" => {
                 #[cfg(test)]
                 if let Some(gate) = &self.reads.confirm_gate {
@@ -906,6 +910,8 @@ mod reads;
 mod rebuild_plan;
 #[path = "mcp/recipe_edits.rs"]
 mod recipe_edits;
+#[path = "mcp/recipe_replay.rs"]
+mod recipe_replay;
 #[path = "mcp/role_filament.rs"]
 mod role_filament;
 #[path = "mcp/session_keys.rs"]

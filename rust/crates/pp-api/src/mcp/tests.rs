@@ -38,6 +38,8 @@ mod progress_reads;
 mod reads;
 #[path = "tests/rebuild_plan.rs"]
 mod rebuild_plan;
+#[path = "tests/recipe_edits.rs"]
+mod recipe_edits;
 #[path = "tests/role_filament.rs"]
 mod role_filament;
 #[path = "tests/session_keys.rs"]

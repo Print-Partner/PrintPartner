@@ -820,6 +820,10 @@ impl ServerHandler for ProductMcp {
                 self.propose_history_change(name, &arguments, presented, staged_by)
                     .await
             }
+            name if recipe_edits::TOOLS.contains(&name) => {
+                self.recipe_edit_tool(name, &arguments, presented, staged_by)
+                    .await
+            }
             "confirm_apply" => {
                 #[cfg(test)]
                 if let Some(gate) = &self.reads.confirm_gate {
@@ -900,6 +904,8 @@ mod rate_limit;
 mod reads;
 #[path = "mcp/rebuild_plan.rs"]
 mod rebuild_plan;
+#[path = "mcp/recipe_edits.rs"]
+mod recipe_edits;
 #[path = "mcp/role_filament.rs"]
 mod role_filament;
 #[path = "mcp/session_keys.rs"]

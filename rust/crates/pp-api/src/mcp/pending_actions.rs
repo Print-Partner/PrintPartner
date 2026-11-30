@@ -1,6 +1,6 @@
 use super::{
     ErrorData, PresentedCredential, ProductMcp, ToolResult, filament_catalog, guide, plan_accept,
-    plan_history_changes, source_mutations,
+    plan_history_changes, recipe_edits, source_mutations,
 };
 use pp_services::mcp_domain::{DomainPort, ProposedAction};
 use pp_storage::{
@@ -253,6 +253,8 @@ impl ProductMcp {
             self.confirm_guide_note(action, presented).await
         } else if source_mutations::PROPOSE_TOOLS.contains(&action.action_type.as_str()) {
             self.confirm_source_mutation(action, presented).await
+        } else if recipe_edits::TOOLS.contains(&action.action_type.as_str()) {
+            self.confirm_recipe_edit(action, presented).await
         } else {
             match self
                 .in_tools(Some(presented), move |tools| {

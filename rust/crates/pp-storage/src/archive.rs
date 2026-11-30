@@ -770,8 +770,9 @@ pub(crate) fn extract(archive: &Path, limits: Limits, destination: &Path) -> Res
 /// directories under the core files and declared roots, and every entry is
 /// created relative to a handle opened without following a link, so nothing
 /// is written outside `destination` and no link is created or followed.
-/// `archive` is read from its start. The path names `destination` only for
-/// SQLite's integrity check; see [`same_directory`].
+/// `archive` is read from its start. Both extraction and SQLite's
+/// `integrity_check` operate solely through the held `destination` directory
+/// handle.
 #[cfg(feature = "desktop_rebuild")]
 pub(crate) fn extract_into(
     mut archive: File,
@@ -956,14 +957,13 @@ fn validate_into(
         header == SQLITE_HEADER,
         "Backup contains an invalid SQLite database"
     );
-    // SQLite needs a pathname. It is checked against the handle first, so a
-    // directory swapped in after extraction is refused, not opened.
     same_directory(scratch, scratch_path)?;
-    let database = scratch_path.join(DATABASE_FILE);
-    let integrity = (|| -> rusqlite::Result<String> {
-        let check = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    #[cfg(all(test, unix))]
+    before_integrity_open(scratch_path);
+    let integrity = (|| -> Result<String> {
+        let check = crate::dir_vfs::open_in_dir(scratch, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         check.pragma_update(None, "query_only", true)?;
-        check.query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        Ok(check.query_row("PRAGMA integrity_check", [], |row| row.get(0))?)
     })()
     .context("Backup SQLite integrity_check failed")?;
     ensure!(
@@ -971,6 +971,35 @@ fn validate_into(
         "Backup SQLite integrity_check failed: SQLite integrity_check returned: {integrity}"
     );
     Ok((metadata, seen, directories))
+}
+
+#[cfg(all(test, unix))]
+type IntegrityOpenHook = Box<dyn FnOnce(&Path) + Send>;
+
+#[cfg(all(test, unix))]
+static BEFORE_INTEGRITY_OPEN: std::sync::Mutex<Vec<(PathBuf, IntegrityOpenHook)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(all(test, unix))]
+pub(crate) fn set_before_integrity_open(prefix: &Path, hook: impl FnOnce(&Path) + Send + 'static) {
+    BEFORE_INTEGRITY_OPEN
+        .lock()
+        .unwrap()
+        .push((prefix.to_owned(), Box::new(hook)));
+}
+
+#[cfg(all(test, unix))]
+fn before_integrity_open(path: &Path) {
+    let hook = {
+        let mut hooks = BEFORE_INTEGRITY_OPEN.lock().unwrap();
+        hooks
+            .iter()
+            .position(|(prefix, _)| path.starts_with(prefix))
+            .map(|idx| hooks.remove(idx).1)
+    };
+    if let Some(hook) = hook {
+        hook(path);
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -1160,3 +1160,51 @@ fn remove_all_removes_names_that_are_not_utf8() {
     Dir::open(root.path()).unwrap().remove_all("tree").unwrap();
     assert!(!tree.exists());
 }
+
+/// A name that is not valid Unicode (unpaired UTF-16 surrogate) under the tree
+/// is removed too.
+#[cfg(windows)]
+#[test]
+fn remove_all_removes_names_that_are_not_unicode() {
+    use std::os::windows::ffi::OsStringExt;
+    let root = scratch();
+    let tree = root.path().join("tree");
+    std::fs::create_dir(&tree).unwrap();
+    let name = std::ffi::OsString::from_wide(&[
+        b'b' as u16,
+        b'a' as u16,
+        b'd' as u16,
+        b'-' as u16,
+        0xD800,
+    ]);
+    std::fs::create_dir(tree.join(&name)).unwrap();
+    std::fs::write(tree.join(&name).join("file"), b"x").unwrap();
+    Dir::open(root.path()).unwrap().remove_all("tree").unwrap();
+    assert!(!tree.exists());
+}
+
+#[test]
+fn available_space_reads_opened_directory_volume_and_create_read_write_works() {
+    let root = scratch();
+    let dir = Dir::open(root.path()).unwrap();
+    dir.create_dir("sub").unwrap();
+    let sub = dir.open_dir_nofollow("sub").unwrap();
+    let free = sub.available_space().unwrap();
+    assert!(free > 0);
+    dir.rename_no_replace("sub", "moved").unwrap();
+    assert!(sub.available_space().unwrap() > 0);
+
+    let mut rw = sub.open_file("db", FileOpen::CreateReadWrite).unwrap();
+    rw.write_all(b"hello").unwrap();
+    drop(rw);
+    assert_eq!(
+        sub.open_file("db", FileOpen::CreateReadWrite)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    let mut rd = sub.open_file("db", FileOpen::Read).unwrap();
+    let mut got = Vec::new();
+    rd.read_to_end(&mut got).unwrap();
+    assert_eq!(got, b"hello");
+}

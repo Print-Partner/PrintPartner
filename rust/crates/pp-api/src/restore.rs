@@ -151,6 +151,11 @@ fn refusal_problem(refusal: &Refusal) -> Problem {
             422,
             "This release cannot restore the backup's database",
         ),
+        Refusal::WorkDirInvalid(_) => (
+            ProblemType::Conflict,
+            409,
+            "Restore work directory is not usable",
+        ),
         Refusal::Confirmation => (
             ProblemType::Validation,
             400,
@@ -492,6 +497,16 @@ mod tests {
             refusal,
             RestoreFailure::Refused(Refusal::UnknownRestore)
         ));
+        let bad_work = staging_failure(anyhow::Error::from(Refusal::WorkDirInvalid(
+            "Restore work directory /tmp/secret-work/.pp-restore is not a directory".into(),
+        )));
+        let (status, body) = answered(refused(&bad_work)).await;
+        assert_eq!(status, 409);
+        assert_eq!(
+            body["detail"],
+            json!("Restore work directory is not usable")
+        );
+        assert!(!body.to_string().contains("secret-work"), "{body}");
     }
 
     #[tokio::test]

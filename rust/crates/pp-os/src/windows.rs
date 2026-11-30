@@ -22,9 +22,10 @@ use windows_sys::{
             FILE_INFORMATION_CLASS, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
             FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS,
             FILE_RENAME_REPLACE_IF_EXISTS, FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH,
-            FileDispositionInformation, FileDispositionInformationEx, FileRenameInformation,
-            FileRenameInformationEx, NTCREATEFILE_CREATE_DISPOSITION, NTCREATEFILE_CREATE_OPTIONS,
-            NtCreateFile, NtSetInformationFile,
+            FileDispositionInformation, FileDispositionInformationEx, FileFsFullSizeInformation,
+            FileRenameInformation, FileRenameInformationEx, NTCREATEFILE_CREATE_DISPOSITION,
+            NTCREATEFILE_CREATE_OPTIONS, NtCreateFile, NtQueryVolumeInformationFile,
+            NtSetInformationFile,
         },
     },
     Win32::{
@@ -463,6 +464,41 @@ impl Dir {
         status_of(&self.directory)
     }
 
+    pub(crate) fn available_space(&self) -> io::Result<u64> {
+        #[repr(C)]
+        struct FsFullSizeInfo {
+            total_allocation_units: i64,
+            caller_available_allocation_units: i64,
+            actual_available_allocation_units: i64,
+            sectors_per_allocation_unit: u32,
+            bytes_per_sector: u32,
+        }
+        let mut iosb = IO_STATUS_BLOCK::default();
+        let mut info = FsFullSizeInfo {
+            total_allocation_units: 0,
+            caller_available_allocation_units: 0,
+            actual_available_allocation_units: 0,
+            sectors_per_allocation_unit: 0,
+            bytes_per_sector: 0,
+        };
+        // SAFETY: `self.directory` is a valid open handle, and `info` is aligned
+        // output storage of exact size `size_of::<FsFullSizeInfo>()`.
+        let status = unsafe {
+            NtQueryVolumeInformationFile(
+                self.directory.as_raw_handle() as HANDLE,
+                &mut iosb,
+                (&raw mut info).cast(),
+                size_of::<FsFullSizeInfo>() as u32,
+                FileFsFullSizeInformation,
+            )
+        };
+        nt_result(status)?;
+        let units = u64::try_from(info.caller_available_allocation_units).unwrap_or(0);
+        Ok(units
+            .saturating_mul(u64::from(info.sectors_per_allocation_unit))
+            .saturating_mul(u64::from(info.bytes_per_sector)))
+    }
+
     /// Open the entry `name` with `NtCreateFile`, using this handle as the
     /// root directory: the Windows counterpart of `openat`. The name is
     /// matched without case, as Win32 paths are. Handles are synchronous and
@@ -504,9 +540,24 @@ impl Dir {
         options: NTCREATEFILE_CREATE_OPTIONS,
         share: FILE_SHARE_MODE,
     ) -> io::Result<File> {
-        let mut wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
-        let bytes = u16::try_from(wide.len() * 2)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "entry name is too long"))?;
+        let wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
+        self.open_entry_exact_wide(&wide, access, disposition, options, share)
+    }
+
+    fn open_entry_exact_wide(
+        &self,
+        wide: &[u16],
+        access: FILE_ACCESS_RIGHTS,
+        disposition: NTCREATEFILE_CREATE_DISPOSITION,
+        options: NTCREATEFILE_CREATE_OPTIONS,
+        share: FILE_SHARE_MODE,
+    ) -> io::Result<File> {
+        let mut wide = wide.to_vec();
+        let bytes = wide
+            .len()
+            .checked_mul(2)
+            .and_then(|n| u16::try_from(n).ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "entry name is too long"))?;
         let object_name = UNICODE_STRING {
             Length: bytes,
             MaximumLength: bytes,
@@ -543,6 +594,22 @@ impl Dir {
         // SAFETY: the call succeeded, so `handle` is a new handle this
         // process owns and nothing else will close.
         Ok(unsafe { File::from_raw_handle(handle) })
+    }
+
+    fn open_entry_wide(
+        &self,
+        wide: &[u16],
+        access: FILE_ACCESS_RIGHTS,
+        disposition: NTCREATEFILE_CREATE_DISPOSITION,
+        options: NTCREATEFILE_CREATE_OPTIONS,
+    ) -> io::Result<File> {
+        self.open_entry_exact_wide(
+            wide,
+            access | SYNCHRONIZE,
+            disposition,
+            options | FILE_SYNCHRONOUS_IO_NONALERT,
+            SHARE_ALL,
+        )
     }
 
     /// Attribute-only access takes no part in sharing checks, so this works
@@ -659,6 +726,9 @@ impl Dir {
         match how {
             FileOpen::Read => self.open_read_nofollow(name),
             FileOpen::ReadWrite => self.open_write_nofollow(name),
+            FileOpen::CreateReadWrite => {
+                self.create_new(name, FILE_GENERIC_READ | FILE_GENERIC_WRITE)
+            }
             // Attribute reads let callers check the type of what they created.
             FileOpen::CreateWriteOnly => {
                 self.create_new(name, FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES)
@@ -728,23 +798,44 @@ impl Dir {
         )
     }
 
-    /// A name that is not valid Unicode is refused, as every other entry
-    /// operation refuses it.
+    /// Encode entry names as wide UTF-16/WTF-16 units directly so cleanup
+    /// removes non-Unicode names under an interrupted recovery tree too.
     pub(crate) fn remove_all(&self, name: &OsStr) -> io::Result<()> {
-        let name = name.to_str().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "entry name is not Unicode")
-        })?;
-        if self.status_nofollow(name)?.kind == Kind::Directory {
-            let child = self.open_directory_entry(name)?;
+        let wide: Vec<u16> = name.encode_wide().collect();
+        check_wide_entry_name(&wide)?;
+        let inspected = self.open_entry_wide(
+            &wide,
+            FILE_READ_ATTRIBUTES,
+            FILE_OPEN,
+            FILE_OPEN_REPARSE_POINT,
+        )?;
+        let kind = status_of(&inspected)?.kind;
+        drop(inspected);
+        if kind == Kind::Directory {
+            let child = Self::from_file(refuse_link(self.open_entry_wide(
+                &wide,
+                FILE_GENERIC_READ,
+                FILE_OPEN,
+                FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
+            )?)?);
             for entry in child.entries()? {
                 child.remove_all(&entry?)?;
             }
             drop(child);
-            return self.remove_dir(name);
+            let directory = self.open_entry_wide(
+                &wide,
+                DELETE | FILE_READ_ATTRIBUTES,
+                FILE_OPEN,
+                FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
+            )?;
+            if status_of(&directory)?.kind != Kind::Directory {
+                return Err(io::Error::from(io::ErrorKind::NotADirectory));
+            }
+            return delete_open(&directory);
         }
         // A file, or a link or junction itself, never its target.
-        delete_open(&self.open_entry(
-            name,
+        delete_open(&self.open_entry_wide(
+            &wide,
             DELETE | FILE_READ_ATTRIBUTES,
             FILE_OPEN,
             FILE_OPEN_REPARSE_POINT,
@@ -850,6 +941,26 @@ impl Dir {
             unlocked => unlocked,
         }
     }
+}
+
+/// Refuses empty names, `.`, `..`, separators, drive prefixes, and NUL in UTF-16
+/// code units, matching `checked_name` without requiring valid UTF-8/Unicode.
+fn check_wide_entry_name(wide: &[u16]) -> io::Result<()> {
+    let dot = [b'.' as u16];
+    let dotdot = [b'.' as u16, b'.' as u16];
+    if wide.is_empty()
+        || wide == dot
+        || wide == dotdot
+        || wide
+            .iter()
+            .any(|&unit| matches!(unit, 0 | 0x2F | 0x5C | 0x3A))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a single directory entry name",
+        ));
+    }
+    Ok(())
 }
 
 /// Room for many entries per call; one entry needs at most about 600 bytes.

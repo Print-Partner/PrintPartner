@@ -340,3 +340,37 @@ async fn problem_response_kit_bundle_error_never_leaks_and_preserves_codes() {
         assert_clean(&format!("kit-bundle#{index}"), response).await;
     }
 }
+
+#[tokio::test]
+async fn problem_response_kit_import_error_never_leaks() {
+    use crate::builds::kit_import::KitImportHttpError;
+    use pp_storage::build_graph::kit_import::KitImportError;
+
+    let obs = refused(&KitImportHttpError::Storage(
+        KitImportError::ObservationFailed {
+            detail: format!("read {PATH} {SQL}"),
+        },
+    ));
+    assert_eq!(obs.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_clean("kit-import-observation", obs).await;
+
+    let part = refused(&KitImportHttpError::InvalidPart);
+    assert_eq!(part.status(), StatusCode::BAD_REQUEST);
+    assert_clean("kit-import-invalid-part", part).await;
+
+    let too_large = refused(&KitImportHttpError::KitJsonTooLarge);
+    assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_clean("kit-import-too-large", too_large).await;
+
+    let slug = refused(&KitImportHttpError::InvalidCommunityManifestSlug);
+    assert_eq!(slug.status(), StatusCode::BAD_REQUEST);
+    assert_clean("kit-import-invalid-slug", slug).await;
+
+    for (index, error) in underlying().await.into_iter().enumerate() {
+        let response = refused(&KitImportHttpError::Storage(KitImportError::Writer(
+            pp_storage::WriterFailure::Internal(error),
+        )));
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_clean(&format!("kit-import-writer#{index}"), response).await;
+    }
+}

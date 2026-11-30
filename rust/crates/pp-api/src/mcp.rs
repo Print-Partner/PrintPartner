@@ -175,6 +175,7 @@ struct Reads {
     jobs: pp_storage::jobs::AtomicJobClient,
     web_discovery: Option<Arc<dyn web_discovery::Discovery>>,
     review_observer: Option<Arc<dyn McpReviewObserver>>,
+    source_uploads: Option<Arc<dyn crate::catalog::SourceUploads>>,
     farm: McpFarm,
     wait: Duration,
     #[cfg(test)]
@@ -197,6 +198,7 @@ pub struct McpClients {
     pub jobs: pp_storage::jobs::AtomicJobClient,
     pub web_discovery: Option<Arc<dyn web_discovery::Discovery>>,
     pub review_observer: Option<Arc<dyn McpReviewObserver>>,
+    pub source_uploads: Option<Arc<dyn crate::catalog::SourceUploads>>,
     pub farm: McpFarm,
 }
 
@@ -215,6 +217,7 @@ impl McpClients {
             jobs: self.jobs,
             web_discovery: self.web_discovery,
             review_observer: self.review_observer,
+            source_uploads: self.source_uploads,
             farm: self.farm,
             wait,
             #[cfg(test)]
@@ -248,6 +251,10 @@ pub struct McpFarm {
     pub inventory: Option<Arc<dyn crate::accepted::InventoryReader>>,
 }
 
+/// Matches Node's `MAX_ASSISTANT_ACTION_BODY_BYTES` (`96 MiB`) so 64 MiB base64
+/// inline uploads reach MCP handlers instead of hitting `rmcp`'s 4 MiB default.
+const MAX_MCP_REQUEST_BODY_BYTES: usize = 96 * 1024 * 1024;
+
 /// Mounts the MCP transport at `/mcp` and `/api/v1/mcp` when the rebuild flag
 /// was on at startup. Otherwise nothing is mounted. `get_build_workflow` reads
 /// `workflow` and Plan Accept uses `drafts` and `planning`, each with the
@@ -268,7 +275,8 @@ pub fn mcp_router(config: McpHttpConfig, auth: RebuildAuthClient, clients: McpCl
         StreamableHttpServerConfig::default()
             .with_allowed_hosts([config.host.clone()])
             .with_allowed_origins([config.origin.clone()])
-    };
+    }
+    .with_max_request_body_bytes(MAX_MCP_REQUEST_BODY_BYTES);
     let reads = Reads {
         #[cfg(test)]
         confirm_gate: config.confirm_gate.clone(),
@@ -358,6 +366,33 @@ pub(crate) fn test_router_watching(
     policy: auth::AuthPolicy,
     observations: Arc<dyn crate::farm::FarmObservations>,
 ) -> (Router, RebuildAuthClient) {
+    test_router_watching_uploads(owner, config, policy, observations, None)
+}
+
+#[cfg(test)]
+pub(crate) fn test_router_with_uploads(
+    owner: &pp_storage::WriterOwner,
+    config: McpHttpConfig,
+    policy: auth::AuthPolicy,
+    source_uploads: Option<Arc<dyn crate::catalog::SourceUploads>>,
+) -> (Router, RebuildAuthClient) {
+    test_router_watching_uploads(
+        owner,
+        config,
+        policy,
+        Arc::new(crate::farm::Unwatched),
+        source_uploads,
+    )
+}
+
+#[cfg(test)]
+fn test_router_watching_uploads(
+    owner: &pp_storage::WriterOwner,
+    config: McpHttpConfig,
+    policy: auth::AuthPolicy,
+    observations: Arc<dyn crate::farm::FarmObservations>,
+    source_uploads: Option<Arc<dyn crate::catalog::SourceUploads>>,
+) -> (Router, RebuildAuthClient) {
     let inventory: Option<Arc<dyn crate::accepted::InventoryReader>> =
         Some(Arc::new(TestInventory));
     let auth = owner
@@ -406,6 +441,7 @@ pub(crate) fn test_router_watching(
         jobs: owner.jobs(policy).unwrap(),
         web_discovery: config.web_discovery.clone(),
         review_observer: Some(Arc::new(FixtureReviewObserver)),
+        source_uploads,
         farm: McpFarm {
             reads: owner.farm_reads(policy).unwrap(),
             observations,
@@ -828,6 +864,10 @@ impl ServerHandler for ProductMcp {
                 self.recipe_replay_tool(name, &arguments, presented, staged_by)
                     .await
             }
+            source_uploads::TOOL => {
+                self.propose_import_source_files(arguments, presented, staged_by)
+                    .await
+            }
             "confirm_apply" => {
                 #[cfg(test)]
                 if let Some(gate) = &self.reads.confirm_gate {
@@ -923,6 +963,8 @@ mod source_discovery;
 mod source_mutations;
 #[path = "mcp/source_roles.rs"]
 mod source_roles;
+#[path = "mcp/source_uploads.rs"]
+mod source_uploads;
 #[path = "mcp/write_result.rs"]
 mod write_result;
 

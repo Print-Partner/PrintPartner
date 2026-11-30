@@ -277,6 +277,7 @@ pub(crate) struct RuntimeInputs {
     pub(crate) web_discovery: Option<Arc<dyn pp_api::mcp::web_discovery::Discovery>>,
     pub(crate) local_desktop: bool,
     pub(crate) kit_wake: Option<Arc<tokio::sync::Notify>>,
+    pub(crate) source_uploads: Option<Arc<dyn pp_api::catalog::SourceUploads>>,
 }
 
 impl RuntimeInputs {
@@ -296,11 +297,20 @@ impl RuntimeInputs {
             web_discovery: web_discovery::WebDiscovery::from_env()?,
             local_desktop: !update_checks && !explicit_listener,
             kit_wake: None,
+            source_uploads: None,
         })
     }
 
     pub(crate) fn with_kit_wake(mut self, wake: Arc<tokio::sync::Notify>) -> Self {
         self.kit_wake = Some(wake);
+        self
+    }
+
+    pub(crate) fn with_source_uploads(
+        mut self,
+        uploads: Arc<dyn pp_api::catalog::SourceUploads>,
+    ) -> Self {
+        self.source_uploads = Some(uploads);
         self
     }
 
@@ -313,6 +323,7 @@ impl RuntimeInputs {
             web_discovery: None,
             local_desktop: false,
             kit_wake: None,
+            source_uploads: None,
         }
     }
 }
@@ -556,6 +567,7 @@ fn read_router_with_updates(
         jobs: jobs_client,
         web_discovery: runtime.web_discovery,
         review_observer: Some(Arc::new(review_observer)),
+        source_uploads: runtime.source_uploads,
         farm: mcp_farm(farm_clients, runtime.farm, settings)?,
     };
     Ok(Some(

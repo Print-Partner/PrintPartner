@@ -648,7 +648,7 @@ async fn start_rust_resources(
     .context("Rust kit bundle worker needs the rebuild setting")?;
     let status_routes = printer_status::StatusRoutes::new(&writer, &origin, send_worker.waker())?;
     let writer = Arc::new(std::sync::Mutex::new(writer));
-    let (imports, uploads) = start_imports(&writer, &origin).await?;
+    let (imports, upload_service, uploads) = start_imports(&writer, &origin).await?;
     // MCP is composed before the gateway starts the watchers; it reads them
     // through this slot, bound when the gateway hands out its status port.
     let farm = printer_status::LateFarm::default();
@@ -658,7 +658,8 @@ async fn start_rust_resources(
         &origin,
         community_manifests.as_deref(),
         rebuild_api::RuntimeInputs::running(server_updates, listen.is_some(), &farm)?
-            .with_kit_wake(kit_bundle_worker.waker()),
+            .with_kit_wake(kit_bundle_worker.waker())
+            .with_source_uploads(upload_service),
     )?
     .context("Rust product routes need the rebuild setting")?
     .merge(uploads);
@@ -742,7 +743,11 @@ async fn start_rust_resources(
 async fn start_imports(
     writer: &Arc<std::sync::Mutex<pp_storage::WriterOwner>>,
     origin: &str,
-) -> Result<(Arc<source_acquisition::SourceAcquisitions>, axum::Router)> {
+) -> Result<(
+    Arc<source_acquisition::SourceAcquisitions>,
+    Arc<dyn pp_api::catalog::SourceUploads>,
+    axum::Router,
+)> {
     let (imports, data_dir, settings) = {
         let owner = writer
             .lock()
@@ -766,13 +771,11 @@ async fn start_imports(
     if let (Err(error), _) | (_, Err(error)) = recovered {
         tracing::warn!(error = %format!("{error:#}"), "Source import recovery incomplete");
     }
-    let uploads = Arc::new(source_uploads::SourceUploadService::new(
-        Arc::clone(&imports),
-        data_dir,
-        settings,
-    ));
-    let router = rebuild_api::upload_router(Arc::clone(writer), origin, uploads)?;
-    Ok((imports, router))
+    let uploads: Arc<dyn pp_api::catalog::SourceUploads> = Arc::new(
+        source_uploads::SourceUploadService::new(Arc::clone(&imports), data_dir, settings),
+    );
+    let router = rebuild_api::upload_router(Arc::clone(writer), origin, Arc::clone(&uploads))?;
+    Ok((imports, uploads, router))
 }
 
 impl CoreRuntime {

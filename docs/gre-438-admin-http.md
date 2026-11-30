@@ -411,6 +411,25 @@ fake values. The Node oracle records exact stored bytes; Rust checks them,
 asserts the stricter response redaction, refuses unauthorized/cross-site writes,
 and reopens the database to check restart persistence.
 
+## Source update-check settings (GRE-1400)
+
+- `GET`/`PUT /settings/source-update-check` and
+  `/api/v1/settings/source-update-check` read or update
+  `source_update_check_hours` (`24` default; `0` or whole integer `1..=168`),
+  shared `discord_auto_sync_updates` (`true` unless `"0"`), and read-only
+  `source_update_check_last_run_at` (`null` when empty or unset) atomically in
+  one `pp-storage` transaction.
+- Partial updates change only the supplied fields after validating both;
+  non-object JSON or text bodies answer `400`, malformed JSON or `null`
+  bodies use Rust's redacted problem response, and invalid `interval_hours` or
+  `auto_sync_updates` answers `400` without writing either key.
+- Routes require authentication, enforce same-origin checks for `PUT`, and
+  stay unmounted (`404`) when `PP_DESKTOP_REBUILD` is off.
+- `fixtures/admin/source-update-check-cases.json` and
+  `fixtures/admin/source-update-check-oracle.json` verify request/reply and
+  stored-byte parity against Node alongside shared `discord_auto_sync_updates`
+  reads and restart persistence in `settings_routes_http.rs`.
+
 ## Custom filament mutations and catalog (GRE-1358)
 
 In Rust-only mode, authenticated `POST /filaments/custom` adds a trimmed name,
@@ -501,8 +520,9 @@ and after reopening storage. As on the other settings routes, malformed JSON
 and null request bodies use Rust's redacted problem responses. Numeric ids and
 numeric strings written by the UI preserve Node's coercion. Exotic JavaScript
 coercions and unpaired UTF-16 surrogates remain outside the supported parity
-scope. Source update-check is deferred to GRE-1400 after GRE-1360 because it
-shares Discord auto-sync state.
+scope. Source update-check later landed in GRE-1400 on top of the shared
+`discord_auto_sync_updates` state from GRE-1360 (see Source update-check
+settings above).
 
 ```sh
 npm --prefix web run test -w @print-partner/server -- src/routes/settings-support.oracle.test.ts src/routes/admin-routes.oracle.test.ts

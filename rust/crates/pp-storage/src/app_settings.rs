@@ -23,6 +23,43 @@ pub const IMPORT_RESERVE_KEY: &str = "import.free_space_reserve_bytes";
 /// Used when the setting is missing or not a whole number of bytes.
 pub const DEFAULT_IMPORT_RESERVE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 
+/// Node's setting key for the source update-check polling interval in hours.
+pub const SOURCE_UPDATE_CHECK_HOURS_KEY: &str = "source_update_check_hours";
+
+/// Node's setting key for the timestamp of the last source update check.
+pub const SOURCE_UPDATE_CHECK_LAST_RUN_AT_KEY: &str = "source_update_check_last_run_at";
+
+/// Node's setting key shared by Discord notifications and source update-check.
+pub const DISCORD_AUTO_SYNC_UPDATES_KEY: &str = "discord_auto_sync_updates";
+
+/// Used when `source_update_check_hours` is missing, blank, or invalid.
+pub const DEFAULT_SOURCE_UPDATE_INTERVAL_HOURS: u16 = 24;
+
+/// Maximum allowed source update-check interval in hours (`0` disables polling).
+pub const MAX_SOURCE_UPDATE_INTERVAL_HOURS: u16 = 168;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceUpdateCheck {
+    pub interval_hours: u16,
+    pub auto_sync_updates: bool,
+    pub last_checked_at: Option<String>,
+}
+
+/// Parses `source_update_check_hours` using Node's `readStoredSourceUpdateIntervalHours`
+/// contract: blank or invalid values fall back to `24`; `0` or whole numbers `1..=168`
+/// are kept.
+pub fn source_update_interval_hours(stored: Option<&str>) -> u16 {
+    let Some(text) = stored.map(str::trim).filter(|text| !text.is_empty()) else {
+        return DEFAULT_SOURCE_UPDATE_INTERVAL_HOURS;
+    };
+    let Ok(parsed) = text.parse::<f64>() else {
+        return DEFAULT_SOURCE_UPDATE_INTERVAL_HOURS;
+    };
+    (0..=MAX_SOURCE_UPDATE_INTERVAL_HOURS)
+        .find(|&hours| f64::from(hours) == parsed)
+        .unwrap_or(DEFAULT_SOURCE_UPDATE_INTERVAL_HOURS)
+}
+
 /// The reserve an import must leave free. `0` is a stored choice. Anything
 /// that is not a `u64` in decimal, including a missing row, is 5 GiB.
 pub fn import_reserve_bytes(stored: Option<&str>) -> u64 {
@@ -49,6 +86,7 @@ pub enum Key {
     GithubPat,
     DiscordNotify,
     ImportReserve,
+    SourceUpdateCheck,
 }
 
 impl Key {
@@ -61,6 +99,7 @@ impl Key {
             Self::GithubPat => "github_pat",
             Self::DiscordNotify => "discord_notify_webhook_url",
             Self::ImportReserve => IMPORT_RESERVE_KEY,
+            Self::SourceUpdateCheck => SOURCE_UPDATE_CHECK_HOURS_KEY,
         }
     }
 }
@@ -78,6 +117,10 @@ pub enum Write {
     DiscordNotify([Option<String>; 4]),
     /// Whole bytes. `0` stores a reserve of nothing.
     ImportReserve(u64),
+    SourceUpdateCheck {
+        interval_hours: Option<u16>,
+        auto_sync_updates: Option<bool>,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -90,6 +133,7 @@ pub enum Outcome {
     /// The Spoolman id names no integration, or one of another type.
     NotSpoolman,
     Json(Value),
+    SourceUpdateCheck(SourceUpdateCheck),
 }
 
 // Secret-bearing commands and outcomes must never reveal their payload in errors.
@@ -107,7 +151,7 @@ const DISCORD_KEYS: [&str; 4] = [
     "discord_notify_webhook_url",
     "discord_notify_on_update",
     "discord_notify_on_sync",
-    "discord_auto_sync_updates",
+    DISCORD_AUTO_SYNC_UPDATES_KEY,
 ];
 
 fn discord(tx: &Transaction<'_>, tenant: &str) -> Result<Outcome> {
@@ -231,13 +275,14 @@ pub(super) fn execute(
     let tenant = crate::read_model::read_tenant(&tx, &command.credential, command.policy)?;
     let outcome = match command.request {
         Request::Read(Key::DiscordNotify) => discord(&tx, &tenant)?,
+        Request::Read(Key::SourceUpdateCheck) => read_source_update_check(&tx, &tenant)?,
         Request::Read(key) => Outcome::Value(read(&tx, &tenant, key.name())?),
         Request::Bindings(change) => bindings(&tx, &tenant, change)?,
         Request::Write(Write::GithubPat(token)) => store(&tx, &tenant, Key::GithubPat, &token)?,
         Request::Write(Write::DiscordNotify(values)) => {
             for (value, key) in values.iter().zip(DISCORD_KEYS) {
                 if let Some(value) = value {
-                    tx.execute("INSERT INTO app_settings(tenant_id,key,value) VALUES(?1,?2,?3) ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value", params![tenant, key, value])?;
+                    store_named(&tx, &tenant, key, value)?;
                 }
             }
             discord(&tx, &tenant)?
@@ -256,6 +301,10 @@ pub(super) fn execute(
         Request::Write(Write::ImportReserve(bytes)) => {
             store(&tx, &tenant, Key::ImportReserve, &bytes.to_string())?
         }
+        Request::Write(Write::SourceUpdateCheck {
+            interval_hours,
+            auto_sync_updates,
+        }) => write_source_update_check(&tx, &tenant, interval_hours, auto_sync_updates)?,
     };
     tx.commit()?;
     Ok(outcome)
@@ -269,11 +318,56 @@ fn read(tx: &Transaction<'_>, tenant: &str, key: &str) -> Result<Option<String>>
 }
 
 fn store(tx: &Transaction<'_>, tenant: &str, key: Key, value: &str) -> Result<Outcome> {
+    store_named(tx, tenant, key.name(), value)?;
+    Ok(Outcome::Written)
+}
+
+fn store_named(tx: &Transaction<'_>, tenant: &str, key: &str, value: &str) -> Result<()> {
     tx.execute(
         "INSERT INTO app_settings(tenant_id,key,value) VALUES(?1,?2,?3) ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value",
-        params![tenant, key.name(), value],
+        params![tenant, key, value],
     )?;
-    Ok(Outcome::Written)
+    Ok(())
+}
+
+fn read_source_update_check(tx: &Transaction<'_>, tenant: &str) -> Result<Outcome> {
+    let interval_hours =
+        source_update_interval_hours(read(tx, tenant, SOURCE_UPDATE_CHECK_HOURS_KEY)?.as_deref());
+    let auto_sync_updates = read(tx, tenant, DISCORD_AUTO_SYNC_UPDATES_KEY)?
+        .as_deref()
+        .unwrap_or("1")
+        != "0";
+    let last_checked_at = read(tx, tenant, SOURCE_UPDATE_CHECK_LAST_RUN_AT_KEY)?;
+    Ok(Outcome::SourceUpdateCheck(SourceUpdateCheck {
+        interval_hours,
+        auto_sync_updates,
+        last_checked_at,
+    }))
+}
+
+fn write_source_update_check(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    interval_hours: Option<u16>,
+    auto_sync_updates: Option<bool>,
+) -> Result<Outcome> {
+    if let Some(hours) = interval_hours {
+        store_named(
+            tx,
+            tenant,
+            SOURCE_UPDATE_CHECK_HOURS_KEY,
+            &hours.to_string(),
+        )?;
+    }
+    if let Some(enabled) = auto_sync_updates {
+        store_named(
+            tx,
+            tenant,
+            DISCORD_AUTO_SYNC_UPDATES_KEY,
+            if enabled { "1" } else { "0" },
+        )?;
+    }
+    read_source_update_check(tx, tenant)
 }
 
 /// Node's `getIntegrationConfig(repo, id)?.type === "spoolman"`: the first
@@ -382,7 +476,10 @@ fn js_string(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_IMPORT_RESERVE_BYTES, import_reserve_bytes, is_spoolman};
+    use super::{
+        DEFAULT_IMPORT_RESERVE_BYTES, DEFAULT_SOURCE_UPDATE_INTERVAL_HOURS, import_reserve_bytes,
+        is_spoolman, source_update_interval_hours,
+    };
 
     #[test]
     fn spoolman_lookup_takes_the_first_row_with_a_string_id() {
@@ -413,5 +510,27 @@ mod tests {
             import_reserve_bytes(Some("5368709120")),
             5 * 1024 * 1024 * 1024
         );
+    }
+
+    #[test]
+    fn source_update_interval_defaults_to_24_unless_valid_whole_hours() {
+        assert_eq!(
+            source_update_interval_hours(None),
+            DEFAULT_SOURCE_UPDATE_INTERVAL_HOURS
+        );
+        for blank_or_invalid in [
+            "", "   ", "-1", "169", "1.5", "0.000001", "nope", "Infinity",
+        ] {
+            assert_eq!(
+                source_update_interval_hours(Some(blank_or_invalid)),
+                DEFAULT_SOURCE_UPDATE_INTERVAL_HOURS,
+                "stored={blank_or_invalid:?}"
+            );
+        }
+        assert_eq!(source_update_interval_hours(Some("0")), 0);
+        assert_eq!(source_update_interval_hours(Some("1")), 1);
+        assert_eq!(source_update_interval_hours(Some("24")), 24);
+        assert_eq!(source_update_interval_hours(Some(" 12.0 ")), 12);
+        assert_eq!(source_update_interval_hours(Some("168")), 168);
     }
 }

@@ -200,6 +200,23 @@ pub(crate) fn resolve(
     basis: &AuthorityBasis,
     policy: AuthPolicy,
 ) -> Result<(String, String)> {
+    resolve_with(tx, basis, policy, true)
+}
+
+pub(crate) fn resolve_readonly(
+    tx: &Transaction<'_>,
+    basis: &AuthorityBasis,
+    policy: AuthPolicy,
+) -> Result<(String, String)> {
+    resolve_with(tx, basis, policy, false)
+}
+
+fn resolve_with(
+    tx: &Transaction<'_>,
+    basis: &AuthorityBasis,
+    policy: AuthPolicy,
+    touch: bool,
+) -> Result<(String, String)> {
     ensure!(
         basis.policy == PolicyIdentity::new(policy),
         AuthorityFailure::PolicyChanged
@@ -207,8 +224,12 @@ pub(crate) fn resolve(
     let (tenant, subject) = match &basis.credential {
         AuthorityCredential::Session(reference) => session_identity(tx, &reference.0, policy)?,
         AuthorityCredential::RoutedKey { routed_tenant, key } => {
-            let principal = keys::resolve_reference(tx, routed_tenant, &key.id, &key.hash)?
-                .ok_or(AuthorityFailure::CredentialInvalid)?;
+            let principal = if touch {
+                keys::resolve_reference(tx, routed_tenant, &key.id, &key.hash)?
+            } else {
+                keys::resolve_reference_readonly(tx, routed_tenant, &key.id, &key.hash)?
+            }
+            .ok_or(AuthorityFailure::CredentialInvalid)?;
             let subject = format!("key:{}", principal.key_id);
             (principal.tenant_id, subject)
         }

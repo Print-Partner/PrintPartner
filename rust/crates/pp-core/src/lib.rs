@@ -307,6 +307,12 @@ enum Backend {
             Arc<tokio::sync::Notify>,
             tokio::task::JoinHandle<()>,
         ),
+        /// Kit bundle exports, stopped the same way as sends.
+        kit_bundles: (
+            Arc<std::sync::atomic::AtomicBool>,
+            Arc<tokio::sync::Notify>,
+            tokio::task::JoinHandle<()>,
+        ),
         /// Source uploads and the import workers they start.
         imports: Arc<source_acquisition::SourceAcquisitions>,
     },
@@ -634,6 +640,12 @@ async fn start_rust_resources(
         rebuild_api::desktop_policy(),
         notifications::CheckedNotificationTransport::new()?,
     )?;
+    let kit_bundle_worker = production::kit_bundle::KitBundleWorker::new(
+        desktop_rebuild,
+        &writer,
+        rebuild_api::desktop_policy(),
+    )?
+    .context("Rust kit bundle worker needs the rebuild setting")?;
     let status_routes = printer_status::StatusRoutes::new(&writer, &origin, send_worker.waker())?;
     let writer = Arc::new(std::sync::Mutex::new(writer));
     let (imports, uploads) = start_imports(&writer, &origin).await?;
@@ -645,7 +657,8 @@ async fn start_rust_resources(
         Arc::clone(&writer),
         &origin,
         community_manifests.as_deref(),
-        rebuild_api::RuntimeInputs::running(server_updates, listen.is_some(), &farm)?,
+        rebuild_api::RuntimeInputs::running(server_updates, listen.is_some(), &farm)?
+            .with_kit_wake(kit_bundle_worker.waker()),
     )?
     .context("Rust product routes need the rebuild setting")?
     .merge(uploads);
@@ -695,6 +708,12 @@ async fn start_rust_resources(
         notification_worker.waker(),
         notification_worker.spawn(stop_notifications),
     );
+    let stop_kit_bundles = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let kit_bundles = (
+        Arc::clone(&stop_kit_bundles),
+        kit_bundle_worker.waker(),
+        kit_bundle_worker.spawn(stop_kit_bundles),
+    );
     Ok(Resources {
         owners,
         origin_change,
@@ -707,6 +726,7 @@ async fn start_rust_resources(
             syncs,
             deductions,
             notifications: notification_handle,
+            kit_bundles,
             imports,
         },
         gate: ShutdownGate::new(),
@@ -1057,6 +1077,7 @@ async fn stop_resources(
             syncs,
             deductions,
             notifications,
+            kit_bundles,
             imports,
         } => {
             status.send_replace(RustStatus::Stopping);
@@ -1064,7 +1085,7 @@ async fn stop_resources(
                 gateway,
                 gate,
                 writer,
-                [sends, syncs, deductions, notifications],
+                [sends, syncs, deductions, notifications, kit_bundles],
                 imports,
             )
             .await;
@@ -1088,12 +1109,12 @@ async fn stop_rust(
     gateway: Gateway,
     gate: ShutdownGate,
     writer: Arc<std::sync::Mutex<pp_storage::WriterOwner>>,
-    workers: [RustWorkerHandle; 4],
+    workers: [RustWorkerHandle; 5],
     imports: Arc<source_acquisition::SourceAcquisitions>,
 ) -> ShutdownReceipt {
-    // No new upload, sync, deduction or notification send starts from here;
-    // one in flight may finish below.
-    let mut handles = Vec::with_capacity(4);
+    // No new upload, sync, deduction, notification or kit-bundle job starts
+    // from here; one in flight may finish below.
+    let mut handles = Vec::with_capacity(5);
     for (stop, wake, handle) in workers {
         stop.store(true, std::sync::atomic::Ordering::Release);
         wake.notify_one();

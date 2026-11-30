@@ -14,7 +14,7 @@ use pp_api::{
     file_assignments::file_assignments_router,
     history::history_router,
     integrations::integrations_router,
-    jobs::{JobsHttpConfig, jobs_router as api_jobs_router},
+    jobs::{JobsHttpConfig, jobs_router_with_kit_wake},
     kit_catalog::kit_catalog_router,
     mcp::{McpClients, McpFarm, McpHttpConfig, product_proposal_routes},
     modules::modules_router,
@@ -276,6 +276,7 @@ pub(crate) struct RuntimeInputs {
     pub(crate) farm: Arc<dyn pp_api::farm::FarmObservations>,
     pub(crate) web_discovery: Option<Arc<dyn pp_api::mcp::web_discovery::Discovery>>,
     pub(crate) local_desktop: bool,
+    pub(crate) kit_wake: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl RuntimeInputs {
@@ -294,7 +295,13 @@ impl RuntimeInputs {
             farm: Arc::new(farm.clone()),
             web_discovery: web_discovery::WebDiscovery::from_env()?,
             local_desktop: !update_checks && !explicit_listener,
+            kit_wake: None,
         })
+    }
+
+    pub(crate) fn with_kit_wake(mut self, wake: Arc<tokio::sync::Notify>) -> Self {
+        self.kit_wake = Some(wake);
+        self
     }
 
     /// Default server options and no watchers: what tests and compositions
@@ -305,6 +312,7 @@ impl RuntimeInputs {
             farm: Arc::new(crate::printer_status::LateFarm::default()),
             web_discovery: None,
             local_desktop: false,
+            kit_wake: None,
         }
     }
 }
@@ -634,13 +642,25 @@ pub fn job_router(
     origin: &str,
     api_key_tenant: &str,
 ) -> Result<Option<Router>> {
+    job_router_with_kit_wake(rebuild, owner, policy, origin, api_key_tenant, None)
+}
+
+fn job_router_with_kit_wake(
+    rebuild: DesktopRebuild,
+    owner: &WriterOwner,
+    policy: AuthPolicy,
+    origin: &str,
+    api_key_tenant: &str,
+    kit_wake: Option<Arc<tokio::sync::Notify>>,
+) -> Result<Option<Router>> {
     if !rebuild.enabled() {
         return Ok(None);
     }
     let client = owner.jobs(policy)?;
-    Ok(Some(api_jobs_router(
+    Ok(Some(jobs_router_with_kit_wake(
         JobsHttpConfig::from_startup(origin, api_key_tenant, Some("1"))?,
         client,
+        kit_wake,
     )))
 }
 
@@ -731,7 +751,14 @@ pub(crate) fn product_router_with_updates(
                 DESKTOP_TENANT,
                 community_manifests,
             )?,
-            job_router(rebuild, &guard, policy, origin, DESKTOP_TENANT)?,
+            job_router_with_kit_wake(
+                rebuild,
+                &guard,
+                policy,
+                origin,
+                DESKTOP_TENANT,
+                runtime.kit_wake.clone(),
+            )?,
         )
     };
     let backups = installation_backup_router(&owner, origin, Some("1"))?;

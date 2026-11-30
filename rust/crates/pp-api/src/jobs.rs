@@ -1,5 +1,5 @@
-//! Gated HTTP list, read-one, job WebSocket admission (`GET`/`HEAD`), and
-//! `POST /jobs/sync`.
+//! Gated HTTP list, read-one, job WebSocket admission (`GET`/`HEAD`),
+//! `POST /jobs/sync`, and kit-bundle export submission and download aliases.
 //!
 //! Two serializer permits bound JSON construction. A successful response keeps
 //! its permit until the body is sent or the client drops the connection.
@@ -21,7 +21,7 @@ use axum::{
         Extension, Path, State,
         ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade},
     },
-    http::{Method, StatusCode, header},
+    http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -32,6 +32,7 @@ use pp_storage::{
         AtomicJobClient, Credential, FrameAdmission, JobAccessFailure, JobFailure, JobSnapshot,
         JobSubscription, LegacyListFilter, LegacyProfileFilter, LegacyStatusFilter,
         NonblockingSend, Outcome, Payload, PreparedEvent, RetainedJobs, StreamClose, UserOperation,
+        kit_bundle::KitBundleError,
     },
 };
 use serde_json::json;
@@ -93,6 +94,7 @@ struct App {
     client: AtomicJobClient,
     admission: Arc<tokio::sync::Semaphore>,
     serializers: Arc<tokio::sync::Semaphore>,
+    kit_wake: Option<Arc<tokio::sync::Notify>>,
 }
 
 struct Cancellation(Arc<AtomicBool>);
@@ -108,11 +110,20 @@ impl Drop for Cancellation {
 }
 
 /// Mounts `GET`/`HEAD` `/api/v1/jobs`, read-one aliases `/jobs/{id}` and
-/// `/api/v1/jobs/{id}`, `/ws/jobs/{id}`, and `POST /jobs/sync` (also under
-/// `/api/v1`) when `PP_DESKTOP_REBUILD` was exactly `1` or `true`. Otherwise
-/// mounts nothing. `POST /jobs/sync` enqueues a sync of the named GitHub
-/// Sources and answers `202` with [`SourceSyncAccepted`].
+/// `/api/v1/jobs/{id}`, `/ws/jobs/{id}`, `POST /jobs/sync` (also under
+/// `/api/v1`), and the kit-bundle export submission and download aliases when
+/// `PP_DESKTOP_REBUILD` was exactly `1` or `true`. Otherwise mounts nothing.
 pub fn jobs_router(config: JobsHttpConfig, client: AtomicJobClient) -> Router {
+    jobs_router_with_kit_wake(config, client, None)
+}
+
+/// Like [`jobs_router`], and wakes `kit_wake` whenever a kit-bundle export job
+/// is enqueued.
+pub fn jobs_router_with_kit_wake(
+    config: JobsHttpConfig,
+    client: AtomicJobClient,
+    kit_wake: Option<Arc<tokio::sync::Notify>>,
+) -> Router {
     if !config.enabled {
         return Router::new();
     }
@@ -121,11 +132,19 @@ pub fn jobs_router(config: JobsHttpConfig, client: AtomicJobClient) -> Router {
         client,
         admission: Arc::new(tokio::sync::Semaphore::new(64)),
         serializers: Arc::new(tokio::sync::Semaphore::new(SERIALIZERS)),
+        kit_wake,
     };
     Router::new()
         .route("/api/v1/jobs", get(list))
         .route("/jobs/sync", post(sync_sources))
         .route("/api/v1/jobs/sync", post(sync_sources))
+        .route("/jobs/export-kit-bundle", post(export_kit_bundle))
+        .route("/api/v1/jobs/export-kit-bundle", post(export_kit_bundle))
+        .route("/exports/kit-bundles/{filename}", get(download_kit_bundle))
+        .route(
+            "/api/v1/exports/kit-bundles/{filename}",
+            get(download_kit_bundle),
+        )
         .route("/jobs/{id}", get(detail))
         .route("/api/v1/jobs/{id}", get(detail))
         .route("/ws/jobs/{id}", get(stream).head(stream_head))
@@ -268,6 +287,167 @@ fn source_ids(body: &serde_json::Value) -> std::result::Result<Vec<u64>, &'stati
         parsed.push(id);
     }
     Ok(parsed)
+}
+
+impl crate::problem::ToProblem for KitBundleError {
+    fn to_problem(&self) -> crate::problem::Problem {
+        use crate::problem::{Problem, ProblemCode, ProblemType};
+        match self {
+            Self::ProfileNotFound => Problem::new(ProblemType::NotFound, 404, "Profile not found")
+                .with_problem_code(ProblemCode::BuildNotFound),
+            Self::NotFound => Problem::new(ProblemType::NotFound, 404, "Export file not found"),
+            Self::TooLarge => {
+                Problem::new(ProblemType::Internal, 500, "Export file exceeds size limit")
+            }
+            Self::Storage(failure) => failure.to_problem(),
+        }
+    }
+}
+
+/// `200` body from `POST /jobs/export-kit-bundle`: the export job to follow.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct KitBundleAccepted {
+    pub job_id: String,
+}
+
+async fn export_kit_bundle(
+    State(app): State<App>,
+    Extension(presented): Extension<PresentedCredential>,
+    body: Body,
+) -> Response {
+    let Ok(bytes) = axum::body::to_bytes(body, SYNC_BODY_LIMIT).await else {
+        return failure(StatusCode::PAYLOAD_TOO_LARGE, "Request body is too large");
+    };
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return crate::problem::response(StatusCode::BAD_REQUEST, crate::problem::INVALID_JSON);
+    };
+    let (profile_id, include_print_progress) = match kit_bundle_request(&body) {
+        Ok(parsed) => parsed,
+        Err(detail) => return failure(StatusCode::BAD_REQUEST, detail),
+    };
+    let mut key = [0u8; 32];
+    if getrandom::fill(&mut key).is_err() {
+        return failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Jobs service unavailable",
+        );
+    }
+    let client = app.client.clone();
+    let cancellation = Cancellation::new();
+    let cancelled = cancellation.0.clone();
+    let enqueued = tokio::task::spawn_blocking(move || {
+        client.enqueue_kit_bundle(
+            job_credential(presented),
+            hex::encode(key),
+            profile_id,
+            include_print_progress,
+            &cancelled,
+            Duration::from_secs(5),
+        )
+    })
+    .await;
+    match enqueued {
+        Ok(Ok(job)) => {
+            if let Some(wake) = &app.kit_wake {
+                wake.notify_one();
+            }
+            (
+                StatusCode::OK,
+                Json(KitBundleAccepted { job_id: job.job_id }),
+            )
+                .into_response()
+        }
+        Ok(Err(error)) => crate::problem::refused(&error),
+        Err(_) => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Jobs service unavailable",
+        ),
+    }
+}
+
+fn kit_bundle_request(body: &serde_json::Value) -> std::result::Result<(u64, bool), &'static str> {
+    let Some(fields) = body.as_object() else {
+        return Err("Request body must be a JSON object");
+    };
+    let Some(profile_id) = fields
+        .get("profile_id")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|id| *id > 0 && *id <= MAX_SAFE_ID)
+    else {
+        return Err("profile_id must be a positive integer");
+    };
+    let include_print_progress = match fields.get("include_print_progress") {
+        None => false,
+        Some(value) => value
+            .as_bool()
+            .ok_or("include_print_progress must be a boolean")?,
+    };
+    Ok((profile_id, include_print_progress))
+}
+
+async fn download_kit_bundle(
+    State(app): State<App>,
+    Path(filename): Path<String>,
+    request: axum::extract::Request,
+) -> Response {
+    let Some(presented) = request.extensions().get::<PresentedCredential>().cloned() else {
+        return failure(StatusCode::UNAUTHORIZED, "Authentication required");
+    };
+    let head = *request.method() == Method::HEAD;
+    let Ok(permit) = app.serializers.clone().try_acquire_owned() else {
+        return crate::problem::overloaded("Jobs service temporarily unavailable");
+    };
+    let client = app.client.clone();
+    let wait = app.config.wait;
+    let cancellation = Cancellation::new();
+    let cancelled = cancellation.0.clone();
+    let name_for_read = filename.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        client.read_kit_bundle_download(job_credential(presented), &name_for_read, &cancelled, wait)
+    })
+    .await;
+    match read {
+        Ok(Ok(bytes)) => archive_response(bytes, &filename, head, permit),
+        Ok(Err(error)) => crate::problem::refused(&error),
+        Err(_) => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Jobs service unavailable",
+        ),
+    }
+}
+
+fn archive_response(
+    bytes: Vec<u8>,
+    filename: &str,
+    head: bool,
+    permit: OwnedSemaphorePermit,
+) -> Response {
+    let Ok(disposition) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
+    else {
+        return failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Jobs service unavailable",
+        );
+    };
+    let length = bytes.len();
+    let payload = if head { Vec::new() } else { bytes };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(header::CONTENT_DISPOSITION, disposition)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::CONTENT_LENGTH, length)
+        .body(Body::new(RetainedBody {
+            inner: Body::from(payload),
+            _permit: permit,
+        }))
+        .unwrap_or_else(|_| {
+            failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Jobs service unavailable",
+            )
+        })
 }
 
 async fn list(State(app): State<App>, request: axum::extract::Request) -> Response {
@@ -799,3 +979,7 @@ mod tests {
         drop(response_b);
     }
 }
+
+#[cfg(test)]
+#[path = "jobs/tests/kit_bundle.rs"]
+mod kit_bundle_tests;

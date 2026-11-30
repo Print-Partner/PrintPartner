@@ -16,7 +16,7 @@ const NAME: &str = "Disposable Kit Bundle";
 const WAIT: Duration = Duration::from_secs(15);
 
 #[tokio::test]
-async fn kit_bundle_aliases_and_worker_remain_with_node() {
+async fn kit_bundle_aliases_and_worker_run_in_both_launchers() {
     let data = tempfile::tempdir().unwrap();
     for (case, gate) in [("node", "0"), ("rust", "1")] {
         let directory = data.path().join(case);
@@ -53,7 +53,7 @@ async fn kit_bundle_aliases_and_worker_remain_with_node() {
 async fn kit_bundle_boundary_in_child() {
     let data = PathBuf::from(std::env::var_os("PP_KIT_PROOF_DATA").unwrap());
     if std::env::var("PP_DESKTOP_REBUILD").as_deref() == Ok("1") {
-        prove_rust_boundary(&data).await;
+        prove_rust_publication(&data).await;
     } else {
         prove_node_publication(&data).await;
     }
@@ -117,28 +117,72 @@ async fn prove_node_publication(data: &Path) {
     assert_eq!(files_under(&data.join("exports")), published);
 }
 
-async fn prove_rust_boundary(data: &Path) {
+async fn prove_rust_publication(data: &Path) {
     let (runtime, http) = Session::open(data, true, 1).await;
     let profile = http.create_plan("/api/v2/plans").await;
     http.assert_no_export_work(data).await;
-    http.refuse_legacy_aliases(profile).await;
+    http.refuse_invalid_submissions(profile).await;
     http.assert_no_export_work(data).await;
+
+    let mut published = BTreeSet::new();
+    let mut receipts = Vec::new();
+    for (route, with_progress) in ALIASES.into_iter().zip([false, true]) {
+        receipts.push(
+            http.submit_and_verify_rust_export(data, route, profile, with_progress, &mut published)
+                .await,
+        );
+    }
+    assert_ne!(receipts[0].0, receipts[1].0);
+    let listed_ids: BTreeSet<String> = http.json("GET", "/api/v1/jobs", None).await["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|job| job["job_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        listed_ids,
+        receipts
+            .iter()
+            .map(|(id, _, _, _)| id.clone())
+            .collect::<BTreeSet<_>>()
+    );
     shut_down(runtime).await;
 
     let (runtime, http) = Session::open(data, true, 2).await;
-    let plans = http.json("GET", "/api/v2/plans", None).await;
-    assert!(
-        plans["profiles"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|plan| plan["id"] == profile && plan["name"] == NAME),
-        "the refusal must not be explained by a missing Plan: {plans}"
-    );
-    http.assert_no_export_work(data).await;
-    http.refuse_legacy_aliases(profile).await;
-    http.assert_no_export_work(data).await;
+    for (id, download, expected_snapshot, expected_bytes) in &receipts {
+        assert_eq!(
+            &http.json("GET", &format!("/jobs/{id}"), None).await,
+            expected_snapshot
+        );
+        assert_eq!(
+            &http.json("GET", &format!("/api/v1/jobs/{id}"), None).await,
+            expected_snapshot
+        );
+        assert_eq!(http.bundle(download).await, *expected_bytes);
+        assert_eq!(
+            http.bundle(&format!("/api/v1{download}")).await,
+            *expected_bytes
+        );
+        let (status, headers, _) = http.call("GET", download, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        let (status, _, _) = http
+            .call_with_cookie("GET", download, &http.desktop, None)
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let post_restart = http
+        .submit_and_verify_rust_export(
+            data,
+            "/api/v1/jobs/export-kit-bundle",
+            profile,
+            false,
+            &mut published,
+        )
+        .await;
+    assert!(!receipts.iter().any(|(id, _, _, _)| *id == post_restart.0));
     shut_down(runtime).await;
+    assert_eq!(files_under(&data.join("exports")), published);
 }
 
 fn submission(profile: i64, include_print_progress: bool) -> Value {
@@ -171,6 +215,7 @@ fn read_kit_archive(bytes: &[u8]) -> Value {
 
 struct Session {
     origin: String,
+    desktop: String,
     cookie: String,
 }
 
@@ -190,14 +235,33 @@ impl Session {
         } else {
             let compat = runtime.handle().compat_status().unwrap();
             assert!(matches!(*compat.borrow(), CoreStatus::Ready { .. }));
-            desktop
+            desktop.clone()
         };
-        let http = Self { origin, cookie };
+        let http = Self {
+            origin,
+            desktop,
+            cookie,
+        };
         if rust {
             let state = http.json("GET", "/__runtime", None).await;
             assert_eq!(state["compat"], json!({"state": "not_used"}));
         }
         (runtime, http)
+    }
+
+    async fn call_with_cookie(
+        &self,
+        method: &str,
+        path: &str,
+        cookie: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        tokio::time::timeout(
+            WAIT,
+            request(&self.origin, path, method, Some(cookie), None, None, body),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{method} {path} timed out"))
     }
 
     async fn call(
@@ -206,20 +270,8 @@ impl Session {
         path: &str,
         body: Option<Value>,
     ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
-        tokio::time::timeout(
-            WAIT,
-            request(
-                &self.origin,
-                path,
-                method,
-                Some(&self.cookie),
-                None,
-                None,
-                body,
-            ),
-        )
-        .await
-        .unwrap_or_else(|_| panic!("{method} {path} timed out"))
+        self.call_with_cookie(method, path, &self.cookie, body)
+            .await
     }
 
     async fn json(&self, method: &str, path: &str, body: Option<Value>) -> Value {
@@ -263,20 +315,128 @@ impl Session {
         bytes
     }
 
-    async fn refuse_legacy_aliases(&self, profile: i64) {
+    async fn refuse_invalid_submissions(&self, profile: i64) {
         for path in ALIASES {
-            for progress in [false, true] {
-                let (status, _, bytes) = self
-                    .call("POST", path, Some(submission(profile, progress)))
-                    .await;
+            let (status, _, _) = self
+                .call_with_cookie(
+                    "POST",
+                    path,
+                    &self.desktop,
+                    Some(submission(profile, false)),
+                )
+                .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+
+            for bad in [
+                json!({}),
+                json!({"profile_id": 0}),
+                json!({"profile_id": profile, "include_print_progress": "yes"}),
+            ] {
+                let (status, _, bytes) = self.call("POST", path, Some(bad)).await;
                 assert_eq!(
                     status,
-                    StatusCode::METHOD_NOT_ALLOWED,
+                    StatusCode::BAD_REQUEST,
                     "{path}: {}",
                     String::from_utf8_lossy(&bytes)
                 );
             }
+
+            let (status, _, bytes) = self
+                .call("POST", path, Some(submission(9_000_001, false)))
+                .await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "{path}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
+            let problem: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(problem["code"], "build_not_found", "{problem}");
         }
+        for (bad_download, expected) in [
+            (
+                "/exports/kit-bundles/missing.print-partner-kit.zip",
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "/api/v1/exports/kit-bundles/missing.print-partner-kit.zip",
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "/exports/kit-bundles/..%2F..%2Fetc%2Fpasswd",
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            let (status, _, _) = self.call("GET", bad_download, None).await;
+            assert_eq!(status, expected, "{bad_download}");
+        }
+    }
+
+    async fn submit_and_verify_rust_export(
+        &self,
+        data: &Path,
+        route: &str,
+        profile: i64,
+        with_progress: bool,
+        published: &mut BTreeSet<PathBuf>,
+    ) -> (String, String, Value, Vec<u8>) {
+        let body = submission(profile, with_progress);
+        let response = self.json("POST", route, Some(body)).await;
+        let job_id = response["job_id"].as_str().unwrap().to_owned();
+        let job = self.terminal_job(&job_id).await;
+        assert_eq!(
+            self.json("GET", &format!("/jobs/{job_id}"), None).await,
+            job
+        );
+        assert_eq!(job["job_id"], job_id);
+        assert_eq!(job["kind"], "export-kit-bundle");
+        assert_eq!(job["status"], "done", "{job}");
+
+        let result = &job["result"];
+        assert_eq!(result["profile_id"], profile);
+        let rel_path = result["path"].as_str().unwrap();
+        assert_eq!(
+            rel_path,
+            format!("exports/kit-bundles/{job_id}.print-partner-kit.zip")
+        );
+        let disk_path = data.join(rel_path);
+        let canonical = disk_path.canonicalize().unwrap();
+        assert!(canonical.starts_with(data.join("exports").canonicalize().unwrap()));
+        published.insert(disk_path);
+
+        let download = result["download_url"].as_str().unwrap().to_owned();
+        assert_eq!(
+            download,
+            format!("/exports/kit-bundles/{job_id}.print-partner-kit.zip")
+        );
+        let bytes = self.bundle(&download).await;
+        assert_eq!(fs::read(&canonical).unwrap(), bytes);
+        assert_eq!(self.bundle(&format!("/api/v1{download}")).await, bytes);
+
+        let (head_status, head_headers, head_body) = self.call("HEAD", &download, None).await;
+        assert_eq!(head_status, StatusCode::OK, "{download}");
+        assert!(head_body.is_empty());
+        assert_eq!(head_headers["content-type"], "application/zip");
+        assert_eq!(head_headers["x-content-type-options"], "nosniff");
+        assert_eq!(head_headers["cache-control"], "no-store");
+        assert_eq!(
+            head_headers["content-length"],
+            bytes.len().to_string().as_str()
+        );
+
+        let (unauth, _, _) = self
+            .call_with_cookie("GET", &download, &self.desktop, None)
+            .await;
+        assert_eq!(unauth, StatusCode::UNAUTHORIZED, "{download}");
+
+        let kit = read_kit_archive(&bytes);
+        assert_eq!(kit["format"], "print-partner-kit");
+        assert_eq!(kit["version"], 3);
+        assert_eq!(kit["profile"]["name"], NAME);
+        assert_eq!(kit["parts"], json!([]));
+        assert!(kit["sources"].is_array(), "{kit}");
+        assert_eq!(&files_under(&data.join("exports")), published);
+        (job_id, download, job, bytes)
     }
 
     async fn assert_no_export_work(&self, data: &Path) {

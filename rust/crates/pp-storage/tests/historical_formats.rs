@@ -1,22 +1,26 @@
-//! RET-05 historical data formats readability fixture suite (GRE-2090 / GRE-1115).
+//! Storage-level RET-05 historical data formats readability fixture suite (GRE-2090 / GRE-1115).
 //!
-//! Proves without a Node binary, Node runtime, or `web/apps/server` tree that:
+//! Provides storage-level RET-05 fixture evidence without a Node binary, Node runtime,
+//! or `web/apps/server` tree (separate from real pre-deletion backup copies and full
+//! shipped-runtime M4 checks):
 //! - A pre-cutover Node data directory (database, Sources, Builds, Plans, Plates,
 //!   Required units, Checkoff, send queue, board rows, API keys, `kit-catalog.yaml`,
-//!   `path-hints.yaml`, and `custom_filaments.json`) imports leaving the source
-//!   byte-for-byte unchanged, opens under Rust-only `WriterOwner` + restart,
-//!   preserves Builds/IDs/history, and never dispatches a printer send.
+//!   `path-hints.yaml`, `custom_filaments.json`, and all legacy backup roots) imports
+//!   leaving the source byte-for-byte unchanged, opens under Rust-only `WriterOwner`
+//!   and again after restart, preserves Builds/IDs/history/board projections, and
+//!   never dispatches a printer send on either startup.
 //! - Historical schemas 31 through 34 built from pinned `data/historical/schema-*.ts`
 //!   import cleanly and open in Rust storage clients.
-//! - Node format-1 and format-2 `full` backup archives import cleanly and database-only
-//!   archives are refused without leaving a Rust marker.
+//! - Node format-1 and format-2 `full` backup archives (packed with explicit Node
+//!   wire-format archive constants independent of the Rust reader) import cleanly and
+//!   database-only archives are refused without leaving a Rust marker.
 //! - Out-of-range schema versions (`< 31`, `> NODE_SCHEMA`, and `> RUST_SCHEMA`)
 //!   are refused leaving the source byte-for-byte unchanged.
 
 use base64::Engine;
 use flate2::{Compression, write::GzEncoder};
 use pp_storage::{
-    Limits, WriterOwner, archive,
+    Limits, WriterOwner,
     auth::{AuthPolicy, FirstUserTenant, RegistrationPolicy, Secret, SessionTenantPolicy},
     build_graph::{BuildCommand, BuildOutcome, PositiveId},
     import::{ImportError, import},
@@ -31,7 +35,7 @@ use pp_storage::{
 };
 use pp_testkit::{Fixture, Installation, node_schema, private_temp_dir, snapshot};
 use rusqlite::{Connection, OptionalExtension};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -47,6 +51,29 @@ const SNAPSHOT_FILE: &str = ".printpartner-source-snapshot.json";
 const PLAN_DIGEST: &str = "bac2028fe05e303f3c0ff3b2af25b0ebc978bad83e7644320c381e9febadc876";
 const TOKEN_INCLUDED: &str = "ppu_574c8d5f92624f029e21705a8ebb8a1b";
 const TOKEN_EXCLUDED: &str = "ppu_827108f7baf3a2f3461d20c24e85822e";
+
+// Node wire-format archive layout declared independently of `pp_storage::archive`.
+const NODE_BACKUP_METADATA: &str = "backup-metadata.json";
+const NODE_DATABASE_FILE: &str = "print-partner.db";
+const NODE_FORMAT_1_ROOTS: [&str; 5] = ["repos", "sources", "exports", "thumbs", "covers"];
+const NODE_FORMAT_2_ROOTS: [&str; 11] = [
+    "repos",
+    "sources",
+    "exports",
+    "thumbs",
+    "covers",
+    "assistant-domain",
+    "manifests",
+    "custom_filaments.json",
+    "kit-catalog.json",
+    "kit-catalog.yaml",
+    "path-hints.yaml",
+];
+
+const LEGACY_SOURCE_NOTE: (&str, &[u8]) =
+    ("sources/legacy-note.txt", b"legacy source archive note\n");
+const LEGACY_THUMB_FILE: (&str, &[u8]) = ("thumbs/part-thumb.png", b"synthetic-thumb-bytes");
+const LEGACY_COVER_FILE: (&str, &[u8]) = ("covers/kit-cover.jpg", b"synthetic-cover-bytes");
 
 fn policy() -> AuthPolicy {
     AuthPolicy {
@@ -139,7 +166,7 @@ fn count_rows(connection: &Connection, sql: &str) -> i64 {
 }
 
 fn seed_pre_cutover_files(root: &Path) -> (PathBuf, PathBuf) {
-    let db_path = root.join(archive::DATABASE_FILE);
+    let db_path = root.join(NODE_DATABASE_FILE);
     fs::write(&db_path, include_bytes!("fixtures/accepted-plate-node.db")).unwrap();
 
     let rev_dir = root.join("repos/1/revisions/accepted");
@@ -157,6 +184,11 @@ fn seed_pre_cutover_files(root: &Path) -> (PathBuf, PathBuf) {
     fs::create_dir_all(&exports).unwrap();
     for file in ["part.3mf", "queued.3mf", "done.3mf"] {
         fs::write(exports.join(file), format!("synthetic-{file}")).unwrap();
+    }
+    for (rel, bytes) in [LEGACY_SOURCE_NOTE, LEGACY_THUMB_FILE, LEGACY_COVER_FILE] {
+        let target = root.join(rel);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, bytes).unwrap();
     }
     write_custom_filaments_and_hints(root, true);
     (rev_dir, exports)
@@ -265,12 +297,13 @@ fn seed_pre_cutover_history_and_board(connection: &Connection) {
 /// Builds a disposable pre-cutover Node schema-34 installation seeded from
 /// `accepted-plate-node.db` plus fleet, integration, send queue, checkoff,
 /// unmatched print, snapshots, decisions, print jobs, board rows, legacy API
-/// keys, source snapshot files, exports, kit catalog, path hints, and custom filaments.
+/// keys, source snapshot files, all 5 legacy archive roots, kit catalog, path
+/// hints, and custom filaments.
 fn build_pre_cutover_directory() -> TempDir {
     let dir = private_temp_dir(None).unwrap();
     let root = dir.path();
     let (rev_dir, exports) = seed_pre_cutover_files(root);
-    let connection = Connection::open(root.join(archive::DATABASE_FILE)).unwrap();
+    let connection = Connection::open(root.join(NODE_DATABASE_FILE)).unwrap();
     connection
         .execute(
             "UPDATE projects SET local_path = ?1 WHERE id = 1",
@@ -280,6 +313,33 @@ fn build_pre_cutover_directory() -> TempDir {
     seed_pre_cutover_settings(&connection, &exports);
     seed_pre_cutover_history_and_board(&connection);
     dir
+}
+
+fn read_history_tuples(
+    owner: &WriterOwner,
+) -> Vec<(EntryType, String, String, String, Option<bool>)> {
+    let HistoryOutcome::Page(page) = owner
+        .build_history(policy())
+        .unwrap()
+        .read(
+            api_credential(),
+            HistoryRequest {
+                build: Some(PositiveId::new(1).unwrap()),
+                cursor: None,
+                limit: 50,
+            },
+            Arc::new(AtomicBool::new(false)),
+            WAIT,
+        )
+        .unwrap()
+    else {
+        panic!("expected HistoryOutcome::Page");
+    };
+    assert_eq!(page.plan_id, 1);
+    page.entries
+        .into_iter()
+        .map(|e| (e.kind, e.link.id, e.at, e.summary, e.restorable))
+        .collect()
 }
 
 fn assert_pre_cutover_build_and_plan(owner: &WriterOwner) {
@@ -335,43 +395,59 @@ fn assert_pre_cutover_build_and_plan(owner: &WriterOwner) {
 }
 
 fn assert_pre_cutover_history(owner: &WriterOwner) {
-    let HistoryOutcome::Page(page) = owner
-        .build_history(policy())
-        .unwrap()
-        .read(
-            api_credential(),
-            HistoryRequest {
-                build: Some(PositiveId::new(1).unwrap()),
-                cursor: None,
-                limit: 50,
-            },
-            Arc::new(AtomicBool::new(false)),
-            WAIT,
-        )
-        .unwrap()
-    else {
-        panic!("expected HistoryOutcome::Page");
-    };
-    assert_eq!(page.plan_id, 1);
-    let kinds: Vec<EntryType> = page.entries.iter().map(|e| e.kind).collect();
-    for expected in [
-        EntryType::Revision,
-        EntryType::Snapshot,
-        EntryType::Decision,
-        EntryType::CheckoffBurst,
-        EntryType::Send,
-    ] {
-        assert!(
-            kinds.contains(&expected),
-            "missing {expected:?} in {kinds:?}"
-        );
-    }
-    let snapshot_entry = page
-        .entries
-        .iter()
-        .find(|entry| entry.kind == EntryType::Snapshot)
-        .unwrap();
-    assert_eq!(snapshot_entry.restorable, Some(true));
+    let entries = read_history_tuples(owner);
+    let expected = vec![
+        (
+            EntryType::CheckoffBurst,
+            "print-job-10".into(),
+            "2026-10-05T20:00:00.000Z".into(),
+            "Checked off 1 unit from part.3mf".into(),
+            None,
+        ),
+        (
+            EntryType::Send,
+            "job3".into(),
+            "2026-10-05T19:20:00.000Z".into(),
+            "Sent done.3mf to fixture".into(),
+            None,
+        ),
+        (
+            EntryType::Send,
+            "job2".into(),
+            "2026-10-05T19:10:00.000Z".into(),
+            "Send of queued.3mf to fixture failed".into(),
+            None,
+        ),
+        (
+            EntryType::Send,
+            "job1".into(),
+            "2026-10-05T19:00:00.000Z".into(),
+            "Send of part.3mf to fixture failed".into(),
+            None,
+        ),
+        (
+            EntryType::Revision,
+            "1".into(),
+            "2026-10-02T21:06:51.938Z".into(),
+            "Accepted revision 1".into(),
+            None,
+        ),
+        (
+            EntryType::Decision,
+            "10".into(),
+            "2026-10-02T20:05:00.000Z".into(),
+            "Verified fit".into(),
+            None,
+        ),
+        (
+            EntryType::Snapshot,
+            "10".into(),
+            "2026-10-02T20:00:00.000Z".into(),
+            "Snapshot before apply: Before cutover".into(),
+            Some(true),
+        ),
+    ];
+    assert_eq!(entries, expected);
 }
 
 fn assert_pre_cutover_farm(owner: &WriterOwner) {
@@ -467,12 +543,92 @@ fn assert_pre_cutover_configs(owner: &WriterOwner, expect_custom_configs: bool) 
     }
 }
 
+fn assert_board_state(
+    db: &Connection,
+    expected_post: (&str, &str, &str, &str, &str, &str),
+    expected_comment: (&str, &str, &str, &str, &str),
+) {
+    let post: (String, String, String, String, String, String) = db
+        .query_row(
+            "SELECT id, author_user_id, caption, title, snapshot_json, created_at FROM board_posts",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            post.0.as_str(),
+            post.1.as_str(),
+            post.2.as_str(),
+            post.3.as_str(),
+            post.4.as_str(),
+            post.5.as_str()
+        ),
+        expected_post
+    );
+
+    let comment: (String, String, String, String, String) = db
+        .query_row(
+            "SELECT id, post_id, author_user_id, body, created_at FROM board_comments",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            comment.0.as_str(),
+            comment.1.as_str(),
+            comment.2.as_str(),
+            comment.3.as_str(),
+            comment.4.as_str()
+        ),
+        expected_comment
+    );
+
+    let projected_raw: String = db
+        .query_row(
+            "SELECT value FROM app_settings WHERE tenant_id = 'default' AND key = 'board_imported_posts'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let projected: Value = serde_json::from_str(&projected_raw).unwrap();
+    let entry = &projected[expected_post.0];
+    assert_eq!(entry["caption"], expected_post.2);
+    assert_eq!(entry["title"], expected_post.3);
+    assert_eq!(entry["created_at"], expected_post.5);
+}
+
+fn assert_legacy_root_files(dest: &Path) {
+    for (rel, expected_bytes) in [
+        LEGACY_SOURCE_NOTE,
+        LEGACY_THUMB_FILE,
+        LEGACY_COVER_FILE,
+        ("exports/part.3mf", b"synthetic-part.3mf".as_slice()),
+    ] {
+        assert_eq!(
+            fs::read(dest.join(rel)).unwrap(),
+            expected_bytes,
+            "missing or mismatched legacy root file {rel}"
+        );
+    }
+}
+
 fn assert_pre_cutover_db_invariants(
     dest: &Path,
     expect_rebased_local_path: bool,
     expect_rebased_artifacts: bool,
 ) {
-    let db = Connection::open(dest.join(archive::DATABASE_FILE)).unwrap();
+    let db = Connection::open(dest.join(NODE_DATABASE_FILE)).unwrap();
     assert_eq!(
         count_rows(
             &db,
@@ -490,8 +646,25 @@ fn assert_pre_cutover_db_invariants(
         .unwrap();
     assert_eq!(queue_setting, None);
     assert_eq!(count_rows(&db, "SELECT COUNT(*) FROM sessions"), 0);
-    assert_eq!(count_rows(&db, "SELECT COUNT(*) FROM board_posts"), 1);
-    assert_eq!(count_rows(&db, "SELECT COUNT(*) FROM board_comments"), 1);
+    assert_board_state(
+        &db,
+        (
+            "post-1",
+            "default",
+            "Ready for M4 cutover",
+            "Pre-cutover kit",
+            "{\"version\":1}",
+            "2026-10-05T21:00:00.000Z",
+        ),
+        (
+            "comment-1",
+            "post-1",
+            "default",
+            "Looks solid",
+            "2026-10-05T21:05:00.000Z",
+        ),
+    );
+    assert_legacy_root_files(dest);
 
     let canonical_dest = dest.canonicalize().unwrap();
     if expect_rebased_local_path {
@@ -532,18 +705,17 @@ fn assert_pre_cutover_rust_open(
     expect_rebased_artifacts: bool,
     expect_custom_configs: bool,
 ) {
-    let (owner, _) = open_rust_marked(dest);
-    assert_pre_cutover_build_and_plan(&owner);
-    assert_pre_cutover_history(&owner);
-    assert_pre_cutover_farm(&owner);
-    assert_pre_cutover_configs(&owner, expect_custom_configs);
-    owner.shutdown().unwrap();
-
-    assert_pre_cutover_db_invariants(dest, expect_rebased_local_path, expect_rebased_artifacts);
-
-    // Restart recovery reopens cleanly at RUST_SCHEMA with zero pending uploads.
-    let (reopened, _) = open_rust_marked(dest);
-    reopened.shutdown().unwrap();
+    // Verify both initial startup and clean restart recovery preserve Builds,
+    // immutable IDs, history, configs, board projections, and 0 printer uploads.
+    for _pass in 0..2 {
+        let (owner, _) = open_rust_marked(dest);
+        assert_pre_cutover_build_and_plan(&owner);
+        assert_pre_cutover_history(&owner);
+        assert_pre_cutover_farm(&owner);
+        assert_pre_cutover_configs(&owner, expect_custom_configs);
+        owner.shutdown().unwrap();
+        assert_pre_cutover_db_invariants(dest, expect_rebased_local_path, expect_rebased_artifacts);
+    }
 }
 
 #[test]
@@ -570,7 +742,7 @@ fn ret05_pre_cutover_directory_opens_in_rust_only_install_without_sending() {
 fn seed_historical_schema_dir(version: u64, writer: fn(&Path) -> std::io::Result<()>) -> TempDir {
     let source = private_temp_dir(None).unwrap();
     let root = source.path();
-    writer(&root.join(archive::DATABASE_FILE)).unwrap();
+    writer(&root.join(NODE_DATABASE_FILE)).unwrap();
 
     let rev_dir = root.join("repos/1/revisions/hist-a");
     fs::create_dir_all(&rev_dir).unwrap();
@@ -585,7 +757,7 @@ fn seed_historical_schema_dir(version: u64, writer: fn(&Path) -> std::io::Result
     fs::write(&export_path, b"G28\n").unwrap();
     write_custom_filaments_and_hints(root, false);
 
-    let connection = Connection::open(root.join(archive::DATABASE_FILE)).unwrap();
+    let connection = Connection::open(root.join(NODE_DATABASE_FILE)).unwrap();
     connection
         .execute(
             "INSERT INTO users (id, email, display_name, is_admin, created_at)
@@ -665,7 +837,7 @@ fn seed_historical_schema_dir(version: u64, writer: fn(&Path) -> std::io::Result
     source
 }
 
-fn assert_historical_schema_imported(dest: &Path, version: u64) {
+fn assert_historical_schema_open(dest: &Path, version: u64) {
     let (owner, _) = open_rust_marked(dest);
     let auth_policy = policy();
     let cancelled = AtomicBool::new(false);
@@ -687,32 +859,41 @@ fn assert_historical_schema_imported(dest: &Path, version: u64) {
     };
     assert_eq!(profile.name, format!("Historical Schema {version} Build"));
 
-    let HistoryOutcome::Page(page) = owner
-        .build_history(auth_policy)
-        .unwrap()
-        .read(
-            api_credential(),
-            HistoryRequest {
-                build: Some(PositiveId::new(1).unwrap()),
-                cursor: None,
-                limit: 50,
-            },
-            Arc::new(AtomicBool::new(false)),
-            WAIT,
-        )
-        .unwrap()
-    else {
-        panic!("schema {version}: expected history page");
-    };
-    let kinds: Vec<EntryType> = page.entries.iter().map(|e| e.kind).collect();
-    for expected in [
-        EntryType::Snapshot,
-        EntryType::Decision,
-        EntryType::CheckoffBurst,
-        EntryType::Send,
-    ] {
-        assert!(kinds.contains(&expected), "schema {version}: {kinds:?}");
-    }
+    let expected_history = vec![
+        (
+            EntryType::Send,
+            "hist-q1".into(),
+            "2026-10-01T05:00:00.000Z".into(),
+            "Send of queued.gcode to hist-printer failed".into(),
+            None,
+        ),
+        (
+            EntryType::CheckoffBurst,
+            "pj-1".into(),
+            "2026-10-01T03:00:00.000Z".into(),
+            "Checked off 1 unit from queued.gcode".into(),
+            None,
+        ),
+        (
+            EntryType::Decision,
+            "1".into(),
+            "2026-10-01T02:00:00.000Z".into(),
+            "Kept".into(),
+            None,
+        ),
+        (
+            EntryType::Snapshot,
+            "1".into(),
+            "2026-10-01T01:00:00.000Z".into(),
+            "Initial snapshot".into(),
+            Some(false),
+        ),
+    ];
+    assert_eq!(
+        read_history_tuples(&owner),
+        expected_history,
+        "schema {version}"
+    );
 
     let farm = owner
         .farm_reads(auth_policy)
@@ -721,10 +902,15 @@ fn assert_historical_schema_imported(dest: &Path, version: u64) {
         .unwrap();
     let queue = farm.send_queue().items;
     assert_eq!(queue.len(), 1);
-    assert_eq!(queue[0].id, "hist-q1");
-    assert_eq!(queue[0].state, SendState::Error);
-    assert_eq!(queue[0].upload_job_id, None);
-    assert_eq!(queue[0].error.as_deref(), Some(NOT_STARTED_ERROR));
+    assert_eq!(
+        (
+            queue[0].id.as_str(),
+            queue[0].state,
+            queue[0].upload_job_id.is_some(),
+            queue[0].error.as_deref()
+        ),
+        ("hist-q1", SendState::Error, false, Some(NOT_STARTED_ERROR))
+    );
 
     let hints = owner
         .path_hints(auth_policy)
@@ -740,8 +926,10 @@ fn assert_historical_schema_imported(dest: &Path, version: u64) {
     assert!(colors.contains("Bench Red"), "schema {version}: {colors}");
 
     owner.shutdown().unwrap();
+}
 
-    let imported_db = Connection::open(dest.join(archive::DATABASE_FILE)).unwrap();
+fn assert_historical_schema_db(dest: &Path, version: u64) {
+    let imported_db = Connection::open(dest.join(NODE_DATABASE_FILE)).unwrap();
     assert_eq!(
         count_rows(
             &imported_db,
@@ -760,15 +948,30 @@ fn assert_historical_schema_imported(dest: &Path, version: u64) {
         "schema {version}: {local_path}"
     );
     if version == 34 {
-        assert_eq!(
-            count_rows(&imported_db, "SELECT COUNT(*) FROM board_posts"),
-            1
-        );
-        assert_eq!(
-            count_rows(&imported_db, "SELECT COUNT(*) FROM board_comments"),
-            1
+        assert_board_state(
+            &imported_db,
+            (
+                "bp-34",
+                "default",
+                "Schema 34 post",
+                "History",
+                "{}",
+                "2026-10-01T04:00:00.000Z",
+            ),
+            (
+                "bc-34",
+                "bp-34",
+                "default",
+                "Preserved",
+                "2026-10-01T04:05:00.000Z",
+            ),
         );
     }
+}
+
+fn assert_historical_schema_imported(dest: &Path, version: u64) {
+    assert_historical_schema_open(dest, version);
+    assert_historical_schema_db(dest, version);
 }
 
 #[test]
@@ -806,8 +1009,8 @@ fn write_backup_archive(
 ) {
     let roots: Vec<&str> = match (pack_roots, format) {
         (false, _) => Vec::new(),
-        (true, 1) => archive::LEGACY_ROOTS.to_vec(),
-        (true, _) => archive::FULL_ROOTS.iter().map(|(root, _)| *root).collect(),
+        (true, 1) => NODE_FORMAT_1_ROOTS.to_vec(),
+        (true, _) => NODE_FORMAT_2_ROOTS.to_vec(),
     };
     let mut metadata = json!({
         "version": format.to_string(),
@@ -829,10 +1032,10 @@ fn write_backup_archive(
     header.set_size(metadata_bytes.len() as u64);
     header.set_mode(0o644);
     builder
-        .append_data(&mut header, archive::METADATA_FILE, &metadata_bytes[..])
+        .append_data(&mut header, NODE_BACKUP_METADATA, &metadata_bytes[..])
         .unwrap();
     builder
-        .append_path_with_name(folder.join(archive::DATABASE_FILE), archive::DATABASE_FILE)
+        .append_path_with_name(folder.join(NODE_DATABASE_FILE), NODE_DATABASE_FILE)
         .unwrap();
     for root in roots {
         let path = folder.join(root);
@@ -859,7 +1062,6 @@ fn ret05_format_1_and_format_2_backup_archives_import_and_open_in_rust() {
     assert!(report2.complete, "{report2}");
     assert_eq!(report2.source_schema, 34);
     assert_eq!(report2.schema, RUST_SCHEMA);
-    assert!(dest2.join("exports/part.3mf").is_file());
     // Archives pack the Source's stored absolute path (`exports/...` under `source` has no folder root
     // in archive mode, so `place_artifacts` counts the send artifact paths as external rather than rebasing
     // while `projects` has `current_source_revision_id` and rebases via `snapshot_locator`).
@@ -875,7 +1077,6 @@ fn ret05_format_1_and_format_2_backup_archives_import_and_open_in_rust() {
     assert!(report1.complete, "{report1}");
     assert_eq!(report1.source_schema, 34);
     assert_eq!(report1.schema, RUST_SCHEMA);
-    assert!(dest1.join("exports/part.3mf").is_file());
     assert_pre_cutover_rust_open(&dest1, true, false, false);
 
     // Database-only format-1 and format-2 archives must be refused without creating a Rust marker.

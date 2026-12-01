@@ -22,7 +22,7 @@ pub const MAX_RULES: usize = 1024;
 
 const SHIPPED_HINTS_YAML: &[u8] = include_bytes!(
     // ast-grep-ignore: no-writer-family-literal -- Read-only embedded shipped default path hints; no disk YAML writes.
-    "../../../../web/apps/server/src/data/path-hints.yaml"
+    "../data/path-hints.yaml"
 );
 
 fn deserialize_optional_string<'de, D: Deserializer<'de>>(

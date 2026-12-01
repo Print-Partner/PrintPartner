@@ -293,3 +293,10 @@ fn source_reads_and_observation_prefer_sqlite_over_disk_yaml_and_fall_back_to_sh
             && !names.contains(&"controller".to_owned())
     );
 }
+
+#[test]
+fn shipped_default_validates_non_empty_rules() {
+    let hints = PathHints::shipped_default();
+    hints.validate().unwrap();
+    assert!(!hints.rules.is_empty());
+}

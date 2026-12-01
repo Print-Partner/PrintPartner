@@ -57,7 +57,7 @@ python3 rust/scripts/gateway-operations.py fixtures/http/routes-inventory.json -
 - Accepts TCP on the caller's listener: loopback by default, or an explicit headless IP listener through `start_rust_only_with_network`. Spawns Tokio tasks on the caller's runtime.
 - Forwards requests over the Node child's Unix socket. Moonraker watchers open connections to configured printers.
 - Writes in the data directory: `source-sync-admission.json`, `operation-cutover.json`, and `operation-cutover-evidence.jsonl`.
-- Embeds `web/apps/server/src/data/source-sync-ownership.json`, `node-fenced-participants.json`, and `legal/LICENSE-SUMMARY.md` at compile time.
+- Embeds `web/apps/server/src/data/source-sync-ownership.json`, `node-fenced-participants.json`, and root `LICENSE-SUMMARY.md` at compile time.
 - Reads no environment variables. Cargo features: none.
 
 ## Tests

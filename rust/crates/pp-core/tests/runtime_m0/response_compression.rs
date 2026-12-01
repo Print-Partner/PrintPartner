@@ -12,9 +12,8 @@ use std::{
     time::Duration,
 };
 
-const LICENSE: &[u8] = include_bytes!("../../../../../web/apps/server/src/data/legal/LICENSE");
-const SUMMARY: &[u8] =
-    include_bytes!("../../../../../web/apps/server/src/data/legal/LICENSE-SUMMARY.md");
+const LICENSE: &[u8] = include_bytes!("../../../../../LICENSE");
+const SUMMARY: &[u8] = include_bytes!("../../../../../LICENSE-SUMMARY.md");
 const FOREIGN: &str = "http://foreign.invalid";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

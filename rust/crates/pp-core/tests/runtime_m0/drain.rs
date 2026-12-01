@@ -702,16 +702,10 @@ async fn ticket_t_3_drain_legal_summary_alias_parity() {
                     .unwrap()
                     .parse::<usize>()
                     .unwrap(),
-                include_bytes!("../../../../../web/apps/server/src/data/legal/LICENSE-SUMMARY.md")
-                    .len()
+                include_bytes!("../../../../../LICENSE-SUMMARY.md").len()
             );
             if method == "GET" {
-                assert_eq!(
-                    body,
-                    include_bytes!(
-                        "../../../../../web/apps/server/src/data/legal/LICENSE-SUMMARY.md"
-                    )
-                );
+                assert_eq!(body, include_bytes!("../../../../../LICENSE-SUMMARY.md"));
             } else {
                 assert!(body.is_empty());
             }
@@ -911,10 +905,7 @@ async fn ticket_t_3_drain_legal_summary_flag_off() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        body,
-        include_bytes!("../../../../../web/apps/server/src/data/legal/LICENSE-SUMMARY.md")
-    );
+    assert_eq!(body, include_bytes!("../../../../../LICENSE-SUMMARY.md"));
     assert_clean(&runtime.shutdown().await, child);
     println!("legal_summary flag_off: refused cutover; Node alias remains 200");
 }
@@ -1245,7 +1236,7 @@ async fn legal_representation_matrix(
                             let expected = if status == StatusCode::OK {
                                 assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
                                 assert!(!headers.contains_key("retry-after"));
-                                include_bytes!("../../../../../web/apps/server/src/data/legal/LICENSE-SUMMARY.md").to_vec()
+                                include_bytes!("../../../../../LICENSE-SUMMARY.md").to_vec()
                             } else {
                                 assert_eq!(
                                     headers["content-type"],

@@ -74,6 +74,30 @@ const LEGACY_SOURCE_NOTE: (&str, &[u8]) =
     ("sources/legacy-note.txt", b"legacy source archive note\n");
 const LEGACY_THUMB_FILE: (&str, &[u8]) = ("thumbs/part-thumb.png", b"synthetic-thumb-bytes");
 const LEGACY_COVER_FILE: (&str, &[u8]) = ("covers/kit-cover.jpg", b"synthetic-cover-bytes");
+const PRE_CUTOVER_REPO_FILES: [(&str, &[u8]); 3] = [
+    ("manifest.yaml", b"parts: []\n"),
+    ("included.stl", b"solid included\nendsolid\n"),
+    ("excluded.stl", b"solid excluded\nendsolid\n"),
+];
+const PRE_CUTOVER_EXPORT_FILES: [(&str, &[u8]); 3] = [
+    ("exports/part.3mf", b"synthetic-part.3mf"),
+    ("exports/queued.3mf", b"synthetic-queued.3mf"),
+    ("exports/done.3mf", b"synthetic-done.3mf"),
+];
+const HIST_REPO_PART_BYTES: &[u8] = b"solid h\nendsolid h\n";
+
+#[derive(Debug, PartialEq, Eq)]
+struct BoardPostRow {
+    id: String,
+    author_user_id: String,
+    caption: String,
+    title: String,
+    cover_url: Option<String>,
+    snapshot_json: String,
+    created_at: String,
+    hidden_at: Option<String>,
+    hidden_by_user_id: Option<String>,
+}
 
 fn policy() -> AuthPolicy {
     AuthPolicy {
@@ -176,16 +200,16 @@ fn seed_pre_cutover_files(root: &Path) -> (PathBuf, PathBuf) {
         snapshot_manifest_json("accepted"),
     )
     .unwrap();
-    fs::write(rev_dir.join("manifest.yaml"), "parts: []\n").unwrap();
-    fs::write(rev_dir.join("included.stl"), b"solid included\nendsolid\n").unwrap();
-    fs::write(rev_dir.join("excluded.stl"), b"solid excluded\nendsolid\n").unwrap();
+    for (name, bytes) in PRE_CUTOVER_REPO_FILES {
+        fs::write(rev_dir.join(name), bytes).unwrap();
+    }
 
     let exports = root.join("exports");
-    fs::create_dir_all(&exports).unwrap();
-    for file in ["part.3mf", "queued.3mf", "done.3mf"] {
-        fs::write(exports.join(file), format!("synthetic-{file}")).unwrap();
-    }
-    for (rel, bytes) in [LEGACY_SOURCE_NOTE, LEGACY_THUMB_FILE, LEGACY_COVER_FILE] {
+    for (rel, bytes) in PRE_CUTOVER_EXPORT_FILES.into_iter().chain([
+        LEGACY_SOURCE_NOTE,
+        LEGACY_THUMB_FILE,
+        LEGACY_COVER_FILE,
+    ]) {
         let target = root.join(rel);
         fs::create_dir_all(target.parent().unwrap()).unwrap();
         fs::write(&target, bytes).unwrap();
@@ -286,8 +310,10 @@ fn seed_pre_cutover_history_and_board(connection: &Connection) {
                VALUES ('print-job-10', 'default', 1, 'part.3mf', '2026-10-05T20:00:00.000Z', 'link1');
              INSERT INTO print_job_parts (id, tenant_id, job_id, at, profile_id, part_id, unit_index, result)
                VALUES ('print-part-10', 'default', 'print-job-10', '2026-10-05T20:00:00.000Z', 1, 2, 0, 'confirmed');
-             INSERT INTO board_posts (id, author_user_id, caption, title, cover_url, snapshot_json, created_at)
-               VALUES ('post-1', 'default', 'Ready for M4 cutover', 'Pre-cutover kit', NULL, '{\"version\":1}', '2026-10-05T21:00:00.000Z');
+             INSERT INTO board_posts (id, author_user_id, caption, title, cover_url, snapshot_json, created_at, hidden_at, hidden_by_user_id)
+               VALUES
+                 ('post-1', 'default', 'Ready for M4 cutover', 'Pre-cutover kit', 'https://synthetic.invalid/cover.jpg', '{\"version\":1}', '2026-10-05T21:00:00.000Z', NULL, NULL),
+                 ('post-hidden', 'default', 'Archived note', 'Hidden kit', NULL, '{\"version\":1}', '2026-10-05T21:02:00.000Z', '2026-10-05T21:10:00.000Z', 'default');
              INSERT INTO board_comments (id, post_id, author_user_id, body, created_at)
                VALUES ('comment-1', 'post-1', 'default', 'Looks solid', '2026-10-05T21:05:00.000Z');",
         )
@@ -543,46 +569,75 @@ fn assert_pre_cutover_configs(owner: &WriterOwner, expect_custom_configs: bool) 
     }
 }
 
+fn expected_pre_cutover_board_posts() -> Vec<BoardPostRow> {
+    vec![
+        BoardPostRow {
+            id: "post-1".into(),
+            author_user_id: "default".into(),
+            caption: "Ready for M4 cutover".into(),
+            title: "Pre-cutover kit".into(),
+            cover_url: Some("https://synthetic.invalid/cover.jpg".into()),
+            snapshot_json: "{\"version\":1}".into(),
+            created_at: "2026-10-05T21:00:00.000Z".into(),
+            hidden_at: None,
+            hidden_by_user_id: None,
+        },
+        BoardPostRow {
+            id: "post-hidden".into(),
+            author_user_id: "default".into(),
+            caption: "Archived note".into(),
+            title: "Hidden kit".into(),
+            cover_url: None,
+            snapshot_json: "{\"version\":1}".into(),
+            created_at: "2026-10-05T21:02:00.000Z".into(),
+            hidden_at: Some("2026-10-05T21:10:00.000Z".into()),
+            hidden_by_user_id: Some("default".into()),
+        },
+    ]
+}
+
 fn assert_board_state(
     db: &Connection,
-    expected_post: (&str, &str, &str, &str, &str, &str),
+    expected_posts: &[BoardPostRow],
     expected_comment: (&str, &str, &str, &str, &str),
 ) {
-    let post: (String, String, String, String, String, String) = db
-        .query_row(
-            "SELECT id, author_user_id, caption, title, snapshot_json, created_at FROM board_posts",
-            [],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            },
+    let posts: Vec<BoardPostRow> = db
+        .prepare(
+            "SELECT id, author_user_id, caption, title, cover_url, snapshot_json, created_at, hidden_at, hidden_by_user_id
+             FROM board_posts ORDER BY id",
         )
+        .unwrap()
+        .query_map([], |r| {
+            Ok(BoardPostRow {
+                id: r.get(0)?,
+                author_user_id: r.get(1)?,
+                caption: r.get(2)?,
+                title: r.get(3)?,
+                cover_url: r.get(4)?,
+                snapshot_json: r.get(5)?,
+                created_at: r.get(6)?,
+                hidden_at: r.get(7)?,
+                hidden_by_user_id: r.get(8)?,
+            })
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(
-        (
-            post.0.as_str(),
-            post.1.as_str(),
-            post.2.as_str(),
-            post.3.as_str(),
-            post.4.as_str(),
-            post.5.as_str()
-        ),
-        expected_post
-    );
+    assert_eq!(posts, expected_posts);
 
-    let comment: (String, String, String, String, String) = db
-        .query_row(
-            "SELECT id, post_id, author_user_id, body, created_at FROM board_comments",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    let comments: Vec<(String, String, String, String, String)> = db
+        .prepare(
+            "SELECT id, post_id, author_user_id, body, created_at FROM board_comments ORDER BY id",
         )
+        .unwrap()
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
         .unwrap();
+    assert_eq!(comments.len(), 1);
+    let comment = &comments[0];
     assert_eq!(
         (
             comment.0.as_str(),
@@ -602,23 +657,52 @@ fn assert_board_state(
         )
         .unwrap();
     let projected: Value = serde_json::from_str(&projected_raw).unwrap();
-    let entry = &projected[expected_post.0];
-    assert_eq!(entry["caption"], expected_post.2);
-    assert_eq!(entry["title"], expected_post.3);
-    assert_eq!(entry["created_at"], expected_post.5);
+    let obj = projected
+        .as_object()
+        .expect("board_imported_posts must be an object");
+    let expected_visible: Vec<&BoardPostRow> = expected_posts
+        .iter()
+        .filter(|post| post.hidden_at.is_none())
+        .collect();
+    let mut actual_keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+    actual_keys.sort_unstable();
+    let mut expected_keys: Vec<&str> = expected_visible.iter().map(|p| p.id.as_str()).collect();
+    expected_keys.sort_unstable();
+    assert_eq!(actual_keys, expected_keys);
+    for post in expected_visible {
+        let entry = &obj[&post.id];
+        assert_eq!(entry["caption"], post.caption);
+        assert_eq!(entry["title"], post.title);
+        assert_eq!(entry["created_at"], post.created_at);
+    }
 }
 
 fn assert_legacy_root_files(dest: &Path) {
-    for (rel, expected_bytes) in [
-        LEGACY_SOURCE_NOTE,
-        LEGACY_THUMB_FILE,
-        LEGACY_COVER_FILE,
-        ("exports/part.3mf", b"synthetic-part.3mf".as_slice()),
-    ] {
+    for (rel, expected_bytes) in [LEGACY_SOURCE_NOTE, LEGACY_THUMB_FILE, LEGACY_COVER_FILE]
+        .into_iter()
+        .chain(PRE_CUTOVER_EXPORT_FILES)
+    {
         assert_eq!(
             fs::read(dest.join(rel)).unwrap(),
             expected_bytes,
             "missing or mismatched legacy root file {rel}"
+        );
+    }
+}
+
+fn assert_repo_files(rev_dir: &Path, revision_key: &str, files: &[(&str, &[u8])]) {
+    assert_eq!(
+        fs::read(rev_dir.join(SNAPSHOT_FILE)).unwrap(),
+        snapshot_manifest_json(revision_key).as_bytes(),
+        "mismatched {SNAPSHOT_FILE} in {}",
+        rev_dir.display()
+    );
+    for (name, expected_bytes) in files {
+        assert_eq!(
+            fs::read(rev_dir.join(name)).unwrap(),
+            *expected_bytes,
+            "missing or mismatched repo file {name} in {}",
+            rev_dir.display()
         );
     }
 }
@@ -648,14 +732,7 @@ fn assert_pre_cutover_db_invariants(
     assert_eq!(count_rows(&db, "SELECT COUNT(*) FROM sessions"), 0);
     assert_board_state(
         &db,
-        (
-            "post-1",
-            "default",
-            "Ready for M4 cutover",
-            "Pre-cutover kit",
-            "{\"version\":1}",
-            "2026-10-05T21:00:00.000Z",
-        ),
+        &expected_pre_cutover_board_posts(),
         (
             "comment-1",
             "post-1",
@@ -678,8 +755,7 @@ fn assert_pre_cutover_db_invariants(
             rebased.starts_with(canonical_dest.join("repos")),
             "{local_path}"
         );
-        assert!(rebased.join("included.stl").is_file(), "{local_path}");
-        assert!(rebased.join(SNAPSHOT_FILE).is_file(), "{local_path}");
+        assert_repo_files(&rebased, "accepted", &PRE_CUTOVER_REPO_FILES);
     }
     if expect_rebased_artifacts {
         let artifact_paths: Vec<String> = db
@@ -751,7 +827,7 @@ fn seed_historical_schema_dir(version: u64, writer: fn(&Path) -> std::io::Result
         snapshot_manifest_json("hist-a"),
     )
     .unwrap();
-    fs::write(rev_dir.join("part.stl"), b"solid h\nendsolid h\n").unwrap();
+    fs::write(rev_dir.join("part.stl"), HIST_REPO_PART_BYTES).unwrap();
     let export_path = root.join("exports/queued.gcode");
     fs::create_dir_all(export_path.parent().unwrap()).unwrap();
     fs::write(&export_path, b"G28\n").unwrap();
@@ -947,17 +1023,29 @@ fn assert_historical_schema_db(dest: &Path, version: u64) {
         Path::new(&local_path).starts_with(dest.canonicalize().unwrap().join("repos")),
         "schema {version}: {local_path}"
     );
+    assert_repo_files(
+        Path::new(&local_path),
+        "hist-a",
+        &[("part.stl", HIST_REPO_PART_BYTES)],
+    );
+    assert_eq!(
+        fs::read(dest.join("exports/queued.gcode")).unwrap(),
+        b"G28\n"
+    );
     if version == 34 {
         assert_board_state(
             &imported_db,
-            (
-                "bp-34",
-                "default",
-                "Schema 34 post",
-                "History",
-                "{}",
-                "2026-10-01T04:00:00.000Z",
-            ),
+            &[BoardPostRow {
+                id: "bp-34".into(),
+                author_user_id: "default".into(),
+                caption: "Schema 34 post".into(),
+                title: "History".into(),
+                cover_url: None,
+                snapshot_json: "{}".into(),
+                created_at: "2026-10-01T04:00:00.000Z".into(),
+                hidden_at: None,
+                hidden_by_user_id: None,
+            }],
             (
                 "bc-34",
                 "bp-34",

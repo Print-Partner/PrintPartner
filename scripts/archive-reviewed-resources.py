@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Generate or verify the historical archive of reviewed operation resource sets.
 
-Preserves all reviewed resource sets from `ownership-manifest.json` and
+Preserves all reviewed resource sets, Node-owned operation participants, and
+live-format declarations from `ownership-manifest.json` and
 `source-sync-ownership.json` under `docs/history/` ahead of RET-02 gateway
 proxy and ownership manifest removal (`GRE-1115`).
 """
@@ -9,8 +10,8 @@ proxy and ownership manifest removal (`GRE-1115`).
 from __future__ import annotations
 
 import argparse
-import json
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import sys
 from typing import Any
@@ -30,20 +31,53 @@ class ReviewedOperation:
     files: tuple[str, ...]
 
 
-def _parse_source_sync_resources(source_sync: dict[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    if source_sync.get("operation") != "source.sync":
-        raise ValueError(f"expected source.sync ownership file, got {source_sync.get('operation')!r}")
+@dataclass(frozen=True)
+class NodeOperation:
+    operation: str
+    owner: str
+    participants: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class LiveFormat:
+    name: str
+    node_reads: str
+    rust_writes: str
+
+
+def _require_non_empty_str(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must be a non-empty string")
+    return value.strip()
+
+
+def _parse_source_sync_resources(source_sync: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    if not isinstance(source_sync, dict) or source_sync.get("operation") != "source.sync":
+        raise ValueError(
+            f"expected source.sync ownership object, got {getattr(source_sync, 'get', lambda *_: None)('operation')!r}"
+        )
+    participants = source_sync.get("participants")
+    if not isinstance(participants, list) or not participants:
+        raise ValueError("source.sync missing non-empty participants list")
+
     tables: set[str] = set()
     files: set[str] = set()
-    for participant in source_sync.get("participants", []):
-        for token in participant.get("resources", []):
-            kind, sep, name = str(token).partition(":")
-            if not sep or not name:
+    for index, participant in enumerate(participants):
+        if not isinstance(participant, dict):
+            raise ValueError(f"source.sync participant[{index}] must be an object")
+        resources = participant.get("resources")
+        if not isinstance(resources, list) or not resources:
+            raise ValueError(f"source.sync participant[{index}] missing non-empty resources list")
+        for token in resources:
+            if not isinstance(token, str):
+                raise ValueError(f"malformed source.sync resource token: {token!r}")
+            kind, sep, name = token.partition(":")
+            if not sep or not name.strip():
                 raise ValueError(f"malformed source.sync resource token: {token!r}")
             if kind == "table":
-                tables.add(name)
+                tables.add(name.strip())
             elif kind == "file":
-                files.add(name)
+                files.add(name.strip())
             else:
                 raise ValueError(f"unknown source.sync resource kind: {kind!r}")
     return tuple(sorted(tables)), tuple(sorted(files))
@@ -56,17 +90,23 @@ def resolve_reviewed_operations(
     if manifest.get("schema") != EXPECTED_SCHEMA:
         raise ValueError(f"expected manifest schema {EXPECTED_SCHEMA!r}, got {manifest.get('schema')!r}")
     resources_block = manifest.get("resources")
-    if not isinstance(resources_block, dict) or not isinstance(resources_block.get("reviewed"), list):
-        raise ValueError("manifest missing resources.reviewed list")
+    if not isinstance(resources_block, dict):
+        raise ValueError("manifest missing resources object")
+    raw_reviewed = resources_block.get("reviewed")
+    if not isinstance(raw_reviewed, list) or not raw_reviewed:
+        raise ValueError("manifest missing non-empty resources.reviewed list")
+    unresolved = resources_block.get("unresolved")
+    if not isinstance(unresolved, list) or any(not isinstance(item, str) or not item.strip() for item in unresolved):
+        raise ValueError("manifest resources.unresolved must be a list of non-empty strings")
 
     sync_tables, sync_files = _parse_source_sync_resources(source_sync)
     resolved: list[ReviewedOperation] = []
     seen_ops: set[str] = set()
 
-    for entry in resources_block["reviewed"]:
-        operation = str(entry.get("operation") or "").strip()
-        if not operation:
-            raise ValueError("reviewed entry missing operation name")
+    for entry in raw_reviewed:
+        if not isinstance(entry, dict):
+            raise ValueError("reviewed entry must be an object")
+        operation = _require_non_empty_str(entry.get("operation"), "reviewed entry operation")
         if operation in seen_ops:
             raise ValueError(f"duplicate reviewed operation: {operation!r}")
         seen_ops.add(operation)
@@ -90,10 +130,10 @@ def resolve_reviewed_operations(
         tables: set[str] = set()
         files: set[str] = set()
         for item in raw_resources:
+            if not isinstance(item, dict):
+                raise ValueError(f"resource item in {operation!r} must be an object")
             kind = item.get("kind")
-            name = str(item.get("name") or "").strip()
-            if not name:
-                raise ValueError(f"empty resource name in {operation!r}")
+            name = _require_non_empty_str(item.get("name"), f"resource name in {operation!r}")
             if kind == "table":
                 tables.add(name)
             elif kind == "file":
@@ -112,20 +152,84 @@ def resolve_reviewed_operations(
     return resolved
 
 
+def resolve_node_operations(manifest: dict[str, Any]) -> list[NodeOperation]:
+    raw_ops = manifest.get("operations")
+    if not isinstance(raw_ops, list) or not raw_ops:
+        raise ValueError("manifest missing non-empty operations list")
+
+    operations: list[NodeOperation] = []
+    seen_ops: set[str] = set()
+    for index, entry in enumerate(raw_ops):
+        if not isinstance(entry, dict):
+            raise ValueError(f"operations[{index}] must be an object")
+        op_name = _require_non_empty_str(entry.get("operation"), f"operations[{index}].operation")
+        if op_name in seen_ops:
+            raise ValueError(f"duplicate manifest operation: {op_name!r}")
+        seen_ops.add(op_name)
+        owner = _require_non_empty_str(entry.get("owner"), f"operations[{op_name}].owner")
+        raw_participants = entry.get("participants")
+        if not isinstance(raw_participants, list) or not raw_participants:
+            raise ValueError(f"operations[{op_name}] missing non-empty participants list")
+        participants: list[str] = []
+        seen_participants: set[str] = set()
+        for pid in raw_participants:
+            pid_str = _require_non_empty_str(pid, f"participant id in {op_name}")
+            if pid_str in seen_participants:
+                raise ValueError(f"duplicate participant {pid_str!r} in {op_name!r}")
+            seen_participants.add(pid_str)
+            participants.append(pid_str)
+        operations.append(NodeOperation(operation=op_name, owner=owner, participants=tuple(participants)))
+    return operations
+
+
+def resolve_live_formats(manifest: dict[str, Any]) -> list[LiveFormat]:
+    raw_formats = manifest.get("live_formats")
+    if not isinstance(raw_formats, dict) or not raw_formats:
+        raise ValueError("manifest missing non-empty live_formats map")
+
+    formats: list[LiveFormat] = []
+    for name, counts in raw_formats.items():
+        fmt_name = _require_non_empty_str(name, "live_formats key")
+        if not isinstance(counts, dict):
+            raise ValueError(f"live_formats[{fmt_name!r}] must be an object")
+        for field in ("node_reads", "rust_writes"):
+            if field not in counts:
+                raise ValueError(f"live_formats[{fmt_name!r}] missing required field {field!r}")
+            val = counts[field]
+            if val is None or isinstance(val, bool) or (isinstance(val, str) and not val.strip()):
+                raise ValueError(f"live_formats[{fmt_name!r}].{field} must be non-empty")
+            if not isinstance(val, (str, int)):
+                raise ValueError(f"live_formats[{fmt_name!r}].{field} must be string or int")
+        formats.append(
+            LiveFormat(
+                name=fmt_name,
+                node_reads=str(counts["node_reads"]).strip(),
+                rust_writes=str(counts["rust_writes"]).strip(),
+            )
+        )
+    return formats
+
+
 def _fmt_names(names: tuple[str, ...]) -> str:
     if not names:
         return "—"
+    for name in names:
+        if "|" in name or "`" in name:
+            raise ValueError(f"markdown table delimiter character in identifier: {name!r}")
     return ", ".join(f"`{name}`" for name in names)
 
 
 def render_archive(manifest: dict[str, Any], source_sync: dict[str, Any]) -> str:
+    if not isinstance(manifest, dict):
+        raise ValueError("manifest must be a JSON object")
     reviewed = resolve_reviewed_operations(manifest, source_sync)
-    unresolved = manifest.get("resources", {}).get("unresolved", [])
-    operations = manifest.get("operations", [])
-    live_formats = manifest.get("live_formats", {})
+    unresolved = manifest["resources"]["unresolved"]
+    operations = resolve_node_operations(manifest)
+    live_formats = resolve_live_formats(manifest)
 
     all_tables = sorted({table for row in reviewed for table in row.tables})
     all_files = sorted({family for row in reviewed for family in row.files})
+    total_participants = sum(len(op.participants) for op in operations)
 
     lines: list[str] = [
         "# Reviewed operation resource sets (historical archive)",
@@ -140,7 +244,7 @@ def render_archive(manifest: dict[str, Any], source_sync: dict[str, Any]) -> str
         f" {len(unresolved)} unresolved operations,"
         f" {len(all_tables)} distinct SQLite tables,"
         f" {len(all_files)} distinct file families,"
-        f" {len(operations)} Node-owned operations,"
+        f" {len(operations)} Node-owned operations ({total_participants} participant IDs),"
         f" {len(live_formats)} `live_formats` entries",
         "- **Verify while source manifests exist:**",
         "  `python3 scripts/archive-reviewed-resources.py --check`",
@@ -161,12 +265,12 @@ def render_archive(manifest: dict[str, Any], source_sync: dict[str, Any]) -> str
         "",
         f"## Node-owned operations in manifest ({len(operations)})",
         "",
-        "| Operation | Owner | Participants |",
-        "| --- | --- | --- |",
+        "| Operation | Owner | Count | Participants |",
+        "| --- | --- | --- | --- |",
     ])
     for op in operations:
         lines.append(
-            f"| `{op['operation']}` | `{op['owner']}` | {len(op.get('participants', []))} |"
+            f"| `{op.operation}` | `{op.owner}` | {len(op.participants)} | {_fmt_names(op.participants)} |"
         )
 
     lines.extend([
@@ -176,11 +280,8 @@ def render_archive(manifest: dict[str, Any], source_sync: dict[str, Any]) -> str
         "| Format | Node reads | Rust writes |",
         "| --- | --- | --- |",
     ])
-    for fmt, counts in live_formats.items():
-        lines.append(
-            f"| `{fmt}` | `{counts.get('node_reads', 'none')}` |"
-            f" `{counts.get('rust_writes', 'none')}` |"
-        )
+    for fmt in live_formats:
+        lines.append(f"| `{fmt.name}` | `{fmt.node_reads}` | `{fmt.rust_writes}` |")
 
     lines.append("")
     return "\n".join(lines)
@@ -200,7 +301,11 @@ def main(argv: list[str] | None = None) -> int:
 
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     source_sync = json.loads(args.source_sync.read_text(encoding="utf-8"))
-    rendered = render_archive(manifest, source_sync)
+    try:
+        rendered = render_archive(manifest, source_sync)
+    except ValueError as err:
+        print(f"invalid manifest: {err}", file=sys.stderr)
+        return 1
 
     if args.check:
         if not args.output.is_file():

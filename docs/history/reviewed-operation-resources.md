@@ -6,7 +6,7 @@ compatibility ownership manifest and gateway proxy code.
 - **Provenance:** `rust/crates/pp-gateway/ownership-manifest.json`
   (`pp-ownership-manifest-v2`) and
   `web/apps/server/src/data/source-sync-ownership.json`
-- **Counts:** 82 reviewed operations, 347 unresolved operations, 31 distinct SQLite tables, 9 distinct file families, 8 Node-owned operations, 10 `live_formats` entries
+- **Counts:** 82 reviewed operations, 347 unresolved operations, 31 distinct SQLite tables, 9 distinct file families, 8 Node-owned operations (69 participant IDs), 10 `live_formats` entries
 - **Verify while source manifests exist:**
   `python3 scripts/archive-reviewed-resources.py --check`
 
@@ -99,16 +99,16 @@ compatibility ownership manifest and gateway proxy code.
 
 ## Node-owned operations in manifest (8)
 
-| Operation | Owner | Participants |
-| --- | --- | --- |
-| `source.sync` | `node` | 33 |
-| `profile.sync` | `node` | 2 |
-| `export.accepted-plate-3mf` | `node` | 5 |
-| `export.checklist-html` | `node` | 3 |
-| `export.direct-3mf` | `node` | 3 |
-| `export.kit-bundle` | `node` | 3 |
-| `export.stl-pack` | `node` | 3 |
-| `printer.send-queue` | `node` | 17 |
+| Operation | Owner | Count | Participants |
+| --- | --- | --- | --- |
+| `source.sync` | `node` | 33 | `http.POST /jobs/check-source-updates`, `http.POST /jobs/extract-source-docs`, `http.POST /jobs/import-scan`, `http.POST /jobs/sync`, `http.POST /api/v1/jobs/check-source-updates`, `http.POST /api/v1/jobs/extract-source-docs`, `http.POST /api/v1/jobs/import-scan`, `http.POST /api/v1/jobs/sync`, `http.POST /sources`, `http.POST /api/v1/sources`, `http.POST /assistant/actions/apply`, `http.POST /api/v1/assistant/actions/apply`, `http.PUT /sources/:id/repo-manifest`, `http.PUT /api/v1/sources/:id/repo-manifest`, `http.POST /sources/:id/upload-zip`, `http.POST /api/v1/sources/:id/upload-zip`, `http.POST /sources/:id/upload-files`, `http.POST /api/v1/sources/:id/upload-files`, `http.GET /sources/:id/docs`, `http.GET /api/v1/sources/:id/docs`, `http.GET /sources/:id/docs/*`, `http.GET /api/v1/sources/:id/docs/*`, `http.GET /sources/:id/cover`, `http.GET /api/v1/sources/:id/cover`, `assistant.propose_import_source_files`, `mcp.start_sync`, `job.check-source-updates`, `job.extract-source-docs`, `job.import-scan`, `job.sync`, `startup.startSourceWatcher`, `worker.startSourceWatcher`, `migration.migrateLegacySourceManifestOverridesForTenant` |
+| `profile.sync` | `node` | 2 | `http.GET /ws/profile-sync`, `worker.startManagedProfileSync` |
+| `export.accepted-plate-3mf` | `node` | 5 | `http.POST /jobs/export-accepted-plate-3mf`, `http.POST /api/v1/jobs/export-accepted-plate-3mf`, `http.POST /slicer-instances/:id/open-accepted-plates`, `http.POST /api/v1/slicer-instances/:id/open-accepted-plates`, `job.export-accepted-plate-3mf` |
+| `export.checklist-html` | `node` | 3 | `http.POST /jobs/export-checklist-html`, `http.POST /api/v1/jobs/export-checklist-html`, `job.export-checklist-html` |
+| `export.direct-3mf` | `node` | 3 | `http.POST /jobs/export-direct-3mf`, `http.POST /api/v1/jobs/export-direct-3mf`, `job.export-direct-3mf` |
+| `export.kit-bundle` | `node` | 3 | `http.POST /jobs/export-kit-bundle`, `http.POST /api/v1/jobs/export-kit-bundle`, `job.export-kit-bundle` |
+| `export.stl-pack` | `node` | 3 | `http.POST /jobs/export-stl-pack`, `http.POST /api/v1/jobs/export-stl-pack`, `job.export-stl-pack` |
+| `printer.send-queue` | `node` | 17 | `http.GET /printer-send-queue`, `http.GET /api/v1/printer-send-queue`, `http.POST /printer-send-queue`, `http.POST /api/v1/printer-send-queue`, `http.POST /printer-send-queue/:id/dispatch`, `http.POST /api/v1/printer-send-queue/:id/dispatch`, `http.POST /printer-send-queue/drain`, `http.POST /api/v1/printer-send-queue/drain`, `http.DELETE /printer-send-queue/:id`, `http.DELETE /api/v1/printer-send-queue/:id`, `http.POST /jobs/printer-upload`, `http.POST /api/v1/jobs/printer-upload`, `job.printer-upload`, `reconcile.reconcilePrinterSendsAfterProcessStart`, `reconcile.reconcileMissingPrinterUploadJob`, `shutdown.interruptPrinterUploadsOnShutdown`, `migration.migrateLegacySelfHostExports` |
 
 ## Live formats in manifest (10)
 

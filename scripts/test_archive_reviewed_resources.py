@@ -135,6 +135,75 @@ class ArchiveReviewedResourcesTests(unittest.TestCase):
                 sync_path.write_text(json.dumps({"operation": "source.sync", "owner": "node"}), encoding="utf-8")
                 self.assertEqual(MOD.main([*base_args, "--check"]), 1)
 
+                # Invalid live_formats versions (string digits, bad strings, non-positive/out-of-range ints) fail --check.
+                sync_path.write_text(json.dumps(source_sync), encoding="utf-8")
+                for fmt_name, field, bad_val in [
+                    ("sqlite-schema", "node_reads", "34"),
+                    ("sqlite-schema", "rust_writes", "35"),
+                    ("sqlite-schema", "node_reads", 0),
+                    ("sqlite-schema", "rust_writes", -1),
+                    ("sqlite-schema", "node_reads", 2**32),
+                    ("kit-catalog", "rust_writes", "none "),
+                    ("kit-catalog", "rust_writes", "invalid"),
+                    ("kit-catalog", "rust_writes", True),
+                    ("kit-catalog", "rust_writes", None),
+                ]:
+                    bad_ver = json.loads(json.dumps(manifest))
+                    bad_ver["live_formats"][fmt_name][field] = bad_val
+                    manifest_path.write_text(json.dumps(bad_ver), encoding="utf-8")
+                    self.assertEqual(MOD.main([*base_args, "--check"]), 1, (fmt_name, field, bad_val))
+
+                # Whitespace-only participant ID drift must fail --check instead of normalizing away.
+                ws_drift = json.loads(json.dumps(manifest))
+                ws_drift["operations"][0]["participants"][1] = "job.sync "
+                manifest_path.write_text(json.dumps(ws_drift), encoding="utf-8")
+                self.assertEqual(MOD.main([*base_args, "--check"]), 1)
+
+                # Malformed JSON returns exit 1 cleanly.
+                manifest_path.write_text("{not json", encoding="utf-8")
+                self.assertEqual(MOD.main([*base_args, "--check"]), 1)
+
+    def test_rejects_invalid_live_formats_and_whitespace_or_delimiter_identifiers(self):
+        manifest, source_sync = _sample_inputs()
+
+        extra_field = json.loads(json.dumps(manifest))
+        extra_field["live_formats"]["kit-catalog"]["extra"] = 1
+        with self.assertRaises(ValueError):
+            MOD.render_archive(extra_field, source_sync)
+
+        both_import_and_resources = json.loads(json.dumps(manifest))
+        both_import_and_resources["resources"]["reviewed"][0]["resources"] = []
+        with self.assertRaises(ValueError):
+            MOD.render_archive(both_import_and_resources, source_sync)
+
+        for bad_pid in ("job.sync ", " job.sync", "job\tsync", "job\nsync", "job|sync", "job`sync"):
+            bad_manifest = json.loads(json.dumps(manifest))
+            bad_manifest["operations"][0]["participants"][1] = bad_pid
+            with self.assertRaises(ValueError, msg=bad_pid):
+                MOD.render_archive(bad_manifest, source_sync)
+
+        for bad_op in ("tool.beta ", " tool.beta"):
+            bad_manifest = json.loads(json.dumps(manifest))
+            bad_manifest["resources"]["reviewed"][1]["operation"] = bad_op
+            with self.assertRaises(ValueError, msg=bad_op):
+                MOD.render_archive(bad_manifest, source_sync)
+
+        bad_resource = json.loads(json.dumps(manifest))
+        bad_resource["resources"]["reviewed"][1]["resources"][0]["name"] = "kit-catalog "
+        with self.assertRaises(ValueError):
+            MOD.render_archive(bad_resource, source_sync)
+
+        bad_unresolved = json.loads(json.dumps(manifest))
+        bad_unresolved["resources"]["unresolved"][0] = "tool.unreviewed "
+        with self.assertRaises(ValueError):
+            MOD.render_archive(bad_unresolved, source_sync)
+
+        for bad_token in ("table:projects ", " table:projects", "table: projects"):
+            bad_sync = json.loads(json.dumps(source_sync))
+            bad_sync["participants"][0]["resources"][0] = bad_token
+            with self.assertRaises(ValueError, msg=bad_token):
+                MOD.render_archive(manifest, bad_sync)
+
     def test_committed_archive_matches_live_manifests_with_all_82_operations_and_69_participants(self):
         self.assertEqual(MOD.main(["--check"]), 0)
         manifest = json.loads(MOD.DEFAULT_MANIFEST.read_text(encoding="utf-8"))

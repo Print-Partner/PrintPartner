@@ -21,6 +21,7 @@ DEFAULT_MANIFEST = ROOT / "rust/crates/pp-gateway/ownership-manifest.json"
 DEFAULT_SOURCE_SYNC = ROOT / "web/apps/server/src/data/source-sync-ownership.json"
 DEFAULT_OUTPUT = ROOT / "docs/history/reviewed-operation-resources.md"
 EXPECTED_SCHEMA = "pp-ownership-manifest-v2"
+MAX_U32 = 0xFFFF_FFFF
 
 
 @dataclass(frozen=True)
@@ -46,9 +47,30 @@ class LiveFormat:
 
 
 def _require_non_empty_str(value: Any, label: str) -> str:
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str) or not value:
         raise ValueError(f"{label} must be a non-empty string")
-    return value.strip()
+    if value != value.strip():
+        raise ValueError(f"{label} must not have leading or trailing whitespace: {value!r}")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        raise ValueError(f"{label} must not contain control characters: {value!r}")
+    if "|" in value or "`" in value:
+        raise ValueError(f"markdown table delimiter character in {label}: {value!r}")
+    return value
+
+
+def _parse_positive_u32(value: Any, label: str) -> str:
+    if not isinstance(value, int) or isinstance(value, bool) or not (1 <= value <= MAX_U32):
+        raise ValueError(f"{label} must be an integer in 1..={MAX_U32}")
+    return str(value)
+
+
+def _parse_rust_writes(value: Any, label: str) -> str:
+    if value == "none":
+        return "none"
+    try:
+        return _parse_positive_u32(value, label)
+    except ValueError as err:
+        raise ValueError(f"{label} must be an integer in 1..={MAX_U32} or 'none'") from err
 
 
 def _parse_source_sync_resources(source_sync: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -69,15 +91,15 @@ def _parse_source_sync_resources(source_sync: Any) -> tuple[tuple[str, ...], tup
         if not isinstance(resources, list) or not resources:
             raise ValueError(f"source.sync participant[{index}] missing non-empty resources list")
         for token in resources:
-            if not isinstance(token, str):
-                raise ValueError(f"malformed source.sync resource token: {token!r}")
-            kind, sep, name = token.partition(":")
-            if not sep or not name.strip():
-                raise ValueError(f"malformed source.sync resource token: {token!r}")
+            token_str = _require_non_empty_str(token, "source.sync resource token")
+            kind, sep, name = token_str.partition(":")
+            if not sep:
+                raise ValueError(f"malformed source.sync resource token: {token_str!r}")
+            clean_name = _require_non_empty_str(name, f"source.sync resource name in {token_str!r}")
             if kind == "table":
-                tables.add(name.strip())
+                tables.add(clean_name)
             elif kind == "file":
-                files.add(name.strip())
+                files.add(clean_name)
             else:
                 raise ValueError(f"unknown source.sync resource kind: {kind!r}")
     return tuple(sorted(tables)), tuple(sorted(files))
@@ -96,8 +118,10 @@ def resolve_reviewed_operations(
     if not isinstance(raw_reviewed, list) or not raw_reviewed:
         raise ValueError("manifest missing non-empty resources.reviewed list")
     unresolved = resources_block.get("unresolved")
-    if not isinstance(unresolved, list) or any(not isinstance(item, str) or not item.strip() for item in unresolved):
+    if not isinstance(unresolved, list):
         raise ValueError("manifest resources.unresolved must be a list of non-empty strings")
+    for index, item in enumerate(unresolved):
+        _require_non_empty_str(item, f"resources.unresolved[{index}]")
 
     sync_tables, sync_files = _parse_source_sync_resources(source_sync)
     resolved: list[ReviewedOperation] = []
@@ -112,6 +136,8 @@ def resolve_reviewed_operations(
         seen_ops.add(operation)
 
         if "import" in entry:
+            if "resources" in entry:
+                raise ValueError(f"reviewed entry {operation!r} cannot specify both 'import' and 'resources'")
             if entry["import"] != "source.sync":
                 raise ValueError(f"unsupported import {entry['import']!r} on {operation!r}")
             resolved.append(
@@ -187,24 +213,29 @@ def resolve_live_formats(manifest: dict[str, Any]) -> list[LiveFormat]:
     if not isinstance(raw_formats, dict) or not raw_formats:
         raise ValueError("manifest missing non-empty live_formats map")
 
+    expected_fields = {"node_reads", "rust_writes"}
     formats: list[LiveFormat] = []
     for name, counts in raw_formats.items():
         fmt_name = _require_non_empty_str(name, "live_formats key")
         if not isinstance(counts, dict):
             raise ValueError(f"live_formats[{fmt_name!r}] must be an object")
-        for field in ("node_reads", "rust_writes"):
-            if field not in counts:
-                raise ValueError(f"live_formats[{fmt_name!r}] missing required field {field!r}")
-            val = counts[field]
-            if val is None or isinstance(val, bool) or (isinstance(val, str) and not val.strip()):
-                raise ValueError(f"live_formats[{fmt_name!r}].{field} must be non-empty")
-            if not isinstance(val, (str, int)):
-                raise ValueError(f"live_formats[{fmt_name!r}].{field} must be string or int")
+        actual_fields = set(counts.keys())
+        if actual_fields != expected_fields:
+            missing = sorted(expected_fields - actual_fields)
+            extra = sorted(actual_fields - expected_fields)
+            details: list[str] = []
+            if missing:
+                details.append(f"missing {missing!r}")
+            if extra:
+                details.append(f"unknown {extra!r}")
+            raise ValueError(f"live_formats[{fmt_name!r}] invalid fields: {', '.join(details)}")
+        node_reads = _parse_positive_u32(counts["node_reads"], f"live_formats[{fmt_name!r}].node_reads")
+        rust_writes = _parse_rust_writes(counts["rust_writes"], f"live_formats[{fmt_name!r}].rust_writes")
         formats.append(
             LiveFormat(
                 name=fmt_name,
-                node_reads=str(counts["node_reads"]).strip(),
-                rust_writes=str(counts["rust_writes"]).strip(),
+                node_reads=node_reads,
+                rust_writes=rust_writes,
             )
         )
     return formats
@@ -299,9 +330,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-    source_sync = json.loads(args.source_sync.read_text(encoding="utf-8"))
     try:
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        source_sync = json.loads(args.source_sync.read_text(encoding="utf-8"))
         rendered = render_archive(manifest, source_sync)
     except ValueError as err:
         print(f"invalid manifest: {err}", file=sys.stderr)

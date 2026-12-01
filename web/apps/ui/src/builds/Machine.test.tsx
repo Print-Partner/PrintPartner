@@ -356,8 +356,114 @@ describe("GRE-1967 Machine tab", () => {
 
     failBase = false;
     fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("Base Frame")).toBeTruthy();
+    const baseToggle = await screen.findByRole("button", {
+      name: "Part tree of cad/trident.step",
+    });
+    expect(baseToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByText("Nozzle Shroud")).toBeTruthy();
     expect(screen.queryByText("Could not load files for Trident Core.")).toBeNull();
+
+    fireEvent.click(baseToggle);
+    expect(await screen.findByText("Base Frame")).toBeTruthy();
+  });
+
+  it("keeps a user-opened STEP tree and typed filter when an earlier Source finishes later", async () => {
+    let resolveBase!: (value: Response) => void;
+    const basePending = new Promise<Response>((resolve) => {
+      resolveBase = resolve;
+    });
+
+    renderMachine((pathname) => {
+      if (pathname === "/api/v2/plans/2") return json(BUILD_SUMMARY);
+      if (pathname === "/api/v2/plans/2/layers") return json(TWO_SOURCE_LAYERS);
+      if (pathname === "/api/v1/sources/5/files") return basePending;
+      if (pathname === "/api/v1/sources/8/files") return json(ADDON_FILES);
+      if (pathname === "/api/v1/sources/8/step-conversion") {
+        return json(
+          stepTree(8, "cad/toolhead.stp", {
+            state: "done",
+            sha256: "cd".repeat(32),
+            parts: [part("Toolhead Body", 0, "TH-1"), part("Fan Duct", 1, "TH-2", "Duct:1")],
+          }),
+        );
+      }
+      if (pathname === "/api/v1/sources/5/step-conversion") {
+        return json(
+          stepTree(5, "cad/trident.step", {
+            state: "done",
+            sha256: "ab".repeat(32),
+            parts: [part("Base Frame", 0)],
+          }),
+        );
+      }
+      return json({}, 404);
+    });
+
+    const addonToggle = await screen.findByRole("button", {
+      name: "Part tree of cad/toolhead.stp",
+    });
+    expect(addonToggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(addonToggle);
+
+    const filterInput = await screen.findByLabelText("Filter parts in toolhead.stp");
+    fireEvent.change(filterInput, { target: { value: "Fan Duct" } });
+    expect(screen.getByText("1 of 2 parts match.")).toBeTruthy();
+
+    resolveBase(json(BASE_FILES));
+
+    const baseToggle = await screen.findByRole("button", {
+      name: "Part tree of cad/trident.step",
+    });
+    expect(baseToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByDisplayValue("Fan Duct")).toBeTruthy();
+    expect(screen.getByText("1 of 2 parts match.")).toBeTruthy();
+    expect(screen.getByText("Fan Duct")).toBeTruthy();
+  });
+
+  it("waits until all Sources finish before auto-opening the first layer-order STEP assembly", async () => {
+    let resolveBase!: (value: Response) => void;
+    const basePending = new Promise<Response>((resolve) => {
+      resolveBase = resolve;
+    });
+
+    const { fetchMock } = renderMachine((pathname) => {
+      if (pathname === "/api/v2/plans/2") return json(BUILD_SUMMARY);
+      if (pathname === "/api/v2/plans/2/layers") return json(TWO_SOURCE_LAYERS);
+      if (pathname === "/api/v1/sources/5/files") return basePending;
+      if (pathname === "/api/v1/sources/8/files") return json(ADDON_FILES);
+      if (pathname === "/api/v1/sources/5/step-conversion") {
+        return json(
+          stepTree(5, "cad/trident.step", {
+            state: "done",
+            sha256: "ab".repeat(32),
+            parts: [part("Base Frame", 0)],
+          }),
+        );
+      }
+      if (pathname === "/api/v1/sources/8/step-conversion") {
+        return json(
+          stepTree(8, "cad/toolhead.stp", {
+            state: "done",
+            sha256: "cd".repeat(32),
+            parts: [part("Toolhead Body", 0)],
+          }),
+        );
+      }
+      return json({}, 404);
+    });
+
+    const addonToggle = await screen.findByRole("button", {
+      name: "Part tree of cad/toolhead.stp",
+    });
+    expect(addonToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      fetchMock.mock.calls.some(([path]) => String(path).includes("/step-conversion")),
+    ).toBe(false);
+
+    resolveBase(json(BASE_FILES));
+    expect(await screen.findByText("Base Frame")).toBeTruthy();
+    expect(addonToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Toolhead Body")).toBeNull();
   });
 
   it("explains failed STEP conversions and renders Not found for missing Builds", async () => {

@@ -35,19 +35,24 @@ describe("STEP part tree helpers", () => {
     expect(["a.stl", "step", "a.step.txt"].some(isStepPath)).toBe(false);
   });
 
-  it("filters nested part trees while preserving ancestors and matching metadata", () => {
+  it("filters nested part trees while preserving ancestors, ids, and matching metadata", () => {
     const nested = nestParts([
       part("Printer", 0, "PRN-1"),
       part("Frame", 1, "FRM-1", "Frame:1"),
       part("Carriage", 2, "CAR-1", "Carriage:1"),
       part("Hotend", 3, "HOT-1", "Hotend:1"),
       part("", 2, "SCR-M3", "Screw:1"),
+      part("", 2, "SCR-M3", "Screw:2"),
       part("Bed", 1, "BED-1", "Bed:1"),
     ]);
 
+    const flattenIds = (nodes: ReturnType<typeof nestParts>): number[] =>
+      nodes.flatMap((node) => [node.id, ...flattenIds(node.children)]);
+    expect(flattenIds(nested)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+
     expect(filterPartTree(nested, "   ")).toEqual({
       nodes: nested,
-      matchedCount: 6,
+      matchedCount: 7,
     });
 
     const hotend = filterPartTree(nested, "HOT-1");
@@ -57,10 +62,12 @@ describe("STEP part tree helpers", () => {
     expect(outline(hotend.nodes)).toEqual([
       ["Printer", [["Frame", [["Carriage", [["Hotend", []]]]]]]],
     ]);
+    expect(flattenIds(hotend.nodes)).toEqual([0, 1, 2, 3]);
 
-    const screw = filterPartTree(nested, "screw:1");
-    expect(screw.matchedCount).toBe(1);
-    expect(outline(screw.nodes)).toEqual([["Printer", [["Frame", [["SCR-M3", []]]]]]]);
+    const secondScrew = filterPartTree(nested, "screw:2");
+    expect(secondScrew.matchedCount).toBe(1);
+    expect(outline(secondScrew.nodes)).toEqual([["Printer", [["Frame", [["SCR-M3", []]]]]]]);
+    expect(flattenIds(secondScrew.nodes)).toEqual([0, 1, 5]);
 
     expect(filterPartTree(nested, "missing-part")).toEqual({ nodes: [], matchedCount: 0 });
   });

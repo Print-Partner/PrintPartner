@@ -80,6 +80,7 @@ function StepAssemblies({
   sources: readonly AttachedSource[];
 }) {
   const headingId = useId();
+  const [defaultOpenKey, setDefaultOpenKey] = useState<string | null>(null);
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const queries = useQueries({
     queries: sources.map((source) => sourceFilesQuery(source.id)),
@@ -101,6 +102,11 @@ function StepAssemblies({
       firstStepKey = `${entry.source.id}:${entry.stepFiles[0]!.path}`;
     }
   }
+  const defaultCandidate = !anyPending && Object.keys(toggled).length === 0 ? firstStepKey : null;
+  if (defaultOpenKey === null && defaultCandidate !== null) {
+    setDefaultOpenKey(defaultCandidate);
+  }
+  const activeDefaultKey = defaultOpenKey ?? defaultCandidate;
 
   return (
     <section aria-labelledby={headingId} aria-busy={anyPending || undefined}>
@@ -139,7 +145,7 @@ function StepAssemblies({
             source={entry.source}
             revisionId={entry.query.data?.revision_id ?? null}
             files={entry.stepFiles}
-            firstStepKey={firstStepKey}
+            defaultOpenKey={activeDefaultKey}
             toggled={toggled}
             onToggle={(key, nextOpen) =>
               setToggled((prev) => ({
@@ -158,14 +164,14 @@ function SourceStepList({
   source,
   revisionId,
   files,
-  firstStepKey,
+  defaultOpenKey,
   toggled,
   onToggle,
 }: {
   source: AttachedSource;
   revisionId: number | null;
   files: readonly SourceFile[];
-  firstStepKey: string | null;
+  defaultOpenKey: string | null;
   toggled: Readonly<Record<string, boolean>>;
   onToggle: (key: string, nextOpen: boolean) => void;
 }) {
@@ -182,7 +188,7 @@ function SourceStepList({
       <ul className="pp-file-list">
         {files.map((file) => {
           const key = `${source.id}:${file.path}`;
-          const open = toggled[key] ?? key === firstStepKey;
+          const open = toggled[key] ?? (defaultOpenKey !== null && key === defaultOpenKey);
           return (
             <MachineStepRow
               key={key}

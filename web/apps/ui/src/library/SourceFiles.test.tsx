@@ -144,7 +144,7 @@ function installViewport() {
   );
 }
 
-function renderAt(path: string) {
+function renderAt(path: string, { useProductionDefaults = false } = {}) {
   const fetchMock = vi.fn((request: string) => {
     if (request === "/health") return Promise.resolve(json(health));
     if (request === "/api/v1/sources") return Promise.resolve(json(SOURCES));
@@ -162,9 +162,11 @@ function renderAt(path: string) {
   vi.stubGlobal("fetch", fetchMock);
   const router = createMemoryRouter(routes, { initialEntries: [path] });
   const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
-  });
+  if (!useProductionDefaults) {
+    queryClient.setDefaultOptions({
+      queries: { ...queryClient.getDefaultOptions().queries, retry: false },
+    });
+  }
   render(<App router={router} queryClient={queryClient} />);
   return { fetchMock, router };
 }
@@ -317,9 +319,9 @@ describe("Library shows a STEP file's part tree from the Rust cache (GRE-1785)",
     expect(stepCalls(fetchMock)).toBe(asked);
   });
 
-  it("stops polling when a STEP poll fails and retries only when asked", async () => {
+  it("stops polling when a STEP poll fails under production defaults and retries only when asked", async () => {
     stepAnswers = [stepTree({ state: "queued" }), json({ detail: "boom" }, 500)];
-    const { fetchMock } = renderAt("/library/1");
+    const { fetchMock } = renderAt("/library/1", { useProductionDefaults: true });
     const region = await screen.findByRole("region", { name: "Files for Frame kit" });
     fireEvent.click(await within(region).findByRole("button", { name: "Part tree of printer.step" }));
     expect(await within(region).findByText("Queued for conversion.")).toBeTruthy();
@@ -328,6 +330,8 @@ describe("Library shows a STEP file's part tree from the Rust cache (GRE-1785)",
     const failedCalls = stepCalls(fetchMock);
     expect(failedCalls).toBe(2);
     await new Promise((resolve) => setTimeout(resolve, 1400));
+    window.dispatchEvent(new Event("online"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
     expect(stepCalls(fetchMock)).toBe(failedCalls);
 
     stepAnswers = [

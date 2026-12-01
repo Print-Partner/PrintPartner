@@ -34,6 +34,7 @@ const FAILURES: Record<Failure, string> = {
 };
 
 export interface PartNode {
+  id: number;
   part: StepPart;
   children: PartNode[];
 }
@@ -47,8 +48,8 @@ export interface FilteredPartTree {
 export function nestParts(parts: readonly StepPart[]): PartNode[] {
   const roots: PartNode[] = [];
   const path: PartNode[] = [];
-  for (const part of parts) {
-    const node: PartNode = { part, children: [] };
+  for (const [id, part] of parts.entries()) {
+    const node: PartNode = { id, part, children: [] };
     path.length = Math.min(path.length, part.depth);
     const parent = part.depth > 0 ? path[part.depth - 1] : undefined;
     (parent ? parent.children : roots).push(node);
@@ -82,7 +83,7 @@ export function filterPartTree(nodes: readonly PartNode[], rawQuery: string): Fi
         (node.part.instance ?? "").toLowerCase().includes(needle);
       if (matchesSelf) matchedCount += 1;
       if (matchesSelf || children.length > 0) {
-        kept.push({ part: node.part, children });
+        kept.push({ id: node.id, part: node.part, children });
       }
     }
     return kept;
@@ -108,6 +109,8 @@ export function StepPartTree({
   const filterId = useId();
   const query = useQuery({
     ...stepPartTreeQuery(sourceId, path),
+    retry: false,
+    refetchOnReconnect: false,
     refetchInterval: (current) => {
       if (current.state.status === "error") return false;
       const state = current.state.data?.state;
@@ -202,10 +205,10 @@ export function StepPartTree({
 function PartList({ nodes, label }: { nodes: PartNode[]; label?: string }) {
   return (
     <ul className={label ? "pp-step-tree" : undefined} aria-label={label}>
-      {nodes.map((node, index) => {
+      {nodes.map((node) => {
         const title = node.part.name || node.part.product_id;
         return (
-          <li key={index}>
+          <li key={node.id}>
             {title}
             {node.part.instance && node.part.instance !== title && (
               <span className="pp-banner-detail"> ({node.part.instance})</span>

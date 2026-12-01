@@ -46,9 +46,10 @@ depend on `pp-api`. This is a call/ownership sketch, not a full Cargo graph.
 The [accepted UI target](product/ui-ux-target.md) owns Today, Build-local tabs,
 History/Accept, and burst Checkoff. New order fields, transactional duplicate-order
 protection, and Spoolman shortfall tasks are in this program. One order has one
-authoritative Build. STEP conversion and the Machine tab stay parked and are not
-part of the current build order. Re-entry needs Chad's approval. There is no
-old-screen visual or route-shape parity requirement.
+authoritative Build. STEP part trees ([GRE-1007](gre-1007-step-part-trees.md),
+GRE-1965) and the read-only Build-local Machine tab (GRE-1967) re-entered with
+Chad's approval; 3D B-rep geometry tessellation (GRE-1784) remains out of this
+program. There is no old-screen visual or route-shape parity requirement.
 
 Preserve history, immutable Plan/Plate/Required-unit IDs, draft autosave, and
 restart recovery. Rust owns its stored formats; the import converts Node's
@@ -68,8 +69,8 @@ protection and Spoolman shortfall tasks in this program. These stay out:
 - Product analytics and default-on telemetry. Sentry stays opt-in.
 - Porting the old screens, and old-screen visual or route-shape parity
   ([ADR 0008](adr/0008-replace-the-old-screens.md)).
-- STEP conversion and the Machine tab. They are parked; re-entry needs Chad's
-  approval.
+- STEP 3D B-rep mesh tessellation (GRE-1784); only STEP product-structure part
+  trees and the read-only Build Machine tab re-entered under GRE-1965 / GRE-1967.
 - Headless modes other than Docker: launchd, systemd and Windows Service.
 - An `/api/v3` namespace, or old route aliases kept only for screen parity.
 - Turning on `desktop_rebuild` or `PP_DESKTOP_REBUILD` by default.

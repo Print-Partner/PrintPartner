@@ -14,7 +14,7 @@ import { FilamentSection } from "./FilamentSection";
 import { dateText, freshnessText, progressText } from "./format";
 
 /**
- * The Build workspace tabs from docs/product/ui-ux-target.md. The Machine tab is parked. Each
+ * The Build workspace tabs from docs/product/ui-ux-target.md. Each
  * tab with a path needs a screen in `routes.tsx`, so no tab shows a placeholder.
  */
 export const BUILD_TABS = [
@@ -23,6 +23,7 @@ export const BUILD_TABS = [
   { label: "Plan", path: "plan" },
   { label: "Production", path: "production" },
   { label: "Checkoff", path: "checkoff" },
+  { label: "Machine", path: "machine" },
   { label: "History", path: "history" },
 ] as const;
 

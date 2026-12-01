@@ -95,7 +95,7 @@ const part = (name: string, depth: number, instance: string | null = null) => ({
 });
 
 /** What the step-conversion route answers, in order; the last one repeats. */
-let stepAnswers: StepPartTree[] = [];
+let stepAnswers: (StepPartTree | Response)[] = [];
 
 interface RecordedObserver {
   callback: IntersectionObserverCallback;
@@ -152,7 +152,7 @@ function renderAt(path: string) {
     if (request === "/api/v1/sources/1/files") return Promise.resolve(json(FILES));
     if (request.startsWith("/api/v1/sources/1/step-conversion?")) {
       const answer = stepAnswers.length > 1 ? stepAnswers.shift() : stepAnswers[0];
-      return Promise.resolve(json(answer));
+      return Promise.resolve(answer instanceof Response ? answer : json(answer));
     }
     if (request === "/api/v1/sources/3/files") {
       return Promise.resolve(json({ source_id: 3, revision_id: null, files: [] }));
@@ -298,6 +298,7 @@ describe("Library shows a STEP file's part tree from the Rust cache (GRE-1785)",
     ).toBe(true);
     expect(await within(region).findByText("Converting…", {}, { timeout: 3000 })).toBeTruthy();
     expect(await within(region).findByText("6 parts", {}, { timeout: 3000 })).toBeTruthy();
+    expect(within(region).getByText("abababababab")).toBeTruthy();
 
     const tree = within(region).getByRole("list", { name: "Parts of cad/printer.step" });
     const item = (scope: HTMLElement, name: string) =>
@@ -314,6 +315,30 @@ describe("Library shows a STEP file's part tree from the Rust cache (GRE-1785)",
     expect(asked).toBe(3);
     await new Promise((resolve) => setTimeout(resolve, 1500));
     expect(stepCalls(fetchMock)).toBe(asked);
+  });
+
+  it("stops polling when a STEP poll fails and retries only when asked", async () => {
+    stepAnswers = [stepTree({ state: "queued" }), json({ detail: "boom" }, 500)];
+    const { fetchMock } = renderAt("/library/1");
+    const region = await screen.findByRole("region", { name: "Files for Frame kit" });
+    fireEvent.click(await within(region).findByRole("button", { name: "Part tree of printer.step" }));
+    expect(await within(region).findByText("Queued for conversion.")).toBeTruthy();
+    const alert = await within(region).findByRole("alert", {}, { timeout: 3000 });
+    expect(alert.textContent).toContain("Could not open this STEP file.");
+    const failedCalls = stepCalls(fetchMock);
+    expect(failedCalls).toBe(2);
+    await new Promise((resolve) => setTimeout(resolve, 1400));
+    expect(stepCalls(fetchMock)).toBe(failedCalls);
+
+    stepAnswers = [
+      stepTree({
+        state: "done",
+        sha256: "cd".repeat(32),
+        parts: [part("Recovered", 0)],
+      }),
+    ];
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await within(region).findByText("Recovered")).toBeTruthy();
   });
 
   it.each([

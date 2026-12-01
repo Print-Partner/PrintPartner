@@ -1,6 +1,8 @@
 import type { StepPartTree as PartTree } from "@print-partner/rust-client";
 import { useQuery } from "@tanstack/react-query";
+import { useId, useState } from "react";
 import { readCore } from "../core/rust";
+import { fileName } from "./sourceThumb";
 
 type StepPart = PartTree["parts"][number];
 type Failure = NonNullable<PartTree["failure"]>;
@@ -36,6 +38,11 @@ export interface PartNode {
   children: PartNode[];
 }
 
+export interface FilteredPartTree {
+  nodes: PartNode[];
+  matchedCount: number;
+}
+
 /** Rebuilds the nesting from the route's depth-first list: each part's children follow it one level deeper. */
 export function nestParts(parts: readonly StepPart[]): PartNode[] {
   const roots: PartNode[] = [];
@@ -50,15 +57,59 @@ export function nestParts(parts: readonly StepPart[]): PartNode[] {
   return roots;
 }
 
+function countPartNodes(nodes: readonly PartNode[]): number {
+  let count = 0;
+  for (const node of nodes) {
+    count += 1 + countPartNodes(node.children);
+  }
+  return count;
+}
+
+/** Filters a nested part tree by name, product ID, or instance while keeping matching subtrees' ancestors. */
+export function filterPartTree(nodes: readonly PartNode[], rawQuery: string): FilteredPartTree {
+  const needle = rawQuery.trim().toLowerCase();
+  if (needle === "") {
+    return { nodes: [...nodes], matchedCount: countPartNodes(nodes) };
+  }
+  let matchedCount = 0;
+  const visit = (items: readonly PartNode[]): PartNode[] => {
+    const kept: PartNode[] = [];
+    for (const node of items) {
+      const children = visit(node.children);
+      const matchesSelf =
+        node.part.name.toLowerCase().includes(needle) ||
+        node.part.product_id.toLowerCase().includes(needle) ||
+        (node.part.instance ?? "").toLowerCase().includes(needle);
+      if (matchesSelf) matchedCount += 1;
+      if (matchesSelf || children.length > 0) {
+        kept.push({ part: node.part, children });
+      }
+    }
+    return kept;
+  };
+  return { nodes: visit(nodes), matchedCount };
+}
+
 /**
  * The part tree of one STEP file. Rust converts the file once in the
  * background and caches the tree; this view only reads that answer, asking
  * again while the file is queued or converting.
  */
-export function StepPartTree({ sourceId, path }: { sourceId: number; path: string }) {
+export function StepPartTree({
+  sourceId,
+  path,
+  searchable = false,
+}: {
+  sourceId: number;
+  path: string;
+  searchable?: boolean;
+}) {
+  const [filter, setFilter] = useState("");
+  const filterId = useId();
   const query = useQuery({
     ...stepPartTreeQuery(sourceId, path),
     refetchInterval: (current) => {
+      if (current.state.status === "error") return false;
       const state = current.state.data?.state;
       return state === "queued" || state === "converting" ? STEP_POLL_MS : false;
     },
@@ -75,12 +126,26 @@ export function StepPartTree({ sourceId, path }: { sourceId: number; path: strin
     );
   }
   const tree = query.data;
-  if (!tree) return <p role="status">Opening…</p>;
+  if (!tree) {
+    return (
+      <p role="status" aria-busy="true">
+        Opening…
+      </p>
+    );
+  }
   switch (tree.state) {
     case "queued":
-      return <p role="status" data-state="queued">Queued for conversion.</p>;
+      return (
+        <p role="status" aria-busy="true" data-state="queued">
+          Queued for conversion.
+        </p>
+      );
     case "converting":
-      return <p role="status" data-state="converting">Converting…</p>;
+      return (
+        <p role="status" aria-busy="true" data-state="converting">
+          Converting…
+        </p>
+      );
     case "failed":
       return (
         <div role="alert" className="pp-banner" data-kind="error" data-state="failed">
@@ -90,21 +155,53 @@ export function StepPartTree({ sourceId, path }: { sourceId: number; path: strin
           </p>
         </div>
       );
-    case "done":
+    case "done": {
+      const nested = nestParts(tree.parts);
+      const trimmedFilter = filter.trim();
+      const filtered = searchable && trimmedFilter !== "" ? filterPartTree(nested, trimmedFilter) : null;
       return (
         <div data-state="done">
-          <p role="status">
-            {tree.parts.length === 1 ? "1 part" : `${tree.parts.length} parts`}
-          </p>
-          <PartList nodes={nestParts(tree.parts)} label={`Parts of ${path}`} />
+          <div className="pp-step-meta">
+            <p role="status">
+              {tree.parts.length === 1 ? "1 part" : `${tree.parts.length} parts`}
+            </p>
+            {tree.sha256 && (
+              <p className="pp-fact-detail">
+                SHA-256 <code className="pp-digest num">{tree.sha256.slice(0, 12)}</code>
+              </p>
+            )}
+          </div>
+          {searchable && tree.parts.length > 0 && (
+            <div className="pp-field pp-step-filter">
+              <label htmlFor={filterId}>Filter parts in {fileName(path)}</label>
+              <input
+                id={filterId}
+                type="search"
+                value={filter}
+                placeholder="Part name, ID, or instance"
+                onChange={(event) => setFilter(event.target.value)}
+              />
+            </div>
+          )}
+          {filtered && (
+            <p role="status">
+              {filtered.matchedCount === 0
+                ? `No parts match “${trimmedFilter}”.`
+                : `${filtered.matchedCount} of ${tree.parts.length} parts match.`}
+            </p>
+          )}
+          {(!filtered || filtered.matchedCount > 0) && (
+            <PartList nodes={filtered ? filtered.nodes : nested} label={`Parts of ${path}`} />
+          )}
         </div>
       );
+    }
   }
 }
 
 function PartList({ nodes, label }: { nodes: PartNode[]; label?: string }) {
   return (
-    <ul aria-label={label}>
+    <ul className={label ? "pp-step-tree" : undefined} aria-label={label}>
       {nodes.map((node, index) => {
         const title = node.part.name || node.part.product_id;
         return (

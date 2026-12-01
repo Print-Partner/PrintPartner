@@ -243,6 +243,8 @@ def parse_args(argv):
                         help="prepare empty Today, History, Farm log and overdue Builds on synthetic data")
     parser.add_argument("--farm-send-queue", action="store_true",
                         help="seed queued and interrupted sends for two synthetic Builds before startup")
+    parser.add_argument("--step-assembly", action="store_true",
+                        help="copy the nested STEP fixture into Build 2's first Source snapshot before startup")
     parser.add_argument("--review-plan", action="store_true", help="open Review and accept on Plan shots")
     parser.add_argument("--apply-proposal", action="store_true",
                         help="stage an MCP proposal, capture Apply, then apply it and capture the result")
@@ -365,6 +367,29 @@ def seed_order_holder(seed, steps):
         say("prepared an order holder in the disposable seed")
 
 
+def seed_step_assembly(seed, build=2):
+    """Copies the checked-in STEP assembly fixture into `build`'s first Source snapshot."""
+    if not (seed / "SYNTHETIC-DATASET.json").is_file():
+        raise SystemExit("STEP assembly seed requires a synthetic seed")
+    with sqlite3.connect(seed / "print-partner.db") as db:
+        row = db.execute(
+            "SELECT rev.snapshot_locator "
+            "FROM profile_layers layer "
+            "JOIN projects src ON src.id = layer.project_id "
+            "JOIN source_revisions rev ON rev.id = src.current_source_revision_id "
+            "WHERE layer.profile_id = ? AND rev.snapshot_locator IS NOT NULL "
+            "ORDER BY layer.layer_order, layer.id LIMIT 1",
+            (build,),
+        ).fetchone()
+    db.close()
+    if row is None or not row[0]:
+        raise RuntimeError(f"no Source snapshot for Build {build}")
+    target = seed / "repos" / row[0] / "cad" / "printer.step"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / "fixtures/step/nested-assembly.step", target)
+    say(f"seeded STEP assembly at {row[0]}/cad/printer.step")
+
+
 def display_geometry(name):
     out = subprocess.run(["xdpyinfo", "-display", name], check=True, capture_output=True, text=True).stdout
     width, height = re.search(r"dimensions:\s+(\d+)x(\d+)", out).groups()
@@ -416,6 +441,8 @@ def session(args, work, out_dir, node, binary):
         seed_planning_brief(seed, args.step)
         if args.farm_send_queue:
             seed_farm_send_queue(seed)
+        if args.step_assembly:
+            seed_step_assembly(seed)
         if args.empty_states:
             prepare_empty_states(seed)
         # verify.py copies the seed into its own temporary data directory under launch_tmp,

@@ -538,7 +538,7 @@ describe("UI2-03 Builds list states", () => {
 });
 
 describe("UI2-02 Build Overview", () => {
-  it("opens from the list with the six tabs and no Machine tab", async () => {
+  it("opens from the list with the seven tabs including Machine", async () => {
     const { router } = renderAt("/builds", core(plans));
     fireEvent.click(await screen.findByRole("link", { name: "Synthetic Build 01" }));
     expect(router.state.location.pathname).toBe("/builds/2");
@@ -552,10 +552,10 @@ describe("UI2-02 Build Overview", () => {
       "Plan",
       "Production",
       "Checkoff",
+      "Machine",
       "History",
     ]);
     expect(tabs[0].getAttribute("aria-current")).toBe("page");
-    expect(screen.queryByText("Machine")).toBeNull();
   });
 
   it("shows progress, Plan state, order fields and layers in layer order", async () => {

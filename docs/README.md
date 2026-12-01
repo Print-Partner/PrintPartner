@@ -154,6 +154,7 @@ These pages describe the Node server that the Rust core replaces. Its multi-user
 These pages record an investigation, audit, or ticket's evidence at one point in time. They are not authority; check the pages above for current rules.
 
 - Audits in [`audits/`](audits/) and triage notes in [`triage/`](triage/)
+- [Historical archives](history/README.md): pre-cutover records preserved under `GRE-1115`, including [Reviewed operation resource sets](history/reviewed-operation-resources.md)
 - Ticket evidence pages named `gre-*.md` in this folder and in [`development/`](development/)
 - [Rust parity evidence](parity/checklist.md): a commit-pinned comparison of HTTP, MCP, screens and stored formats.
 - [D9 coverage audit](desktop-rebuild-d9-audit.md)

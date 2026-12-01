@@ -26,7 +26,15 @@ def _sample_inputs() -> tuple[dict, dict]:
         ],
         "live_formats": {
             "sqlite-schema": {"node_reads": 34, "rust_writes": 35},
+            "source-revision-workspace": {"node_reads": 1, "rust_writes": 1},
+            "source-covers": {"node_reads": 1, "rust_writes": 1},
             "kit-catalog": {"node_reads": 1, "rust_writes": "none"},
+            "path-hints": {"node_reads": 1, "rust_writes": "none"},
+            "community-manifests": {"node_reads": 1, "rust_writes": "none"},
+            "accepted-thumbnails": {"node_reads": 3, "rust_writes": "none"},
+            "custom-filaments": {"node_reads": 1, "rust_writes": 1},
+            "filament-catalog": {"node_reads": 1, "rust_writes": "none"},
+            "assistant-domain": {"node_reads": 1, "rust_writes": "none"},
         },
         "resources": {
             "reviewed": [
@@ -47,8 +55,8 @@ def _sample_inputs() -> tuple[dict, dict]:
         "operation": "source.sync",
         "owner": "node",
         "participants": [
-            {"id": "p1", "resources": ["table:projects", "file:source-workspace"]},
-            {"id": "p2", "resources": ["table:source_docs", "file:source-workspace"]},
+            {"id": "http.POST /sync", "owner": "node", "resources": ["table:projects", "file:source-workspace"]},
+            {"id": "job.sync", "owner": "node", "resources": ["table:source_docs", "file:source-workspace"]},
         ],
     }
     return manifest, source_sync
@@ -159,9 +167,82 @@ class ArchiveReviewedResourcesTests(unittest.TestCase):
                 manifest_path.write_text(json.dumps(ws_drift), encoding="utf-8")
                 self.assertEqual(MOD.main([*base_args, "--check"]), 1)
 
+                # Whitespace drift or mismatch in source-sync-ownership participant IDs must fail --check.
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                for bad_sync_id in ("http.POST /sync ", " http.POST /sync", "http.POST /other"):
+                    bad_sync = json.loads(json.dumps(source_sync))
+                    bad_sync["participants"][0]["id"] = bad_sync_id
+                    sync_path.write_text(json.dumps(bad_sync), encoding="utf-8")
+                    self.assertEqual(MOD.main([*base_args, "--check"]), 1, bad_sync_id)
+
+                # Missing or unknown outer live_formats key must fail --check.
+                sync_path.write_text(json.dumps(source_sync), encoding="utf-8")
+                missing_fmt = json.loads(json.dumps(manifest))
+                del missing_fmt["live_formats"]["assistant-domain"]
+                manifest_path.write_text(json.dumps(missing_fmt), encoding="utf-8")
+                self.assertEqual(MOD.main([*base_args, "--check"]), 1)
+
+                extra_fmt = json.loads(json.dumps(manifest))
+                extra_fmt["live_formats"]["unexpected-format"] = {"node_reads": 1, "rust_writes": "none"}
+                manifest_path.write_text(json.dumps(extra_fmt), encoding="utf-8")
+                self.assertEqual(MOD.main([*base_args, "--check"]), 1)
+
                 # Malformed JSON returns exit 1 cleanly.
                 manifest_path.write_text("{not json", encoding="utf-8")
                 self.assertEqual(MOD.main([*base_args, "--check"]), 1)
+
+    def test_rejects_source_sync_participant_parity_and_live_format_key_mismatches(self):
+        manifest, source_sync = _sample_inputs()
+
+        missing_id = json.loads(json.dumps(source_sync))
+        del missing_id["participants"][0]["id"]
+        with self.assertRaises(ValueError):
+            MOD.render_archive(manifest, missing_id)
+
+        dup_id = json.loads(json.dumps(source_sync))
+        dup_id["participants"][1]["id"] = dup_id["participants"][0]["id"]
+        with self.assertRaises(ValueError):
+            MOD.render_archive(manifest, dup_id)
+
+        for bad_pid in ("http.POST /sync ", " http.POST /sync"):
+            ws_sync = json.loads(json.dumps(source_sync))
+            ws_sync["participants"][0]["id"] = bad_pid
+            with self.assertRaises(ValueError, msg=bad_pid):
+                MOD.render_archive(manifest, ws_sync)
+
+        bad_p_owner = json.loads(json.dumps(source_sync))
+        bad_p_owner["participants"][0]["owner"] = "rust"
+        with self.assertRaises(ValueError):
+            MOD.render_archive(manifest, bad_p_owner)
+
+        owner_mismatch = json.loads(json.dumps(source_sync))
+        owner_mismatch["owner"] = "rust"
+        for p in owner_mismatch["participants"]:
+            p["owner"] = "rust"
+        with self.assertRaises(ValueError):
+            MOD.render_archive(manifest, owner_mismatch)
+
+        no_sync_op = json.loads(json.dumps(manifest))
+        no_sync_op["operations"][0]["operation"] = "profile.sync"
+        with self.assertRaises(ValueError):
+            MOD.render_archive(no_sync_op, source_sync)
+
+        mismatched_set = json.loads(json.dumps(source_sync))
+        mismatched_set["participants"].append(
+            {"id": "job.extra", "owner": "node", "resources": ["table:projects"]}
+        )
+        with self.assertRaises(ValueError):
+            MOD.render_archive(manifest, mismatched_set)
+
+        missing_fmt = json.loads(json.dumps(manifest))
+        del missing_fmt["live_formats"]["assistant-domain"]
+        with self.assertRaises(ValueError):
+            MOD.render_archive(missing_fmt, source_sync)
+
+        unknown_fmt = json.loads(json.dumps(manifest))
+        unknown_fmt["live_formats"]["unknown-format"] = {"node_reads": 1, "rust_writes": "none"}
+        with self.assertRaises(ValueError):
+            MOD.render_archive(unknown_fmt, source_sync)
 
     def test_rejects_invalid_live_formats_and_whitespace_or_delimiter_identifiers(self):
         manifest, source_sync = _sample_inputs()

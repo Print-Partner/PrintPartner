@@ -22,6 +22,27 @@ DEFAULT_SOURCE_SYNC = ROOT / "web/apps/server/src/data/source-sync-ownership.jso
 DEFAULT_OUTPUT = ROOT / "docs/history/reviewed-operation-resources.md"
 EXPECTED_SCHEMA = "pp-ownership-manifest-v2"
 MAX_U32 = 0xFFFF_FFFF
+EXPECTED_LIVE_FORMATS = frozenset({
+    "sqlite-schema",
+    "source-revision-workspace",
+    "source-covers",
+    "kit-catalog",
+    "path-hints",
+    "community-manifests",
+    "accepted-thumbnails",
+    "custom-filaments",
+    "filament-catalog",
+    "assistant-domain",
+})
+EXPECTED_LIVE_FORMAT_FIELDS = frozenset({"node_reads", "rust_writes"})
+
+
+@dataclass(frozen=True)
+class SourceSyncOwnership:
+    owner: str
+    participant_ids: frozenset[str]
+    tables: tuple[str, ...]
+    files: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -73,20 +94,46 @@ def _parse_rust_writes(value: Any, label: str) -> str:
         raise ValueError(f"{label} must be an integer in 1..={MAX_U32} or 'none'") from err
 
 
-def _parse_source_sync_resources(source_sync: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _format_set_diff(
+    actual: set[str] | frozenset[str],
+    expected: set[str] | frozenset[str],
+    *,
+    missing_label: str = "missing",
+    extra_label: str = "unknown",
+) -> str:
+    details: list[str] = []
+    missing = sorted(expected - actual)
+    extra = sorted(actual - expected)
+    if missing:
+        details.append(f"{missing_label} {missing!r}")
+    if extra:
+        details.append(f"{extra_label} {extra!r}")
+    return ", ".join(details)
+
+
+def _parse_source_sync_resources(source_sync: Any) -> SourceSyncOwnership:
     if not isinstance(source_sync, dict) or source_sync.get("operation") != "source.sync":
         raise ValueError(
             f"expected source.sync ownership object, got {getattr(source_sync, 'get', lambda *_: None)('operation')!r}"
         )
+    owner = _require_non_empty_str(source_sync.get("owner"), "source.sync owner")
     participants = source_sync.get("participants")
     if not isinstance(participants, list) or not participants:
         raise ValueError("source.sync missing non-empty participants list")
 
+    seen_pids: set[str] = set()
     tables: set[str] = set()
     files: set[str] = set()
     for index, participant in enumerate(participants):
         if not isinstance(participant, dict):
             raise ValueError(f"source.sync participant[{index}] must be an object")
+        pid = _require_non_empty_str(participant.get("id"), f"source.sync participant[{index}].id")
+        if pid in seen_pids:
+            raise ValueError(f"duplicate source.sync participant id: {pid!r}")
+        seen_pids.add(pid)
+        p_owner = _require_non_empty_str(participant.get("owner"), f"source.sync participant[{index}].owner")
+        if p_owner != owner:
+            raise ValueError(f"source.sync participant {pid!r} owner {p_owner!r} != {owner!r}")
         resources = participant.get("resources")
         if not isinstance(resources, list) or not resources:
             raise ValueError(f"source.sync participant[{index}] missing non-empty resources list")
@@ -102,7 +149,12 @@ def _parse_source_sync_resources(source_sync: Any) -> tuple[tuple[str, ...], tup
                 files.add(clean_name)
             else:
                 raise ValueError(f"unknown source.sync resource kind: {kind!r}")
-    return tuple(sorted(tables)), tuple(sorted(files))
+    return SourceSyncOwnership(
+        owner=owner,
+        participant_ids=frozenset(seen_pids),
+        tables=tuple(sorted(tables)),
+        files=tuple(sorted(files)),
+    )
 
 
 def resolve_reviewed_operations(
@@ -123,7 +175,22 @@ def resolve_reviewed_operations(
     for index, item in enumerate(unresolved):
         _require_non_empty_str(item, f"resources.unresolved[{index}]")
 
-    sync_tables, sync_files = _parse_source_sync_resources(source_sync)
+    sync = _parse_source_sync_resources(source_sync)
+    operations = resolve_node_operations(manifest)
+    source_sync_op = next((op for op in operations if op.operation == "source.sync"), None)
+    if source_sync_op is None:
+        raise ValueError("manifest missing 'source.sync' entry in operations")
+    if source_sync_op.owner != sync.owner:
+        raise ValueError(
+            f"source.sync owner mismatch: manifest has {source_sync_op.owner!r}, source-sync-ownership has {sync.owner!r}"
+        )
+    manifest_pids = frozenset(source_sync_op.participants)
+    if manifest_pids != sync.participant_ids:
+        raise ValueError(
+            f"source.sync participant set mismatch: "
+            f"{_format_set_diff(manifest_pids, sync.participant_ids, missing_label='missing in manifest', extra_label='unexpected in manifest')}"
+        )
+
     resolved: list[ReviewedOperation] = []
     seen_ops: set[str] = set()
 
@@ -144,8 +211,8 @@ def resolve_reviewed_operations(
                 ReviewedOperation(
                     operation=operation,
                     source="source-sync-ownership.json",
-                    tables=sync_tables,
-                    files=sync_files,
+                    tables=sync.tables,
+                    files=sync.files,
                 )
             )
             continue
@@ -213,22 +280,19 @@ def resolve_live_formats(manifest: dict[str, Any]) -> list[LiveFormat]:
     if not isinstance(raw_formats, dict) or not raw_formats:
         raise ValueError("manifest missing non-empty live_formats map")
 
-    expected_fields = {"node_reads", "rust_writes"}
+    format_names = {_require_non_empty_str(name, "live_formats key") for name in raw_formats}
+    if format_names != EXPECTED_LIVE_FORMATS:
+        raise ValueError(f"live_formats invalid keys: {_format_set_diff(format_names, EXPECTED_LIVE_FORMATS)}")
+
     formats: list[LiveFormat] = []
-    for name, counts in raw_formats.items():
-        fmt_name = _require_non_empty_str(name, "live_formats key")
+    for fmt_name, counts in raw_formats.items():
         if not isinstance(counts, dict):
             raise ValueError(f"live_formats[{fmt_name!r}] must be an object")
         actual_fields = set(counts.keys())
-        if actual_fields != expected_fields:
-            missing = sorted(expected_fields - actual_fields)
-            extra = sorted(actual_fields - expected_fields)
-            details: list[str] = []
-            if missing:
-                details.append(f"missing {missing!r}")
-            if extra:
-                details.append(f"unknown {extra!r}")
-            raise ValueError(f"live_formats[{fmt_name!r}] invalid fields: {', '.join(details)}")
+        if actual_fields != EXPECTED_LIVE_FORMAT_FIELDS:
+            raise ValueError(
+                f"live_formats[{fmt_name!r}] invalid fields: {_format_set_diff(actual_fields, EXPECTED_LIVE_FORMAT_FIELDS)}"
+            )
         node_reads = _parse_positive_u32(counts["node_reads"], f"live_formats[{fmt_name!r}].node_reads")
         rust_writes = _parse_rust_writes(counts["rust_writes"], f"live_formats[{fmt_name!r}].rust_writes")
         formats.append(

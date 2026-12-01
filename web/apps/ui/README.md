@@ -131,15 +131,18 @@ uses the same `GET /api/v1/sources/{id}/thumbnail?path=` route as Library, at
 the row height. The row reads `listBuildLayers` and that Source's file list
 only once the row is in the viewport; a failed image says "No preview". The
 PNG is not tinted. `/builds/:id` opens the Build workspace: the tab
-bar Overview, Sources, Plan, Production, Checkoff and History (the Machine tab is
-parked), with Overview at the index route (`src/builds/BuildWorkspace.tsx`).
+bar Overview, Sources, Plan, Production, Checkoff, Machine and History, with
+Overview at the index route (`src/builds/BuildWorkspace.tsx`).
 Overview reads `GET /api/v2/plans/{id}`, `/layers` and `/workflow` and shows
 progress, part count, the Plan's freshness with its reasons in words, the next
 action with its reason, the count of open decisions, the order number and customer
 request, last use, and the layers in layer order. Checkoff is described below.
 The Sources tab lists each layer's Source and the revision the Accepted Plan
 used, then each Source's files grouped as in Library, with a thumbnail beside
-each STL (`src/library/BuildSources.tsx`). Nothing on Overview changes data.
+each STL (`src/library/BuildSources.tsx`). The Machine tab (`src/builds/BuildMachine.tsx`)
+shows authoritative Build progress and Plan links beside each attached Source's
+`.step`/`.stp` assemblies, reusing Library's Rust `readStepPartTree` cache and
+adding client-side part filtering without a second Plan or machine lifecycle. Nothing on Overview or Machine changes data.
 
 - **Order fields follow the Orders Module.** `useModule` (`src/core/modules.ts`)
   reads the Module list from `GET /health`. Orders on shows the Order column and

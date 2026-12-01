@@ -5,6 +5,7 @@ import { FORGOT_PASSWORD, RESET_PASSWORD, SETUP, SIGN_IN } from "./auth/next";
 import { BoardScreen } from "./board/BoardScreen";
 import { BuildCheckoff } from "./builds/BuildCheckoff";
 import { BuildHistory } from "./builds/BuildHistory";
+import { BuildMachine } from "./builds/BuildMachine";
 import { BuildPlan } from "./builds/BuildPlan";
 import { BuildProduction } from "./builds/BuildProduction";
 import {
@@ -50,6 +51,7 @@ const BUILD_TAB_SCREENS: Record<BuildTabPath, ReactNode> = {
   plan: <></>, // BuildWorkspace keeps Plan mounted after the first visit.
   production: <BuildProduction />,
   checkoff: <BuildCheckoff />,
+  machine: <BuildMachine />,
   history: <BuildHistory />,
 };
 

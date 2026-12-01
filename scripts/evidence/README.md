@@ -26,6 +26,7 @@ It prints each PNG path and the command to publish them at the end, and exits 1 
 | `--step NAME:BUILD` | Setup step before the shots, run in the order given. See below. |
 | `--module NAME` | Turn a Module on (`farm`, `orders`, `bambu` or `spoolman`) before the core starts. Repeat for more. All four start off, so `/farm/...` paths need `--module farm`. |
 | `--farm-send-queue` | Seed a queued send and an interrupted send for two Builds. Rust reads these as Not sent and Outcome unknown. Use with `--module farm --shot /farm`. |
+| `--step-assembly` | Copy `fixtures/step/nested-assembly.step` into Build 2's first Source snapshot as `cad/printer.step`. Use with `--shot /builds/2/machine`. |
 | `--out DIR` | Where the PNGs go. Default: a new temporary directory. Keep it out of the checkout. Only this run's files are listed. |
 | `--review-plan` | Open Review and accept before capturing each Plan shot. |
 | `--apply-proposal` | With `--module orders --shot /apply`, stage a synthetic Build through MCP, verify that both MCP aliases list it, and capture the Apply panel before and after applying it. |

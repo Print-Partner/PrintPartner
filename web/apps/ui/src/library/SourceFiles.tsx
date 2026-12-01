@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { StlThumb, type ThumbStatus } from "../screen/StlThumb";
-import { isStepPath, StepPartTree } from "./StepPartTree";
+import { isStepPath, StepPartTree } from "../screen/StepPartTree";
 import {
   fileName,
   fileSize,

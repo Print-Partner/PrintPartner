@@ -10,7 +10,7 @@ const NOT_FOUND: &str = "Not Found: Session not found";
 async fn mcp_proposal_lifecycle_uses_the_node_tool_names_and_input_schemas() {
     let (server, headers) = orders_on().await;
     let golden: Value = serde_json::from_str(include_str!(
-        "../../../../../../web/apps/server/fixtures/mcp/tools-inventory.json"
+        "../../../../../../fixtures/mcp/tools-inventory.json"
     ))
     .unwrap();
     let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });

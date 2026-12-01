@@ -57,14 +57,16 @@ function withSchemaCopy(check) {
   const temporary = mkdtempSync(join(tmpdir(), "pp-schema-drift-"));
   try {
     const web = join(repo, "web");
-    const scripts = join(temporary, "scripts/desktop-contracts");
+    const webCopy = join(temporary, "web");
+    const scripts = join(webCopy, "scripts/desktop-contracts");
     mkdirSync(scripts, { recursive: true });
     for (const name of ["generate.mjs", "refinements.mjs", "boundary-adapters.json"]) cpSync(join(web, "scripts/desktop-contracts", name), join(scripts, name));
     cpSync(join(web, "scripts/desktop-contracts/schemas"), join(scripts, "schemas"), { recursive: true });
-    cpSync(join(web, "package.json"), join(temporary, "package.json"));
-    symlinkSync(join(web, "node_modules"), join(temporary, "node_modules"), "dir");
-    symlinkSync(join(web, "packages"), join(temporary, "packages"), "dir");
-    const generate = (mode) => spawnSync(process.execPath, ["--conditions=development", "--import", "tsx", join(scripts, "generate.mjs"), mode, join(temporary, "receipts")], { cwd: temporary, encoding: "utf8" });
+    cpSync(join(web, "package.json"), join(webCopy, "package.json"));
+    symlinkSync(join(web, "node_modules"), join(webCopy, "node_modules"), "dir");
+    symlinkSync(join(web, "packages"), join(webCopy, "packages"), "dir");
+    symlinkSync(join(repo, "fixtures"), join(temporary, "fixtures"), "dir");
+    const generate = (mode) => spawnSync(process.execPath, ["--conditions=development", "--import", "tsx", join(scripts, "generate.mjs"), mode, join(temporary, "receipts")], { cwd: webCopy, encoding: "utf8" });
     check(scripts, generate);
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 }

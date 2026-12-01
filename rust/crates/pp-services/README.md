@@ -74,7 +74,7 @@ routing are separate slices.
 - `tests/github_sync_golden.rs`: replays `fixtures/parity/github-sync/node.json` (`generate.mjs` beside it).
 - `tests/profile_sync_golden.rs`: replays `fixtures/parity/profile-sync`.
 - `tests/native_discovery.rs`: profile and bundle discovery on `tests/fixtures/discovery/{present,absent,unsupported}`; most cases are Unix-only.
-- `tests/mcp_dispatch_parity.rs`: replays `fixtures/parity/mcp-proposals/*.json` and diffs `tools/list` against `web/apps/server/fixtures/mcp/tools-inventory.json`.
+- `tests/mcp_dispatch_parity.rs`: replays `fixtures/parity/mcp-proposals/*.json` and diffs `tools/list` against `fixtures/mcp/tools-inventory.json`.
 - `tests/kit_bundle_golden.rs` (`desktop_rebuild`): replays `fixtures/parity/kit-bundle`. Regenerate with `node fixtures/parity/kit-bundle/generate.mjs`.
 - `tests/ticket_t_60_notifications.rs` (`desktop_rebuild`): outbound notification policy, signing, redaction, and single-attempt outcome classification.
 - `tests/ticket_gre_1959_discord_digest.rs` (`desktop_rebuild`): opt-in Discord digest filtering, window grouping/dedup, redaction, bounds, and fake transport delivery.

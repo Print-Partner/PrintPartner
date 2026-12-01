@@ -43,7 +43,7 @@ Cargo features:
 
 ## Tests
 
-- `tests/consumer.rs`: reads typed requests and builds receipts from `web/packages/contracts/test-fixtures/desktop/autosave-v1.json`.
+- `tests/consumer.rs`: reads typed requests and builds receipts from `fixtures/contracts/desktop/autosave-v1.json`.
 - `tests/rebuild.rs`: the gated contracts; compiled only with `desktop_rebuild`.
 
 ```sh

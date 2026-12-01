@@ -32,7 +32,7 @@ leaving versions intact) gives 19 exact matches for its 66 routes among the
 The Node [tool specs](../../web/apps/server/src/assistant/tool-specs.ts) and
 [`tools/list` handler](../../web/apps/server/src/mcp/product-mcp.ts) expose
 83 product tools (excluding six `ui_*` tools) plus three session tools.
-The [Node golden](../../web/apps/server/fixtures/mcp/tools-inventory.json)
+The [Node golden](../../fixtures/mcp/tools-inventory.json)
 and [Rust catalog](../../rust/crates/pp-services/src/mcp_domain/catalog.json)
 have the same 86 names and input schemas. Both catalogs include the two Farm
 tools; both runtimes gate their listing on Farm access. `plan_build` is a

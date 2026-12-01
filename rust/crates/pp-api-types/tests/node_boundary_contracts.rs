@@ -92,7 +92,7 @@ fn ticket_t_63_contracts_negative_zero_matches_production_boundary() {
 #[test]
 fn ticket_t_63_contracts_native_semantic_corpus() {
     let corpus: Value = serde_json::from_str(include_str!(
-        "../../../../web/packages/contracts/test-fixtures/t9/semantics.json"
+        "../../../../fixtures/contracts/t9/semantics.json"
     ))
     .unwrap();
     let cases = corpus["cases"].as_array().unwrap();
@@ -102,7 +102,7 @@ fn ticket_t_63_contracts_native_semantic_corpus() {
 #[test]
 fn ticket_t_63_contracts_native_autosave_corpus() {
     let corpus: Value = serde_json::from_str(include_str!(
-        "../../../../web/packages/contracts/test-fixtures/desktop/autosave-v1.json"
+        "../../../../fixtures/contracts/desktop/autosave-v1.json"
     ))
     .unwrap();
     let cases = corpus["normalized"]["schema_cases"].as_array().unwrap();
@@ -130,7 +130,7 @@ fn ticket_t_63_contracts_required_null_is_not_optional() {
 #[test]
 fn ticket_t_63_contracts_integral_float_preserves_safe_max_receipt() {
     let corpus: Value = serde_json::from_str(include_str!(
-        "../../../../web/packages/contracts/test-fixtures/desktop/autosave-v1.json"
+        "../../../../fixtures/contracts/desktop/autosave-v1.json"
     ))
     .unwrap();
     let mut input = corpus["normalized"]["schema_cases"]

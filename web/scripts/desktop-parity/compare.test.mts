@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { canonical, compare, digest, json, normalize, object, type Json } from "./model.mjs";
 
-const fixture = new URL("../../packages/contracts/test-fixtures/desktop/autosave-v1.json", import.meta.url);
+const fixture = new URL("../../../fixtures/contracts/desktop/autosave-v1.json", import.meta.url);
 const golden = json(JSON.parse(readFileSync(fixture, "utf8")));
 function changed(update: (capture: { [key: string]: Json }) => void): Json {
   const copy = structuredClone(golden);

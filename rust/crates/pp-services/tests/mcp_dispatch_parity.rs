@@ -226,10 +226,7 @@ fn ticket_t_62_mcp_domain_replays_every_node_proposal_transcript_byte_for_byte()
 #[test]
 fn ticket_t_62_mcp_domain_tools_list_matches_node_inventory_golden() {
     let golden: Value = serde_json::from_str(
-        &fs::read_to_string(repo_path(
-            "web/apps/server/fixtures/mcp/tools-inventory.json",
-        ))
-        .unwrap(),
+        &fs::read_to_string(repo_path("fixtures/mcp/tools-inventory.json")).unwrap(),
     )
     .unwrap();
     let session = McpSession::new(UnportedDomain, None);

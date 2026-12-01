@@ -21,8 +21,7 @@ use pp_storage::{
         resolve_stack_preset_id, stack_preset_base_ref, wire,
     },
     catalog::{
-        Outcome as CatalogOutcome, Request as CatalogRequest, SourceCatalogClient, SourcePatch,
-        SourceSummary,
+        Outcome as CatalogOutcome, Request as CatalogRequest, SourceCatalogClient, SourceSummary,
     },
     kit_catalog::KitCatalog,
     pending_actions::StagedBy,
@@ -260,79 +259,55 @@ fn apply_set_base_sync(op: SetBaseOp<'_>) -> Decision {
         expected_base,
         wait,
     } = op;
-    match build_exec(builds, p, BuildCommand::ListLayers { build }, wait) {
-        Ok(BuildOutcome::Layers { layers, .. }) => {
-            if current_base_project_id(&layers) != expected_base {
-                return confirm_err(Code::BaseChanged, BASE_CHANGED_CONFIRM);
-            }
-        }
-        Ok(BuildOutcome::MissingBuild) => return confirm_err(Code::PlanNotFound, "Plan not found"),
-        Ok(_) => return confirm_err(Code::Internal, "Unexpected build storage response."),
-        Err(r) => return Decision::confirmed(r.confirmation()),
-    }
     let sources = match cat.execute(CatalogRequest::List {}) {
         Ok(CatalogOutcome::Sources(rows)) => rows,
         Ok(_) => return confirm_err(Code::Internal, "Unexpected catalog outcome."),
         Err(e) => return Decision::confirmed(catalog_refusal(e).confirmation()),
     };
-    let Some(source) = find_source(&sources, source_name).cloned() else {
+    let Some(source) = find_source(&sources, source_name) else {
         return confirm_err(
             Code::SourceNotFound,
             format!("Source not found: {source_name}"),
         );
     };
-    let ref_changed = tag.is_some() || branch.is_some();
-    if !is_synced(&source) {
-        let refreshed = if ref_changed {
-            let patch = SourcePatch {
-                branch,
-                tag: tag.map(Some),
-                ..Default::default()
-            };
-            match cat.execute(CatalogRequest::UpdateCatalogSource {
-                id: source.id,
-                patch,
-            }) {
-                Ok(CatalogOutcome::Source(Some(u))) => *u,
-                Ok(CatalogOutcome::Source(None)) => {
-                    return confirm_err(
-                        Code::SourceNotFound,
-                        format!("Source not found: {source_name}"),
-                    );
-                }
-                Ok(_) => return confirm_err(Code::Internal, "Unexpected catalog outcome."),
-                Err(e) => return to_decision(catalog_refusal(e), UNKNOWN_MIXED),
-            }
-        } else {
-            source
-        };
-        let detail = if ref_changed {
-            let r = refreshed
-                .tag
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&refreshed.branch);
-            format!(
-                "Source ref updated but “{source_name}” is not synced yet. Sync it (tag {r}), then Apply set_base again or set base manually."
-            )
-        } else {
-            format!("Source is not synced: {source_name}")
-        };
-        return confirm_err(Code::SourceNotSynced, detail);
-    }
     let Some(source_id) = u64::try_from(source.id)
         .ok()
         .and_then(|id| PositiveId::new(id).ok())
     else {
         return confirm_err(Code::InvalidInput, "Source id is invalid");
     };
-    let cmd = BuildCommand::SetBase {
+    let cmd = BuildCommand::SetBaseWithRef {
         build,
         source: source_id,
         expected_base,
+        branch,
+        tag,
     };
-    let layers = match build_exec(builds, p, cmd, wait) {
-        Ok(BuildOutcome::Layers { layers, .. }) => layers,
+    let (layers, refreshed, ref_changed) = match build_exec(builds, p, cmd, wait) {
+        Ok(BuildOutcome::BaseWithRef {
+            layers,
+            source,
+            ref_changed,
+            ..
+        }) => (layers, *source, ref_changed),
+        Ok(BuildOutcome::BaseSourceNotSynced {
+            source: refreshed,
+            ref_changed,
+        }) => {
+            let detail = if ref_changed {
+                let r = refreshed
+                    .tag
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&refreshed.branch);
+                format!(
+                    "Source ref updated but “{source_name}” is not synced yet. Sync it (tag {r}), then Apply set_base again or set base manually."
+                )
+            } else {
+                format!("Source is not synced: {source_name}")
+            };
+            return confirm_err(Code::SourceNotSynced, detail);
+        }
         Ok(BuildOutcome::MissingBuild) => return confirm_err(Code::PlanNotFound, "Plan not found"),
         Ok(BuildOutcome::MissingSource) => {
             return confirm_err(
@@ -351,29 +326,6 @@ fn apply_set_base_sync(op: SetBaseOp<'_>) -> Decision {
         }
         Ok(_) => return confirm_err(Code::Internal, "Unexpected build storage response."),
         Err(r) => return to_decision(r, UNKNOWN_MIXED),
-    };
-    let refreshed = if ref_changed {
-        let patch = SourcePatch {
-            branch,
-            tag: tag.map(Some),
-            ..Default::default()
-        };
-        match cat.execute(CatalogRequest::UpdateCatalogSource {
-            id: source.id,
-            patch,
-        }) {
-            Ok(CatalogOutcome::Source(Some(u))) => *u,
-            Ok(CatalogOutcome::Source(None)) => {
-                return confirm_err(
-                    Code::SourceNotFound,
-                    format!("Source not found: {source_name}"),
-                );
-            }
-            Ok(_) => return confirm_err(Code::Internal, "Unexpected catalog outcome."),
-            Err(e) => return to_decision(catalog_refusal(e), UNKNOWN_MIXED),
-        }
-    } else {
-        source
     };
     let wire_layers: Vec<_> = layers.into_iter().map(wire::layer).collect();
     let mut result = json!({

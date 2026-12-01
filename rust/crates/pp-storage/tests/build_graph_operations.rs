@@ -607,6 +607,127 @@ fn mutation_create_touch_attachments_and_delete() {
 }
 
 #[test]
+fn set_base_with_ref_is_atomic_for_synced_and_unsynced_sources() {
+    let f = Fixture::new();
+    sources(&f);
+    f.raw()
+        .execute_batch(
+            "UPDATE projects SET local_path='/tmp/r3',last_synced_at='2026-11-30T00:00:00Z' WHERE id=3;
+             INSERT INTO projects(id,tenant_id,name,url,branch,local_path,last_synced_at) VALUES
+               (4,'default','SyncedBase','https://example/s4','main','/tmp/r4','2026-11-30T00:00:00Z'),
+               (5,'default','SyncedOther','https://example/s5','main','/tmp/r5','2026-11-30T00:00:00Z');",
+        )
+        .unwrap();
+    let (build, initial) = create(&f, "AtomicBase", None);
+    assert!(initial.is_empty());
+
+    let tag_of = |pid: i64| -> (String, Option<String>) {
+        f.raw()
+            .query_row("SELECT branch,tag FROM projects WHERE id=?1", [pid], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap()
+    };
+
+    assert!(matches!(
+        f.run(BuildCommand::SetBaseWithRef {
+            build,
+            source: id(2),
+            expected_base: Some(id(1)),
+            branch: None,
+            tag: Some("v1".into()),
+        })
+        .unwrap(),
+        BuildOutcome::BaseChanged
+    ));
+    assert_eq!(tag_of(2).1, None);
+
+    match f
+        .run(BuildCommand::SetBaseWithRef {
+            build,
+            source: id(2),
+            expected_base: None,
+            branch: None,
+            tag: Some("v1".into()),
+        })
+        .unwrap()
+    {
+        BuildOutcome::BaseSourceNotSynced {
+            source,
+            ref_changed,
+        } => {
+            assert!(ref_changed);
+            assert_eq!(source.tag.as_deref(), Some("v1"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(tag_of(2).1.as_deref(), Some("v1"));
+    assert!(layer_result(&f, BuildCommand::ListLayers { build }).is_empty());
+
+    layer_result(
+        &f,
+        BuildCommand::AttachAddon {
+            build,
+            source: id(3),
+        },
+    );
+    assert!(matches!(
+        f.run(BuildCommand::SetBaseWithRef {
+            build,
+            source: id(3),
+            expected_base: None,
+            branch: None,
+            tag: Some("v2".into()),
+        })
+        .unwrap(),
+        BuildOutcome::DuplicateAttachment { .. }
+    ));
+    assert_eq!(tag_of(3).1, None);
+
+    match f
+        .run(BuildCommand::SetBaseWithRef {
+            build,
+            source: id(4),
+            expected_base: None,
+            branch: Some("release".into()),
+            tag: Some("v3".into()),
+        })
+        .unwrap()
+    {
+        BuildOutcome::BaseWithRef {
+            layers,
+            source,
+            ref_changed,
+            ..
+        } => {
+            assert!(ref_changed);
+            assert_eq!(source.branch, "release");
+            assert_eq!(source.tag.as_deref(), Some("v3"));
+            let base = layers.iter().find(|l| l.layer_type == "base").unwrap();
+            assert_eq!(base.project_id, Some(4));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(tag_of(4), ("release".into(), Some("v3".into())));
+
+    assert!(matches!(
+        f.run(BuildCommand::SetBaseWithRef {
+            build,
+            source: id(5),
+            expected_base: Some(id(1)),
+            branch: None,
+            tag: Some("v4".into()),
+        })
+        .unwrap(),
+        BuildOutcome::BaseChanged
+    ));
+    assert_eq!(tag_of(5).1, None);
+    let layers = layer_result(&f, BuildCommand::ListLayers { build });
+    let base = layers.iter().find(|l| l.layer_type == "base").unwrap();
+    assert_eq!(base.project_id, Some(4));
+}
+
+#[test]
 fn mutation_duplicate_missing_membership_and_tenant_cases() {
     let f = Fixture::new();
     sources(&f);

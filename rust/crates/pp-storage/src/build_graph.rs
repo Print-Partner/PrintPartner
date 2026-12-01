@@ -127,6 +127,15 @@ pub enum BuildCommand {
         source: PositiveId,
         expected_base: Option<PositiveId>,
     },
+    /// Atomically checks `expected_base`, optionally updates the Source's
+    /// `branch`/`tag` inside the same transaction, and sets the base layer if synced.
+    SetBaseWithRef {
+        build: PositiveId,
+        source: PositiveId,
+        expected_base: Option<PositiveId>,
+        branch: Option<String>,
+        tag: Option<String>,
+    },
     AttachAddon {
         build: PositiveId,
         source: PositiveId,
@@ -201,6 +210,16 @@ pub enum BuildOutcome {
     },
     /// The Build's stored base Source did not match `expected_base`; nothing was written.
     BaseChanged,
+    BaseWithRef {
+        profile_id: i64,
+        layers: Vec<ProfileLayer>,
+        source: Box<crate::catalog::SourceSummary>,
+        ref_changed: bool,
+    },
+    BaseSourceNotSynced {
+        source: Box<crate::catalog::SourceSummary>,
+        ref_changed: bool,
+    },
 }
 #[derive(Clone)]
 pub struct BuildGraphClient {
@@ -437,6 +456,119 @@ pub(super) fn mark_modified(
     Ok(())
 }
 
+fn expected_base_layer(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    build: i64,
+    expected_base: Option<PositiveId>,
+) -> Result<Result<Option<i64>, BuildOutcome>> {
+    let existing: Option<(i64, Option<i64>)> = tx
+        .query_row(
+            "SELECT id, project_id FROM profile_layers WHERE tenant_id=?1 AND profile_id=?2 AND layer_type='base' ORDER BY id LIMIT 1",
+            params![tenant, build],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let stored_base = existing.and_then(|(_, project_id)| project_id);
+    if stored_base != expected_base.map(|id| id.get() as i64) {
+        return Ok(Err(BuildOutcome::BaseChanged));
+    }
+    Ok(Ok(existing.map(|(id, _)| id)))
+}
+
+fn write_base_layer(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    build: i64,
+    source: i64,
+    existing_id: Option<i64>,
+) -> Result<()> {
+    if let Some(layer) = existing_id {
+        tx.execute(
+            "UPDATE profile_layers SET project_id=?1,layer_order=0 WHERE tenant_id=?2 AND profile_id=?3 AND id=?4",
+            params![source, tenant, build, layer],
+        )?;
+    } else {
+        tx.execute(
+            "INSERT INTO profile_layers(tenant_id,profile_id,layer_order,layer_type,project_id) VALUES(?1,?2,0,'base',?3)",
+            params![tenant, build, source],
+        )?;
+    }
+    mark_modified(tx, tenant, build, &auth::catalog_timestamp())
+}
+
+fn maybe_patch_source_ref(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    source_id: i64,
+    current: crate::catalog::SourceSummary,
+    branch: Option<&str>,
+    tag: Option<&str>,
+) -> Result<(crate::catalog::SourceSummary, bool)> {
+    if tag.is_none() && branch.is_none() {
+        return Ok((current, false));
+    }
+    let patch = crate::catalog::SourcePatch {
+        branch: branch.map(str::to_owned),
+        tag: tag.map(|s| Some(s.to_owned())),
+        ..Default::default()
+    };
+    Ok((crate::catalog::patch(tx, tenant, source_id, patch)?, true))
+}
+
+struct SetBaseWithRefOp<'a> {
+    build: i64,
+    source: i64,
+    expected_base: Option<PositiveId>,
+    branch: Option<&'a str>,
+    tag: Option<&'a str>,
+}
+
+fn set_base_with_ref(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    op: SetBaseWithRefOp<'_>,
+    cancelled: &AtomicBool,
+) -> Result<BuildOutcome> {
+    if !build_exists(tx, tenant, op.build)? {
+        return Ok(BuildOutcome::MissingBuild);
+    }
+    let existing_id = match expected_base_layer(tx, tenant, op.build, op.expected_base)? {
+        Ok(id) => id,
+        Err(outcome) => return Ok(outcome),
+    };
+    let Some(current) = crate::catalog::get(tx, tenant, op.source)? else {
+        return Ok(BuildOutcome::MissingSource);
+    };
+    let synced = current.local_path.as_deref().is_some_and(|v| !v.is_empty())
+        && current
+            .last_synced_at
+            .as_deref()
+            .is_some_and(|v| !v.is_empty());
+    if !synced {
+        let (source, ref_changed) =
+            maybe_patch_source_ref(tx, tenant, op.source, current, op.branch, op.tag)?;
+        return Ok(BuildOutcome::BaseSourceNotSynced {
+            source: Box::new(source),
+            ref_changed,
+        });
+    }
+    if duplicate_source(tx, tenant, op.build, op.source, existing_id)? {
+        return Ok(BuildOutcome::DuplicateAttachment {
+            source_name: current.name,
+        });
+    }
+    let (source, ref_changed) =
+        maybe_patch_source_ref(tx, tenant, op.source, current, op.branch, op.tag)?;
+    write_base_layer(tx, tenant, op.build, op.source, existing_id)?;
+    Ok(BuildOutcome::BaseWithRef {
+        profile_id: op.build,
+        layers: layers(tx, tenant, op.build, cancelled)?,
+        source: Box::new(source),
+        ref_changed,
+    })
+}
+
 pub(crate) fn mutation(
     tx: &Transaction<'_>,
     tenant: &str,
@@ -524,42 +656,40 @@ pub(crate) fn mutation(
             if !build_exists(tx, tenant, build)? {
                 return Ok(BuildOutcome::MissingBuild);
             }
-            let existing: Option<(i64, Option<i64>)> = tx
-                .query_row(
-                    "SELECT id, project_id FROM profile_layers WHERE tenant_id=?1 AND profile_id=?2 AND layer_type='base' ORDER BY id LIMIT 1",
-                    params![tenant, build],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            let stored_base = existing.and_then(|(_, project_id)| project_id);
-            let expected_base = expected_base.map(|id| id.get() as i64);
-            if stored_base != expected_base {
-                return Ok(BuildOutcome::BaseChanged);
-            }
+            let existing_id = match expected_base_layer(tx, tenant, build, *expected_base)? {
+                Ok(id) => id,
+                Err(outcome) => return Ok(outcome),
+            };
             let Some(source_name) = source_name(tx, tenant, source)? else {
                 return Ok(BuildOutcome::MissingSource);
             };
-            let existing_id = existing.map(|(id, _)| id);
             if duplicate_source(tx, tenant, build, source, existing_id)? {
                 return Ok(BuildOutcome::DuplicateAttachment { source_name });
             }
-            if let Some(layer) = existing_id {
-                tx.execute(
-                    "UPDATE profile_layers SET project_id=?1,layer_order=0 WHERE tenant_id=?2 AND profile_id=?3 AND id=?4",
-                    params![source, tenant, build, layer],
-                )?;
-            } else {
-                tx.execute(
-                    "INSERT INTO profile_layers(tenant_id,profile_id,layer_order,layer_type,project_id) VALUES(?1,?2,0,'base',?3)",
-                    params![tenant, build, source],
-                )?;
-            }
-            mark_modified(tx, tenant, build, &auth::catalog_timestamp())?;
+            write_base_layer(tx, tenant, build, source, existing_id)?;
             Ok(BuildOutcome::Layers {
                 profile_id: build,
                 layers: layers(tx, tenant, build, cancelled)?,
             })
         }
+        BuildCommand::SetBaseWithRef {
+            build,
+            source,
+            expected_base,
+            branch,
+            tag,
+        } => set_base_with_ref(
+            tx,
+            tenant,
+            SetBaseWithRefOp {
+                build: build.get() as i64,
+                source: source.get() as i64,
+                expected_base: *expected_base,
+                branch: branch.as_deref(),
+                tag: tag.as_deref(),
+            },
+            cancelled,
+        ),
         BuildCommand::AttachAddon { build, source } => {
             let build = build.get() as i64;
             let source = source.get() as i64;
@@ -834,6 +964,13 @@ mod tests {
                 build,
                 source: build,
                 expected_base: None,
+            },
+            BuildCommand::SetBaseWithRef {
+                build,
+                source: build,
+                expected_base: None,
+                branch: None,
+                tag: Some("v1".into()),
             },
             BuildCommand::AttachAddon {
                 build,

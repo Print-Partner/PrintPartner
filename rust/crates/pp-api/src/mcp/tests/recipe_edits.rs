@@ -508,6 +508,15 @@ async fn set_base_guards_against_concurrent_base_changes() {
         "loser {lose_name} must not write Source tag after winning {win_name}"
     );
 
+    let (pu, id_u) = propose_ok(
+        &s,
+        &h,
+        "set_base",
+        json!({"plan_id": 3, "source_name": "Unsynced-Mod", "tag": "v9.9"}),
+    )
+    .await;
+    assert_eq!(pu["action"]["params"][k], win_id);
+
     let ac = json!({"plan_id": 3, "source_name": lose_name, "tag": "v2.0", k: win_id});
     let (pc, id_c) = propose_ok(&s, &h, "set_base", ac).await;
     assert_eq!(pc["action"]["params"][k], win_id);
@@ -517,4 +526,11 @@ async fn set_base_guards_against_concurrent_base_changes() {
         (base_id(), tag_of(lose_id).as_deref()),
         (lose_id, Some("v2.0"))
     );
+
+    let (stale_u, err_u) = confirm(&s, &h, &id_u).await;
+    assert!(
+        err_u && stale_u["ok"] == false && stale_u["code"] == "base_changed",
+        "{stale_u}"
+    );
+    assert_eq!((base_id(), tag_of(103)), (lose_id, None));
 }

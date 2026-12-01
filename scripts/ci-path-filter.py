@@ -14,7 +14,7 @@ WORKAROUND_EXTENSIONS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", "
                          ".rs", ".py", ".sh", ".yml", ".yaml", ".css", ".html")
 
 # `rust (windows tests)` (GRE-1811) runs for every change except one limited to docs/,
-# root Markdown, governance/sync scripts, or .github files other than its own workflow
+# root Markdown (other than the legal notices), governance/sync scripts, or .github files other than its own workflow
 # and the zizmor config. Over-selection is intended: a new input cannot be forgotten.
 WINDOWS_TEST_GITHUB_INPUTS = {".github/workflows/rust-cross-os.yml", ".github/zizmor.yml"}
 NON_BUILD_SCRIPT_PREFIXES = ("scripts/linear/", "scripts/evidence/")
@@ -47,8 +47,15 @@ def is_web_test_only(path):
     return ".test." in basename or ".spec." in basename
 
 
+RUST_IMAGE_GITHUB_INPUTS = {".github/workflows/rust-image.yml"}
+RUST_IMAGE_ROOT_MD_INPUTS = {"LICENSE-SUMMARY.md", "ATTRIBUTION.md", "THIRD_PARTY_NOTICES.md"}
+ROOT_LEGAL_INPUTS = {"LICENSE", *RUST_IMAGE_ROOT_MD_INPUTS}
+
+
 def windows_tests_relevant(path):
-    if path.startswith("docs/") or ("/" not in path and path.endswith(".md")):
+    if path.startswith("docs/"):
+        return False
+    if "/" not in path and path.endswith(".md") and path not in RUST_IMAGE_ROOT_MD_INPUTS:
         return False
     if is_non_build_script(path) or is_web_test_only(path):
         return False
@@ -59,8 +66,6 @@ def windows_tests_relevant(path):
 # root Markdown (other than the legal notices Dockerfile.rust copies), governance/sync
 # scripts, non-bundled UI/web test files, or .github files other than its own workflow.
 # Over-selection is intended: a new image input cannot be forgotten.
-RUST_IMAGE_GITHUB_INPUTS = {".github/workflows/rust-image.yml"}
-RUST_IMAGE_ROOT_MD_INPUTS = {"LICENSE-SUMMARY.md", "ATTRIBUTION.md", "THIRD_PARTY_NOTICES.md"}
 
 
 def rust_image_relevant(path):
@@ -76,6 +81,7 @@ def rust_image_relevant(path):
 DESKTOP_LINUX_INPUTS = {
     ".github/actions/linux-gui-deps/action.yml",
     "rust-toolchain.toml", "rust/Cargo.toml", "rust/Cargo.lock", "rust/.config/nextest.toml",
+    *ROOT_LEGAL_INPUTS,
     "rust/scripts/assemble-linux-deb.py", "rust/scripts/assemble-macos-resources.py",
     "rust/scripts/build-desktop-manifest.py", "rust/scripts/check-macos-bundle.py",
     "rust/scripts/desktop_workspaces.py", "rust/scripts/macos_addon_slices.py",
@@ -140,7 +146,9 @@ def relevant(path, kind):
                 or re.fullmatch(r"docker-compose[^/]*\.yml", path) is not None)
     # Markdown is not a Rust input, except the legal texts that pp-api and pp-gateway embed with
     # include_str!/include_bytes! and the fixture READMEs that sit inside hashed fixture trees.
-    if path.endswith(".md") and not path.startswith(("web/apps/server/src/data/", "fixtures/")):
+    if (path.endswith(".md")
+            and not path.startswith(("web/apps/server/src/data/", "fixtures/"))
+            and path not in RUST_IMAGE_ROOT_MD_INPUTS):
         return False
     if is_web_test_only(path):
         return False
@@ -150,7 +158,7 @@ def relevant(path, kind):
                         "web/scripts/atomic-package-build.mjs", "scripts/setup-ci-linux.sh",
                         "scripts/ci-rust-runner.py", "scripts/test_ci_rust_runner.py",
                         "scripts/ci-pp-local-sccache.sh",
-                        ".github/actions/linux-gui-deps/action.yml"}
+                        ".github/actions/linux-gui-deps/action.yml", *ROOT_LEGAL_INPUTS}
             or re.fullmatch(r"web/tsconfig[^/]*\.json", path) is not None
             or re.fullmatch(r"web/package[^/]*\.json", path) is not None)
 

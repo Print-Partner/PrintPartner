@@ -50,6 +50,10 @@ class CiAffectedNextestFilterTests(unittest.TestCase):
             "rust/Cargo.toml",
             "rust/Cargo.lock",
             "rust-toolchain.toml",
+            "LICENSE",
+            "LICENSE-SUMMARY.md",
+            "ATTRIBUTION.md",
+            "THIRD_PARTY_NOTICES.md",
             "rust/tests/lifecycle_m0.py",
             "rust/scripts/build-desktop-manifest.py",
             "rust/.config/nextest.toml",
@@ -69,12 +73,20 @@ class CiAffectedNextestFilterTests(unittest.TestCase):
                     "all()")
 
     def test_crate_plus_shared_input_forces_all(self):
-        self.assertEqual(
-            ci_affected.filter_expression(
-                "pull_request",
-                ["rust/crates/pp-storage/src/lib.rs", "web/package.json"],
-                WORKSPACE_PACKAGES),
-            "all()")
+        for shared in (
+            "web/package.json",
+            "LICENSE",
+            "LICENSE-SUMMARY.md",
+            "ATTRIBUTION.md",
+            "THIRD_PARTY_NOTICES.md",
+        ):
+            with self.subTest(shared=shared):
+                self.assertEqual(
+                    ci_affected.filter_expression(
+                        "pull_request",
+                        ["rust/crates/pp-storage/src/lib.rs", shared],
+                        WORKSPACE_PACKAGES),
+                    "all()")
 
     def test_unknown_crate_directory_forces_all(self):
         self.assertEqual(

@@ -449,19 +449,8 @@ fn delete_cat(
     Ok((path, CatEdit { cats: next, reps }))
 }
 
-pub(super) fn fold_sep(value: &str, keep_space: bool) -> String {
-    let (mut out, mut sp) = (String::new(), false);
-    for ch in js_trim(value).to_lowercase().chars() {
-        if ch.is_whitespace() || ch == '_' || ch == '-' {
-            sp = keep_space && !out.is_empty();
-        } else {
-            if std::mem::take(&mut sp) {
-                out.push(' ');
-            }
-            out.push(ch);
-        }
-    }
-    out
+fn fold_sep(value: &str, keep_space: bool) -> String {
+    pp_storage::catalog::fold_source_separators(value, keep_space)
 }
 
 fn resolve_src<'a>(
@@ -603,11 +592,11 @@ pub(super) fn catalog_refusal(error: anyhow::Error) -> Refusal {
         | "Writer admission poisoned"
         | "Writer stopped without catalog result" => r(Code::Unavailable, BUSY_MSG),
         "Source not found" => r(Code::SourceNotFound, "Source not found."),
-        _ => r(Code::Internal, "Storage failed. Nothing was written."),
+        _ => super::write_result::read_failure(error),
     }
 }
-fn build_refusal(error: &anyhow::Error) -> Refusal {
-    if let Some(r) = common_refusal(error) {
+fn build_refusal(error: anyhow::Error) -> Refusal {
+    if let Some(r) = common_refusal(&error) {
         return r;
     }
     match error.downcast_ref::<BuildFailure>() {
@@ -616,7 +605,7 @@ fn build_refusal(error: &anyhow::Error) -> Refusal {
         }
         Some(BuildFailure::OutcomeUnknown) => Refusal::new(Code::OutcomeUnknown, UNKNOWN_MSG),
         Some(_) => Refusal::new(Code::Unavailable, "Build storage is unavailable."),
-        None => Refusal::new(Code::Internal, "Storage failed. Nothing was written."),
+        None => super::write_result::read_failure(error),
     }
 }
 fn inv_t(m: impl Into<String>) -> ToolResult {
@@ -1528,7 +1517,7 @@ pub(super) fn build_exec(
         Arc::new(AtomicBool::new(false)),
         w,
     )
-    .map_err(|e| build_refusal(&e))
+    .map_err(build_refusal)
 }
 fn manifest_outcome(
     out: BuildOutcome,
@@ -1770,5 +1759,24 @@ fn apply_mutation(
             )
         }
         _ => Err(inv("Unknown Source mutation proposal.")),
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn busy_sqlite_errors_map_to_retryable_unavailable() {
+        let busy = || {
+            anyhow::Error::new(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                Some("Writer transaction admission deadline expired".into()),
+            ))
+        };
+        for r in [build_refusal(busy()), catalog_refusal(busy())] {
+            assert_eq!(r.code, Code::Unavailable);
+            assert_eq!(r.detail, BUSY_MSG);
+        }
     }
 }

@@ -951,6 +951,54 @@ pub(crate) fn list(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<SourceSumma
         .query_map([tenant], read_source)?
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
+
+pub fn fold_source_separators(value: &str, keep_space: bool) -> String {
+    let (mut out, mut sp) = (String::new(), false);
+    for ch in trim(value).to_lowercase().chars() {
+        if ch.is_whitespace() || ch == '_' || ch == '-' {
+            sp = keep_space && !out.is_empty();
+        } else {
+            if std::mem::take(&mut sp) {
+                out.push(' ');
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+pub fn find_source_by_name<'a>(
+    sources: &'a [SourceSummary],
+    needle: &str,
+) -> Option<&'a SourceSummary> {
+    let t = trim(needle);
+    if t.is_empty() {
+        return None;
+    }
+    let (low, cmp, norm) = (
+        t.to_lowercase(),
+        fold_source_separators(t, false),
+        fold_source_separators(t, true),
+    );
+    sources
+        .iter()
+        .find(|s| s.name == t)
+        .or_else(|| sources.iter().find(|s| s.name.to_lowercase() == low))
+        .or_else(|| {
+            sources
+                .iter()
+                .find(|s| fold_source_separators(&s.name, false) == cmp)
+        })
+        .or_else(|| {
+            sources
+                .iter()
+                .filter(|s| {
+                    let sn = fold_source_separators(&s.name, true);
+                    !sn.is_empty() && (norm.contains(&sn) || sn.contains(&norm))
+                })
+                .max_by_key(|s| s.name.len())
+        })
+}
 fn save_metadata(tx: &Transaction<'_>, tenant: &str, id: i64, m: Map<String, Value>) -> Result<()> {
     #[cfg(feature = "desktop_rebuild")]
     let m = {

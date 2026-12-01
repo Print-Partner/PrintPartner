@@ -4,13 +4,12 @@ use super::{
     ProductMcp,
     pending_actions::Decision,
     positive_id,
-    source_mutations::{build_exec, catalog_refusal, fold_sep},
+    source_mutations::build_exec,
     write_result::{Code, Refusal, writer_failure},
 };
 use crate::loopback::PresentedCredential;
 use pp_services::mcp_domain::{ProposedAction, ToolResult, interaction_graph::conflicts_for_stack};
 use pp_storage::{
-    auth::Secret,
     build_graph::{
         AppliedPresetDecision, ApplyStackPresetRequest, BuildCommand, BuildGraphClient,
         BuildOutcome, DecisionOutcome, PositiveId, ProfileLayer, StackPresetError,
@@ -20,9 +19,7 @@ use pp_storage::{
         },
         resolve_stack_preset_id, stack_preset_base_ref, wire,
     },
-    catalog::{
-        Outcome as CatalogOutcome, Request as CatalogRequest, SourceCatalogClient, SourceSummary,
-    },
+    catalog::{SourceSummary, find_source_by_name},
     kit_catalog::KitCatalog,
     pending_actions::StagedBy,
     read_model::views::js_trim,
@@ -130,28 +127,6 @@ fn is_synced(s: &SourceSummary) -> bool {
         && s.last_synced_at.as_deref().is_some_and(|v| !v.is_empty())
 }
 
-fn find_source<'a>(sources: &'a [SourceSummary], needle: &str) -> Option<&'a SourceSummary> {
-    let t = js_trim(needle);
-    if t.is_empty() {
-        return None;
-    }
-    let (low, cmp, norm) = (t.to_lowercase(), fold_sep(t, false), fold_sep(t, true));
-    sources
-        .iter()
-        .find(|s| s.name == t)
-        .or_else(|| sources.iter().find(|s| s.name.to_lowercase() == low))
-        .or_else(|| sources.iter().find(|s| fold_sep(&s.name, false) == cmp))
-        .or_else(|| {
-            sources
-                .iter()
-                .filter(|s| {
-                    let sn = fold_sep(&s.name, true);
-                    !sn.is_empty() && (norm.contains(&sn) || sn.contains(&norm))
-                })
-                .max_by_key(|s| s.name.len())
-        })
-}
-
 fn sync_follow_up(plan_id: i64, project_ids: Vec<i64>, source_name: &str) -> Value {
     let ids: Vec<i64> = project_ids
         .into_iter()
@@ -235,7 +210,6 @@ fn stack_preset_refusal(err: &StackPresetError) -> Decision {
 
 struct SetBaseOp<'a> {
     builds: &'a BuildGraphClient,
-    cat: &'a SourceCatalogClient,
     p: &'a PresentedCredential,
     build: PositiveId,
     action: &'a ProposedAction,
@@ -249,7 +223,6 @@ struct SetBaseOp<'a> {
 fn apply_set_base_sync(op: SetBaseOp<'_>) -> Decision {
     let SetBaseOp {
         builds,
-        cat,
         p,
         build,
         action,
@@ -259,26 +232,9 @@ fn apply_set_base_sync(op: SetBaseOp<'_>) -> Decision {
         expected_base,
         wait,
     } = op;
-    let sources = match cat.execute(CatalogRequest::List {}) {
-        Ok(CatalogOutcome::Sources(rows)) => rows,
-        Ok(_) => return confirm_err(Code::Internal, "Unexpected catalog outcome."),
-        Err(e) => return Decision::confirmed(catalog_refusal(e).confirmation()),
-    };
-    let Some(source) = find_source(&sources, source_name) else {
-        return confirm_err(
-            Code::SourceNotFound,
-            format!("Source not found: {source_name}"),
-        );
-    };
-    let Some(source_id) = u64::try_from(source.id)
-        .ok()
-        .and_then(|id| PositiveId::new(id).ok())
-    else {
-        return confirm_err(Code::InvalidInput, "Source id is invalid");
-    };
     let cmd = BuildCommand::SetBaseWithRef {
         build,
-        source: source_id,
+        source_name: source_name.to_owned(),
         expected_base,
         branch,
         tag,
@@ -770,7 +726,7 @@ impl ProductMcp {
             Ok((_, s)) => s,
             Err(err) => return err,
         };
-        let Some(source) = find_source(&sources, &source_name) else {
+        let Some(source) = find_source_by_name(&sources, &source_name) else {
             return err_code(
                 Code::SourceNotFound,
                 format!(
@@ -836,10 +792,9 @@ impl ProductMcp {
             Ok(id) => id,
             Err(d) => return d,
         };
-        let PresentedCredential::ApiKey { ref secret, .. } = presented else {
+        let PresentedCredential::ApiKey { .. } = presented else {
             return confirm_err(Code::Unauthorized, "The API key was not accepted.");
         };
-        let cat = self.reads.catalog.key(Secret::new(secret.clone()));
         let Ok(Some(source_name)) = opt_str(action.params.get("source_name"), "") else {
             return confirm_err(Code::InvalidInput, "source_name is required");
         };
@@ -860,7 +815,6 @@ impl ProductMcp {
         tokio::task::spawn_blocking(move || {
             apply_set_base_sync(SetBaseOp {
                 builds: &builds,
-                cat: &cat,
                 p: &presented,
                 build,
                 action: &action,

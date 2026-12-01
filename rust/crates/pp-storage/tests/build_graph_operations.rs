@@ -632,7 +632,7 @@ fn set_base_with_ref_is_atomic_for_synced_and_unsynced_sources() {
     assert!(matches!(
         f.run(BuildCommand::SetBaseWithRef {
             build,
-            source: id(2),
+            source_name: "Addon".into(),
             expected_base: Some(id(1)),
             branch: None,
             tag: Some("v1".into()),
@@ -645,7 +645,7 @@ fn set_base_with_ref_is_atomic_for_synced_and_unsynced_sources() {
     match f
         .run(BuildCommand::SetBaseWithRef {
             build,
-            source: id(2),
+            source_name: "Addon".into(),
             expected_base: None,
             branch: None,
             tag: Some("v1".into()),
@@ -674,7 +674,7 @@ fn set_base_with_ref_is_atomic_for_synced_and_unsynced_sources() {
     assert!(matches!(
         f.run(BuildCommand::SetBaseWithRef {
             build,
-            source: id(3),
+            source_name: "Replacement".into(),
             expected_base: None,
             branch: None,
             tag: Some("v2".into()),
@@ -687,7 +687,7 @@ fn set_base_with_ref_is_atomic_for_synced_and_unsynced_sources() {
     match f
         .run(BuildCommand::SetBaseWithRef {
             build,
-            source: id(4),
+            source_name: "synced_base".into(),
             expected_base: None,
             branch: Some("release".into()),
             tag: Some("v3".into()),
@@ -713,7 +713,19 @@ fn set_base_with_ref_is_atomic_for_synced_and_unsynced_sources() {
     assert!(matches!(
         f.run(BuildCommand::SetBaseWithRef {
             build,
-            source: id(5),
+            source_name: "MissingSource".into(),
+            expected_base: Some(id(4)),
+            branch: None,
+            tag: Some("v4".into()),
+        })
+        .unwrap(),
+        BuildOutcome::MissingSource
+    ));
+
+    assert!(matches!(
+        f.run(BuildCommand::SetBaseWithRef {
+            build,
+            source_name: "SyncedOther".into(),
             expected_base: Some(id(1)),
             branch: None,
             tag: Some("v4".into()),

@@ -131,7 +131,7 @@ pub enum BuildCommand {
     /// `branch`/`tag` inside the same transaction, and sets the base layer if synced.
     SetBaseWithRef {
         build: PositiveId,
-        source: PositiveId,
+        source_name: String,
         expected_base: Option<PositiveId>,
         branch: Option<String>,
         tag: Option<String>,
@@ -518,7 +518,7 @@ fn maybe_patch_source_ref(
 
 struct SetBaseWithRefOp<'a> {
     build: i64,
-    source: i64,
+    source_name: &'a str,
     expected_base: Option<PositiveId>,
     branch: Option<&'a str>,
     tag: Option<&'a str>,
@@ -537,9 +537,12 @@ fn set_base_with_ref(
         Ok(id) => id,
         Err(outcome) => return Ok(outcome),
     };
-    let Some(current) = crate::catalog::get(tx, tenant, op.source)? else {
+    let sources = crate::catalog::list(tx, tenant)?;
+    let Some(current) = crate::catalog::find_source_by_name(&sources, op.source_name).cloned()
+    else {
         return Ok(BuildOutcome::MissingSource);
     };
+    let source_id = current.id;
     let synced = current.local_path.as_deref().is_some_and(|v| !v.is_empty())
         && current
             .last_synced_at
@@ -547,20 +550,20 @@ fn set_base_with_ref(
             .is_some_and(|v| !v.is_empty());
     if !synced {
         let (source, ref_changed) =
-            maybe_patch_source_ref(tx, tenant, op.source, current, op.branch, op.tag)?;
+            maybe_patch_source_ref(tx, tenant, source_id, current, op.branch, op.tag)?;
         return Ok(BuildOutcome::BaseSourceNotSynced {
             source: Box::new(source),
             ref_changed,
         });
     }
-    if duplicate_source(tx, tenant, op.build, op.source, existing_id)? {
+    if duplicate_source(tx, tenant, op.build, source_id, existing_id)? {
         return Ok(BuildOutcome::DuplicateAttachment {
             source_name: current.name,
         });
     }
     let (source, ref_changed) =
-        maybe_patch_source_ref(tx, tenant, op.source, current, op.branch, op.tag)?;
-    write_base_layer(tx, tenant, op.build, op.source, existing_id)?;
+        maybe_patch_source_ref(tx, tenant, source_id, current, op.branch, op.tag)?;
+    write_base_layer(tx, tenant, op.build, source_id, existing_id)?;
     Ok(BuildOutcome::BaseWithRef {
         profile_id: op.build,
         layers: layers(tx, tenant, op.build, cancelled)?,
@@ -674,7 +677,7 @@ pub(crate) fn mutation(
         }
         BuildCommand::SetBaseWithRef {
             build,
-            source,
+            source_name,
             expected_base,
             branch,
             tag,
@@ -683,7 +686,7 @@ pub(crate) fn mutation(
             tenant,
             SetBaseWithRefOp {
                 build: build.get() as i64,
-                source: source.get() as i64,
+                source_name,
                 expected_base: *expected_base,
                 branch: branch.as_deref(),
                 tag: tag.as_deref(),
@@ -967,7 +970,7 @@ mod tests {
             },
             BuildCommand::SetBaseWithRef {
                 build,
-                source: build,
+                source_name: "Base".into(),
                 expected_base: None,
                 branch: None,
                 tag: Some("v1".into()),

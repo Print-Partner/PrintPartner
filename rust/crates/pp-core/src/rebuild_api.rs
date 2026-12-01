@@ -1223,6 +1223,10 @@ mod tests {
             status == 202 && body["job_id"].as_str().is_some_and(|id| !id.is_empty());
         // The branch-list sample omits ?url=, so the handler answers before GitHub.
         let branch_list = status == 400 && body["detail"] == "url query parameter is required";
+        // The STEP part-tree sample omits ?path=, so the handler answers before storage.
+        let step_part_tree = route.name == "readStepPartTree"
+            && status == 400
+            && body["code"] == pp_api::source_files::code::PATH_REQUIRED;
         // The contract installation has no ownership marker, and the sample
         // restore names no stage.
         let restore = (route.name == "stageInstallationRestore"
@@ -1252,6 +1256,7 @@ mod tests {
             || upload
             || sync_accepted
             || branch_list
+            || step_part_tree
             || restore
             || owner_exists(route, status, body)
             || invalid_reset(route, status, body)

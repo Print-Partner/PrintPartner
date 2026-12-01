@@ -81,7 +81,7 @@ Binaries are test fixtures that the parity and process tests run: `storage-fixtu
 - Threads: one writer thread per `WriterOwner` and a process-wide pool of two auth threads. No Tokio runtime, network, or child processes.
 - `backup` and `create_archive` write a new file outside managed storage and refuse a destination inside it.
 - Env: the catalog metadata version guard reads `PP_DESKTOP_REBUILD` (`1` or `true`). The fixture binaries read `PP_READ_SESSION`, `PP_REVIEW_OBSERVATIONS` and `PP_RECONCILIATION_SESSION`.
-- Embedded data: `data/schema.json`, `data/filament-catalog.json`, and pinned Node schemas in `data/historical`.
+- Embedded data: `data/schema.json`, `data/filament-catalog.json`, `data/path-hints.yaml`, `data/kit-catalog.yaml`, `data/assistant-domain/_global/merge_conflicts.yaml`, and pinned Node schemas in `data/historical`.
 
 Cargo features:
 

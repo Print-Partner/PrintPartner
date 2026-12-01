@@ -67,10 +67,7 @@ async fn ticket_t_3_drain_legal_body_retains_admission_until_consumed_or_dropped
             );
             if consume {
                 let bytes = response.into_body().collect().await.unwrap().to_bytes();
-                assert_eq!(
-                    &bytes[..],
-                    include_bytes!("../../../../web/apps/server/src/data/legal/LICENSE-SUMMARY.md")
-                );
+                assert_eq!(&bytes[..], include_bytes!("../../../../LICENSE-SUMMARY.md"));
             } else {
                 drop(response);
             }

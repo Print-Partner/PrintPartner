@@ -30,7 +30,7 @@ pub const MAX_ID_LEN: usize = 64;
 
 const SHIPPED_CATALOG_YAML: &[u8] = include_bytes!(
     // ast-grep-ignore: no-writer-family-literal -- Read-only embedded shipped default catalog; no disk YAML writes.
-    "../../../../web/apps/server/src/data/kit-catalog.yaml"
+    "../data/kit-catalog.yaml"
 );
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]

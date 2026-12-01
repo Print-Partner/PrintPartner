@@ -73,7 +73,7 @@ fn read(path: &Path) -> Option<Value> {
 fn shipped_catalog() -> Value {
     parse_yaml_value(include_bytes!(
         // ast-grep-ignore: no-writer-family-literal -- Read-only addon evidence; no catalog or domain-pack writes.
-        "../../../../../../web/apps/server/src/data/kit-catalog.yaml"
+        "../../../data/kit-catalog.yaml"
     ))
     .unwrap_or_default()
 }
@@ -93,6 +93,11 @@ fn installed_catalog(data: &Path) -> Option<Value> {
     .find_map(|p| read(&data.join(p)).filter(Value::is_object))
 }
 
+const SHIPPED_MERGE_CONFLICTS: &[u8] = include_bytes!(
+    // ast-grep-ignore: no-writer-family-literal -- Read-only addon evidence; no catalog or domain-pack writes.
+    "../../../data/assistant-domain/_global/merge_conflicts.yaml"
+);
+
 pub(crate) fn load_with_catalog(data: &Path, catalog_override: Option<Value>) -> Value {
     let shipped_catalog = shipped_catalog();
     let catalog = catalog_override
@@ -107,7 +112,7 @@ pub(crate) fn load_with_catalog(data: &Path, catalog_override: Option<Value>) ->
         .filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|d| read(&d.path().join("compatibility.yaml")))
         .collect();
-    // ast-grep-ignore: no-writer-family-literal -- Read-only addon evidence; no catalog or domain-pack writes.
-    let conflicts=read(&root.join("_global/merge_conflicts.yaml")).unwrap_or_else(||parse_yaml_value(include_bytes!("../../../../../../web/apps/server/src/data/assistant-domain/_global/merge_conflicts.yaml")).unwrap_or_default());
+    let conflicts = read(&root.join("_global/merge_conflicts.yaml"))
+        .unwrap_or_else(|| parse_yaml_value(SHIPPED_MERGE_CONFLICTS).unwrap_or_default());
     json!({"catalog":catalog,"default_catalog":shipped_catalog,"sources":sources,"merge_conflicts":conflicts})
 }

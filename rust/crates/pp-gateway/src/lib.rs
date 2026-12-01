@@ -1212,8 +1212,7 @@ async fn handle(
                 legal_summary_cors(&mut response, origin);
                 return track_response(response, admission, state.cancelled.clone());
             }
-            let document =
-                include_str!("../../../../web/apps/server/src/data/legal/LICENSE-SUMMARY.md");
+            let document = include_str!("../../../../LICENSE-SUMMARY.md");
             let body = if request.method() == "HEAD" {
                 Body::empty()
             } else {

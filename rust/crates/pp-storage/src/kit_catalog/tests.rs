@@ -51,9 +51,7 @@ fn lazy_shipped_default_and_crud_with_cas_and_zero_disk_writes() {
         !s1.is_default && s1.revision == 1 && s1.updated_at.is_some() && s1.catalog == sample()
     );
     assert!(is_conflict(rep(KitCatalog::empty(), Some(0)), 1));
-    let yaml = include_str!(
-        "../../../../../web/apps/server/src/test-fixtures/kit-workspace/kit-catalog.yaml"
-    );
+    let yaml = include_str!("../../tests/fixtures/kit-workspace/kit-catalog.yaml");
     let s2 = imp(yaml, CatalogDocumentFormat::Yaml, Some(1)).unwrap();
     assert!(s2.revision == 2 && s2.catalog.stack_presets.contains_key("example_kit_r2"));
     let json = serde_json::to_string(&sample()).unwrap();
@@ -241,4 +239,11 @@ fn plan_history_and_mcp_addon_documents_prefer_sqlite_over_disk_yaml() {
         docs["catalog"]["addon_categories"]["toolhead"]["replaces_slot"],
         "toolhead"
     );
+}
+
+#[test]
+fn shipped_default_validates_non_empty_categories() {
+    let catalog = KitCatalog::shipped_default();
+    catalog.validate().unwrap();
+    assert!(!catalog.addon_categories.is_empty());
 }

@@ -1,3 +1,6 @@
+/// Shipped Ambrosia / fallback filament catalog embedded into `pp-storage`.
+pub const BUNDLED_FILAMENT_CATALOG_JSON: &str = include_str!("../data/filament-catalog.json");
+
 #[cfg(feature = "desktop_rebuild")]
 pub mod production;
 

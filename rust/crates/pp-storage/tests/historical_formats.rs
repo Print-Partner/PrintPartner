@@ -1013,15 +1013,36 @@ fn assert_historical_schema_db(dest: &Path, version: u64) {
         ),
         0
     );
+    let queue_setting: Option<String> = imported_db
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = 'printer.send_queue'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap();
+    assert_eq!(queue_setting, None, "schema {version}");
     assert_eq!(count_rows(&imported_db, "SELECT COUNT(*) FROM sessions"), 0);
+    let canonical_dest = dest.canonicalize().unwrap();
     let local_path: String = imported_db
         .query_row("SELECT local_path FROM projects WHERE id = 1", [], |r| {
             r.get(0)
         })
         .unwrap();
     assert!(
-        Path::new(&local_path).starts_with(dest.canonicalize().unwrap().join("repos")),
+        Path::new(&local_path).starts_with(canonical_dest.join("repos")),
         "schema {version}: {local_path}"
+    );
+    let artifact_path: String = imported_db
+        .query_row(
+            "SELECT artifact_path FROM printer_send_queue WHERE id = 'hist-q1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        Path::new(&artifact_path).starts_with(canonical_dest.join("exports")),
+        "schema {version}: {artifact_path}"
     );
     assert_repo_files(
         Path::new(&local_path),
@@ -1058,8 +1079,12 @@ fn assert_historical_schema_db(dest: &Path, version: u64) {
 }
 
 fn assert_historical_schema_imported(dest: &Path, version: u64) {
-    assert_historical_schema_open(dest, version);
-    assert_historical_schema_db(dest, version);
+    // Verify both initial startup and clean restart recovery preserve Builds,
+    // history, send queue, configs, rebased files, board rows, and 0 uploads.
+    for _pass in 0..2 {
+        assert_historical_schema_open(dest, version);
+        assert_historical_schema_db(dest, version);
+    }
 }
 
 #[test]

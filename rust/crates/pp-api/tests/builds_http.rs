@@ -1569,6 +1569,7 @@ async fn set_base_guards_expected_base_under_races_and_rejects_omission() {
         let u = format!("{p}/{id}/layers/base");
         for bad in [
             json!({"project_id": sa}),
+            json!([sa, null]),
             json!({"project_id": sa, k: 0}),
             json!({"project_id": sa, k: "1"}),
             json!({"project_id": sa, k: null, "extra": true}),

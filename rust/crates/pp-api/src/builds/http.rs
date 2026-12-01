@@ -313,9 +313,11 @@ async fn set_base(
         ..
     }: Received,
 ) -> Response {
+    if !crate::problem::is_json_object(&bytes) {
+        return unreadable();
+    }
     let body: SetBaseRequest = match serde_json::from_slice(&bytes) {
         Ok(body) => body,
-        Err(_) if !crate::problem::is_json_object(&bytes) => return unreadable(),
         Err(_) => return failure(StatusCode::BAD_REQUEST, "Request is invalid"),
     };
     run(

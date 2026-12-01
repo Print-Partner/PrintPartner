@@ -440,7 +440,13 @@ async fn set_base_guards_against_concurrent_base_changes() {
     let tools = listed["result"]["tools"].as_array().unwrap();
     let tool = tools.iter().find(|t| t["name"] == "set_base").unwrap();
     let props = &tool["inputSchema"]["properties"];
-    assert!(props.get("expected_base_project_id").is_some());
+    assert_eq!(
+        (
+            props.get("expected_base_project_id").is_some(),
+            props["expected_base_project_id"]["maximum"].as_u64()
+        ),
+        (true, Some(9_007_199_254_740_991u64))
+    );
 
     let before = db_state(&s);
     let k = "expected_base_project_id";
@@ -451,34 +457,64 @@ async fn set_base_guards_against_concurrent_base_changes() {
 
     let aa = json!({"plan_id": 3, "source_name": "PresetBase", "tag": "v1.0"});
     let ab = json!({"plan_id": 3, "source_name": "Synced-Base", "tag": "v3.0"});
+    let h2 = session(&s, &h[0].1).await;
     let (pa, id_a) = propose_ok(&s, &h, "set_base", aa).await;
-    let (pb, id_b) = propose_ok(&s, &h, "set_base", ab).await;
+    let (pb, id_b) = propose_ok(&s, &h2, "set_base", ab).await;
     assert_eq!(
         (&pa["action"]["params"][k], &pb["action"]["params"][k]),
         (&json!(null), &json!(null))
     );
 
-    let (ok_a, err_a) = confirm(&s, &h, &id_a).await;
-    assert!(!err_a && ok_a["ok"] == true, "{ok_a}");
-
-    // Stale second proposal fails with base_changed and never mutates the Source tag.
-    let (stale_b, err_b) = confirm(&s, &h, &id_b).await;
+    let ((res_a, err_a), (res_b, err_b)) =
+        tokio::join!(confirm(&s, &h, &id_a), confirm(&s, &h2, &id_b));
+    let (win_id, win_name, win_tag, lose_id, lose_name, lose_res, lose_err) = if !err_a {
+        assert!(res_a["ok"] == true, "{res_a}");
+        (
+            101i64,
+            "PresetBase",
+            "v1.0",
+            104i64,
+            "Synced-Base",
+            res_b,
+            err_b,
+        )
+    } else {
+        assert!(!err_b && res_b["ok"] == true, "a={res_a} b={res_b}");
+        (
+            104i64,
+            "Synced-Base",
+            "v3.0",
+            101i64,
+            "PresetBase",
+            res_a,
+            err_a,
+        )
+    };
     assert!(
-        err_b && stale_b["ok"] == false && stale_b["code"] == "base_changed",
-        "{stale_b}"
+        lose_err && lose_res["ok"] == false && lose_res["code"] == "base_changed",
+        "{lose_res}"
     );
     let base_id = || -> i64 {
         let q = "SELECT project_id FROM profile_layers WHERE tenant_id='default' AND profile_id=3 AND layer_type='base'";
         database(&s).query_row(q, [], |r| r.get(0)).unwrap()
     };
-    let tag_sql = "SELECT tag FROM projects WHERE id=104";
-    let tag_104: Option<String> = database(&s).query_row(tag_sql, [], |r| r.get(0)).unwrap();
-    assert_eq!((base_id(), tag_104), (101, None));
+    let tag_of = |id: i64| -> Option<String> {
+        let q = "SELECT tag FROM projects WHERE id=?1";
+        database(&s).query_row(q, [id], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(
+        (base_id(), tag_of(win_id).as_deref(), tag_of(lose_id)),
+        (win_id, Some(win_tag), None),
+        "loser {lose_name} must not write Source tag after winning {win_name}"
+    );
 
-    let ac = json!({"plan_id": 3, "source_name": "Synced-Base", "tag": "v2.0", k: 101});
+    let ac = json!({"plan_id": 3, "source_name": lose_name, "tag": "v2.0", k: win_id});
     let (pc, id_c) = propose_ok(&s, &h, "set_base", ac).await;
-    assert_eq!(pc["action"]["params"][k], 101);
+    assert_eq!(pc["action"]["params"][k], win_id);
     let (ok_c, err_c) = confirm(&s, &h, &id_c).await;
     assert!(!err_c && ok_c["ok"] == true, "{ok_c}");
-    assert_eq!(base_id(), 104);
+    assert_eq!(
+        (base_id(), tag_of(lose_id).as_deref()),
+        (lose_id, Some("v2.0"))
+    );
 }

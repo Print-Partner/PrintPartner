@@ -614,16 +614,20 @@ impl ProductMcp {
                 "Recipe has no replayable steps (empty layers/selections).",
             );
         }
-        if !steps.iter().any(|s| s["type"] == "apply_stack_preset") {
-            for s in &mut steps {
-                if s["type"] == "set_base"
-                    && let Some(p) = s.get_mut("params").and_then(Value::as_object_mut)
-                {
-                    p.insert(
-                        "expected_base_project_id".into(),
-                        json!(target_base.map(PositiveId::get)),
-                    );
-                }
+        let has_preset = steps.iter().any(|s| s["type"] == "apply_stack_preset");
+        let expected_key = if has_preset {
+            "apply_stack_preset"
+        } else {
+            "set_base"
+        };
+        for s in &mut steps {
+            if s["type"] == expected_key
+                && let Some(p) = s.get_mut("params").and_then(Value::as_object_mut)
+            {
+                p.insert(
+                    "expected_base_project_id".into(),
+                    json!(target_base.map(PositiveId::get)),
+                );
             }
         }
         let plan_name = recipe["plan_name"].as_str().unwrap_or_default();

@@ -96,6 +96,7 @@ impl ToProblem for StackPresetError {
             Self::UnknownStackPreset { preset_id: p } => prob(NotFound, 404, &format!("Unknown stack preset: {p}"), StackPresetNotFound),
             Self::UnknownCatalogBase { base } => prob(Validation, 400, &format!("Unknown catalog base: {base}"), InvalidStackPreset),
             Self::MissingBuild => prob(NotFound, 404, "Profile not found", BuildNotFound),
+            Self::BaseChanged => prob(Conflict, 409, "The Build's base Source changed; reload and try again", ProblemCode::BaseChanged),
             Self::BaseSourceMissing { source_name: s } => prob(Conflict, 409, &format!("Sync {s} on Sources before applying this preset."), StackPresetBaseSourceMissing),
             Self::DuplicateAttachment { source_name: s } => prob(Conflict, 409, &format!("Source \"{s}\" is already attached to this build"), StackPresetDuplicateAttachment),
             Self::InvalidPresetSelections { detail } => prob(Validation, 400, detail, InvalidStackPreset),
@@ -292,11 +293,12 @@ mod tests {
 
     #[tokio::test]
     async fn stack_preset_to_problem_covers_every_variant_and_canary() {
-        let cases: [(StackPresetError, u16, ProblemType, Option<&str>); 11] = [
+        let cases: [(StackPresetError, u16, ProblemType, Option<&str>); 12] = [
             (StackPresetError::PresetIdRequired, 400, ProblemType::Validation, Some("invalid_stack_preset")),
             (StackPresetError::UnknownStackPreset { preset_id: "missing".into() }, 404, ProblemType::NotFound, Some("stack_preset_not_found")),
             (StackPresetError::UnknownCatalogBase { base: "missing_base".into() }, 400, ProblemType::Validation, Some("invalid_stack_preset")),
             (StackPresetError::MissingBuild, 404, ProblemType::NotFound, Some("build_not_found")),
+            (StackPresetError::BaseChanged, 409, ProblemType::Conflict, Some("base_changed")),
             (StackPresetError::BaseSourceMissing { source_name: "Printer-Base".into() }, 409, ProblemType::Conflict, Some("stack_preset_base_source_missing")),
             (StackPresetError::DuplicateAttachment { source_name: "Toolhead".into() }, 409, ProblemType::Conflict, Some("stack_preset_duplicate_attachment")),
             (StackPresetError::InvalidPresetSelections { detail: "selection invalid".into() }, 400, ProblemType::Validation, Some("invalid_stack_preset")),

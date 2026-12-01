@@ -81,6 +81,7 @@ pub(super) fn describe(catalog: &mut Value) {
         tool["inputSchema"]["properties"]["expected_base_project_id"] = json!({
             "type": ["integer", "null"],
             "minimum": 1,
+            "maximum": 9_007_199_254_740_991u64,
             "description": "Optional base Source id expected by caller (null for none); defaults to current base when proposed."
         });
     }
@@ -218,6 +219,7 @@ fn stack_preset_refusal(err: &StackPresetError) -> Decision {
     match err {
         Writer(f) => to_decision(writer_failure(f), UNKNOWN_BUILD),
         MissingBuild => confirm_err(Code::PlanNotFound, "Plan not found"),
+        BaseChanged => confirm_err(Code::BaseChanged, BASE_CHANGED_CONFIRM),
         PresetIdRequired
         | UnknownStackPreset { .. }
         | UnknownCatalogBase { .. }
@@ -280,6 +282,76 @@ fn apply_set_base_sync(op: SetBaseOp<'_>) -> Decision {
         );
     };
     let ref_changed = tag.is_some() || branch.is_some();
+    if !is_synced(&source) {
+        let refreshed = if ref_changed {
+            let patch = SourcePatch {
+                branch,
+                tag: tag.map(Some),
+                ..Default::default()
+            };
+            match cat.execute(CatalogRequest::UpdateCatalogSource {
+                id: source.id,
+                patch,
+            }) {
+                Ok(CatalogOutcome::Source(Some(u))) => *u,
+                Ok(CatalogOutcome::Source(None)) => {
+                    return confirm_err(
+                        Code::SourceNotFound,
+                        format!("Source not found: {source_name}"),
+                    );
+                }
+                Ok(_) => return confirm_err(Code::Internal, "Unexpected catalog outcome."),
+                Err(e) => return to_decision(catalog_refusal(e), UNKNOWN_MIXED),
+            }
+        } else {
+            source
+        };
+        let detail = if ref_changed {
+            let r = refreshed
+                .tag
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&refreshed.branch);
+            format!(
+                "Source ref updated but “{source_name}” is not synced yet. Sync it (tag {r}), then Apply set_base again or set base manually."
+            )
+        } else {
+            format!("Source is not synced: {source_name}")
+        };
+        return confirm_err(Code::SourceNotSynced, detail);
+    }
+    let Some(source_id) = u64::try_from(source.id)
+        .ok()
+        .and_then(|id| PositiveId::new(id).ok())
+    else {
+        return confirm_err(Code::InvalidInput, "Source id is invalid");
+    };
+    let cmd = BuildCommand::SetBase {
+        build,
+        source: source_id,
+        expected_base,
+    };
+    let layers = match build_exec(builds, p, cmd, wait) {
+        Ok(BuildOutcome::Layers { layers, .. }) => layers,
+        Ok(BuildOutcome::MissingBuild) => return confirm_err(Code::PlanNotFound, "Plan not found"),
+        Ok(BuildOutcome::MissingSource) => {
+            return confirm_err(
+                Code::SourceNotFound,
+                format!("Source not found: {source_name}"),
+            );
+        }
+        Ok(BuildOutcome::BaseChanged) => {
+            return confirm_err(Code::BaseChanged, BASE_CHANGED_CONFIRM);
+        }
+        Ok(BuildOutcome::DuplicateAttachment { source_name }) => {
+            return confirm_err(
+                Code::LayerConflict,
+                format!("Source \"{source_name}\" is already attached to this build"),
+            );
+        }
+        Ok(_) => return confirm_err(Code::Internal, "Unexpected build storage response."),
+        Err(r) => return to_decision(r, UNKNOWN_MIXED),
+    };
     let refreshed = if ref_changed {
         let patch = SourcePatch {
             branch,
@@ -303,59 +375,17 @@ fn apply_set_base_sync(op: SetBaseOp<'_>) -> Decision {
     } else {
         source
     };
-    if !is_synced(&refreshed) {
-        let detail = if ref_changed {
-            let r = refreshed
-                .tag
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&refreshed.branch);
-            format!(
-                "Source ref updated but “{source_name}” is not synced yet. Sync it (tag {r}), then Apply set_base again or set base manually."
-            )
-        } else {
-            format!("Source is not synced: {source_name}")
-        };
-        return confirm_err(Code::SourceNotSynced, detail);
+    let wire_layers: Vec<_> = layers.into_iter().map(wire::layer).collect();
+    let mut result = json!({
+        "layers": wire_layers, "needs_sync": ref_changed,
+        "source_name": refreshed.name, "tag": refreshed.tag, "branch": refreshed.branch,
+    });
+    if ref_changed {
+        result["follow_up_action"] =
+            sync_follow_up(action.plan_id, vec![refreshed.id], &refreshed.name);
     }
-    let Some(source) = u64::try_from(refreshed.id)
-        .ok()
-        .and_then(|id| PositiveId::new(id).ok())
-    else {
-        return confirm_err(Code::InvalidInput, "Source id is invalid");
-    };
-    let cmd = BuildCommand::SetBase {
-        build,
-        source,
-        expected_base,
-    };
-    match build_exec(builds, p, cmd, wait) {
-        Ok(BuildOutcome::Layers { layers, .. }) => {
-            let wire_layers: Vec<_> = layers.into_iter().map(wire::layer).collect();
-            let mut result = json!({
-                "layers": wire_layers, "needs_sync": ref_changed,
-                "source_name": refreshed.name, "tag": refreshed.tag, "branch": refreshed.branch,
-            });
-            if ref_changed {
-                result["follow_up_action"] =
-                    sync_follow_up(action.plan_id, vec![refreshed.id], &refreshed.name);
-            }
-            log_decision(builds, p, build, action, &result, wait);
-            Decision::confirmed(json!({ "ok": true, "result": result }))
-        }
-        Ok(BuildOutcome::MissingBuild) => confirm_err(Code::PlanNotFound, "Plan not found"),
-        Ok(BuildOutcome::MissingSource) => confirm_err(
-            Code::SourceNotFound,
-            format!("Source not found: {source_name}"),
-        ),
-        Ok(BuildOutcome::BaseChanged) => confirm_err(Code::BaseChanged, BASE_CHANGED_CONFIRM),
-        Ok(BuildOutcome::DuplicateAttachment { source_name }) => confirm_err(
-            Code::LayerConflict,
-            format!("Source \"{source_name}\" is already attached to this build"),
-        ),
-        Ok(_) => confirm_err(Code::Internal, "Unexpected build storage response."),
-        Err(r) => to_decision(r, UNKNOWN_MIXED),
-    }
+    log_decision(builds, p, build, action, &result, wait);
+    Decision::confirmed(json!({ "ok": true, "result": result }))
 }
 
 impl ProductMcp {
@@ -664,6 +694,13 @@ impl ProductMcp {
             return confirm_err(Code::InvalidInput, "preset_id is required");
         };
         let mut req = ApplyStackPresetRequest::new(build, preset_id);
+        if let Some(raw) = action.params.get("expected_base_project_id") {
+            let expected = match parse_expected_base(Some(raw)) {
+                Ok(v) => v,
+                Err(msg) => return confirm_err(Code::InvalidInput, msg),
+            };
+            req.expected_base = Some(expected);
+        }
         req.suggested_excludes = action
             .params
             .get("suggested_excludes")

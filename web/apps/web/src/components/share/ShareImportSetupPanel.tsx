@@ -6,6 +6,7 @@ import { buildRoute, sourcesRoute } from "../../lib/routes";
 import { statusTone } from "../../lib/statusTone";
 import { cn } from "../../lib/utils";
 import { startSync } from "../../api/endpoints/jobs";
+import { fetchPlanLayers } from "../../api/endpoints/planManifests";
 import {
   addProfileAddonLayer,
   setProfileBaseLayer,
@@ -62,6 +63,11 @@ export default function ShareImportSetupPanel({
     const key = sourceKey(s);
     setStates((prev) => ({ ...prev, [key]: "adding" }));
     try {
+      const expectedBase =
+        profileId != null && s.layer_type === "base"
+          ? ((await fetchPlanLayers(profileId)).find((l) => l.layer_type === "base")?.project_id ??
+            null)
+          : null;
       const tag = s.tag?.trim() || null;
       const created = await createSource({
         name: s.name || s.url,
@@ -76,7 +82,7 @@ export default function ShareImportSetupPanel({
       }
       if (profileId != null) {
         if (s.layer_type === "base") {
-          await setProfileBaseLayer(profileId, created.id);
+          await setProfileBaseLayer(profileId, created.id, expectedBase);
         } else {
           await addProfileAddonLayer(profileId, created.id);
         }

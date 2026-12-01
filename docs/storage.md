@@ -54,7 +54,7 @@ A `Spec` combines the same parts: `lease_leftovers` (`RustFile` or `NodeDirector
 
 "Empty" allows only these top-level entries: `printpartner.lock`, `.desktop-lease` (a Rust regular file, or a Node directory holding only `owner.json` and `previous-marker.json`), `.desktop-lease-candidate-*`, `.desktop-lease-release-*`, `.desktop-lease-retired-*`, `.desktop-owner.json`, `.desktop-owner-release-*.json`, and `lost+found`. `allowed_in_empty` and `allowed_in_node_lease` encode that rule for tests. The leftover owner records name PID 2147483647, which no process can hold, so they describe a dead owner.
 
-The schema 34 database replays `schemaMigrations` from the pinned Node source in `rust/crates/pp-storage/data/historical/schema-34.ts` (commit `71e25e77`, SHA-256 checked), opens it in WAL mode with foreign keys on, and stamps `app_settings.schema_version = 34`. It skips Node's post-migration repairs and starter seeds and holds no user rows. The `ticket_t_7_migrations_historical_order` test uses the same parser.
+`pp-testkit::node_schema` replays `schemaMigrations` from the pinned Node sources in `rust/crates/pp-storage/data/historical/schema-{31,33,34}.ts` (SHA-256 checked; schema 32 applies the `v32` migration step from schema 33 on top of schema 31), opens it in WAL mode with foreign keys on, and stamps `app_settings.schema_version` (`31`–`34`). It skips Node's post-migration repairs and starter seeds and holds no user rows. `rust/crates/pp-storage/tests/historical_formats.rs` exercises importing and opening schemas 31–34 and pre-cutover folders in Rust. The `ticket_t_7_migrations_historical_order` test uses the same parser.
 
 ### Ownership marker format
 

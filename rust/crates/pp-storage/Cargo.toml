@@ -61,3 +61,7 @@ pp-storage = { path = ".", default-features = false, features = ["test-unmarked-
 pp-testkit = { path = "../pp-testkit" }
 rusqlite = { workspace = true, features = ["hooks"] }
 tempfile = "=3.27.0"
+
+[[test]]
+name = "historical_formats"
+required-features = ["desktop_rebuild"]

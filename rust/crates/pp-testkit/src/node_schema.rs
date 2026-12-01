@@ -1,10 +1,11 @@
 //! Replays the Node `schemaMigrations` list from a pinned `schema.ts`.
 //!
-//! The schema 34 source is the copy pinned in
-//! `pp-storage/data/historical/schema-34.ts`, released at commit
-//! [`SCHEMA_34_COMMIT`]. Replaying it gives the tables, indexes and triggers a
-//! Node server at schema 34 creates. It does not run Node's post-migration
-//! repairs or starter seeds, and it writes no user rows.
+//! Historical sources for schemas 31, 33, and 34 are pinned under
+//! `pp-storage/data/historical/schema-{31,33,34}.ts` (schema 32 adds the
+//! `v32` migration step from schema 33 on top of schema 31). Replaying them
+//! gives the tables, indexes and triggers a Node server at that schema creates.
+//! It does not run Node's post-migration repairs or starter seeds, and it
+//! writes no user rows.
 
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -17,12 +18,22 @@ pub const SCHEMA_34_SHA256: &str =
     "f5755e7a045fcb8b638bbeb17321c57ff6737d0d6db6b317518c41a14780d8b1";
 /// The pinned schema 34 `schema.ts` bytes.
 pub const SCHEMA_34_SOURCE: &[u8] = include_bytes!("../../pp-storage/data/historical/schema-34.ts");
+/// Commit whose `web/apps/server/src/db/schema.ts` released schema 33.
+pub const SCHEMA_33_COMMIT: &str = "ac0153b682d9565b8b2255b2b2747bee7f9b82d2";
 /// SHA-256 of [`SCHEMA_33_SOURCE`], released at commit
-/// `ac0153b682d9565b8b2255b2b2747bee7f9b82d2`.
+/// [`SCHEMA_33_COMMIT`].
 pub const SCHEMA_33_SHA256: &str =
     "3023074597eb6462866892aceaa1433dcb69b0cc68abfa8479cf920e2be0130f";
 /// The pinned schema 33 `schema.ts` bytes.
 pub const SCHEMA_33_SOURCE: &[u8] = include_bytes!("../../pp-storage/data/historical/schema-33.ts");
+/// Commit whose `web/apps/server/src/db/schema.ts` released schema 31.
+pub const SCHEMA_31_COMMIT: &str = "87b30cd13cfa496829edbef6e6d1c25be29e92d1";
+/// SHA-256 of [`SCHEMA_31_SOURCE`], released at commit
+/// [`SCHEMA_31_COMMIT`].
+pub const SCHEMA_31_SHA256: &str =
+    "6921e78e0b65be4d08c635e55fe1428b6a4bf071862982d0e46337a55cf4eb1e";
+/// The pinned schema 31 `schema.ts` bytes.
+pub const SCHEMA_31_SOURCE: &[u8] = include_bytes!("../../pp-storage/data/historical/schema-31.ts");
 
 /// One `schemaMigrations` entry and the `//` comments directly above it.
 #[derive(Clone, Debug)]
@@ -186,6 +197,36 @@ pub fn schema_34_statements() -> Result<Vec<Statement>, String> {
     pinned_statements(SCHEMA_34_SOURCE, SCHEMA_34_SHA256)
 }
 
+/// The parsed schema 33 migration list, after checking the pinned digest.
+pub fn schema_33_statements() -> Result<Vec<Statement>, String> {
+    pinned_statements(SCHEMA_33_SOURCE, SCHEMA_33_SHA256)
+}
+
+/// The parsed schema 31 migration list, after checking the pinned digest.
+pub fn schema_31_statements() -> Result<Vec<Statement>, String> {
+    pinned_statements(SCHEMA_31_SOURCE, SCHEMA_31_SHA256)
+}
+
+/// Schema 31 plus the single `v32` migration step from schema 33.
+pub fn schema_32_statements() -> Result<Vec<Statement>, String> {
+    let mut statements = schema_31_statements()?;
+    let statements_33 = schema_33_statements()?;
+    let mut v32_steps = statements_33.into_iter().filter(|statement| {
+        statement
+            .comments
+            .iter()
+            .any(|comment| comment.contains("v32"))
+    });
+    let v32 = v32_steps
+        .next()
+        .ok_or_else(|| "missing v32 step in schema 33 source".to_owned())?;
+    if v32_steps.next().is_some() {
+        return Err("expected a single v32 step in schema 33 source".into());
+    }
+    statements.push(v32);
+    Ok(statements)
+}
+
 /// Creates a new schema 34 database at `path` with Node's connection settings
 /// (WAL, foreign keys on). Refuses to replace an existing file.
 pub fn write_schema_34_database(path: &Path) -> std::io::Result<()> {
@@ -195,11 +236,19 @@ pub fn write_schema_34_database(path: &Path) -> std::io::Result<()> {
 /// Creates a new schema 33 database at `path`, as Print Partner v3.3.0's
 /// Node server does. Refuses to replace an existing file.
 pub fn write_schema_33_database(path: &Path) -> std::io::Result<()> {
-    write_database(
-        path,
-        pinned_statements(SCHEMA_33_SOURCE, SCHEMA_33_SHA256),
-        33,
-    )
+    write_database(path, schema_33_statements(), 33)
+}
+
+/// Creates a new schema 32 database at `path` with Node's connection settings
+/// (WAL, foreign keys on). Refuses to replace an existing file.
+pub fn write_schema_32_database(path: &Path) -> std::io::Result<()> {
+    write_database(path, schema_32_statements(), 32)
+}
+
+/// Creates a new schema 31 database at `path` with Node's connection settings
+/// (WAL, foreign keys on). Refuses to replace an existing file.
+pub fn write_schema_31_database(path: &Path) -> std::io::Result<()> {
+    write_database(path, schema_31_statements(), 31)
 }
 
 fn write_database(

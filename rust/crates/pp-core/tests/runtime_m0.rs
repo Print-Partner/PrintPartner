@@ -91,10 +91,6 @@ mod process_tree;
 mod release;
 use release::{launch, launch_from_manifest};
 
-#[cfg(target_os = "linux")]
-#[path = "runtime_m0/desktop_account_mapping.rs"]
-mod desktop_account_mapping;
-
 /// The Node child's status channel of a Node-backed runtime.
 fn compat(runtime: &CoreRuntime) -> tokio::sync::watch::Receiver<CoreStatus> {
     runtime.handle().compat_status().unwrap()

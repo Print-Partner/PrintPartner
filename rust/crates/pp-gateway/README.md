@@ -64,7 +64,7 @@ python3 rust/scripts/gateway-operations.py fixtures/http/routes-inventory.json -
 
 - Unit tests in `src/lib.rs`, `src/ticket_t_2.rs`, `src/ticket_t_11.rs`, and `src/ticket_t_4_watcher_proof.rs` (Rust-only watchers against recorded Moonraker bodies). They borrow scratch and cleanup helpers from `pp-storage/tests/common/`.
 - `tests/ticket_t_19.rs` (bootstrap links, logout) and `tests/ticket_t_68.rs` (`Host` and `Origin` rejections).
-- `tests/ticket_t_7_ownership.rs` covers Source Sync admission; `tests/ticket_t_7_operation_resources.rs` remains until `ownership::manifest` retires.
+- `tests/ticket_t_7_ownership.rs` covers Source Sync admission.
 
 ```sh
 cargo nextest run --manifest-path rust/Cargo.toml -p pp-gateway

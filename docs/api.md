@@ -394,11 +394,9 @@ An object or layout outside the coordinate range returns
 The legacy direct job aliases (`POST /jobs/export-direct-3mf` and
 `POST /api/v1/jobs/export-direct-3mf`) are refused with
 `410 direct_3mf_job_retired` in the Rust runtime. On the compatibility gateway,
-they remain with Node until the existing `export.direct-3mf` operation cutover
-record takes ownership of both aliases and fences the Node worker together.
-After cutover the gateway refuses both aliases; it never sends them to Node
-or starts a Rust replacement job. The managed Plate job and slicer-handoff
-aliases are a separate operation and do not switch here.
+Node retains both aliases because shipped startup admits no per-operation
+cutover record (`cutover::recover(..., None)`). The managed Plate job and
+slicer-handoff aliases are separate routes and are unaffected here.
 
 **Launcher receipt (GRE-2009).** The Rust desktop launcher and the headless
 loopback server both stream this download directly from the Accepted Plan.

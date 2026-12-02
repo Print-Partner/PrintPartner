@@ -250,3 +250,83 @@ async fn ticket_t_2_status_refresh_unpublish_returns_problem_json() {
     assert_unready_problem(status_route.0, &status_route.1, &status_route.2);
     gateway.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn ticket_t_3_drain_gateway_drain_waits_for_inflight_forward() {
+    let sock_dir = Scratch::new("pp-t2-drain-");
+    let assets = Assets::create();
+    let (endpoint, mut child) = pp_compat::Endpoint::fake(&sock_dir).unwrap();
+    let (compat, publication) = CompatHandle::replaceable(Some(endpoint));
+    let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let (notify_entered, notify_release) = (entered.clone(), release.clone());
+    let server = tokio::spawn(async move {
+        while let Ok(stream) = child.accept().await {
+            let (entered, release) = (notify_entered.clone(), notify_release.clone());
+            tokio::spawn(async move {
+                let service =
+                    hyper::service::service_fn(move |request: Request<hyper::body::Incoming>| {
+                        let (entered, release) = (entered.clone(), release.clone());
+                        async move {
+                            if request.uri().path() == "/plans" {
+                                entered.notify_one();
+                                release.notified().await;
+                            }
+                            Ok::<_, std::convert::Infallible>(axum::http::Response::new(
+                                Body::from("{}"),
+                            ))
+                        }
+                    });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    let tcp = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .unwrap();
+    let mut gateway = super::Gateway::start(
+        tcp,
+        assets.0.to_path_buf(),
+        compat,
+        &crate::ownership::cutover::OperationOwners::node_only(),
+    )
+    .unwrap();
+    let origin = gateway.origin().to_owned();
+    let launch = gateway.take_launch_target().unwrap().into_url();
+    let bootstrap = launch.strip_prefix(&origin).unwrap().to_owned();
+    let (status, headers, _) = exchange(&origin, &bootstrap, "GET", None, None, None).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let cookie = session_cookie(&headers);
+
+    let req_origin = origin.clone();
+    let req_cookie = cookie.clone();
+    let inflight = tokio::spawn(async move {
+        exchange(&req_origin, "/plans", "POST", Some(&req_cookie), None, None).await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+
+    gateway.begin_drain();
+    assert!(
+        !gateway
+            .wait_idle(std::time::Duration::from_millis(50))
+            .await
+    );
+    let (draining_status, _, _) =
+        exchange(&origin, "/plans", "POST", Some(&cookie), None, None).await;
+    assert_eq!(draining_status, StatusCode::SERVICE_UNAVAILABLE);
+
+    release.notify_one();
+    let (inflight_status, _, inflight_body) = inflight.await.unwrap();
+    assert_eq!(inflight_status, StatusCode::OK);
+    assert_eq!(inflight_body, b"{}");
+    assert!(gateway.wait_idle(std::time::Duration::from_secs(1)).await);
+
+    gateway.stop().await.unwrap();
+    drop(publication);
+    server.abort();
+    let _ = server.await;
+}

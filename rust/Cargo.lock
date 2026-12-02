@@ -3653,11 +3653,9 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "libc",
  "pp-compat",
  "pp-drivers",
  "pp-net",
- "pp-os",
  "pp-testkit",
  "rand 0.9.5",
  "serde",
@@ -3667,7 +3665,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tower",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

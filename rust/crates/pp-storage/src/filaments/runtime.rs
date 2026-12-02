@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-// ast-grep-ignore: no-writer-family-literal -- Version 1 is declared by generate-filament-format.py; Rust-only writer.
+// ast-grep-ignore: no-writer-family-literal -- Version 1 is the Rust-owned custom-filament format; Rust-only writer.
 const STORE_FILE: &str = "custom_filaments.json";
 
 #[derive(Clone)]

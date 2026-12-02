@@ -7,8 +7,7 @@ compatibility ownership manifest and gateway proxy code.
   (`pp-ownership-manifest-v2`) and
   `web/apps/server/src/data/source-sync-ownership.json`
 - **Counts:** 82 reviewed operations, 347 unresolved operations, 31 distinct SQLite tables, 9 distinct file families, 8 Node-owned operations (69 participant IDs), 10 `live_formats` entries
-- **Verify while source manifests exist:**
-  `python3 scripts/archive-reviewed-resources.py --check`
+- **Status:** Static historical archive; generator script retired under `GRE-1115` after verifying parity against the live manifests.
 
 ## Reviewed operations (82)
 

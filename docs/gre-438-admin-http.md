@@ -445,9 +445,8 @@ leaves the previous published file readable. At writer startup, Rust removes
 regular `.custom-filaments-*` temporary files older than one hour and keeps
 recent temporary files. A directory-sync error after a successful live-store rename is
 logged; the write still succeeds because the entry is already published, so
-the response must not invite a duplicate retry. The live-format version is 1;
-regenerate its declaration with
-`python3 scripts/generate-filament-format.py`.
+the response must not invite a duplicate retry. The live-format version is 1
+(historically recorded in `docs/history/reviewed-operation-resources.md`).
 
 `GET /filaments/catalog` combines the bundled colors and custom colors. Spoolman
 access is checked before connector lookup and again after the network read.

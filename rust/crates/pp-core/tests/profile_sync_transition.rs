@@ -151,12 +151,6 @@ impl Fixture {
     fn assert_source_and_ownership(&self, expected: &Value) {
         let actual: Value = serde_json::from_slice(&fs::read(&self.profile).unwrap()).unwrap();
         assert_eq!(actual, *expected);
-        assert!(
-            !self
-                .data
-                .join(pp_gateway::ownership::cutover::CUTOVER_FILE)
-                .exists()
-        );
     }
 
     fn database(&self) -> rusqlite::Connection {

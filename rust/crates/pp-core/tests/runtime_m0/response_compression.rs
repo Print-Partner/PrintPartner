@@ -3,7 +3,6 @@ use super::{assert_clean, bootstrap, launch, pid, temporary};
 use axum::http::{HeaderMap, StatusCode};
 use http_body_util::BodyExt;
 use pp_core::CoreRuntime;
-use pp_gateway::ownership::cutover::CUTOVER_FILE;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -212,10 +211,9 @@ async fn isolated(name: &str, rebuild: bool) -> Option<PathBuf> {
         stdout.contains("test result: ok. 1 passed;"),
         "{test} ran no tests"
     );
-    assert!(!data.join(CUTOVER_FILE).exists());
     println!(
         "{}",
-        json!({"child": test, "PP_DESKTOP_REBUILD": rebuild, "passed": 1, "cutover_file": false})
+        json!({"child": test, "PP_DESKTOP_REBUILD": rebuild, "passed": 1})
     );
     fs::remove_dir_all(data).unwrap();
     None
@@ -449,7 +447,6 @@ async fn compression_baseline(data: PathBuf, enabled: bool) {
     assert_eq!(refused, 8);
     assert_eq!(observed.len(), 44);
     assert_eq!(observed.iter().filter(|o| o.5.is_some()).count(), 24);
-    assert!(!data.join(CUTOVER_FILE).exists());
     let receipt = runtime.shutdown().await;
     assert_clean(&receipt, child);
     println!(

@@ -125,20 +125,18 @@ Only the server entry point allows environment-driven update checks. By coordina
   1. `WriterOwner::open_with_job_feature_admission` takes the data directory
      lease and makes the [ownership marker decision](storage.md#ownership-marker-decision),
      then opens the schema. A refused directory stops startup here, before
-     release verification, recovery or admission, and stays byte-for-byte
+     release verification or admission, and stays byte-for-byte
      unchanged.
   2. With `apps/ui/dist` installed, `pp_core::rust_release::snapshot_rust_only_release`
      checks the release identity, `replacement_frontend` and the community manifests;
      without it, `pp_core::rust_release::verify_rust_only_legacy_release` checks
      `frontend` instead. Neither measures Node or `node_modules` ([Docker image](docker.md#release-check-without-node)).
-  3. `cutover::recover` runs without an ownership index: it removes stray
-     cutover temporaries, and a cutover record refuses startup.
-  4. Source-sync admission writes or reuses `source-sync-admission.json`.
+  3. Source-sync admission writes or reuses `source-sync-admission.json`.
 
-  If step 2, 3 or 4 fails, the writer shuts down and releases the lease. The
+  If step 2 or 3 fails, the writer shuts down and releases the lease. The
   marker, and the schema it opened, stay: Rust owns the directory from step 1.
   The gateway then binds its usual loopback origin. The Node-backed start keeps
-  its order: release verification, the lease, recovery, admission, the child.
+  its order: release verification, the lease, admission, the child.
 - `rebuild_api::product_router` composes the read routers, the draft routers
   and the jobs router (including `/ws/jobs/{id}`) from that one owner, with the
   single-account auth policy. It passes the bundle's

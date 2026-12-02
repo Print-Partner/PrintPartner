@@ -109,7 +109,6 @@ async fn ticket_t_2_unready_node_routes_return_problem_json_and_keep_rust_surfac
         listener,
         assets.0.to_path_buf(),
         CompatHandle::unpublished(),
-        &crate::ownership::cutover::OperationOwners::node_only(),
     )
     .unwrap();
     let origin = gateway.origin().to_owned();
@@ -207,13 +206,7 @@ async fn ticket_t_2_status_refresh_unpublish_returns_problem_json() {
     let tcp = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
         .await
         .unwrap();
-    let mut gateway = super::Gateway::start(
-        tcp,
-        assets.0.to_path_buf(),
-        compat,
-        &crate::ownership::cutover::OperationOwners::node_only(),
-    )
-    .unwrap();
+    let mut gateway = super::Gateway::start(tcp, assets.0.to_path_buf(), compat).unwrap();
     let origin = gateway.origin().to_owned();
     let launch = gateway.take_launch_target().unwrap().into_url();
     let bootstrap = launch.strip_prefix(&origin).unwrap().to_owned();
@@ -286,13 +279,7 @@ async fn ticket_t_3_drain_gateway_drain_waits_for_inflight_forward() {
     let tcp = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
         .await
         .unwrap();
-    let mut gateway = super::Gateway::start(
-        tcp,
-        assets.0.to_path_buf(),
-        compat,
-        &crate::ownership::cutover::OperationOwners::node_only(),
-    )
-    .unwrap();
+    let mut gateway = super::Gateway::start(tcp, assets.0.to_path_buf(), compat).unwrap();
     let origin = gateway.origin().to_owned();
     let launch = gateway.take_launch_target().unwrap().into_url();
     let bootstrap = launch.strip_prefix(&origin).unwrap().to_owned();

@@ -8,13 +8,13 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 - Listener admission: loopback by default with an exact configured `Host`; explicit headless mode validates a literal-IP `Host` and matching browser `Origin`. Both modes check `Origin` on effects and use single-use 60-second bootstrap links that become a `pp_desktop_<port>` session cookie.
 - Serves `apps/web/dist` with gzip negotiation (`src/assets.rs`) and forwards admitted routes through `pp_compat::Endpoint`.
-- Answers a few routes itself: `/__desktop/bootstrap`, `/__desktop/rate-limit`, `/__runtime`, `POST /auth/logout`, and `/legal/summary` once that route is Rust-owned. It refuses `/mcp`.
+- Answers a few routes itself: `/__desktop/bootstrap`, `/__runtime`, and `POST /auth/logout`. It refuses `/mcp`.
 - Defines `RustStatus`, which `/__runtime` reports for a runtime started with `Gateway::start_rust_only`. `pp-core` owns the sender.
 - Closes a connection when a write stays pending because the peer accepts no bytes for 30 seconds (`stall::WRITE_STALL`). A peer that stops reading while socket buffers still have room is not detected. At shutdown, `text/event-stream` product responses stop counting toward the drain as soon as draining begins.
 - Serves each connection through `pp_net::http1::serve`: after the last response it shuts down the write side and drains unread request bytes for up to two seconds before it closes, so a client still sending an over-limit body gets the 413 instead of a reset (GRE-1264). An upgraded connection skips the linger and stays with its upgrade handler. A stopping gateway closes lingering connections at once.
 - Runs Moonraker status watchers from `pp_drivers::moonraker` and the request drain used at shutdown. With Node, watchers take hosts from Node's `/__desktop/moonraker-hosts` and the gateway answers cached statuses itself. In a Rust-only runtime they take hosts from the caller's `MoonrakerHosts` source, and an authenticated product route answers through `MoonrakerStatus`.
 - Runs on-demand Moonraker and PrusaLink reads for the Rust-only runtime's printer-host routes (`printer_host::HostReads`: connection test, print-file browse, camera list) through `pp_drivers::moonraker_driver` and `pp_drivers::prusalink`. Read-only; no upload or print start.
-- Temporary ownership code (`ownership`): which runtime owns each operation participant, and the cutover record that moves one from Node to Rust.
+- Temporary ownership code (`ownership`): Source Sync admission and the pre-cutover operation ownership manifest.
 
 ## Not responsible for
 
@@ -26,7 +26,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 | Item | What it does |
 | --- | --- |
-| `Gateway::start(listener, assets, compat, owners)` | Validates `operations.json` against `OperationOwners` and starts serving. |
+| `Gateway::start(listener, assets, compat)` | Validates `operations.json` and Source Sync admission, and starts serving. |
 | `Gateway::start_rust_only(listener, ui, product, status, hosts, sign_out)` | No Node child. `ServedUi::Legacy(root)` serves the old build from disk with its existing CSP and gzip negotiation. `ServedUi::Replacement(snapshot)` serves only the bytes release verification retained, without disk reads or gzip sibling lookup: an asset body shares the retained allocation, and each document is a copy templated with a fresh style nonce under `src/replacement-csp.txt` ([Content security policy](../../../docs/network-sharing.md#content-security-policy)). Release verification (`pp_core::rust_release::snapshot_rust_only_release`) already refuses a snapshot without `index.html` or with one over 1 MiB, before `pp-core` binds; gateway startup repeats that check for a snapshot built any other way. `product` builds Rust routes from a `MoonrakerStatus` lookup; `hosts` supplies the printer status source. `sign_out` is a `SignOut`, below. |
 | `Gateway::start_rust_only_with_network(listener, mode, ui, product, status, hosts)` | `mode` is a `RustOnlyMode`: explicit headless admission when `mode.network` is true, and `mode.sign_out` as below. `ui` is served as `start_rust_only` serves it. Preserves the real `ConnectInfo` peer and validates the browser-visible IP authority, including a published Docker port. Bootstrap admission remains required; `pp-core` keeps the product's account-login guards. `/mcp` and `/api/v1/mcp` go to the product's API-key guard, and only on those two paths may an unsafe request omit Origin. See [Docker admission](../../../docs/docker.md#run). |
 | `AssetSnapshot`, `REPLACEMENT_DOCUMENT`, `MAX_REPLACEMENT_DOCUMENT_BYTES` | Immutable verified replacement UI byte map (`Arc<BTreeMap<String, Arc<[u8]>>>`), `"index.html"`, and its 1 MiB size ceiling enforced by both `pp_core::rust_release` and gateway startup. |
@@ -37,7 +37,6 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `MUTATION_DRAIN` | 5-second bound for in-flight mutations at shutdown. |
 | `ownership` | Source Sync admission: `admit_bundled_source_sync`, `boot_bundled_source_sync`, `Owner`, `AdmissionError`. |
 | `ownership::manifest` | `admit_bundled_manifest` builds the `OwnershipIndex` (`lookup`, `resources_for`, `admit_rollback`). |
-| `ownership::cutover` | `recover`, `plan`, `CutoverPlan::commit`, `append_evidence`, `OperationOwners::owner_of`. |
 | `ownership::resources`, `ownership::live_formats` | Table and file resource sets per operation, and the data formats each side can read. |
 
 ### Bundled manifests
@@ -57,15 +56,15 @@ python3 rust/scripts/gateway-operations.py fixtures/http/routes-inventory.json -
 
 - Accepts TCP on the caller's listener: loopback by default, or an explicit headless IP listener through `start_rust_only_with_network`. Spawns Tokio tasks on the caller's runtime.
 - Forwards requests over the Node child's Unix socket. Moonraker watchers open connections to configured printers.
-- Writes in the data directory: `source-sync-admission.json`, `operation-cutover.json`, and `operation-cutover-evidence.jsonl`.
-- Embeds `web/apps/server/src/data/source-sync-ownership.json`, `node-fenced-participants.json`, and root `LICENSE-SUMMARY.md` at compile time.
+- Writes in the data directory: `source-sync-admission.json`.
+- Embeds `web/apps/server/src/data/source-sync-ownership.json` at compile time.
 - Reads no environment variables. Cargo features: none.
 
 ## Tests
 
-- Unit tests in `src/lib.rs`, `src/ticket_t_2.rs`, `src/ticket_t_3.rs`, `src/ticket_t_11.rs`, and `src/ticket_t_4_watcher_proof.rs` (Rust-only watchers against recorded Moonraker bodies). They borrow scratch and cleanup helpers from `pp-storage/tests/common/`.
+- Unit tests in `src/lib.rs`, `src/ticket_t_2.rs`, `src/ticket_t_11.rs`, and `src/ticket_t_4_watcher_proof.rs` (Rust-only watchers against recorded Moonraker bodies). They borrow scratch and cleanup helpers from `pp-storage/tests/common/`.
 - `tests/ticket_t_19.rs` (bootstrap links, logout) and `tests/ticket_t_68.rs` (`Host` and `Origin` rejections).
-- `tests/ticket_t_7_ownership*.rs`, `ticket_t_7_operation_resources.rs`, and `ticket_t_7_live_formats.rs` cover the manifests; `src/ownership/cutover.rs` retains unit tests until `ownership::cutover` retires.
+- `tests/ticket_t_7_ownership*.rs`, `ticket_t_7_operation_resources.rs`, and `ticket_t_7_live_formats.rs` cover the manifests.
 
 ```sh
 cargo nextest run --manifest-path rust/Cargo.toml -p pp-gateway

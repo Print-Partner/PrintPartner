@@ -10,13 +10,7 @@ use std::path::PathBuf;
 
 async fn gateway() -> Gateway {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    Gateway::start(
-        listener,
-        PathBuf::new(),
-        CompatHandle::unpublished(),
-        &pp_gateway::ownership::cutover::OperationOwners::node_only(),
-    )
-    .unwrap()
+    Gateway::start(listener, PathBuf::new(), CompatHandle::unpublished()).unwrap()
 }
 
 async fn exchange(origin: &str, request: Builder) -> (StatusCode, HeaderMap, Vec<u8>) {

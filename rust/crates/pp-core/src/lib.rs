@@ -5,7 +5,6 @@ pub mod production;
 
 use anyhow::{Context, Result, bail};
 use pp_compat::{Bundle, CompatHandle, MeasuredBundle, SpawnSpec, Supervisor};
-use pp_gateway::ownership::cutover;
 use pp_gateway::{Gateway, LaunchTarget};
 use pp_storage::lease::StorageLease;
 use serde::Serialize;
@@ -430,12 +429,6 @@ async fn start_resources(
     }
     let account_pin =
         pp_compat::DesktopAccountPin::capture(owner.data_dir(), desktop_rebuild.enabled())?;
-    let (owners, boot) = cutover::recover(owner.data_dir(), None)
-        .map_err(|error| anyhow::anyhow!("Operation cutover recovery failed: {error:?}"))?;
-    if !boot.evidence_saved {
-        eprintln!("cutover_evidence_unsaved");
-        tracing::warn!("cutover_evidence_unsaved");
-    }
     pp_gateway::ownership::boot_bundled_source_sync(owner.data_dir())
         .map_err(|error| anyhow::anyhow!("Source Sync ownership admission failed: {error}"))?;
     let (listener, origin_change) = bind_origin(&owner).await?;
@@ -495,7 +488,7 @@ async fn start_resources(
         return Err(error);
     }
     let compat = supervisor.handle.clone();
-    let gateway = match Gateway::start(listener, assets, compat.clone(), &owners) {
+    let gateway = match Gateway::start(listener, assets, compat.clone()) {
         Ok(gateway) => gateway,
         Err(error) => {
             if supervisor.shutdown().await.is_ok() {
@@ -556,7 +549,7 @@ fn prepare_data_dir(data_dir: &Path) -> Result<PathBuf> {
 /// gateway answers admitted requests from the `pp-api` routers. A stopped
 /// import that holds the import's stage or report is refused before anything
 /// touches the folder (`first_run::admit_folder`). The marker decision runs
-/// next; release verification, cutover recovery and source-sync admission run
+/// next; release verification and source-sync admission run
 /// only on an accepted directory (`rust_startup::admit`).
 /// `server_updates` is set only for the headless `pp-server`: it checks for
 /// server updates, and sign-out keeps it serving. The desktop launcher does

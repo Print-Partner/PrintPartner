@@ -18,7 +18,6 @@ async fn started(product: Option<axum::Router>) -> (Gateway, String, Scratch) {
         listener,
         root.to_path_buf(),
         CompatHandle::unpublished(),
-        &OperationOwners::node_only(),
         product,
     )
     .unwrap();

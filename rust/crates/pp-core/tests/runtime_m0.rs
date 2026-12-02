@@ -15,9 +15,6 @@ use std::{
 // during the hash.
 const RESPAWN_READY_FUSE: Duration = Duration::from_secs(50);
 
-#[path = "runtime_m0/drain.rs"]
-mod drain;
-
 #[path = "runtime_m0/launcher_start.rs"]
 mod launcher_start;
 

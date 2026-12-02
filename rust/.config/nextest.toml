@@ -24,10 +24,6 @@ test-group = "process-heavy"
 filter = 'none()'
 retries = 1
 
-[[profile.default.overrides]]
-filter = 'binary(=process_group_drain) & test(=scratch_root_is_empty_after_drain_tests)'
-threads-required = "num-test-threads"
-
 # Its 60s verification budget assumes an idle runner; see the budget comment in ticket_t_2.rs.
 [[profile.default.overrides]]
 filter = 'package(=pp-compat) & test(=ticket_t_2::ticket_t_3_drain_measured_release_startup_parent_death)'

@@ -60,7 +60,7 @@ mkdir -p "$HOME/.cache/pp-tmp" && chmod 700 "$HOME/.cache/pp-tmp"
 export TMPDIR="$HOME/.cache/pp-tmp"
 ```
 
-- **Missing desktop manifest at compile time.** [pp-compat/build.rs](crates/pp-compat/build.rs) and [pp-core/build.rs](crates/pp-core/build.rs) embed `PP_DESKTOP_RELEASE_MANIFEST`, defaulting to gitignored `rust/bundle-manifest.json`, and abort the build with `Generate the measured desktop manifest before building Rust` when neither exists. For `cargo clippy`, `cargo check`, or unit tests that do not launch Node or verify release bytes, export `PP_DESKTOP_RELEASE_MANIFEST` pointing to a temporary file containing `{}` and delete that file afterward. Runtime tests such as `pp-core`'s `runtime_m0` and `incompatible_storage` need the real manifest from `just ci --only web-assets` and `PP_TEST_NODE` pointing to the measured `node` binary ([Run a job locally](../docs/development/ci.md#run-a-job-locally)).
+- **Missing desktop manifest at compile time.** [pp-compat/build.rs](crates/pp-compat/build.rs) and [pp-core/build.rs](crates/pp-core/build.rs) embed `PP_DESKTOP_RELEASE_MANIFEST`, defaulting to gitignored `rust/bundle-manifest.json`, and abort the build with `Generate the measured desktop manifest before building Rust` when neither exists. For `cargo clippy`, `cargo check`, or unit tests that do not launch Node or verify release bytes, export `PP_DESKTOP_RELEASE_MANIFEST` pointing to a temporary file containing `{}` and delete that file afterward. Runtime tests such as `pp-core`'s `runtime_m0` need the real manifest from `just ci --only web-assets` and `PP_TEST_NODE` pointing to the measured `node` binary ([Run a job locally](../docs/development/ci.md#run-a-job-locally)).
 
 ## Guardrails
 

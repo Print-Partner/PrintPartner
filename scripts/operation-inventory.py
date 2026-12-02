@@ -94,8 +94,7 @@ def build_entries(operations, manifest):
         entries[f"{kind}:{name}"] = {"id": f"{kind}:{name}", "kind": kind, "name": name, **fields}
 
     def operation_of(route):
-        # Fastify answers HEAD with the GET handler, so HEAD inherits the GET claim
-        # (rust/crates/pp-gateway/src/ownership/manifest.rs).
+        # Fastify answers HEAD with the GET handler, so HEAD inherits the GET claim.
         own = member_of.get(f"http.{route['method']} {route['path']}")
         if own is None and route["method"] == "HEAD":
             own = member_of.get(f"http.GET {route['path']}")

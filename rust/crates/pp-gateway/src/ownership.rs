@@ -11,10 +11,6 @@
 //! bundled manifest again in memory. The Node process admits that file before
 //! HTTP handlers, MCP `start_sync`, job execution, and watcher timers.
 
-pub mod live_formats;
-pub mod manifest;
-pub mod resources;
-
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -109,9 +105,6 @@ pub enum AdmissionError {
     ResourceSetMismatch {
         id: String,
     },
-    UnresolvedResources {
-        operation: String,
-    },
     UnknownLiveFormat {
         value: String,
     },
@@ -129,16 +122,7 @@ pub enum AdmissionError {
     IncompatibleRollback {
         operation: String,
     },
-    IncompatibleLiveFormat {
-        operation: String,
-        format: String,
-        node_reads: u32,
-        rust_writes: Option<u32>,
-    },
     DuplicateParticipant {
-        id: String,
-    },
-    UnknownParticipant {
         id: String,
     },
     ParticipantSetMismatch {
@@ -154,9 +138,6 @@ pub enum AdmissionError {
 impl std::fmt::Display for AdmissionError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnresolvedResources { operation } => {
-                write!(formatter, "unresolved resources for {operation}")
-            }
             Self::Malformed(detail) => write!(formatter, "malformed ownership manifest: {detail}"),
             Self::UnknownOwner { value } => {
                 write!(formatter, "unknown owner {value}")
@@ -206,26 +187,8 @@ impl std::fmt::Display for AdmissionError {
                     "incompatible live-format rollback for {operation}"
                 )
             }
-            Self::IncompatibleLiveFormat {
-                operation,
-                format,
-                node_reads,
-                rust_writes,
-            } => match rust_writes {
-                Some(written) => write!(
-                    formatter,
-                    "rollback of {operation} refused: Rust writes {format} {written}, Node reads up to {node_reads}"
-                ),
-                None => write!(
-                    formatter,
-                    "rollback of {operation} refused: Rust writer for {format} is undeclared"
-                ),
-            },
             Self::DuplicateParticipant { id } => {
                 write!(formatter, "duplicate participant {id}")
-            }
-            Self::UnknownParticipant { id } => {
-                write!(formatter, "unknown participant {id} has no owner")
             }
             Self::ParticipantSetMismatch {
                 missing,

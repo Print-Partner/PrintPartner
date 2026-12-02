@@ -14,7 +14,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 - Serves each connection through `pp_net::http1::serve`: after the last response it shuts down the write side and drains unread request bytes for up to two seconds before it closes, so a client still sending an over-limit body gets the 413 instead of a reset (GRE-1264). An upgraded connection skips the linger and stays with its upgrade handler. A stopping gateway closes lingering connections at once.
 - Runs Moonraker status watchers from `pp_drivers::moonraker` and the request drain used at shutdown. With Node, watchers take hosts from Node's `/__desktop/moonraker-hosts` and the gateway answers cached statuses itself. In a Rust-only runtime they take hosts from the caller's `MoonrakerHosts` source, and an authenticated product route answers through `MoonrakerStatus`.
 - Runs on-demand Moonraker and PrusaLink reads for the Rust-only runtime's printer-host routes (`printer_host::HostReads`: connection test, print-file browse, camera list) through `pp_drivers::moonraker_driver` and `pp_drivers::prusalink`. Read-only; no upload or print start.
-- Temporary ownership code (`ownership`): Source Sync admission and the pre-cutover operation ownership manifest.
+- Temporary ownership code (`ownership`): Source Sync admission.
 
 ## Not responsible for
 
@@ -36,15 +36,13 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `printer_host::HostReads` | `new()` (8 s deadline, 2 MiB replies), `test`, `browse`, `cameras` for one `HostTarget` (`Moonraker { base_url, api_key }` or `PrusaLink { base_url, username, password, storage }`); JSON values in Node's shapes. Read-only. |
 | `MUTATION_DRAIN` | 5-second bound for in-flight mutations at shutdown. |
 | `ownership` | Source Sync admission: `admit_bundled_source_sync`, `boot_bundled_source_sync`, `Owner`, `AdmissionError`. |
-| `ownership::manifest` | `admit_bundled_manifest` builds the `OwnershipIndex` (`lookup`, `resources_for`, `admit_rollback`). |
-| `ownership::resources`, `ownership::live_formats` | Table and file resource sets per operation, and the data formats each side can read. |
 
 ### Bundled manifests
 
-Both JSON files are compiled in with `include_str!`. Do not edit them by hand.
+`operations.json` is compiled in with `include_str!`. Do not edit these manifests by hand.
 
 - `operations.json`: the HTTP route registry. Each route has `owner` (`compat`), `effect`, and `operation`; `denied` lists refused routes. `rust/scripts/gateway-operations.py` writes it from `fixtures/http/routes-inventory.json`, which `rust/scripts/inspect-node-routes.mjs` produces from the built Node server. The pp-core test `ticket_t_7_ownership_http_registry_matches_fastify_union` runs the script with `--check`.
-- `ownership-manifest.json` (schema `pp-ownership-manifest-v2`): `operations`, `node_participants`, `resources`, and `live_formats`. `admit_bundled_manifest` admits it, `tests/ticket_t_7_*.rs` check it, and `web/apps/server/src/assistant/operation-resources.test.ts` checks its resource sets against Node. The repo has no generator script for it.
+- `ownership-manifest.json` (schema `pp-ownership-manifest-v2`): `operations`, `node_participants`, `resources`, and `live_formats`. No longer compiled into `pp-gateway` (reviewed resource sets are archived in `docs/history/reviewed-operation-resources.md`); `scripts/operation-inventory.py`, `scripts/archive-reviewed-resources.py`, and `web/apps/server/src/assistant/operation-resources.test.ts` still read it until it retires.
 - `scripts/operation-inventory.py` reads both to write `docs/parity/operation-inventory.md`.
 
 ```sh

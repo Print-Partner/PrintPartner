@@ -415,13 +415,11 @@ and a disposable Accepted Plan. It does not switch compatibility ownership
 or open a slicer. The [recovery inventory](recovery-transitions.md#other-durable-work-and-app-handoffs)
 lists the separate export groups that still need proof.
 
-Run the launcher and compatibility checks with:
+Run the launcher check with:
 
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml \
-  -p pp-core --test direct_export_transition \
-  -p pp-gateway --test ticket_t_3_drain_cutover \
-  -E 'binary(direct_export_transition) | test(ticket_t_58_three_mf_direct_cutover)'
+  -p pp-core --test direct_export_transition
 ```
 
 #### Local slicer handoff

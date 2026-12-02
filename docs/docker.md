@@ -31,7 +31,7 @@ The runtime stage has no Node, npm, npx, Python, GUI or slicer. `scripts/docker-
 
 ### Release check without Node
 
-A Rust-only start checks the release without Node. When `web/apps/ui/dist` is installed, `pp-core` calls `pp_compat::snapshot_rust_only_release`, which checks the `replacement_frontend` inventory and keeps the verified bytes for serving. When it is absent, as in an image built before GRE-1387, `pp-core` calls `pp_compat::verify_rust_only_legacy_release`, which checks the `frontend` inventory instead, and writes `Replacement UI bundle absent` to stderr once the data directory is admitted. A refused start writes only its refusal. Both check:
+A Rust-only start checks the release without Node. When `web/apps/ui/dist` is installed, `pp-core` calls `pp_core::rust_release::snapshot_rust_only_release`, which checks the `replacement_frontend` inventory and keeps the verified bytes for serving. When it is absent, as in an image built before GRE-1387, `pp-core` calls `pp_core::rust_release::verify_rust_only_legacy_release`, which checks the `frontend` inventory instead, and writes `Replacement UI bundle absent` to stderr once the data directory is admitted. A refused start writes only its refusal. Both check:
 
 - The runtime version and commit match the manifest embedded in the binary.
 - The selected frontend's file list and digests match exactly. The replacement inventory must include `index.html`, at most 1 MiB.

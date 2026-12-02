@@ -35,6 +35,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `RuntimeStatus`, `StatusReceiver`, `RustStatus` | What `CoreHandle::subscribe` returns: the Node child's `CoreStatus`, or the Rust-only runtime's `RustStatus` (no child `generation` or `pid`). |
 | `CoreHandle` | Clonable adapter handle: preferences and desktop settings, `suspend_monitoring`/`resume_monitoring`, `browser_launch_target`, `subscribe`, `compat_status`, `recover_compat`, `track_shutdown_work`. |
 | `ShutdownReceipt`, `ShutdownGate`, `TrackedShutdownWork` | Shutdown evidence (`complete()`) and work that must finish before stop. |
+| `rust_release` | Rust-only release verification: `snapshot_rust_only_release` (verifies identity, exact `replacement_frontend` inventory with `index.html` at most 1 MiB, and community manifests), `verify_rust_only_release`, `verify_rust_only_legacy_release` (verifies `frontend` when replacement assets are absent), `release_measures_replacement`, and re-exported snapshot types from `pp-gateway`. |
 | `DesktopRebuild` | `from_env` reads the runtime switch once at start. |
 | `BrowserPreference(s)`, `Theme`, `PrinterPollInterval`, `DesktopSetting(s)`, `OriginChange` | Preference and settings types. |
 | Re-exports | `pp_compat` drain helpers, `redact`, `CoreLog`, log readers; `pp_gateway::MUTATION_DRAIN`. |
@@ -58,6 +59,7 @@ Binary `pp-perf-capture` (`src/bin/pp-perf-capture.rs`, Linux only): `--kind --n
 - Env: `PP_DESKTOP_REBUILD` turns the rebuild on only when it is exactly `1` or `true` and the crate is built with `desktop_rebuild`. `layout` reads `PP_PORTABLE_DIR`, `APPDATA`, `LOCALAPPDATA`, and `XDG_*_HOME`. Desktop settings pass `PP_EXCHANGE_DIR`, `PP_COMPOSE_FILE`, and other paths to the Node child.
 - With the rebuild on: admits `ownership-manifest.json`, and `review_observations` makes outbound HTTP checked by `pp_net::outbound`, and `spoolman` makes Spoolman GETs through `pp_net::outbound::HttpGuard`.
 - Cargo feature `desktop_rebuild` (default on; `--no-default-features` builds the Node-only path): enables the gated modules, the optional `pp-api`, `pp-source`, `pp-net`, `reqwest`, and `axum` dependencies, and `desktop_rebuild` in `pp-compat`, `pp-storage`, `pp-source`, and `pp-api`. See [Desktop rebuild flag](../../../docs/desktop-rebuild.md).
+- `build.rs` copies the bundle manifest (`PP_DESKTOP_RELEASE_MANIFEST`, else `rust/bundle-manifest.json`) into `OUT_DIR` for `rust_release`. A missing file aborts the build; a change to the file or environment variable triggers a rebuild.
 
 ## Tests
 
@@ -76,7 +78,7 @@ aborted future and reopened writer model an interrupted attempt; this is not a
 whole-process power-loss test. Other job kinds, route/worker cutover and final
 parent receipts remain in the GRE-409 follow-ups.
 
-- Unit tests in `src/` (`origin_tests.rs`, `review_observations_tests.rs`, `rust_startup/tests.rs` (Rust-only startup order on pp-testkit installations, feature only), `preferences/tests.rs`, `desktop_settings/tests.rs`, and others).
+- Unit tests in `src/` (`origin_tests.rs`, `review_observations_tests.rs`, `rust_release.rs`, `rust_startup/tests.rs` (Rust-only startup order on pp-testkit installations, feature only), `preferences/tests.rs`, `desktop_settings/tests.rs`, and others).
 - Lifecycle: `runtime_m0.rs` (with `runtime_m0/`), `single_owner.rs`, `process_group_drain.rs`, `shutdown_gate_wait_idle.rs`, `source_sync_process_admission.rs`, `app_launch_capture.rs`.
 - Feature-only: `production_geometry.rs`, `profile_interpreter*.rs`, `source_acquisition_*.rs`, `source_import_*.rs`, and `rebuild_*_http.rs` (empty stubs without the feature).
 - Fixtures: `tests/fixtures/drain_child.rs` (compiled with `RUSTC`), `tests/fixtures/profile-parser/node-capture.json`, `tests/support/scratch.rs`, `tests/support/process.rs` (kill, stop and resume by PID: Unix signals, or `TerminateProcess`, `NtSuspendProcess` and `NtResumeProcess` on Windows), `tests/support/process_tree.rs` (descendants from `/proc`, `ps` or a Windows ToolHelp snapshot) and `src/tests.rs` (unit-test links, special entries, file access and self-termination per platform).

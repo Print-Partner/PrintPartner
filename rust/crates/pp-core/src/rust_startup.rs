@@ -3,7 +3,7 @@
 //! [`admit`] opens the storage writer, which takes the directory lease and
 //! applies the marker decision (`pp_storage::ownership_marker`) before any
 //! schema write. Only an accepted directory reaches the release check
-//! (`pp_compat::snapshot_rust_only_release` or legacy verification), then
+//! (`crate::rust_release::snapshot_rust_only_release` or legacy verification), then
 //! `cutover::recover` and source-sync admission. A refused directory sees none
 //! of the three and stays as it
 //! was. A failure after the marker decision shuts the writer down, which

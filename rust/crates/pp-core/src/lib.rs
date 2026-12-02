@@ -28,6 +28,7 @@ pub mod perf_launch;
 pub mod perf_seed;
 mod preferences;
 mod rebuild;
+pub mod rust_release;
 #[cfg(feature = "desktop_rebuild")]
 mod rust_startup;
 mod state_file;
@@ -602,12 +603,12 @@ async fn start_rust_resources(
         // measured: the frontend and the community manifests.
         move || {
             let snapshot = if replacement_present {
-                Some(pp_compat::snapshot_rust_only_release(
+                Some(rust_release::snapshot_rust_only_release(
                     &bundle,
                     &verified_assets,
                 )?)
             } else {
-                pp_compat::verify_rust_only_legacy_release(&bundle, &verified_assets)?;
+                rust_release::verify_rust_only_legacy_release(&bundle, &verified_assets)?;
                 None
             };
             Ok((bundle, snapshot))

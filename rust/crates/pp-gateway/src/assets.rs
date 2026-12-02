@@ -5,11 +5,21 @@ use axum::{
 };
 use http_body::Body as _;
 use std::{
+    collections::BTreeMap,
     num::NonZeroU16,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
+
+/// Immutable file bytes retained by release verification.
+pub type AssetSnapshot = Arc<BTreeMap<String, Arc<[u8]>>>;
+/// The replacement document every client path serves.
+pub const REPLACEMENT_DOCUMENT: &str = "index.html";
+/// The gateway copies the replacement document once per request to add its
+/// style nonce, so a larger one refuses startup. The built one is under 1 KiB.
+pub const MAX_REPLACEMENT_DOCUMENT_BYTES: usize = 1 << 20;
 
 enum IdentityPreference {
     Fallback,
@@ -142,16 +152,16 @@ const REPLACEMENT_POLICY: &str = include_str!("replacement-csp.txt");
 const NONCE_META_NAME: &str = "pp-style-nonce";
 impl super::ServedUi {
     /// Refuse a replacement snapshot whose document no request could serve.
-    /// `pp_compat::snapshot_rust_only_release` already refuses one during
-    /// release verification, before `pp-core` binds; this repeats the check for
-    /// a snapshot built any other way.
+    /// `pp_core::rust_release::snapshot_rust_only_release` already refuses one
+    /// during release verification, before `pp-core` binds; this repeats the
+    /// check for a snapshot built any other way.
     pub(super) fn check_document(&self) -> anyhow::Result<()> {
         if let Self::Replacement(files) = self {
             let document = files
-                .get(pp_compat::REPLACEMENT_DOCUMENT)
+                .get(REPLACEMENT_DOCUMENT)
                 .context("Replacement UI has no index.html")?;
             anyhow::ensure!(
-                document.len() <= pp_compat::MAX_REPLACEMENT_DOCUMENT_BYTES,
+                document.len() <= MAX_REPLACEMENT_DOCUMENT_BYTES,
                 "Replacement UI index.html exceeds 1 MiB"
             );
         }
@@ -357,7 +367,7 @@ fn unacceptable_encoding(method: &Method) -> Response<Body> {
 }
 
 fn serve_snapshot(
-    files: &pp_compat::AssetSnapshot,
+    files: &AssetSnapshot,
     relative: &str,
     document: bool,
     (policy, authority): (&super::ServedUi, &str),
@@ -375,7 +385,7 @@ fn serve_snapshot(
             return unacceptable_encoding(method);
         }
         // Shares the retained allocation; the verified bytes are never copied.
-        Bytes::from_owner(std::sync::Arc::clone(bytes))
+        Bytes::from_owner(Arc::clone(bytes))
     };
     let length = bytes.len() as u64;
     let body = if *method == Method::HEAD {

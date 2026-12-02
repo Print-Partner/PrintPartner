@@ -3,7 +3,6 @@ use axum::http::StatusCode;
 use fs2::FileExt;
 use pp_compat::CompatExit;
 use pp_core::{CoreRuntime, CoreStatus, MUTATION_DRAIN, ShutdownReceipt};
-use pp_gateway::ownership::cutover::CUTOVER_FILE;
 use serde_json::json;
 use std::{fs, path::PathBuf, time::Duration};
 
@@ -39,7 +38,6 @@ async fn isolated_case_for(name: &str, rebuild: bool, limit: Duration) -> Option
     );
     assert!(stdout.contains("1 passed"), "child ran no tests");
     if name.contains("timeout") {
-        assert!(!data.join(CUTOVER_FILE).exists());
         let runtime = super::started(CoreRuntime::start(launch(data.clone())).await, &data);
         let receipt = runtime.shutdown().await;
         assert!(receipt.complete(), "{receipt:?}");
@@ -163,7 +161,6 @@ async fn tracked_timeout(data: PathBuf) {
     assert!(pp_core::process_group_absent(child));
     assert!(handle.track_shutdown_work().is_err());
     assert!(work.cancellation().is_cancelled());
-    assert!(!data.join(CUTOVER_FILE).exists());
     let lock = fs::File::open(data.join("printpartner.lock")).unwrap();
     assert!(lock.try_lock_exclusive().is_err());
     let error = CoreRuntime::start(launch(data.clone()))

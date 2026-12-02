@@ -1,7 +1,7 @@
 //! Startup for a Rust-only gateway, with an optional explicit network listener.
 use super::{
-    Gateway, GatewayState, MoonrakerHosts, MoonrakerStatus, OperationOwners, RustOnlyMode,
-    RustStatus, ServedUi, SignOut,
+    Gateway, GatewayState, MoonrakerHosts, MoonrakerStatus, RustOnlyMode, RustStatus, ServedUi,
+    SignOut,
 };
 use anyhow::Result;
 use pp_compat::CompatHandle;
@@ -57,7 +57,6 @@ impl Gateway {
             listener,
             ui,
             CompatHandle::unpublished(),
-            &OperationOwners::node_only(),
             Some(Box::new(product)),
             Some((status, hosts, mode)),
         )

@@ -444,7 +444,7 @@ async fn ticket_t_12_hostile_lock_is_refused_before_supervised_node_startup() {
 }
 
 /// The Node-backed path refuses a Rust-marked directory, valid marker or not,
-/// after taking the lease and before cutover recovery, Source Sync admission or
+/// after taking the lease and before Source Sync admission or
 /// the Node child. Nothing in the directory changes.
 #[tokio::test]
 async fn rust_marked_directory_is_refused_before_supervised_node_startup() {

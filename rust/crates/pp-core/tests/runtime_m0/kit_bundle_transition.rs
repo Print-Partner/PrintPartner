@@ -65,11 +65,6 @@ async fn kit_bundle_boundary_in_child() {
     } else {
         prove_node_publication(&data).await;
     }
-    assert!(
-        !data
-            .join(pp_gateway::ownership::cutover::CUTOVER_FILE)
-            .exists()
-    );
 }
 
 async fn prove_node_publication(data: &Path) {

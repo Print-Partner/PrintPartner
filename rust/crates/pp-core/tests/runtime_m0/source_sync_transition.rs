@@ -25,7 +25,6 @@ async fn ticket_t_28_recovery_source_sync_aliases_keep_one_rust_owner() {
 async fn source_sync_boundary_in_child() {
     let data = proof_data();
     let mut receipts = Vec::new();
-    let cutover = data.join(pp_gateway::ownership::cutover::CUTOVER_FILE);
     for (start, sources) in [(1, [9_000_001, 9_000_002]), (2, [9_000_003, 9_000_004])] {
         let (runtime, http) = RustOnly::open(&data, start).await;
         let prior = ids_of(&receipts);
@@ -46,7 +45,6 @@ async fn source_sync_boundary_in_child() {
             "each enqueue has its own job"
         );
         assert_eq!(http.job_ids().await, expected);
-        assert!(!cutover.exists());
         shut_down(runtime).await;
     }
 }

@@ -128,11 +128,6 @@ async fn revoked_session_in_child() {
     assert!(waiting_item["upload_job_id"].is_null());
     shut_down(runtime).await;
     assert_reconciled(&data, &job, &saved);
-    assert!(
-        !data
-            .join(pp_gateway::ownership::cutover::CUTOVER_FILE)
-            .exists()
-    );
     assert_eq!(printer.received(), 1, "never replay or start a print");
     assert_eq!(printer.accepted(), 1);
 }

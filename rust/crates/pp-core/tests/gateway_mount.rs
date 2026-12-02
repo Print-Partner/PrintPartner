@@ -90,7 +90,6 @@ mod with_feature {
                 listener,
                 assets,
                 pp_compat::CompatHandle::unpublished(),
-                &pp_gateway::ownership::cutover::OperationOwners::node_only(),
                 Some(product),
             )
             .unwrap();

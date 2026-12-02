@@ -517,7 +517,7 @@ switch on, and only a directory that carries the durable ownership marker
 `.pp-rust-owned.json` or is empty, in which case it writes the marker before
 any schema. It refuses a non-empty unmarked directory unchanged. The Node-backed
 runtime refuses any marked directory. Rust-only startup makes this decision
-before release verification, cutover recovery and source-sync admission, so a
+before release verification and source-sync admission, so a
 refused directory sees none of them. See [Storage](storage.md#ownership-marker-decision).
 Opening a marked directory with the rebuild build can migrate data even though
 the runtime switch is process-local. Turning the switch off is not a downgrade. Preflight

@@ -73,13 +73,9 @@ impl Fixture {
                 )
                 .unwrap()
             }
-            Runtime::NodeBacked => Gateway::start(
-                listener,
-                root,
-                CompatHandle::unpublished(),
-                &OperationOwners::node_only(),
-            )
-            .unwrap(),
+            Runtime::NodeBacked => {
+                Gateway::start(listener, root, CompatHandle::unpublished()).unwrap()
+            }
         };
         let cookie = gateway.test_session().await;
         Self {

@@ -11,7 +11,6 @@
 //! bundled manifest again in memory. The Node process admits that file before
 //! HTTP handlers, MCP `start_sync`, job execution, and watcher timers.
 
-pub mod cutover;
 pub mod live_formats;
 pub mod manifest;
 pub mod resources;

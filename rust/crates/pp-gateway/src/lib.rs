@@ -32,11 +32,8 @@ mod assets;
 pub use assets::{AssetSnapshot, MAX_REPLACEMENT_DOCUMENT_BYTES, REPLACEMENT_DOCUMENT};
 pub mod ownership;
 pub mod printer_host;
-mod rate_limit;
 mod rust_only;
 mod stall;
-
-use ownership::{Owner, cutover::OperationOwners};
 
 /// The web UI build the gateway serves, and the Content-Security-Policy every
 /// asset response carries. Only a Rust-only runtime serves the replacement UI
@@ -198,12 +195,7 @@ struct Operation {
     path: String,
     #[serde(rename = "owner")]
     registry_owner: String,
-    #[serde(skip, default = "node_owner")]
-    owner: Owner,
     effect: EffectClass,
-}
-fn node_owner() -> Owner {
-    Owner::Node
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -316,7 +308,6 @@ struct GatewayState {
     /// `ServedUi::Replacement` only on a Rust-only runtime.
     served_ui: ServedUi,
     compat: CompatHandle,
-    rate_limits: Option<tokio::sync::Mutex<rate_limit::Budgets>>,
     access: Arc<Mutex<Sessions>>,
     routes: Vec<Operation>,
     denied: Vec<DeniedOperation>,
@@ -359,13 +350,8 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    pub fn start(
-        listener: TcpListener,
-        assets: PathBuf,
-        compat: CompatHandle,
-        owners: &OperationOwners,
-    ) -> Result<Self> {
-        Self::start_with_product(listener, assets, compat, owners, None)
+    pub fn start(listener: TcpListener, assets: PathBuf, compat: CompatHandle) -> Result<Self> {
+        Self::start_with_product(listener, assets, compat, None)
     }
 
     /// Start with routes `pp-core` composed from `pp-api`, kept as a sibling
@@ -376,25 +362,16 @@ impl Gateway {
         listener: TcpListener,
         assets: PathBuf,
         compat: CompatHandle,
-        owners: &OperationOwners,
         product: Option<axum::Router>,
     ) -> Result<Self> {
         let product = product.map(|routes| Box::new(move |_| routes) as ProductRoutes);
-        Self::start_inner(
-            listener,
-            ServedUi::Legacy(assets),
-            compat,
-            owners,
-            product,
-            None,
-        )
+        Self::start_inner(listener, ServedUi::Legacy(assets), compat, product, None)
     }
 
     fn start_inner(
         listener: TcpListener,
         served_ui: ServedUi,
         compat: CompatHandle,
-        owners: &OperationOwners,
         product: Option<ProductRoutes>,
         rust_only: Option<(
             tokio::sync::watch::Receiver<RustStatus>,
@@ -433,23 +410,12 @@ impl Gateway {
         let origin = format!("http://{host}");
         let mut manifest: Manifest = serde_json::from_str(include_str!("../operations.json"))?;
         let mut seen = HashSet::new();
-        for route in &mut manifest.routes {
+        for route in &manifest.routes {
             anyhow::ensure!(
                 route.registry_owner == "compat"
                     && route.path.starts_with('/')
                     && seen.insert(format!("http.{} {}", route.method, route.path)),
                 "Invalid operation ownership manifest"
-            );
-            route.owner = owners.owner_of(&format!("http.{} {}", route.method, route.path));
-        }
-        ownership::cutover::admit_bundled_node_fences()
-            .map_err(|error| anyhow::anyhow!("Node fence admission failed: {error}"))?;
-        for participant in owners.rust_participants() {
-            anyhow::ensure!(
-                seen.contains(participant)
-                    || (!participant.starts_with("http.")
-                        && ownership::cutover::node_fences(participant)),
-                "Rust-owned participant {participant} is not a registered route"
             );
         }
         // The desktop lease data directory already holds the persistent receipt.
@@ -490,8 +456,6 @@ impl Gateway {
             cookie_name: format!("pp_desktop_{}", address.port()),
             served_ui,
             compat,
-            rate_limits: (owners.owner_of("http.GET /legal/summary") == Owner::Rust)
-                .then(|| tokio::sync::Mutex::new(rate_limit::Budgets::default())),
             access: Arc::new(Mutex::new(sessions)),
             routes: manifest.routes,
             denied: manifest.denied,
@@ -951,18 +915,6 @@ fn is_mcp(path: &str) -> bool {
     matches!(path, "/mcp" | "/api/v1/mcp")
 }
 
-fn legal_summary_cors(response: &mut Response<Body>, origin: Option<&HeaderValue>) {
-    let headers = response.headers_mut();
-    headers.append("vary", HeaderValue::from_static("Origin"));
-    headers.insert(
-        "access-control-allow-credentials",
-        HeaderValue::from_static("true"),
-    );
-    if let Some(origin) = origin {
-        headers.insert("access-control-allow-origin", origin.clone());
-    }
-}
-
 async fn handle(
     State(state): State<Arc<GatewayState>>,
     mut request: Request<Body>,
@@ -983,20 +935,6 @@ async fn handle(
     };
     *request.uri_mut() = target.uri;
     let path = target.path;
-    if path == "/__desktop/rate-limit" && request.method() == "POST" {
-        let bucket = state.compat.endpoint().and_then(|endpoint| {
-            endpoint.rate_limit_bucket(
-                header(&request, "x-pp-rate-debit")?,
-                header(&request, "x-pp-rate-signature")?,
-            )
-        });
-        return match (&state.rate_limits, bucket) {
-            (Some(budgets), Some(media)) => {
-                axum::Json(budgets.lock().await.consume(media)).into_response()
-            }
-            _ => error(StatusCode::FORBIDDEN, "Private quota debit required"),
-        };
-    }
     // With the Rust product routes mounted, MCP answers from their key-only
     // guard, on loopback and on an explicit network listener alike. MCP
     // clients are not browsers and send no Origin; the guard refuses an unsafe
@@ -1193,61 +1131,6 @@ async fn handle(
             StatusCode::FORBIDDEN,
             "Origin required for operation with effects",
         );
-    }
-    if operation.owner == Owner::Rust {
-        if direct_3mf_job {
-            return retired_direct_3mf_job();
-        }
-        if matches!(path.as_str(), "/legal/summary" | "/api/v1/legal/summary")
-            && matches!(request.method().as_str(), "GET" | "HEAD")
-        {
-            let quota = if let Some(budgets) = &state.rate_limits {
-                Some(budgets.lock().await.consume(false))
-            } else {
-                None
-            };
-            if let Some(mut response) = quota
-                .as_ref()
-                .and_then(|quota| quota.rejection(request.method() == "HEAD"))
-            {
-                legal_summary_cors(&mut response, origin);
-                return track_response(response, admission, state.cancelled.clone());
-            }
-            let document = include_str!("../../../../LICENSE-SUMMARY.md");
-            let body = if request.method() == "HEAD" {
-                Body::empty()
-            } else {
-                Body::from(document)
-            };
-            let mut response = Response::new(body);
-            response.headers_mut().insert(
-                "content-type",
-                HeaderValue::from_static("text/plain; charset=utf-8"),
-            );
-            response
-                .headers_mut()
-                .insert("content-length", HeaderValue::from(document.len()));
-            response
-                .headers_mut()
-                .insert("cache-control", HeaderValue::from_static("no-store"));
-            if let Some(quota) = quota {
-                quota.apply(&mut response);
-            }
-            legal_summary_cors(&mut response, origin);
-            return track_response(response, admission, state.cancelled.clone());
-        }
-        let mut response = (
-            StatusCode::SERVICE_UNAVAILABLE,
-            axum::Json(serde_json::json!({
-                "detail": "Operation is owned by the Rust runtime and has no handler yet",
-                "code": "rust_owner_unavailable",
-            })),
-        )
-            .into_response();
-        if request.method() == "HEAD" {
-            *response.body_mut() = Body::empty();
-        }
-        return response;
     }
     if matches!(request.method().as_str(), "GET" | "HEAD")
         && let Some(id) = moonraker_status_id(&path)
@@ -2175,9 +2058,6 @@ mod ticket_t_4_watcher_proof;
 mod ticket_t_2;
 
 #[cfg(test)]
-mod ticket_t_3;
-
-#[cfg(test)]
 mod tests {
     use tokio_util::sync::CancellationToken;
 
@@ -2219,13 +2099,8 @@ mod tests {
         }
 
         let old_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut old = Gateway::start(
-            old_listener,
-            PathBuf::new(),
-            CompatHandle::unpublished(),
-            &super::OperationOwners::node_only(),
-        )
-        .unwrap();
+        let mut old =
+            Gateway::start(old_listener, PathBuf::new(), CompatHandle::unpublished()).unwrap();
         let old_origin = old.origin().to_owned();
         let target = old.take_launch_target().unwrap().into_url();
         let (status, headers) =
@@ -2239,13 +2114,8 @@ mod tests {
             .unwrap()
             .to_owned();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut new = Gateway::start(
-            listener,
-            PathBuf::new(),
-            CompatHandle::unpublished(),
-            &super::OperationOwners::node_only(),
-        )
-        .unwrap();
+        let mut new =
+            Gateway::start(listener, PathBuf::new(), CompatHandle::unpublished()).unwrap();
         let origin = new.origin().to_owned();
         assert_ne!(origin, old_origin);
         assert_eq!(
@@ -2524,7 +2394,6 @@ mod tests {
                 method: "GET".into(),
                 path: path.into(),
                 registry_owner: "compat".into(),
-                owner: super::Owner::Node,
                 effect: super::EffectClass::Observation,
             })
             .collect();

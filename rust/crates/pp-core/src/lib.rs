@@ -429,8 +429,6 @@ async fn start_resources(
     }
     let account_pin =
         pp_compat::DesktopAccountPin::capture(owner.data_dir(), desktop_rebuild.enabled())?;
-    pp_gateway::ownership::boot_bundled_source_sync(owner.data_dir())
-        .map_err(|error| anyhow::anyhow!("Source Sync ownership admission failed: {error}"))?;
     let (listener, origin_change) = bind_origin(&owner).await?;
     // An unreadable settings file keeps the app starting without those settings. The
     // file stays untouched, and CoreHandle::desktop_settings reports the error.
@@ -549,8 +547,8 @@ fn prepare_data_dir(data_dir: &Path) -> Result<PathBuf> {
 /// gateway answers admitted requests from the `pp-api` routers. A stopped
 /// import that holds the import's stage or report is refused before anything
 /// touches the folder (`first_run::admit_folder`). The marker decision runs
-/// next; release verification and source-sync admission run
-/// only on an accepted directory (`rust_startup::admit`).
+/// next; release verification runs only on an accepted directory
+/// (`rust_startup::admit`).
 /// `server_updates` is set only for the headless `pp-server`: it checks for
 /// server updates, and sign-out keeps it serving. The desktop launcher does
 /// neither.

@@ -3,11 +3,10 @@
 //! [`admit`] opens the storage writer, which takes the directory lease and
 //! applies the marker decision (`pp_storage::ownership_marker`) before any
 //! schema write. Only an accepted directory reaches the release check
-//! (`crate::rust_release::snapshot_rust_only_release` or legacy verification)
-//! and source-sync admission. A refused directory sees none of the two and stays
-//! as it was. A failure after the marker decision shuts the writer down, which
-//! releases the lease; the marker and schema stay, because Rust now owns the
-//! directory.
+//! (`crate::rust_release::snapshot_rust_only_release` or legacy verification).
+//! A refused directory does not reach it and stays as it was. A failure after
+//! the marker decision shuts the writer down, which releases the lease; the
+//! marker and schema stay, because Rust now owns the directory.
 
 use anyhow::{Context, Result};
 use pp_storage::WriterOwner;
@@ -27,7 +26,6 @@ pub(crate) struct Admitted<V> {
 /// 1. `open_writer`: lease, marker decision, then schema. A refusal returns
 ///    here.
 /// 2. `verify`: the release check.
-/// 3. Source-sync admission.
 ///
 /// `open_writer` and `verify` are parameters so tests can apply an explicit
 /// marker gate and skip the measured release.
@@ -40,30 +38,17 @@ pub(crate) async fn admit<V: Send + 'static>(
         .await
         .context("Storage open task failed")??;
     // Everything below runs only on a directory the marker decision accepted.
-    match after_marker_decision(&writer, verify).await {
+    match tokio::task::spawn_blocking(verify)
+        .await
+        .context("Release verification task failed")
+        .and_then(|result| result)
+    {
         Ok(verified) => Ok(Admitted { writer, verified }),
         Err(error) => {
             release(writer).await;
             Err(error)
         }
     }
-}
-
-async fn after_marker_decision<V: Send + 'static>(
-    writer: &WriterOwner,
-    verify: impl FnOnce() -> Result<V> + Send + 'static,
-) -> Result<V> {
-    let data_dir = writer
-        .lease()
-        .context("Storage lease unavailable")?
-        .data_dir()
-        .to_owned();
-    let verified = tokio::task::spawn_blocking(verify)
-        .await
-        .context("Release verification task failed")??;
-    pp_gateway::ownership::boot_bundled_source_sync(&data_dir)
-        .map_err(|error| anyhow::anyhow!("Source Sync ownership admission failed: {error}"))?;
-    Ok(verified)
 }
 
 /// Shut a writer down after a failed startup step. A failed shutdown keeps the

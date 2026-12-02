@@ -37,12 +37,11 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `MUTATION_DRAIN` | 5-second bound for in-flight mutations at shutdown. |
 | `ownership` | Source Sync admission: `admit_bundled_source_sync`, `boot_bundled_source_sync`, `Owner`, `AdmissionError`. |
 
-### Bundled manifests
+### Bundled manifest
 
-`operations.json` is compiled in with `include_str!`. Do not edit these manifests by hand.
+`operations.json` is compiled in with `include_str!`. Do not edit it by hand.
 
 - `operations.json`: the HTTP route registry. Each route has `owner` (`compat`), `effect`, and `operation`; `denied` lists refused routes. `rust/scripts/gateway-operations.py` writes it from `fixtures/http/routes-inventory.json`, which `rust/scripts/inspect-node-routes.mjs` produces from the built Node server. The pp-core test `ticket_t_7_ownership_http_registry_matches_fastify_union` runs the script with `--check`.
-- `ownership-manifest.json` (schema `pp-ownership-manifest-v2`): `operations`, `node_participants`, `resources`, and `live_formats`. No longer compiled into `pp-gateway` or read by any script or test (reviewed resource sets are archived in `docs/history/reviewed-operation-resources.md`); pending final file removal under `GRE-1115`.
 
 ```sh
 python3 rust/scripts/gateway-operations.py fixtures/http/routes-inventory.json          # rewrite

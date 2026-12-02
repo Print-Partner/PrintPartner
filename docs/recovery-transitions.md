@@ -12,8 +12,8 @@ gateway returns `rust_owner_unavailable`; it does not fall back to Node.
 ## What must move together
 
 These are the durable-job and Checkoff surfaces in scope, not a release
-receipt. The [compatibility ownership manifest](../rust/crates/pp-gateway/ownership-manifest.json)
-lists the exact Node aliases and participants; the
+receipt. The [archived compatibility ownership inventory](history/reviewed-operation-resources.md)
+lists the retired Node aliases and participants; the
 [Node fence list](../web/apps/server/src/data/node-fenced-participants.json)
 identifies its non-HTTP participants. The Rust side uses the
 [product router and workers](../rust/crates/pp-core/src/lib.rs) and the

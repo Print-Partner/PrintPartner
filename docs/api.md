@@ -394,11 +394,9 @@ An object or layout outside the coordinate range returns
 The legacy direct job aliases (`POST /jobs/export-direct-3mf` and
 `POST /api/v1/jobs/export-direct-3mf`) are refused with
 `410 direct_3mf_job_retired` in the Rust runtime. On the compatibility gateway,
-they remain with Node until the existing `export.direct-3mf` operation cutover
-record takes ownership of both aliases and fences the Node worker together.
-After cutover the gateway refuses both aliases; it never sends them to Node
-or starts a Rust replacement job. The managed Plate job and slicer-handoff
-aliases are a separate operation and do not switch here.
+Node retains both aliases because shipped startup admits no per-operation
+cutover record (`cutover::recover(..., None)`). The managed Plate job and
+slicer-handoff aliases are separate routes and are unaffected here.
 
 **Launcher receipt (GRE-2009).** The Rust desktop launcher and the headless
 loopback server both stream this download directly from the Accepted Plan.
@@ -415,13 +413,11 @@ and a disposable Accepted Plan. It does not switch compatibility ownership
 or open a slicer. The [recovery inventory](recovery-transitions.md#other-durable-work-and-app-handoffs)
 lists the separate export groups that still need proof.
 
-Run the launcher and compatibility checks with:
+Run the launcher check with:
 
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml \
-  -p pp-core --test direct_export_transition \
-  -p pp-gateway --test ticket_t_3_drain_cutover \
-  -E 'binary(direct_export_transition) | test(ticket_t_58_three_mf_direct_cutover)'
+  -p pp-core --test direct_export_transition
 ```
 
 #### Local slicer handoff

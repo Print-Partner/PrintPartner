@@ -42,7 +42,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 `operations.json` is compiled in with `include_str!`. Do not edit these manifests by hand.
 
 - `operations.json`: the HTTP route registry. Each route has `owner` (`compat`), `effect`, and `operation`; `denied` lists refused routes. `rust/scripts/gateway-operations.py` writes it from `fixtures/http/routes-inventory.json`, which `rust/scripts/inspect-node-routes.mjs` produces from the built Node server. The pp-core test `ticket_t_7_ownership_http_registry_matches_fastify_union` runs the script with `--check`.
-- `ownership-manifest.json` (schema `pp-ownership-manifest-v2`): `operations`, `node_participants`, `resources`, and `live_formats`. No longer compiled into `pp-gateway` (reviewed resource sets are archived in `docs/history/reviewed-operation-resources.md`); `scripts/archive-reviewed-resources.py`, `scripts/generate-filament-format.py`, and `web/apps/server/src/assistant/operation-resources.test.ts` still read it until it retires.
+- `ownership-manifest.json` (schema `pp-ownership-manifest-v2`): `operations`, `node_participants`, `resources`, and `live_formats`. No longer compiled into `pp-gateway` (reviewed resource sets are archived in `docs/history/reviewed-operation-resources.md`); `scripts/archive-reviewed-resources.py` and `scripts/generate-filament-format.py` still read it until it retires.
 
 ```sh
 python3 rust/scripts/gateway-operations.py fixtures/http/routes-inventory.json          # rewrite

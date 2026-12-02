@@ -26,6 +26,7 @@ pub mod build_graph;
 pub mod catalog;
 #[cfg(feature = "desktop_rebuild")]
 pub mod checkoff_progress;
+mod dir_vfs;
 #[cfg(feature = "desktop_rebuild")]
 pub mod domain_events;
 #[cfg(feature = "desktop_rebuild")]

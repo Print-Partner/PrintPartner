@@ -191,7 +191,9 @@ pub(crate) fn preflight(
         "Database changed during preflight capture"
     );
     validate_directory()?;
-    let conn = Connection::open(copy.database())?;
+    #[cfg(all(test, unix))]
+    capture_tests::before_preflight_open(path);
+    let conn = crate::dir_vfs::open_in_dir(copy.folder(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let has_settings: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_settings')",
         [],
@@ -1101,9 +1103,41 @@ mod capture_tests {
 }
 
 #[cfg(all(test, unix))]
+pub(crate) fn set_before_preflight_open(prefix: &Path, hook: impl FnOnce(&Path) + Send + 'static) {
+    capture_tests::set_before_preflight_open(prefix, hook);
+}
+
+#[cfg(all(test, unix))]
 mod capture_tests {
     use super::*;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    type PreflightOpenHook = Box<dyn FnOnce(&Path) + Send>;
+    static BEFORE_PREFLIGHT_OPEN: std::sync::Mutex<Vec<(PathBuf, PreflightOpenHook)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    pub(super) fn set_before_preflight_open(
+        prefix: &Path,
+        hook: impl FnOnce(&Path) + Send + 'static,
+    ) {
+        BEFORE_PREFLIGHT_OPEN
+            .lock()
+            .unwrap()
+            .push((prefix.to_owned(), Box::new(hook)));
+    }
+
+    pub(super) fn before_preflight_open(path: &Path) {
+        let hook = {
+            let mut hooks = BEFORE_PREFLIGHT_OPEN.lock().unwrap();
+            hooks
+                .iter()
+                .position(|(prefix, _)| path.starts_with(prefix))
+                .map(|idx| hooks.remove(idx).1)
+        };
+        if let Some(hook) = hook {
+            hook(path);
+        }
+    }
 
     thread_local! {
         /// Replaces `print-partner.db` once, during the copying pass, right

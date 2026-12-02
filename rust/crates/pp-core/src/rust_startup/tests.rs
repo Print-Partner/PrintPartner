@@ -1,6 +1,6 @@
 //! Rust-only startup order on disposable pp-testkit installations, including a
 //! copied Node schema 34 database: the marker decision comes first, and a
-//! refused directory sees none of release verification or source-sync admission.
+//! refused directory does not reach release verification.
 //!
 //! pp-core's tests build pp-storage with `test-unmarked-writer`, so
 //! `WriterOwner::open` skips the marker decision here. These tests pass the
@@ -17,9 +17,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-/// pp-gateway's receipt name is private.
-const SOURCE_SYNC_RECEIPT: &str = "source-sync-admission.json";
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Step {
     /// `open_writer` started: lease and marker decision.
@@ -34,7 +31,6 @@ enum Step {
 struct Seen {
     step: Step,
     marker: bool,
-    source_sync_receipt: bool,
 }
 
 type Trace = Arc<Mutex<Vec<Seen>>>;
@@ -43,7 +39,6 @@ fn observe(trace: &Trace, directory: &Path, step: Step) {
     trace.lock().unwrap().push(Seen {
         step,
         marker: directory.join(MARKER_FILE).exists(),
-        source_sync_receipt: directory.join(SOURCE_SYNC_RECEIPT).exists(),
     });
 }
 
@@ -159,43 +154,32 @@ async fn empty_directory_gets_the_marker_before_any_startup_step() {
         [Step::MarkerDecision, Step::Accepted, Step::Verify]
     );
     let before_decision = at(Step::MarkerDecision);
-    assert!(!before_decision.marker && !before_decision.source_sync_receipt);
-    // The decision wrote the marker; verification runs after it, and source-sync
-    // admission has not run yet.
+    assert!(!before_decision.marker);
+    // The decision wrote the marker; verification runs after it.
     let verify = at(Step::Verify);
     assert!(verify.marker, "verification ran before the marker decision");
-    assert!(!verify.source_sync_receipt);
-    assert!(installation.path().join(SOURCE_SYNC_RECEIPT).exists());
     admitted.writer.shutdown().unwrap();
 }
 
 #[tokio::test]
-async fn accepted_schema_34_directory_runs_verify_and_admission_after_the_marker_decision() {
+async fn accepted_schema_34_directory_runs_verify_after_the_marker_decision() {
     let installation = marked_schema_34();
     let trace = Trace::default();
     let admitted = admit(&installation, WriterGate::SwitchOn, &trace, Ok(()))
         .await
         .unwrap();
+    let seen = trace.lock().unwrap().clone();
     assert_eq!(
         steps(&trace),
         [Step::MarkerDecision, Step::Accepted, Step::Verify]
     );
-    // Source-sync admission did not run before the marker decision or before
-    // verification.
-    for seen in trace.lock().unwrap().iter() {
-        assert!(
-            !seen.source_sync_receipt,
-            "{seen:?}: source-sync admission ran early"
-        );
-    }
-    // Afterwards source-sync admission wrote its receipt.
-    let directory = installation.path();
-    assert!(directory.join(SOURCE_SYNC_RECEIPT).exists());
+    let verify = seen.iter().find(|seen| seen.step == Step::Verify).unwrap();
+    assert!(verify.marker, "verification ran before the marker decision");
     admitted.writer.shutdown().unwrap();
 }
 
 #[tokio::test]
-async fn failed_verification_skips_admission_and_releases_the_lease() {
+async fn failed_verification_releases_the_lease() {
     let installation = marked_schema_34();
     let trace = Trace::default();
     let error = admit(
@@ -213,30 +197,7 @@ async fn failed_verification_skips_admission_and_releases_the_lease() {
         [Step::MarkerDecision, Step::Accepted, Step::Verify]
     );
     let directory = installation.path();
-    assert!(!directory.join(SOURCE_SYNC_RECEIPT).exists());
     assert!(directory.join(MARKER_FILE).exists());
-    reopen_and_close(&installation);
-}
-
-#[tokio::test]
-async fn refused_source_sync_admission_releases_the_lease() {
-    let installation = marked_schema_34();
-    std::fs::write(installation.path().join(SOURCE_SYNC_RECEIPT), b"{").unwrap();
-    let trace = Trace::default();
-    let error = admit(&installation, WriterGate::SwitchOn, &trace, Ok(()))
-        .await
-        .err()
-        .expect("a corrupt source-sync receipt refuses startup");
-    assert!(
-        error
-            .to_string()
-            .contains("Source Sync ownership admission failed"),
-        "{error:#}"
-    );
-    assert_eq!(
-        steps(&trace),
-        [Step::MarkerDecision, Step::Accepted, Step::Verify]
-    );
     reopen_and_close(&installation);
 }
 

@@ -14,7 +14,6 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 - Serves each connection through `pp_net::http1::serve`: after the last response it shuts down the write side and drains unread request bytes for up to two seconds before it closes, so a client still sending an over-limit body gets the 413 instead of a reset (GRE-1264). An upgraded connection skips the linger and stays with its upgrade handler. A stopping gateway closes lingering connections at once.
 - Runs Moonraker status watchers from `pp_drivers::moonraker` and the request drain used at shutdown. With Node, watchers take hosts from Node's `/__desktop/moonraker-hosts` and the gateway answers cached statuses itself. In a Rust-only runtime they take hosts from the caller's `MoonrakerHosts` source, and an authenticated product route answers through `MoonrakerStatus`.
 - Runs on-demand Moonraker and PrusaLink reads for the Rust-only runtime's printer-host routes (`printer_host::HostReads`: connection test, print-file browse, camera list) through `pp_drivers::moonraker_driver` and `pp_drivers::prusalink`. Read-only; no upload or print start.
-- Temporary ownership code (`ownership`): Source Sync admission.
 
 ## Not responsible for
 
@@ -35,7 +34,6 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `LaunchTarget`, `BootstrapMinter`, `MonitoringControl`, `ShutdownRequested` | First sign-in URL, new browser links, watcher suspend/resume, logout-triggered shutdown. |
 | `printer_host::HostReads` | `new()` (8 s deadline, 2 MiB replies), `test`, `browse`, `cameras` for one `HostTarget` (`Moonraker { base_url, api_key }` or `PrusaLink { base_url, username, password, storage }`); JSON values in Node's shapes. Read-only. |
 | `MUTATION_DRAIN` | 5-second bound for in-flight mutations at shutdown. |
-| `ownership` | Source Sync admission: `admit_bundled_source_sync`, `boot_bundled_source_sync`, `Owner`, `AdmissionError`. |
 
 ### Bundled manifest
 
@@ -52,8 +50,6 @@ python3 rust/scripts/gateway-operations.py fixtures/http/routes-inventory.json -
 
 - Accepts TCP on the caller's listener: loopback by default, or an explicit headless IP listener through `start_rust_only_with_network`. Spawns Tokio tasks on the caller's runtime.
 - Forwards requests over the Node child's Unix socket. Moonraker watchers open connections to configured printers.
-- Writes in the data directory: `source-sync-admission.json` (only through unused `ownership::boot_bundled_source_sync`).
-- Embeds `web/apps/server/src/data/source-sync-ownership.json` at compile time.
 - Reads no environment variables. Cargo features: none.
 
 ## Tests

@@ -17,7 +17,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 ## Not responsible for
 
 - SQL, migrations, and the lease itself: `pp-storage`. Core calls its typed handles.
-- Listeners, sessions, assets, and the ownership manifests: `pp-gateway`.
+- Listeners, sessions, assets, and the compatibility route registry: `pp-gateway`.
 - Spawning and supervising Node: `pp-compat`.
 - HTTP and MCP handlers: `pp-api`. Immutable Source bytes: `pp-source`.
 - Windows, menus, and tray: `pp-desktop`. CLI and signals: `pp-server`.

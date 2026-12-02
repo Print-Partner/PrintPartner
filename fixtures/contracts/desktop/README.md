@@ -14,7 +14,7 @@ For individual captures and comparisons:
 
 ```sh
 node --conditions=development --import tsx scripts/desktop-parity/capture.mts /tmp/capture.json
-node --conditions=development --import tsx scripts/desktop-parity/compare.mts packages/contracts/test-fixtures/desktop/autosave-v1.json /tmp/capture.json
+node --conditions=development --import tsx scripts/desktop-parity/compare.mts ../fixtures/contracts/desktop/autosave-v1.json /tmp/capture.json
 npx tsc -p scripts/desktop-parity/tsconfig.json --noEmit
 npx eslint scripts/desktop-parity/
 ```

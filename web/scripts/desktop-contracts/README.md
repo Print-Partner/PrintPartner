@@ -47,7 +47,7 @@ JSON Schema and typify alone cannot preserve every Zod semantic:
 
 The existing frozen corpus covers 41 autosave cases; the generator also measures
 50 Unicode/integer/date-text cases and five saved route receipts. The shared
-`packages/contracts/test-fixtures/t9/semantics.json` adds 34 isolated cases for
+`fixtures/contracts/t9/semantics.json` adds 34 isolated cases for
 optional/null/default/unknown/enums/safe integer limits/calendar dates/Unicode
 length/refinements. Both Node and Rust assert accept/reject and exact accepted
 JSON against those same expectations. Rust compares the actual generated output

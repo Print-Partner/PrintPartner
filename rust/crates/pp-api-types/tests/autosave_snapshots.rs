@@ -2,8 +2,7 @@ use insta::assert_json_snapshot;
 use pp_api_types::{BoundaryError, parse_identity, parse_receipt, parse_request};
 use serde_json::{Map, Value, json};
 
-const FIXTURE: &str =
-    include_str!("../../../../web/packages/contracts/test-fixtures/desktop/autosave-v1.json");
+const FIXTURE: &str = include_str!("../../../../fixtures/contracts/desktop/autosave-v1.json");
 
 const ACCEPTED: [&str; 5] = [
     "included-false",

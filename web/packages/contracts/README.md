@@ -40,7 +40,7 @@ One entry point, `.` (`src/index.ts`). It re-exports every module below and defi
 
 ## Tests
 
-Vitest runs `src/**/*.test.ts` (10 files, next to the code they test). `test-fixtures/desktop/autosave-v1.json` and `test-fixtures/t9/` are fixtures for the parity and contract scripts in `web/scripts`; see `test-fixtures/desktop/README.md`.
+Vitest runs `src/**/*.test.ts` (10 files, next to the code they test). `test-fixtures/t9/schema.ts` holds the Zod conformance probe for `web/scripts/desktop-contracts`, while the shared contract JSON fixtures live at `fixtures/contracts/desktop/autosave-v1.json` and `fixtures/contracts/t9/semantics.json`; see [fixtures/contracts/desktop/README.md](../../../fixtures/contracts/desktop/README.md).
 
 ```sh
 npm --prefix web run test --workspace @print-partner/contracts

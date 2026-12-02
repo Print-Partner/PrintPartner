@@ -126,9 +126,10 @@ lists the steps he must be able to walk and what done means for each.
 The baseline gateway inventory has 781 compatibility routes. The operation
 manifest has eight Node-owned operations and 82 reviewed resource sets. The
 [operation inventory](development/operation-inventory.md) reports that
-split; its migration count covers compatibility ownership only. The
-per-route cutover machinery works. Whole-runtime cutover makes it unused, not
-defective; removal is scheduled retirement work after replacement evidence.
+split; its migration count covers compatibility ownership only. Per-route
+cutover machinery in `pp-core` and `pp-gateway` has been retired after
+whole-runtime cutover; the remaining ownership manifest and compatibility
+machinery are being removed under `GRE-1115`.
 
 Mounting an authenticated Rust-only product entry point is the prerequisite to
 UI work. Keep GRE-621's existing scope and issue untouched. Track any remaining

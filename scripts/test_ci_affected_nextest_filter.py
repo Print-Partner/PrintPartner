@@ -131,12 +131,12 @@ class CiAffectedNextestFilterTests(unittest.TestCase):
                         expected)
 
     def test_real_workspace_source_readers_cover_gateway_guards(self):
-        # pp-gateway's ticket_t_7 tests read these crates' sources without a
-        # Cargo dependency on them.
+        # pp-gateway's tests read these crates' sources without a Cargo
+        # dependency on them.
         crates = SCRIPT.parents[1] / "rust" / "crates"
         packages = ci_affected.workspace_packages(crates)
         readers = ci_affected.source_readers(crates)
-        for changed in ["pp-storage", "pp-core", "pp-source"]:
+        for changed in ["pp-storage", "pp-core"]:
             with self.subTest(changed=changed):
                 selected = ci_affected.filter_expression(
                     "pull_request", [f"rust/crates/{changed}/src/lib.rs"],

@@ -181,11 +181,6 @@ async fn empty_directory_gets_the_marker_before_any_startup_step() {
     assert!(verify.marker, "verification ran before the marker decision");
     assert!(!verify.source_sync_receipt && !verify.cutover_evidence);
     assert!(installation.path().join(SOURCE_SYNC_RECEIPT).exists());
-    assert_eq!(
-        admitted.owners.rust_operations().count(),
-        0,
-        "Rust-only mode admits no cutover"
-    );
     admitted.writer.shutdown().unwrap();
 }
 

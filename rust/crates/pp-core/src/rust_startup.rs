@@ -11,7 +11,7 @@
 //! directory.
 
 use anyhow::{Context, Result};
-use pp_gateway::ownership::cutover::{self, OperationOwners};
+use pp_gateway::ownership::cutover;
 use pp_storage::WriterOwner;
 use std::path::{Path, PathBuf};
 
@@ -22,7 +22,6 @@ mod tests;
 pub(crate) struct Admitted<V> {
     pub(crate) writer: WriterOwner,
     pub(crate) verified: V,
-    pub(crate) owners: OperationOwners,
 }
 
 /// Run the Rust-only startup steps against `data_dir` in this order:
@@ -45,11 +44,7 @@ pub(crate) async fn admit<V: Send + 'static>(
         .context("Storage open task failed")??;
     // Everything below runs only on a directory the marker decision accepted.
     match after_marker_decision(&writer, verify).await {
-        Ok((verified, owners)) => Ok(Admitted {
-            writer,
-            verified,
-            owners,
-        }),
+        Ok(verified) => Ok(Admitted { writer, verified }),
         Err(error) => {
             release(writer).await;
             Err(error)
@@ -60,7 +55,7 @@ pub(crate) async fn admit<V: Send + 'static>(
 async fn after_marker_decision<V: Send + 'static>(
     writer: &WriterOwner,
     verify: impl FnOnce() -> Result<V> + Send + 'static,
-) -> Result<(V, OperationOwners)> {
+) -> Result<V> {
     let data_dir = writer
         .lease()
         .context("Storage lease unavailable")?
@@ -71,7 +66,7 @@ async fn after_marker_decision<V: Send + 'static>(
         .context("Release verification task failed")??;
     // Rust-only mode admits no operation cutover: a cutover record refuses
     // startup, and stray cutover temporaries are removed.
-    let (owners, boot) = cutover::recover(&data_dir, None)
+    let (_owners, boot) = cutover::recover(&data_dir, None)
         .map_err(|error| anyhow::anyhow!("Operation cutover recovery failed: {error:?}"))?;
     if !boot.evidence_saved {
         eprintln!("cutover_evidence_unsaved");
@@ -79,7 +74,7 @@ async fn after_marker_decision<V: Send + 'static>(
     }
     pp_gateway::ownership::boot_bundled_source_sync(&data_dir)
         .map_err(|error| anyhow::anyhow!("Source Sync ownership admission failed: {error}"))?;
-    Ok((verified, owners))
+    Ok(verified)
 }
 
 /// Shut a writer down after a failed startup step. A failed shutdown keeps the

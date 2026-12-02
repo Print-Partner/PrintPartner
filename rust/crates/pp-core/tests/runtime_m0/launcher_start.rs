@@ -216,7 +216,7 @@ async fn assert_served_ui(origin: &str, desktop: &str, rust: bool) {
 /// none: the Rust-only case then starts from a copy without it, so a later UI
 /// build cannot turn the legacy check into an inventory refusal.
 fn launcher_case(data: std::path::PathBuf, rust: bool) -> (pp_core::DesktopLaunch, bool) {
-    let measured = pp_compat::release_measures_replacement().unwrap();
+    let measured = pp_core::rust_release::release_measures_replacement().unwrap();
     let absent = std::env::var_os("PP_UI_ABSENT").is_some() || (rust && !measured);
     let input = launcher_input(data, absent);
     let replacement = measured && !absent;
@@ -290,11 +290,11 @@ async fn assert_legacy_navigation(origin: &str, desktop: &str) {
 /// `web/apps/ui/dist` has a document to grow. A manifest written before the
 /// UI was built measures none, as in [`launcher_case`]: this case then has
 /// nothing to launch, and `replacement_snapshot_bounds_a_measured_document`
-/// in `pp-compat` still checks the limit on its own measured fixture.
+/// in `pp-core::rust_release` still checks the limit on its own measured fixture.
 #[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn oversized_replacement_document_refuses_before_the_saved_port_moves() {
-    if !pp_compat::release_measures_replacement().unwrap() {
+    if !pp_core::rust_release::release_measures_replacement().unwrap() {
         println!("the compiled manifest measures no replacement UI; no document to grow");
         return;
     }
@@ -326,7 +326,7 @@ async fn oversized_replacement_document_refuses_before_the_saved_port_moves() {
 #[ignore = "runs in an isolated subprocess with PP_DESKTOP_REBUILD=1"]
 async fn oversized_replacement_document_in_child() {
     assert!(
-        pp_compat::release_measures_replacement().unwrap(),
+        pp_core::rust_release::release_measures_replacement().unwrap(),
         "rust/bundle-manifest.json measures no web/apps/ui/dist; \
          rebuild both with `just ci --only web-assets`"
     );
@@ -361,7 +361,10 @@ async fn oversized_replacement_document_in_child() {
     let _occupied = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
     let input = copied();
     let mut html = std::fs::read(&document).unwrap();
-    html.resize(pp_compat::MAX_REPLACEMENT_DOCUMENT_BYTES + 1, b' ');
+    html.resize(
+        pp_core::rust_release::MAX_REPLACEMENT_DOCUMENT_BYTES + 1,
+        b' ',
+    );
     std::fs::write(&document, html).unwrap();
     let error = match CoreRuntime::start_for_launcher(input).await {
         Ok(_) => panic!("an oversized replacement document started the runtime"),

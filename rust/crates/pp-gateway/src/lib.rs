@@ -29,6 +29,7 @@ use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 mod assets;
+pub use assets::{AssetSnapshot, MAX_REPLACEMENT_DOCUMENT_BYTES, REPLACEMENT_DOCUMENT};
 pub mod ownership;
 pub mod printer_host;
 mod rate_limit;
@@ -47,8 +48,8 @@ pub enum ServedUi {
     /// frame, object, base and ancestor rules only.
     Legacy(PathBuf),
     /// The replacement `web/apps/ui` build: only the bytes release verification
-    /// retained (`pp_compat::snapshot_rust_only_release`), never the disk.
-    Replacement(pp_compat::AssetSnapshot),
+    /// retained (`pp_core::rust_release::snapshot_rust_only_release`), never the disk.
+    Replacement(AssetSnapshot),
 }
 
 /// The status of a runtime with no Node child, where the Rust writer owns the

@@ -5,12 +5,7 @@ pub mod production;
 
 use anyhow::{Context, Result, bail};
 use pp_compat::{Bundle, CompatHandle, MeasuredBundle, SpawnSpec, Supervisor};
-use pp_gateway::ownership::{
-    cutover::{
-        self, CutoverPlan, CutoverReceipt, CutoverRefusal, DrainEvidence, Evidence, OperationOwners,
-    },
-    manifest::{OwnershipIndex, admit_bundled_manifest},
-};
+use pp_gateway::ownership::cutover;
 use pp_gateway::{Gateway, LaunchTarget};
 use pp_storage::lease::StorageLease;
 use serde::Serialize;
@@ -248,12 +243,8 @@ impl CoreHandle {
 pub struct CoreRuntime {
     desktop_rebuild: DesktopRebuild,
     rust_only: bool,
-    stop: Option<tokio::sync::oneshot::Sender<Option<CutoverPlan>>>,
-    completion: Option<tokio::sync::oneshot::Receiver<(ShutdownReceipt, Option<CutoverReceipt>)>>,
-    ownership: Option<Arc<OwnershipIndex>>,
-    owners: OperationOwners,
-    data_dir: PathBuf,
-    evidence_unsaved: bool,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    completion: Option<tokio::sync::oneshot::Receiver<ShutdownReceipt>>,
     worker: Option<std::thread::JoinHandle<()>>,
     origin: String,
     runtime_dir: PathBuf,
@@ -263,7 +254,6 @@ pub struct CoreRuntime {
     shutdown_requested: pp_gateway::ShutdownRequested,
 }
 struct Resources {
-    owners: OperationOwners,
     origin_change: Option<OriginChange>,
     gateway: Gateway,
     compat: CompatHandle,
@@ -425,7 +415,6 @@ impl ShutdownReceipt {
 async fn start_resources(
     input: DesktopLaunch,
     compat_config: SupervisorConfig,
-    ownership: Option<&OwnershipIndex>,
     desktop_rebuild: DesktopRebuild,
 ) -> Result<Resources> {
     let (assets, bundle, data_dir) = admit_release(input).await?;
@@ -441,7 +430,7 @@ async fn start_resources(
     }
     let account_pin =
         pp_compat::DesktopAccountPin::capture(owner.data_dir(), desktop_rebuild.enabled())?;
-    let (owners, boot) = cutover::recover(owner.data_dir(), ownership)
+    let (owners, boot) = cutover::recover(owner.data_dir(), None)
         .map_err(|error| anyhow::anyhow!("Operation cutover recovery failed: {error:?}"))?;
     if !boot.evidence_saved {
         eprintln!("cutover_evidence_unsaved");
@@ -466,8 +455,7 @@ async fn start_resources(
             runtime_dir: owner.runtime_dir().to_owned(),
             storage_lock: owner.clone_file()?,
             port: listener.local_addr()?.port(),
-            gateway_rate_limit: owners.owner_of("http.GET /legal/summary")
-                == pp_gateway::ownership::Owner::Rust,
+            gateway_rate_limit: false,
             settings,
         },
         compat_config,
@@ -519,7 +507,6 @@ async fn start_resources(
         }
     };
     Ok(Resources {
-        owners,
         origin_change,
         gateway,
         compat,
@@ -589,7 +576,6 @@ async fn start_rust_resources(
     let rust_startup::Admitted {
         writer,
         verified: (bundle, snapshot),
-        owners,
     } = rust_startup::admit(
         data_dir,
         |data_dir| {
@@ -717,7 +703,6 @@ async fn start_rust_resources(
         kit_bundle_worker.spawn(stop_kit_bundles),
     );
     Ok(Resources {
-        owners,
         origin_change,
         gateway,
         compat: CompatHandle::unpublished(),
@@ -831,12 +816,6 @@ impl CoreRuntime {
             listen.is_none() || rust_only,
             "PP_LISTEN_ADDR requires the Rust-only runtime"
         );
-        let ownership = (desktop_rebuild.enabled() && !rust_only)
-            .then(admit_bundled_manifest)
-            .transpose()
-            .map_err(|error| anyhow::anyhow!("Operation ownership admission failed: {error}"))?
-            .map(Arc::new);
-        let worker_ownership = ownership.clone();
         let (started, startup) = tokio::sync::oneshot::channel();
         let (stop, mut stopped) = tokio::sync::oneshot::channel();
         let (completed, completion) = tokio::sync::oneshot::channel();
@@ -856,11 +835,21 @@ impl CoreRuntime {
                 runtime.block_on(async move {
                     let resources = if rust_only {
                         #[cfg(feature = "desktop_rebuild")]
-                        { start_rust_resources(input, desktop_rebuild, listen, matches!(selection, Selection::Server(_))).await }
+                        {
+                            start_rust_resources(
+                                input,
+                                desktop_rebuild,
+                                listen,
+                                matches!(selection, Selection::Server(_)),
+                            )
+                            .await
+                        }
                         #[cfg(not(feature = "desktop_rebuild"))]
-                        { unreachable!("Rust-only runtime requires desktop_rebuild") }
+                        {
+                            unreachable!("Rust-only runtime requires desktop_rebuild")
+                        }
                     } else {
-                        start_resources(input, compat_config, worker_ownership.as_deref(), desktop_rebuild).await
+                        start_resources(input, compat_config, desktop_rebuild).await
                     };
                     let mut resources = match resources {
                         Ok(resources) => resources,
@@ -872,12 +861,9 @@ impl CoreRuntime {
                     let requested_by_gateway = resources.gateway.shutdown_requested();
                     let requested_by_adapter = requested_by_gateway.clone();
                     let (preferences, mut commands) = preferences::Client::channel();
-                    let directories = resources.with_lease(|lease| {
-                        (lease.data_dir().to_owned(), lease.runtime_dir().to_owned())
-                    });
+                    let runtime_dir = resources.with_lease(|lease| lease.runtime_dir().to_owned());
                     let public = resources.gateway.take_launch_target().and_then(|launch| {
-                        let (data_dir, runtime_dir) =
-                            directories.context("Storage lease unavailable")?;
+                        let runtime_dir = runtime_dir.context("Storage lease unavailable")?;
                         Ok((
                             resources.gateway.origin().to_owned(),
                             CoreHandle {
@@ -891,22 +877,18 @@ impl CoreRuntime {
                             launch,
                             requested_by_adapter,
                             resources.origin_change.clone(),
-                            resources.owners.clone(),
-                            data_dir,
                             runtime_dir,
                         ))
                     });
-                    let mut plan = None;
                     if started.send(public).is_ok() {
                         let gateway_stopped = requested_by_gateway.wait();
                         tokio::pin!(gateway_stopped);
                         loop {
                             tokio::select! {
                                 biased;
-                                received = &mut stopped => { plan = received.ok().flatten(); break; },
+                                received = &mut stopped => { let _ = received; break; },
                                 _ = &mut gateway_stopped => {
                                     stopped.close();
-                                    plan = stopped.try_recv().ok().flatten();
                                     break;
                                 },
                                 command = commands.recv() => match command {
@@ -922,28 +904,16 @@ impl CoreRuntime {
                         resources.with_lease(|lease| command.execute(lease));
                     })
                     .await;
-                    let receipt = stop_resources(resources, plan).await;
+                    let receipt = stop_resources(resources).await;
                     let _ = completed.send(receipt);
                 });
             })
             .context("Core owner thread unavailable")?;
-        let (
-            origin,
-            handle,
-            launch,
-            shutdown_requested,
-            origin_change,
-            owners,
-            data_dir,
-            runtime_dir,
-        ) = startup.await.context("Core owner startup failed")??;
+        let (origin, handle, launch, shutdown_requested, origin_change, runtime_dir) =
+            startup.await.context("Core owner startup failed")??;
         Ok(Self {
             desktop_rebuild,
             rust_only,
-            ownership,
-            owners,
-            data_dir,
-            evidence_unsaved: false,
             stop: Some(stop),
             completion: Some(completion),
             worker: Some(worker),
@@ -988,65 +958,16 @@ impl CoreRuntime {
     }
     pub async fn shutdown(mut self) -> ShutdownReceipt {
         if let Some(stop) = self.stop.take() {
-            let _ = stop.send(None);
+            let _ = stop.send(());
         }
-        self.finish_shutdown().await.0
+        self.finish_shutdown().await
     }
 
-    pub async fn shutdown_with_cutover(
-        mut self,
-        operation: &str,
-        parity: &str,
-    ) -> Result<(ShutdownReceipt, CutoverReceipt), Box<(Self, CutoverRefusal)>> {
-        let planned = cutover::plan(self.ownership.as_deref(), &self.owners, operation, parity);
-        let refusal = match planned {
-            Err(refusal) => refusal,
-            Ok(plan) => {
-                if self
-                    .stop
-                    .take()
-                    .is_some_and(|stop| stop.send(Some(plan)).is_ok())
-                {
-                    let (mut shutdown, cutover) = self.finish_shutdown().await;
-                    let cutover = cutover.unwrap_or_else(|| {
-                        let unproved = CutoverReceipt::CommitUnproved {
-                            operation: operation.to_owned(),
-                        };
-                        if cutover::append_evidence(&self.data_dir, &Evidence::Cutover(&unproved))
-                            .is_err()
-                        {
-                            shutdown.errors.push("cutover_evidence_unsaved");
-                        }
-                        unproved
-                    });
-                    return Ok((shutdown, cutover));
-                }
-                CutoverRefusal::ShutdownInProgress
-            }
+    async fn finish_shutdown(&mut self) -> ShutdownReceipt {
+        let mut receipt = match self.completion.take().expect("Completion consumed").await {
+            Ok(receipt) => receipt,
+            Err(_) => ShutdownReceipt::failed("core_owner_failed"),
         };
-        if cutover::append_evidence(
-            &self.data_dir,
-            &Evidence::Refused {
-                operation,
-                refusal: &refusal,
-            },
-        )
-        .is_err()
-        {
-            self.evidence_unsaved = true;
-        }
-        Err(Box::new((self, refusal)))
-    }
-
-    async fn finish_shutdown(&mut self) -> (ShutdownReceipt, Option<CutoverReceipt>) {
-        let (mut receipt, cutover) =
-            match self.completion.take().expect("Completion consumed").await {
-                Ok(receipt) => receipt,
-                Err(_) => (ShutdownReceipt::failed("core_owner_failed"), None),
-            };
-        if self.evidence_unsaved {
-            receipt.errors.push("cutover_evidence_unsaved");
-        }
         if let Some(worker) = self.worker.take()
             && !matches!(
                 tokio::task::spawn_blocking(move || worker.join()).await,
@@ -1055,14 +976,11 @@ impl CoreRuntime {
         {
             receipt.errors.push("core_owner_join_failed");
         }
-        (receipt, cutover)
+        receipt
     }
 }
 
-async fn stop_resources(
-    resources: Resources,
-    plan: Option<CutoverPlan>,
-) -> (ShutdownReceipt, Option<CutoverReceipt>) {
+async fn stop_resources(resources: Resources) -> ShutdownReceipt {
     let Resources {
         gateway,
         gate,
@@ -1070,9 +988,7 @@ async fn stop_resources(
         ..
     } = resources;
     match backend {
-        Backend::Node { supervisor, owner } => {
-            stop_node(gateway, gate, supervisor, owner, plan).await
-        }
+        Backend::Node { supervisor, owner } => stop_node(gateway, gate, supervisor, owner).await,
         #[cfg(feature = "desktop_rebuild")]
         Backend::Rust {
             writer,
@@ -1094,7 +1010,7 @@ async fn stop_resources(
             )
             .await;
             status.send_replace(RustStatus::Stopped);
-            (receipt, None)
+            receipt
         }
     }
 }
@@ -1196,8 +1112,7 @@ async fn stop_node(
     gate: ShutdownGate,
     supervisor: Supervisor,
     owner: StorageLease,
-    plan: Option<CutoverPlan>,
-) -> (ShutdownReceipt, Option<CutoverReceipt>) {
+) -> ShutdownReceipt {
     let (tracked_idle, gateway_idle) = drain::reject_and_wait(
         MUTATION_DRAIN,
         &gate,
@@ -1211,21 +1126,6 @@ async fn stop_node(
     let compat_reaped = compat.is_some();
     let gateway_stopped = gateway.stop().await.is_ok();
     let mut receipt = ShutdownReceipt::drained(tracked_idle, gateway_idle, compat, gateway_stopped);
-    let cutover = plan.map(|plan| {
-        plan.commit(
-            owner.data_dir(),
-            DrainEvidence {
-                tracked_idle,
-                gateway_idle,
-                compat,
-            },
-        )
-    });
-    if let Some(cutover) = &cutover
-        && cutover::append_evidence(owner.data_dir(), &Evidence::Cutover(cutover)).is_err()
-    {
-        receipt.errors.push("cutover_evidence_unsaved");
-    }
     if !gateway_stopped {
         receipt.errors.push("gateway_join_failed");
     }
@@ -1235,7 +1135,7 @@ async fn stop_node(
     if !tracked_idle || !compat_reaped {
         owner.retain_until_process_exit();
         receipt.errors.push("storage_ownership_retained");
-        return (receipt, cutover);
+        return receipt;
     }
     let released = owner.release();
     receipt.marker_removed = released.marker_removed;
@@ -1256,13 +1156,13 @@ async fn stop_node(
     }
     receipt.storage_released =
         released.marker_removed && released.runtime_removed && released.lock_released;
-    (receipt, cutover)
+    receipt
 }
 
 impl Drop for CoreRuntime {
     fn drop(&mut self) {
         if let Some(stop) = self.stop.take() {
-            let _ = stop.send(None);
+            let _ = stop.send(());
         }
     }
 }

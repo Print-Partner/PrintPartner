@@ -1,19 +1,17 @@
 //! Kill, stop and resume a process by PID, for tests that drive the
-//! supervised Node child. Unix sends SIGKILL, SIGSTOP and SIGCONT. Windows
-//! terminates the process, or suspends and resumes every thread in it with
-//! `NtSuspendProcess` and `NtResumeProcess`, which is what SIGSTOP and
-//! SIGCONT do for a Unix process.
+//! supervised Node child. Unix sends SIGSTOP and SIGCONT; Windows terminates
+//! the process, or suspends and resumes every thread in it with
+//! `NtSuspendProcess` and `NtResumeProcess`, which is what SIGSTOP and SIGCONT
+//! do for a Unix process.
 
-pub use platform::{kill, resume, stop};
+#[cfg(windows)]
+pub use platform::kill;
+pub use platform::{resume, stop};
 
 #[cfg(unix)]
 mod platform {
     fn signal(pid: u32, signal: libc::c_int) -> bool {
         unsafe { libc::kill(pid as i32, signal) == 0 }
-    }
-
-    pub fn kill(pid: u32) -> bool {
-        signal(pid, libc::SIGKILL)
     }
 
     pub fn stop(pid: u32) {

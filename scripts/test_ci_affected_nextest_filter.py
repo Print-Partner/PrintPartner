@@ -146,7 +146,7 @@ class CiAffectedNextestFilterTests(unittest.TestCase):
 
     def test_package_from_path(self):
         self.assertEqual(
-            ci_affected.package_for_path("rust/crates/pp-gateway/src/ownership/resources.rs"),
+            ci_affected.package_for_path("rust/crates/pp-gateway/src/ownership.rs"),
             "pp-gateway")
         self.assertIsNone(ci_affected.package_for_path("rust/Cargo.toml"))
         self.assertIsNone(ci_affected.package_for_path("docs/development/ci.md"))

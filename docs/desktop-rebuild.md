@@ -359,9 +359,7 @@ cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail --fea
 ```
 
 With `PP_JOURNEY_REPORT=1`, the feature-on pp-core gateway journey also writes
-its count to `docs/parity/journey-route-misses.json`, which
-`scripts/operation-inventory.py` quotes in its rollup. See
-[Operation inventory](development/operation-inventory.md#journey-route-misses).
+its count to `docs/parity/journey-route-misses.json`.
 
 The launcher and `pp-server` tests need the built web assets and
 `rust/bundle-manifest.json`, like the other runtime tests.

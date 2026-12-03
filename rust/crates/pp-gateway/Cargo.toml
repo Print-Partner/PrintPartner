@@ -20,14 +20,13 @@ hex.workspace = true
 tokio-util = { workspace = true, features = ["io"] }
 http-body.workspace = true
 hyper.workspace = true
-hyper-util.workspace = true
-pp-compat = { path = "../pp-compat", default-features = false }
 pp-net = { path = "../pp-net" }
 http-body-util.workspace = true
 pp-drivers = { path = "../pp-drivers" }
 tower = { version = "=0.5.3", default-features = false, features = ["util"] }
 
 [dev-dependencies]
+hyper-util.workspace = true
 pp-testkit = { path = "../pp-testkit" }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "=3.27.0"

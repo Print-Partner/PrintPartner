@@ -138,10 +138,7 @@ Only the server entry point allows environment-driven update checks. By coordina
   desktop session cookie are checked first. Every other admitted request that
   is not a gateway or asset path goes to the Rust routes, which do their own
   session or API-key authentication. Unknown paths get a Rust 404. Nothing is
-  forwarded to Node. `Gateway::compat_forwards()` counts proxy attempts at the
-  gateway's route-miss path: each request that no gateway, asset or Rust
-  product route answered and that entered the compatibility branch. It stays
-  at 0 in this mode.
+  forwarded to Node.
 - `Gateway::start_rust_only` with `ServedUi::Replacement` serves a verified
   in-memory inventory of the `apps/ui` build. Documents and assets carry the replacement UI's
   Content-Security-Policy, with a fresh style nonce on each document.
@@ -347,9 +344,6 @@ account email, a Plan name and the session token, and finds none of them, no
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail --features pp-storage/desktop_rebuild,pp-core/desktop_rebuild -E 'test(health_modules)'
 ```
-
-With `PP_JOURNEY_REPORT=1`, the feature-on pp-core gateway journey also writes
-its count to `docs/parity/journey-route-misses.json`.
 
 The launcher and `pp-server` tests need the built web assets and
 `rust/bundle-manifest.json`, like the other runtime tests.

@@ -2,7 +2,8 @@
 use anyhow::{Result, anyhow};
 use pp_api::{
     admin::AdminHttpConfig,
-    diagnostics::{LogRecord, LogRecords, diagnostics_router},
+    diagnostics::{HttpMetrics, LogRecord, LogRecords, diagnostics_router},
+    farm::FarmObservations,
 };
 use pp_storage::{WriterOwner, admin::AdminFiles, auth::AuthPolicy};
 use std::{
@@ -31,6 +32,8 @@ pub(crate) fn router(
     policy: AuthPolicy,
     files: AdminFiles,
     (origin, account): (&str, &str),
+    observations: Arc<dyn FarmObservations>,
+    http: HttpMetrics,
 ) -> Result<axum::Router> {
     let reads = owner
         .lock()
@@ -40,5 +43,7 @@ pub(crate) fn router(
         AdminHttpConfig::from_startup(origin, account, Some("1"))?,
         reads,
         Arc::new(CoreRecords(files.data_directory().to_owned())),
+        observations,
+        http,
     ))
 }

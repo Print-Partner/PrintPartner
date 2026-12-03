@@ -141,22 +141,31 @@ Rows without method do not contribute to `byMethod`; absent durations count
 as zero. Timestamps, methods and HTTP durations are not invented.
 
 `/metrics` returns Prometheus text version 0.0.4 with `core_log_records`
-gauges by severity and `app_info` with version and Rust runtime. Counts can
-fall after clear or rotation. Node HTTP counters, print-job totals, Plan
-progress and live printer gauges are not inferred from log messages or
-reported as fabricated zeroes; this endpoint makes no printer network calls.
-Read failures return 500 without exposing paths or raw records. All responses
+gauges by severity, `app_info` with version and `runtime="rust"`, in-memory
+HTTP request instrumentation (excluding scrapes of `/metrics` and
+`/api/v1/metrics`), `print_jobs` plate counters and consumed grams, active
+Accepted Plan progress states and remaining units, and watcher-backed
+`printers_idle` and `printers_printing` gauges when `Feature::Farm` is
+enabled. `core_log_records` counts can fall after clear or rotation.
+When the `farm` feature is off, `/metrics` emits `# FEATURE_DISABLED: Feature farm is disabled.`
+without reading printer settings or making printer network calls; corrupt
+`feature_toggles` fail closed with `500` `FEATURE_TOGGLES_INVALID` before
+domain collection. Plan-level `feature_toggles:plan:<id>` overrides are ignored.
+When active Plan progress collection fails, `plan_progress_collection_available 0`
+is reported without dropping HTTP, log, or `print_jobs` metrics.
+Log read failures return 500 without exposing paths or raw records. All responses
 use `private, no-store`.
 
 | Node metric names | Rust status |
 | --- | --- |
 | `app_info` | Served with version and `runtime="rust"`; no Node-version label |
-| `http_requests_total`, `http_request_duration_ms` (quantiles), `http_request_duration_ms_sum`, `http_request_duration_ms_count`, `http_errors_total`, `http_success_total`, `http_error_rate` | Missing; HTTP instrumentation in GRE-1395 |
-| `plates_sent_total`, `plates_completed_total`, `plates_failed_total`, `filament_consumed_g` | Missing; domain metrics in GRE-1395 |
-| `plan_progress_collection_available`, `plan_progress_state`, `parts_remaining`, `printers_idle`, `printers_printing` | Missing; domain metrics in GRE-1395 |
+| `http_requests_total`, `http_request_duration_ms` (quantiles `0.5`, `0.95`, `0.99`), `http_request_duration_ms_sum`, `http_request_duration_ms_count`, `http_errors_total`, `http_success_total`, `http_error_rate` | Served from in-memory `HttpMetrics` wrapper across `product_router` and `diagnostics_router` (bounded 1,000-sample duration window) |
+| `plates_sent_total`, `plates_completed_total`, `plates_failed_total`, `filament_consumed_g` | Served from `print_jobs` grouped by `(printer_id, material, status)` for the caller tenant |
+| `plan_progress_collection_available`, `plan_progress_state`, `parts_remaining` | Served from active non-archived `build_profiles` and `accepted_read` (`ready`, `empty`, `compatibility_dirty`, `uninitialized`, `integrity`) |
+| `printers_idle`, `printers_printing` | Served from `Farm::host_counts` and `FarmObservations` when `Module::Farm` is enabled; omitted with `# FEATURE_DISABLED` when off; zero printer network calls |
 
 [GRE-1395](https://linear.app/greetz/issue/GRE-1395/port-remaining-node-http-request-and-domain-prometheus-metrics-to-rust)
-tracks the coordinator-approved split. `core_log_records` is a Rust-only gauge.
+ported the HTTP-request and domain Prometheus metrics above. `core_log_records` is a Rust-only gauge.
 The core writer currently captures info and above; selecting debug in the view
 cannot recover events the writer did not capture. External in-place truncation
 of a retained file is not supported; rotation creates a new file identity.

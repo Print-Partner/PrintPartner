@@ -278,6 +278,7 @@ pub(crate) struct RuntimeInputs {
     pub(crate) local_desktop: bool,
     pub(crate) kit_wake: Option<Arc<tokio::sync::Notify>>,
     pub(crate) source_uploads: Option<Arc<dyn pp_api::catalog::SourceUploads>>,
+    pub(crate) http_metrics: pp_api::diagnostics::HttpMetrics,
 }
 
 impl RuntimeInputs {
@@ -298,6 +299,7 @@ impl RuntimeInputs {
             local_desktop: !update_checks && !explicit_listener,
             kit_wake: None,
             source_uploads: None,
+            http_metrics: pp_api::diagnostics::HttpMetrics::default(),
         })
     }
 
@@ -324,6 +326,7 @@ impl RuntimeInputs {
             local_desktop: false,
             kit_wake: None,
             source_uploads: None,
+            http_metrics: pp_api::diagnostics::HttpMetrics::default(),
         }
     }
 }
@@ -554,6 +557,8 @@ fn read_router_with_updates(
             guard.catalog_key_access(policy, api_key_tenant.into())?,
         )
     };
+    let farm_observations = runtime.farm.clone();
+    let http_metrics = runtime.http_metrics.clone();
     let proposal_clients = McpClients {
         builds: builds_client,
         workflow: workflow_client,
@@ -571,31 +576,40 @@ fn read_router_with_updates(
         farm: mcp_farm(farm_clients, runtime.farm, settings)?,
     };
     Ok(Some(
-        auth_router(auth.http, auth_client.clone(), auth.providers, auth.mail)
-            .merge(builds)
-            .merge(catalog)
-            .merge(accepted)
-            .merge(handoff)
-            .merge(board)
-            .merge(history_router(config.clone(), history_client))
-            .merge(planning)
-            .merge(workflow)
-            .merge(diagnostics::router(&owner, policy, admin_files, endpoint)?)
-            .merge(admin)
-            .merge(modules)
-            .merge(events)
-            .merge(checkoff)
-            .merge(plates)
-            .merge(kit_catalog)
-            .merge(path_hints)
-            .merge(recipe)
-            .merge(kit_import)
-            .merge(product_proposal_routes(
-                config,
-                mcp_config(origin, api_key_tenant, runtime.server)?,
-                auth_client,
-                proposal_clients,
-            )),
+        http_metrics.observe(
+            auth_router(auth.http, auth_client.clone(), auth.providers, auth.mail)
+                .merge(builds)
+                .merge(catalog)
+                .merge(accepted)
+                .merge(handoff)
+                .merge(board)
+                .merge(history_router(config.clone(), history_client))
+                .merge(planning)
+                .merge(workflow)
+                .merge(diagnostics::router(
+                    &owner,
+                    policy,
+                    admin_files,
+                    endpoint,
+                    farm_observations,
+                    http_metrics.clone(),
+                )?)
+                .merge(admin)
+                .merge(modules)
+                .merge(events)
+                .merge(checkoff)
+                .merge(plates)
+                .merge(kit_catalog)
+                .merge(path_hints)
+                .merge(recipe)
+                .merge(kit_import)
+                .merge(product_proposal_routes(
+                    config,
+                    mcp_config(origin, api_key_tenant, runtime.server)?,
+                    auth_client,
+                    proposal_clients,
+                )),
+        ),
     ))
 }
 
@@ -776,6 +790,7 @@ pub(crate) fn product_router_with_updates(
         )
     };
     let backups = installation_backup_router(&owner, origin, Some("1"))?;
+    let http_metrics = runtime.http_metrics.clone();
     let reads = read_router_with_updates(
         rebuild,
         owner,
@@ -785,10 +800,9 @@ pub(crate) fn product_router_with_updates(
         community_manifests,
         runtime,
     )?;
-    Ok(reads
-        .zip(drafts)
-        .zip(jobs)
-        .map(|((reads, drafts), jobs)| reads.merge(drafts).merge(jobs).merge(backups)))
+    Ok(reads.zip(drafts).zip(jobs).map(|((reads, drafts), jobs)| {
+        http_metrics.observe(reads.merge(drafts).merge(jobs).merge(backups))
+    }))
 }
 
 /// `POST /sources/{id}/upload-files` for the Rust-only runtime, over its one
@@ -1551,6 +1565,93 @@ mod tests {
         assert!(reads.is_some());
         drop(reads);
         let owner = Arc::into_inner(owner).expect("routers dropped");
+        owner.into_inner().unwrap().shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn product_router_metrics_counts_requests_once_without_double_counting() {
+        let (owner, directory, listener, origin) = bound().await;
+        let owner = Arc::new(Mutex::new(owner));
+        let router = product_router_with_updates(
+            DesktopRebuild::from_value(Some("1")),
+            Arc::clone(&owner),
+            &origin,
+            None,
+            RuntimeInputs::detached(),
+        )
+        .unwrap()
+        .unwrap();
+        let mut server = serve(listener, router);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let cookie = session(&client, &origin, "metrics@example.com").await;
+        let status = client
+            .get(format!("{origin}/auth/status"))
+            .header("Origin", &origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(status.status(), 200);
+        let plans = client
+            .get(format!("{origin}/api/v2/plans"))
+            .header("Origin", &origin)
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(plans.status(), 200);
+
+        for path in ["/metrics", "/api/v1/metrics"] {
+            let response = client
+                .get(format!("{origin}{path}"))
+                .header("Origin", &origin)
+                .header("Cookie", &cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200, "{path}");
+            let body = response.text().await.unwrap();
+            assert!(body.contains("http_requests_total 3\n"), "{path}: {body}");
+            assert!(body.contains("http_success_total 3\n"), "{path}: {body}");
+            assert!(body.contains("http_errors_total 0\n"), "{path}: {body}");
+            assert!(body.contains("http_error_rate 0.0000\n"), "{path}: {body}");
+        }
+
+        let missing = client
+            .get(format!("{origin}/api/v2/does-not-exist"))
+            .header("Origin", &origin)
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), 404);
+
+        let after_error = client
+            .get(format!("{origin}/metrics"))
+            .header("Origin", &origin)
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            after_error.contains("http_requests_total 4\n"),
+            "{after_error}"
+        );
+        assert!(
+            after_error.contains("http_errors_total 1\n"),
+            "{after_error}"
+        );
+        assert!(
+            after_error.contains("http_error_rate 0.2500\n"),
+            "{after_error}"
+        );
+
+        server.stop().await.unwrap();
+        let owner = Arc::into_inner(owner).expect("server dropped");
         owner.into_inner().unwrap().shutdown().unwrap();
         std::fs::remove_dir_all(directory).unwrap();
     }

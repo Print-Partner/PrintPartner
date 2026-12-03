@@ -58,6 +58,7 @@ Each URN is `urn:print-partner:problem:<suffix>`. `ProblemType::classify(status,
 | `invalid_stack_preset`, `stack_preset_not_found`, `build_not_found`, `stack_preset_base_source_missing`, `stack_preset_duplicate_attachment`, `stale_observation`, `source_observation_failed` | `POST /api/v2/plans/:id/apply-stack-preset` ([Kit catalog and stack presets](api.md#kit-catalog-and-stack-presets-rust-only)). |
 | `invalid_path_hints`, `path_hints_changed`, `path_hints_too_large`, `path_hints_unreadable` | `GET`/`PUT /api/v2/path-hints` and `POST /api/v2/path-hints/{import,reset}` ([Path hints and editable build recipe](api.md#path-hints-and-editable-build-recipe-rust-only)). |
 | `kit_recipe_too_many_parts`, `kit_recipe_too_many_layers`, `kit_recipe_unavailable`, `kit_recipe_unreadable`, `build_not_found` | `GET /api/v2/plans/:id/recipe` ([Path hints and editable build recipe](api.md#path-hints-and-editable-build-recipe-rust-only)). |
+| `FEATURE_TOGGLES_INVALID` | `GET /metrics` and `GET /api/v1/metrics` when stored `feature_toggles` cannot parse ([Core diagnostics](gre-438-admin-http.md#core-diagnostics)). |
 
 MCP keeps its own code list, in [MCP](mcp.md). A family served both ways has two mappings from the same typed error, one per surface, both in `pp-api`.
 

@@ -1,3 +1,4 @@
+//! T-11: SPA gzip companion and desktop manifest packaging checks.
 use std::{
     fs,
     path::{Path, PathBuf},

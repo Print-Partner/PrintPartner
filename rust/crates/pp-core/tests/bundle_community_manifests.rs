@@ -1,14 +1,14 @@
-//! GRE-1056: the bundle names the community manifests directory Node reads.
+//! T-10 (GRE-1056): the bundle names the community manifests directory Node reads.
 //! Node's `manifest-apply.js` joins `../data/manifests` from `services/`, and
 //! the server build copies `src/data` to `data` beside `desktop.js`.
-use pp_compat::Bundle;
+use pp_core::VerifiedBundle;
 use std::path::Path;
 
 #[test]
 fn ticket_t_10_draftreads_bundle_names_node_community_manifests() {
     let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../web");
     let server = web.join("apps/server");
-    let bundle = Bundle {
+    let bundle = VerifiedBundle {
         node: "/runtime/node".into(),
         entry: server.join("dist/current/desktop.js"),
         web_root: web.clone(),

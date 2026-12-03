@@ -28,7 +28,7 @@ use std::{
     time::Duration,
 };
 
-/// Starts per runtime mode and schema, standing in for a restart policy.
+/// Starts per schema, standing in for a restart policy.
 const LAUNCHES: u32 = 3;
 
 /// The workspace test build of `pp-server`.
@@ -500,7 +500,7 @@ fn only_the_lease_lock_was_added(
     after
 }
 
-/// The 12 starts on the workspace test build of `pp-server`. Its
+/// The 6 starts on the workspace test build of `pp-server`. Its
 /// `test-unmarked-writer` feature skips the ownership gate, not schema
 /// admission, so the refusal checks hold for it too. Part of the default run.
 #[tokio::test]
@@ -508,7 +508,7 @@ async fn ticket_t_8_versions_headless_refusals_exit_without_restarts() {
     refusals_exit_without_restarts(&test_server_binary(), "test-build").await;
 }
 
-/// The same 12 starts on the binary `Dockerfile.rust` ships, after checking
+/// The same 6 starts on the binary `Dockerfile.rust` ships, after checking
 /// that its ownership gate is on. Builds the release `pp-server` first, which
 /// takes minutes, so it runs only when asked for:
 /// `cargo test --locked --manifest-path rust/Cargo.toml -p pp-server --test
@@ -522,94 +522,74 @@ async fn ticket_t_8_versions_release_binary_refuses_without_restarts() {
     refusals_exit_without_restarts(&binary, "release").await;
 }
 
-/// Starts `binary` [`LAUNCHES`] times for each runtime mode and each of schema
-/// 30 and 51. Rust-only starts use the image's environment and arguments, with
-/// a loopback listener: `pp-server --data … --web … --commit … --status-file
-/// …`. Node-backed starts add `--node`, which that mode requires, and a test
-/// credential file, which a successful start writes.
+/// Starts `binary` [`LAUNCHES`] times for each unsupported schema below
+/// `OLDEST_UPGRADABLE` and above `RUST_SCHEMA`. Rust-only starts use the image's
+/// environment and arguments, with a loopback listener: `pp-server --data …
+/// --web … --commit … --status-file …`.
 async fn refusals_exit_without_restarts(binary: &Path, build: &str) {
-    for rust_only in [false, true] {
-        let newest = if rust_only { RUST_SCHEMA } else { NODE_SCHEMA };
-        for found in [OLDEST_UPGRADABLE - 1, RUST_SCHEMA + 1] {
-            // The Node-backed runtime refuses a Rust-owned directory before
-            // reading its schema, and the Rust-only one refuses an unmarked
-            // non-empty directory, so each mode gets the directory it opens.
-            let installation = installation_at(found, rust_only);
-            let mut expected = pp_testkit::snapshot(installation.path()).unwrap();
-            let root = scratch::Scratch::new("pp-schema-refusal-");
-            let status = root.join("status.json");
-            let credential = root.join("credential.json");
-            let bundle = release::launch(installation.path().to_path_buf()).bundle;
-            let commit = PathBuf::from(&bundle.commit);
-            let mut argv = args(&[
-                ("--data", installation.path()),
-                ("--web", &bundle.web_root),
-                ("--commit", &commit),
-                ("--status-file", &status),
-            ]);
-            let env: &[(&str, &str)] = if rust_only {
-                &[
-                    ("PP_DESKTOP_REBUILD", "1"),
-                    ("PP_LISTEN_ADDR", "127.0.0.1:0"),
-                ]
-            } else {
-                argv.extend(args(&[
-                    ("--node", &bundle.node),
-                    ("--test-credential-file", &credential),
-                ]));
-                &[("PP_DESKTOP_REBUILD", "0")]
-            };
-            let refusal = IncompatibleSchema {
-                found,
-                oldest: OLDEST_UPGRADABLE,
-                newest,
-            };
-            let (diagnostic, recovery) = (refusal.diagnostic(), refusal.to_string());
+    for found in [OLDEST_UPGRADABLE - 1, RUST_SCHEMA + 1] {
+        let installation = installation_at(found, true);
+        let mut expected = pp_testkit::snapshot(installation.path()).unwrap();
+        let root = scratch::Scratch::new("pp-schema-refusal-");
+        let status = root.join("status.json");
+        let bundle = release::launch(installation.path().to_path_buf()).bundle;
+        let commit = PathBuf::from(&bundle.commit);
+        let argv = args(&[
+            ("--data", installation.path()),
+            ("--web", &bundle.web_root),
+            ("--commit", &commit),
+            ("--status-file", &status),
+        ]);
+        let env: &[(&str, &str)] = &[
+            ("PP_DESKTOP_REBUILD", "1"),
+            ("PP_LISTEN_ADDR", "127.0.0.1:0"),
+        ];
+        let refusal = IncompatibleSchema {
+            found,
+            oldest: OLDEST_UPGRADABLE,
+            newest: RUST_SCHEMA,
+        };
+        let (diagnostic, recovery) = (refusal.diagnostic(), refusal.to_string());
 
-            for attempt in 1..=LAUNCHES {
-                let output = launch(
-                    binary,
-                    env,
-                    &argv,
-                    "pp-server did not exit; possible reopen loop",
-                )
-                .await;
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let count = |wanted: &str| stderr.lines().filter(|line| *line == wanted).count();
-                // The facts, not the server's output.
-                let facts = format!(
-                    "rust_only={rust_only} schema={found} attempt={attempt}: exit {:?}, \
-                     diagnostic line {} times, recovery line {} times, {} stderr lines",
-                    output.status.code(),
-                    count(&diagnostic),
-                    count(&recovery),
-                    stderr.lines().count()
-                );
-                assert_eq!(output.status.code(), Some(78), "{facts}");
-                assert_eq!(count(&diagnostic), 1, "{facts}");
-                assert_eq!(count(&recovery), 1, "{facts}");
-                assert!(
-                    output.stdout.is_empty(),
-                    "refused start announced an origin or shutdown receipt"
-                );
-                assert!(!status.exists(), "refused start left a health status file");
-                assert!(
-                    !credential.exists(),
-                    "refused start published a launch credential"
-                );
-                if attempt == 1 {
-                    expected = only_the_lease_lock_was_added(&expected, installation.path());
-                }
-                assert_eq!(
-                    changed(&expected, installation.path()),
-                    Vec::<String>::new(),
-                    "rust_only={rust_only} schema={found} attempt={attempt}: data directory changed"
-                );
-                println!(
-                    "{build} pp-server rust_only={rust_only} attempt={attempt} exit=78 {diagnostic}; \
-                     recovery line once; data unchanged; no origin, status file or credential"
-                );
+        for attempt in 1..=LAUNCHES {
+            let output = launch(
+                binary,
+                env,
+                &argv,
+                "pp-server did not exit; possible reopen loop",
+            )
+            .await;
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let count = |wanted: &str| stderr.lines().filter(|line| *line == wanted).count();
+            // The facts, not the server's output.
+            let facts = format!(
+                "schema={found} attempt={attempt}: exit {:?}, \
+                 diagnostic line {} times, recovery line {} times, {} stderr lines",
+                output.status.code(),
+                count(&diagnostic),
+                count(&recovery),
+                stderr.lines().count()
+            );
+            assert_eq!(output.status.code(), Some(78), "{facts}");
+            assert_eq!(count(&diagnostic), 1, "{facts}");
+            assert_eq!(count(&recovery), 1, "{facts}");
+            assert!(
+                output.stdout.is_empty(),
+                "refused start announced an origin or shutdown receipt"
+            );
+            assert!(!status.exists(), "refused start left a health status file");
+            if attempt == 1 {
+                expected = only_the_lease_lock_was_added(&expected, installation.path());
             }
+            assert_eq!(
+                changed(&expected, installation.path()),
+                Vec::<String>::new(),
+                "schema={found} attempt={attempt}: data directory changed"
+            );
+            println!(
+                "{build} pp-server schema={found} attempt={attempt} exit=78 {diagnostic}; \
+                 recovery line once; data unchanged; no origin or status file"
+            );
         }
     }
 }

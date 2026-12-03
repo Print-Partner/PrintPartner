@@ -39,11 +39,11 @@ fn stop_signal_finishes_the_shutdown_and_releases_storage() {
     let bundle = release::launch(root.join("data")).bundle;
     let mut command = child_process::command(server_binary());
     command
-        // A Node-backed start, whatever the caller's environment says.
-        .env_remove("PP_DESKTOP_REBUILD")
+        // Rust-only start with no Node child.
+        .env_remove("PP_LISTEN_ADDR")
+        .env("PP_DESKTOP_REBUILD", "1")
         .args(["--data".as_ref(), root.join("data").as_os_str()])
         .args(["--web".as_ref(), bundle.web_root.as_os_str()])
-        .args(["--node".as_ref(), bundle.node.as_os_str()])
         .args(["--commit", &bundle.commit])
         .stdout(Stdio::piped());
     own_process_group(&mut command);
@@ -60,16 +60,20 @@ fn stop_signal_finishes_the_shutdown_and_releases_storage() {
         let _ = stdout.read_to_string(&mut rest);
         let _ = sender.send(rest);
     });
-    // Startup includes release verification and the 32 s readiness budget.
+    // Startup includes release verification and gateway bind.
     let Ok(origin) = receiver.recv_timeout(Duration::from_secs(60)) else {
         fail(&mut child, "pp-server printed no origin within 60 s");
     };
     if !origin.starts_with("http://") {
         fail(&mut child, &format!("unexpected first line: {origin:?}"));
     }
-    // Only a Rust-only start serves `pp-server bootstrap-url` (GRE-1293).
-    if root.join("data/.pp-server-bootstrap.sock").exists() {
-        fail(&mut child, "a Node-backed start opened the sign-in socket");
+    // Rust-only starts serve `pp-server bootstrap-url` on Unix (GRE-1293).
+    #[cfg(unix)]
+    if !root.join("data/.pp-server-bootstrap.sock").exists() {
+        fail(
+            &mut child,
+            "a Rust-only start did not open the sign-in socket",
+        );
     }
     send_stop_signal(&child);
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -89,7 +93,13 @@ fn stop_signal_finishes_the_shutdown_and_releases_storage() {
         .recv_timeout(Duration::from_secs(5))
         .expect("pp-server stdout closes within 5 s of its exit");
     assert!(status.success(), "{rest}");
+    #[cfg(unix)]
+    assert!(
+        !root.join("data/.pp-server-bootstrap.sock").exists(),
+        "shutdown left the sign-in socket behind"
+    );
     let receipt: serde_json::Value = serde_json::from_str(rest.trim()).unwrap();
+    assert_eq!(receipt["compat_reaped"], true, "{receipt}");
     assert_eq!(receipt["storage_released"], true, "{receipt}");
     assert_eq!(receipt["errors"], serde_json::json!([]), "{receipt}");
 }

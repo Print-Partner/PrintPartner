@@ -843,6 +843,21 @@ impl Farm {
         }
     }
 
+    /// Counts configured printers currently observed in `(idle, printing)` states:
+    /// `Idle | Complete` count as `idle`; `Printing | Paused` count as `printing`.
+    /// Disabled, missing, unmonitored, unreachable, error and unknown hosts add to neither.
+    pub fn host_counts(&self, observe: impl Fn(&PrinterIntegration) -> Observation) -> (u64, u64) {
+        let (mut idle, mut printing) = (0_u64, 0_u64);
+        for (_, host) in self.project(observe) {
+            match host {
+                Some((HostState::Idle | HostState::Complete, _)) => idle += 1,
+                Some((HostState::Printing | HostState::Paused, _)) => printing += 1,
+                _ => {}
+            }
+        }
+        (idle, printing)
+    }
+
     /// Each configured printer as `/ws/printers` sends it.
     pub fn stream_printers(
         &self,

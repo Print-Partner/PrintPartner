@@ -374,3 +374,29 @@ async fn problem_response_kit_import_error_never_leaks() {
         assert_clean(&format!("kit-import-writer#{index}"), response).await;
     }
 }
+
+#[tokio::test]
+async fn problem_response_metrics_error_never_leaks_and_preserves_codes() {
+    use pp_storage::read_model::metrics::MetricsError;
+
+    let invalid = refused(&MetricsError::InvalidFeatureToggles);
+    assert_eq!(invalid.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let invalid_problem = problem_of(invalid).await;
+    assert_eq!(invalid_problem.problem_type, ProblemType::Internal);
+    assert_eq!(
+        invalid_problem.code.as_deref(),
+        Some("FEATURE_TOGGLES_INVALID")
+    );
+    assert_eq!(
+        invalid_problem.detail.as_deref(),
+        Some("Stored feature toggles are invalid.")
+    );
+
+    for (index, error) in underlying().await.into_iter().enumerate() {
+        let response = refused(&MetricsError::Reader(pp_storage::WriterFailure::Internal(
+            error,
+        )));
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_clean(&format!("metrics-writer#{index}"), response).await;
+    }
+}

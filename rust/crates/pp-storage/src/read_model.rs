@@ -13,6 +13,8 @@ pub mod history;
 #[cfg(feature = "desktop_rebuild")]
 mod json_body;
 #[cfg(feature = "desktop_rebuild")]
+pub mod metrics;
+#[cfg(feature = "desktop_rebuild")]
 pub mod planning;
 pub use context::{CapturedContext, PlateRef, RevisionRef, UnitHistory};
 #[cfg(feature = "desktop_rebuild")]

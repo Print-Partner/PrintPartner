@@ -209,7 +209,6 @@ impl Launcher {
             .await
             .expect("Rust launcher did not start");
         assert!(runtime.rust_only(), "the proof requires the Rust owner");
-        assert!(runtime.handle().compat_status().is_none());
         let origin = runtime.origin().to_owned();
         let bootstrap = loopback_client()
             .build()

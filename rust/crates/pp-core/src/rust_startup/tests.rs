@@ -202,12 +202,12 @@ async fn failed_verification_releases_the_lease() {
 }
 
 /// A web root holding the legacy build, for `select_frontend`.
-fn web_root() -> (tempfile::TempDir, pp_compat::Bundle, std::path::PathBuf) {
+fn web_root() -> (tempfile::TempDir, crate::VerifiedBundle, std::path::PathBuf) {
     let temporary = tempfile::tempdir().unwrap();
     let web_root = temporary.path().join("web");
     let legacy = web_root.join("apps/web/dist");
     std::fs::create_dir_all(&legacy).unwrap();
-    let bundle = pp_compat::Bundle {
+    let bundle = crate::VerifiedBundle {
         node: temporary.path().join("node"),
         entry: web_root.join("apps/server/dist/current/desktop.js"),
         web_root,
@@ -217,7 +217,7 @@ fn web_root() -> (tempfile::TempDir, pp_compat::Bundle, std::path::PathBuf) {
     (temporary, bundle, legacy)
 }
 
-fn select(bundle: &pp_compat::Bundle, legacy: &Path) -> Result<(PathBuf, bool), String> {
+fn select(bundle: &crate::VerifiedBundle, legacy: &Path) -> Result<(PathBuf, bool), String> {
     rust_startup::select_frontend(bundle, legacy.to_owned()).map_err(|error| error.to_string())
 }
 

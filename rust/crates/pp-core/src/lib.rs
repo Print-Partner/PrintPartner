@@ -4,7 +4,6 @@ mod diagnostics;
 pub mod production;
 
 use anyhow::{Context, Result};
-use pp_compat::{Bundle, CompatHandle};
 use pp_gateway::LaunchTarget;
 use serde::Serialize;
 use std::{
@@ -87,20 +86,27 @@ mod tests;
 pub use rebuild::DesktopRebuild;
 
 pub use drain::{ShutdownGate, TrackedShutdownWork};
-pub use pp_compat::drain::{
-    GroupStopReport, SIGTERM_GRACE, drive_shutdown_group, process_alive, process_group_absent,
-    reap_process_group, reject_and_arm_eof, restarts_allowed,
-};
 pub use pp_gateway::MUTATION_DRAIN;
 
 pub struct DesktopLaunch {
     pub data_dir: PathBuf,
-    pub bundle: Bundle,
+    pub bundle: VerifiedBundle,
     pub assets: PathBuf,
 }
 
-pub use pp_compat::spawn_child;
-pub use pp_compat::{Bundle as VerifiedBundle, Status as CoreStatus};
+static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Serializes child process creation across desktop browser/reveal helpers.
+pub fn spawn_child(
+    command: &mut tokio::process::Command,
+) -> std::io::Result<tokio::process::Child> {
+    let _spawning = SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    command.spawn()
+}
+
+pub use pp_compat::Status as CoreStatus;
 /// The shared scrub policy for log files, the Logs view and opt-in Sentry.
 pub use pp_compat::{CoreLog, redact};
 pub use pp_compat::{log_folder, recent_diagnostics, recent_logs};
@@ -112,6 +118,7 @@ pub use pp_storage::import as node_import;
 /// The terminal refusal for a stored schema this runtime does not open, and
 /// the schema range each runtime opens.
 pub use pp_storage::versions::{IncompatibleSchema, NODE_SCHEMA, OLDEST_UPGRADABLE, RUST_SCHEMA};
+pub use rust_release::Bundle as VerifiedBundle;
 
 /// What [`CoreHandle::subscribe`] reports: the supervised Node child's status,
 /// or, for a Rust-only runtime, the Rust backend's own status.
@@ -153,27 +160,15 @@ impl StatusReceiver {
     }
 }
 
+#[derive(Clone)]
 pub struct CoreHandle {
-    compat: CompatHandle,
-    /// Set only for a Rust-only runtime. Holding the sender here keeps the
-    /// channel open for as long as the desktop holds a handle.
-    rust_status: Option<Arc<tokio::sync::watch::Sender<RustStatus>>>,
+    /// Holding the sender here keeps the channel open for as long as the
+    /// desktop holds a handle.
+    rust_status: Arc<tokio::sync::watch::Sender<RustStatus>>,
     monitoring: pp_gateway::MonitoringControl,
     bootstrap: pp_gateway::BootstrapMinter,
     gate: ShutdownGate,
     preferences: preferences::Client,
-}
-impl Clone for CoreHandle {
-    fn clone(&self) -> Self {
-        Self {
-            compat: self.compat.clone(),
-            rust_status: self.rust_status.clone(),
-            monitoring: self.monitoring.clone(),
-            bootstrap: self.bootstrap.clone(),
-            gate: self.gate.clone(),
-            preferences: self.preferences.clone(),
-        }
-    }
 }
 impl CoreHandle {
     pub async fn browser_preferences(&self) -> Result<BrowserPreferences> {
@@ -211,23 +206,13 @@ impl CoreHandle {
         self.bootstrap.mint()
     }
 
-    /// The runtime's live status: the Node child's in Node mode, the Rust
-    /// backend's in Rust-only mode.
+    /// The runtime's live Rust status.
     pub fn subscribe(&self) -> StatusReceiver {
-        match &self.rust_status {
-            Some(sender) => StatusReceiver::Rust(sender.subscribe()),
-            None => StatusReceiver::Node(self.compat.status.clone()),
-        }
+        StatusReceiver::Rust(self.rust_status.subscribe())
     }
 
-    /// The Node child's status channel. `None` when no Node child is used.
-    pub fn compat_status(&self) -> Option<tokio::sync::watch::Receiver<CoreStatus>> {
-        self.rust_status
-            .is_none()
-            .then(|| self.compat.status.clone())
-    }
     pub async fn recover_compat(&self) -> Result<()> {
-        self.compat.recover().await
+        anyhow::bail!("Node compatibility supervisor has been retired")
     }
 
     pub fn track_shutdown_work(&self) -> Result<TrackedShutdownWork, &'static str> {
@@ -252,7 +237,6 @@ pub struct CoreRuntime {
 struct Resources {
     origin_change: Option<OriginChange>,
     gateway: pp_gateway::Gateway,
-    compat: CompatHandle,
     gate: ShutdownGate,
     writer: Arc<std::sync::Mutex<pp_storage::WriterOwner>>,
     status: Arc<tokio::sync::watch::Sender<RustStatus>>,
@@ -279,7 +263,6 @@ pub struct ShutdownReceipt {
     pub proof_class: &'static str,
     pub tracked_idle: bool,
     pub gateway_idle: bool,
-    pub compat_exit: Option<pp_compat::CompatExit>,
     pub compat_reaped: bool,
     pub storage_released: bool,
     pub gateway_stopped: bool,
@@ -295,7 +278,6 @@ impl ShutdownReceipt {
             proof_class: "headless_unsigned",
             tracked_idle: false,
             gateway_idle: false,
-            compat_exit: None,
             compat_reaped: false,
             storage_released: false,
             gateway_stopped: false,
@@ -484,7 +466,6 @@ async fn start_rust_resources(
     Ok(Resources {
         origin_change,
         gateway,
-        compat: CompatHandle::unpublished(),
         gate: ShutdownGate::new(),
         writer,
         status: Arc::new(status),
@@ -625,8 +606,7 @@ impl CoreRuntime {
                             Ok((
                                 resources.gateway.origin().to_owned(),
                                 CoreHandle {
-                                    compat: resources.compat.clone(),
-                                    rust_status: Some(Arc::clone(&resources.status)),
+                                    rust_status: Arc::clone(&resources.status),
                                     monitoring: resources.gateway.monitoring_control(),
                                     bootstrap: resources.gateway.bootstrap_minter(),
                                     gate: resources.gate.clone(),
@@ -793,7 +773,6 @@ async fn stop_rust(resources: Resources) -> ShutdownReceipt {
         proof_class: "headless_unsigned",
         tracked_idle,
         gateway_idle,
-        compat_exit: None,
         compat_reaped: true,
         storage_released: false,
         gateway_stopped,

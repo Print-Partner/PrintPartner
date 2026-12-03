@@ -149,7 +149,6 @@ async fn start(data: &Path) -> (CoreRuntime, Api) {
     input.bundle.node = data.join("not-a-node-executable");
     let mut runtime = CoreRuntime::start_for_launcher(input).await.unwrap();
     assert!(runtime.rust_only());
-    assert!(runtime.handle().compat_status().is_none());
     let (client, cookie) = desktop_http::connect(&mut runtime, WAIT).await;
     let origin = runtime.origin().to_owned();
     let api = Api {

@@ -167,7 +167,6 @@ impl Api {
         }
         .expect("start on disposable Accepted Plan data without Node");
         assert!(runtime.rust_only());
-        assert!(runtime.handle().compat_status().is_none());
         let (client, desktop_cookie) = desktop_http::connect(&mut runtime, WAIT).await;
         let api = Self {
             origin: runtime.origin().to_owned(),

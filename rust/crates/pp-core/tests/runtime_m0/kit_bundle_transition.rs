@@ -195,7 +195,6 @@ impl Session {
         input.bundle.node = data.join("no-node-executable");
         let mut runtime = started(CoreRuntime::start_for_launcher(input).await, data);
         assert!(runtime.rust_only());
-        assert!(runtime.handle().compat_status().is_none());
         let origin = runtime.origin().to_owned();
         let desktop = desktop_cookie(&mut runtime).await;
         let cookie = signed_in(&origin, &desktop, boot).await;

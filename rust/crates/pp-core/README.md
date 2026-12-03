@@ -30,14 +30,14 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `CoreRuntime::start_for_launcher(DesktopLaunch)` | Desktop entry point: starts the Rust-only runtime with both rebuild gates on, and fails closed otherwise. Update checks are disabled; repository, version and cache environment overrides are ignored. |
 | `CoreRuntime::start_for_server(DesktopLaunch, listen)` | `pp-server`/Docker entry point with the same rebuild gates, failing closed when either gate is off. Only this startup owner allows environment-driven update checks in the Rust-only runtime. `listen: Option<SocketAddr>` selects an explicit IP listener; `None` retains the saved loopback listener. `pp-server` parses `PP_LISTEN_ADDR` and passes it here. Desktop startup never reads that variable. |
 | `CoreRuntime` methods | `origin`, `handle`, `take_launch_target`, `shutdown_requested`, `shutdown`, `origin_change`, `runtime_dir`, `desktop_rebuild`. |
-| `DesktopLaunch`, `VerifiedBundle`, `CoreStatus` | Launch input (`data_dir`, `bundle`, `assets`) and child status, re-exported from `pp-compat`. |
-| `RuntimeStatus`, `StatusReceiver`, `RustStatus` | What `CoreHandle::subscribe` returns: the Node child's `CoreStatus`, or the Rust-only runtime's `RustStatus` (no child `generation` or `pid`). |
-| `CoreHandle` | Clonable adapter handle: preferences and desktop settings, `suspend_monitoring`/`resume_monitoring`, `browser_launch_target`, `subscribe`, `compat_status`, `recover_compat`, `track_shutdown_work`. |
+| `DesktopLaunch`, `VerifiedBundle`, `CoreStatus` | Launch input (`data_dir`, `bundle`, `assets`) and legacy child status re-exported from `pp-compat`. |
+| `RuntimeStatus`, `StatusReceiver`, `RustStatus` | What `CoreHandle::subscribe` returns: the Rust-only runtime's `RustStatus` (no child `generation` or `pid`). |
+| `CoreHandle` | Clonable adapter handle: preferences and desktop settings, `suspend_monitoring`/`resume_monitoring`, `browser_launch_target`, `subscribe`, `recover_compat` (fails closed), `track_shutdown_work`. |
 | `ShutdownReceipt`, `ShutdownGate`, `TrackedShutdownWork` | Shutdown evidence (`complete()`) and work that must finish before stop. |
 | `rust_release` | Rust-only release verification: `snapshot_rust_only_release` (verifies identity, exact `replacement_frontend` inventory with `index.html` at most 1 MiB, and community manifests), `verify_rust_only_release`, `verify_rust_only_legacy_release` (verifies `frontend` when replacement assets are absent), `release_measures_replacement`, and re-exported snapshot types from `pp-gateway`. |
 | `DesktopRebuild` | `from_env` reads the runtime switch once at start. |
 | `BrowserPreference(s)`, `Theme`, `PrinterPollInterval`, `DesktopSetting(s)`, `OriginChange` | Preference and settings types. |
-| Re-exports | `pp_compat` drain helpers, `redact`, `CoreLog`, log readers; `pp_gateway::MUTATION_DRAIN`. |
+| Re-exports | `CoreStatus`, `redact`, `CoreLog`, log readers; `pp_gateway::MUTATION_DRAIN`. |
 | `perf_launch`, `perf_seed` | `capture_run`, `with_ready_app`, `write_capture`; `seed_printers` with `SimulatedPrinters`. |
 
 Gated by `#[cfg(feature = "desktop_rebuild")]`:

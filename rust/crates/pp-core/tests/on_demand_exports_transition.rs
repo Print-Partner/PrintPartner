@@ -133,7 +133,6 @@ impl Session {
         launch.bundle.node = data.join("no-node-executable");
         let mut runtime = CoreRuntime::start_for_launcher(launch).await.unwrap();
         assert!(runtime.rust_only());
-        assert!(runtime.handle().compat_status().is_none());
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())

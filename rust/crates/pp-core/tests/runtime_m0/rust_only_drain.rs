@@ -98,7 +98,7 @@ async fn assert_retained(
         serde_json::to_value(receipt).unwrap(),
         json!({
             "proof_class":"headless_unsigned", "tracked_idle":false,
-            "gateway_idle":gateway_idle, "compat_exit":null, "compat_reaped":true,
+            "gateway_idle":gateway_idle, "compat_reaped":true,
             "gateway_stopped":true, "storage_released":false, "marker_removed":false,
             "runtime_removed":false, "errors":errors
         })
@@ -132,10 +132,6 @@ async fn ticket_t_3_drain_rust_only_runtime_cancels_rejects_and_restarts_in_chil
     let data = proof_data();
     for cycle in 1..=3u32 {
         let (runtime, origin, desktop) = start_rust_only(&data).await;
-        assert!(
-            runtime.handle().compat_status().is_none(),
-            "the Rust-only runtime started a Node child"
-        );
         assert!(lock_held(&data));
         // One owner at a time: a second start on the same directory is refused
         // while this one runs.
@@ -170,7 +166,6 @@ async fn ticket_t_3_drain_rust_only_runtime_cancels_rejects_and_restarts_in_chil
             .expect("shutdown exceeded fifteen seconds")
             .unwrap();
         assert!(receipt.complete(), "{receipt:?}");
-        assert_eq!(receipt.compat_exit, None);
         assert!(receipt.tracked_idle && receipt.gateway_idle && receipt.storage_released);
         assert!(!lock_held(&data));
         println!(

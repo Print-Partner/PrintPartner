@@ -151,7 +151,6 @@ async fn queue_runtime(data: &Path, server: bool) -> (CoreRuntime, String) {
     };
     let mut runtime = startup.unwrap();
     assert!(runtime.rust_only());
-    assert!(runtime.handle().compat_status().is_none());
     let desktop = desktop_cookie(&mut runtime).await;
     (runtime, desktop)
 }

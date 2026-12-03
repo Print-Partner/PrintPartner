@@ -241,10 +241,6 @@ impl Launcher {
             .await
             .expect("Rust-only launcher startup");
         assert!(runtime.rust_only(), "the launcher must select Rust");
-        assert!(
-            runtime.handle().compat_status().is_none(),
-            "Node must not start"
-        );
         let origin = runtime.origin().to_owned();
         let client = Client::builder()
             .no_proxy()

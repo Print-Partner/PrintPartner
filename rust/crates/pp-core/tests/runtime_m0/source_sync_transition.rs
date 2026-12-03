@@ -65,7 +65,6 @@ impl RustOnly {
         input.bundle.node = data.join("no-node-executable");
         let mut runtime = CoreRuntime::start_for_launcher(input).await.unwrap();
         assert!(runtime.rust_only());
-        assert!(runtime.handle().compat_status().is_none());
         let origin = runtime.origin().to_owned();
         let desktop = desktop_cookie(&mut runtime).await;
         let signed_in = signed_in(&origin, &desktop, start).await;

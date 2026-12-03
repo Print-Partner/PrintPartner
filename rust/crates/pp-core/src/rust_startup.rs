@@ -80,7 +80,7 @@ const SHARED_COMPONENTS: usize = 1;
 /// It prints nothing: the caller reports the legacy fallback only after the
 /// data directory is admitted, so a refused start prints only its refusal.
 pub(crate) fn select_frontend(
-    bundle: &pp_compat::Bundle,
+    bundle: &crate::VerifiedBundle,
     legacy: PathBuf,
 ) -> Result<(PathBuf, bool)> {
     let mut replacement = bundle.web_root.clone();

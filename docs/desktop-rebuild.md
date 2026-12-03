@@ -262,10 +262,8 @@ Only the server entry point allows environment-driven update checks. By coordina
   `ready` once the writer holds the lease and the gateway is serving, then
   `stopping` and `stopped` during shutdown. The sender lives in `CoreHandle`,
   so the channel stays open while the desktop holds a handle, including after
-  shutdown. `CoreHandle::subscribe()` returns a `StatusReceiver`: its `Rust`
-  variant carries this channel and its `Node` variant carries the supervisor's
-  channel unchanged. `CoreHandle::compat_status()` returns the Node child's
-  channel, or `None` in this mode. `RustStatus` has no `generation` or `pid`,
+  shutdown. `CoreHandle::subscribe()` returns `StatusReceiver::Rust` carrying
+  this channel. `RustStatus` has no `generation` or `pid`,
   because no Node child exists to supply them.
 - The desktop tray maps the Rust states to the labels it already uses:
   "Service starting", "Service ready", "Service stopping" and "Service

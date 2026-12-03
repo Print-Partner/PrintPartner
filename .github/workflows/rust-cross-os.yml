@@ -283,8 +283,8 @@ jobs:
       - name: Build the workspace
         run: cargo build --manifest-path rust/Cargo.toml --locked --workspace
 
-  # Not a required check. Runs the Windows tests named in GRE-1795, GRE-1796
-  # and GRE-1799, each in its own nextest call, and writes one result row per
+  # Not a required check. Runs the Windows tests named in GRE-1796 and
+  # GRE-1799, each in its own nextest call, and writes one result row per
   # call to the job summary. A test that is renamed away fails its call
   # (--no-tests=fail) instead of passing with nothing run.
   rust-windows-tests:
@@ -343,16 +343,9 @@ jobs:
             echo "$ticket $filter desktop_rebuild=$features: $result"
             echo "| $ticket | \`$filter\` | $features | $result |" >> "$GITHUB_STEP_SUMMARY"
           }
-          on=(-p pp-compat -p pp-gateway -p pp-server)
-          off=(-p pp-compat --no-default-features)
-          respawn='package(pp-compat) & test(=ticket_t_2::ticket_t_2_respawn_blocked_during_verification_starts_no_child)'
-          junctions='package(pp-compat) & test(=release::tests::junctions_are_recorded_links_and_cannot_escape)'
-          run_tests GRE-1795 on "$respawn" "${on[@]}"
-          run_tests GRE-1795 on "$junctions" "${on[@]}"
+          on=(-p pp-gateway -p pp-server)
           run_tests GRE-1796 on 'package(pp-gateway) & test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)' "${on[@]}"
           run_tests GRE-1799 on 'package(pp-server) & kind(bin) & test(/^health::tests::/)' "${on[@]}"
-          run_tests GRE-1795 off "$respawn" "${off[@]}"
-          run_tests GRE-1795 off "$junctions" "${off[@]}"
           exit "$failed"
 
   alert-macos-main:

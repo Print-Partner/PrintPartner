@@ -12,7 +12,7 @@ in production. For order, see [Pick a ticket](../development/contributing.md#pic
 
 ## HTTP
 
-Compare the [Node compatibility catalog](../../rust/crates/pp-gateway/operations.json)
+Compare the retired Node compatibility catalog (`rust/crates/pp-gateway/operations.json`, derived from the [Node route inventory](../../fixtures/http/routes-inventory.json))
 with the [Rust client route catalog](../../rust/crates/pp-api/src/client_contract.rs)
 and the [Rust-only router composition](../../rust/crates/pp-core/src/rebuild_api.rs).
 The Rust client catalog covers calls made by the replacement UI, not all Rust

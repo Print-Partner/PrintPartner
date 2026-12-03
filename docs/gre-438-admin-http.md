@@ -181,7 +181,7 @@ Settings screen. `{module}` is one of the five `GET /health` lists (`farm`,
 - It mounts only under `/api/v2` and only when `PP_DESKTOP_REBUILD` is `1` or
   `true`, so only the Rust-only runtime serves it. Node keeps
   `PATCH /settings/features` at `/` and `/api/v1` in mixed mode, as
-  `operations.json` records, so the two never write the same setting.
+  the retired `operations.json` recorded, so the two never wrote the same setting.
 - The accepted gate admits loopback requests with an exact Host and Origin and
   a credential; storage proves the credential inside the write's transaction
   (401, or 403 when the account needs an owner mapping). 30 requests a minute

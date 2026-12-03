@@ -34,10 +34,6 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `printer_host::HostReads` | `new()` (8 s deadline, 2 MiB replies), `test`, `browse`, `cameras` for one `HostTarget` (`Moonraker { base_url, api_key }` or `PrusaLink { base_url, username, password, storage }`); JSON values in Node's shapes. Read-only. |
 | `MUTATION_DRAIN` | 5-second bound for in-flight mutations at shutdown. |
 
-### Route inventory artifact
-
-`operations.json` is no longer embedded or read by `pp-gateway` at runtime. Do not edit it by hand: it remains on disk only until the retired route-inventory manifest slice deletes it.
-
 ## Effects and flags
 
 - Accepts TCP on the caller's listener: loopback by default, or an explicit headless IP listener through `start_rust_only_with_network`. Spawns Tokio tasks on the caller's runtime.

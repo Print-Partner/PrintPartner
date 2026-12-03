@@ -4,7 +4,6 @@ use super::{
     SignOut,
 };
 use anyhow::Result;
-use pp_compat::CompatHandle;
 use std::{borrow::Cow, sync::Arc};
 use tokio::net::TcpListener;
 
@@ -53,13 +52,7 @@ impl Gateway {
         status: tokio::sync::watch::Receiver<RustStatus>,
         hosts: Arc<dyn MoonrakerHosts>,
     ) -> Result<Self> {
-        Self::start_inner(
-            listener,
-            ui,
-            CompatHandle::unpublished(),
-            Box::new(product),
-            (status, hosts, mode),
-        )
+        Self::start_inner(listener, ui, Box::new(product), (status, hosts, mode))
     }
 }
 

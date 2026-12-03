@@ -139,8 +139,6 @@ async fn slice0_mount_product_routes_answer_without_the_proxy() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 
-    assert_eq!(gateway.compat_forwards(), 0);
-
     // Logout reaches the Rust routes before the gateway ends the desktop session.
     sign_out_through(&gateway, &cookie).await;
     let (status, _) = text(
@@ -215,7 +213,6 @@ async fn slice0_mount_product_routes_inherit_host_and_origin_checks() {
     .await;
     assert_eq!((status, body.as_str()), (StatusCode::CREATED, "created"));
 
-    assert_eq!(gateway.compat_forwards(), 0);
     gateway.stop().await.unwrap();
 }
 
@@ -302,7 +299,6 @@ async fn slice0_mount_mcp_reaches_the_product_routes_without_the_desktop_cookie(
         let (status, body) = text(handle(state(), get(&gateway, path, None, None)).await).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
     }
-    assert_eq!(gateway.compat_forwards(), 0);
     gateway.stop().await.unwrap();
 }
 

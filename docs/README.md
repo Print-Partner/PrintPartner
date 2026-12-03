@@ -60,7 +60,6 @@ When two pages disagree, the authority below wins. Goals and decisions in flight
 | [Building](development/building.md) | You are setting up the local toolchain. |
 | [Rust and React development container](development/devcontainer.md) | You want the pinned toolchains in a container. |
 | [Change a CI workflow](development/ci-controls.md) | You are editing a workflow or required check. |
-| [Run the stress-runner self-tests](development/stress-runner-self-tests.md) | You changed the stress runner. |
 | [Golden kit export](examples/golden-ldo-voron-2.4-export.md) | You need the regression and release smoke-test kit bundle. |
 | [Golden tests for old-screen behaviour](development/golden-tests.md) | You change the STL pack, checklist, Checkoff matching, Plate packing or 3MF classification. |
 | [Gate evidence](contributing/gate-evidence.md) | You are filling in a PR's Evidence section. |
@@ -136,7 +135,6 @@ will autosave into a draft and require an explicit Accept.
 - [References-only sharing](reference-sharing.md): why Builds and Library collections share recipes and references, never model files, and the v1 format.
 - [Cargo cache trust for same-repository PRs](development/cargo-cache-trust.md)
 - [PR Evidence workflow trust](development/pr-evidence-trust.md)
-- [Subreaper proof contract](development/subreaper-proof-contract.md)
 
 ## Node server
 

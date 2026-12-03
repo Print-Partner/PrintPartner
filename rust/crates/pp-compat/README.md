@@ -46,7 +46,6 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 ## Tests
 
 - Unit tests in `src/lib.rs`, `src/logs.rs`, `src/redact.rs`, `src/release.rs`, `src/settings.rs`, `src/account_pin.rs`, and `src/ticket_t_2.rs`. Node fixtures are in `src/fixtures/` and `tests/fixtures/`. Child tests use `PP_TEST_NODE`, else `node`.
-- `tests/process-group-cleanup.md` records why one drain fixture runs in its own process.
 - `Endpoint::fake` gives other crates' tests an endpoint with no child process and a `FakeChild` that answers in Node's place: it accepts on a Unix socket, or on Windows dials the core's named pipe and keeps one dial queued, as Node does.
 
 ```sh

@@ -5,8 +5,6 @@
 mod child_process;
 #[path = "../../pp-core/tests/support/release.rs"]
 mod release;
-#[path = "../../pp-storage/tests/common/scratch.rs"]
-mod scratch;
 #[path = "support/stop.rs"]
 mod stop;
 
@@ -26,6 +24,30 @@ fn server_binary() -> PathBuf {
     }
 }
 
+/// An auto-removing 0700 directory for the test's data directory.
+///
+/// On Unix, keep it under `/tmp` like `bootstrap_url.rs` so
+/// `<root>/data/.pp-server-bootstrap.sock` stays well below `SUN_LEN` even
+/// when `TMPDIR` is long (such as macOS's per-user temporary directory).
+fn temp_root() -> tempfile::TempDir {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("pps-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap()
+    }
+    #[cfg(not(unix))]
+    {
+        builder
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .unwrap()
+    }
+}
+
 /// Ends the test: kills the child so it cannot outlive a failure.
 fn fail(child: &mut Child, message: &str) -> ! {
     let _ = child.kill();
@@ -35,14 +57,15 @@ fn fail(child: &mut Child, message: &str) -> ! {
 
 #[test]
 fn stop_signal_finishes_the_shutdown_and_releases_storage() {
-    let root = scratch::Scratch::new("pp-stop-signal-");
-    let bundle = release::launch(root.join("data")).bundle;
+    let root = temp_root();
+    let data = root.path().join("data");
+    let bundle = release::launch(data.clone()).bundle;
     let mut command = child_process::command(server_binary());
     command
         // Rust-only start with no Node child.
         .env_remove("PP_LISTEN_ADDR")
         .env("PP_DESKTOP_REBUILD", "1")
-        .args(["--data".as_ref(), root.join("data").as_os_str()])
+        .args(["--data".as_ref(), data.as_os_str()])
         .args(["--web".as_ref(), bundle.web_root.as_os_str()])
         .args(["--commit", &bundle.commit])
         .stdout(Stdio::piped());
@@ -69,7 +92,7 @@ fn stop_signal_finishes_the_shutdown_and_releases_storage() {
     }
     // Rust-only starts serve `pp-server bootstrap-url` on Unix (GRE-1293).
     #[cfg(unix)]
-    if !root.join("data/.pp-server-bootstrap.sock").exists() {
+    if !data.join(".pp-server-bootstrap.sock").exists() {
         fail(
             &mut child,
             "a Rust-only start did not open the sign-in socket",
@@ -95,7 +118,7 @@ fn stop_signal_finishes_the_shutdown_and_releases_storage() {
     assert!(status.success(), "{rest}");
     #[cfg(unix)]
     assert!(
-        !root.join("data/.pp-server-bootstrap.sock").exists(),
+        !data.join(".pp-server-bootstrap.sock").exists(),
         "shutdown left the sign-in socket behind"
     );
     let receipt: serde_json::Value = serde_json::from_str(rest.trim()).unwrap();

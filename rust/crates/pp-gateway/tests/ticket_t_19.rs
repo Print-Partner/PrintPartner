@@ -4,13 +4,39 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use hyper_util::rt::TokioIo;
-use pp_compat::CompatHandle;
-use pp_gateway::Gateway;
-use std::path::PathBuf;
+use pp_gateway::{
+    Gateway, HostReadError, MoonrakerHost, MoonrakerHosts, RustStatus, ServedUi, SignOut,
+};
+use std::{path::PathBuf, sync::Arc};
+
+struct NoHosts;
+impl MoonrakerHosts for NoHosts {
+    fn read(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Vec<MoonrakerHost>, HostReadError>> + Send>,
+    > {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
 
 async fn gateway() -> Gateway {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    Gateway::start(listener, PathBuf::new(), CompatHandle::unpublished()).unwrap()
+    let (_status, receiver) = tokio::sync::watch::channel(RustStatus::Ready);
+    Gateway::start_rust_only(
+        listener,
+        ServedUi::Legacy(PathBuf::new()),
+        |_| {
+            axum::Router::new().route(
+                "/auth/logout",
+                axum::routing::post(|| async { axum::Json(serde_json::json!({"ok": true})) }),
+            )
+        },
+        receiver,
+        Arc::new(NoHosts),
+        SignOut::EndsRuntime,
+    )
+    .unwrap()
 }
 
 async fn exchange(origin: &str, request: Builder) -> (StatusCode, HeaderMap, Vec<u8>) {

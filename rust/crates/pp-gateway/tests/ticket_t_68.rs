@@ -4,13 +4,42 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use hyper_util::rt::TokioIo;
-use pp_compat::CompatHandle;
-use pp_gateway::Gateway;
-use std::{path::PathBuf, time::Duration};
+use pp_gateway::{
+    Gateway, HostReadError, MoonrakerHost, MoonrakerHosts, RustStatus, ServedUi, SignOut,
+};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+struct NoHosts;
+impl MoonrakerHosts for NoHosts {
+    fn read(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Vec<MoonrakerHost>, HostReadError>> + Send>,
+    > {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+fn start_gateway(listener: tokio::net::TcpListener) -> anyhow::Result<Gateway> {
+    let (_status, receiver) = tokio::sync::watch::channel(RustStatus::Ready);
+    Gateway::start_rust_only(
+        listener,
+        ServedUi::Legacy(PathBuf::new()),
+        |_| {
+            axum::Router::new().route(
+                "/auth/logout",
+                axum::routing::post(|| async { axum::Json(serde_json::json!({"ok": true})) }),
+            )
+        },
+        receiver,
+        Arc::new(NoHosts),
+        SignOut::EndsRuntime,
+    )
+}
 
 async fn gateway() -> Gateway {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    Gateway::start(listener, PathBuf::new(), CompatHandle::unpublished()).unwrap()
+    start_gateway(listener).unwrap()
 }
 
 async fn exchange(origin: &str, request: Builder) -> (StatusCode, HeaderMap, Vec<u8>) {
@@ -108,10 +137,9 @@ async fn ticket_t_68_rejections_keep_bootstrap_private_and_unconsumed() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["compat"]["state"],
-        "starting"
-    );
+    let runtime: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(runtime["rust"]["state"], "ready");
+    assert_eq!(runtime["compat"]["state"], "not_used");
     let (status, headers, _) = exchange(&origin, request(&origin, target)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     private_response(&headers);
@@ -240,10 +268,9 @@ async fn ticket_t_68_nontext_upgrade_requires_origin_for_session_requests() {
     ] {
         let (status, _, body) = exchange(&origin, builder).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["compat"]["state"],
-            "starting"
-        );
+        let runtime: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(runtime["rust"]["state"], "ready");
+        assert_eq!(runtime["compat"]["state"], "not_used");
     }
     gateway.stop().await.unwrap();
     assert!(
@@ -284,29 +311,6 @@ async fn ticket_t_68_session_requires_origin_for_logout_and_revokes_access() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    for (builder, expected) in [
-        (
-            request(&origin, "/api/v1/assistant/history"),
-            StatusCode::FORBIDDEN,
-        ),
-        (
-            request(&origin, "/api/v1/assistant/history").header("origin", &origin),
-            StatusCode::SERVICE_UNAVAILABLE,
-        ),
-        (
-            request(&origin, "/api/v1/assistant/history").header("sec-fetch-site", "same-origin"),
-            StatusCode::SERVICE_UNAVAILABLE,
-        ),
-        (
-            request(&origin, "/api/v1/assistant/history")
-                .header("sec-fetch-site", "same-origin")
-                .header("origin", HeaderValue::from_bytes(b"\xff").unwrap()),
-            StatusCode::FORBIDDEN,
-        ),
-    ] {
-        let (status, _, _) = exchange(&origin, builder.header("cookie", cookie)).await;
-        assert_eq!(status, expected);
-    }
     let (status, _, body) = exchange(
         &origin,
         request(&origin, "/auth/logout")
@@ -397,7 +401,7 @@ async fn ticket_t_68_ipv6_wildcard_listener_is_rejected() {
 
 async fn rejects_listener(address: &str) {
     let listener = tokio::net::TcpListener::bind(address).await.unwrap();
-    match Gateway::start(listener, PathBuf::new(), CompatHandle::unpublished()) {
+    match start_gateway(listener) {
         Ok(gateway) => {
             gateway.stop().await.unwrap();
             panic!("Gateway admitted a non-loopback listener at {address}");
@@ -413,8 +417,7 @@ async fn rejects_listener(address: &str) {
 async fn ticket_t_68_loopback_listeners_preserve_protected_bootstrap() {
     for address in ["127.0.0.1:0", "[::1]:0"] {
         let listener = tokio::net::TcpListener::bind(address).await.unwrap();
-        let mut gateway =
-            Gateway::start(listener, PathBuf::new(), CompatHandle::unpublished()).unwrap();
+        let mut gateway = start_gateway(listener).unwrap();
         let origin = gateway.origin().to_owned();
         let launch = gateway.take_launch_target().unwrap().into_url();
         let (status, _, _) = exchange(&origin, request(&origin, "/__runtime")).await;
@@ -439,10 +442,9 @@ async fn ticket_t_68_loopback_listeners_preserve_protected_bootstrap() {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["compat"]["state"],
-            "starting"
-        );
+        let runtime: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(runtime["rust"]["state"], "ready");
+        assert_eq!(runtime["compat"]["state"], "not_used");
         gateway.stop().await.unwrap();
     }
 }
@@ -478,97 +480,6 @@ fn session_rejection(response: (StatusCode, HeaderMap, Vec<u8>), cookie: &str, t
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&body).unwrap(),
         serde_json::json!({"detail": "Desktop session required"})
-    );
-}
-
-#[tokio::test]
-async fn ticket_t_68_effectful_get_requires_single_same_origin_fetch_site() {
-    let mut gateway = gateway().await;
-    let origin = gateway.origin().to_owned();
-    let (cookie, token) = bootstrap_session(&mut gateway).await;
-    let history = || request(&origin, "/api/v1/assistant/history").header("cookie", &cookie);
-    let cases = [
-        (
-            "same-origin then cross-site",
-            history()
-                .header("sec-fetch-site", "same-origin")
-                .header("sec-fetch-site", "cross-site"),
-        ),
-        (
-            "same-origin then nontext",
-            history()
-                .header("sec-fetch-site", "same-origin")
-                .header("sec-fetch-site", HeaderValue::from_bytes(b"\xff").unwrap()),
-        ),
-        (
-            "identical duplicates",
-            history()
-                .header("sec-fetch-site", "same-origin")
-                .header("sec-fetch-site", "same-origin"),
-        ),
-        (
-            "cross-site then same-origin",
-            history()
-                .header("sec-fetch-site", "cross-site")
-                .header("sec-fetch-site", "same-origin"),
-        ),
-        (
-            "comma joined",
-            history().header("sec-fetch-site", "same-origin, cross-site"),
-        ),
-        ("missing", history()),
-        ("empty", history().header("sec-fetch-site", "")),
-        (
-            "cross-site",
-            history().header("sec-fetch-site", "cross-site"),
-        ),
-    ];
-    let mut unexpected = Vec::new();
-    for (case, builder) in cases {
-        let (status, headers, body) = exchange(&origin, builder).await;
-        if status != StatusCode::FORBIDDEN {
-            unexpected.push((case, status));
-        } else {
-            private_response(&headers);
-        }
-        assert!(!headers.contains_key("set-cookie"), "{case}");
-        assert!(!headers.contains_key("location"), "{case}");
-        let body = String::from_utf8(body).unwrap();
-        assert!(!body.contains(&token), "{case}");
-        assert!(!body.contains(cookie.split_once('=').unwrap().1), "{case}");
-        let (status, headers, body) = exchange(
-            &origin,
-            request(&origin, "/__runtime").header("cookie", &cookie),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{case}");
-        assert!(!headers.contains_key("set-cookie"), "{case}");
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["compat"]["state"],
-            "starting"
-        );
-    }
-    for builder in [
-        history().header("sec-fetch-site", "same-origin"),
-        history().header("origin", &origin),
-        history()
-            .header("origin", &origin)
-            .header("sec-fetch-site", "same-origin")
-            .header("sec-fetch-site", "cross-site"),
-    ] {
-        let (status, headers, body) = exchange(&origin, builder).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["detail"],
-            "Compatibility backend unavailable"
-        );
-        assert_eq!(headers["cache-control"], "no-store");
-        assert!(!headers.contains_key("set-cookie"));
-    }
-    gateway.stop().await.unwrap();
-    assert!(
-        unexpected.is_empty(),
-        "expected FORBIDDEN, got {unexpected:?}"
     );
 }
 
@@ -692,10 +603,9 @@ async fn ticket_t_68_cookie_unrelated_pairs_and_split_valid_second_are_admitted(
         let body = String::from_utf8(body).unwrap();
         assert!(!body.contains(&token));
         assert!(!body.contains(cookie.split_once('=').unwrap().1));
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&body).unwrap()["compat"]["state"],
-            "starting"
-        );
+        let runtime: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(runtime["rust"]["state"], "ready");
+        assert_eq!(runtime["compat"]["state"], "not_used");
     }
     let name = cookie.split_once('=').unwrap().0;
     for builder in [
@@ -758,193 +668,6 @@ async fn ticket_t_68_cookie_ambiguous_logout_cannot_revoke_session() {
         .await,
         &cookie,
         &token,
-    );
-    gateway.stop().await.unwrap();
-}
-
-/// One request as the Node child saw it: method, path and headers.
-type Seen = (String, String, Vec<(String, String)>);
-
-/// Stand-in for the Node child. It answers every request with an empty JSON
-/// list, so the gateway's own integration snapshot reads succeed, and logs
-/// each request before answering it.
-fn logging_node(mut child: pp_compat::FakeChild) -> std::sync::Arc<std::sync::Mutex<Vec<Seen>>> {
-    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = log.clone();
-    tokio::spawn(async move {
-        while let Ok(stream) = child.accept().await {
-            let seen = seen.clone();
-            tokio::spawn(async move {
-                let service = move |request: Request<hyper::body::Incoming>| {
-                    let headers = request
-                        .headers()
-                        .iter()
-                        .map(|(name, value)| {
-                            (
-                                name.as_str().to_owned(),
-                                String::from_utf8_lossy(value.as_bytes()).into_owned(),
-                            )
-                        })
-                        .collect();
-                    seen.lock().unwrap().push((
-                        request.method().to_string(),
-                        request.uri().path().to_owned(),
-                        headers,
-                    ));
-                    async {
-                        Ok::<_, std::convert::Infallible>(
-                            axum::http::Response::builder()
-                                .header("content-type", "application/json")
-                                .body(Body::from("[]"))
-                                .unwrap(),
-                        )
-                    }
-                };
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(TokioIo::new(stream), hyper::service::service_fn(service))
-                    .await;
-            });
-        }
-    });
-    log
-}
-
-/// A gateway whose Node child is `logging_node`, with a desktop session.
-async fn gateway_with_logging_node(
-    dir: &std::path::Path,
-) -> (Gateway, String, std::sync::Arc<std::sync::Mutex<Vec<Seen>>>) {
-    let (endpoint, child) = pp_compat::Endpoint::fake(dir).unwrap();
-    let log = logging_node(child);
-    let (compat, _publication) = CompatHandle::replaceable(Some(endpoint));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut gateway = Gateway::start(listener, PathBuf::new(), compat).unwrap();
-    let (cookie, _) = bootstrap_session(&mut gateway).await;
-    (gateway, cookie, log)
-}
-
-#[tokio::test]
-async fn ticket_t_68_forged_trust_headers_never_reach_node() {
-    let scratch = tempfile::tempdir().unwrap();
-    let (gateway, cookie, log) = gateway_with_logging_node(scratch.path()).await;
-    let origin = gateway.origin().to_owned();
-    let session = cookie.split_once('=').unwrap().1.to_owned();
-    let forged = request(&origin, "/api/v1/printers")
-        .header("origin", &origin)
-        .header("cookie", &cookie)
-        .header("x-pp-principal", "forged")
-        .header("x-pp-signature", "forged")
-        .header("x-pp-tenant", "account-b")
-        .header("x-forwarded-for", "203.0.113.9")
-        .header("x-forwarded-host", "foreign.invalid")
-        .header("forwarded", "for=203.0.113.9;host=foreign.invalid")
-        .header("authorization", "Bearer forged")
-        .header("x-print-partner-api-key", "pp_forged");
-    let (status, _, body) = exchange(&origin, forged).await;
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
-    assert_eq!(body, b"[]");
-    let headers = log
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(_, path, _)| path == "/api/v1/printers")
-        .map(|(_, _, headers)| headers.clone())
-        .expect("the printers request reached Node");
-    let value = |name: &str| {
-        headers
-            .iter()
-            .filter(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
-            .collect::<Vec<_>>()
-    };
-    for stripped in [
-        "x-pp-tenant",
-        "x-forwarded-for",
-        "x-forwarded-host",
-        "forwarded",
-        "authorization",
-        "x-print-partner-api-key",
-        "cookie",
-    ] {
-        assert!(
-            value(stripped).is_empty(),
-            "{stripped} reached Node: {headers:?}"
-        );
-    }
-    assert!(
-        headers.iter().all(|(_, value)| !value.contains(&session)),
-        "the desktop session reached Node"
-    );
-    assert_eq!(value("host"), ["desktop-compat"]);
-    let [principal] = value("x-pp-principal")[..] else {
-        panic!("expected one gateway principal: {headers:?}")
-    };
-    let principal: serde_json::Value =
-        serde_json::from_slice(&hex::decode(principal).unwrap()).unwrap();
-    assert_eq!(principal["generation"], "test-generation");
-    assert_eq!(principal["tenant"], "default");
-    assert_eq!(principal["actor"], "desktop-owner");
-    assert_eq!(principal["method"], "GET");
-    assert_eq!(principal["target"], "/api/v1/printers");
-    let [signature] = value("x-pp-signature")[..] else {
-        panic!("expected one gateway signature: {headers:?}")
-    };
-    assert_eq!(signature.len(), 64);
-    assert!(signature.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    gateway.stop().await.unwrap();
-}
-
-#[tokio::test]
-async fn ticket_t_68_keyless_mcp_is_refused_on_loopback_and_never_reaches_node() {
-    let scratch = tempfile::tempdir().unwrap();
-    let (gateway, cookie, log) = gateway_with_logging_node(scratch.path()).await;
-    let origin = gateway.origin().to_owned();
-    let mcp = |method: &str, path: &str| {
-        request(&origin, path)
-            .method(method)
-            .header("origin", &origin)
-            .header("content-type", "application/json")
-    };
-    // A desktop session alone, or with a client-supplied key, is not MCP authorization.
-    for path in ["/mcp", "/api/v1/mcp"] {
-        for method in ["GET", "POST", "DELETE"] {
-            for builder in [
-                mcp(method, path).header("cookie", &cookie),
-                mcp(method, path)
-                    .header("cookie", &cookie)
-                    .header("authorization", "Bearer pp_forged")
-                    .header("x-print-partner-api-key", "pp_forged"),
-            ] {
-                let (status, headers, body) = exchange(&origin, builder).await;
-                assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
-                private_response(&headers);
-                assert!(
-                    String::from_utf8(body)
-                        .unwrap()
-                        .contains("API-key authorization is required"),
-                    "{method} {path}"
-                );
-            }
-        }
-        // Without a desktop session the gateway refuses before the MCP check.
-        let (status, headers, _) = exchange(&origin, mcp("POST", path)).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
-        private_response(&headers);
-    }
-    // Look-alike paths are not registered operations, so they are not forwarded either.
-    for path in ["/mcp/", "/api/v1/mcp/", "/api/v1/mcp/sessions"] {
-        let (status, _, _) = exchange(&origin, mcp("POST", path).header("cookie", &cookie)).await;
-        assert!(!status.is_success(), "{path} returned {status}");
-    }
-    let forwarded: Vec<_> = log
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(method, path, _)| format!("{method} {path}"))
-        .filter(|seen| seen.contains("mcp"))
-        .collect();
-    assert!(
-        forwarded.is_empty(),
-        "MCP requests reached Node: {forwarded:?}"
     );
     gateway.stop().await.unwrap();
 }

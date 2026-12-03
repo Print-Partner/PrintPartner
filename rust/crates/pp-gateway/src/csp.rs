@@ -12,7 +12,6 @@ const INDEX: &str = "<!doctype html><html><head><title>PP</title></head><body></
 
 #[derive(Clone, Copy)]
 enum Runtime {
-    NodeBacked,
     RustOnlyLegacy,
     RustOnlyReplacement,
 }
@@ -38,44 +37,39 @@ impl Fixture {
         std::fs::write(root.join("assets/app.js"), b"export default 1;").unwrap();
         let root = root.canonicalize().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut gateway = match runtime {
-            Runtime::RustOnlyLegacy | Runtime::RustOnlyReplacement => {
-                let (_status, receiver) = tokio::sync::watch::channel(RustStatus::Ready);
-                let product = |_| {
-                    axum::Router::new()
-                        .route(
-                            "/printers/{id}/files/content",
-                            axum::routing::get(|| async { "printer bytes" }),
-                        )
-                        .route(
-                            "/settings/api-keys",
-                            axum::routing::get(|| async { "settings response" }),
-                        )
-                };
-                let ui = if matches!(runtime, Runtime::RustOnlyReplacement) {
-                    ServedUi::Replacement(Arc::new(std::collections::BTreeMap::from([
-                        ("index.html".into(), Arc::<[u8]>::from(index.as_bytes())),
-                        (
-                            "assets/app.js".into(),
-                            Arc::<[u8]>::from(&b"export default 1;"[..]),
-                        ),
-                    ])))
-                } else {
-                    ServedUi::Legacy(root)
-                };
-                Gateway::start_rust_only(
-                    listener,
-                    ui,
-                    product,
-                    receiver,
-                    Arc::new(NoHosts),
-                    SignOut::EndsRuntime,
-                )
-                .unwrap()
-            }
-            Runtime::NodeBacked => {
-                Gateway::start(listener, root, CompatHandle::unpublished()).unwrap()
-            }
+        let mut gateway = {
+            let (_status, receiver) = tokio::sync::watch::channel(RustStatus::Ready);
+            let product = |_| {
+                axum::Router::new()
+                    .route(
+                        "/printers/{id}/files/content",
+                        axum::routing::get(|| async { "printer bytes" }),
+                    )
+                    .route(
+                        "/settings/api-keys",
+                        axum::routing::get(|| async { "settings response" }),
+                    )
+            };
+            let ui = if matches!(runtime, Runtime::RustOnlyReplacement) {
+                ServedUi::Replacement(Arc::new(std::collections::BTreeMap::from([
+                    ("index.html".into(), Arc::<[u8]>::from(index.as_bytes())),
+                    (
+                        "assets/app.js".into(),
+                        Arc::<[u8]>::from(&b"export default 1;"[..]),
+                    ),
+                ])))
+            } else {
+                ServedUi::Legacy(root)
+            };
+            Gateway::start_rust_only(
+                listener,
+                ui,
+                product,
+                receiver,
+                Arc::new(NoHosts),
+                SignOut::EndsRuntime,
+            )
+            .unwrap()
         };
         let cookie = gateway.test_session().await;
         Self {
@@ -180,28 +174,26 @@ async fn csp_rust_only_assets_allow_no_inline_style() {
     assert_eq!(body(response).await, "export default 1;");
 }
 
-/// The old `apps/web` build keeps its headers in every runtime: the
-/// Node-backed one, and a Rust-only one that still serves that build.
+/// The old `apps/web` build keeps its legacy policy, precompressed gzip sibling,
+/// and 406 handling when served through `ServedUi::Legacy`.
 #[tokio::test]
 async fn csp_old_ui_keeps_the_legacy_policy_and_document_in_every_runtime() {
-    for runtime in [Runtime::NodeBacked, Runtime::RustOnlyLegacy] {
-        let fixture = Fixture::start(runtime).await;
-        let document = fixture.get("GET", "/builds", None).await;
-        assert_eq!(policy(&document), LEGACY);
-        assert_eq!(body(document).await, INDEX);
-        // The precompressed sibling is still served to a gzip client.
-        let gzip = fixture.get("GET", "/builds", Some("gzip")).await;
-        assert_eq!(gzip.headers()["content-encoding"], "gzip");
-        assert_eq!(policy(&gzip), LEGACY);
-        assert_eq!(body(gzip).await, "not the identity document");
-        let asset = fixture.get("GET", "/assets/app.js", None).await;
-        assert_eq!(policy(&asset), LEGACY);
-        // A client that refuses identity still gets the old 406.
-        let refused = fixture
-            .get("GET", "/assets/app.js", Some("br, identity;q=0"))
-            .await;
-        assert_eq!(refused.status(), StatusCode::NOT_ACCEPTABLE);
-    }
+    let fixture = Fixture::start(Runtime::RustOnlyLegacy).await;
+    let document = fixture.get("GET", "/builds", None).await;
+    assert_eq!(policy(&document), LEGACY);
+    assert_eq!(body(document).await, INDEX);
+    // The precompressed sibling is still served to a gzip client.
+    let gzip = fixture.get("GET", "/builds", Some("gzip")).await;
+    assert_eq!(gzip.headers()["content-encoding"], "gzip");
+    assert_eq!(policy(&gzip), LEGACY);
+    assert_eq!(body(gzip).await, "not the identity document");
+    let asset = fixture.get("GET", "/assets/app.js", None).await;
+    assert_eq!(policy(&asset), LEGACY);
+    // A client that refuses identity still gets the old 406.
+    let refused = fixture
+        .get("GET", "/assets/app.js", Some("br, identity;q=0"))
+        .await;
+    assert_eq!(refused.status(), StatusCode::NOT_ACCEPTABLE);
 }
 
 /// A replacement document only exists uncoded, so a client that refuses

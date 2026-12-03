@@ -4,21 +4,17 @@ use super::*;
 use crate::scratch::Scratch;
 use std::net::SocketAddr;
 
-/// Registered compatibility routes and denials of the shipped gateway. A
-/// changed digest means the route table changed; update it only on purpose.
-const ROUTE_TABLE: (usize, &str) = (
-    838,
-    "b9df03fe0ddf4062ef03f2e8b1b40cf8316381ac51accc55de56dd5af6bba3c8",
-);
-
-async fn started(product: Option<axum::Router>) -> (Gateway, String, Scratch) {
+async fn started(product: axum::Router) -> (Gateway, String, Scratch) {
     let root = Scratch::new("pp-slice0-mount-");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut gateway = Gateway::start_with_product(
+    let (_status, receiver) = tokio::sync::watch::channel(RustStatus::Ready);
+    let mut gateway = Gateway::start_rust_only(
         listener,
-        root.to_path_buf(),
-        CompatHandle::unpublished(),
-        product,
+        ServedUi::Legacy(root.to_path_buf()),
+        |_| product,
+        receiver,
+        Arc::new(NoHosts),
+        SignOut::EndsRuntime,
     )
     .unwrap();
     let cookie = gateway.test_session().await;
@@ -103,71 +99,8 @@ fn stub() -> axum::Router {
 }
 
 #[tokio::test]
-async fn slice0_mount_feature_off_route_table_is_unchanged() {
-    let (gateway, cookie, _root) = started(None).await;
-    let mut lines: Vec<String> = gateway
-        .state
-        .routes
-        .iter()
-        .map(|route| {
-            let effect = match route.effect {
-                EffectClass::Observation => "observation",
-                EffectClass::LocalCommit => "local_commit",
-                EffectClass::ExternalEffect => "external_effect",
-            };
-            format!("route {} {} {effect}", route.method, route.path)
-        })
-        .chain(
-            gateway
-                .state
-                .denied
-                .iter()
-                .map(|route| format!("denied {} {}", route.method, route.path)),
-        )
-        .collect();
-    lines.sort();
-    let digest = hex::encode(Sha256::digest(lines.join("\n").as_bytes()));
-    assert_eq!((lines.len(), digest.as_str()), ROUTE_TABLE);
-
-    // Without product routes a Plan read still goes to the compatibility proxy.
-    let response = handle(
-        State(gateway.state.clone()),
-        get(
-            &gateway,
-            "/api/v1/plans",
-            Some(&cookie),
-            Some("127.0.0.1:9"),
-        ),
-    )
-    .await;
-    let (status, body) = text(response).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert!(body.contains("Compatibility backend unavailable"), "{body}");
-    assert_eq!(gateway.compat_forwards(), 1);
-
-    // The count is taken at the route miss, so a path the compatibility
-    // branch then refuses still counts as a proxy attempt.
-    let (status, _) = text(
-        handle(
-            State(gateway.state.clone()),
-            get(
-                &gateway,
-                "/api/v1/no-such-route",
-                Some(&cookie),
-                Some("127.0.0.1:9"),
-            ),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(gateway.compat_forwards(), 2);
-    gateway.stop().await.unwrap();
-}
-
-#[tokio::test]
 async fn slice0_mount_product_routes_answer_without_the_proxy() {
-    let (gateway, cookie, _root) = started(Some(stub())).await;
+    let (gateway, cookie, _root) = started(stub()).await;
     let state = || State(gateway.state.clone());
 
     let response = handle(
@@ -229,7 +162,7 @@ async fn slice0_mount_product_routes_answer_without_the_proxy() {
 
 #[tokio::test]
 async fn slice0_mount_product_routes_inherit_host_and_origin_checks() {
-    let (gateway, cookie, _root) = started(Some(stub())).await;
+    let (gateway, cookie, _root) = started(stub()).await;
     let state = || State(gateway.state.clone());
     // The mounted routes inherit the gateway's Host and Origin checks: each
     // refusal comes from the gateway, before the stub could answer.
@@ -297,7 +230,7 @@ fn mcp_stub() -> axum::Router {
 
 #[tokio::test]
 async fn slice0_mount_mcp_reaches_the_product_routes_without_the_desktop_cookie() {
-    let (gateway, cookie, _root) = started(Some(mcp_stub())).await;
+    let (gateway, cookie, _root) = started(mcp_stub()).await;
     let state = || State(gateway.state.clone());
     for path in ["/mcp", "/api/v1/mcp"] {
         // MCP clients send no cookie and no Origin; the product routes'
@@ -467,25 +400,6 @@ async fn slice0_mount_headless_sign_out_keeps_serving() {
     }
 }
 
-#[tokio::test]
-async fn slice0_mount_node_runtime_json_has_no_rust_status() {
-    let (gateway, cookie, _root) = started(Some(stub())).await;
-    let (code, body) = text(
-        handle(
-            State(gateway.state.clone()),
-            get(&gateway, "/__runtime", Some(&cookie), Some("127.0.0.1:9")),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(code, StatusCode::OK);
-    assert_eq!(
-        body,
-        r#"{"proof_class":"headless_unsigned","compat":{"state":"starting"},"gateway":{"active_requests":0,"active_upgrades":0}}"#
-    );
-    gateway.stop().await.unwrap();
-}
-
 /// A body that never yields, standing in for an open stream.
 struct Open;
 
@@ -513,7 +427,7 @@ async fn slice0_mount_drain_ends_event_streams_but_not_other_responses() {
     let product = axum::Router::new()
         .route("/api/v1/events", open("text/event-stream"))
         .route("/api/v1/slow", open("application/json"));
-    let (gateway, cookie, _root) = started(Some(product)).await;
+    let (gateway, cookie, _root) = started(product).await;
     let mut bodies = Vec::new();
     for path in ["/api/v1/events", "/api/v1/slow"] {
         let request = get(&gateway, path, Some(&cookie), Some("127.0.0.1:9"));
@@ -546,7 +460,7 @@ async fn slice0_mount_drain_waits_for_mcp_posts_but_not_the_notification_stream(
         )
     });
     let product = axum::Router::new().route("/mcp", stream);
-    let (gateway, _cookie, _root) = started(Some(product)).await;
+    let (gateway, _cookie, _root) = started(product).await;
     let mut bodies = Vec::new();
     for method in ["GET", "POST"] {
         let request = with_header(get(&gateway, "/mcp", None, None), method, "origin", None);
@@ -588,7 +502,7 @@ async fn slice0_mount_over_limit_body_gets_the_413_over_a_real_socket() {
         axum::routing::post(|_: axum::body::Bytes| async { StatusCode::CREATED })
             .layer(axum::extract::DefaultBodyLimit::max(LIMIT)),
     );
-    let (gateway, cookie, _root) = started(Some(product)).await;
+    let (gateway, cookie, _root) = started(product).await;
     let host = gateway.state.host.clone();
     let mut client = tokio::net::TcpStream::connect(&host).await.unwrap();
     let head = format!(

@@ -349,48 +349,18 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    pub fn start(listener: TcpListener, assets: PathBuf, compat: CompatHandle) -> Result<Self> {
-        Self::start_with_product(listener, assets, compat, None)
-    }
-
-    /// Start with routes `pp-core` composed from `pp-api`, kept as a sibling
-    /// router so the gateway never depends on `pp-api`. With `product` set,
-    /// admitted requests other than gateway and asset paths are answered by it
-    /// and never forwarded to the compatibility backend.
-    pub fn start_with_product(
-        listener: TcpListener,
-        assets: PathBuf,
-        compat: CompatHandle,
-        product: Option<axum::Router>,
-    ) -> Result<Self> {
-        let product = product.map(|routes| Box::new(move |_| routes) as ProductRoutes);
-        Self::start_inner(listener, ServedUi::Legacy(assets), compat, product, None)
-    }
-
     fn start_inner(
         listener: TcpListener,
         served_ui: ServedUi,
         compat: CompatHandle,
-        product: Option<ProductRoutes>,
-        rust_only: Option<(
+        product: ProductRoutes,
+        rust_only: (
             tokio::sync::watch::Receiver<RustStatus>,
             Arc<dyn MoonrakerHosts>,
             RustOnlyMode,
-        )>,
+        ),
     ) -> Result<Self> {
-        let (rust_status, hosts, RustOnlyMode { network, sign_out }) = match rust_only {
-            Some((status, hosts, mode)) => (Some(status), Some(hosts), mode),
-            None => (
-                None,
-                None,
-                RustOnlyMode {
-                    network: false,
-                    sign_out: SignOut::EndsRuntime,
-                },
-            ),
-        };
-        // Only the Rust-only entry points take a `ServedUi`; Node-backed
-        // starts pass `ServedUi::Legacy`.
+        let (status, hosts, RustOnlyMode { network, sign_out }) = rust_only;
         served_ui.check_document()?;
         let mut address = listener.local_addr()?;
         anyhow::ensure!(
@@ -430,14 +400,11 @@ impl Gateway {
         let launch = Some(LaunchTarget(format!(
             "{origin}/__desktop/bootstrap?token={token}"
         )));
-        let watchers = match hosts {
-            Some(_) => Watchers::new()?.without_node_fallback(),
-            None => Watchers::new()?,
-        };
+        let watchers = Watchers::new()?.without_node_fallback();
         let observations = watchers.observations();
         let state = Arc::new(GatewayState {
             watchers: tokio::sync::Mutex::new(watchers),
-            hosts,
+            hosts: Some(hosts),
             observations,
             snapshot_refresh: tokio::sync::Mutex::new(()),
             snapshot_revision: AtomicU64::new(0),
@@ -459,16 +426,14 @@ impl Gateway {
             shutdown_requested: CancellationToken::new(),
             sign_out,
             product: Mutex::new(None),
-            rust_status,
+            rust_status: Some(status),
             compat_forwards: AtomicU64::new(0),
         });
-        if let Some(product) = product {
-            let routes = product(MoonrakerStatus(Arc::downgrade(&state)));
-            *state
-                .product
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(routes);
-        }
+        let routes = product(MoonrakerStatus(Arc::downgrade(&state)));
+        *state
+            .product
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(routes);
         let monitoring = state.clone();
         state.watcher_tasks.spawn(async move {
             let mut suspension = monitoring.monitoring_suspended.subscribe();
@@ -1139,10 +1104,6 @@ async fn handle(
             if state.compat.endpoint().is_none() {
                 return node_unavailable();
             }
-            // The regression test waits here, while this read still sees a child
-            // and the snapshot flight is blocked.
-            #[cfg(test)]
-            ticket_t_2::note_published_refresh();
             // Detached so a client disconnect cannot cut a reconcile short.
             // Concurrent misses share that one refresh; a recorded snapshot then
             // routes confirmed non-Moonraker ids without another queue wait.
@@ -2050,9 +2011,6 @@ mod slice0_mount;
 mod ticket_t_4_watcher_proof;
 
 #[cfg(test)]
-mod ticket_t_2;
-
-#[cfg(test)]
 mod tests {
     use tokio_util::sync::CancellationToken;
 
@@ -2094,8 +2052,16 @@ mod tests {
         }
 
         let old_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut old =
-            Gateway::start(old_listener, PathBuf::new(), CompatHandle::unpublished()).unwrap();
+        let (_old_status, old_rx) = tokio::sync::watch::channel(RustStatus::Ready);
+        let mut old = Gateway::start_rust_only(
+            old_listener,
+            ServedUi::Legacy(PathBuf::new()),
+            |_| axum::Router::new(),
+            old_rx,
+            Arc::new(slice0_mount::NoHosts),
+            SignOut::EndsRuntime,
+        )
+        .unwrap();
         let old_origin = old.origin().to_owned();
         let target = old.take_launch_target().unwrap().into_url();
         let (status, headers) =
@@ -2109,8 +2075,16 @@ mod tests {
             .unwrap()
             .to_owned();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut new =
-            Gateway::start(listener, PathBuf::new(), CompatHandle::unpublished()).unwrap();
+        let (_new_status, new_rx) = tokio::sync::watch::channel(RustStatus::Ready);
+        let mut new = Gateway::start_rust_only(
+            listener,
+            ServedUi::Legacy(PathBuf::new()),
+            |_| axum::Router::new(),
+            new_rx,
+            Arc::new(slice0_mount::NoHosts),
+            SignOut::EndsRuntime,
+        )
+        .unwrap();
         let origin = new.origin().to_owned();
         assert_ne!(origin, old_origin);
         assert_eq!(

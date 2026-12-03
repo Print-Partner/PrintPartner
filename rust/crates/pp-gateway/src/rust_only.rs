@@ -57,8 +57,8 @@ impl Gateway {
             listener,
             ui,
             CompatHandle::unpublished(),
-            Some(Box::new(product)),
-            Some((status, hosts, mode)),
+            Box::new(product),
+            (status, hosts, mode),
         )
     }
 }

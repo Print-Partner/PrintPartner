@@ -86,11 +86,17 @@ mod with_feature {
             )
             .unwrap()
             .expect("both gates on mount the product routes");
-            let mut gateway = pp_gateway::Gateway::start_with_product(
+            let (_status, receiver) = tokio::sync::watch::channel(pp_gateway::RustStatus::Ready);
+            let hosts = Arc::new(pp_core::printer_status::StoredMoonrakerHosts::new(
+                owner.lock().unwrap().client(),
+            ));
+            let mut gateway = pp_gateway::Gateway::start_rust_only(
                 listener,
-                assets,
-                pp_compat::CompatHandle::unpublished(),
-                Some(product),
+                pp_gateway::ServedUi::Legacy(assets),
+                move |_| product,
+                receiver,
+                hosts,
+                pp_gateway::SignOut::EndsRuntime,
             )
             .unwrap();
             let client = reqwest::Client::builder()

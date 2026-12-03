@@ -25,7 +25,6 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 | Item | What it does |
 | --- | --- |
-| `Gateway::start(listener, assets, compat)` | Validates `operations.json` and starts serving. |
 | `Gateway::start_rust_only(listener, ui, product, status, hosts, sign_out)` | No Node child. `ServedUi::Legacy(root)` serves the old build from disk with its existing CSP and gzip negotiation. `ServedUi::Replacement(snapshot)` serves only the bytes release verification retained, without disk reads or gzip sibling lookup: an asset body shares the retained allocation, and each document is a copy templated with a fresh style nonce under `src/replacement-csp.txt` ([Content security policy](../../../docs/network-sharing.md#content-security-policy)). Release verification (`pp_core::rust_release::snapshot_rust_only_release`) already refuses a snapshot without `index.html` or with one over 1 MiB, before `pp-core` binds; gateway startup repeats that check for a snapshot built any other way. `product` builds Rust routes from a `MoonrakerStatus` lookup; `hosts` supplies the printer status source. `sign_out` is a `SignOut`, below. |
 | `Gateway::start_rust_only_with_network(listener, mode, ui, product, status, hosts)` | `mode` is a `RustOnlyMode`: explicit headless admission when `mode.network` is true, and `mode.sign_out` as below. `ui` is served as `start_rust_only` serves it. Preserves the real `ConnectInfo` peer and validates the browser-visible IP authority, including a published Docker port. Bootstrap admission remains required; `pp-core` keeps the product's account-login guards. `/mcp` and `/api/v1/mcp` go to the product's API-key guard, and only on those two paths may an unsafe request omit Origin. See [Docker admission](../../../docs/docker.md#run). |
 | `AssetSnapshot`, `REPLACEMENT_DOCUMENT`, `MAX_REPLACEMENT_DOCUMENT_BYTES` | Immutable verified replacement UI byte map (`Arc<BTreeMap<String, Arc<[u8]>>>`), `"index.html"`, and its 1 MiB size ceiling enforced by both `pp_core::rust_release` and gateway startup. |
@@ -54,7 +53,7 @@ python3 rust/scripts/gateway-operations.py fixtures/http/routes-inventory.json -
 
 ## Tests
 
-- Unit tests in `src/lib.rs`, `src/ticket_t_2.rs`, `src/ticket_t_11.rs`, and `src/ticket_t_4_watcher_proof.rs` (Rust-only watchers against recorded Moonraker bodies). They borrow scratch and cleanup helpers from `pp-storage/tests/common/`.
+- Unit tests in `src/lib.rs`, `src/csp.rs`, `src/slice0_mount.rs`, `src/ticket_t_11.rs`, and `src/ticket_t_4_watcher_proof.rs` (Rust-only watchers against recorded Moonraker bodies). They borrow scratch and cleanup helpers from `pp-storage/tests/common/`.
 - `tests/ticket_t_19.rs` (bootstrap links, logout) and `tests/ticket_t_68.rs` (`Host` and `Origin` rejections).
 
 ```sh

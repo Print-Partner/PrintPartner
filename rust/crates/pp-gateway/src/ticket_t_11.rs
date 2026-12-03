@@ -21,6 +21,7 @@ struct Fixture {
     gateway: Gateway,
     root: PathBuf,
     cookie: String,
+    _status: tokio::sync::watch::Sender<RustStatus>,
     /// Owns `root` and the symlink targets beside it; drops after the gateway.
     _scratch: Scratch,
 }
@@ -33,13 +34,27 @@ impl Fixture {
         std::fs::write(root.join("index.html"), b"<html>desktop</html>").unwrap();
         std::fs::write(root.join("assets/app.js"), b"export default 1;").unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut gateway =
-            Gateway::start(listener, root.clone(), CompatHandle::unpublished()).unwrap();
+        let (_status, receiver) = tokio::sync::watch::channel(RustStatus::Ready);
+        let mut gateway = Gateway::start_rust_only(
+            listener,
+            ServedUi::Legacy(root.clone()),
+            |_| {
+                axum::Router::new().route(
+                    "/api/v1/filaments/custom",
+                    axum::routing::get(|| async { "api-route" }),
+                )
+            },
+            receiver,
+            Arc::new(slice0_mount::NoHosts),
+            SignOut::EndsRuntime,
+        )
+        .unwrap();
         let cookie = gateway.test_session().await;
         Self {
             gateway,
             root,
             cookie,
+            _status,
             _scratch: scratch,
         }
     }
@@ -487,12 +502,11 @@ async fn ticket_t_11_asset_content_types_and_containment() {
             .status(),
         StatusCode::BAD_REQUEST
     );
+    let api = fixture.response("GET", "/api/v1/filaments/custom").await;
+    assert_eq!(api.status(), StatusCode::OK);
     assert_eq!(
-        fixture
-            .response("GET", "/api/v1/filaments/custom")
-            .await
-            .status(),
-        StatusCode::SERVICE_UNAVAILABLE
+        api.into_body().collect().await.unwrap().to_bytes(),
+        "api-route"
     );
     let mut unauthenticated = fixture.request("GET", "/assets/app.js");
     unauthenticated.headers_mut().remove("cookie");

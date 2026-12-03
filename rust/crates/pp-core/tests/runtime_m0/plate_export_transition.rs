@@ -162,7 +162,6 @@ impl RuntimeApi {
         };
         let mut runtime = super::started(runtime, data);
         assert!(runtime.rust_only());
-        assert!(runtime.handle().compat_status().is_none());
         let desktop = desktop_cookie(&mut runtime).await;
         let api = Self {
             origin: runtime.origin().to_owned(),

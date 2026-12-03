@@ -132,8 +132,8 @@ impl RebuildHttpClients {
 /// Compose auth, draft, and Build clients without mounting. Draft recompute
 /// and Build manifest options read Sources through `WriterOwner::source_reads`,
 /// with Node's filesystem policy for `policy` and the community manifests in
-/// `community_manifests` (the Node bundle's, from
-/// `pp_compat::Bundle::community_manifests_dir`; `None` reads them as missing).
+/// `community_manifests` (the bundle's, from
+/// `crate::VerifiedBundle::community_manifests_dir`; `None` reads them as missing).
 /// Returns `None` before creating any client unless the stored setting is on.
 /// Catalog admission uses `admit_catalog_routes(owner)` from `read_router`.
 pub fn clients(
@@ -723,7 +723,7 @@ pub(crate) fn installation_backup_router(
 /// The product routes a Rust-only runtime mounts in the gateway: the read
 /// routers, the draft routers and the jobs router, all from one owner.
 /// `community_manifests` is the bundle's
-/// `pp_compat::Bundle::community_manifests_dir`. Returns `None` before
+/// `crate::VerifiedBundle::community_manifests_dir`. Returns `None` before
 /// creating any client unless the stored setting is on.
 pub fn product_router(
     rebuild: DesktopRebuild,

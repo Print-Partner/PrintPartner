@@ -79,7 +79,6 @@ async fn slice0_mount_launcher_in_child() {
         RuntimeStatus::Rust(RustStatus::Ready) => {}
         other => panic!("launcher not ready: {other:?}"),
     }
-    assert!(handle.compat_status().is_none());
     // The process table, not the runtime's own report: Rust-only mode starts
     // no child process at all.
     let check_children = || {

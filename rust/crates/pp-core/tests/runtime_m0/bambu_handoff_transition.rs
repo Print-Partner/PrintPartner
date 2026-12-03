@@ -194,7 +194,7 @@ impl Handoff {
         };
         let mut runtime = started(startup, data);
         assert!(
-            runtime.rust_only() && runtime.handle().compat_status().is_none(),
+            runtime.rust_only(),
             "Bambu Connect staging must not start Node compatibility"
         );
         let origin = runtime.origin().to_owned();

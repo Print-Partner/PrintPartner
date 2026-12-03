@@ -243,7 +243,7 @@ impl Session {
         input.bundle.node = root.join("node-is-not-installed");
         let mut runtime = started(CoreRuntime::start_for_launcher(input).await, root);
         assert!(
-            runtime.rust_only() && runtime.handle().compat_status().is_none(),
+            runtime.rust_only(),
             "the copied queue belongs only to the Rust runtime"
         );
         let desktop = desktop_cookie(&mut runtime).await;

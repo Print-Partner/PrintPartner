@@ -5,7 +5,6 @@
 //! workspace packages, or `node_modules`.
 
 use anyhow::{Context, Result, ensure};
-use pp_compat::Bundle;
 pub use pp_gateway::{AssetSnapshot, MAX_REPLACEMENT_DOCUMENT_BYTES, REPLACEMENT_DOCUMENT};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -17,6 +16,24 @@ use std::{
     sync::Arc,
 };
 use tokio_util::sync::CancellationToken;
+
+#[derive(Clone)]
+pub struct Bundle {
+    pub node: PathBuf,
+    pub entry: PathBuf,
+    pub web_root: PathBuf,
+    pub runtime_version: String,
+    pub commit: String,
+}
+
+impl Bundle {
+    /// The shipped community manifests: `manifest-apply.js` sat in
+    /// `services/` next to `entry` and joined `../data/manifests`.
+    pub fn community_manifests_dir(&self) -> Option<PathBuf> {
+        // ast-grep-ignore: no-writer-family-literal -- Node's shipped community manifests, read only; Rust never writes them.
+        self.entry.parent().map(|dist| dist.join("data/manifests"))
+    }
+}
 
 #[derive(Deserialize)]
 struct RustReleaseManifest {

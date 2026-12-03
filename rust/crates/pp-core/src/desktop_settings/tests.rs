@@ -133,15 +133,13 @@ fn ticket_t_33_desktop_settings_cover_exactly_the_compat_desktop_settings() {
     };
     let stored: std::collections::BTreeSet<_> =
         all.env().into_iter().map(|(name, _)| name).collect();
-    let owned: std::collections::BTreeSet<_> = pp_compat::settings::ENVIRONMENT
-        .iter()
-        .filter(|(_, owner)| *owner == pp_compat::settings::Owner::DesktopSettings)
-        .map(|(name, _)| *name)
-        .collect();
-    assert_eq!(stored, owned);
-    assert!(
-        stored
-            .iter()
-            .all(|name| pp_compat::settings::is_desktop_setting(name))
-    );
+    let expected = std::collections::BTreeSet::from([
+        "DOCKER_SOCKET",
+        "PP_COMPOSE_FILE",
+        "PP_EXCHANGE_DIR",
+        "SLICER_BAMBU_DIR",
+        "SLICER_ORCA_DIR",
+        "SLICER_PRUSA_DIR",
+    ]);
+    assert_eq!(stored, expected);
 }

@@ -1,7 +1,5 @@
 use anyhow::{Context, Result, bail};
-use pp_core::{
-    CoreRuntime, CoreStatus, DesktopLaunch, DesktopRebuild, IncompatibleSchema, VerifiedBundle,
-};
+use pp_core::{CoreRuntime, DesktopLaunch, DesktopRebuild, IncompatibleSchema, VerifiedBundle};
 use std::io::Write;
 
 mod args;
@@ -251,13 +249,7 @@ async fn serve(args: Vec<String>) -> Result<()> {
     let server_origin = server_origin(runtime.origin(), listen)?;
     if let Some(path) = credential_file {
         let url = take_bootstrap_url(&mut runtime, &server_origin)?;
-        let child_pid = match runtime.handle().compat_status() {
-            None => None,
-            Some(status) => match *status.borrow() {
-                CoreStatus::Ready { pid, .. } => Some(pid),
-                _ => bail!("Compatibility child is not ready for the test receipt"),
-            },
-        };
+        let child_pid: Option<u32> = None;
         let result = (|| -> Result<()> {
             let mut file = platform::create_private_file(&path)?;
             file.write_all(

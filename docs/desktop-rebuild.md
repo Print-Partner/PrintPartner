@@ -39,9 +39,9 @@ With `desktop_rebuild`, Rust library callers can open storage with `WriterOwner:
 
 Admission resolves the stored job tenant and `PrinterUpload.profile_id` through the existing feature API's owned `build_profiles` Plan. Plan choices override user choices, then default to false. Missing or foreign Plans and corrupt settings return errors. Disabled admission returns typed `JobFailure::FeatureDisabled` before changing the job or renewing its lease. Existing effects can still be confirmed or reconciled after a disable. `Finish(None)` still requires primary printer receipts. This is Rust library enforcement only. No production Spoolman driver or desktop bootstrap wiring is added.
 
-`CoreRuntime::start` reads `PP_DESKTOP_REBUILD` once at startup and stores the effective setting. `CoreRuntime::desktop_rebuild().enabled()` returns that setting. Only the exact values `1` and `true` enable it, and only when `pp-core` was compiled with `desktop_rebuild`. Missing, non-Unicode, empty, false, and unrecognized values produce false. The setting is process-local and does not change `desktop.toml` or persisted data.
+`CoreRuntime` reads `PP_DESKTOP_REBUILD` once at startup and stores the effective setting. `CoreRuntime::desktop_rebuild().enabled()` returns that setting. Only the exact values `1` and `true` enable it, and only when `pp-core` was compiled with `desktop_rebuild`. Missing, non-Unicode, empty, false, and unrecognized values produce false. The setting is process-local and does not change `desktop.toml` or persisted data.
 
-D1 adds no routes, storage migrations, UI, or rebuild execution. `CoreRuntime::start` keeps the gateway and Node compatibility runtime even when both gates are enabled; desktop launchers use `start_for_launcher` and the server uses `start_for_server`, described under [Rust-only product entry point](#rust-only-product-entry-point). Future rebuild behavior must check the stored runtime setting and compile behind the Cargo feature.
+D1 originally left Node-backed `CoreRuntime::start` unchanged alongside `start_for_launcher` and `start_for_server`, described under [Rust-only product entry point](#rust-only-product-entry-point). `CoreRuntime::start` has since been retired, so `start_for_launcher` and `start_for_server` fail closed unless both rebuild gates are on.
 
 Build the native shell with the core gate enabled using its existing staging prerequisites:
 
@@ -315,19 +315,17 @@ Only the server entry point allows environment-driven update checks. By coordina
   "modules":[{"state":"on","module":"farm"},{"state":"off","module":"spoolman","reason":"default_off"},…]
   ```
 
-`CoreRuntime::start` and every other combination of gates keep the Node-backed
-runtime, so existing flag-on Node tests are unchanged. With the feature off,
-the gateway route table is pinned by a digest test and Plan reads still go to
-the compatibility proxy. Use disposable data directories only: this mode does
-not yet refuse a directory Node has used, and it writes Rust schema into the
-directory it opens.
+Now that Node-backed `CoreRuntime::start` has been retired, `start_for_launcher`
+and `start_for_server` fail closed whenever either rebuild gate is off, refusing
+before spawning child processes or creating a data directory.
 
-The `slice0_mount` tests check, for `PP_DESKTOP_REBUILD=1` and `true`:
+The `slice0_mount` tests check that off-gate values (`None`, `0`, `TRUE`)
+refuse with zero child processes and no data directory created, and for
+`PP_DESKTOP_REBUILD=1` and `true`:
 
 - the process table, read from `/proc` on Linux and `ps` on macOS, shows no
   descendant of the launcher or `pp-server` process, at start and after the
-  journey. With Node running, the same check finds the Node child, so it
-  cannot pass on an empty table;
+  journey;
 - a foreign `Host` gets `400 Invalid Host`, and a foreign `Origin`, or no
   `Origin` on a write, gets `403 Invalid Origin` from the gateway before the
   Rust routes see the request. The refused registrations write no account;

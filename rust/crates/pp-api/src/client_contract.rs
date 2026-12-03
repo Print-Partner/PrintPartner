@@ -116,12 +116,13 @@ pub const CLIENT_ROUTES: &[ClientRoute] = &[
         Some("CreateBuildRequest"),
         "ProfileSummary",
     ),
-    // Adds the base layer, or moves an existing one to that Source, and answers the layers.
+    // Sets a Build's base layer when `expected_base_project_id` matches the stored
+    // base (null for none), or refuses with 409 `base_changed` and writes nothing.
     route(
         "setBuildBase",
         "PUT",
         "/api/v2/plans/{id}/layers/base",
-        Some("SourceAttachmentRequest"),
+        Some("SetBaseRequest"),
         "ProfileLayers",
     ),
     route(
@@ -695,7 +696,7 @@ pub(crate) mod codegen {
         build_graph::wire::{
             AcceptedProgressSummary, AcceptedProgressUnavailableReason, CreateBuildRequest,
             FreshnessReasons, PlanFreshness, PlanStaleReason, PlanUntrackedReason, ProfileLayer,
-            ProfileLayers, ProfileList, ProfileSummary, SourceAttachmentRequest,
+            ProfileLayers, ProfileList, ProfileSummary, SetBaseRequest,
         },
         checkoff_progress::wire::{
             BurstBedReceipt, CheckoffPart, CheckoffUnitState, CheckoffUnits,
@@ -791,10 +792,7 @@ pub(crate) mod codegen {
             "CreateBuildRequest",
             schemars::schema_for!(CreateBuildRequest),
         )?;
-        schema(
-            "SourceAttachmentRequest",
-            schemars::schema_for!(SourceAttachmentRequest),
-        )?;
+        schema("SetBaseRequest", schemars::schema_for!(SetBaseRequest))?;
         schema("DraftList", schemars::schema_for!(DraftListResponse))?;
         schema("DraftWorkspace", schemars::schema_for!(Workspace))?;
         schema("DraftIdentity", schemars::schema_for!(DraftIdentity))?;
@@ -2768,15 +2766,35 @@ pub(crate) mod codegen {
             )?,
             served("ProfileLayers", "filled", layers(true))?,
             served("ProfileLayers", "nulls", layers(false))?,
-            request::<SourceAttachmentRequest>(
-                "SourceAttachmentRequest",
-                "max",
-                json!({"project_id": MAX_SAFE}),
+            request::<SetBaseRequest>(
+                "SetBaseRequest",
+                "no-base",
+                json!({"project_id": MAX_SAFE, "expected_base_project_id": null}),
             ),
-            request::<SourceAttachmentRequest>(
-                "SourceAttachmentRequest",
-                "zero",
-                json!({"project_id": 0}),
+            request::<SetBaseRequest>(
+                "SetBaseRequest",
+                "existing-base",
+                json!({"project_id": MAX_SAFE, "expected_base_project_id": 1}),
+            ),
+            request::<SetBaseRequest>(
+                "SetBaseRequest",
+                "missing-expected",
+                json!({"project_id": 1}),
+            ),
+            request::<SetBaseRequest>(
+                "SetBaseRequest",
+                "zero-expected",
+                json!({"project_id": 1, "expected_base_project_id": 0}),
+            ),
+            request::<SetBaseRequest>(
+                "SetBaseRequest",
+                "zero-project",
+                json!({"project_id": 0, "expected_base_project_id": null}),
+            ),
+            request::<SetBaseRequest>(
+                "SetBaseRequest",
+                "extra-key",
+                json!({"project_id": 1, "expected_base_project_id": null, "extra": 1}),
             ),
             served(
                 "DraftList",

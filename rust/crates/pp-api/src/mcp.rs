@@ -755,6 +755,7 @@ impl ServerHandler for ProductMcp {
         plan_history::describe_inputs(&mut tools);
         plan_checkoff::describe_inputs(&mut tools);
         plan_history_changes::describe(&mut tools);
+        recipe_edits::describe(&mut tools);
         filament_catalog::describe(&mut tools);
         guide::describe(&mut tools);
         source_discovery::describe(&mut tools);

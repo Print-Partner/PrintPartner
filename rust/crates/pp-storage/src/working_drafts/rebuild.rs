@@ -414,7 +414,22 @@ fn configure_layers(
         let id = PositiveId::new(u64::try_from(source.source_id).unwrap_or(0))
             .map_err(|_| RebuildError::SourceNotFound(source.source_id))?;
         let command = if base {
-            BuildCommand::SetBase { build, source: id }
+            let current_base: Option<i64> = tx
+                .query_row(
+                    "SELECT project_id FROM profile_layers WHERE tenant_id=?1 AND profile_id=?2 AND layer_type='base' ORDER BY id LIMIT 1",
+                    params![tenant, i64::try_from(build.get()).unwrap_or(i64::MAX)],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            let expected_base = current_base
+                .and_then(|pid| u64::try_from(pid).ok())
+                .and_then(|pid| PositiveId::new(pid).ok());
+            BuildCommand::SetBase {
+                build,
+                source: id,
+                expected_base,
+            }
         } else {
             BuildCommand::AttachAddon { build, source: id }
         };

@@ -50,7 +50,7 @@ Transition for lanes: after merging main, rerun the rust-client generator. Do no
 | `GET /api/v2/plans/{id}` | | `ProfileSummary` |
 | `GET /api/v2/plans/{id}/layers` | | `ProfileLayers` |
 | `POST /api/v2/plans` (`createBuild`) | `CreateBuildRequest` | `ProfileSummary` (the core also sends `layers`; the client drops it). A taken name is refused with 400; reconcile by listing Builds |
-| `PUT /api/v2/plans/{id}/layers/base` (`setBuildBase`) | `SourceAttachmentRequest` | `ProfileLayers` |
+| `PUT /api/v2/plans/{id}/layers/base` (`setBuildBase`) | `SetBaseRequest` | `ProfileLayers` |
 | `GET /api/v2/plans/{id}/drafts` | | `DraftList` |
 | `GET /api/v2/plans/{id}/drafts/{draft_id}` | | `DraftWorkspace` |
 | `GET /api/v2/plans/{id}/drafts/{draft_id}/accept-preview` | | `DraftAcceptPreview` |

@@ -27,7 +27,7 @@ test("part color: Build color, catalog color, custom hex, validation, persistenc
   expect(upload.ok(), await upload.text()).toBe(true);
 
   const build = await api<{ id: number }>(page, "/plans", "POST", { name: `Part colors ${randomUUID()}` });
-  await api(page, `/plans/${build.id}/layers/base`, "PUT", { project_id: source.id });
+  await api(page, `/plans/${build.id}/layers/base`, "PUT", { project_id: source.id, expected_base_project_id: null });
   const { draft } = await api<{ draft: Draft }>(page, `/plans/${build.id}/drafts/recompute`, "POST", { apply_manifest: true });
   await api(page, `/plans/${build.id}/drafts/${draft.draft_id}/apply`, "POST", {
     expected_snapshot_digest: draft.snapshot_digest, expected_lifecycle_version: draft.lifecycle_version, expected_base: draft.base,

@@ -47,6 +47,7 @@ describe("Plan layer queries", () => {
 
     await act(() => result.current.mutateAsync(11));
 
+    expect(setProfileBaseLayer).toHaveBeenCalledWith(1, 11, 10);
     expect(queryClient.getQueryData(queryKeys.planLayers(1))).toEqual([baseLayer(11)]);
     expect(queryClient.getQueryData(queryKeys.planLayers(2))).toEqual([baseLayer(20)]);
   });
@@ -106,8 +107,8 @@ describe("Plan layer queries", () => {
     });
 
     expect(callsBeforeFirstResolved).toBe(1);
-    expect(setProfileBaseLayer).toHaveBeenNthCalledWith(1, 1, 11);
-    expect(setProfileBaseLayer).toHaveBeenNthCalledWith(2, 1, 12);
+    expect(setProfileBaseLayer).toHaveBeenNthCalledWith(1, 1, 11, undefined);
+    expect(setProfileBaseLayer).toHaveBeenNthCalledWith(2, 1, 12, 11);
     expect(queryClient.getQueryData(queryKeys.planLayers(1))).toEqual([baseLayer(12)]);
   });
 });

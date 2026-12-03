@@ -73,10 +73,16 @@ export async function duplicateProfile(
 export async function setProfileBaseLayer(
   profileId: number,
   projectId: number,
+  expectedBaseProjectId?: number | null,
 ): Promise<ProfileLayer[]> {
+  let expected = expectedBaseProjectId;
+  if (expected === undefined) {
+    const current = await engineFetch<{ layers?: ProfileLayer[] }>(`/plans/${profileId}/layers`);
+    expected = current.layers?.find((l) => l.layer_type === "base")?.project_id ?? null;
+  }
   const body = await engineFetch<{ layers: ProfileLayer[] }>(`/plans/${profileId}/layers/base`, {
     method: "PUT",
-    body: JSON.stringify({ project_id: projectId }),
+    body: JSON.stringify({ project_id: projectId, expected_base_project_id: expected }),
   });
   return body.layers;
 }

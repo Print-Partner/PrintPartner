@@ -16,7 +16,9 @@ use pp_storage::{
     auth::AuthFailure,
     build_graph::{
         BuildCommand, BuildGraphClient, BuildOutcome, Failure as BuildFailure, PositiveId,
-        wire::{CreateBuildRequest, ProfileLayers, ProfileList, layer, profile_summary},
+        wire::{
+            CreateBuildRequest, ProfileLayers, ProfileList, SetBaseRequest, layer, profile_summary,
+        },
     },
 };
 use serde_json::{Value, json};
@@ -304,11 +306,32 @@ async fn touch(
 async fn set_base(
     State(app): State<App>,
     BuildId(build): BuildId,
-    request: axum::extract::Request,
+    Received {
+        presented,
+        path,
+        bytes,
+        ..
+    }: Received,
 ) -> Response {
-    attachment(app, request, Method::PUT, build, None, |source| {
-        BuildCommand::SetBase { build, source }
-    })
+    if !crate::problem::is_json_object(&bytes) {
+        return unreadable();
+    }
+    let body: SetBaseRequest = match serde_json::from_slice(&bytes) {
+        Ok(body) => body,
+        Err(_) => return failure(StatusCode::BAD_REQUEST, "Request is invalid"),
+    };
+    run(
+        app,
+        presented,
+        Method::PUT,
+        path,
+        SummaryContract::Accepted,
+        BuildCommand::SetBase {
+            build,
+            source: body.project_id,
+            expected_base: body.expected_base_project_id,
+        },
+    )
     .await
 }
 
@@ -724,6 +747,11 @@ fn present(
         BuildOutcome::InvalidBaseSource => failure(StatusCode::BAD_REQUEST, "Project not found"),
         BuildOutcome::MissingSource => failure(StatusCode::NOT_FOUND, "Project not found"),
         BuildOutcome::MissingLayer => failure(StatusCode::NOT_FOUND, "Layer not found"),
+        BuildOutcome::BaseChanged => crate::problem::coded(
+            StatusCode::CONFLICT,
+            "The Build's base Source changed. Reload the Build and try again.",
+            crate::problem::ProblemCode::BaseChanged.as_str(),
+        ),
         BuildOutcome::DuplicateName { name } => failure(
             StatusCode::BAD_REQUEST,
             &format!("Profile already exists: {name}"),

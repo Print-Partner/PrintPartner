@@ -428,3 +428,109 @@ async fn recipe_edits_enforce_tenant_isolation_on_propose_and_confirm() {
         .unwrap();
     assert_eq!(untouched, None);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_base_guards_against_concurrent_base_changes() {
+    let (s, h) = setup_server().await;
+    let pairs = super::reads::pairs(&h);
+    let list_req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+    let (st, list_body, _) = s.post("/mcp", &pairs, &list_req).await;
+    assert_eq!(st, 200, "{list_body}");
+    let listed = super::rpc(&list_body);
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let tool = tools.iter().find(|t| t["name"] == "set_base").unwrap();
+    let props = &tool["inputSchema"]["properties"];
+    assert_eq!(
+        (
+            props.get("expected_base_project_id").is_some(),
+            props["expected_base_project_id"]["maximum"].as_u64()
+        ),
+        (true, Some(9_007_199_254_740_991u64))
+    );
+
+    let before = db_state(&s);
+    let k = "expected_base_project_id";
+    let a0 = json!({"plan_id": 3, "source_name": "PresetBase", "tag": "v1.0", k: 101});
+    let (mismatch, err) = json_call(&s, &h, "set_base", a0).await;
+    assert!(err && mismatch["code"] == "base_changed", "{mismatch}");
+    assert_eq!(db_state(&s), before);
+
+    let aa = json!({"plan_id": 3, "source_name": "PresetBase", "tag": "v1.0"});
+    let ab = json!({"plan_id": 3, "source_name": "Synced-Base", "tag": "v3.0"});
+    let h2 = session(&s, &h[0].1).await;
+    let (pa, id_a) = propose_ok(&s, &h, "set_base", aa).await;
+    let (pb, id_b) = propose_ok(&s, &h2, "set_base", ab).await;
+    assert_eq!(
+        (&pa["action"]["params"][k], &pb["action"]["params"][k]),
+        (&json!(null), &json!(null))
+    );
+
+    let ((res_a, err_a), (res_b, err_b)) =
+        tokio::join!(confirm(&s, &h, &id_a), confirm(&s, &h2, &id_b));
+    let (win_id, win_name, win_tag, lose_id, lose_name, lose_res, lose_err) = if !err_a {
+        assert!(res_a["ok"] == true, "{res_a}");
+        (
+            101i64,
+            "PresetBase",
+            "v1.0",
+            104i64,
+            "Synced-Base",
+            res_b,
+            err_b,
+        )
+    } else {
+        assert!(!err_b && res_b["ok"] == true, "a={res_a} b={res_b}");
+        (
+            104i64,
+            "Synced-Base",
+            "v3.0",
+            101i64,
+            "PresetBase",
+            res_a,
+            err_a,
+        )
+    };
+    assert!(
+        lose_err && lose_res["ok"] == false && lose_res["code"] == "base_changed",
+        "{lose_res}"
+    );
+    let base_id = || -> i64 {
+        let q = "SELECT project_id FROM profile_layers WHERE tenant_id='default' AND profile_id=3 AND layer_type='base'";
+        database(&s).query_row(q, [], |r| r.get(0)).unwrap()
+    };
+    let tag_of = |id: i64| -> Option<String> {
+        let q = "SELECT tag FROM projects WHERE id=?1";
+        database(&s).query_row(q, [id], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(
+        (base_id(), tag_of(win_id).as_deref(), tag_of(lose_id)),
+        (win_id, Some(win_tag), None),
+        "loser {lose_name} must not write Source tag after winning {win_name}"
+    );
+
+    let (pu, id_u) = propose_ok(
+        &s,
+        &h,
+        "set_base",
+        json!({"plan_id": 3, "source_name": "Unsynced-Mod", "tag": "v9.9"}),
+    )
+    .await;
+    assert_eq!(pu["action"]["params"][k], win_id);
+
+    let ac = json!({"plan_id": 3, "source_name": lose_name, "tag": "v2.0", k: win_id});
+    let (pc, id_c) = propose_ok(&s, &h, "set_base", ac).await;
+    assert_eq!(pc["action"]["params"][k], win_id);
+    let (ok_c, err_c) = confirm(&s, &h, &id_c).await;
+    assert!(!err_c && ok_c["ok"] == true, "{ok_c}");
+    assert_eq!(
+        (base_id(), tag_of(lose_id).as_deref()),
+        (lose_id, Some("v2.0"))
+    );
+
+    let (stale_u, err_u) = confirm(&s, &h, &id_u).await;
+    assert!(
+        err_u && stale_u["ok"] == false && stale_u["code"] == "base_changed",
+        "{stale_u}"
+    );
+    assert_eq!((base_id(), tag_of(103)), (lose_id, None));
+}

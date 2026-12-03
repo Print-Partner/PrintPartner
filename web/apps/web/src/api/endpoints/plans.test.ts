@@ -7,6 +7,7 @@ import {
   duplicateProfile,
   fetchProfiles,
   patchPart,
+  setProfileBaseLayer,
   touchProfileLastUsed,
   updateProfile,
 } from "./plans";
@@ -50,5 +51,21 @@ describe("plan endpoints", () => {
       filament_color_id: "red",
       spoolman_spool_id: null,
     });
+  });
+
+  it("sends expected_base_project_id on setProfileBaseLayer directly or from layers", async () => {
+    http
+      .respond(jsonResponse({ layers: [] }))
+      .respond(jsonResponse({ layers: [{ id: 1, layer_order: 0, layer_type: "base", project_id: 5 }] }))
+      .respond(jsonResponse({ layers: [] }));
+
+    await setProfileBaseLayer(3, 9, null);
+    await setProfileBaseLayer(3, 12);
+
+    expect(http.calls[0]?.[0]).toContain("/plans/3/layers/base");
+    expect(http.requestJson(0)).toEqual({ project_id: 9, expected_base_project_id: null });
+    expect(http.calls[1]?.[0]).toContain("/plans/3/layers");
+    expect(http.calls[2]?.[0]).toContain("/plans/3/layers/base");
+    expect(http.requestJson(2)).toEqual({ project_id: 12, expected_base_project_id: 5 });
   });
 });

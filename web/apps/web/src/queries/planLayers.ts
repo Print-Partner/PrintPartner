@@ -64,7 +64,13 @@ export function useSetPlanBaseLayerMutation(profileId: number) {
   const queryClient = useQueryClient();
   return useMutation({
     scope: planLayerMutationScope(profileId),
-    mutationFn: (sourceId: number) => setProfileBaseLayer(profileId, sourceId),
+    mutationFn: (sourceId: number) => {
+      const cached = queryClient.getQueryData<ProfileLayer[]>(queryKeys.planLayers(profileId));
+      const expected = cached
+        ? (cached.find((l) => l.layer_type === "base")?.project_id ?? null)
+        : undefined;
+      return setProfileBaseLayer(profileId, sourceId, expected);
+    },
     onSuccess: (layers) => publishPlanLayers(queryClient, profileId, layers),
   });
 }

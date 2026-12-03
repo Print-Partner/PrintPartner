@@ -54,6 +54,7 @@ pub struct ApplyStackPresetRequest {
     pub preset_id: String,
     pub suggested_excludes: Vec<String>,
     pub decision: Option<AppliedPresetDecision>,
+    pub expected_base: Option<Option<PositiveId>>,
 }
 
 impl ApplyStackPresetRequest {
@@ -63,6 +64,7 @@ impl ApplyStackPresetRequest {
             preset_id: preset_id.into(),
             suggested_excludes: Vec::new(),
             decision: None,
+            expected_base: None,
         }
     }
 }
@@ -116,6 +118,8 @@ pub enum StackPresetError {
     UnknownCatalogBase { base: String },
     #[error("Profile not found")]
     MissingBuild,
+    #[error("The Build's base Source changed; reload and try again")]
+    BaseChanged,
     #[error("Sync {source_name} on Sources before applying this preset.")]
     BaseSourceMissing { source_name: String },
     #[error("Source \"{source_name}\" is already attached to this build")]
@@ -288,7 +292,14 @@ impl BuildGraphClient {
                 wait,
                 |tx| {
                     let tenant = credential_tenant(tx, &credential, policy)?;
-                    capture_context(tx, &tenant, build, &request.preset_id, cancelled)
+                    capture_context(
+                        tx,
+                        &tenant,
+                        build,
+                        &request.preset_id,
+                        request.expected_base,
+                        cancelled,
+                    )
                 },
             )??;
 
@@ -330,8 +341,14 @@ impl BuildGraphClient {
                 wait,
                 move |tx, _| {
                     let tenant = authorize(tx, &write_cred, policy)?.id().to_owned();
-                    let current =
-                        capture_context(tx, &tenant, build, &write_req.preset_id, &write_cancel)?;
+                    let current = capture_context(
+                        tx,
+                        &tenant,
+                        build,
+                        &write_req.preset_id,
+                        write_req.expected_base,
+                        &write_cancel,
+                    )?;
                     if !expected.basis_matches(&current) {
                         return Ok(CommitOutcome::Stale);
                     }
@@ -363,6 +380,7 @@ fn capture_context(
     tenant: &str,
     build: i64,
     raw_preset_id: &str,
+    expected_base: Option<Option<PositiveId>>,
     cancelled: &AtomicBool,
 ) -> Result<Captured, StackPresetError> {
     let trimmed = js_trim(raw_preset_id);
@@ -399,6 +417,15 @@ fn capture_context(
         .map(|name| Ok((name.clone(), source_by_name(tx, tenant, name)?)))
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let current_layers = super::layers(tx, tenant, build, cancelled)?;
+    if let Some(expected) = expected_base {
+        let actual = current_layers
+            .iter()
+            .find(|l| l.layer_type == "base")
+            .and_then(|l| l.project_id);
+        if actual != expected.map(|id| id.get() as i64) {
+            return Err(StackPresetError::BaseChanged);
+        }
+    }
     let projected = projected_sources(&current_layers, base_source.0, &addon_sources, &catalog);
     let projected_graph = observation::capture_projected(tx, tenant, build, &projected)?
         .ok_or(StackPresetError::MissingBuild)?;

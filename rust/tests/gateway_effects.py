@@ -88,7 +88,7 @@ def main():
         request(f'/sources/{source["id"]}/upload-files', 'POST', (f'multipart/form-data; boundary={boundary}', body))
         plan, _ = request('/plans', 'POST', {'name': 'Local policy proof'})
         plan_id = plan['id']
-        request(f'/plans/{plan_id}/layers/base', 'PUT', {'project_id': source['id']})
+        request(f'/plans/{plan_id}/layers/base', 'PUT', {'project_id': source['id'], 'expected_base_project_id': None})
         workspace, _ = request(f'/plans/{plan_id}/drafts/recompute', 'POST', {'apply_manifest': True}, key='policy-prepare')
         draft = workspace['draft']
         request(f'/plans/{plan_id}/drafts/{draft["draft_id"]}/apply', 'POST', {

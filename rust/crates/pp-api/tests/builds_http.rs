@@ -270,7 +270,7 @@ async fn build_layer_mutations_are_atomic() {
             Method::PUT,
             "/plans/1/layers/base",
             &[],
-            &serde_json::json!({"project_id": 1}),
+            &serde_json::json!({"project_id": 1, "expected_base_project_id": null}),
         )
         .await;
     assert_eq!(status, 404);
@@ -1309,7 +1309,7 @@ async fn build_layer_mutations_are_atomic() {
             Method::PUT,
             &format!("/plans/{id}/layers/base"),
             &auth,
-            &json!({"project_id": base}),
+            &json!({"project_id": base, "expected_base_project_id": null}),
         )
         .await;
     assert_eq!(status, 200, "{body}");
@@ -1354,7 +1354,7 @@ async fn build_layer_mutations_are_atomic() {
         (
             Method::PUT,
             format!("/plans/{id}/layers/base"),
-            Some(json!({"project_id": addon})),
+            Some(json!({"project_id": addon, "expected_base_project_id": base})),
             404,
             duplicate,
         ),
@@ -1382,7 +1382,7 @@ async fn build_layer_mutations_are_atomic() {
         (
             Method::PUT,
             format!("/plans/{id}/layers/base"),
-            Some(json!({"project_id": 9_007_199_254_740_991u64})),
+            Some(json!({"project_id": 9_007_199_254_740_991u64, "expected_base_project_id": base})),
             404,
             "Project not found",
         ),
@@ -1465,7 +1465,7 @@ async fn build_layer_wrong_owner_has_no_effects() {
             Method::PUT,
             &format!("/plans/{id}/layers/base"),
             &[("Cookie", cookie_a.as_str())],
-            &json!({"project_id": base}),
+            &json!({"project_id": base, "expected_base_project_id": null}),
         )
         .await;
     assert_eq!(status, 200, "{body}");
@@ -1474,12 +1474,13 @@ async fn build_layer_wrong_owner_has_no_effects() {
     let before_layers = layer_rows(&directory, id);
     let snapshot = files(&directory);
     let project = json!({"project_id": addon});
+    let base_with_expected = json!({"project_id": addon, "expected_base_project_id": base});
     let foreign = [("Cookie", cookie_b.as_str())];
     let cases = [
         (
             Method::PUT,
             format!("/plans/{id}/layers/base"),
-            Some(&project),
+            Some(&base_with_expected),
             &foreign[..],
             404,
         ),
@@ -1532,6 +1533,92 @@ async fn build_layer_wrong_owner_has_no_effects() {
     }
     server.stop().await;
     shutdown(owner, directory);
+}
+
+/// GRE-1866: enforces `expected_base_project_id` across bare mismatches, `400` omissions, concurrent races, and moves.
+#[cfg(feature = "desktop_rebuild")]
+#[tokio::test]
+async fn set_base_guards_expected_base_under_races_and_rejects_omission() {
+    let (d, owner) = open();
+    let (mut srv, cookie, _) = spawn_builds_with_auth(&owner, "default").await;
+    let a = [("Cookie", cookie.as_str())];
+    let (_, c) = srv
+        .send_json(Method::POST, "/plans", &a, &json!({"name": "Race"}))
+        .await;
+    let id = c["id"].as_i64().unwrap();
+    let t = profiles(&d).into_iter().find(|r| r.1 == id).unwrap().0;
+    let (sa, sb) = (seed_project(&d, &t, "SeqA"), seed_project(&d, &t, "SeqB"));
+    let v2 = format!("/api/v2/plans/{id}/layers/base");
+    let rows = || layer_rows(&d, id);
+    let mod_at = || -> String {
+        let conn = rusqlite::Connection::open(d.join("print-partner.db")).unwrap();
+        let sql = "SELECT config_modified_at FROM build_profiles WHERE id=?1";
+        conn.query_row(sql, [id], |r| r.get(0)).unwrap()
+    };
+    let before = (rows(), mod_at(), files(&d));
+    assert!(before.0.is_empty());
+
+    let k = "expected_base_project_id";
+    let (st, res) = srv
+        .send_json(Method::PUT, &v2, &a, &json!({"project_id": sa, k: sb}))
+        .await;
+    assert_eq!((st, res["code"].as_str()), (409, Some("base_changed")));
+    assert_eq!((rows(), mod_at(), files(&d)), before);
+
+    for p in ["/plans", "/api/v1/plans", "/api/v2/plans"] {
+        let u = format!("{p}/{id}/layers/base");
+        for bad in [
+            json!({"project_id": sa}),
+            json!([sa, null]),
+            json!({"project_id": sa, k: 0}),
+            json!({"project_id": sa, k: "1"}),
+            json!({"project_id": sa, k: null, "extra": true}),
+        ] {
+            let (st, b) = srv.send_json(Method::PUT, &u, &a, &bad).await;
+            assert_eq!(st, 400, "{u} {bad} -> {b}");
+            assert_eq!((rows(), mod_at()), (vec![], before.1.clone()));
+        }
+    }
+
+    let (ba, bb) = (
+        json!({"project_id": sa, k: null}),
+        json!({"project_id": sb, k: null}),
+    );
+    let (ra, rb) = tokio::join!(
+        srv.send_json(Method::PUT, &v2, &a, &ba),
+        srv.send_json(Method::PUT, &v2, &a, &bb)
+    );
+    let mut race = [(sa, sb, ra), (sb, sa, rb)];
+    race.sort_by_key(|e| e.2.0);
+    let (win, lose) = (race[0].0, race[0].1);
+    let lid = race[0].2.1["layers"][0]["id"].as_i64().unwrap();
+    let wproj = race[0].2.1["layers"][0]["project_id"].as_i64();
+    assert_eq!((race[0].2.0, race[1].2.0, wproj), (200, 409, Some(win)));
+    assert_eq!(race[1].2.1["code"].as_str(), Some("base_changed"));
+    let after_win = (rows(), mod_at());
+    assert_eq!(after_win.0[0].2, Some(win));
+
+    let (st, b1) = srv
+        .send_json(Method::PUT, &v2, &a, &json!({"project_id": lose, k: null}))
+        .await;
+    assert_eq!((st, b1["code"].as_str()), (409, Some("base_changed")));
+    assert_eq!((rows(), mod_at()), after_win);
+
+    let (st, b2) = srv
+        .send_json(Method::PUT, &v2, &a, &json!({"project_id": lose, k: win}))
+        .await;
+    assert_eq!((st, b2["layers"][0]["id"].as_i64()), (200, Some(lid)));
+    assert_eq!(b2["layers"][0]["project_id"].as_i64(), Some(lose));
+    let after_move = rows();
+
+    let (st, b3) = srv
+        .send_json(Method::PUT, &v2, &a, &json!({"project_id": win, k: win}))
+        .await;
+    assert_eq!((st, b3["code"].as_str()), (409, Some("base_changed")));
+    assert_eq!(rows(), after_move);
+
+    srv.stop().await;
+    shutdown(owner, d);
 }
 
 #[test]

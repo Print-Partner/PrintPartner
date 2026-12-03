@@ -86,7 +86,11 @@ def main():
             request(f'/sources/{source["id"]}/stl/{bad}/mesh', allowed=(400,))
         created, _ = request("/plans", "POST", {"name": "Protected desktop workflow"})
         build = created["id"]
-        request(f"/plans/{build}/layers/base", "PUT", {"project_id": source["id"]})
+        request(
+            f"/plans/{build}/layers/base",
+            "PUT",
+            {"project_id": source["id"], "expected_base_project_id": None},
+        )
         workspace, _ = request(f"/plans/{build}/drafts/recompute", "POST", {"apply_manifest": True}, {"Idempotency-Key": "m0-prepare"})
         draft = workspace["draft"]
         receipt, _ = request(f'/plans/{build}/drafts/{draft["draft_id"]}/apply', "POST", {

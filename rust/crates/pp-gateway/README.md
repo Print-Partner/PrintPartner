@@ -36,11 +36,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 ### Route inventory artifact
 
-`operations.json` is no longer embedded or read by `pp-gateway` at runtime. Do not edit it by hand: it remains on disk temporarily only for offline route-inventory checks (`rust/scripts/gateway-operations.py` and `rust/scripts/check-react-routes.mjs`) until that legacy inventory is retired.
-
-```sh
-python3 rust/scripts/gateway-operations.py fixtures/http/routes-inventory.json --check  # verify
-```
+`operations.json` is no longer embedded or read by `pp-gateway` at runtime. Do not edit it by hand: it remains on disk only until the retired route-inventory manifest slice deletes it.
 
 ## Effects and flags
 

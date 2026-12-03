@@ -78,7 +78,7 @@ whole-process power-loss test. Other job kinds, route/worker cutover and final
 parent receipts remain in the GRE-409 follow-ups.
 
 - Unit tests in `src/` (`origin_tests.rs`, `review_observations_tests.rs`, `rust_release.rs`, `rust_startup/tests.rs` (Rust-only startup order on pp-testkit installations, feature only), `preferences/tests.rs`, `desktop_settings/tests.rs`, and others).
-- Lifecycle: `runtime_m0.rs` (with `runtime_m0/`), `single_owner.rs`, `shutdown_gate_wait_idle.rs`, `source_sync_process_admission.rs`, `app_launch_capture.rs`.
+- Lifecycle: `runtime_m0.rs` (with `runtime_m0/`), `single_owner.rs`, `shutdown_gate_wait_idle.rs`, `app_launch_capture.rs`.
 - Feature-only: `production_geometry.rs`, `profile_interpreter*.rs`, `source_acquisition_*.rs`, `source_import_*.rs`, and `rebuild_*_http.rs` (empty stubs without the feature).
 - Fixtures: `tests/fixtures/profile-parser/node-capture.json`, `tests/support/scratch.rs`, `tests/support/process_tree.rs` (descendants from `/proc`, `ps` or a Windows ToolHelp snapshot) and `src/tests.rs` (unit-test links, special entries, file access and self-termination per platform).
 - The tests run on Linux, macOS and Windows. A test that checks a Unix-only fact names its Windows counterpart in a comment. Runtime tests need built web assets and `rust/bundle-manifest.json`, and use `PP_TEST_NODE` (default `/usr/bin/node`). For `cargo clippy` or unit tests that do not launch Node, set `PP_DESKTOP_RELEASE_MANIFEST` to a temporary `{}` file, and run with `umask 0022` and a `0700` `TMPDIR` ([Sandbox test environment](../../AGENTS.md#sandbox-test-environment)).

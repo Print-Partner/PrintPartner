@@ -2,13 +2,10 @@
 //! watcher process, and a private Unix socket the child listens on.
 
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     os::{
         fd::{AsRawFd, OwnedFd},
-        unix::{
-            fs::{MetadataExt, OpenOptionsExt},
-            process::ExitStatusExt,
-        },
+        unix::process::ExitStatusExt,
     },
     path::{Path, PathBuf},
     process::ExitStatus,
@@ -90,30 +87,9 @@ pub(crate) fn signal(status: &ExitStatus) -> Option<i32> {
     status.signal()
 }
 
-/// Open `path` for reading without following a final link or blocking on a FIFO.
-pub(crate) fn open_nofollow(path: &Path) -> std::io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-}
-
 /// `--import` takes an absolute Unix path.
 pub(crate) fn import_specifier(path: &Path) -> std::io::Result<std::ffi::OsString> {
     Ok(path.into())
-}
-
-/// Junctions exist only on Windows.
-pub(crate) fn is_junction(_path: &Path) -> std::io::Result<bool> {
-    Ok(false)
-}
-
-/// A regular file owned by this user with mode 0600.
-pub(crate) fn private_file(file: &File) -> std::io::Result<bool> {
-    let metadata = file.metadata()?;
-    Ok(metadata.is_file()
-        && metadata.uid() == unsafe { libc::geteuid() }
-        && metadata.mode() & 0o7777 == 0o600)
 }
 
 /// `<runtime_dir>/<generation>.sock`. The child binds it and makes it 0600

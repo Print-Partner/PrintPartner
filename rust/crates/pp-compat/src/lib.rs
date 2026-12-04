@@ -1,5 +1,3 @@
-mod account_pin;
-pub use account_pin::DesktopAccountPin;
 pub mod drain;
 mod logs;
 pub use logs::{CoreLog, log_folder, recent_diagnostics, recent_logs};
@@ -16,10 +14,6 @@ mod windows;
 #[cfg(windows)]
 use windows as platform;
 
-/// The supervised child process.
-pub use platform::Child;
-use platform::ParentDeathGuard;
-mod release;
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
     body::Body,
@@ -28,7 +22,9 @@ use axum::{
 use hmac::{Hmac, Mac};
 use http_body_util::BodyExt;
 use hyper_util::rt::TokioIo;
-pub use release::{MeasuredBundle, verify_bundle};
+/// The supervised child process.
+pub use platform::Child;
+use platform::ParentDeathGuard;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::{
@@ -81,24 +77,16 @@ pub fn spawn_child(command: &mut Command) -> std::io::Result<tokio::process::Chi
     command.spawn()
 }
 
-#[cfg(test)]
-pub type BeforeSetup = Box<dyn Fn(&Path, u32) -> Result<()> + Send + Sync>;
-
 pub struct SpawnSpec {
-    pub account_pin: DesktopAccountPin,
-    pub bundle: MeasuredBundle,
+    pub bundle: Bundle,
     pub data_dir: PathBuf,
     pub runtime_dir: PathBuf,
-    #[cfg(test)]
-    pub setup_padding: String,
     /// The exclusive printpartner.lock descriptor, inherited by the supervised child.
     pub storage_lock: std::fs::File,
     pub port: u16,
     pub gateway_rate_limit: bool,
     /// User settings for the child's environment. Only `Owner::DesktopSettings` names.
     pub settings: Vec<(&'static str, String)>,
-    #[cfg(test)]
-    pub before_setup: BeforeSetup,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -510,10 +498,7 @@ async fn write_setup_or_cancel(
 }
 
 impl Process {
-    /// The first spawn uses the verification that produced `spec.bundle`. A respawn passes
-    /// the restart-disarm token, measures the release again on a blocking thread that stops
-    /// between files once `cancelled` fires, and starts no child if restarts were blocked
-    /// while it measured.
+    /// A respawn passes the restart-disarm token and starts no child if restarts were blocked.
     async fn spawn(
         spec: &SpawnSpec,
         capture: &logs::Logs,
@@ -521,17 +506,11 @@ impl Process {
         respawn: Option<&CancellationToken>,
     ) -> Result<Self> {
         if let Some(disarmed) = respawn {
-            let bundle = Bundle::clone(&spec.bundle);
-            let stop = cancelled.clone();
-            tokio::task::spawn_blocking(move || release::verify_backend(&bundle, &stop))
-                .await
-                .context("Release verification task failed")??;
             ensure!(
                 !restarts_blocked(cancelled, disarmed),
-                "Compatibility restart blocked during release verification"
+                "Compatibility restart blocked"
             );
         }
-        let package_root = release::package_root(&spec.bundle)?;
         let preload = spec
             .bundle
             .entry
@@ -541,7 +520,7 @@ impl Process {
             .canonicalize()
             .context("Measured desktop preload unavailable")?;
         let mut root_argument = std::ffi::OsString::from("--pp-desktop-package-root=");
-        root_argument.push(pp_os::display_path(&package_root));
+        root_argument.push(pp_os::display_path(&spec.bundle.web_root));
         let generation = hex::encode(rand::random::<[u8; 16]>());
         let key = rand::random::<[u8; 32]>();
         let endpoint = Arc::new(Endpoint {
@@ -576,7 +555,7 @@ impl Process {
                     .iter()
                     .filter_map(|name| std::env::var_os(name).map(|value| (*name, value))),
             )
-            .env("PP_COMMIT", release::manifest()?.commit)
+            .env("PP_COMMIT", &spec.bundle.commit)
             .envs(settings::fixed_env())
             .envs(
                 spec.settings
@@ -597,23 +576,10 @@ impl Process {
             let _ = child.wait().await;
             return Err(error).context("Could not arm parent-death watcher");
         }
-        #[cfg(test)]
-        if let Err(error) =
-            (spec.before_setup)(&spec.data_dir, child.id().context("Missing child PID")?)
-        {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err(error);
-        }
         let mut stdin = child.stdin.take().context("Missing parent-liveness pipe")?;
-        let mut setup = serde_json::json!({ "version":1, "data_dir":spec.data_dir, "socket_path":endpoint.channel.name(),
+        let setup = serde_json::json!({ "version":1, "data_dir":spec.data_dir, "socket_path":endpoint.channel.name(),
             "generation":endpoint.generation, "key":hex::encode(key), "parent_pid":std::process::id(),
             "port":spec.port, "gateway_rate_limit":spec.gateway_rate_limit });
-        spec.account_pin.apply(&mut setup);
-        #[cfg(test)]
-        if !spec.setup_padding.is_empty() {
-            setup["test_padding"] = spec.setup_padding.clone().into();
-        }
         if write_setup_or_cancel(&mut stdin, setup, cancelled)
             .await
             .is_err()

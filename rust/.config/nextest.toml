@@ -24,11 +24,6 @@ test-group = "process-heavy"
 filter = 'none()'
 retries = 1
 
-# Its 60s verification budget assumes an idle runner; see the budget comment in ticket_t_2.rs.
-[[profile.default.overrides]]
-filter = 'package(=pp-compat) & test(=ticket_t_2::ticket_t_3_drain_measured_release_startup_parent_death)'
-threads-required = "num-test-threads"
-
 [profile.pp-local-linux]
 test-threads = 3
 

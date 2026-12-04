@@ -13,7 +13,7 @@ ci_affected = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci_affected)
 
 WORKSPACE_PACKAGES = frozenset({
-    "pp-api", "pp-api-types", "pp-compat", "pp-contracts", "pp-core", "pp-desktop",
+    "pp-api", "pp-api-types", "pp-contracts", "pp-core", "pp-desktop",
     "pp-domain", "pp-drivers", "pp-gateway", "pp-net", "pp-server", "pp-services",
     "pp-source", "pp-storage",
 })

@@ -1,6 +1,6 @@
 # GRE-1006: log redaction for settings secrets
 
-`pp_compat::redact::Scrubber` is the one scrub policy for `core.log`, `compat.log`, the Logs view and Sentry. `CoreLog` runs every `tracing` event's fields through it before writing a row.
+`pp_core::redact::Scrubber` is the one scrub policy for `core.log`, `compat.log`, the Logs view and Sentry. `CoreLog` runs every `tracing` event's fields through it before writing a row.
 
 GRE-1006 adds the secrets that the prod inventory found in `app_settings`:
 

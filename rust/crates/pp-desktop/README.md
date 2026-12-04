@@ -12,7 +12,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 ## Not responsible for
 
-- Startup, the data directory lock, workers and shutdown: `pp-core`. Headless and Docker runs: `pp-server`. Listeners, sessions and assets: `pp-gateway`. Logs and redaction: `pp-compat`. SQL: `pp-storage`.
+- Startup, the data directory lock, workers and shutdown: `pp-core`. Headless and Docker runs: `pp-server`. Listeners, sessions and assets: `pp-gateway`. SQL: `pp-storage`.
 - Domain work over Tauri invoke. The UI talks to the core over authenticated loopback HTTP.
 
 ## Interface

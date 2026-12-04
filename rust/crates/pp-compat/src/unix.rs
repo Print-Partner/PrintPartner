@@ -227,21 +227,6 @@ pub(crate) mod test_support {
         assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
     }
 
-    /// True once `pid` has exited, without reaping it: the supervisor still
-    /// takes its wait status.
-    pub(crate) fn exited_unreaped(pid: u32) -> bool {
-        let mut info = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
-        let result = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid,
-                &mut info,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            )
-        };
-        result == 0 && unsafe { info.si_pid() } == pid as i32
-    }
-
     pub(crate) fn exited(code: u8) -> ExitStatus {
         ExitStatus::from_raw(i32::from(code) << 8)
     }

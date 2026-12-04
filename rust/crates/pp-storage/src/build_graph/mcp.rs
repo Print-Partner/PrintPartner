@@ -675,8 +675,7 @@ mod confirmation_tests {
         .unwrap();
         let db = rusqlite::Connection::open(path).unwrap();
         db.execute_batch(
-            &include_str!("../../../../../fixtures/parity/mcp-proposals/build-planning/seed.sql")
-                .replace("<data-dir>", root.path().to_str().unwrap()),
+            &pp_testkit::mcp_planning::SEED.replace("<data-dir>", root.path().to_str().unwrap()),
         )
         .unwrap();
         (root, db)

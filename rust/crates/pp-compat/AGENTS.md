@@ -1,6 +1,6 @@
 # Node compatibility bridge
 
-Frozen, retiring at whole-runtime cutover. Rust owns Node supervision and the private channel; Node owns compatibility domain behaviour.
+Frozen, retiring into `pp-core` (`GRE-1115` `RET-02`). Node supervision and the private IPC channel have been retired; only log writing/reading, redaction, and the legacy `Status` enum remain until moved into `pp-core`.
 
 When evaluating removal of the bridge, read [Whole-runtime cutover](../../../docs/adr/0010-whole-runtime-cutover.md).
 

@@ -12,7 +12,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 ## Not responsible for
 
-- Startup, the data directory lock, workers and shutdown: `pp-core`. Headless and Docker runs: `pp-server`. Listeners, sessions and assets: `pp-gateway`. Node supervision and logs: `pp-compat`. SQL: `pp-storage`.
+- Startup, the data directory lock, workers and shutdown: `pp-core`. Headless and Docker runs: `pp-server`. Listeners, sessions and assets: `pp-gateway`. Logs and redaction: `pp-compat`. SQL: `pp-storage`.
 - Domain work over Tauri invoke. The UI talks to the core over authenticated loopback HTTP.
 
 ## Interface
@@ -48,7 +48,7 @@ Tauri commands: `main.rs` calls `invoke_handler` only with `desktop_rebuild`. Co
 - One multi-thread Tokio runtime, shared with Tauri. Native dialogs use GTK on Linux and `rfd` elsewhere.
 - Stop signals: Ctrl+C everywhere, SIGTERM on Linux and macOS, Ctrl+Break and a console close on Windows. Each starts the same core shutdown.
 - Env: with `desktop_rebuild`, `PP_DESKTOP_REBUILD` (through `pp_core::DesktopRebuild::from_env`) and, when it is on, `PP_PORTABLE_DIR`, `APPDATA`, `LOCALAPPDATA` and `XDG_*_HOME` (through `pp_core::layout::LayoutEnvironment`). With `desktop-e2e`, `PP_DESKTOP_E2E_MARKER`.
-- Build: `pp-compat` and `pp-core`'s build scripts embed `PP_DESKTOP_RELEASE_MANIFEST`, defaulting to `rust/bundle-manifest.json`. The build fails when neither exists.
+- Build: `pp-core`'s build script embeds `PP_DESKTOP_RELEASE_MANIFEST`, defaulting to `rust/bundle-manifest.json`. The build fails when neither exists.
 - Windows MSVC builds link the Visual C++ runtime dynamically: `build.rs` turns off tauri-build's static runtime, whose stub `msvcrt.lib` on the link search path broke every workspace doctest link. A Windows installer must ship the VC++ redistributable or build the whole binary with `+crt-static`.
 
 Features (both default off):

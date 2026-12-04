@@ -84,7 +84,8 @@ impl super::CoreLog {
 
 #[cfg(test)]
 mod tests {
-    use crate::logs::{CoreLog, test_support};
+    use super::platform::test_support;
+    use crate::logs::CoreLog;
     #[test]
     fn cursors_survive_rotation_and_identical_appends_and_refuse_symlinks() {
         let data = std::env::temp_dir().join(format!(

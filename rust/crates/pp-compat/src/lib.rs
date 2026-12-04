@@ -643,81 +643,6 @@ impl Process {
         })
     }
 
-    #[cfg(test)]
-    async fn spawn_shell(
-        spec: &ShellSpec,
-        capture: &logs::Logs,
-        cancelled: &CancellationToken,
-    ) -> Result<Self> {
-        let generation = hex::encode(rand::random::<[u8; 16]>());
-        let key = rand::random::<[u8; 32]>();
-        let endpoint = Arc::new(Endpoint {
-            channel: Arc::new(platform::Channel::bind(&spec.runtime_dir, &generation)?),
-            generation,
-            key,
-            connections: Arc::new(Connections::new()),
-        });
-        let mut command = platform::test_shell(spec.script);
-        command
-            .env("NODE", crate::tests::node_binary())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let lease = std::fs::File::open(if cfg!(windows) { "NUL" } else { "/dev/null" })?;
-        let (child_setup, mut parent_death) = platform::configure_child(&mut command, &lease)?;
-        let mut child =
-            platform::spawn(&mut command, &child_setup).context("Could not start test child")?;
-        if let Err(error) = platform::adopt(child_setup, &mut parent_death, &child) {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err(error.into());
-        }
-        let pid = child.id().context("Missing child PID")?;
-        if let Err(error) = record_test_pid(&spec.pidfile, pid) {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err(error);
-        }
-        let mut stdin = child.stdin.take().context("Missing parent-liveness pipe")?;
-        let setup = serde_json::json!({
-            "version": 1,
-            "data_dir": spec.data_dir,
-            "socket_path": endpoint.channel.name(),
-            "generation": endpoint.generation,
-            "key": hex::encode(key),
-            "test_padding": spec.setup_padding,
-            "parent_pid": std::process::id(),
-            "port": spec.port
-        });
-        if write_setup_or_cancel(&mut stdin, setup, cancelled)
-            .await
-            .is_err()
-        {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            bail!("Compatibility setup failed");
-        }
-        let capture = &capture.with_secret(hex::encode(key));
-        let mut logs = Vec::new();
-        if let Some(stdout) = child.stdout.take() {
-            let capture = capture.clone();
-            logs.push(tokio::spawn(async move { capture.capture(stdout).await }));
-        }
-        if let Some(stderr) = child.stderr.take() {
-            let capture = capture.clone();
-            logs.push(tokio::spawn(async move { capture.capture(stderr).await }));
-        }
-        Ok(Self {
-            pid,
-            child,
-            stdin: Some(stdin),
-            endpoint,
-            logs,
-            parent_death: Some(parent_death),
-        })
-    }
-
     async fn stop(
         mut self,
         observed: Option<ExitStatus>,
@@ -882,67 +807,6 @@ impl Process {
     }
 }
 
-enum Launch {
-    Release(SpawnSpec),
-    /// Paused-time double. Production startup always uses [`Launch::Release`].
-    #[cfg(test)]
-    Shell(ShellSpec),
-}
-
-#[cfg(test)]
-pub(crate) struct ShellSpec {
-    pub script: &'static str,
-    pub bundle: Bundle,
-    pub data_dir: PathBuf,
-    pub runtime_dir: PathBuf,
-    pub pidfile: PathBuf,
-    pub setup_padding: String,
-    pub port: u16,
-}
-
-impl Launch {
-    fn data_dir(&self) -> &Path {
-        match self {
-            Self::Release(spec) => &spec.data_dir,
-            #[cfg(test)]
-            Self::Shell(spec) => &spec.data_dir,
-        }
-    }
-
-    fn bundle(&self) -> &Bundle {
-        match self {
-            Self::Release(spec) => &spec.bundle,
-            #[cfg(test)]
-            Self::Shell(spec) => &spec.bundle,
-        }
-    }
-}
-
-async fn obtain(
-    source: &Launch,
-    logs: &logs::Logs,
-    cancelled: &CancellationToken,
-    respawn: Option<&CancellationToken>,
-) -> Result<Process> {
-    match source {
-        Launch::Release(spec) => Process::spawn(spec, logs, cancelled, respawn).await,
-        #[cfg(test)]
-        Launch::Shell(spec) => Process::spawn_shell(spec, logs, cancelled).await,
-    }
-}
-
-#[cfg(test)]
-fn record_test_pid(path: &Path, pid: u32) -> Result<()> {
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .with_context(|| format!("Could not record test child {}", path.display()))?;
-    writeln!(file, "{pid}").context("Could not record test child")?;
-    file.sync_all().context("Could not record test child")
-}
-
 pub fn backoff(attempt: usize) -> Duration {
     Duration::from_millis([500, 1000, 2000, 4000, 8000, 30_000][attempt.min(5)])
 }
@@ -972,16 +836,7 @@ impl Supervisor {
 
     /// Start with a per-instance timing policy; `start` uses production defaults.
     pub fn start_with_config(spec: SpawnSpec, config: SupervisorConfig) -> Result<Self> {
-        Self::launch(Launch::Release(spec), config)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn launch_shell(spec: ShellSpec, config: SupervisorConfig) -> Result<Self> {
-        Self::launch(Launch::Shell(spec), config)
-    }
-
-    fn launch(source: Launch, config: SupervisorConfig) -> Result<Self> {
-        let logs = logs::Logs::open(source.data_dir().join("logs"))?;
+        let logs = logs::Logs::open(spec.data_dir.join("logs"))?;
         let (endpoints, endpoint) = watch::channel(None);
         let (states, status) = watch::channel(Status::Starting);
         let (recover, mut recovery) = mpsc::channel(1);
@@ -1004,7 +859,7 @@ impl Supervisor {
                 while recovery.try_recv().is_ok() {}
                 logs.event(logs::Event::Starting, 30);
                 let process =
-                    obtain(&source, &logs, &cancelled, spawned.then_some(&disarmed)).await;
+                    Process::spawn(&spec, &logs, &cancelled, spawned.then_some(&disarmed)).await;
                 spawned = true;
                 let mut failure = logs::FailureReason::SpawnFailed;
                 let mut termination = None;
@@ -1029,7 +884,7 @@ impl Supervisor {
                                 biased;
                                 _ = cancelled.cancelled() => None,
                                 _ = disarmed.cancelled() => None,
-                                probe = tokio::time::timeout_at(deadline, process.endpoint.ready(source.bundle(), &cancelled)) => {
+                                probe = tokio::time::timeout_at(deadline, process.endpoint.ready(&spec.bundle, &cancelled)) => {
                                     Some(probe.unwrap_or(false))
                                 }
                             };
@@ -1073,7 +928,7 @@ impl Supervisor {
                                     break;
                                 },
                                 _ = tokio::time::sleep(Duration::from_secs(10)) => {
-                                    if process.endpoint.ready(source.bundle(), &cancelled).await { failures = 0; } else { failures += 1; }
+                                    if process.endpoint.ready(&spec.bundle, &cancelled).await { failures = 0; } else { failures += 1; }
                                     if failures >= 3 { break; }
                                 }
                             }
@@ -1197,9 +1052,6 @@ impl Drop for Supervisor {
         self.stop.cancel();
     }
 }
-
-#[cfg(test)]
-mod ticket_t_2;
 
 #[cfg(test)]
 mod tests {

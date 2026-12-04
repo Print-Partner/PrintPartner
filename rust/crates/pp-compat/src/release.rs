@@ -160,15 +160,6 @@ impl std::ops::Deref for MeasuredBundle {
     }
 }
 
-#[cfg(test)]
-impl MeasuredBundle {
-    /// Test fixtures whose spawns are meant to fail. The first spawn trusts this value without
-    /// measuring it; later spawns still measure it.
-    pub(crate) fn unchecked(bundle: Bundle) -> Self {
-        Self(bundle)
-    }
-}
-
 pub fn verify_bundle(bundle: Bundle, assets: &Path) -> Result<MeasuredBundle> {
     let release = manifest()?;
     let stop = CancellationToken::new();

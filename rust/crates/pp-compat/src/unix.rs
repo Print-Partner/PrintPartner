@@ -213,20 +213,6 @@ pub(crate) mod test_support {
         "require('node:fs').writeSync(1, 'ready\\n'); setInterval(() => {}, 1e9);",
     );
 
-    /// Defines `serve(server, path)`, which serves `server` on the channel the
-    /// child receives as `socket_path`: on Unix the child listens on it.
-    pub(crate) const SERVE: &str = "function serve(server, path) { server.listen(path); }\n";
-
-    /// How the supervisor records a child that sent itself SIGTERM.
-    pub(crate) fn self_terminated() -> serde_json::Value {
-        serde_json::json!({"kind":"signal","value":15})
-    }
-
-    /// End the child the way an outside actor would: SIGTERM to its PID.
-    pub(crate) fn kill_child(pid: u32) {
-        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
-    }
-
     pub(crate) fn exited(code: u8) -> ExitStatus {
         ExitStatus::from_raw(i32::from(code) << 8)
     }

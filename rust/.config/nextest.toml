@@ -3,14 +3,14 @@
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 10 }
 
-# Tests that start real Node children (pp-core runtime_m0, pp-compat's ticket_t_2
-# supervisor tests). Under a loaded runner they time out when four run at once
+# Tests that start real child processes (pp-core runtime_m0, gateway and
+# server binaries). Under a loaded runner they time out when four run at once
 # (GRE-956), so at most two run together. Other tests keep the remaining threads.
 [test-groups]
 process-heavy = { max-threads = 2 }
 
 [[profile.default.overrides]]
-filter = 'binary(=runtime_m0) | binary(=gateway_mount) | binary(=server_binary_routes) | binary(=stop_signal) | binary(=bootstrap_url) | (package(=pp-compat) & test(/^ticket_t_2::/))'
+filter = 'binary(=runtime_m0) | binary(=gateway_mount) | binary(=server_binary_routes) | binary(=stop_signal) | binary(=bootstrap_url)'
 test-group = "process-heavy"
 
 # Flaky list: nextest retries each test once and reports a retried pass as FLAKY.

@@ -8,6 +8,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(test)]
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::redact;
@@ -259,6 +260,7 @@ impl Stream {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct Logs {
     events: Arc<Mutex<LogFile>>,
@@ -409,6 +411,7 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
+#[cfg(test)]
 impl Logs {
     pub(crate) fn open(directory: PathBuf) -> std::io::Result<Self> {
         Ok(Self {

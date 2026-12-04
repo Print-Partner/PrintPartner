@@ -45,7 +45,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 ## Tests
 
-- Unit tests in `src/lib.rs`, `src/logs.rs`, `src/redact.rs`, `src/release.rs`, `src/settings.rs`, and `src/account_pin.rs`. Child tests use `PP_TEST_NODE`, else `node`.
+- Unit tests in `src/logs.rs`, `src/redact.rs`, `src/release.rs`, `src/settings.rs`, and `src/account_pin.rs`.
 - `Endpoint::fake` gives other crates' tests an endpoint with no child process and a `FakeChild` that answers in Node's place: it accepts on a Unix socket, or on Windows dials the core's named pipe and keeps one dial queued, as Node does.
 
 ```sh

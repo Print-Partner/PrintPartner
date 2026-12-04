@@ -72,7 +72,7 @@ fn close_inherited_except(keep: RawFd) {
 
 pub(super) struct ParentDeathGuard {
     write: Option<OwnedFd>,
-    pub(super) watcher: libc::pid_t,
+    watcher: libc::pid_t,
 }
 
 impl ParentDeathGuard {

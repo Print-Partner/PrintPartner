@@ -4,7 +4,6 @@ pub use logs::{CoreLog, log_folder, recent_diagnostics, recent_logs};
 #[cfg(unix)]
 mod parent_death;
 pub mod redact;
-pub mod settings;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -85,8 +84,6 @@ pub struct SpawnSpec {
     pub storage_lock: std::fs::File,
     pub port: u16,
     pub gateway_rate_limit: bool,
-    /// User settings for the child's environment. Only `Owner::DesktopSettings` names.
-    pub settings: Vec<(&'static str, String)>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -532,13 +529,6 @@ impl Process {
             key,
             connections: Arc::new(Connections::new()),
         });
-        if let Some((name, _)) = spec
-            .settings
-            .iter()
-            .find(|(name, _)| !settings::is_desktop_setting(name))
-        {
-            bail!("{name} is not a desktop setting");
-        }
         let mut command = Command::new(&spec.bundle.node);
         command
             .arg("--no-global-search-paths")
@@ -556,12 +546,6 @@ impl Process {
                     .filter_map(|name| std::env::var_os(name).map(|value| (*name, value))),
             )
             .env("PP_COMMIT", &spec.bundle.commit)
-            .envs(settings::fixed_env())
-            .envs(
-                spec.settings
-                    .iter()
-                    .map(|(name, value)| (*name, value.as_str())),
-            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

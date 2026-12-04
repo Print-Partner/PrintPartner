@@ -91,8 +91,7 @@ fn mcp_planning_confirmations_preserve_manifest_and_accepted_history() {
     )
     .unwrap();
     std::fs::create_dir_all(root.path().join("repos/2")).unwrap();
-    let seed = include_str!("../../../../fixtures/parity/mcp-proposals/build-planning/seed.sql")
-        .replace("<data-dir>", root.path().to_str().unwrap());
+    let seed = pp_testkit::mcp_planning::SEED.replace("<data-dir>", root.path().to_str().unwrap());
     let db = rusqlite::Connection::open(&database).unwrap();
     db.execute_batch(&seed).unwrap();
     let accepted: (i64, i64) = db
@@ -173,8 +172,7 @@ fn seeded() -> (tempfile::TempDir, std::path::PathBuf) {
     )
     .unwrap();
     std::fs::create_dir_all(root.path().join("repos/2")).unwrap();
-    let seed = include_str!("../../../../fixtures/parity/mcp-proposals/build-planning/seed.sql")
-        .replace("<data-dir>", root.path().to_str().unwrap());
+    let seed = pp_testkit::mcp_planning::SEED.replace("<data-dir>", root.path().to_str().unwrap());
     rusqlite::Connection::open(&database)
         .unwrap()
         .execute_batch(&seed)

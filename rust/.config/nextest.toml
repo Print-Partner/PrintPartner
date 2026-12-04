@@ -29,7 +29,7 @@ test-threads = 3
 
 # Real-process suites must not compete for the three-vCPU runner's test capacity.
 [[profile.pp-local-linux.overrides]]
-filter = 'binary(=runtime_m0) | package(=pp-compat)'
+filter = 'binary(=runtime_m0)'
 threads-required = "num-test-threads"
 
 # Four tests execute the origin-change JavaScript in Node. The scratch audit

@@ -1,4 +1,4 @@
-//! Adapt the compat log reader without an API-to-supervisor dependency.
+//! Adapt the core log reader for the diagnostics API.
 use anyhow::{Result, anyhow};
 use pp_api::{
     admin::AdminHttpConfig,
@@ -14,7 +14,7 @@ use std::{
 struct CoreRecords(PathBuf);
 impl LogRecords for CoreRecords {
     fn records(&self) -> std::io::Result<Vec<LogRecord>> {
-        pp_compat::CoreLog::diagnostic_records(&self.0).map(|rows| {
+        crate::CoreLog::diagnostic_records(&self.0).map(|rows| {
             rows.into_iter()
                 .map(|(file, retained_file, offset, value)| LogRecord {
                     file,

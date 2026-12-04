@@ -3,7 +3,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-ALLOWED = {"pp-api": {"pp-storage", "pp-services"}, "pp-source": {"pp-os"}, "pp-storage": {"pp-domain", "pp-contracts", "pp-os"}, "pp-core": {"pp-gateway", "pp-compat", "pp-storage", "pp-source", "pp-net", "pp-api", "pp-services", "pp-perf", "pp-os"}, "pp-gateway": {"pp-compat", "pp-drivers", "pp-net", "pp-os"}, "pp-compat": {"pp-os"}, "pp-server": {"pp-core"}, "pp-contracts": {"pp-api-types"}, "pp-desktop": {"pp-core", "pp-os"}, "pp-domain": set(), "pp-api-types": {"pp-domain"}, "pp-net": set(), "pp-drivers": {"pp-net", "pp-api-types"}, "pp-services": set(), "pp-perf": set(), "pp-testkit": set(), "pp-os": set()}
+ALLOWED = {"pp-api": {"pp-storage", "pp-services"}, "pp-source": {"pp-os"}, "pp-storage": {"pp-domain", "pp-contracts", "pp-os"}, "pp-core": {"pp-gateway", "pp-storage", "pp-source", "pp-net", "pp-api", "pp-services", "pp-perf", "pp-os"}, "pp-gateway": {"pp-drivers", "pp-net", "pp-os"}, "pp-server": {"pp-core"}, "pp-contracts": {"pp-api-types"}, "pp-desktop": {"pp-core", "pp-os"}, "pp-domain": set(), "pp-api-types": {"pp-domain"}, "pp-net": set(), "pp-drivers": {"pp-net", "pp-api-types"}, "pp-services": set(), "pp-perf": set(), "pp-testkit": set(), "pp-os": set()}
 GATED = {"pp-core": {"pp-source", "pp-net", "pp-api", "pp-services"}, "pp-storage": {"pp-domain", "pp-contracts"}, "pp-api": {"pp-services"}}
 assert all(GATED[package] <= ALLOWED[package] for package in GATED), GATED
 # Test-support crates. Any package may use them, but only under [dev-dependencies],
@@ -97,7 +97,7 @@ assert not violations(metadata["packages"]), violations(metadata["packages"])
 def planted_edges_rejected():
     """Fake graphs only. ALLOWED is not changed to make these pass."""
     cases = (
-        ([{"name": "pp-compat", "dependencies": [{"name": "pp-gateway"}]}], [("pp-compat", "pp-gateway")]),
+        ([{"name": "pp-os", "dependencies": [{"name": "pp-gateway"}]}], [("pp-os", "pp-gateway")]),
         ([{"name": "pp-contracts", "dependencies": [{"name": "pp-gateway"}]}], [("pp-contracts", "pp-gateway")]),
         ([{"name": "pp-domain", "dependencies": [{"name": "pp-net"}]}], [("pp-domain", "pp-net")]),
         ([{"name": "pp-storage", "dependencies": [{"name": "pp-testkit", "kind": "dev"}]}], []),

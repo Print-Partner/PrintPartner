@@ -19,7 +19,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 - Authentication, API keys, and MCP handlers: `pp-api`. This crate does not depend on `pp-api`.
 - SQL of any kind: `pp-storage`. Printer protocols: `pp-drivers`, which is not send authority.
-- Node child supervision or `pp-compat`: this crate does not depend on `pp-compat` and never forwards HTTP traffic to Node. Startup order, the storage lease, and shutdown receipts: `pp-core`.
+- Node child supervision or forwarding: this crate never forwards HTTP traffic to Node. Startup order, the storage lease, and shutdown receipts: `pp-core`.
 
 ## Interface
 

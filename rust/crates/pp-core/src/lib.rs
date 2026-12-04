@@ -12,6 +12,7 @@ use std::{
 };
 mod desktop_settings;
 mod drain;
+mod logs;
 #[cfg(feature = "desktop_rebuild")]
 mod network;
 mod origin;
@@ -19,6 +20,7 @@ pub mod perf_launch;
 pub mod perf_seed;
 mod preferences;
 mod rebuild;
+pub mod redact;
 pub mod rust_release;
 #[cfg(feature = "desktop_rebuild")]
 mod rust_startup;
@@ -106,10 +108,20 @@ pub fn spawn_child(
     command.spawn()
 }
 
-pub use pp_compat::Status as CoreStatus;
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum CoreStatus {
+    Starting,
+    Ready { generation: String, pid: u32 },
+    Backoff { attempt: usize },
+    Guarded,
+    Stopping,
+    Stopped,
+    Failed,
+}
+
 /// The shared scrub policy for log files, the Logs view and opt-in Sentry.
-pub use pp_compat::{CoreLog, redact};
-pub use pp_compat::{log_folder, recent_diagnostics, recent_logs};
+pub use logs::{CoreLog, log_folder, recent_diagnostics, recent_logs};
 pub use pp_gateway::LaunchTarget as DesktopLaunchTarget;
 pub use pp_gateway::RustStatus;
 /// The one-time import of a Node installation: its dry run and inventory.

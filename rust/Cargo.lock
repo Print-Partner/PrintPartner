@@ -3509,22 +3509,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pp-compat"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "libc",
- "pp-os",
- "rand 0.9.5",
- "regex",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "pp-contracts"
 version = "0.1.0"
 dependencies = [
@@ -3550,7 +3534,6 @@ dependencies = [
  "hyper-util",
  "libc",
  "pp-api",
- "pp-compat",
  "pp-gateway",
  "pp-net",
  "pp-os",
@@ -3561,6 +3544,7 @@ dependencies = [
  "pp-testkit",
  "quick-xml",
  "rand 0.9.5",
+ "regex",
  "regress 0.11.1",
  "reqwest",
  "rusqlite",

@@ -1,11 +1,10 @@
 id: runtime-process-command
 language: Rust
 severity: warning
-message: std::process::Command belongs in pp-compat, pp-core, or pp-desktop.
+message: std::process::Command belongs in pp-core or pp-desktop.
 files:
   - crates/**/*.rs
 ignores:
-  - crates/pp-compat/**
   - crates/pp-core/**
   - crates/pp-desktop/**
 utils:

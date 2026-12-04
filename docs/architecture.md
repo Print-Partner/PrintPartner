@@ -152,7 +152,7 @@ Keep the existing operation crates and deepen their private family modules.
 Do not require a blanket split, consolidation or rename, or freeze the crate
 count. Keep `pp-services`, `pp-source`, `pp-contracts`, and `pp-perf` initially.
 The narrow `pp-os` filesystem crate, specified in ADR 0015, exists with
-`pp-storage`, `pp-source` and `pp-compat` as its consumers. This is not a move of all
+`pp-storage`, `pp-source` and `pp-core` as its consumers. This is not a move of all
 platform code into one crate.
 
 The following allowed workspace dependencies reflect
@@ -172,8 +172,7 @@ Each linked crate README lists its public interface, effects, flags and tests.
 | [`pp-source`](../rust/crates/pp-source/README.md) | Immutable Source revision bytes, bounded extraction/materialization; no catalog SQL | `pp-os` |
 | [`pp-api`](../rust/crates/pp-api/README.md) | Thin authenticated HTTP/MCP/event adapters over family handles | `pp-storage`; `pp-services` gated |
 | [`pp-gateway`](../rust/crates/pp-gateway/README.md) | Listeners, bootstrap/session admission, assets, and Moonraker watchers | `pp-drivers`, `pp-net` |
-| [`pp-compat`](../rust/crates/pp-compat/README.md) | Temporary Node supervision/private socket, retired with Node | `pp-os` (Windows log entries, Node path spelling) |
-| [`pp-core`](../rust/crates/pp-core/README.md) | Compose handles/adapters, lock/startup, workers, bounded shutdown | `pp-gateway`, `pp-compat`, `pp-storage`, `pp-perf`, `pp-os`; `pp-source`, `pp-net`, `pp-api`, `pp-services` gated |
+| [`pp-core`](../rust/crates/pp-core/README.md) | Compose handles/adapters, lock/startup, logs/redaction, workers, bounded shutdown | `pp-gateway`, `pp-storage`, `pp-perf`, `pp-os`; `pp-source`, `pp-net`, `pp-api`, `pp-services` gated |
 | [`pp-desktop`](../rust/crates/pp-desktop/README.md) | Tauri shell, native menus/tray, installed lifecycle | `pp-core`, `pp-os` (focus identity, Windows pipe security) |
 | [`pp-server`](../rust/crates/pp-server/README.md) | Docker launcher, signals, headless lifecycle | `pp-core` |
 | [`pp-perf`](../rust/crates/pp-perf/README.md) | Measurement records and regression comparison, not product telemetry | none |
@@ -185,12 +184,11 @@ The table is the implemented graph, not a manifest for the amendment.
 uses it for the data-directory lease's file mechanics, preflight opens, backup
 reads and durable backup publication. `pp-source` uses it for every Source
 directory operation: the pinned root walk, staging, enumeration, publication by
-no-replace rename and its directory locks. `pp-compat` uses it on Windows for
+no-replace rename and its directory locks. `pp-core` uses `pp-os` on Windows for
 its log writes relative to the pinned log directory: append opens,
 exclusive creates, the archive security open and the replacing rotation
 rename. Read-only tail reads still open by path. Its Unix logs still call `openat` and `renameat` through libc.
-On every platform it hands Node paths in `pp_os::display_path` spelling, and
-`pp-storage` stores, returns and compares Source paths in that spelling, and
+`pp-storage` stores, returns and compares Source paths in `pp_os::display_path` spelling, and
 `pp-core`'s review observations compare a snapshot root with the repos root
 in it.
 `pp-core` uses it for its state files (`desktop.toml`, browser preferences and
@@ -222,7 +220,7 @@ propose a DTO or pure-domain edge, as ADR 0007 anticipated, but must update the
 checker, manifests, and dependency documentation together. Do not assume a new
 `pp-services -> pp-storage/net/drivers` edge. `pp-core` composes implementations
 through injected ports. Keep transaction orchestration inside `pp-storage`.
-Retirement later removes `pp-compat` and its edges in its own reviewed change.
+`pp-compat` and its edges have been retired into `pp-core`.
 
 The checker currently enforces workspace edges, not third-party SQL imports.
 Removing `pp-api`'s `rusqlite` dependency is a real, separately verified slice:

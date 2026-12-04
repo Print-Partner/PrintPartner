@@ -259,32 +259,6 @@ jobs:
           CARGO_NET_OFFLINE=true bash rust/scripts/desktop-bundle.sh 2>&1 | tee "$PP_EVIDENCE/bundle-build.log"
           cmp "$PP_EVIDENCE/bundle-manifest.json" "$PP_DESKTOP_STAGE/bundle-manifest.json"
           git diff --exit-code -- rust/Cargo.lock
-      - name: Verify bundled compatibility lifecycle
-        run: |
-          set -o pipefail
-          app="$GITHUB_WORKSPACE/rust/target/release/bundle/macos/Print Partner.app"
-          PP_DESKTOP_RELEASE_MANIFEST="$PP_DESKTOP_STAGE/bundle-manifest.json" \
-          PP_COMPAT_BUNDLE_CONTENTS="$app/Contents" \
-          PP_COMPAT_TEST_DATA_DIR="$RUNNER_TEMP/compat-data" \
-          PP_COMPAT_TEST_RUNTIME_DIR="$RUNNER_TEMP/compat-runtime" \
-          PP_COMPAT_TEST_RECEIPT="$PP_EVIDENCE/compat-lifecycle.json" \
-          CARGO_NET_OFFLINE=true cargo test --manifest-path rust/Cargo.toml \
-            -p pp-compat --test installed_bundle_lifecycle \
-            -- --ignored --exact installed_bundle_start_health_shutdown --nocapture \
-            2>&1 | tee "$PP_EVIDENCE/compat-lifecycle.log"
-          python3 - "$PP_EVIDENCE/compat-lifecycle.json" "$GITHUB_SHA" <<'PY'
-          import json
-          import pathlib
-          import sys
-
-          receipt = json.loads(pathlib.Path(sys.argv[1]).read_text())
-          if receipt.get('status') != 'passed' or receipt.get('source_commit') != sys.argv[2]:
-              raise SystemExit('Compatibility lifecycle receipt identity mismatch')
-          if receipt.get('shutdown') != 'stopped_with_observed_accepted_exit':
-              raise SystemExit('Compatibility lifecycle shutdown was not observed')
-          if not receipt.get('child_pid_absent') or not receipt.get('runtime_socket_absent'):
-              raise SystemExit('Compatibility lifecycle cleanup is incomplete')
-          PY
       - name: Verify installed app and relocated copy
         run: |
           app="$GITHUB_WORKSPACE/rust/target/release/bundle/macos/Print Partner.app"
@@ -457,14 +431,6 @@ jobs:
           set -euo pipefail
           cargo test --locked --manifest-path rust/Cargo.toml -p pp-core --lib
           cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage
-          run_one() {
-            local name="$1"
-            shift
-            "$@" -- --exact --nocapture | tee "$RUNNER_TEMP/gre570-test.log"
-            grep -Fx "test $name ... ok" "$RUNNER_TEMP/gre570-test.log"
-            grep -F "test result: ok. 1 passed; 0 failed;" "$RUNNER_TEMP/gre570-test.log"
-          }
-          run_one tests::separate_group_child_dies_with_force_killed_parent cargo test --locked --manifest-path rust/Cargo.toml -p pp-compat --lib tests::separate_group_child_dies_with_force_killed_parent
           cargo build --locked --manifest-path rust/Cargo.toml -p pp-server
           PP_TEST_REAL_SERVER="$GITHUB_WORKSPACE/rust/target/debug/pp-server" python3 -m unittest discover -s scripts/verify-rust-gateway -p test_launch.py -k ForceKillTest
           npm --prefix web run test -w @print-partner/server -- src/desktop-context.test.ts

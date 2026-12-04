@@ -197,22 +197,6 @@ pub(crate) mod test_support {
     /// Exits 0 at once.
     pub(crate) const EXITS: &str = "process.exit(0)";
 
-    /// Exits 0 on SIGTERM after printing `terminated`, and prints `ready` once
-    /// the handler is set. It never reads stdin, so closing it does nothing.
-    /// The writes are synchronous so `exit` cannot drop them.
-    pub(crate) const COOPERATIVE: &str = concat!(
-        "const fs = require('node:fs'); ",
-        "process.on('SIGTERM', () => { fs.writeSync(1, 'terminated\\n'); process.exit(0); }); ",
-        "fs.writeSync(1, 'ready\\n'); setInterval(() => {}, 1e9);",
-    );
-
-    /// Ignores SIGTERM and stdin closing, and prints `ready` once the handler
-    /// is set.
-    pub(crate) const STUBBORN: &str = concat!(
-        "process.on('SIGTERM', () => {}); ",
-        "require('node:fs').writeSync(1, 'ready\\n'); setInterval(() => {}, 1e9);",
-    );
-
     pub(crate) fn exited(code: u8) -> ExitStatus {
         ExitStatus::from_raw(i32::from(code) << 8)
     }
@@ -257,13 +241,5 @@ pub(crate) mod test_support {
     /// is gone, so this fails with `NotFound`.
     pub(crate) async fn channel_open(channel: &Channel) -> std::io::Result<()> {
         channel.connect().await.map(drop)
-    }
-
-    /// Accept one connection to the channel and hold it unanswered.
-    pub(crate) async fn hold_connection(
-        listener: Listener,
-        _name: &Path,
-    ) -> tokio::net::UnixStream {
-        listener.accept().await.unwrap().0
     }
 }

@@ -908,27 +908,11 @@ pub(crate) mod test_support {
     use super::{
         Channel, Child, JOB_KILL_EXIT_CODE, ParentDeathGuard, adopt, configure_child, spawn,
     };
-    use std::{
-        fs::{File, OpenOptions},
-        os::windows::process::ExitStatusExt,
-        path::Path,
-        process::ExitStatus,
-    };
+    use std::{fs::File, os::windows::process::ExitStatusExt, path::Path, process::ExitStatus};
     use tokio::process::Command;
 
     /// Exits 0 at once.
     pub(crate) const EXITS: &str = "process.exit(0)";
-
-    /// Exits 0 after printing `terminated` when its stdin closes, the only stop
-    /// request on Windows, and prints `ready` once it listens for that.
-    pub(crate) const COOPERATIVE: &str = concat!(
-        "process.stdin.on('end', () => { console.log('terminated'); process.exit(0); }); ",
-        "process.stdin.resume(); console.log('ready');",
-    );
-
-    /// Ignores stdin closing, and prints `ready` once running.
-    pub(crate) const STUBBORN: &str =
-        "require('node:fs').writeSync(1, 'ready\\n'); setInterval(() => {}, 1e9);";
 
     pub(crate) fn exited(code: u8) -> ExitStatus {
         ExitStatus::from_raw(u32::from(code))
@@ -973,14 +957,5 @@ pub(crate) mod test_support {
         tokio::net::windows::named_pipe::ClientOptions::new()
             .open(channel.name())
             .map(drop)
-    }
-
-    /// Dial the channel's pipe and hold the connection unanswered.
-    pub(crate) async fn hold_connection(_listener: Listener, name: &Path) -> File {
-        let name = name.to_path_buf();
-        tokio::task::spawn_blocking(move || OpenOptions::new().read(true).write(true).open(name))
-            .await
-            .unwrap()
-            .unwrap()
     }
 }

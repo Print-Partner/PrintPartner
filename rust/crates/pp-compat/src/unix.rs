@@ -1,91 +1,9 @@
-//! Unix supervision: a process group per child, signals, a parent-death
-//! watcher process, and a private Unix socket the child listens on.
+//! Unix private channel: a Unix socket the child listens on.
 
-use std::{
-    fs::File,
-    os::{
-        fd::{AsRawFd, OwnedFd},
-        unix::process::ExitStatusExt,
-    },
-    path::{Path, PathBuf},
-    process::ExitStatus,
-};
-pub use tokio::process::Child;
-use tokio::process::Command;
-
-pub(crate) use crate::parent_death::ParentDeathGuard;
+use std::path::{Path, PathBuf};
 
 /// Environment names the child inherits from the core.
 pub(crate) const INHERITED_ENV: &[&str] = &["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ"];
-
-/// The parent end of the watcher pipe that the spawned child must not keep.
-pub(crate) type ChildSetup = OwnedFd;
-
-/// Put the child in its own process group, arm the parent-death watcher, and
-/// hand it the storage lock as descriptor 198.
-pub(crate) fn configure_child(
-    command: &mut Command,
-    storage_lock: &File,
-) -> std::io::Result<(ChildSetup, ParentDeathGuard)> {
-    crate::parent_death::configure_child(command, storage_lock.as_raw_fd())
-}
-
-pub(crate) fn spawn(command: &mut Command, _setup: &ChildSetup) -> std::io::Result<Child> {
-    command.spawn()
-}
-
-/// Close the watcher pipe's read end in the parent. `pre_exec` already put
-/// the child in its group.
-pub(crate) fn adopt(
-    setup: ChildSetup,
-    _guard: &mut ParentDeathGuard,
-    _child: &Child,
-) -> std::io::Result<()> {
-    drop(setup);
-    Ok(())
-}
-
-/// Ask every process in the group to stop with SIGTERM.
-pub(crate) fn request_group_stop(pid: u32) -> bool {
-    if pid > 0 {
-        unsafe { libc::kill(-(pid as i32), libc::SIGTERM) };
-    }
-    true
-}
-
-/// Nothing to wait for: a leader's exit leaves no helper process in its group
-/// the way Windows leaves conhost.exe in the job, so the reap follows at once.
-pub(crate) async fn settle_group(_pid: u32) {}
-
-/// SIGKILL the group. True when the group existed.
-pub(crate) fn kill_group(pid: u32) -> bool {
-    pid > 0 && unsafe { libc::kill(-(pid as i32), libc::SIGKILL) } == 0
-}
-
-pub(crate) fn group_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    let result = unsafe { libc::kill(-(pid as i32), 0) };
-    result == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-}
-
-pub(crate) fn process_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    let result = unsafe { libc::kill(pid as i32, 0) };
-    result == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-}
-
-/// The child ended from the stop signals the parent sends.
-pub(crate) fn stopped_by_parent(status: &ExitStatus) -> bool {
-    status.signal() == Some(libc::SIGKILL) || status.signal() == Some(libc::SIGTERM)
-}
-
-pub(crate) fn signal(status: &ExitStatus) -> Option<i32> {
-    status.signal()
-}
 
 /// `--import` takes an absolute Unix path.
 pub(crate) fn import_specifier(path: &Path) -> std::io::Result<std::ffi::OsString> {

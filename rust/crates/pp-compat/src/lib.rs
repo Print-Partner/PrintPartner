@@ -1,8 +1,5 @@
-pub mod drain;
 mod logs;
 pub use logs::{CoreLog, log_folder, recent_diagnostics, recent_logs};
-#[cfg(unix)]
-mod parent_death;
 pub mod redact;
 #[cfg(unix)]
 mod unix;
@@ -21,9 +18,6 @@ use axum::{
 use hmac::{Hmac, Mac};
 use http_body_util::BodyExt;
 use hyper_util::rt::TokioIo;
-/// The supervised child process.
-pub use platform::Child;
-use platform::ParentDeathGuard;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::{
@@ -61,27 +55,10 @@ impl Bundle {
     }
 }
 
-static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Start `command` while no compat spawn holds inheritable handles. On
-/// Windows a child created with handle inheritance gets every inheritable
-/// handle in the process, and Node's pipe ends are inheritable for the length
-/// of its `CreateProcessW` call; a child that keeps them would hide stdin EOF
-/// from Node and the log readers. Every other child the process starts goes
-/// through here.
-pub fn spawn_child(command: &mut Command) -> std::io::Result<tokio::process::Child> {
-    let _spawning = SPAWN_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    command.spawn()
-}
-
 pub struct SpawnSpec {
     pub bundle: Bundle,
     pub data_dir: PathBuf,
     pub runtime_dir: PathBuf,
-    /// The exclusive printpartner.lock descriptor, inherited by the supervised child.
-    pub storage_lock: std::fs::File,
     pub port: u16,
     pub gateway_rate_limit: bool,
 }
@@ -366,7 +343,7 @@ pub struct Supervisor {
 }
 
 fn restarts_blocked(cancelled: &CancellationToken, disarmed: &CancellationToken) -> bool {
-    !drain::restarts_allowed(cancelled.is_cancelled() || disarmed.is_cancelled())
+    cancelled.is_cancelled() || disarmed.is_cancelled()
 }
 
 fn startup_probe_publishes(blocked: bool, probe_ready: bool) -> bool {
@@ -374,27 +351,10 @@ fn startup_probe_publishes(blocked: bool, probe_ready: bool) -> bool {
 }
 
 struct Process {
-    child: Child,
-    pid: u32,
+    child: tokio::process::Child,
     stdin: Option<ChildStdin>,
     endpoint: Arc<Endpoint>,
     logs: Vec<JoinHandle<()>>,
-    parent_death: Option<ParentDeathGuard>,
-}
-
-#[derive(Debug)]
-enum StopOutcome {
-    Observed(ExitStatus),
-    Forced(ExitStatus),
-}
-
-impl StopOutcome {
-    fn exit(&self) -> CompatExit {
-        match self {
-            Self::Observed(_) => CompatExit::Graceful,
-            Self::Forced(_) => CompatExit::Forced,
-        }
-    }
 }
 
 /// Evidence from the last compatibility child when supervision ends.
@@ -407,12 +367,6 @@ pub enum CompatExit {
     Forced,
     /// The last child was reaped after an unplanned exit or failed readiness/health.
     Interrupted,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StopIntent {
-    PlannedShutdown,
-    Restart,
 }
 
 #[derive(Default)]
@@ -439,41 +393,6 @@ impl CleanupErrors {
             None => Ok(()),
         }
     }
-}
-
-fn validate_stop_outcome(outcome: StopOutcome, intent: StopIntent) -> Result<()> {
-    match (outcome, intent) {
-        (StopOutcome::Observed(_) | StopOutcome::Forced(_), StopIntent::Restart) => Ok(()),
-        (StopOutcome::Forced(status), StopIntent::PlannedShutdown)
-            if platform::stopped_by_parent(&status) || status.success() =>
-        {
-            Ok(())
-        }
-        (StopOutcome::Forced(status), StopIntent::PlannedShutdown) => {
-            bail!("Compatibility child required parent-forced termination: {status}")
-        }
-        (StopOutcome::Observed(status), StopIntent::PlannedShutdown)
-            if status.success() || platform::stopped_by_parent(&status) =>
-        {
-            Ok(())
-        }
-        (StopOutcome::Observed(status), StopIntent::PlannedShutdown) => {
-            bail!("Compatibility child exited unexpectedly during shutdown: {status}")
-        }
-    }
-}
-
-fn classify_stop_outcome(
-    outcome: StopOutcome,
-    cancelled: &CancellationToken,
-) -> Result<StopIntent> {
-    let intent = if cancelled.is_cancelled() {
-        StopIntent::PlannedShutdown
-    } else {
-        StopIntent::Restart
-    };
-    validate_stop_outcome(outcome, intent)?;
-    Ok(intent)
 }
 
 enum SetupWrite {
@@ -550,16 +469,7 @@ impl Process {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let (child_setup, mut parent_death) =
-            platform::configure_child(&mut command, &spec.storage_lock)
-                .context("Could not arm parent-death watcher")?;
-        let mut child =
-            platform::spawn(&mut command, &child_setup).context("Could not start bundled Node")?;
-        if let Err(error) = platform::adopt(child_setup, &mut parent_death, &child) {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err(error).context("Could not arm parent-death watcher");
-        }
+        let mut child = command.spawn().context("Could not start bundled Node")?;
         let mut stdin = child.stdin.take().context("Missing parent-liveness pipe")?;
         let setup = serde_json::json!({ "version":1, "data_dir":spec.data_dir, "socket_path":endpoint.channel.name(),
             "generation":endpoint.generation, "key":hex::encode(key), "parent_pid":std::process::id(),
@@ -584,149 +494,29 @@ impl Process {
             logs.push(tokio::spawn(async move { capture.capture(stderr).await }));
         }
         Ok(Self {
-            pid: child.id().context("Missing child PID")?,
             child,
             stdin: Some(stdin),
             endpoint,
             logs,
-            parent_death: Some(parent_death),
         })
     }
 
     async fn stop(
         mut self,
         observed: Option<ExitStatus>,
-        cancelled: &CancellationToken,
         eof_watchdog: bool,
-    ) -> Result<(StopIntent, CompatExit)> {
-        let pid = self.pid;
+    ) -> Result<CompatExit> {
         let mut errors = CleanupErrors::default();
-        let mut outcome = None;
-        if cancelled.is_cancelled() {
-            let eof_closed = {
-                let connections = Arc::clone(&self.endpoint.connections);
-                let mut reject = move || connections.close();
-                drain::reject_and_arm_eof(eof_watchdog, &mut self.stdin, &mut reject)
-            };
-            match drain::drive_shutdown_group(
-                &mut self.child,
-                pid,
-                eof_closed,
-                drain::SIGTERM_GRACE,
-                observed,
-            )
-            .await
-            {
-                Ok(report) => {
-                    outcome = Some(match report.exit {
-                        drain::GroupExit::Observed(status) => StopOutcome::Observed(status),
-                        drain::GroupExit::Forced(status) => StopOutcome::Forced(status),
-                    });
-                    if !report.group_absent {
-                        errors.capture::<()>(Err(anyhow::anyhow!("Process group still present")));
-                    }
-                }
-                Err(error) => {
-                    errors.capture::<()>(Err(error));
-                }
-            }
-        } else {
-            self.endpoint.connections.close();
+        self.endpoint.connections.close();
+        if eof_watchdog {
             self.stdin.take();
-            outcome = observed.map(StopOutcome::Observed);
-            if outcome.is_none() {
-                let shutdown = cancelled.cancelled();
-                tokio::pin!(shutdown);
-                tokio::select! {
-                    biased;
-                    _ = &mut shutdown => {
-                        match drain::drive_shutdown_group(
-                            &mut self.child,
-                            pid,
-                            true,
-                            drain::SIGTERM_GRACE,
-                            None,
-                        )
-                        .await
-                        {
-                            Ok(report) => {
-                                outcome = Some(match report.exit {
-                                    drain::GroupExit::Observed(status) => StopOutcome::Observed(status),
-                                    drain::GroupExit::Forced(status) => {
-                                        StopOutcome::Forced(status)
-                                    }
-                                });
-                                if !report.group_absent {
-                                    errors.capture::<()>(Err(anyhow::anyhow!(
-                                        "Process group still present"
-                                    )));
-                                }
-                            }
-                            Err(error) => {
-                                errors.capture::<()>(Err(error));
-                            }
-                        }
-                    }
-                    finished = tokio::time::timeout(Duration::from_secs(10), self.child.wait()) => {
-                        match finished {
-                            Ok(result) => {
-                                if let Some(status) =
-                                    errors.capture(result.context("Child reap failed"))
-                                {
-                                    outcome = Some(StopOutcome::Observed(status));
-                                }
-                            }
-                            Err(_) => {
-                                drain::reap_process_group(pid);
-                                errors.capture(
-                                    self.child.start_kill().context("Child termination failed"),
-                                );
-                                match tokio::time::timeout(Duration::from_secs(2), self.child.wait())
-                                    .await
-                                {
-                                    Ok(result) => {
-                                        if let Some(status) =
-                                            errors.capture(result.context("Child reap failed"))
-                                        {
-                                            outcome =
-                                                Some(StopOutcome::Forced(status));
-                                        }
-                                    }
-                                    Err(error) => {
-                                        errors.capture::<()>(
-                                            Err(error).context("Child reap timed out"),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            let leader_exited = matches!(outcome, Some(StopOutcome::Observed(_)));
-            if drain::reap_settled_group(pid, leader_exited).await {
-                outcome = outcome.map(|outcome| match outcome {
-                    StopOutcome::Observed(status) | StopOutcome::Forced(status) => {
-                        StopOutcome::Forced(status)
-                    }
-                });
-            }
-            errors.capture(
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    loop {
-                        if drain::process_group_absent(pid) {
-                            return;
-                        }
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                })
-                .await
-                .context("Process group still present"),
-            );
         }
-        if let Some(guard) = self.parent_death.as_mut() {
-            guard.release();
-        }
+        let exit = if observed.is_some() {
+            CompatExit::Graceful
+        } else {
+            let _ = self.child.kill().await;
+            CompatExit::Forced
+        };
         errors.capture(self.endpoint.connections.join().await);
         for mut log in self.logs {
             let result = match tokio::time::timeout(Duration::from_secs(1), &mut log).await {
@@ -746,14 +536,8 @@ impl Process {
                 .await
                 .context("Compatibility socket cleanup failed"),
         );
-        let stopped = outcome
-            .map(|outcome| {
-                let exit = outcome.exit();
-                classify_stop_outcome(outcome, cancelled).map(|intent| (intent, exit))
-            })
-            .transpose()?;
         errors.finish()?;
-        stopped.context("Compatibility child outcome unavailable after cleanup")
+        Ok(exit)
     }
 }
 
@@ -893,16 +677,10 @@ impl Supervisor {
                     states.send_replace(Status::Stopping);
                     if let Some(status) = observed_exit {
                         failure = logs::FailureReason::ChildExit;
-                        termination = status
-                            .code()
-                            .map(logs::Termination::ExitCode)
-                            .or_else(|| platform::signal(&status).map(logs::Termination::Signal));
+                        termination = status.code().map(logs::Termination::ExitCode);
                     }
                     let planned_stop = cancelled.is_cancelled() && observed_exit.is_none();
-                    let (stop_intent, stop_exit) = match process
-                        .stop(observed_exit, &cancelled, config.eof_watchdog)
-                        .await
-                    {
+                    let stop_exit = match process.stop(observed_exit, config.eof_watchdog).await {
                         Ok(stopped) => stopped,
                         Err(error) => {
                             logs.event(
@@ -920,7 +698,7 @@ impl Supervisor {
                     if stop_exit == CompatExit::Forced {
                         exit = stop_exit;
                     }
-                    if stop_intent == StopIntent::PlannedShutdown {
+                    if cancelled.is_cancelled() {
                         if planned_stop {
                             exit = stop_exit;
                         }

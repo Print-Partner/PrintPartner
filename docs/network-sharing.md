@@ -15,9 +15,31 @@ The API milestone fills in these sections:
 - Device pairing with a code or a QR code.
 - Optional TLS and mDNS discovery.
 - The firewall self-test.
-- How the gateway checks the `Host` and `Origin` headers.
 
 The Docker image does not use this setting. It requires sign-in. See [Docker image](docker.md).
+
+## Inbound guard contract (GRE-454)
+
+All Rust-only HTTP, WebSocket, and MCP endpoints are admitted by [`pp-gateway`](../rust/crates/pp-gateway/src/lib.rs) (with [`rust_only`](../rust/crates/pp-gateway/src/rust_only.rs) and [`pp_net::inbound`](../rust/crates/pp-net/src/inbound.rs)) in front of [`pp-api`](../rust/crates/pp-api/src/loopback.rs) guards:
+
+- **Exact `Host` and URI authority.** Desktop loopback (`Gateway::start_rust_only`) requires a single `Host` equal to the bound loopback `127.0.0.1:<port>` or `[::1]:<port>` and an origin-form request target (`pp_net::target::CanonicalTarget`). Explicit network listeners (`Gateway::start_rust_only_with_network` with `mode.network = true`) require a single literal IPv4 or IPv6 `Host` (no DNS names such as `localhost` or `attacker.example`, no `0.0.0.0` or `[::]` unspecified/multicast addresses, no `@` userinfo, valid port, and matching URI authority if present). Invalid `Host` or authority mismatches fail (`400` or `403`) before reaching product handlers.
+- **`Forwarded` and `X-Forwarded-*` rejection.** `Forwarded`, `X-Forwarded-Host`, `X-Forwarded-Proto`, and `X-Forwarded-For` never spoof admitted `Host`, `Origin`, or CSP WebSocket origins on loopback, and `pp-net::inbound` plus `pp-api` route guards ([`loopback::admit`](../rust/crates/pp-api/src/loopback.rs), [`auth::http`](../rust/crates/pp-api/src/auth/http.rs)) actively refuse them with `403`.
+- **Exact `Origin` on unsafe methods and WebSocket upgrades.** Any presented `Origin` must be single-valued and equal `http://{Host}` (exact scheme and port). Unsafe HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`, except API-key-authenticated MCP endpoints) and all `Upgrade` requests (including WebSocket handshakes on `/ws/printers` and `/ws/jobs/1`) require `Origin` and fail `403` when missing, foreign, wrong-scheme, wrong-port, or duplicated, even with a valid desktop session cookie.
+- **`Sec-Fetch-Site: cross-site` refusal.** Explicit network listener admission (`pp-net::inbound`) and `pp-api` HTTP/WS/MCP guards refuse `Sec-Fetch-Site: cross-site` with `403` (preserving only GET/HEAD OAuth callbacks in `auth::http`).
+- **No arbitrary CORS reflection.** Neither `pp-gateway` nor `pp-api` emits `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials`, or `Access-Control-Allow-Methods` on foreign `Origin` requests, `OPTIONS` preflights, or accepted same-origin responses.
+- **Bootstrap, session isolation, and retired direct-3MF.** `/__desktop/bootstrap` redeems one-time tokens only on `GET` requests with valid `Host` and `Origin` (and non-`cross-site` on explicit listeners), leaving the token unconsumed on refusal and issuing `HttpOnly; SameSite=Strict` cookies on success. Unauthenticated `/__runtime`, `/auth/logout`, and `/api/v1/*` fail `401`. Authenticated `POST /jobs/export-direct-3mf` and `POST /api/v1/jobs/export-direct-3mf` return `410` (`direct_3mf_job_retired`) at the gateway.
+- **MCP API-key guard.** `/mcp` and `/api/v1/mcp` bypass the desktop session cookie at the gateway so [`pp-api::mcp`](../rust/crates/pp-api/src/mcp.rs) enforces API-key authentication (`Authorization: Bearer ppk_...` or `X-Print-Partner-API-Key: ppk_...`) on both loopback and explicit listeners; look-alike paths (`/mcp/`, `/api/v1/mcp/`, `/MCP`) remain gated by the desktop cookie (`401`). Keyless `POST` (same-origin) and `GET` requests fail `401`, and desktop/account session cookies alone never authorize MCP (`401`). A valid API key with foreign/mismatched `Origin`, `Forwarded`/`X-Forwarded-*`, `Sec-Fetch-Site: cross-site`, or invalid `Host` fails `403`, while a valid API key with same-origin or omitted `Origin` (non-browser client) succeeds.
+
+### Cleared GRE-454 decisions (2026-12-05)
+
+- Keep the explicit literal-IP listener admission rule in [`rust/crates/pp-net/src/inbound.rs`](../rust/crates/pp-net/src/inbound.rs) (literal IPv4/IPv6 + port, no DNS names, no `Forwarded`/`X-Forwarded-*`, exact `Origin == http://{Host}`, `Sec-Fetch-Site: cross-site` refused); do not add a configured-origin allowlist.
+- Keep `web/apps/server` (direct Node deployment) frozen and out of scope per [AGENTS.md](../AGENTS.md).
+- Native macOS process isolation proof (`GRE-347`) was canceled; GRE-454 covers HTTP, WebSocket, CSP, iframe/capability isolation, and MCP guard fixtures.
+
+Checks:
+
+- `cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(ticket_t_15_guards)' --status-level=pass` covers [`pp-gateway/tests/ticket_t_15_guards.rs`](../rust/crates/pp-gateway/tests/ticket_t_15_guards.rs), [`pp-api/tests/ticket_t_15_guards.rs`](../rust/crates/pp-api/tests/ticket_t_15_guards.rs), and [`pp-api/src/mcp/tests/ticket_t_15_guards.rs`](../rust/crates/pp-api/src/mcp/tests/ticket_t_15_guards.rs) under default features (`desktop_rebuild`).
+- `cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-gateway -p pp-api --no-default-features --no-tests=fail -E 'test(ticket_t_15_guards)' --status-level=pass` covers the gate-free `pp-gateway` and `pp-api` auth guard suites without `desktop_rebuild`.
 
 ## Content security policy
 

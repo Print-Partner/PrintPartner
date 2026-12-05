@@ -4,8 +4,8 @@ name: Auto-merge
 # resolved review threads. See docs/development/ci-controls.md.
 
 on:
-  # No checkout and no PR code: the job only calls gh with the PR number and head SHA.
-  pull_request_target: # zizmor: ignore[dangerous-triggers]
+  # No checkout: the job only calls gh with the PR number and head SHA; forks get no secrets.
+  pull_request:
     types: [opened, reopened, ready_for_review]
 
 permissions: {}

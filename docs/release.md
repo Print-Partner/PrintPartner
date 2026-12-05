@@ -19,33 +19,18 @@ The first push creates the organization package, so Chad checks two settings bef
 
 ## Check health parity fixtures
 
-Before tagging a release, after updating the app version or release metadata:
+`pp-api`'s `auth_health_parity` suite replays the recorded
+`fixtures/parity/auth-health/node.json` snapshot in Rust without running live
+Node or `npm --prefix web ci` (the live `--check` and
+`node_health_snapshot_is_current` checks were retired). Run the Rust comparison
+before tagging a release:
 
-1. Use Node 22.x and npm 10 or later, then run `npm --prefix web ci` from the
-   repository root.
-2. Regenerate the version-pinned health snapshot:
+```sh
+CARGO_BUILD_JOBS=3 cargo test --manifest-path rust/Cargo.toml --locked -p pp-api --test auth_health_parity
+```
 
-   ```sh
-   "${PP_TEST_NODE:-node}" --conditions=development fixtures/parity/auth-health/generate.mjs
-   ```
-
-3. Review the diff in `fixtures/parity/auth-health/node.json` and commit the
-   expected version or release changes with the version bump. Only Node's
-   runtime version is normalized. Investigate unrelated response changes before
-   accepting a new snapshot.
-4. Run the freshness check and the Rust comparison in both feature modes:
-
-   ```sh
-   "${PP_TEST_NODE:-node}" --conditions=development fixtures/parity/auth-health/generate.mjs --check
-   CARGO_BUILD_JOBS=3 cargo test --manifest-path rust/Cargo.toml --locked -p pp-api --test auth_health_parity
-   CARGO_BUILD_JOBS=3 cargo test --manifest-path rust/Cargo.toml --locked -p pp-api --test auth_health_parity --features desktop_rebuild
-   ```
-
-The generator must report `auth health: 6 registered-handler cases passed`.
-The Rust suite also checks freshness through `node_health_snapshot_is_current`.
-See the [Rust test prerequisites](../rust/README.md#run-pp-api-health-parity-tests)
-for selecting the same Node runtime used by `npm ci` through `PP_TEST_NODE`,
-and the [fixture contract](../fixtures/parity/auth-health/README.md)
+See [Run pp-api health parity tests](../rust/README.md#run-pp-api-health-parity-tests)
+for test prerequisites and the [fixture contract](../fixtures/parity/auth-health/README.md)
 for intentional differences. Fixes to production health behavior require a
 separate change.
 

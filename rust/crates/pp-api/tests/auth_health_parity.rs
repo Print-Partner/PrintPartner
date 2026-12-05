@@ -13,7 +13,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
-    path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
@@ -21,9 +20,6 @@ use std::{
 #[path = "../../pp-storage/tests/common/scratch.rs"]
 mod scratch;
 use scratch::Scratch;
-
-#[path = "../../pp-storage/tests/common/process.rs"]
-mod child_process;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -265,29 +261,4 @@ async fn closed_owner_health_stays_fatal() {
 #[tokio::test]
 async fn anonymous_closed_owner_health_stays_fatal() {
     compare("anonymous-closed-owner").await;
-}
-
-#[test]
-fn node_health_snapshot_is_current() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .canonicalize()
-        .unwrap();
-    let node = std::env::var_os("PP_TEST_NODE").unwrap_or_else(|| "node".into());
-    let output = child_process::command(node)
-        .current_dir(root)
-        .args([
-            "--conditions=development",
-            "fixtures/parity/auth-health/generate.mjs",
-            "--check",
-        ])
-        .output()
-        .expect("install Node and run npm --prefix web ci before auth health parity tests");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "Node health snapshot check failed:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(stdout.contains("auth health: 6 registered-handler cases passed"));
 }

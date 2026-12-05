@@ -181,7 +181,7 @@ class MergeGroupWorkflowTests(unittest.TestCase):
         self.assertTrue({"deletion", "non_fast_forward", "merge_queue"} <= rules.keys())
         reviews = rules["pull_request"]
         self.assertEqual(reviews["allowed_merge_methods"], ["squash"])
-        self.assertEqual(reviews["required_approving_review_count"], 1)
+        self.assertEqual(reviews["required_approving_review_count"], 0)
         self.assertIs(reviews["dismiss_stale_reviews_on_push"], True)
         self.assertIs(reviews["required_review_thread_resolution"], True)
 

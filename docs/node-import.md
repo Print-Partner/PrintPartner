@@ -215,6 +215,20 @@ Every import ends with a last line that says what the destination now holds: on 
 
 The report holds keys, names and counts, plus the printer id and size changes described under [Printers and integrations](#printers-and-integrations). It says `complete: true` when every inventory row is `converted` or `checked` and every Source path leads into the copy. It says `complete: false` while any row is `pending`, or while a Source path is outside the installation or missing in the copy. A copy that says `complete: false` is disposable and is refused by Rust-only startup (`pp-server --data` exits `78`).
 
+### First-run status
+
+When `desktop_rebuild` is compiled and `PP_DESKTOP_REBUILD` is `1` or `true`,
+authenticated `GET /api/v2/first-run` inspects `import-report.json` in the data
+folder without following links at that file and without writing, returning
+`FirstRunStatus`: `data_state` (`"fresh"` or `"imported"`), `import_summary`
+(`null` when `"fresh"`, or the 14 path-free report counts and schema versions
+`complete`, `source_schema`, `schema`, `builds`, `sources`, `printers`,
+`unmatched_prints`, `rebased_sources`, `sources_outside`, `sources_missing`,
+`verified_tables`, `verified_rows`, `files`, and `bytes`), `sharing_off`, and
+`explicit_listener`. If `import-report.json` is incomplete (`complete: false`),
+malformed, missing required fields, over 256 KiB, a directory, a symlink, or
+unreadable, the route answers `500` `first_run_unavailable` with no path.
+
 ## Printers and integrations
 
 After the upgrade, the import rewrites `printer.fleet` and `integrations` into the documents Settings reads, then reads them back with those readers. A document that does not come back as the typed shape is left as stored. The dry run counts the reason and says the import would refuse; the import refuses and writes no marker.

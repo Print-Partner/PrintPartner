@@ -47,34 +47,92 @@ pub enum Unfinished {
     IncompleteReport,
 }
 
-fn report_is_complete(path: &Path) -> bool {
-    let Ok(metadata) = path.symlink_metadata() else {
-        return false;
-    };
+fn read_report_bytes(path: &Path) -> Option<Vec<u8>> {
+    let metadata = path.symlink_metadata().ok()?;
     if !metadata.is_file() {
-        return false;
+        return None;
     }
-    let Ok(file) = pp_os::open_read_nofollow(path) else {
-        return false;
-    };
+    let file = pp_os::open_read_nofollow(path).ok()?;
     if !pp_os::status_of(&file).is_ok_and(|status| status.is_file()) {
-        return false;
+        return None;
     }
     let mut bytes = Vec::new();
-    if file
-        .take(MAX_REPORT_BYTES + 1)
+    file.take(MAX_REPORT_BYTES + 1)
         .read_to_end(&mut bytes)
-        .is_err()
-    {
-        return false;
-    }
+        .ok()?;
     if bytes.len() as u64 > MAX_REPORT_BYTES {
-        return false;
+        return None;
     }
+    Some(bytes)
+}
+
+fn report_is_complete(path: &Path) -> bool {
+    let Some(bytes) = read_report_bytes(path) else {
+        return false;
+    };
     serde_json::from_slice::<serde_json::Value>(&bytes)
         .ok()
         .and_then(|value| value.get("complete").and_then(serde_json::Value::as_bool))
         == Some(true)
+}
+
+/// Path-free counts and schema versions read from `import-report.json`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct ImportSummary {
+    pub complete: bool,
+    pub source_schema: u64,
+    pub schema: u64,
+    pub builds: u64,
+    pub sources: u64,
+    pub printers: u64,
+    pub unmatched_prints: u64,
+    pub rebased_sources: u64,
+    pub sources_outside: u64,
+    pub sources_missing: u64,
+    pub verified_tables: u64,
+    pub verified_rows: u64,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// Why [`read_import_summary`] could not read a completed import report.
+/// Holds no path so HTTP error responses stay path-free.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportSummaryError {
+    Unavailable,
+}
+
+impl fmt::Display for ImportSummaryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable => {
+                f.write_str("Import summary is incomplete, malformed, or unreadable.")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ImportSummaryError {}
+
+/// Reads the path-free summary from `folder/import-report.json` without
+/// following a link at `import-report.json` or writing to `folder`.
+/// Returns `Ok(None)` when no report file exists, and
+/// `Err(ImportSummaryError::Unavailable)` when the report is non-regular,
+/// unreadable, oversized, malformed, missing required fields, or incomplete.
+pub fn read_import_summary(folder: &Path) -> Result<Option<ImportSummary>, ImportSummaryError> {
+    let report = folder.join(REPORT_FILE);
+    match report.symlink_metadata() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(metadata) if metadata.is_file() => {}
+        _ => return Err(ImportSummaryError::Unavailable),
+    }
+    let bytes = read_report_bytes(&report).ok_or(ImportSummaryError::Unavailable)?;
+    let summary: ImportSummary =
+        serde_json::from_slice(&bytes).map_err(|_| ImportSummaryError::Unavailable)?;
+    if !summary.complete {
+        return Err(ImportSummaryError::Unavailable);
+    }
+    Ok(Some(summary))
 }
 
 /// Reads `folder` without writing and without creating it. Follows a link at

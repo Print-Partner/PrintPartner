@@ -80,6 +80,8 @@ pub mod filaments;
 #[cfg(feature = "desktop_rebuild")]
 pub mod file_assignments;
 #[cfg(feature = "desktop_rebuild")]
+pub mod first_run;
+#[cfg(feature = "desktop_rebuild")]
 pub mod fixtures;
 #[cfg(feature = "desktop_rebuild")]
 pub mod history;

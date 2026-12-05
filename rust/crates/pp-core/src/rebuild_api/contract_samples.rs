@@ -15,6 +15,7 @@ pub(super) fn contract_routes() -> impl Iterator<Item = &'static ClientRoute> {
     pp_api::client_contract::CLIENT_ROUTES
         .iter()
         .chain(std::iter::once(&pp_api::printer_host::probe::CLIENT_ROUTE))
+        .chain(std::iter::once(&pp_api::first_run::CLIENT_ROUTE))
         .chain(&pp_api::catalog::contract::CLIENT_ROUTES)
         .chain(&pp_api::send_queue::CLIENT_ROUTES)
         .chain(&pp_api::kit_catalog::CLIENT_ROUTES)

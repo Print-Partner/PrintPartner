@@ -504,3 +504,131 @@ fn survey_rejects_dangling_symlink_with_trailing_slash_or_parent() {
         );
     }
 }
+
+fn full_report_json(complete: bool) -> String {
+    serde_json::json!({
+        "complete": complete,
+        "source_schema": 34,
+        "schema": 51,
+        "builds": 3,
+        "sources": 2,
+        "printers": 2,
+        "unmatched_prints": 2,
+        "rebased_sources": 2,
+        "sources_outside": 0,
+        "sources_missing": 0,
+        "verified_tables": 18,
+        "verified_rows": 42,
+        "files": 12,
+        "bytes": 4096
+    })
+    .to_string()
+}
+
+#[test]
+fn ticket_t_35_read_import_summary_returns_none_for_fresh_folder_without_writing() {
+    let parent = Installation::create(Fixture::Empty).unwrap();
+    let missing = parent.path().join("missing");
+    assert_eq!(read_import_summary(&missing), Ok(None));
+    assert!(absent(&missing), "read_import_summary created the folder");
+
+    for fixture in [Fixture::Empty, Fixture::RustMarked] {
+        let folder = holding(fixture, &[]);
+        let before = snapshot(folder.path()).unwrap();
+        assert_eq!(read_import_summary(folder.path()), Ok(None));
+        assert_eq!(snapshot(folder.path()).unwrap(), before);
+    }
+}
+
+#[test]
+fn ticket_t_35_read_import_summary_matches_real_import_report_counts() {
+    let node = node_source();
+    let (_parent, destination, attempt) = import_into_a_new_folder(node.path());
+    let AttemptResult::Imported(report) = &attempt.result else {
+        panic!("not imported: {}", attempt.result);
+    };
+    let before = snapshot(&destination).unwrap();
+    let summary = read_import_summary(&destination)
+        .unwrap()
+        .expect("imported destination has import summary");
+    assert_eq!(
+        summary,
+        ImportSummary {
+            complete: report.complete,
+            source_schema: report.source_schema,
+            schema: report.schema,
+            builds: report.builds,
+            sources: report.sources,
+            printers: report.printers,
+            unmatched_prints: report.unmatched_prints,
+            rebased_sources: report.rebased_sources,
+            sources_outside: report.sources_outside,
+            sources_missing: report.sources_missing,
+            verified_tables: report.verified_tables,
+            verified_rows: report.verified_rows,
+            files: report.files,
+            bytes: report.bytes,
+        }
+    );
+    assert_eq!(snapshot(&destination).unwrap(), before);
+}
+
+#[test]
+fn ticket_t_35_read_import_summary_rejects_invalid_incomplete_oversized_and_linked_reports() {
+    let incomplete_full = full_report_json(false);
+    let mut oversized = full_report_json(true);
+    assert!(oversized.len() < 256 * 1024);
+    oversized.push_str(&" ".repeat((256 * 1024) + 1 - oversized.len()));
+    assert_eq!(oversized.len(), (256 * 1024) + 1);
+
+    let invalid_cases: [(&str, &[u8]); 6] = [
+        ("incomplete complete=false", incomplete_full.as_bytes()),
+        ("missing required summary fields", br#"{"complete":true}"#),
+        ("malformed json", b"{not json"),
+        ("empty file", b""),
+        ("string count", br#"{"complete":true,"source_schema":"34"}"#),
+        ("oversized report", oversized.as_bytes()),
+    ];
+    for (name, bytes) in invalid_cases {
+        let folder = holding(Fixture::RustMarked, &[("import-report.json", bytes)]);
+        let before = snapshot(folder.path()).unwrap();
+        assert_eq!(
+            read_import_summary(folder.path()),
+            Err(ImportSummaryError::Unavailable),
+            "{name}"
+        );
+        assert_eq!(snapshot(folder.path()).unwrap(), before, "{name}");
+    }
+
+    let report_dir = holding(Fixture::RustMarked, &[]);
+    std::fs::create_dir(report_dir.path().join(REPORT_FILE)).unwrap();
+    assert_eq!(
+        read_import_summary(report_dir.path()),
+        Err(ImportSummaryError::Unavailable)
+    );
+
+    #[cfg(unix)]
+    {
+        let valid_report = full_report_json(true);
+        let target_holder = holding(
+            Fixture::Empty,
+            &[("real-report.json", valid_report.as_bytes())],
+        );
+        let linked = holding(Fixture::RustMarked, &[]);
+        std::os::unix::fs::symlink(
+            target_holder.path().join("real-report.json"),
+            linked.path().join(REPORT_FILE),
+        )
+        .unwrap();
+        assert_eq!(
+            read_import_summary(linked.path()),
+            Err(ImportSummaryError::Unavailable)
+        );
+    }
+
+    let message = ImportSummaryError::Unavailable.to_string();
+    assert!(
+        !message.contains('/') && !message.contains('\\'),
+        "{message}"
+    );
+}

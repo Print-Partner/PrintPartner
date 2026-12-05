@@ -47,7 +47,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `send_queue` | `send_queue_router(AcceptedHttpConfig, SendQueueClient, ReadClient, SendTargets)`: Add to queue, Send now, Send ready, Reconcile and Remove under `/api/v2/printer-send-queue` ([Send queue storage](../../../docs/send-queue.md#routes-gre-365)), and the Checkoff units preview, which reads the Build's Accepted Plan through the `ReadClient` ([Checkoff units a send links](../../../docs/send-queue.md#checkoff-units-a-send-links-gre-1896)). Typed answers `QueuedSendReceipt`, `SendNowReceipt` and `SendUnitsPreview`, request `ReconcileSendRequest`, and `CLIENT_ROUTES` for five of the routes. With `codegen`: `client_document` adds their metadata, schemas and fixtures to the base contract. |
 | `printer_host::probe` | `printer_probe_router`, `PrinterProbePort`, request/result DTOs and `CLIENT_ROUTE` for authenticated `POST /api/v2/printers/probe`. With `codegen`: `client_document` adds probe metadata, schemas and fixtures to the base contract. |
 | `problem` | With `desktop_rebuild` only (feature off, just an identity `without_envelope`): `Problem`, `FieldError`, `ProblemType` (stable types, `title`, `classify`) and their bounds, plus the one builder for error responses: `response`, `coded`, `typed`, `overloaded`, `build`, the `layer` backstop each router mounts, `parse_body` for field errors, and `without_envelope` for Node comparisons. See [Problem responses](../../../docs/problem-responses.md). |
-| `fixtures` | Node/Rust parity runner: `Sandbox`, `Served`, `Exchange`, `Ledger`, `StateGraph`, `Labels`. |
+| `fixtures` | Node/Rust parity runner: `Sandbox`, `Served`, `Exchange`, `Ledger`, `Labels` (`StateGraph` lives in `pp-testkit`). |
 
 Every module except `auth` needs `desktop_rebuild`. Each `*HttpConfig::from_startup(origin, api_key_tenant, flag)` takes a loopback origin; `CatalogHttpConfig::from_startup` also takes an `AuthPolicy` before `flag`; the router mounts nothing unless `flag` is `1` or `true`. `pp-core` passes `Some("1")` from its gated composition. The private `loopback` module holds the shared Host/Origin and credential checks.
 
@@ -60,12 +60,12 @@ Binaries:
 
 - Network: inbound HTTP via routers mounted by the caller. Outbound HTTPS to the GitHub and Discord OAuth endpoints (`reqwest`, rustls, no redirects or proxy, 15 s timeout) and SMTP for reset mail (`lettre`) when configured.
 - Tokio: handlers are async; reset mail is sent on spawned tasks; `tokio::sync::Semaphore` bounds admission.
-- Files: `fixtures::Sandbox` creates and removes a `0700` directory; `StateGraph` hashes files and opens SQLite read-only. `auth-http-fixture` opens a `WriterOwner` in its directory; `export-rust-client` writes `PATH`.
+- Files: `fixtures::Sandbox` creates and removes a `0700` directory (`pp_testkit::StateGraph` hashes files and opens SQLite read-only in `pp-testkit`). `auth-http-fixture` opens a `WriterOwner` in its directory; `export-rust-client` writes `PATH`.
 - Env: `BuildHttpConfig::new`, `CatalogHttpConfig::new`, `JobsHttpConfig::new`, and `DraftHttpConfig::new` read `PP_DESKTOP_REBUILD`. `from_startup` takes the value as an argument instead.
 
 Cargo features:
 
-- `desktop_rebuild` (default on; `--no-default-features` builds the auth-only crate): compiles every module except `auth`, switches `auth` errors to problem responses, adds `pp-services`, `rmcp`, `rusqlite`, `http-body`, `ryu-js`, `serde_path_to_error`, and forwards to `pp-storage/desktop_rebuild`.
+- `desktop_rebuild` (default on; `--no-default-features` builds the auth-only crate): compiles every module except `auth`, switches `auth` errors to problem responses, adds `pp-services`, `rmcp`, `http-body`, `ryu-js`, `serde_path_to_error`, and forwards to `pp-storage/desktop_rebuild`.
 - `codegen`: implies `desktop_rebuild`, adds `schemars`, forwards to `pp-storage/codegen`, and enables `export-rust-client`.
 
 Route DTOs and client routes live once in `export-rust-client`; regenerate `web/packages/rust-client` with its generator instead of hand-editing TypeScript copies. Map every new storage family error through `ToProblem` in `src/problem/` ([New code](../../AGENTS.md#new-code)).

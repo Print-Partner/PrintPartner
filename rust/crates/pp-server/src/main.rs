@@ -44,22 +44,47 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?
         .block_on(serve(args.collect()));
-    // An unsupported schema stays unsupported until someone acts, so exit
-    // with a code a restart policy can tell apart from a crash.
-    if let Some(refusal) = result.as_ref().err().and_then(|error| {
-        error
+    // An unsupported schema or unfinished import stays refused until someone
+    // acts, so exit with a code a restart policy can tell apart from a crash.
+    if let Err(ref error) = result {
+        if let Some(refusal) = error
             .chain()
             .find_map(|cause| cause.downcast_ref::<IncompatibleSchema>())
-    }) {
-        eprintln!("{}", refusal.diagnostic());
-        eprintln!("{refusal}");
-        std::process::exit(INCOMPATIBLE_STORAGE_EXIT);
+        {
+            eprintln!("{}", refusal.diagnostic());
+            eprintln!("{refusal}");
+            std::process::exit(INCOMPATIBLE_STORAGE_EXIT);
+        }
+        if let Some((reason, refusal)) = unfinished_import_refusal(error) {
+            eprintln!("unfinished_import: reason={reason}");
+            eprintln!("{refusal}");
+            std::process::exit(INCOMPATIBLE_STORAGE_EXIT);
+        }
     }
     result
 }
 
 /// `EX_CONFIG` from sysexits.h: the data folder needs a person to act.
 const INCOMPATIBLE_STORAGE_EXIT: i32 = 78;
+
+#[cfg(feature = "desktop_rebuild")]
+fn unfinished_import_refusal(error: &anyhow::Error) -> Option<(&'static str, String)> {
+    use pp_core::first_run::{StartRefusal, Unfinished};
+    let refusal = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<StartRefusal>())?;
+    let reason = match refusal.0 {
+        Unfinished::StagePresent => "stage_present",
+        Unfinished::Unmarked => "unmarked",
+        Unfinished::IncompleteReport => "incomplete_report",
+    };
+    Some((reason, refusal.to_string()))
+}
+
+#[cfg(not(feature = "desktop_rebuild"))]
+fn unfinished_import_refusal(_: &anyhow::Error) -> Option<(&'static str, String)> {
+    None
+}
 
 /// `pp-server healthcheck`: exits 0 when the probe passes, 1 when it fails.
 fn healthcheck(args: impl Iterator<Item = String>) -> Result<()> {

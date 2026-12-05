@@ -98,7 +98,10 @@ fn ticket_t_35_survey_names_each_folder_state_without_writing() {
         ),
         (
             "marked and imported",
-            holding(Fixture::RustMarked, &[("import-report.json", b"{}")]),
+            holding(
+                Fixture::RustMarked,
+                &[("import-report.json", br#"{"complete":true}"#)],
+            ),
             DataFolder::Installed { imported: true },
         ),
         (
@@ -369,4 +372,135 @@ fn ticket_t_35_stopped_import_is_refused_by_startup_and_by_a_retry() {
         source_before,
         "source changed"
     );
+}
+
+#[test]
+fn incomplete_or_malformed_import_report_is_refused() {
+    let exact_limit_prefix = br#"{"complete":true,"pad":""#;
+    let pad_len = (256 * 1024) - exact_limit_prefix.len() - 2;
+    let mut exact_limit = Vec::from(&exact_limit_prefix[..]);
+    exact_limit.resize(exact_limit_prefix.len() + pad_len, b'a');
+    exact_limit.extend_from_slice(br#""}"#);
+    assert_eq!(exact_limit.len(), 256 * 1024);
+
+    let valid = holding(Fixture::RustMarked, &[("import-report.json", &exact_limit)]);
+    assert_eq!(
+        survey(valid.path()),
+        DataFolder::Installed { imported: true }
+    );
+    assert_eq!(admit_folder(valid.path()), Ok(()));
+
+    let mut oversized = exact_limit;
+    oversized.push(b' ');
+
+    let invalid_cases: [(&str, &[u8]); 6] = [
+        ("complete false", br#"{"complete":false}"#),
+        ("missing complete", b"{}"),
+        ("string complete", br#"{"complete":"true"}"#),
+        ("malformed json", b"{not json"),
+        ("empty file", b""),
+        ("oversized report", &oversized),
+    ];
+    for (name, bytes) in invalid_cases {
+        let folder = holding(Fixture::RustMarked, &[("import-report.json", bytes)]);
+        let before = snapshot(folder.path()).unwrap();
+        assert_eq!(
+            survey(folder.path()),
+            DataFolder::Unfinished(Unfinished::IncompleteReport),
+            "{name}"
+        );
+        assert_eq!(
+            admit_folder(folder.path()),
+            Err(StartRefusal(Unfinished::IncompleteReport)),
+            "{name}"
+        );
+        assert_eq!(snapshot(folder.path()).unwrap(), before, "{name}");
+    }
+
+    let report_dir = holding(Fixture::RustMarked, &[]);
+    std::fs::create_dir(report_dir.path().join(REPORT_FILE)).unwrap();
+    assert_eq!(
+        survey(report_dir.path()),
+        DataFolder::Unfinished(Unfinished::IncompleteReport)
+    );
+    assert_eq!(
+        admit_folder(report_dir.path()),
+        Err(StartRefusal(Unfinished::IncompleteReport))
+    );
+
+    #[cfg(unix)]
+    {
+        let target_holder = holding(
+            Fixture::Empty,
+            &[("real-report.json", br#"{"complete":true}"#)],
+        );
+        let linked = holding(Fixture::RustMarked, &[]);
+        std::os::unix::fs::symlink(
+            target_holder.path().join("real-report.json"),
+            linked.path().join(REPORT_FILE),
+        )
+        .unwrap();
+        assert_eq!(
+            survey(linked.path()),
+            DataFolder::Unfinished(Unfinished::IncompleteReport)
+        );
+        assert_eq!(
+            admit_folder(linked.path()),
+            Err(StartRefusal(Unfinished::IncompleteReport))
+        );
+    }
+
+    let message = StartRefusal(Unfinished::IncompleteReport).to_string();
+    assert!(message.contains("incomplete"), "{message}");
+    assert!(
+        !message.contains('/') && !message.contains('\\'),
+        "{message}"
+    );
+}
+
+#[test]
+fn mid_publish_leftover_with_report_is_unfinished_not_unmarked_database() {
+    let parent = Installation::create(Fixture::Empty).unwrap();
+    let destination = parent.path().join("new");
+    let attempt = attempt_with(&destination, || {
+        std::fs::create_dir(&destination).unwrap();
+        std::fs::write(destination.join(REPORT_FILE), br#"{"complete":true}"#).unwrap();
+        std::fs::write(destination.join(DATABASE), b"moved").unwrap();
+        Err(ImportError::Io {
+            path: destination.join("repos"),
+            source: std::io::Error::other("synthetic mid-publish move failure"),
+        })
+    });
+    assert!(matches!(attempt.result, AttemptResult::Failed(_)));
+    assert_eq!(
+        attempt.destination,
+        LeftBehind::Surveyed(DataFolder::Unfinished(Unfinished::Unmarked))
+    );
+    assert_eq!(
+        survey(&destination),
+        DataFolder::Unfinished(Unfinished::Unmarked)
+    );
+    assert_eq!(
+        admit_folder(&destination),
+        Err(StartRefusal(Unfinished::Unmarked))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn survey_rejects_dangling_symlink_with_trailing_slash_or_parent() {
+    let parent = Installation::create(Fixture::Empty).unwrap();
+    let nowhere = parent.path().join("nowhere");
+    let dangling = parent.path().join("dangling");
+    std::os::unix::fs::symlink(&nowhere, &dangling).unwrap();
+    let trailing = PathBuf::from(format!("{}/", dangling.display()));
+    let child = dangling.join("child");
+
+    for candidate in [&dangling, &trailing, &child] {
+        assert_eq!(survey(candidate), DataFolder::Other, "{candidate:?}");
+        assert!(
+            node_import::inspect_destination(candidate) != Destination::Free,
+            "{candidate:?}"
+        );
+    }
 }

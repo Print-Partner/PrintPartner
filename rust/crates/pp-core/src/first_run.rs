@@ -3,36 +3,34 @@
 //! only through `node_import::import` into its destination. Nothing here
 //! opens a source for writing, and nothing here empties or deletes a folder.
 
-use crate::node_import::{self, Destination, ImportError, ImportReport, REPORT_FILE};
+use crate::node_import::{self, Destination, ImportError, ImportReport, REPORT_FILE, STAGE};
 use pp_storage::ownership_marker::{self, MarkerState};
-use std::{fmt, path::Path};
+use std::{fmt, io::Read, path::Path};
 
 #[cfg(test)]
 mod tests;
 
-// Hard-coded because pp-storage keeps the importer's `copy::STAGE` private,
-// until a sensitive-path follow-up exports it.
-const STAGE: &str = ".pp-import";
 const DATABASE: &str = "print-partner.db";
 const NODE_LEASE: &str = ".desktop-lease";
+const MAX_REPORT_BYTES: u64 = 256 * 1024;
 
 /// What a data folder holds, as the runtime and the import see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DataFolder {
     /// Absent, or a folder the importer accepts as its destination.
     Empty,
-    /// A valid ownership marker. `imported` is true when the folder holds
-    /// the import's report.
+    /// A valid ownership marker. `imported` is true when the folder holds a
+    /// complete `import-report.json`.
     Installed { imported: bool },
     /// No marker, a database, no Node lease. It is a stopped Node
     /// installation, or an import that failed while moving its copy into
-    /// place: the importer removes its stage on that error and has not yet
-    /// written its report. Nothing on disk tells the two apart.
+    /// place without writing a report. Nothing on disk tells the two apart.
     UnmarkedDatabase,
     /// No marker, a Node database and a lease: Node runs there or stopped
     /// without releasing it.
     NodeLeased,
-    /// No marker, and the import's stage or its report.
+    /// No marker and the import's stage or report, or a marked folder whose
+    /// `import-report.json` is incomplete, malformed, oversized, or unreadable.
     Unfinished(Unfinished),
     /// Anything else, including a folder that could not be read. The writer
     /// accepts or refuses it with its own reason.
@@ -44,6 +42,39 @@ pub enum Unfinished {
     StagePresent,
     /// The import moved its copy into place and has not written the marker.
     Unmarked,
+    /// Marked as Rust-owned, with an `import-report.json` that is incomplete,
+    /// malformed, oversized, or unreadable.
+    IncompleteReport,
+}
+
+fn report_is_complete(path: &Path) -> bool {
+    let Ok(metadata) = path.symlink_metadata() else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    let Ok(file) = pp_os::open_read_nofollow(path) else {
+        return false;
+    };
+    if !pp_os::status_of(&file).is_ok_and(|status| status.is_file()) {
+        return false;
+    }
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_REPORT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return false;
+    }
+    if bytes.len() as u64 > MAX_REPORT_BYTES {
+        return false;
+    }
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|value| value.get("complete").and_then(serde_json::Value::as_bool))
+        == Some(true)
 }
 
 /// Reads `folder` without writing and without creating it. Follows a link at
@@ -55,7 +86,7 @@ pub fn survey(folder: &Path) -> DataFolder {
         // A dangling link is not absent: the importer cannot create a folder there.
         Err(error)
             if error.kind() == std::io::ErrorKind::NotFound
-                && folder.symlink_metadata().is_err() =>
+                && node_import::inspect_destination(folder) == Destination::Free =>
         {
             return DataFolder::Empty;
         }
@@ -63,11 +94,16 @@ pub fn survey(folder: &Path) -> DataFolder {
     }
     match ownership_marker::inspect(folder) {
         MarkerState::Valid(_) => {
-            let imported = folder
-                .join(REPORT_FILE)
-                .symlink_metadata()
-                .is_ok_and(|metadata| metadata.is_file());
-            return DataFolder::Installed { imported };
+            let report = folder.join(REPORT_FILE);
+            match report.symlink_metadata() {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return DataFolder::Installed { imported: false };
+                }
+                Ok(metadata) if metadata.is_file() && report_is_complete(&report) => {
+                    return DataFolder::Installed { imported: true };
+                }
+                _ => return DataFolder::Unfinished(Unfinished::IncompleteReport),
+            }
         }
         MarkerState::Refused(_) => return DataFolder::Other,
         MarkerState::Absent => {}
@@ -109,6 +145,10 @@ impl fmt::Display for DataFolder {
             }
             Self::NodeLeased => {
                 "a Node installation that is running or did not shut down, not an import destination"
+            }
+            Self::Unfinished(Unfinished::IncompleteReport) => {
+                "an incomplete Node import whose import report is incomplete, malformed, or \
+                 unreadable; Rust-only startup refuses it; import again into a new, empty folder"
             }
             Self::Unfinished(_) => {
                 "an import that did not finish or is still running; Rust-only startup refuses \
@@ -204,18 +244,25 @@ fn attempt_with(
 }
 
 /// Why startup did not open a data folder: it holds an import that did not
-/// finish or is still running.
+/// finish, is still running, or left an incomplete import report.
 /// Holds no path, so a dialog can show it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StartRefusal(pub Unfinished);
 
 impl fmt::Display for StartRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(
-            "This data folder holds an import that did not finish or is still running. Print \
-             Partner does not open it, and the Node folder it came from is unchanged. Import again \
-             into a new, empty folder.",
-        )
+        f.write_str(match self.0 {
+            Unfinished::StagePresent | Unfinished::Unmarked => {
+                "This data folder holds an import that did not finish or is still running. Print \
+                 Partner does not open it, and the Node folder it came from is unchanged. Import again \
+                 into a new, empty folder."
+            }
+            Unfinished::IncompleteReport => {
+                "This data folder holds an incomplete Node import (its import report is incomplete, \
+                 malformed, or unreadable). Print Partner does not open it, and the Node folder it came \
+                 from is unchanged. Import again into a new, empty folder."
+            }
+        })
     }
 }
 

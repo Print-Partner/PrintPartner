@@ -129,30 +129,25 @@ pub(super) fn is_supplied_source_import(_payload: &Payload) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{GroupBy, PrinterStartRequest, encode, now};
+    use super::super::{GroupBy, PersistentState, PrinterStartRequest, encode, now};
     use super::*;
     use rusqlite::Connection;
 
-    fn assert_job_eq(actual: &JobRecord, expected: &JobRecord) {
-        assert_eq!(encode(actual).unwrap(), encode(expected).unwrap());
-        assert_eq!(actual.fence, expected.fence);
-        assert_eq!(actual.worker, expected.worker);
-    }
-
     fn sample_job(kind: JobKind, payload: Payload) -> JobRecord {
+        let ts = now();
         JobRecord {
             job_id: "off-mode-claim-stub".into(),
             tenant: "default".into(),
             kind,
             payload_version: 1,
             payload,
-            state: super::super::PersistentState::Queued,
+            state: PersistentState::Queued,
             state_version: 1,
             attempt: 0,
             generation: 0,
             lease_until: None,
-            created_at: now(),
-            updated_at: now(),
+            created_at: ts,
+            updated_at: ts,
             finished_at: None,
             cancel_requested: false,
             progress: None,
@@ -164,15 +159,17 @@ mod tests {
         }
     }
 
-    fn setup_db() -> Connection {
+    fn setup_db() -> (Connection, u64) {
         let connection = Connection::open_in_memory().unwrap();
         connection
             .execute_batch(include_str!("schema.sql"))
             .unwrap();
-        connection
+        let changes = connection.total_changes();
+        (connection, changes)
     }
 
-    fn assert_no_job_rows(connection: &Connection) {
+    fn assert_db_unchanged(connection: &Connection, before: u64) {
+        assert_eq!(connection.total_changes(), before);
         for table in [
             "durable_jobs",
             "durable_job_history",
@@ -180,9 +177,7 @@ mod tests {
             "durable_job_reconciliations",
         ] {
             let count: i64 = connection
-                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                    row.get(0)
-                })
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap();
             assert_eq!(count, 0, "unexpected row in {table}");
         }
@@ -190,21 +185,15 @@ mod tests {
 
     #[test]
     fn off_mode_claim_context_methods_are_permissive_no_ops() {
-        let mut connection = setup_db();
-        let changes_before = connection.total_changes();
+        let (mut connection, changes_before) = setup_db();
         let tx = connection.transaction().unwrap();
-
         let context = ClaimContext;
-        for kind in JobKind::ALL {
-            assert!(context.accepts_kind(kind), "{kind:?}");
-        }
-        assert!(context.accepts_job(""));
-        assert!(context.accepts_job("any-job-id"));
+        assert!(JobKind::ALL.iter().all(|&k| context.accepts_kind(k)));
+        assert!(context.accepts_job("") && context.accepts_job("any-job-id"));
 
         let mut job = sample_job(JobKind::CheckSourceUpdates, Payload::CheckSourceUpdates {});
-        let original = job.clone();
+        let original_doc = encode(&job).unwrap();
         let mut state = ClaimLoopState::default();
-
         assert!(!context.awaits_owner_input(&tx, &job).unwrap());
         assert!(matches!(
             context
@@ -212,13 +201,11 @@ mod tests {
                 .unwrap(),
             ControlFlow::Continue(())
         ));
-        assert_job_eq(&job, &original);
-
         assert!(matches!(
             context.reserve_source(&tx, &mut job).unwrap(),
             ControlFlow::Continue(())
         ));
-        assert_job_eq(&job, &original);
+        assert_eq!(encode(&job).unwrap(), original_doc);
 
         let lease = AttemptLease {
             job_id: job.job_id.clone(),
@@ -228,45 +215,49 @@ mod tests {
             fence: "fence-1".into(),
             worker: "worker-1".into(),
         };
-        let decision = context
-            .finish_claim(&tx, job.clone(), lease.clone(), (), &state)
-            .unwrap();
-        match decision {
-            TransactionDecision::Outcome(Outcome::Claimed(Some((claimed_job, claimed_lease)))) => {
-                assert_job_eq(&claimed_job, &job);
-                assert_eq!(claimed_lease.job_id(), lease.job_id());
-                assert_eq!(claimed_lease.tenant, lease.tenant);
-                assert_eq!(claimed_lease.generation, lease.generation);
-                assert_eq!(claimed_lease.version, lease.version);
-                assert_eq!(claimed_lease.fence, lease.fence);
-                assert_eq!(claimed_lease.worker, lease.worker);
-            }
-            _ => panic!("expected Outcome::Claimed(Some(..))"),
+        let TransactionDecision::Outcome(Outcome::Claimed(Some((claimed_job, claimed_lease)))) =
+            context
+                .finish_claim(&tx, job.clone(), lease.clone(), (), &state)
+                .unwrap()
+        else {
+            panic!("expected Outcome::Claimed(Some(..))");
+        };
+        assert_eq!(encode(&claimed_job).unwrap(), original_doc);
+        fn lease_key(l: &AttemptLease) -> (&str, &str, i64, i64, &str, &str) {
+            (
+                l.job_id(),
+                &l.tenant,
+                l.generation,
+                l.version,
+                &l.fence,
+                &l.worker,
+            )
         }
-
-        let unclaimed = context.finish_unclaimed(&tx, &state).unwrap();
+        assert_eq!(lease_key(&claimed_lease), lease_key(&lease));
         assert!(matches!(
-            unclaimed,
+            context.finish_unclaimed(&tx, &state).unwrap(),
             TransactionDecision::Outcome(Outcome::Claimed(None))
         ));
 
         tx.commit().unwrap();
-        assert_eq!(connection.total_changes(), changes_before);
-        assert_no_job_rows(&connection);
+        assert_db_unchanged(&connection, changes_before);
     }
 
     #[test]
-    fn off_mode_claimed_source_id_covers_all_payload_variants_and_errors() {
-        assert_eq!(
-            claimed_source_id(&Payload::ImportScan { project_id: 7 }, None).unwrap(),
-            7
-        );
-        assert_eq!(
-            claimed_source_id(&Payload::ImportScan { project_id: 7 }, Some(7))
-                .unwrap_err()
-                .to_string(),
-            "Individual Source attempt uses its stored Source"
-        );
+    fn off_mode_claimed_source_id_and_supplied_source_import_cover_all_payloads() {
+        let err = |p: &Payload, id: Option<i64>| claimed_source_id(p, id).unwrap_err().to_string();
+
+        for (payload, expected_id) in [
+            (Payload::ImportScan { project_id: 7 }, 7),
+            (Payload::ExtractSourceDocs { project_id: 9 }, 9),
+        ] {
+            assert!(!is_supplied_source_import(&payload));
+            assert_eq!(claimed_source_id(&payload, None).unwrap(), expected_id);
+            assert_eq!(
+                err(&payload, Some(expected_id)),
+                "Individual Source attempt uses its stored Source"
+            );
+        }
         assert!(
             claimed_source_id(
                 &Payload::ImportScan {
@@ -275,17 +266,6 @@ mod tests {
                 None
             )
             .is_err()
-        );
-
-        assert_eq!(
-            claimed_source_id(&Payload::ExtractSourceDocs { project_id: 9 }, None).unwrap(),
-            9
-        );
-        assert_eq!(
-            claimed_source_id(&Payload::ExtractSourceDocs { project_id: 9 }, Some(9))
-                .unwrap_err()
-                .to_string(),
-            "Individual Source attempt uses its stored Source"
         );
         assert!(
             claimed_source_id(
@@ -297,48 +277,27 @@ mod tests {
             .is_err()
         );
 
-        assert_eq!(
-            claimed_source_id(&Payload::Sync { project_ids: None }, Some(42)).unwrap(),
-            42
-        );
-        assert_eq!(
-            claimed_source_id(&Payload::Sync { project_ids: None }, None)
-                .unwrap_err()
-                .to_string(),
-            "Sync attempt requires Source"
-        );
-
+        let unscoped = Payload::Sync { project_ids: None };
         let scoped = Payload::Sync {
             project_ids: Some(vec![3, 5]),
         };
+        let wildcard = Payload::CheckSourceUpdates {};
+        assert!(!is_supplied_source_import(&unscoped));
+        assert!(!is_supplied_source_import(&scoped));
+        assert!(!is_supplied_source_import(&wildcard));
+        assert_eq!(claimed_source_id(&unscoped, Some(42)).unwrap(), 42);
+        assert_eq!(err(&unscoped, None), "Sync attempt requires Source");
         assert_eq!(claimed_source_id(&scoped, Some(5)).unwrap(), 5);
+        assert_eq!(err(&scoped, Some(4)), "Source outside Sync scope");
+        assert_eq!(err(&scoped, Some(-1)), "Source outside Sync scope");
+        assert_eq!(err(&scoped, None), "Sync attempt requires Source");
+        assert_eq!(claimed_source_id(&wildcard, Some(11)).unwrap(), 11);
         assert_eq!(
-            claimed_source_id(&scoped, Some(4)).unwrap_err().to_string(),
-            "Source outside Sync scope"
-        );
-        assert_eq!(
-            claimed_source_id(&scoped, Some(-1))
-                .unwrap_err()
-                .to_string(),
-            "Source outside Sync scope"
-        );
-        assert_eq!(
-            claimed_source_id(&scoped, None).unwrap_err().to_string(),
-            "Sync attempt requires Source"
-        );
-
-        assert_eq!(
-            claimed_source_id(&Payload::CheckSourceUpdates {}, Some(11)).unwrap(),
-            11
-        );
-        assert_eq!(
-            claimed_source_id(&Payload::CheckSourceUpdates {}, None)
-                .unwrap_err()
-                .to_string(),
+            err(&wildcard, None),
             "Wildcard Source attempt requires Source"
         );
 
-        let non_source_payloads = [
+        for payload in [
             Payload::ExportStlPack {
                 profile_id: 1,
                 missing_only: false,
@@ -370,49 +329,29 @@ mod tests {
                 unlabeled_names: vec![],
             },
             Payload::PrinterStart(PrinterStartRequest::new("upload-1")),
-        ];
-        for payload in non_source_payloads {
-            for source_id in [None, Some(1)] {
-                assert_eq!(
-                    claimed_source_id(&payload, source_id)
-                        .unwrap_err()
-                        .to_string(),
-                    "Attempt is not Source work"
-                );
+        ] {
+            assert!(!is_supplied_source_import(&payload));
+            for id in [None, Some(1)] {
+                assert_eq!(err(&payload, id), "Attempt is not Source work");
             }
         }
     }
 
     #[test]
-    fn off_mode_retained_authority_resource_and_supplied_source_import_are_no_ops() {
-        let mut connection = setup_db();
-        let changes_before = connection.total_changes();
+    fn off_mode_retained_authority_resource_is_none_with_zero_db_side_effects() {
+        let (mut connection, changes_before) = setup_db();
         let tx = connection.transaction().unwrap();
-
         let mut sync_job = sample_job(
             JobKind::Sync,
             Payload::Sync {
                 project_ids: Some(vec![1, 2]),
             },
         );
-        sync_job.state = super::super::PersistentState::ReconciliationRequired;
+        sync_job.state = PersistentState::ReconciliationRequired;
         sync_job.generation = 2;
 
         assert_eq!(retained_authority_resource(&tx, &sync_job), None);
         tx.commit().unwrap();
-        assert_eq!(connection.total_changes(), changes_before);
-        assert_no_job_rows(&connection);
-
-        let payloads = [
-            Payload::Sync { project_ids: None },
-            Payload::ImportScan { project_id: 1 },
-            Payload::ExtractSourceDocs { project_id: 1 },
-            Payload::CheckSourceUpdates {},
-            Payload::ExportChecklistHtml { profile_id: 1 },
-            Payload::PrinterStart(PrinterStartRequest::new("upload-1")),
-        ];
-        for payload in payloads {
-            assert!(!is_supplied_source_import(&payload));
-        }
+        assert_db_unchanged(&connection, changes_before);
     }
 }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Limits, WriterOwner,
-    auth::Secret,
+    auth::{AuthFailure, FirstUserTenant, Outcome, Request, Secret},
     restore::{CONFIRMATION, Refusal, RestoreError},
     write::test_support::{ACCOUNT_POLICY, WAIT, first_session, opened},
 };
@@ -74,6 +74,27 @@ impl Queue {
     fn dismiss(&self, id: &str) -> Result<(), ActionError> {
         self.actions
             .dismiss(self.key(), id, &AtomicBool::new(false), WAIT)
+    }
+
+    fn reauthenticate(&mut self, owner: &WriterOwner) {
+        assert!(matches!(
+            self.actions.list(self.key(), &AtomicBool::new(false), WAIT),
+            Err(ActionError::Writer(WriterFailure::Auth(
+                AuthFailure::SessionRequired
+            )))
+        ));
+        let login = Request::Login {
+            email: "owner@example.com".into(),
+            password: Secret::new("correct-horse".into()),
+        };
+        let reply = owner
+            .auth(FirstUserTenant::NewUser)
+            .submit(login, Default::default(), WAIT)
+            .unwrap();
+        match reply.recv().unwrap().unwrap() {
+            Outcome::Session { token, .. } => self.session = token.expose().to_owned(),
+            _ => panic!("login returns a session"),
+        }
     }
 }
 
@@ -303,7 +324,7 @@ fn stage_backup(installation: &crate::restore::InstallationClient, archive: &[u8
 
 #[test]
 fn restore_is_refused_while_an_action_applies() {
-    let (_directory, _owner, installation, queue) = restore_fixture();
+    let (_directory, owner, installation, mut queue) = restore_fixture();
     queue.stage("a", &[]).unwrap();
     let archive = export_backup(&installation);
     let claim = queue.claim("a").unwrap();
@@ -316,6 +337,7 @@ fn restore_is_refused_while_an_action_applies() {
     assert_eq!(queue.states(), [("a".into(), State::Applying)]);
     assert!(queue.settle(claim.token(), End::Applied));
     activate().unwrap();
+    queue.reauthenticate(&owner);
     assert_eq!(queue.states(), [("a".into(), State::InvalidatedByRestore)]);
 }
 
@@ -366,7 +388,7 @@ fn assert_restored_refusals(queue: &Queue, invalidated: [&str; 4], in_flight: &C
 
 #[test]
 fn restore_invalidates_open_actions_in_backup_and_preserves_settled_states() {
-    let (_directory, _owner, installation, queue) = restore_fixture();
+    let (_directory, owner, installation, mut queue) = restore_fixture();
     let in_flight = seed_restore_cases(&queue);
     let archive = export_backup(&installation);
 
@@ -388,6 +410,7 @@ fn restore_invalidates_open_actions_in_backup_and_preserves_settled_states() {
     );
 
     installation.activate(&restore_id, CONFIRMATION).unwrap();
+    queue.reauthenticate(&owner);
     let invalidated = [
         "applied_after",
         "dismissed_after",

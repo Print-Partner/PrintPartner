@@ -9,7 +9,7 @@ import { SourceSelect } from "../screen/SourceSelect";
 import { busy, createStore, startCreate, type CreateState } from "./createBuild";
 
 /** The `createBuild` body: the trimmed name, and the base Source when one is chosen. */
-export function buildRequest(name: string, sourceId: number | null): CreateBuildRequest {
+function buildRequest(name: string, sourceId: number | null): CreateBuildRequest {
   return { name: name.trim(), base_project_id: sourceId };
 }
 
@@ -17,7 +17,7 @@ export function buildRequest(name: string, sourceId: number | null): CreateBuild
 const NAME_MAX = 4096;
 
 /** Why the core would refuse this name before it is sent, or null when it fits `BuildName`. */
-export function nameProblem(name: string): string | null {
+function nameProblem(name: string): string | null {
   const trimmed = name.trim();
   if (!trimmed) return "Enter a name.";
   if (createBuildRequestSchema.shape.name.safeParse(trimmed).success) return null;

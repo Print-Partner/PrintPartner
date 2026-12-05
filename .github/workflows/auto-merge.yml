@@ -1,7 +1,7 @@
 name: Auto-merge
 # Enables GitHub auto-merge on ready pull requests the maintainer account opens from this
-# repository. The main ruleset still decides when the PR lands: required checks, one
-# independent approval and resolved review threads. See docs/development/ci-controls.md.
+# repository. The main ruleset still decides when the PR lands: required checks and
+# resolved review threads. See docs/development/ci-controls.md.
 
 on:
   # No checkout and no PR code: the job only calls gh with the PR number and head SHA.

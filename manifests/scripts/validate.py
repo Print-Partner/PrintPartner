@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate canonical manifests and their generated server copies."""
+"""Validate canonical manifests and their legacy Node server copies."""
 
 from __future__ import annotations
 

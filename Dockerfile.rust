@@ -18,21 +18,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
 WORKDIR /src
 COPY web/ web/
 RUN npm --prefix web ci
+COPY manifests/ manifests/
 COPY rust/scripts/ rust/scripts/
 ENV VITE_PRINT_PARTNER_DESKTOP=1
 # build-desktop-manifest.py builds the replacement UI (@print-partner/ui) in this
-# full install and measures web/apps/ui/dist as replacement_frontend. pp-server
-# serves it only when the copy below matches that inventory. Without it the
-# image would fall back to the old UI, so a missing build fails here.
+# full install, measures web/apps/ui/dist as replacement_frontend, and stages
+# and measures canonical manifests/ into web/dist/manifests as community_manifests.
+# pp-server serves the replacement UI only when the copy below matches that inventory.
 RUN npm --prefix web run build && \
     python3 rust/scripts/build-desktop-manifest.py --web web --node "$(node -p process.execPath)" \
       --output /out/bundle-manifest.json --commit "$PP_COMMIT" && \
     { test -f web/apps/ui/dist/index.html || { echo "replacement UI build missing: web/apps/ui/dist" >&2; exit 1; }; } && \
-    mkdir -p /out/web/apps/web /out/web/apps/ui /out/web/apps/server/dist/current/data && \
+    { test -f web/dist/manifests/registry-index.yaml || { echo "community manifests build missing: web/dist/manifests" >&2; exit 1; }; } && \
+    mkdir -p /out/web/apps/web /out/web/apps/ui /out/web/dist && \
     cp web/package.json /out/web/package.json && \
     cp -R web/apps/web/dist /out/web/apps/web/dist && \
     cp -R web/apps/ui/dist /out/web/apps/ui/dist && \
-    cp -RL web/apps/server/dist/current/data/manifests /out/web/apps/server/dist/current/data/manifests && \
+    cp -R web/dist/manifests /out/web/dist/manifests && \
     chmod -R u=rwX,go=rX /out/web
 
 # Stage 2: pp-server, built against that manifest.

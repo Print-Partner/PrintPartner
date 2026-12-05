@@ -466,6 +466,10 @@ mod with_feature {
             let (status, missing) = fixture.get(&builder, Some(&session)).await;
             assert_eq!(status, 200, "{missing}");
             let manifests = bundle(&fixture.root).community_manifests_dir().unwrap();
+            assert_eq!(
+                manifests,
+                fixture.root.join("web").join("dist").join("manifests")
+            );
             std::fs::create_dir_all(&manifests).unwrap();
             std::fs::write(
                 manifests.join(format!("{SLUG}.yaml")),

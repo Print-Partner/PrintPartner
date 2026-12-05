@@ -132,7 +132,8 @@ Only the server entry point allows environment-driven update checks. By coordina
 - `rebuild_api::product_router` composes the read routers, the draft routers
   and the jobs router (including `/ws/jobs/{id}`) from that one owner, with the
   single-account auth policy. It passes the bundle's
-  `community_manifests_dir()` to the Source reads.
+  `community_manifests_dir()` (`web_root/dist/manifests`, staged from
+  `manifests/`) to the Source reads.
 - `pp-core` hands that router to `Gateway::start_rust_only`. `pp-gateway`
   takes an `axum::Router` and has no `pp-api` dependency. Host, Origin and the
   desktop session cookie are checked first. Every other admitted request that

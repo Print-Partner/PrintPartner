@@ -229,6 +229,16 @@ folder without following links at that file and without writing, returning
 malformed, missing required fields, over 256 KiB, a directory, a symlink, or
 unreadable, the route answers `500` `first_run_unavailable` with no path.
 
+In the replacement UI, `/first-run` (`web/apps/ui/src/first-run/FirstRunScreen.tsx`,
+GRE-2155) renders this status in a four-step wizard (**Your data**,
+**Sharing is off**, **Printer probe**, and **First plate**, selected via `?step=`),
+reachable from the Command Palette (**Open first-run setup**) and from the
+empty-`Today` `FirstRunPrompt` banner. Step states and completion are derived
+strictly from live backend and library reads (`GET /api/v2/first-run`, Sources,
+Builds, and Printers) with zero stored browser preference, zero mutations on step
+navigation or **Skip to Today**, and graceful suppression on `Today` when
+`GET /api/v2/first-run` returns `404` or fails.
+
 ## Printers and integrations
 
 After the upgrade, the import rewrites `printer.fleet` and `integrations` into the documents Settings reads, then reads them back with those readers. A document that does not come back as the typed shape is left as stored. The dry run counts the reason and says the import would refuse; the import refuses and writes no marker.

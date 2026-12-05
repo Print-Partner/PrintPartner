@@ -1438,7 +1438,7 @@ pub(crate) fn next(
                 branch,
                 tag,
                 name,
-                token: github_token(tx, &job.tenant)?,
+                token: github_token(tx, &state.secret_store, &job.tenant)?,
             }),
         ),
         Some((name, source_type, _, _, _, _)) if source_type != "local" => {
@@ -1520,7 +1520,14 @@ fn current_observation(
     }
 }
 
-fn github_token(tx: &Transaction<'_>, tenant: &str) -> Result<Option<HeldToken>> {
+fn github_token(
+    tx: &Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
+    tenant: &str,
+) -> Result<Option<HeldToken>> {
+    if let Some(value) = secret_store.get(tenant, "github_pat")? {
+        return Ok((!value.trim().is_empty()).then_some(HeldToken(value)));
+    }
     match crate::snapshot(tx, tenant, "github_pat")? {
         crate::SettingSnapshot::Stored { value } if !value.trim().is_empty() => {
             Ok(Some(HeldToken(value)))

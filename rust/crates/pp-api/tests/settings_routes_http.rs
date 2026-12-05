@@ -722,7 +722,7 @@ async fn secret_settings_match_node_bytes_redact_responses_and_restart() {
         };
         assert_eq!(actual, expected, "step {index}");
         assert!(!String::from_utf8_lossy(&reply.body).contains("obviously-fake"));
-        assert_eq!(server.stored(), node["stored"], "step {index}");
+        assert_secret_storage(&server, &node["stored"], &format!("step {index}"));
     }
     for (path, body) in [
         (
@@ -738,6 +738,7 @@ async fn secret_settings_match_node_bytes_redact_responses_and_restart() {
         assert_eq!(server.send(&step, &[COOKIE]).await.status, 200);
     }
     let before = server.stored();
+    assert_persistent_secrets(&server, &before);
     for prefix in ["", "/api/v1"] {
         for path in ["github-pat", "discord-notify"] {
             let step = json!({"method":"PUT","path":format!("{prefix}/settings/{path}"),"content_type":"application/json","body":"{}"});
@@ -751,7 +752,7 @@ async fn secret_settings_match_node_bytes_redact_responses_and_restart() {
     server.stop().await;
     let mut server = Server::start(directory.path(), Some("true")).await;
     server.keys = cases["keys"].clone();
-    assert_eq!(server.stored(), before);
+    assert_persistent_secrets(&server, &before);
     let step = json!({"method":"GET","path":"/api/v1/settings/discord-notify"});
     assert_eq!(
         server.send(&step, &[COOKIE]).await.json(),
@@ -769,6 +770,51 @@ async fn secret_settings_match_node_bytes_redact_responses_and_restart() {
         assert_eq!(server.send(&step, &[COOKIE]).await.status, 404);
     }
     server.stop().await;
+}
+
+fn assert_persistent_secrets(server: &Server, expected_stored: &Value) {
+    assert_eq!(server.stored(), *expected_stored);
+    assert_eq!(expected_stored["github_pat"], Value::Null);
+    assert_eq!(expected_stored["discord_notify_webhook_url"], Value::Null);
+    let secret_store = server.owner.secret_store();
+    assert_eq!(
+        secret_store
+            .get("default", "github_pat")
+            .unwrap()
+            .as_deref(),
+        Some("obviously-fake-persistent-pat")
+    );
+    assert_eq!(
+        secret_store
+            .get("default", "discord_notify_webhook_url")
+            .unwrap()
+            .as_deref(),
+        Some("https://discord.com/api/webhooks/123/obviously-fake-persistent-webhook")
+    );
+}
+
+fn assert_secret_storage(server: &Server, expected_stored: &Value, context: &str) {
+    let stored = server.stored();
+    let secret_store = server.owner.secret_store();
+    for key in ["github_pat", "discord_notify_webhook_url"] {
+        assert_eq!(stored[key], Value::Null, "{context}: sqlite {key}");
+        let expected = expected_stored[key]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        assert_eq!(
+            secret_store.get("default", key).unwrap(),
+            expected,
+            "{context}: secret_store {key}"
+        );
+    }
+    for key in [
+        "discord_notify_on_update",
+        "discord_notify_on_sync",
+        "discord_auto_sync_updates",
+    ] {
+        assert_eq!(stored[key], expected_stored[key], "{context}: {key}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

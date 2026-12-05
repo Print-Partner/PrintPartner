@@ -83,6 +83,7 @@ pub mod restore;
 mod storage_control;
 use storage_control::execute as control;
 mod schema;
+pub mod secret_store;
 #[cfg(feature = "desktop_rebuild")]
 pub mod send_queue;
 #[cfg(feature = "desktop_rebuild")]
@@ -354,6 +355,7 @@ struct Shared {
     /// use storage: the writer is still in this turn.
     deduction_wake: DeductionWake,
     notification_wake: DeductionWake,
+    secret_store: Arc<secret_store::SecretStore>,
 }
 #[cfg(feature = "desktop_rebuild")]
 type DeductionWake = Mutex<Option<Arc<dyn Fn() + Send + Sync>>>;
@@ -373,16 +375,16 @@ struct WriterState {
 }
 impl WriterState {
     #[cfg(feature = "desktop_rebuild")]
-    fn new(directory: &Path) -> Self {
+    fn new(directory: &Path, secret_store: Arc<secret_store::SecretStore>) -> Self {
         Self {
-            catalog: catalog::State::new(directory.to_owned()),
+            catalog: catalog::State::with_secret_store(directory.to_owned(), secret_store),
             tokens: plan_publication::random_tokens(),
         }
     }
     #[cfg(not(feature = "desktop_rebuild"))]
-    fn new(directory: &Path) -> Self {
+    fn new(directory: &Path, secret_store: Arc<secret_store::SecretStore>) -> Self {
         Self {
-            catalog: catalog::State::new(directory.to_owned()),
+            catalog: catalog::State::with_secret_store(directory.to_owned(), secret_store),
         }
     }
 }
@@ -934,9 +936,10 @@ impl WriterOwner {
             import_epoch: std::sync::atomic::AtomicU64::new(0),
             #[cfg(feature = "desktop_rebuild")]
             import_quota: Mutex::new(None),
+            secret_store: Arc::new(secret_store::SecretStore::open(lease.data_dir())),
         });
         let worker = shared.clone();
-        let mut state = WriterState::new(lease.data_dir());
+        let mut state = WriterState::new(lease.data_dir(), Arc::clone(&shared.secret_store));
         let join = thread::spawn(move || {
             loop {
                 #[cfg(not(feature = "desktop_rebuild"))]
@@ -1039,7 +1042,12 @@ impl WriterOwner {
                     }
                     #[cfg(feature = "desktop_rebuild")]
                     Envelope::AppSettings { command, reply } => {
-                        reply.send(app_settings::execute(&mut connection, command, admission));
+                        reply.send(app_settings::execute(
+                            &mut connection,
+                            &worker.secret_store,
+                            command,
+                            admission,
+                        ));
                     }
                     #[cfg(feature = "desktop_rebuild")]
                     Envelope::BuildGraph { command, reply } => {
@@ -1243,6 +1251,32 @@ impl WriterOwner {
     }
     pub fn client(&self) -> SettingsClient {
         self.client.clone()
+    }
+
+    pub fn secret_store(&self) -> Arc<secret_store::SecretStore> {
+        self.client.shared.secret_store.clone()
+    }
+
+    /// Migrates legacy plaintext `github_pat` and `discord_notify_webhook_url`
+    /// rows out of SQLite `app_settings` into [`secret_store::SecretStore`].
+    pub fn migrate_stored_secrets(&self) -> Result<secret_store::SecretMigrationReport> {
+        let secret_store = self.client.shared.secret_store.clone();
+        let (reply, receiver) = mpsc::channel();
+        let job: WriteJob = Box::new(move |connection, admission| {
+            let _ = reply.send(secret_store::migrate_from_sqlite(
+                connection,
+                &secret_store,
+                admission,
+            ));
+        });
+        self.client.shared.admit(
+            Envelope::Write(job),
+            &AtomicBool::new(false),
+            Duration::from_secs(5),
+        )?;
+        receiver
+            .recv()
+            .map_err(|_| anyhow!("Writer stopped without secret migration result"))?
     }
 
     pub fn database_pages(&self) -> Result<u32> {

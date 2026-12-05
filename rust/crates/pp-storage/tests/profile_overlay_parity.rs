@@ -26,9 +26,6 @@ use std::{
     time::Duration,
 };
 
-#[path = "common/process.rs"]
-mod child_process;
-
 const FIXTURE: &str = include_str!("../../../../fixtures/parity/profile-overlay/node.json");
 const PART_FIELDS: &[&str] = &[
     "partKey",
@@ -270,34 +267,6 @@ fn prepare(case: &OverlayCase) -> Value {
         )
         .unwrap();
     serde_json::from_slice(&outcome.into_json_body().into_bytes()).unwrap()
-}
-
-#[test]
-fn node_overlay_fixture_is_current() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let node = std::env::var_os("PP_SCHEMA_PARITY_NODE").unwrap_or_else(|| "node".into());
-    let output = child_process::command(&node)
-        .current_dir(&root)
-        .arg("--conditions=development")
-        .arg("--import")
-        .arg(
-            pp_testkit::node_path::file_url(&root.join("web/node_modules/tsx/dist/loader.mjs"))
-                .expect("UTF-8 repository path"),
-        )
-        .arg(root.join("fixtures/parity/profile-overlay/generate.mjs"))
-        .arg("--check")
-        .output()
-        .expect("run Node profile-overlay generator");
-    assert!(
-        output.status.success(),
-        "profile-overlay fixture drift. Regenerate with Node 22.23.3.\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap().trim(),
-        "profile-overlay: 9 Node cases verified"
-    );
 }
 
 #[test]

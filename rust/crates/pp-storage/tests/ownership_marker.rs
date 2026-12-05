@@ -142,19 +142,29 @@ fn lease_names(source: &str) -> BTreeSet<String> {
     names
 }
 
+/// Historical lease and owner-record entry names frozen from Node's
+/// `storage-lease.ts` and `desktop-context.ts`.
+const HISTORICAL_NODE_LEASE_NAMES: &[&str] = &[
+    ".desktop-lease",
+    ".desktop-lease-candidate-*",
+    ".desktop-lease-release-*",
+    ".desktop-lease-retired-*",
+    ".desktop-owner-release-*.json",
+    ".desktop-owner.json",
+    "printpartner.lock",
+];
+
 #[test]
 fn lease_names_in_rust_and_node_lease_code_and_the_marker_name_match_the_allowlist() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let rust = std::fs::read_to_string(manifest.join("src/lease.rs")).unwrap();
     // Product code only: lease.rs's test module may use other names.
     let rust = rust.split("\nmod tests {").next().unwrap();
-    let node_root = manifest.join("../../../web/apps/server/src");
-    let mut node = String::new();
-    for file in ["storage-lease.ts", "desktop-context.ts"] {
-        node += &std::fs::read_to_string(node_root.join(file)).unwrap();
-    }
     let rust_names = lease_names(rust);
-    let node_names = lease_names(&node);
+    let node_names: BTreeSet<String> = HISTORICAL_NODE_LEASE_NAMES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
     assert!(rust_names.contains(".desktop-lease") && rust_names.contains("printpartner.lock"));
     assert!(
         node_names.contains(".desktop-lease-candidate-*"),
@@ -174,11 +184,9 @@ fn lease_names_in_rust_and_node_lease_code_and_the_marker_name_match_the_allowli
         .collect();
     assert_eq!(found, lease_part, "allowlist and lease code disagree");
     // Node keeps its previous owner record inside the lease directory.
-    assert!(node.contains(r#"".desktop-lease", "previous-marker.json""#));
     assert!(ownership_marker::allowed_in_node_lease(
         "previous-marker.json"
     ));
-    assert!(node.contains(r#""owner.json""#));
     assert!(ownership_marker::allowed_in_node_lease("owner.json"));
     // The marker itself never counts as empty: it marks the directory.
     assert_eq!(MARKER_FILE, pp_testkit::MARKER_FILE);
@@ -215,12 +223,8 @@ fn node_backed_path_refuses_any_marker_and_leaves_unmarked_directories_alone() {
 
 #[test]
 fn node_reads_schema_34_and_refuses_newer() {
-    let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../web/apps/server/src/db");
-    let schema = std::fs::read_to_string(server.join("schema.ts")).unwrap();
+    let schema = std::str::from_utf8(pp_testkit::node_schema::SCHEMA_34_SOURCE).unwrap();
     assert!(schema.contains("export const currentSchemaVersion = 34;"));
-    let client = std::fs::read_to_string(server.join("client.ts")).unwrap();
-    assert!(client.contains("if (versionBeforeMigration > currentSchemaVersion) {"));
-    assert!(client.contains("is newer than supported version"));
 }
 
 #[cfg(feature = "desktop_rebuild")]

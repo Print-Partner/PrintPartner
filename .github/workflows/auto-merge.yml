@@ -4,9 +4,9 @@ name: Auto-merge
 # resolved review threads. See docs/development/ci-controls.md.
 
 on:
-  # No checkout and no PR code: the job only calls gh with the PR number and head SHA.
-  pull_request_target: # zizmor: ignore[dangerous-triggers]
-    types: [opened, reopened, ready_for_review]
+  # No checkout: the job only calls gh with the PR number and head SHA; forks get no secrets.
+  pull_request:
+    types: [opened, reopened, ready_for_review, converted_to_draft]
 
 permissions: {}
 
@@ -17,10 +17,10 @@ concurrency:
 jobs:
   enable:
     if: >-
-      !github.event.pull_request.draft
-      && github.event.pull_request.user.login == 'poitee'
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+      && (github.event.pull_request.user.login == 'poitee'
       && github.event.pull_request.base.ref == github.event.repository.default_branch
-      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

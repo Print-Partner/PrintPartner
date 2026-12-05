@@ -25,14 +25,14 @@ The filter skips the job only when every changed path is on the skip list:
 
 Any other path selects it: everything under `rust/`, non-test `web/` paths (including `web/apps/ui/src/*.tsx` and `web/packages/rust-client`), `fixtures/` and other `scripts/`, any other root file, and any new top-level directory. Over-selection is intended, so a new input cannot be forgotten. A change that mixes skipped and other paths runs the job. So do an empty diff, a missing or malformed base or head SHA, a failed `git diff`, and every manual dispatch.
 
-The job installs `web/` without `@print-partner/ui` and `@print-partner/rust-client`, builds the old UI and writes `rust/bundle-manifest.json`. Without `rust-client`, the manifest script does not build the replacement UI, and none of these tests read it. The replacement UI's Windows build is not proven here. Each line below is one `cargo nextest run --locked --no-fail-fast --no-tests=fail` call, and the job summary gets one result row per call:
+The job installs `web/`, builds the desktop assets (including `@print-partner/ui` via `build-desktop-manifest.py`) and writes `rust/bundle-manifest.json`. Each line below is one `cargo nextest run --locked --no-fail-fast --no-tests=fail` call, and the job summary gets one result row per call:
 
 | Ticket | Tests | `desktop_rebuild` |
 | --- | --- | --- |
 | GRE-1796 | `slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket` (pp-gateway) | on |
 | GRE-1799 | `health::tests::*` in the `pp-server` binary | on |
 
-"On" is the default build of `-p pp-gateway -p pp-server`. `--no-tests=fail` fails a call that matches no test, so renaming the single-test call fails it. The GRE-1799 call matches `health::tests::` by prefix, so it fails only if all seven tests leave that module. A pass proves only these tests on `windows-latest`. It does not prove the rest of the workspace on Windows, and a pull request that changes only skip-list paths does not run it. Pull requests restore the `rust-windows-tests` cache and never save it; a dispatch on `main` saves it. There is no local equivalent on Linux, and `just ci` does not run it. On a Windows machine with Node 24.21.0, run the job's two steps from Git Bash: the partial `npm --prefix web ci`, the build and `build-desktop-manifest.py`, then, for example, `cargo nextest run --manifest-path rust/Cargo.toml --locked -p pp-gateway -E 'test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)'`.
+"On" is the default build of `-p pp-gateway -p pp-server`. `--no-tests=fail` fails a call that matches no test, so renaming the single-test call fails it. The GRE-1799 call matches `health::tests::` by prefix, so it fails only if all seven tests leave that module. A pass proves only these tests on `windows-latest`. It does not prove the rest of the workspace on Windows, and a pull request that changes only skip-list paths does not run it. Pull requests restore the `rust-windows-tests` cache and never save it; a dispatch on `main` saves it. There is no local equivalent on Linux, and `just ci` does not run it. On a Windows machine with Node 24.21.0, run the job's two steps from Git Bash: `npm --prefix web ci`, `npm --prefix web run build` and `build-desktop-manifest.py`, then, for example, `cargo nextest run --manifest-path rust/Cargo.toml --locked -p pp-gateway -E 'test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)'`.
 
 Draft pull requests skip CI jobs before runner allocation, while each job still reports a skipped check. Marking a PR ready starts CI. Converting it back to a draft cancels its older PR run.
 
@@ -142,6 +142,19 @@ pre-commit hook then rejects whitespace errors and oversized files in the
 staged changes. When staged Rust files change, it runs `cargo fmt --check` on
 a copy of the staged files, so unstaged edits do not change the result.
 The hook is opt-in; CI runs the same checks either way.
+
+## Case-collision check
+
+The `case-collisions` job in `actionlint.yml` runs
+`scripts/test_check_case_collisions.py` and `scripts/check-case-collisions.py`
+on every ready PR, push to `main` and `master`, merge group, and manual dispatch.
+It scans every Git-tracked path (`git ls-files -z`) for case- and
+Unicode-normalization-insensitive path collisions, directory casing mismatches,
+file-vs-directory case collisions, and sibling JS/TS module files whose stems
+differ only by case (the `sourceFiles.ts` vs `SourceFiles.tsx` class from
+GRE-1851 / GRE-1877). `just ci` runs the same check in its `case-collisions`
+step (including under `--fast`). Run it directly with
+`python3 scripts/check-case-collisions.py`.
 
 ## TypeScript and Python formatting
 
@@ -408,6 +421,8 @@ If `sccache` is on `PATH`, or at `/opt/agent-fleet/bin/sccache`, both the full a
 | `perf-baseline-tests` | The unit tests of the Node-versus-Rust baseline harness in `scripts/perf-baseline` | None yet. A local-only line; see [Performance](performance.md). |
 | `actionlint` | `actionlint -color` | `actionlint` (required) |
 | `agent-guidance` | `test_agent_guidance.py` and `check-agent-guidance.py`: local links and anchors in every tracked Markdown page, and the guidance title and skill rules | `agent-guidance` in `actionlint.yml` |
+| `large-files` | `test_check_large_files.py` and `check-large-files.py`: tracked file size limit | `large-files` in `actionlint.yml` |
+| `case-collisions` | `test_check_case_collisions.py` and `check-case-collisions.py`: case-insensitive path, directory, and JS/TS script-stem collisions across every tracked path | `case-collisions` in `actionlint.yml` |
 | `zizmor` | `zizmor --min-severity informational --config .github/zizmor.yml .` | `zizmor` (required) |
 | `ast-grep` | `ast-grep test`, `test_ast_grep.py` and `check-ast-grep.py` against `origin/main` | `ast-grep ratchet` |
 | `boundaries` | `check-boundaries.py --self-test` and `check-domain-deps.py --self-test` | `actionlint.yml` |

@@ -139,7 +139,8 @@ class LocalCiTests(unittest.TestCase):
         self.assertEqual(ci(), 0)
         for step in ["fmt", "clippy", "nextest",
                      "web-assets", "workaround-ratchet", "ast-grep", "boundaries", "selector-tests",
-                     "node-fixtures", "actionlint", "zizmor", "rust-deps", "duplication", "ui-package"]:
+                     "case-collisions", "node-fixtures", "actionlint", "zizmor", "rust-deps",
+                     "duplication", "ui-package"]:
             self.assertEqual(ci.summary[step], "PASS", step)
         for step in ["rust-windows", "rust-macos"]:
             self.assertEqual(ci.summary[step], "SKIP", step)
@@ -380,11 +381,12 @@ class LocalCiTests(unittest.TestCase):
         self.assertNotIn("release-artifacts", ci.ran)
         self.assertEqual(ci.affected_calls, 0)
         self.assertIn("agent-guidance", ci.ran)
+        self.assertIn("case-collisions", ci.ran)
 
         # UI-test-only branch runs web-assets, ui-package, workaround-ratchet; skips Rust + node-fixtures.
         ci = LocalCi(self, changed=["web/apps/ui/src/farm/AnswerClearsNotice.test.tsx", "docs/farm-log.md"])
         self.assertEqual(ci("--fast"), 0)
-        for ran in ("web-assets", "ui-package", "workaround-ratchet", "agent-guidance"):
+        for ran in ("web-assets", "ui-package", "workaround-ratchet", "agent-guidance", "case-collisions"):
             self.assertIn(ran, ci.ran)
         for skipped in ("fmt", "clippy", "nextest-affected", "node-fixtures", "duplication"):
             self.assertEqual(ci.summary[skipped], "SKIP", skipped)

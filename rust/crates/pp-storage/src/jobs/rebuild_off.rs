@@ -1,0 +1,357 @@
+//! Off-mode (`not(feature = "desktop_rebuild")`) durable job stubs.
+
+use super::{AttemptLease, JobKind, JobRecord, Outcome, Payload, TransactionDecision};
+use anyhow::{Result, anyhow, ensure};
+use rusqlite::Transaction;
+use std::ops::ControlFlow;
+
+pub(super) const PRUNE_HOLD: &str = "";
+
+pub(super) type ReservedSource = ();
+
+#[derive(Default)]
+pub(super) struct ClaimLoopState(std::marker::PhantomData<()>);
+
+pub(super) struct ClaimContext;
+
+impl ClaimContext {
+    pub(super) fn accepts_kind(&self, _kind: JobKind) -> bool {
+        true
+    }
+
+    pub(super) fn accepts_job(&self, _id: &str) -> bool {
+        true
+    }
+
+    pub(super) fn awaits_owner_input(
+        &self,
+        _tx: &Transaction<'_>,
+        _job: &JobRecord,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    pub(super) fn check_claim_authority(
+        &self,
+        _tx: &Transaction<'_>,
+        _job: &mut JobRecord,
+        _state: &mut ClaimLoopState,
+    ) -> Result<ControlFlow<Option<TransactionDecision>, ()>> {
+        Ok(ControlFlow::Continue(()))
+    }
+
+    pub(super) fn reserve_source(
+        &self,
+        _tx: &Transaction<'_>,
+        _job: &mut JobRecord,
+    ) -> Result<ControlFlow<Option<TransactionDecision>, ReservedSource>> {
+        Ok(ControlFlow::Continue(()))
+    }
+
+    pub(super) fn finish_claim(
+        &self,
+        _tx: &Transaction<'_>,
+        job: JobRecord,
+        lease: AttemptLease,
+        _reserved: ReservedSource,
+        _state: &ClaimLoopState,
+    ) -> Result<TransactionDecision> {
+        Ok(TransactionDecision::Outcome(Outcome::Claimed(Some((
+            job, lease,
+        )))))
+    }
+
+    pub(super) fn finish_unclaimed(
+        &self,
+        _tx: &Transaction<'_>,
+        _state: &ClaimLoopState,
+    ) -> Result<TransactionDecision> {
+        Ok(TransactionDecision::Outcome(Outcome::Claimed(None)))
+    }
+}
+
+pub(super) fn halt_sync_on_recovery(
+    _tx: &Transaction<'_>,
+    job: JobRecord,
+    _detail: Option<&'static str>,
+) -> Result<Option<JobRecord>> {
+    Ok(Some(job))
+}
+
+pub(super) fn after_attempt_recovered(
+    _tx: &Transaction<'_>,
+    _job: &JobRecord,
+    _restart: bool,
+) -> Result<()> {
+    Ok(())
+}
+
+pub(super) fn settle_ended_uploads(_tx: &Transaction<'_>) -> Result<()> {
+    Ok(())
+}
+
+pub(super) fn claimed_source_id(payload: &Payload, source_id: Option<i64>) -> Result<i64> {
+    match payload {
+        Payload::ImportScan { project_id } | Payload::ExtractSourceDocs { project_id } => {
+            ensure!(
+                source_id.is_none(),
+                "Individual Source attempt uses its stored Source"
+            );
+            Ok(i64::try_from(*project_id)?)
+        }
+        Payload::Sync { project_ids } => {
+            let id = source_id.ok_or_else(|| anyhow!("Sync attempt requires Source"))?;
+            if let Some(ids) = project_ids {
+                ensure!(
+                    u64::try_from(id).is_ok_and(|id| ids.contains(&id)),
+                    "Source outside Sync scope"
+                );
+            }
+            Ok(id)
+        }
+        Payload::CheckSourceUpdates {} => {
+            source_id.ok_or_else(|| anyhow!("Wildcard Source attempt requires Source"))
+        }
+        _ => Err(anyhow!("Attempt is not Source work")),
+    }
+}
+
+pub(super) fn retained_authority_resource(
+    _tx: &Transaction<'_>,
+    _job: &JobRecord,
+) -> Option<String> {
+    None
+}
+
+pub(super) fn is_supplied_source_import(_payload: &Payload) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{GroupBy, PersistentState, PrinterStartRequest, encode, now};
+    use super::*;
+    use rusqlite::Connection;
+
+    fn sample_job(kind: JobKind, payload: Payload) -> JobRecord {
+        let ts = now();
+        JobRecord {
+            job_id: "off-mode-claim-stub".into(),
+            tenant: "default".into(),
+            kind,
+            payload_version: 1,
+            payload,
+            state: PersistentState::Queued,
+            state_version: 1,
+            attempt: 0,
+            generation: 0,
+            lease_until: None,
+            created_at: ts,
+            updated_at: ts,
+            finished_at: None,
+            cancel_requested: false,
+            progress: None,
+            effects: vec![],
+            result: None,
+            recovery: None,
+            fence: None,
+            worker: None,
+        }
+    }
+
+    fn setup_db() -> (Connection, u64) {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(include_str!("schema.sql"))
+            .unwrap();
+        let changes = connection.total_changes();
+        (connection, changes)
+    }
+
+    fn assert_db_unchanged(connection: &Connection, before: u64) {
+        assert_eq!(connection.total_changes(), before);
+        for table in [
+            "durable_jobs",
+            "durable_job_history",
+            "durable_job_keys",
+            "durable_job_reconciliations",
+        ] {
+            let count: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, 0, "unexpected row in {table}");
+        }
+    }
+
+    #[test]
+    fn off_mode_claim_context_methods_are_permissive_no_ops() {
+        let (mut connection, changes_before) = setup_db();
+        let tx = connection.transaction().unwrap();
+        let context = ClaimContext;
+        assert!(JobKind::ALL.iter().all(|&k| context.accepts_kind(k)));
+        assert!(context.accepts_job("") && context.accepts_job("any-job-id"));
+
+        let mut job = sample_job(JobKind::CheckSourceUpdates, Payload::CheckSourceUpdates {});
+        let original_doc = encode(&job).unwrap();
+        let mut state = ClaimLoopState::default();
+        assert!(!context.awaits_owner_input(&tx, &job).unwrap());
+        assert!(matches!(
+            context
+                .check_claim_authority(&tx, &mut job, &mut state)
+                .unwrap(),
+            ControlFlow::Continue(())
+        ));
+        assert!(matches!(
+            context.reserve_source(&tx, &mut job).unwrap(),
+            ControlFlow::Continue(())
+        ));
+        assert_eq!(encode(&job).unwrap(), original_doc);
+
+        let lease = AttemptLease {
+            job_id: job.job_id.clone(),
+            tenant: job.tenant.clone(),
+            generation: 1,
+            version: 2,
+            fence: "fence-1".into(),
+            worker: "worker-1".into(),
+        };
+        let TransactionDecision::Outcome(Outcome::Claimed(Some((claimed_job, claimed_lease)))) =
+            context
+                .finish_claim(&tx, job.clone(), lease.clone(), (), &state)
+                .unwrap()
+        else {
+            panic!("expected Outcome::Claimed(Some(..))");
+        };
+        assert_eq!(encode(&claimed_job).unwrap(), original_doc);
+        fn lease_key(l: &AttemptLease) -> (&str, &str, i64, i64, &str, &str) {
+            (
+                l.job_id(),
+                &l.tenant,
+                l.generation,
+                l.version,
+                &l.fence,
+                &l.worker,
+            )
+        }
+        assert_eq!(lease_key(&claimed_lease), lease_key(&lease));
+        assert!(matches!(
+            context.finish_unclaimed(&tx, &state).unwrap(),
+            TransactionDecision::Outcome(Outcome::Claimed(None))
+        ));
+
+        tx.commit().unwrap();
+        assert_db_unchanged(&connection, changes_before);
+    }
+
+    #[test]
+    fn off_mode_claimed_source_id_and_supplied_source_import_cover_all_payloads() {
+        let err = |p: &Payload, id: Option<i64>| claimed_source_id(p, id).unwrap_err().to_string();
+
+        for (payload, expected_id) in [
+            (Payload::ImportScan { project_id: 7 }, 7),
+            (Payload::ExtractSourceDocs { project_id: 9 }, 9),
+        ] {
+            assert!(!is_supplied_source_import(&payload));
+            assert_eq!(claimed_source_id(&payload, None).unwrap(), expected_id);
+            assert_eq!(
+                err(&payload, Some(expected_id)),
+                "Individual Source attempt uses its stored Source"
+            );
+        }
+        assert!(
+            claimed_source_id(
+                &Payload::ImportScan {
+                    project_id: u64::MAX
+                },
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            claimed_source_id(
+                &Payload::ExtractSourceDocs {
+                    project_id: u64::MAX
+                },
+                None
+            )
+            .is_err()
+        );
+
+        let unscoped = Payload::Sync { project_ids: None };
+        let scoped = Payload::Sync {
+            project_ids: Some(vec![3, 5]),
+        };
+        let wildcard = Payload::CheckSourceUpdates {};
+        assert!(!is_supplied_source_import(&unscoped));
+        assert!(!is_supplied_source_import(&scoped));
+        assert!(!is_supplied_source_import(&wildcard));
+        assert_eq!(claimed_source_id(&unscoped, Some(42)).unwrap(), 42);
+        assert_eq!(err(&unscoped, None), "Sync attempt requires Source");
+        assert_eq!(claimed_source_id(&scoped, Some(5)).unwrap(), 5);
+        assert_eq!(err(&scoped, Some(4)), "Source outside Sync scope");
+        assert_eq!(err(&scoped, Some(-1)), "Source outside Sync scope");
+        assert_eq!(err(&scoped, None), "Sync attempt requires Source");
+        assert_eq!(claimed_source_id(&wildcard, Some(11)).unwrap(), 11);
+        assert_eq!(
+            err(&wildcard, None),
+            "Wildcard Source attempt requires Source"
+        );
+
+        for payload in [
+            Payload::ExportStlPack {
+                profile_id: 1,
+                missing_only: false,
+                group_by: GroupBy::ColorDir,
+                unit_tokens: vec![],
+                filename_grouping: None,
+            },
+            Payload::ExportChecklistHtml { profile_id: 1 },
+            Payload::ExportKitBundle {
+                profile_id: 1,
+                include_print_progress: false,
+            },
+            Payload::ExportAcceptedPlate3mf {
+                profile_id: 1,
+                expected_plate_revision_id: 2,
+            },
+            Payload::ExportDirect3mf {
+                profile_id: 1,
+                tokens: vec![],
+            },
+            Payload::PrinterUpload {
+                printer_id: "p1".into(),
+                artifact_path: "a.gcode".into(),
+                filename: "a.gcode".into(),
+                start: false,
+                profile_id: None,
+                host_name: None,
+                checkoff_units: vec![],
+                unlabeled_names: vec![],
+            },
+            Payload::PrinterStart(PrinterStartRequest::new("upload-1")),
+        ] {
+            assert!(!is_supplied_source_import(&payload));
+            for id in [None, Some(1)] {
+                assert_eq!(err(&payload, id), "Attempt is not Source work");
+            }
+        }
+    }
+
+    #[test]
+    fn off_mode_retained_authority_resource_is_none_with_zero_db_side_effects() {
+        let (mut connection, changes_before) = setup_db();
+        let tx = connection.transaction().unwrap();
+        let mut sync_job = sample_job(
+            JobKind::Sync,
+            Payload::Sync {
+                project_ids: Some(vec![1, 2]),
+            },
+        );
+        sync_job.state = PersistentState::ReconciliationRequired;
+        sync_job.generation = 2;
+
+        assert_eq!(retained_authority_resource(&tx, &sync_job), None);
+        tx.commit().unwrap();
+        assert_db_unchanged(&connection, changes_before);
+    }
+}

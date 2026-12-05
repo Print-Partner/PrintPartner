@@ -329,19 +329,10 @@ mod tests {
     use super::scrub_snapshot;
     use rusqlite::Connection;
     use serde_json::{Value, json};
-    use std::os::unix::fs::PermissionsExt;
-
-    fn scratch_dir() -> tempfile::TempDir {
-        tempfile::Builder::new()
-            .prefix("pp-scrub-unit")
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
-            .unwrap()
-    }
 
     #[test]
     fn minimal_app_settings_only_db_scrubs_and_sanitizes_urls_without_extra_tables() {
-        let dir = scratch_dir();
+        let dir = pp_testkit::private_temp_dir(None).unwrap();
         let snapshot = dir.path().join("minimal.db");
         let integrations = json!([{
             "id": "m1", "type": "ai_assistant", "name": "Moon", "file_path": "kept/path",

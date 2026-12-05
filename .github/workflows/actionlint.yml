@@ -46,6 +46,19 @@ jobs:
           python3 -B -m unittest discover -s scripts -p test_check_large_files.py -v
           python3 -B scripts/check-large-files.py
 
+  case-collisions:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check tracked path case collisions
+        run: |
+          python3 -B -m unittest discover -s scripts -p test_check_case_collisions.py -v
+          python3 -B scripts/check-case-collisions.py
+
   python-lint:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest

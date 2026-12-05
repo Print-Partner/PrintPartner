@@ -506,12 +506,11 @@ at `/` and `/api/v1`.
   `DELETE /settings/printer-plan-bindings/{integration_id}` read or update
   `printer.plan_bindings`. Credential proof and each read-modify-write run
   in one writer transaction. Replacement preserves position; deletion removes
-  all matching entries. Timestamps use UTC milliseconds, as Node does.
-- `GET /help/workflow` returns Node's text. The API tip follows the stored
-  `external_access_mode`, including Node's default for an unknown value.
+  all matching entries. Timestamps use UTC milliseconds.
+- `GET /help/workflow` serves `rust/crates/pp-api/src/settings_support/workflow-help.txt`
+  with the API tip appended unless stored `external_access_mode` is `"off"`.
 - `/openapi.json` redirects with `302` to `/api/v1/openapi.json`.
-  That document and `/api/v2/openapi.json` are public, as in Node: Node exempts
-  `.json` paths from the session hook and explicitly exempts OpenAPI from
+  That document and `/api/v2/openapi.json` stay public without session or
   API-key authentication. Help and settings remain authenticated. Sharing
   defaults and MCP authentication stay unchanged.
 
@@ -519,21 +518,19 @@ The OpenAPI document contains route and schema shapes only: no credentials,
 user data, data-directory paths or hostnames. A test checks string values for
 `token`, `secret`, `password`, absolute filesystem paths and URLs. The sole
 structural exception is a path parameter whose `name` is `token`; it contains
-no token value. The document is generated from Node, with repeated route
-shapes grouped in `fixtures/admin/settings-support.json`. The Node oracle
-checks its freshness; Rust expands the groups without consulting stored data.
+no token value. Repeated route shapes are grouped in
+`rust/crates/pp-api/src/settings_support/openapi-shapes.json` and expanded by Rust
+without consulting stored data.
 
-The binding fixtures compare replies and persisted values after each request
-and after reopening storage. As on the other settings routes, malformed JSON
-and null request bodies use Rust's redacted problem responses. Numeric ids and
-numeric strings written by the UI preserve Node's coercion. Exotic JavaScript
-coercions and unpaired UTF-16 surrogates remain outside the supported parity
-scope. Source update-check later landed in GRE-1400 on top of the shared
-`discord_auto_sync_updates` state from GRE-1360 (see Source update-check
-settings above).
+`PUT /settings/printer-plan-bindings` trims string `integration_id` values and
+accepts numeric or numeric-string `profile_id` values without JavaScript
+coercions (other non-string or blank values become `""` or `null`). Integration
+tests verify replies and persisted rows after each request and after reopening
+storage. As on the other settings routes, malformed JSON and null request bodies
+use Rust's redacted problem responses. Source update-check later landed in
+GRE-1400 on top of the shared `discord_auto_sync_updates` state from GRE-1360
+(see Source update-check settings above).
 
 ```sh
-npm --prefix web run test -w @print-partner/server -- src/routes/settings-support.oracle.test.ts src/routes/admin-routes.oracle.test.ts
-# Regenerate the Node snapshot only when its contract changes:
-UPDATE_ADMIN_ORACLE=1 npm --prefix web run test -w @print-partner/server -- src/routes/settings-support.oracle.test.ts
+npm --prefix web run test -w @print-partner/server -- src/routes/admin-routes.oracle.test.ts
 ```

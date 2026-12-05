@@ -386,8 +386,8 @@ fn is_spoolman(integrations: Option<String>, id: &str) -> bool {
         .is_some_and(|item| item["type"].as_str() == Some("spoolman"))
 }
 
-/// Node stores the whole list in one app_settings row. Keep read-modify-write
-/// and credential proof in one transaction, including replacement order.
+/// Atomically reads or updates `printer.plan_bindings` in `app_settings` after
+/// verifying the caller's credential inside the same writer transaction.
 fn bindings(tx: &Transaction<'_>, tenant: &str, change: Bindings) -> Result<Outcome> {
     const KEY: &str = "printer.plan_bindings";
     let raw = read(tx, tenant, KEY)?;
@@ -404,28 +404,15 @@ fn bindings(tx: &Transaction<'_>, tenant: &str, change: Bindings) -> Result<Outc
     let deleting = matches!(change, Bindings::Delete(_));
     match change {
         Bindings::Put(body) => {
-            let id = js_string(&body["integration_id"]);
-            let id =
-                id.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
-            let value = &body["profile_id"];
-            let number = if value.is_null() {
-                Value::Null
-            } else {
-                let number = match value {
-                    Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
-                    Value::Number(n) => n.as_f64(),
-                    Value::String(s) if s.trim().is_empty() => Some(0.0),
-                    Value::String(s) => s.trim().parse::<f64>().ok(),
-                    _ => None,
-                };
-                number
-                    .and_then(serde_json::Number::from_f64)
-                    .map(Value::Number)
-                    .unwrap_or(Value::Null)
-            };
+            let id = body
+                .get("integration_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let number = binding_profile_id(&body["profile_id"]);
             let stamp = crate::auth::timestamp_at(time::OffsetDateTime::now_utc());
             let entry = serde_json::json!({"integration_id": id, "profile_id": number, "updated_at": stamp});
-            // Accessing a member of null throws in Node; don't mutate a broken list.
+            // Refuse to overwrite a corrupted binding list.
             if items.iter().any(Value::is_null) {
                 return Err(anyhow!("Invalid stored bindings"));
             }
@@ -446,14 +433,8 @@ fn bindings(tx: &Transaction<'_>, tenant: &str, change: Bindings) -> Result<Outc
         }
         Bindings::Get => unreachable!(),
     }
-    let text = serde_json::json!({"value": list}).to_string();
-    let stored = match crate::source_scan::node_json::property(&text, "value") {
-        crate::source_scan::node_json::Property::Value(text) => text,
-        _ => return Err(anyhow!("Invalid stored bindings")),
-    };
+    let stored = serde_json::to_string(&list)?;
     tx.execute("INSERT INTO app_settings(tenant_id,key,value) VALUES(?1,?2,?3) ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value", params![tenant, KEY, stored])?;
-    // Use the same JavaScript-normalized numbers in the reply and stored row.
-    list = serde_json::from_str(&stored)?;
     Ok(Outcome::Json(if deleting {
         serde_json::json!({"ok":true})
     } else {
@@ -461,25 +442,55 @@ fn bindings(tx: &Transaction<'_>, tenant: &str, change: Bindings) -> Result<Outc
     }))
 }
 
-fn js_string(value: &Value) -> String {
+fn binding_profile_id(value: &Value) -> Value {
     match value {
-        Value::Null => String::new(),
-        Value::String(s) => s.clone(),
-        Value::Number(number) => ryu_js::Buffer::new()
-            .format(number.as_f64().unwrap_or(f64::NAN))
-            .into(),
-        Value::Object(_) => "[object Object]".into(),
-        Value::Array(items) => items.iter().map(js_string).collect::<Vec<_>>().join(","),
-        _ => value.to_string(),
+        Value::Number(number) => normalize_profile_number(number),
+        Value::String(text) => parse_profile_number(text),
+        _ => Value::Null,
     }
+}
+
+fn normalize_profile_number(number: &serde_json::Number) -> Value {
+    if number.is_i64() || number.is_u64() {
+        return Value::Number(number.clone());
+    }
+    number.as_f64().map(number_from_f64).unwrap_or(Value::Null)
+}
+
+fn parse_profile_number(text: &str) -> Value {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Value::Null;
+    }
+    if let Ok(integer) = trimmed.parse::<i64>() {
+        return Value::Number(integer.into());
+    }
+    trimmed
+        .parse::<f64>()
+        .ok()
+        .map(number_from_f64)
+        .unwrap_or(Value::Null)
+}
+
+fn number_from_f64(float: f64) -> Value {
+    if !float.is_finite() {
+        return Value::Null;
+    }
+    if float.fract() == 0.0 && float >= (i64::MIN as f64) && float < (i64::MAX as f64) {
+        return Value::Number((float as i64).into());
+    }
+    serde_json::Number::from_f64(float)
+        .map(Value::Number)
+        .unwrap_or(Value::Null)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_IMPORT_RESERVE_BYTES, DEFAULT_SOURCE_UPDATE_INTERVAL_HOURS, import_reserve_bytes,
-        is_spoolman, source_update_interval_hours,
+        DEFAULT_IMPORT_RESERVE_BYTES, DEFAULT_SOURCE_UPDATE_INTERVAL_HOURS, binding_profile_id,
+        import_reserve_bytes, is_spoolman, source_update_interval_hours,
     };
+    use serde_json::json;
 
     #[test]
     fn spoolman_lookup_takes_the_first_row_with_a_string_id() {
@@ -532,5 +543,30 @@ mod tests {
         assert_eq!(source_update_interval_hours(Some("24")), 24);
         assert_eq!(source_update_interval_hours(Some(" 12.0 ")), 12);
         assert_eq!(source_update_interval_hours(Some("168")), 168);
+    }
+
+    #[test]
+    fn binding_profile_id_accepts_numbers_and_numeric_strings_without_js_coercions() {
+        assert_eq!(binding_profile_id(&json!(null)), json!(null));
+        assert_eq!(binding_profile_id(&json!(12)), json!(12));
+        assert_eq!(binding_profile_id(&json!(12.0)), json!(12));
+        assert_eq!(binding_profile_id(&json!(12.5)), json!(12.5));
+        assert_eq!(binding_profile_id(&json!("14")), json!(14));
+        assert_eq!(binding_profile_id(&json!(" 14 ")), json!(14));
+        assert_eq!(binding_profile_id(&json!("12.0")), json!(12));
+        assert_eq!(binding_profile_id(&json!("12.5")), json!(12.5));
+        for invalid in [
+            json!(""),
+            json!("   "),
+            json!("not-a-number"),
+            json!("Infinity"),
+            json!("NaN"),
+            json!(true),
+            json!(false),
+            json!([]),
+            json!({ "id": 1 }),
+        ] {
+            assert_eq!(binding_profile_id(&invalid), json!(null), "input={invalid}");
+        }
     }
 }

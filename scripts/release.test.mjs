@@ -226,7 +226,6 @@ test("release check ignores commented versions and validates the active Docker a
 });
 
 const ROOT_NOTICE = "THIRD_PARTY_NOTICES.md";
-const SERVER_NOTICE = "web/apps/server/src/data/legal/THIRD_PARTY_NOTICES.md";
 const STALE_NOTICE = `# Third-party notices
 
 | Package | Version | License | URL |
@@ -271,7 +270,6 @@ function noticesRepo(context) {
     "web/node_modules/widget/package.json",
     '{"name":"widget","version":"2.0.0","license":"MIT","homepage":"https://example.test/widget"}\n',
   );
-  mkdirSync(join(root, "web/apps/server/src/data/legal"), { recursive: true });
   return root;
 }
 
@@ -300,36 +298,17 @@ function runNotices(root, args) {
   );
 }
 
-test("notices --check rejects a stale root copy without writing either file", (context) => {
+test("notices --check rejects a stale root copy without writing", (context) => {
   const root = noticesRepo(context);
   write(root, ROOT_NOTICE, STALE_NOTICE);
-  write(root, SERVER_NOTICE, FRESH_NOTICE);
   const beforeRoot = pinNotice(root, ROOT_NOTICE);
-  const beforeServer = pinNotice(root, SERVER_NOTICE);
-  const legalDir = statSync(join(root, "web/apps/server/src/data/legal"), { bigint: true }).mtimeNs.toString();
 
   const result = runNotices(root, ["--check"]);
 
   assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /THIRD_PARTY_NOTICES\.md differs/);
   assert.equal(beforeRoot.sha256, createHash("sha256").update(STALE_NOTICE).digest("hex"));
   assert.deepEqual(noticeSnapshot(root, ROOT_NOTICE), beforeRoot);
-  assert.deepEqual(noticeSnapshot(root, SERVER_NOTICE), beforeServer);
-  assert.equal(statSync(join(root, "web/apps/server/src/data/legal"), { bigint: true }).mtimeNs.toString(), legalDir);
-});
-
-test("notices --check rejects a stale server copy without writing either file", (context) => {
-  const root = noticesRepo(context);
-  write(root, ROOT_NOTICE, FRESH_NOTICE);
-  write(root, SERVER_NOTICE, STALE_NOTICE);
-  const beforeRoot = pinNotice(root, ROOT_NOTICE);
-  const beforeServer = pinNotice(root, SERVER_NOTICE);
-
-  const result = runNotices(root, ["--check"]);
-
-  assert.equal(result.status, 1, result.stderr);
-  assert.equal(beforeServer.sha256, createHash("sha256").update(STALE_NOTICE).digest("hex"));
-  assert.deepEqual(noticeSnapshot(root, ROOT_NOTICE), beforeRoot);
-  assert.deepEqual(noticeSnapshot(root, SERVER_NOTICE), beforeServer);
 });
 
 test("notices list the dependencies of every declared workspace", (context) => {
@@ -341,7 +320,6 @@ test("notices list the dependencies of every declared workspace", (context) => {
     '{"name":"router","version":"1.0.0","license":"MIT","homepage":"https://example.test/router"}\n',
   );
   write(root, ROOT_NOTICE, FRESH_NOTICE);
-  write(root, SERVER_NOTICE, FRESH_NOTICE);
 
   const result = runNotices(root, []);
 
@@ -349,57 +327,38 @@ test("notices list the dependencies of every declared workspace", (context) => {
   const notices = readFileSync(join(root, ROOT_NOTICE), "utf8");
   assert.match(notices, /\| router \| 1\.0\.0 \| MIT \| https:\/\/example\.test\/router \|/);
   assert.match(notices, /\| widget \| 2\.0\.0 \|/);
-  assert.equal(readFileSync(join(root, SERVER_NOTICE), "utf8"), notices);
 });
 
 test("notices --check rejects a missing root copy without creating it", (context) => {
   const root = noticesRepo(context);
-  write(root, SERVER_NOTICE, FRESH_NOTICE);
-  const beforeServer = pinNotice(root, SERVER_NOTICE);
 
   const result = runNotices(root, ["--check"]);
 
   assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /THIRD_PARTY_NOTICES\.md is missing/);
   assert.deepEqual(noticeSnapshot(root, ROOT_NOTICE), { absent: true });
-  assert.deepEqual(noticeSnapshot(root, SERVER_NOTICE), beforeServer);
 });
 
-test("notices --check rejects a missing server copy without creating it", (context) => {
+test("notices --check accepts a root copy that matches the installed table", (context) => {
   const root = noticesRepo(context);
   write(root, ROOT_NOTICE, FRESH_NOTICE);
   const beforeRoot = pinNotice(root, ROOT_NOTICE);
-  const legalDir = statSync(join(root, "web/apps/server/src/data/legal"), { bigint: true }).mtimeNs.toString();
-
-  const result = runNotices(root, ["--check"]);
-
-  assert.equal(result.status, 1, result.stderr);
-  assert.deepEqual(noticeSnapshot(root, ROOT_NOTICE), beforeRoot);
-  assert.deepEqual(noticeSnapshot(root, SERVER_NOTICE), { absent: true });
-  assert.equal(statSync(join(root, "web/apps/server/src/data/legal"), { bigint: true }).mtimeNs.toString(), legalDir);
-});
-
-test("notices --check accepts two copies that match the installed table", (context) => {
-  const root = noticesRepo(context);
-  write(root, ROOT_NOTICE, FRESH_NOTICE);
-  write(root, SERVER_NOTICE, FRESH_NOTICE);
-  const beforeRoot = pinNotice(root, ROOT_NOTICE);
-  const beforeServer = pinNotice(root, SERVER_NOTICE);
 
   const result = runNotices(root, ["--check"]);
 
   assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Dependency notices match THIRD_PARTY_NOTICES\.md/);
   assert.equal(beforeRoot.sha256, createHash("sha256").update(FRESH_NOTICE).digest("hex"));
   assert.deepEqual(noticeSnapshot(root, ROOT_NOTICE), beforeRoot);
-  assert.deepEqual(noticeSnapshot(root, SERVER_NOTICE), beforeServer);
 });
 
-test("notices generation writes the installed table to both copies", (context) => {
+test("notices generation writes the installed table to root THIRD_PARTY_NOTICES.md", (context) => {
   const root = noticesRepo(context);
   write(root, ROOT_NOTICE, STALE_NOTICE);
 
   const result = runNotices(root, []);
 
   assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Updated THIRD_PARTY_NOTICES\.md/);
   assert.equal(readFileSync(join(root, ROOT_NOTICE), "utf8"), FRESH_NOTICE);
-  assert.equal(readFileSync(join(root, SERVER_NOTICE), "utf8"), FRESH_NOTICE);
 });

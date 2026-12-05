@@ -81,7 +81,7 @@ function listFiles() {
 }
 
 function isTextFile(file) {
-  if (["LICENSE", "Caddyfile", "Dockerfile"].includes(file)) return true;
+  if (["LICENSE", "Caddyfile", "Dockerfile", "Dockerfile.rust"].includes(file)) return true;
   return new Set([
     ".cjs",
     ".css",

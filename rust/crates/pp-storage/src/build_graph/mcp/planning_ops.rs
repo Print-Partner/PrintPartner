@@ -526,7 +526,7 @@ fn mcp_finish(
     account: &str,
     request: &Request,
     result: Value,
-) -> anyhow::Result<Value> {
+) -> rusqlite::Result<Value> {
     log(tx, account, request.build, request.action.as_ref(), &result)?;
     Ok(json!({ "ok": true, "result": result }))
 }
@@ -536,7 +536,7 @@ pub(super) fn mcp_resolve_differences(
     account: &str,
     request: &Request,
     repos: &Path,
-) -> anyhow::Result<Value> {
+) -> Result<Value, super::McpError> {
     let str_param = |k: &str| request.params.get(k).and_then(Value::as_str);
     if !request.apply {
         if let Some(err) = mcp_brief_check(tx, account, request) {
@@ -571,8 +571,12 @@ pub(super) fn mcp_resolve_differences(
         .filesystem_policy
         .unwrap_or(SourceFilesystemPolicy::Isolated);
     match resolve_differences_tx(tx, account, build, repos, fs_policy, input) {
-        Ok(resolved) => mcp_finish(tx, account, request, serde_json::to_value(resolved)?),
-        Err(ResolveDifferencesError::Writer(WriterFailure::Internal(error))) => Err(error),
+        Ok(resolved) => {
+            let value =
+                serde_json::to_value(resolved).map_err(|e| WriterFailure::Internal(e.into()))?;
+            Ok(mcp_finish(tx, account, request, value)?)
+        }
+        Err(ResolveDifferencesError::Writer(failure)) => Err(super::McpError::Writer(failure)),
         Err(error) => Ok(request.failure(&error.to_string())),
     }
 }
@@ -581,7 +585,7 @@ pub(super) fn mcp_add_checklist_items(
     tx: &Transaction<'_>,
     account: &str,
     request: &Request,
-) -> anyhow::Result<Value> {
+) -> Result<Value, super::McpError> {
     let items = request.params.get("items").and_then(Value::as_array);
     if !request.apply {
         if let Some(err) = mcp_brief_check(tx, account, request) {
@@ -604,8 +608,12 @@ pub(super) fn mcp_add_checklist_items(
         Err(detail) => return Ok(request.failure(detail)),
     };
     match add_checklist_items_tx(tx, account, build, &inputs) {
-        Ok(added) => mcp_finish(tx, account, request, serde_json::to_value(added)?),
-        Err(AddChecklistItemsError::Writer(WriterFailure::Internal(error))) => Err(error),
+        Ok(added) => {
+            let value =
+                serde_json::to_value(added).map_err(|e| WriterFailure::Internal(e.into()))?;
+            Ok(mcp_finish(tx, account, request, value)?)
+        }
+        Err(AddChecklistItemsError::Writer(failure)) => Err(super::McpError::Writer(failure)),
         Err(error) => Ok(request.failure(&error.to_string())),
     }
 }

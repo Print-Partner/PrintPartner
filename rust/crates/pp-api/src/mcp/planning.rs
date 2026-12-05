@@ -1,24 +1,31 @@
 //! Confirmation-gated Build inputs and planning brief updates on Rust storage.
-use super::{checkoff::CheckoffDomain, reads::as_int};
+use super::{
+    checkoff::CheckoffDomain,
+    reads::as_int,
+    write_result::{Code, Refusal, writer_failure},
+};
 use pp_services::mcp_domain::{ProposedAction, ToolInvocation};
-use pp_storage::build_graph::{BuildCommand, BuildOutcome, Failure, mcp::Request};
+use pp_storage::build_graph::mcp::{McpError, Request};
 const UNAVAILABLE: &str = "Build planning is unavailable";
 use serde_json::{Map, Value, json};
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::atomic::AtomicBool;
 pub(super) const TOOLS: [&str; 2] = ["add_addon", "propose_update_build_brief"];
 impl CheckoffDomain {
-    fn planning_execute(&self, request: Request) -> Result<anyhow::Result<BuildOutcome>, String> {
-        Ok(self.builds.execute(
+    fn planning_execute(
+        &self,
+        request: Request,
+    ) -> Result<std::result::Result<Value, McpError>, String> {
+        Ok(self.builds.execute_mcp(
             self.caller()?.into_credential(),
-            BuildCommand::Mcp(request),
-            Arc::new(AtomicBool::new(false)),
+            request,
+            &AtomicBool::new(false),
             self.wait,
         ))
     }
     pub(super) fn planning_run(&self, request: Request) -> Result<Value, String> {
         match self.planning_execute(request)? {
-            Ok(BuildOutcome::Mcp(value)) => Ok(value),
-            _ => Err(UNAVAILABLE.into()),
+            Ok(value) => Ok(value),
+            Err(McpError::TooManyLayers | McpError::Writer(_)) => Err(UNAVAILABLE.into()),
         }
     }
     pub(super) fn planning_propose(
@@ -112,17 +119,24 @@ impl CheckoffDomain {
             params,
             Some(action.to_json()),
         ))? {
-            Ok(BuildOutcome::Mcp(value)) => Ok(value),
-            // The writer may have committed before the reply was lost.
-            Err(error) if matches!(error.downcast_ref(), Some(Failure::OutcomeUnknown)) => {
-                Ok(json!({
-                    "ok": false,
-                    "outcome_unknown": true,
-                    "action_id": action.id,
-                    "detail": "The result of this action is unknown. Check the Build before proposing it again.",
-                }))
+            Ok(value) => Ok(value),
+            Err(McpError::TooManyLayers) => {
+                Ok(Refusal::new(Code::Unavailable, UNAVAILABLE).confirmation())
             }
-            _ => Err(UNAVAILABLE.into()),
+            // The writer may have committed before the reply was lost.
+            Err(McpError::Writer(ref failure)) => {
+                let refusal = writer_failure(failure);
+                if refusal.code == Code::OutcomeUnknown {
+                    Ok(json!({
+                        "ok": false,
+                        "outcome_unknown": true,
+                        "action_id": action.id,
+                        "detail": "The result of this action is unknown. Check the Build before proposing it again.",
+                    }))
+                } else {
+                    Ok(refusal.confirmation())
+                }
+            }
         }
     }
 }

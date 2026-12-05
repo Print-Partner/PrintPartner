@@ -506,6 +506,34 @@ pub fn shortfalls(
     })
 }
 
+/// Collapses Spoolman shortfalls into the shared workflow projection's
+/// [`super::workflow::Stock`]. Never claims zero shortfalls while any filament
+/// is unknown or when no filaments remain.
+pub fn workflow_stock(shortfalls: &FilamentShortfalls) -> super::workflow::Stock {
+    use super::workflow::Stock;
+    match shortfalls {
+        FilamentShortfalls::ModuleOff { .. } | FilamentShortfalls::NoAcceptedPlan { .. } => {
+            Stock::NotReady
+        }
+        FilamentShortfalls::Ready { filaments, .. } => {
+            let short = filaments
+                .iter()
+                .filter(|f| matches!(f.status, Sufficiency::Short { .. }))
+                .count() as u64;
+            let any_unknown = filaments
+                .iter()
+                .any(|f| matches!(f.status, Sufficiency::Unknown));
+            if short > 0 {
+                Stock::Ready { shortfalls: short }
+            } else if !filaments.is_empty() && !any_unknown {
+                Stock::Ready { shortfalls: 0 }
+            } else {
+                Stock::NotReady
+            }
+        }
+    }
+}
+
 fn module_off(reason: ModuleOffReason) -> FilamentShortfalls {
     FilamentShortfalls::ModuleOff {
         module: Module::Spoolman,

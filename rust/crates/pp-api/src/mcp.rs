@@ -694,17 +694,21 @@ impl ProductMcp {
     /// The Build's workflow read with the caller's key, or `None` when the
     /// read failed.
     async fn workflow(&self, id: PositiveId, presented: PresentedCredential) -> Option<Outcome> {
-        let Reads { workflow, wait, .. } = self.reads.clone();
-        let read = tokio::task::spawn_blocking(move || {
-            workflow.read(
-                presented.into_credential(),
-                Request::Build(Some(id)),
-                Arc::new(AtomicBool::new(false)),
-                wait,
-            )
-        })
-        .await;
-        read.ok()?.ok()
+        let Reads {
+            workflow,
+            wait,
+            farm,
+            ..
+        } = self.reads.clone();
+        crate::workflow::resolve_workflow(
+            workflow,
+            presented.into_credential(),
+            Request::Build(Some(id)),
+            wait,
+            farm.inventory,
+        )
+        .await?
+        .ok()
     }
 }
 

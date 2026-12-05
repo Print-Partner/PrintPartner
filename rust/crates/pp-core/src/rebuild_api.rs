@@ -472,8 +472,10 @@ fn read_router_with_updates(
             guard.accepted_reads_with_policy(policy)?,
             guard.build_history(policy)?,
             guard.build_planning(policy, source_reads(&guard, policy, None)?)?,
-            // No due-date field or Spoolman shortfall exists yet (slice 7,
-            // GRE-1100/GRE-1095; shortfall PR #1479), so their inputs are pending.
+            // HTTP and MCP workflow reads pass `SpoolmanInventory` via
+            // `with_stock` / `McpFarm.inventory` through `WorkflowClient::read_prepared`
+            // and `finish_prepared`; `PendingInputs` stays here for standalone
+            // unit callers of `WorkflowClient::read`.
             guard.build_workflow(policy, Arc::new(PendingInputs))?,
             (
                 guard.admin_files()?,
@@ -529,7 +531,12 @@ fn read_router_with_updates(
     let accepted = accepted_routes(config.clone(), accepted_client.clone(), slicer)?;
     let board = pp_api::builds::board::board_router(config.clone(), accepted_client.board());
     let planning = planning_router(config.clone(), planning_client.clone());
-    let workflow = workflow_router(config.clone(), workflow_client.clone());
+    let workflow = workflow_router(
+        config
+            .clone()
+            .with_stock(Arc::new(crate::spoolman::SpoolmanInventory::new()?)),
+        workflow_client.clone(),
+    );
     let events = events_router(config.clone(), events_client, StreamLimits::default());
     let checkoff = checkoff_routes(config.clone(), checkoff_client.clone(), settings.clone())?;
     let plates = plates_router(config.clone(), plates_client).merge(source_file_routes(

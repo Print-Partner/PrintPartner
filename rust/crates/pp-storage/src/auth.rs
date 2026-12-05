@@ -1077,7 +1077,7 @@ pub(crate) fn read_session_tenant(
     secret: &Secret,
     policy: AuthPolicy,
 ) -> Result<String> {
-    ensure!(session_sized(secret), "Authentication required");
+    ensure!(session_sized(secret), AuthFailure::SessionRequired);
     policy::tenant_for_authenticated_actor(
         tx,
         &actor(tx, &crypto::digest(secret.expose()))?,
@@ -1095,7 +1095,7 @@ pub(crate) fn read_key_tenant(
 ) -> Result<String> {
     ensure!(
         key_proves(tx, routed_tenant, secret)?,
-        "Authentication required"
+        AuthFailure::SessionRequired
     );
     Ok(routed_tenant.to_owned())
 }

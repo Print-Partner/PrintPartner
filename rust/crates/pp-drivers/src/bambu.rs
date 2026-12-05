@@ -17,7 +17,10 @@
 //! TLS handshake, so MQTT CONNECT and the access code never reach that peer.
 mod mqtt;
 
-use crate::moonraker_driver::js_trim;
+use crate::{
+    cancel::{CancelOutcome, CancelRefusal},
+    moonraker_driver::js_trim,
+};
 use pp_api_types::printer_status::{PrinterHostState as State, PrinterHostStatus as Status};
 use pp_net::outbound::HttpGuard;
 use rustls::{
@@ -418,6 +421,14 @@ pub struct Driver {
     status_timeout: Duration,
 }
 
+/// Status-only Bambu refusal for print cancellation.
+pub fn cancel_unsupported() -> CancelOutcome {
+    CancelOutcome::Refused(CancelRefusal::Unsupported(
+        "Bambu LAN printers are status-only; cancel on the printer or in Bambu Studio/Handy."
+            .into(),
+    ))
+}
+
 impl Driver {
     pub fn new(guard: HttpGuard, config: Config) -> Self {
         Self {
@@ -426,6 +437,11 @@ impl Driver {
             connect_timeout: CONNECT_TIMEOUT,
             status_timeout: STATUS_TIMEOUT,
         }
+    }
+
+    /// Bambu LAN printers are status-only and never send print control commands.
+    pub fn cancel_print(&self, _expected_filename: &str) -> CancelOutcome {
+        cancel_unsupported()
     }
 
     /// Shorter deadlines for tests; the connect deadline stays within the

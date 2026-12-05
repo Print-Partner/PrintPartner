@@ -11,10 +11,13 @@
 //! replies are bounded by the guard's 2 MiB limit, except directory listings,
 //! which allow 8 MiB as in Node. Downloads and snapshots stream; `object_list`
 //! reads only the first 64 KiB of a print file whose server ignores `Range`.
-use crate::digest;
-use crate::moonraker_driver::{
-    Camera, CameraView, StorageEntry, StorageListing, TestResult, UploadResult, UploadSource,
-    encode_uri_component, error_text, iso_time, js_trim, safe_storage_path,
+use crate::{
+    cancel::{self, CancelOutcome, CancelRefusal},
+    digest,
+    moonraker_driver::{
+        Camera, CameraView, StorageEntry, StorageListing, TestResult, UploadResult, UploadSource,
+        encode_uri_component, error_text, iso_time, js_trim, safe_storage_path,
+    },
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use pp_api_types::printer_status::{PrinterHostState as State, PrinterHostStatus as Status};
@@ -29,6 +32,7 @@ use url::Url;
 
 const PROBE: &str = "/api/v1/status";
 const READ_DEADLINE: Duration = Duration::from_secs(8);
+const CANCEL_DEADLINE: Duration = Duration::from_secs(15);
 const UPLOAD_DEADLINE: Duration = Duration::from_secs(120);
 const STORAGE_DEADLINE: Duration = Duration::from_secs(10);
 const LISTING_DEADLINE: Duration = Duration::from_secs(15);
@@ -746,6 +750,210 @@ impl Driver {
             outcome_unknown: false,
         }
     }
+
+    /// Cancel the active print only if PrusaLink still reports `Printing` or
+    /// `Paused` on `expected_filename`. Sends `DELETE /api/v1/job/{id}` at
+    /// most once after an initial Digest challenge and never retries after an
+    /// authenticated `DELETE`.
+    pub async fn cancel_print(&self, expected_filename: &str) -> CancelOutcome {
+        let expected = match cancel::expected_name(expected_filename) {
+            Ok(name) => name,
+            Err(outcome) => return outcome,
+        };
+        let status_reply = match self.get(PROBE).await {
+            Ok(reply) => reply,
+            Err(error) => {
+                return CancelOutcome::Refused(CancelRefusal::Offline(format!("{error:#}")));
+            }
+        };
+        if status_reply.status == 204 {
+            return CancelOutcome::Refused(CancelRefusal::NotPrinting { state: State::Idle });
+        }
+        if !ok(&status_reply) {
+            return CancelOutcome::Refused(CancelRefusal::Offline(format!(
+                "PrusaLink returned HTTP {}",
+                status_reply.status
+            )));
+        }
+        let status_body = match json(&status_reply.body) {
+            Ok(body) => body,
+            Err(error) => {
+                return CancelOutcome::Refused(CancelRefusal::Offline(format!("{error:#}")));
+            }
+        };
+        let status_state = prusalink_status_state(&status_body);
+        if let Err(outcome) = cancel::check_printing_state(&status_state) {
+            return outcome;
+        }
+        let job_reply = match self.get("/api/v1/job").await {
+            Ok(reply) => reply,
+            Err(error) => {
+                return CancelOutcome::Refused(CancelRefusal::Offline(format!("{error:#}")));
+            }
+        };
+        if job_reply.status == 204 {
+            return CancelOutcome::Refused(CancelRefusal::NotPrinting { state: State::Idle });
+        }
+        if !ok(&job_reply) {
+            return CancelOutcome::Refused(CancelRefusal::Offline(format!(
+                "PrusaLink returned HTTP {}",
+                job_reply.status
+            )));
+        }
+        let job_body = match json(&job_reply.body) {
+            Ok(body) => body,
+            Err(error) => {
+                return CancelOutcome::Refused(CancelRefusal::Offline(format!("{error:#}")));
+            }
+        };
+        let target = match parse_cancel_job(expected, status_state, &status_body, &job_body) {
+            Ok(target) => target,
+            Err(outcome) => return outcome,
+        };
+        let cancel_url = match self.url(&format!("/api/v1/job/{}", target.id)) {
+            Ok(url) => url,
+            Err(error) => {
+                return CancelOutcome::Refused(CancelRefusal::Offline(format!("{error:#}")));
+            }
+        };
+        let result = match self.delete_once(&cancel_url).await {
+            Ok(result) => result,
+            Err(outcome) => return outcome,
+        };
+        cancel::map_write_outcome(
+            "PrusaLink",
+            target.filename,
+            target.printed_seconds,
+            &[400, 401, 403, 404, 409, 422],
+            result,
+        )
+    }
+
+    async fn delete_once(
+        &self,
+        url: &Url,
+    ) -> std::result::Result<std::result::Result<HttpReply, PostError>, CancelOutcome> {
+        let offline = |error: anyhow::Error| {
+            CancelOutcome::Refused(CancelRefusal::Offline(format!("{error:#}")))
+        };
+        let challenge = if self.password.is_some() {
+            self.challenge(url)
+                .await
+                .map_err(|error| offline(anyhow!("{error}")))?
+        } else {
+            None
+        };
+        let authorization = challenge
+            .as_ref()
+            .map(|c| self.authorization("DELETE", url, c))
+            .transpose()
+            .map_err(offline)?;
+        let result = match &authorization {
+            Some(value) => {
+                self.guard
+                    .request(
+                        "DELETE",
+                        url.as_str(),
+                        &[("authorization", value.as_str())],
+                        None,
+                        CANCEL_DEADLINE,
+                    )
+                    .await
+            }
+            None => {
+                self.guard
+                    .request("DELETE", url.as_str(), &[], None, CANCEL_DEADLINE)
+                    .await
+            }
+        };
+        let Ok(reply) = result else {
+            return Ok(result);
+        };
+        // An initial unauthenticated 401 + Digest challenge may trigger at most
+        // one authenticated DELETE; never retry after an authenticated DELETE.
+        if authorization.is_none()
+            && self.password.is_some()
+            && let Some(retry) = Challenge::from_reply(&reply)
+        {
+            let value = self.authorization("DELETE", url, &retry).map_err(offline)?;
+            return Ok(self
+                .guard
+                .request(
+                    "DELETE",
+                    url.as_str(),
+                    &[("authorization", value.as_str())],
+                    None,
+                    CANCEL_DEADLINE,
+                )
+                .await);
+        }
+        Ok(Ok(reply))
+    }
+}
+
+struct CancelTarget {
+    id: u64,
+    filename: String,
+    printed_seconds: Option<u64>,
+}
+
+fn prusalink_status_state(status_body: &Map<String, Value>) -> State {
+    let raw_state = status_body
+        .get("printer")
+        .and_then(Value::as_object)
+        .and_then(|p| {
+            p.get("state")
+                .and_then(Value::as_str)
+                .or_else(|| p.get("status").and_then(Value::as_str))
+        });
+    map_state(raw_state.unwrap_or(""))
+}
+
+fn parse_cancel_job(
+    expected: &str,
+    status_state: State,
+    status_body: &Map<String, Value>,
+    job_body: &Map<String, Value>,
+) -> std::result::Result<CancelTarget, CancelOutcome> {
+    let state = job_body
+        .get("state")
+        .and_then(Value::as_str)
+        .map(map_state)
+        .unwrap_or(status_state);
+    cancel::check_printing_state(&state)?;
+    let Some(id) = job_body.get("id").and_then(Value::as_u64) else {
+        return Err(CancelOutcome::Refused(CancelRefusal::Rejected(
+            "PrusaLink job response is missing job id".into(),
+        )));
+    };
+    let status_job = status_body.get("job").and_then(Value::as_object);
+    let actual_filename = non_empty_file_name(job_body.get("file"))
+        .or_else(|| non_empty_file_name(status_job.and_then(|j| j.get("file"))));
+    let filename = cancel::check_expected_filename(expected, actual_filename)?;
+    let printed_seconds = seconds(
+        job_body
+            .get("time_printing")
+            .or_else(|| status_job.and_then(|j| j.get("time_printing"))),
+    )
+    .map(|v| v.round() as u64);
+    Ok(CancelTarget {
+        id,
+        filename,
+        printed_seconds,
+    })
+}
+
+fn non_empty_file_name(file: Option<&Value>) -> Option<String> {
+    let file = file?.as_object()?;
+    ["display_name", "name", "path"]
+        .iter()
+        .find_map(|key| {
+            file.get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_owned)
 }
 
 /// `url` if it is HTTP; HTTPS waits for GRE-359.

@@ -5,9 +5,186 @@ use super::{
 };
 use crate::manifest_text::{JsText, ManifestText};
 use serde_json::Value;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::hint::black_box;
+use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
+
+// Unicode 18.0 code point ranges unassigned in Node's ICU 78.3 (Unicode 17.0)
+// case tables (`manifest-case-node.jsonl`), per GRE-1936.
+const UNICODE_18_NEWLY_ASSIGNED: &[RangeInclusive<char>] = &[
+    '\u{558}'..='\u{558}',
+    '\u{58B}'..='\u{58C}',
+    '\u{5C8}'..='\u{5C9}',
+    '\u{B53}'..='\u{B54}',
+    '\u{1ADE}'..='\u{1ADF}',
+    '\u{1AEC}'..='\u{1AF0}',
+    '\u{208F}'..='\u{208F}',
+    '\u{209D}'..='\u{209F}',
+    '\u{A7DD}'..='\u{A7DD}',
+    '\u{A7E2}'..='\u{A7E2}',
+    '\u{AB6C}'..='\u{AB6D}',
+    '\u{107BB}'..='\u{107BF}',
+    '\u{10EC9}'..='\u{10ECF}',
+    '\u{10EF0}'..='\u{10EF9}',
+    '\u{11DF0}'..='\u{11DF0}',
+    '\u{1D127}'..='\u{1D128}',
+    '\u{1D25B}'..='\u{1D25C}',
+    '\u{1D6A6}'..='\u{1D6A6}',
+    '\u{1DF1F}'..='\u{1DF24}',
+    '\u{1DF2B}'..='\u{1DF7F}',
+    '\u{1DF90}'..='\u{1DF96}',
+    '\u{1DFCD}'..='\u{1DFFF}',
+];
+
+const _: () = {
+    assert!(UNICODE_18_NEWLY_ASSIGNED.len() == 22);
+    let mut index = 0;
+    while index < UNICODE_18_NEWLY_ASSIGNED.len() {
+        let range = &UNICODE_18_NEWLY_ASSIGNED[index];
+        assert!((*range.start() as u32) <= (*range.end() as u32));
+        if index > 0 {
+            let prev = &UNICODE_18_NEWLY_ASSIGNED[index - 1];
+            assert!((*prev.end() as u32) < (*range.start() as u32));
+        }
+        index += 1;
+    }
+};
+
+fn is_unicode_18_newly_assigned(c: char) -> bool {
+    UNICODE_18_NEWLY_ASSIGNED
+        .binary_search_by(|range| {
+            if c < *range.start() {
+                Ordering::Greater
+            } else if c > *range.end() {
+                Ordering::Less
+            } else {
+                Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
+fn is_permitted_unicode_18_case_mismatch(
+    unicode_version: (u8, u8, u8),
+    scalar: Option<char>,
+    node_absent: bool,
+) -> bool {
+    unicode_version >= (18, 0, 0) && node_absent && scalar.is_some_and(is_unicode_18_newly_assigned)
+}
+
+struct NodeCaseTables {
+    ignore_case: BTreeMap<u16, u16>,
+    lowercase: BTreeMap<u32, Vec<u16>>,
+}
+
+impl NodeCaseTables {
+    fn load() -> Result<Self, String> {
+        let mut raw = BTreeMap::<String, BTreeMap<u32, Value>>::new();
+        for row in include_str!("../../tests/fixtures/manifest-case-node.jsonl").lines() {
+            let (block, entries): (String, Vec<(u32, Value)>) =
+                serde_json::from_str(row).map_err(|err| err.to_string())?;
+            let (kind, _) = block
+                .split_once(' ')
+                .ok_or_else(|| format!("malformed block header: {block}"))?;
+            raw.entry(kind.to_owned()).or_default().extend(entries);
+        }
+        let raw_ignore_case = raw
+            .get("ignore-case")
+            .ok_or_else(|| String::from("missing ignore-case table"))?;
+        let mut ignore_case = BTreeMap::new();
+        for (&unit, value) in raw_ignore_case {
+            let unit = u16::try_from(unit).map_err(|err| err.to_string())?;
+            let raw_expected = value
+                .as_u64()
+                .ok_or_else(|| format!("non-integer ignore-case value for {unit:#x}"))?;
+            let expected = u16::try_from(raw_expected).map_err(|err| err.to_string())?;
+            ignore_case.insert(unit, expected);
+        }
+        let raw_lowercase = raw
+            .get("lowercase")
+            .ok_or_else(|| String::from("missing lowercase table"))?;
+        let mut lowercase = BTreeMap::new();
+        for (&scalar, value) in raw_lowercase {
+            let expected: Vec<u16> =
+                serde_json::from_value(value.clone()).map_err(|err| err.to_string())?;
+            lowercase.insert(scalar, expected);
+        }
+        Ok(Self {
+            ignore_case,
+            lowercase,
+        })
+    }
+}
+
+fn collect_node_case_mismatches(
+    tables: &NodeCaseTables,
+    unicode_version: (u8, u8, u8),
+    mut canonicalize: impl FnMut(u16) -> u16,
+    mut to_lowercase_utf16: impl FnMut(char) -> Vec<u16>,
+) -> Vec<String> {
+    let mut mismatches = Vec::new();
+    for range in UNICODE_18_NEWLY_ASSIGNED {
+        for scalar in range.clone() {
+            let code_point = u32::from(scalar);
+            if let Ok(unit) = u16::try_from(code_point)
+                && let Some(expected) = tables.ignore_case.get(&unit)
+            {
+                mismatches.push(format!(
+                    "fixture unexpectedly maps /i {unit:#06x} -> {expected:#06x}"
+                ));
+            }
+            if let Some(expected) = tables.lowercase.get(&code_point) {
+                mismatches.push(format!(
+                    "fixture unexpectedly maps toLowerCase {code_point:#x} -> {expected:x?}"
+                ));
+            }
+        }
+    }
+    // A non-unicode /i RegExp matches two units when they canonicalize equally;
+    // Node pins each unit to the smallest unit in its class.
+    let mut smallest = BTreeMap::new();
+    for unit in 0..=u16::MAX {
+        smallest.entry(canonicalize(unit)).or_insert(unit);
+    }
+    for unit in 0..=u16::MAX {
+        let node_entry = tables.ignore_case.get(&unit).copied();
+        let expected = node_entry.unwrap_or(unit);
+        let actual = smallest[&canonicalize(unit)];
+        if actual != expected
+            && !is_permitted_unicode_18_case_mismatch(
+                unicode_version,
+                char::from_u32(u32::from(unit)),
+                node_entry.is_none(),
+            )
+        {
+            mismatches.push(format!(
+                "/i {unit:#06x}: Node {expected:#06x}, Rust {actual:#06x}"
+            ));
+        }
+    }
+    for scalar in (0..=0x10_ffff).filter_map(char::from_u32) {
+        let code_point = u32::from(scalar);
+        let node_entry = tables.lowercase.get(&code_point);
+        let expected: Vec<u16> = node_entry
+            .cloned()
+            .unwrap_or_else(|| scalar.encode_utf16(&mut [0; 2]).to_vec());
+        let actual = to_lowercase_utf16(scalar);
+        if actual != expected
+            && !is_permitted_unicode_18_case_mismatch(
+                unicode_version,
+                Some(scalar),
+                node_entry.is_none(),
+            )
+        {
+            mismatches.push(format!(
+                "toLowerCase {code_point:#x}: Node {expected:x?}, Rust {actual:x?}"
+            ));
+        }
+    }
+    mismatches
+}
 
 #[test]
 fn builder_globs_match_node_differential_corpus() {
@@ -30,52 +207,149 @@ fn builder_globs_match_node_differential_corpus() {
 
 #[test]
 fn builder_glob_case_mappings_match_node_tables() {
-    let mut tables = BTreeMap::<_, BTreeMap<u32, Value>>::new();
-    for row in include_str!("../../tests/fixtures/manifest-case-node.jsonl").lines() {
-        let (block, entries): (String, Vec<_>) = serde_json::from_str(row).unwrap();
-        let (kind, _) = block.split_once(' ').unwrap();
-        tables.entry(kind.to_owned()).or_default().extend(entries);
-    }
-    // A non-unicode /i RegExp matches two units when they canonicalize equally;
-    // Node pins each unit to the smallest unit in its class.
-    let mut smallest = BTreeMap::new();
-    for unit in 0..=u16::MAX {
-        smallest
-            .entry(canonicalize_regex_unit(unit))
-            .or_insert(unit);
-    }
-    let mut mismatches = Vec::new();
-    for unit in 0..=u16::MAX {
-        let expected = tables["ignore-case"]
-            .get(&u32::from(unit))
-            .map_or(unit, |value| {
-                u16::try_from(value.as_u64().unwrap()).unwrap()
-            });
-        let actual = smallest[&canonicalize_regex_unit(unit)];
-        if actual != expected {
-            mismatches.push(format!(
-                "/i {unit:#06x}: Node {expected:#06x}, Rust {actual:#06x}"
-            ));
-        }
-    }
+    let tables = NodeCaseTables::load().unwrap();
+    let mismatches = collect_node_case_mismatches(
+        &tables,
+        char::UNICODE_VERSION,
+        canonicalize_regex_unit,
+        |scalar| {
+            scalar
+                .to_lowercase()
+                .collect::<String>()
+                .encode_utf16()
+                .collect()
+        },
+    );
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn unicode_18_newly_assigned_exemptions_are_version_and_range_bounded() {
+    let mut matched = 0usize;
     for scalar in (0..=0x10_ffff).filter_map(char::from_u32) {
-        let expected: Vec<u16> = tables["lowercase"].get(&u32::from(scalar)).map_or_else(
-            || scalar.encode_utf16(&mut [0; 2]).to_vec(),
-            |value| serde_json::from_value(value.clone()).unwrap(),
+        let expected = UNICODE_18_NEWLY_ASSIGNED
+            .iter()
+            .any(|range| range.contains(&scalar));
+        assert_eq!(
+            is_unicode_18_newly_assigned(scalar),
+            expected,
+            "binary search disagreed at U+{:04X}",
+            u32::from(scalar)
         );
-        let actual: Vec<u16> = scalar
+        matched += usize::from(expected);
+    }
+    assert_eq!(matched, 199);
+    assert!(!is_unicode_18_newly_assigned('\u{557}'));
+    assert!(is_unicode_18_newly_assigned('\u{558}'));
+    assert!(!is_unicode_18_newly_assigned('\u{559}'));
+    assert!(!is_unicode_18_newly_assigned('\u{A7DC}'));
+    assert!(is_unicode_18_newly_assigned('\u{A7DD}'));
+    assert!(is_unicode_18_newly_assigned('\u{1DFFF}'));
+    assert!(!is_unicode_18_newly_assigned('\u{1E000}'));
+
+    assert!(!is_permitted_unicode_18_case_mismatch(
+        (17, 0, 0),
+        Some('\u{A7DD}'),
+        true
+    ));
+    assert!(!is_permitted_unicode_18_case_mismatch(
+        (17, 9, 9),
+        Some('\u{A7DD}'),
+        true
+    ));
+    assert!(is_permitted_unicode_18_case_mismatch(
+        (18, 0, 0),
+        Some('\u{A7DD}'),
+        true
+    ));
+    assert!(!is_permitted_unicode_18_case_mismatch(
+        (18, 0, 0),
+        Some('\u{A7DD}'),
+        false
+    ));
+    assert!(!is_permitted_unicode_18_case_mismatch(
+        (18, 0, 0),
+        None,
+        true
+    ));
+    assert!(!is_permitted_unicode_18_case_mismatch(
+        (18, 0, 0),
+        Some('\u{0277}'),
+        true
+    ));
+
+    let tables = NodeCaseTables::load().unwrap();
+    let u18_canonicalize = |unit: u16| match unit {
+        0x0277 => 0xA7DD,
+        0x027C => 0xA7E2,
+        0xAB4B => 0xAB6C,
+        0xAB4C => 0xAB6D,
+        other => canonicalize_regex_unit(other),
+    };
+    let u18_lowercase = |scalar: char| match scalar {
+        '\u{A7DD}' => vec![0x0277],
+        '\u{A7E2}' => vec![0x027C],
+        '\u{AB6C}' => vec![0xAB4B],
+        '\u{AB6D}' => vec![0xAB4C],
+        other => other
             .to_lowercase()
             .collect::<String>()
             .encode_utf16()
-            .collect();
-        if actual != expected {
-            mismatches.push(format!(
-                "toLowerCase {:#x}: Node {expected:x?}, Rust {actual:x?}",
-                u32::from(scalar)
-            ));
-        }
-    }
-    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+            .collect(),
+    };
+
+    let mismatches_on_17 =
+        collect_node_case_mismatches(&tables, (17, 0, 0), u18_canonicalize, u18_lowercase);
+    assert_eq!(
+        mismatches_on_17,
+        vec![
+            "/i 0xa7dd: Node 0xa7dd, Rust 0x0277",
+            "/i 0xa7e2: Node 0xa7e2, Rust 0x027c",
+            "/i 0xab6c: Node 0xab6c, Rust 0xab4b",
+            "/i 0xab6d: Node 0xab6d, Rust 0xab4c",
+            "toLowerCase 0xa7dd: Node [a7dd], Rust [277]",
+            "toLowerCase 0xa7e2: Node [a7e2], Rust [27c]",
+            "toLowerCase 0xab6c: Node [ab6c], Rust [ab4b]",
+            "toLowerCase 0xab6d: Node [ab6d], Rust [ab4c]",
+        ]
+    );
+
+    let mismatches_on_18 =
+        collect_node_case_mismatches(&tables, (18, 0, 0), u18_canonicalize, u18_lowercase);
+    assert!(
+        mismatches_on_18.is_empty(),
+        "{}",
+        mismatches_on_18.join("\n")
+    );
+
+    let extra_drift = collect_node_case_mismatches(
+        &tables,
+        (18, 0, 0),
+        |unit| {
+            if unit == 0x0041 {
+                0x0042
+            } else {
+                u18_canonicalize(unit)
+            }
+        },
+        |scalar| {
+            if scalar == 'A' {
+                vec![0x007a]
+            } else {
+                u18_lowercase(scalar)
+            }
+        },
+    );
+    assert!(
+        extra_drift.iter().any(|msg| msg.starts_with("/i 0x0061:")),
+        "{extra_drift:?}"
+    );
+    assert!(
+        extra_drift
+            .iter()
+            .any(|msg| msg.starts_with("toLowerCase 0x41:")),
+        "{extra_drift:?}"
+    );
 }
 
 #[test]

@@ -75,6 +75,7 @@ pub fn exports_router_with_slicer(
         routes = routes.merge(
             Router::new()
                 .route("/slicer-instances", get(slicer::picker))
+                .route("/slicer-instances/discovery", get(slicer::discovery))
                 .route(
                     "/plans/{id}/exports/slicer-handoff",
                     post(slicer::deliver).layer(DefaultBodyLimit::max(4096)),

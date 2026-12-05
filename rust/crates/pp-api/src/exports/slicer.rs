@@ -31,10 +31,10 @@ fn local_session(extensions: &Extensions) -> Result<Credential, &'static str> {
     }
 }
 
-pub(super) async fn picker(
-    State(app): State<App>,
-    Extension(adapter): Extension<Arc<dyn Handoff>>,
+async fn local_slicer_read<T: serde::Serialize + Send + 'static>(
+    app: App,
     extensions: Extensions,
+    read: impl FnOnce() -> T + Send + 'static,
 ) -> Response {
     let credential = match local_session(&extensions) {
         Ok(credential) => credential,
@@ -44,14 +44,30 @@ pub(super) async fn picker(
         .gate
         .blocking(move |cancelled, wait| {
             app.client.read(credential, &[], &cancelled, wait)?;
-            Ok(adapter.picker())
+            Ok(read())
         })
         .await
     {
-        Ok(Ok(picker)) => no_store(picker),
+        Ok(Ok(value)) => no_store(value),
         Ok(Err(error)) => read_error(&error),
         Err(_) => problem::refused(&managed::Failure::Encode),
     }
+}
+
+pub(super) async fn picker(
+    State(app): State<App>,
+    Extension(adapter): Extension<Arc<dyn Handoff>>,
+    extensions: Extensions,
+) -> Response {
+    local_slicer_read(app, extensions, move || adapter.picker()).await
+}
+
+pub(super) async fn discovery(
+    State(app): State<App>,
+    Extension(adapter): Extension<Arc<dyn Handoff>>,
+    extensions: Extensions,
+) -> Response {
+    local_slicer_read(app, extensions, move || adapter.discover_native()).await
 }
 
 #[derive(Deserialize)]

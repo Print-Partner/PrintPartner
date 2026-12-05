@@ -104,7 +104,7 @@ function checkNodeLanes(workflow, file, names, code = 'WEB', condition, major = 
     const steps = Array.isArray(job?.steps) ? job.steps : [];
     const setups = steps.filter(step => mapping(step) && typeof step.uses === 'string'
       && step.uses.split('@')[0].toLowerCase() === 'actions/setup-node');
-    const selectedUi = code === 'WEB' && name === 'ui'
+    const selectedUi = code === 'WEB' && (name === 'ui' || name === 'ui-package')
       && JSON.stringify(job?.needs) === '["changes"]'
       && job?.if === `(${draftGuard}) && (!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ui != 'false'))`;
     if (!mapping(job) || ['strategy', 'continue-on-error'].some(key => Object.hasOwn(job, key))
@@ -256,7 +256,7 @@ function checkWorkflow(file, source = readFileSync(file, 'utf8')) {
     if (!new RegExp(`^${name}\\.ya?ml$`, 'i').test(basename(file))) continue;
     checkDesktopNodeSetups(workflow, file, lanes);
   }
-  if (/^web-ci\.ya?ml$/.test(basename(file))) checkNodeLanes(workflow, file, ['ui'], 'WEB', undefined, 24);
+  if (/^web-ci\.ya?ml$/.test(basename(file))) checkNodeLanes(workflow, file, ['ui', 'ui-package'], 'WEB', undefined, 24);
   if (/^integration-smoke\.ya?ml$/i.test(basename(file))) checkNodeLanes(workflow, file, ['postgres'], 'INTEGRATION', "github.event_name != 'workflow_dispatch' || inputs.postgres");
   const seen = new Set();
   for (const [name, job] of Object.entries(workflow.jobs)) {

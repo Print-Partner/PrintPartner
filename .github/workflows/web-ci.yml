@@ -86,6 +86,54 @@ jobs:
           npm run test --workspace @print-partner/ui
           npm run build --workspace @print-partner/ui
 
+  ui-package:
+    name: ui-package
+    needs: [changes]
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ui != 'false'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Require successful input selection
+        working-directory: .
+        env:
+          SELECTOR_RESULT: ${{ needs.changes.result }}
+        run: test "$SELECTOR_RESULT" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install WebKitGTK and virtual display
+        uses: ./.github/actions/linux-gui-deps
+        with:
+          packages: python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 xvfb xauth dbus-x11 libgl1-mesa-dri
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.21.0"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Verify pinned Node version
+        run: test "$(node --version)" = "v24.21.0"
+      - name: Install dependencies
+        run: npm ci
+      - name: Verify rust-client and knip
+        env:
+          PLAYWRIGHT_CHROMIUM_EXECUTABLE: /usr/bin/google-chrome
+        run: |
+          npm run typecheck -w @print-partner/rust-client
+          npm test -w @print-partner/rust-client
+          npm run lint:dead
+      - name: Typecheck, lint, test, build and browser-check @print-partner/ui
+        env:
+          PLAYWRIGHT_CHROMIUM_EXECUTABLE: /usr/bin/google-chrome
+        run: |
+          npm run typecheck --workspace @print-partner/ui
+          npm run lint --workspace @print-partner/ui
+          npm run test --workspace @print-partner/ui
+          npm run build --workspace @print-partner/ui
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner/ui
+
   ci-pins:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest

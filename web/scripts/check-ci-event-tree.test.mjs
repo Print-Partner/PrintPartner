@@ -246,13 +246,61 @@ test('replacement UI job lints, tests and builds the UI package', () => {
   assert.doesNotMatch(run, /@print-partner\/web/);
 });
 
+test('replacement UI package job checks rust-client, knip, and @print-partner/ui including test:browser on merge_group', t => {
+  assert.ok(webCI.on.merge_group?.types?.includes('checks_requested'));
+  const directory = mkdtempSync(join(tmpdir(), 'web-ci-merge-group-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const output = join(directory, 'github-output');
+  const summary = join(directory, 'github-summary');
+  writeFileSync(output, '');
+  writeFileSync(summary, '');
+  const filter = spawnSync('python3', [join(root, 'scripts/ci-path-filter.py'), 'ui'], {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      EVENT_NAME: 'merge_group',
+      GITHUB_OUTPUT: output,
+      GITHUB_STEP_SUMMARY: summary,
+    },
+  });
+  assert.equal(filter.status, 0, filter.stderr);
+  assert.match(readFileSync(output, 'utf8'), /^relevant=true$/m);
+
+  const job = webCI.jobs['ui-package'];
+  assert.deepEqual(job.needs, ['changes']);
+  assert.match(job.if, /needs\.changes\.outputs\.ui != 'false'/);
+  const guiDeps = job.steps.find(step => step.uses === './.github/actions/linux-gui-deps');
+  assert.ok(guiDeps);
+  assert.match(guiDeps.with.packages, /\bpython3-gi\b/);
+  assert.match(guiDeps.with.packages, /\bgir1\.2-gtk-3\.0\b/);
+  assert.match(guiDeps.with.packages, /\bgir1\.2-webkit2-4\.1\b/);
+  assert.match(guiDeps.with.packages, /\bxvfb\b/);
+  const setupNodeStep = job.steps.find(step => step.uses?.startsWith('actions/setup-node@'));
+  assert.equal(setupNodeStep?.with?.['node-version'], '24.21.0');
+
+  const verifyStep = job.steps.find(step => step.name === 'Verify rust-client and knip');
+  assert.equal(verifyStep?.env?.PLAYWRIGHT_CHROMIUM_EXECUTABLE, '/usr/bin/google-chrome');
+  assert.match(verifyStep.run, /npm run typecheck -w @print-partner\/rust-client/);
+  assert.match(verifyStep.run, /npm test -w @print-partner\/rust-client/);
+  assert.match(verifyStep.run, /npm run lint:dead/);
+
+  const uiStep = job.steps.find(step => step.name === 'Typecheck, lint, test, build and browser-check @print-partner/ui');
+  assert.equal(uiStep?.env?.PLAYWRIGHT_CHROMIUM_EXECUTABLE, '/usr/bin/google-chrome');
+  assert.match(uiStep.run, /npm run typecheck --workspace @print-partner\/ui/);
+  assert.match(uiStep.run, /npm run lint --workspace @print-partner\/ui/);
+  assert.match(uiStep.run, /npm run test --workspace @print-partner\/ui/);
+  assert.match(uiStep.run, /npm run build --workspace @print-partner\/ui/);
+  assert.match(uiStep.run, /dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner\/ui/);
+});
+
 test('Release grants its reusable Web CI caller permission to read workflow state', () => {
   const release = YAML.parse(readFileSync(join(root, '.github/workflows/release.yml'), 'utf8'));
   assert.equal(release.jobs.quality.uses, './.github/workflows/web-ci.yml');
   assert.equal(release.jobs.quality.permissions.actions, 'read');
 });
 
-for (const lane of ['ui']) {
+for (const lane of ['ui', 'ui-package']) {
   test(`event tree rejects floating Web CI ${lane} Node despite repaired checkout`, t => {
     const f = fixture(t, directory => {
       const workflow = JSON.parse(JSON.stringify(webCI));

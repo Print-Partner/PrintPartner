@@ -53,9 +53,9 @@ const slicerDeliverySchema = z.object({
 });
 
 export type ManagedPlate = z.output<typeof managedPlateSchema>;
-export type ManagedPlateWorkspace = z.output<typeof plateWorkspaceSchema>;
+type ManagedPlateWorkspace = z.output<typeof plateWorkspaceSchema>;
 export type ReadyPlateWorkspace = Extract<ManagedPlateWorkspace, { kind: "ready" }>;
-export type SlicerInstance = z.output<typeof slicerInstanceSchema>;
+type SlicerInstance = z.output<typeof slicerInstanceSchema>;
 export type SlicerPicker = z.output<typeof slicerPickerSchema>;
 export type SlicerHandoffRequest = z.input<typeof slicerHandoffRequestSchema>;
 export type SlicerDelivery = z.output<typeof slicerDeliverySchema>;

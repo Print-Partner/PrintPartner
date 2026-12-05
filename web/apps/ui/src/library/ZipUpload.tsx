@@ -39,7 +39,7 @@ export function importWarnings(result: unknown): string[] {
  * Posts one ZIP. The answer is checked against `uploadSourceZip`. A refusal or a lost
  * answer throws, and this function does not try again.
  */
-export async function uploadSourceZip(sourceId: number, file: File): Promise<{ job_id: string }> {
+async function uploadSourceZip(sourceId: number, file: File): Promise<{ job_id: string }> {
   const path = routePath("uploadSourceZip", { id: sourceId });
   const form = new FormData();
   form.append("file", file, file.name);

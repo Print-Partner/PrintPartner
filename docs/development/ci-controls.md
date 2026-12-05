@@ -71,7 +71,7 @@ assertion, read-only permissions and unconditional audit command are checked by
 `test_merge_group_workflows.py`.
 
 `checkNodeLanes` permits only the exact `needs: [changes]` and `ui` output
-condition for the `ui` job. `job_runs()` understands that condition, including
+condition for the `ui` and `ui-package` jobs. `job_runs()` understands that condition, including
 the Linux event clause. Merge groups select `ui` without reading the diff.
 Chad reviews and merges CI-control changes.
 

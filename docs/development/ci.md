@@ -4,7 +4,7 @@ A pull request, a push to `main`, and a merge group run four parts (GRE-1649):
 
 1. `actionlint` and `zizmor` in `.github/workflows/actionlint.yml`, unchanged.
 2. `rust (linux)` in `.github/workflows/rust-cross-os.yml`: `cargo fmt`, `cargo clippy -D warnings`, and `cargo nextest run` on the default build. After GRE-1646 that default is the Rust-only build. The commands do not pass `--features desktop_rebuild` or `--no-default-features`. On `ubuntu-latest` (GRE-1664, rebalanced in GRE-1892) nextest runs as six `hash` partitions, and fmt plus clippy run on a separate part. The required check is the aggregate, still named `rust (linux)`.
-3. `ui` in `.github/workflows/web-ci.yml`: replacement UI lint, UI and generated Rust client tests, and a build of the replacement UI. The same workflow runs `release-audit` on every ready PR, push and merge group.
+3. `ui` in `.github/workflows/web-ci.yml`: replacement UI lint, UI and generated Rust client tests, and a build of the replacement UI. The same workflow runs `ui-package` (non-required until A11; Node 24.21.0 with Chromium and WebKitGTK, `@print-partner/rust-client` `typecheck` and `test`, `knip`, and `@print-partner/ui` `typecheck`, `lint`, `test`, `build`, and `test:browser`), `ci-pins`, and `release-audit` on every ready PR, push and merge group.
 4. `rust image` and `rust image (arm64)` in `.github/workflows/rust-image.yml`: build `Dockerfile.rust` and run `scripts/docker-rust-smoke.py`, which includes sign-in, when image inputs change on a pull request (and on every push to `main` and merge group). `rust image` runs on `ubuntu-latest` (amd64) and `rust image (arm64)` on the native `ubuntu-24.04-arm` runner, so each architecture is built and run on its own hardware (GRE-1295).
 
 The general Linux Rust job runs `npm --prefix web run build` and `rust/scripts/build-desktop-manifest.py` to generate the compile input that `pp-compat` embeds. Node parity and the legacy desktop smoke and packaging workflows remain dispatch-only. For desktop pull requests, see [Linux desktop check](#linux-desktop-check).
@@ -77,15 +77,16 @@ For the hosted result, check that `changes` logged `desktop-linux inputs changed
 ## Web job selection
 
 `web-ci.yml` starts on every PR, pushes to `main` and `master`, merge groups,
-manual dispatch and reusable-workflow calls. Its jobs are `release-audit` and
-`ui`. There is no `web`, `web-build`, `sidecar` or Node `docker` job. The Rust
+manual dispatch and reusable-workflow calls. Its jobs are `release-audit`,
+`ci-pins`, `ui` (required until A11), and `ui-package` (non-required until A11).
+There is no `web`, `web-build`, `sidecar` or Node `docker` job. The Rust
 image is `.github/workflows/rust-image.yml`, not this file.
 
-The `changes` job runs `ci-path-filter.py ui`. The `ui` job needs that output.
+The `changes` job runs `ci-path-filter.py ui`. Both `ui` and `ui-package` need that output.
 The job fails if the selector fails, and runs the full UI checks if the diff is unknown. Draft PRs skip
 before runner allocation. The `ui` kind covers `web/apps/ui/`, `web/test/`, shared packages
 including `rust-client`, web scripts and configuration, fixtures, manifests,
-scripts (other than the non-build governance, sync and evidence scripts) and CI inputs. The job runs on Node 24.21.0:
+scripts (other than the non-build governance, sync and evidence scripts) and CI inputs. Both `ui` and `ui-package` run on Node 24.21.0:
 
 ```sh
 npm ci
@@ -95,8 +96,15 @@ npm run test --workspace @print-partner/ui
 npm run build --workspace @print-partner/ui
 ```
 
-`npm run build` for `@print-partner/ui` typechecks and runs Vite. The local
-`ui-package` step of `just ci` also runs `test:browser`.
+`npm run build` for `@print-partner/ui` typechecks and runs Vite. The hosted
+`ui-package` job installs WebKitGTK (`python3-gi`, `gir1.2-gtk-3.0`,
+`gir1.2-webkit2-4.1`, `xvfb`, `xauth`, `dbus-x11`, `libgl1-mesa-dri`) through
+`./.github/actions/linux-gui-deps`, sets `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/usr/bin/google-chrome`,
+runs `npm run typecheck -w @print-partner/rust-client`,
+`npm test -w @print-partner/rust-client` (`client.mjs --verify`), and
+`npm run lint:dead` (`knip`), then runs `typecheck`, `lint`, `test`, `build`,
+and `dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner/ui`.
+The local `ui-package` step of `just ci` runs `@print-partner/ui` `lint`, `test`, `build`, and `test:browser`.
 
 The `web` kind remains in `scripts/ci-path-filter.py` so its tests stay, and no
 job calls it. It covers non-Markdown files under `web/`, `scripts/`, `fixtures/`,
@@ -415,7 +423,7 @@ If `sccache` is on `PATH`, or at `/opt/agent-fleet/bin/sccache`, both the full a
 | `fmt` | Step 4 of the OS jobs, with the Linux `--workspace` scope | `rust (linux)` (required) |
 | `rust-deps` | Scanner negative controls and `cargo machete rust`, pinned to 0.9.2 | `cargo-machete` in `rust-deps-weekly.yml` |
 | `web-assets` | Desktop web build and `rust/bundle-manifest.json` | `rust (linux)` (required) |
-| `ui-package` | `lint`, `test`, `build` and `test:browser` for `@print-partner/ui`, on Node 24.21.0. Vitest fails the step when it finds no tests. `test:browser` exits 77 for a missing browser engine, which the step reports as SKIP. | `ui` in `web-ci.yml` for lint, tests and build |
+| `ui-package` | `lint`, `test`, `build` and `test:browser` for `@print-partner/ui`, on Node 24.21.0. Vitest fails the step when it finds no tests. `test:browser` exits 77 for a missing browser engine, which the step reports as SKIP. | `ui-package` (and `ui` for lint, tests and build) in `web-ci.yml` |
 | `workaround-ratchet` | `scripts/workaround-ratchet.mjs` and its tests, which cap `TODO`, `eslint-disable` and Rust `#[allow]` markers, on Node 22.23.3. It runs after `web-assets`, which installs its parser. | None. Local only. |
 | `duplication` | jscpd negative controls and the five-area duplicated-token baseline, on Node 22.23.3 | None. Local only; there is no hosted duplication job. |
 | `clippy`, `nextest` | Clippy and nextest on the default build, with the Linux `--workspace` scope | `rust (linux)` (required) |
@@ -568,7 +576,7 @@ failure, then 77, then 0. The step declares 77 as its
 `skip_status`, so the summary shows `SKIP ui-package` and `--fail-on-skip`
 fails.
 
-The hosted `ui` job runs the package lint, tests and build on Node 24.21.0, and `npm test -w @print-partner/rust-client`. The local `ui-package` step also runs the browser suite. The root `npm test` and `npm run build` scripts still list the old workspaces by name, so they do not run this package. Pull-request CI does not run those root scripts.
+The hosted `ui` job (required until A11) runs the package lint, tests and build on Node 24.21.0, and `npm test -w @print-partner/rust-client`. The hosted `ui-package` job (non-required until A11) runs on Node 24.21.0 with Chromium (`/usr/bin/google-chrome` via `PLAYWRIGHT_CHROMIUM_EXECUTABLE`) and WebKitGTK (installed via `./.github/actions/linux-gui-deps`), runs `npm run typecheck -w @print-partner/rust-client`, `npm test -w @print-partner/rust-client` (`--verify`), and `npm run lint:dead` (`knip`), and runs `@print-partner/ui` `typecheck`, `lint`, `test`, `build`, and `test:browser` under `dbus-run-session -- xvfb-run`; an exit 77 from `test:browser` fails the hosted job rather than skipping. The root `npm test` and `npm run build` scripts still list the old workspaces by name, so they do not run this package. Pull-request CI does not run those root scripts.
 
 The desktop does not ship `apps/ui`, so `rust/bundle-manifest.json` does not
 measure it. You can run these commands after building the manifest; Vitest's
@@ -847,7 +855,7 @@ determine whether a disappeared queue entry merged; the canceller uses PR state.
 `pages.yml` keeps `cancel-in-progress: false`, because cancelling a Pages deploy
 can leave the site half-published, and `release.yml` runs only on tags.
 
-The `ui` job times out at 20 minutes. Each Linux part times out at 45 minutes, and the `rust (linux)` aggregate times out at 5. `rust image` times out at 45 minutes and `rust image (arm64)` at 60. The nightly build times out at 90 minutes.
+The `ui` job times out at 20 minutes, and `ui-package` times out at 15 minutes. Each Linux part times out at 45 minutes, and the `rust (linux)` aggregate times out at 5. `rust image` times out at 45 minutes and `rust image (arm64)` at 60. The nightly build times out at 90 minutes.
 
 ## Daily loop
 
@@ -877,7 +885,7 @@ GitHub's merge queue is available because the repository belongs to the Print-Pa
 | `release-audit` | `web-ci.yml` | Audits public release inputs on the combined commit. |
 | `rust image` | `rust-image.yml` | Builds the amd64 Rust-only image and smoke-tests sign-in and the replacement UI. |
 
-`rust image (arm64)` also runs in the queue and reports separately as an advisory check. Use the labelled [Daily loop](#daily-loop) run for changes that cross the cutover workflow.
+`ui-package` (`web-ci.yml`, non-required until A11) and `rust image (arm64)` also run in the queue and report separately as advisory checks. Use the labelled [Daily loop](#daily-loop) run for changes that cross the cutover workflow.
 
 GRE-1466 (2026-11-12) kept merge groups to fmt and clippy because two measured groups took 47 and 49 minutes. GRE-1649 puts nextest back on the merge group. GRE-1664 splits that hosted nextest into four hash partitions so a warm pull request finishes in under 20 minutes. The commands are still one default-feature pass.
 

@@ -432,7 +432,12 @@ pub(super) fn is_replacement_client_path(path: &str) -> bool {
     !path.split('/').any(|segment| segment.contains('.'))
         && (matches!(
             path,
-            "/" | "/settings" | "/login" | "/setup" | "/forgot-password" | "/reset-password"
+            "/" | "/first-run"
+                | "/settings"
+                | "/login"
+                | "/setup"
+                | "/forgot-password"
+                | "/reset-password"
         ) || ["/today", "/builds", "/farm", "/library", "/states", "/type"]
             .iter()
             .any(|prefix| {

@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 mod convert;
 mod copy;
+mod rebase;
 
 fn node_folder() -> Installation {
     let installation = Installation::create(Fixture::NodeSchema34).unwrap();

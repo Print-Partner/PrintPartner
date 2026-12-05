@@ -1,5 +1,6 @@
 #[cfg(feature = "desktop_rebuild")]
 mod checklist;
+mod claims;
 mod filename;
 #[cfg(feature = "desktop_rebuild")]
 pub mod kit_bundle;
@@ -7,33 +8,9 @@ mod model;
 #[cfg(feature = "desktop_rebuild")]
 mod rebuild;
 #[cfg(not(feature = "desktop_rebuild"))]
-mod rebuild {
-    use super::JobRecord;
-    use anyhow::Result;
-    use rusqlite::Transaction;
-
-    pub(super) const PRUNE_HOLD: &str = "";
-
-    pub(super) fn halt_sync_on_recovery(
-        _tx: &Transaction<'_>,
-        job: JobRecord,
-        _detail: Option<&'static str>,
-    ) -> Result<Option<JobRecord>> {
-        Ok(Some(job))
-    }
-
-    pub(super) fn after_attempt_recovered(
-        _tx: &Transaction<'_>,
-        _job: &JobRecord,
-        _restart: bool,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    pub(super) fn settle_ended_uploads(_tx: &Transaction<'_>) -> Result<()> {
-        Ok(())
-    }
-}
+mod rebuild_off;
+#[cfg(not(feature = "desktop_rebuild"))]
+use rebuild_off as rebuild;
 mod recovery;
 #[cfg(feature = "desktop_rebuild")]
 mod results;
@@ -44,6 +21,8 @@ use crate::{
     auth::{self, AuthPolicy, Secret},
 };
 use anyhow::{Result, anyhow, ensure};
+use claims::*;
+pub(crate) use claims::{claimed_job, claimed_source, source_reserved};
 pub use filename::*;
 pub use model::*;
 #[cfg(feature = "desktop_rebuild")]
@@ -312,7 +291,7 @@ pub enum Outcome {
 enum TransactionDecision {
     Outcome(Outcome),
     #[cfg(feature = "desktop_rebuild")]
-    Claimed(ClaimPlan),
+    Claimed(rebuild::ClaimPlan),
     #[cfg(feature = "desktop_rebuild")]
     LocalScanCompleted(crate::source_scan::PendingLocalCompletion),
     #[cfg(feature = "desktop_rebuild")]
@@ -1856,7 +1835,9 @@ pub(crate) fn execute(
             TransactionDecision::Outcome(outcome)
         }
         #[cfg(not(feature = "desktop_rebuild"))]
-        Command::Claim { worker, admission } => claim(&tx, &worker, &admission)?,
+        Command::Claim { worker, admission } => {
+            claim(&tx, &worker, &admission, rebuild::ClaimContext)?
+        }
         #[cfg(feature = "desktop_rebuild")]
         Command::Claim {
             worker,
@@ -1869,13 +1850,15 @@ pub(crate) fn execute(
             &tx,
             &worker,
             &admission,
-            ClaimFilter {
-                job_id: job_id.as_deref(),
-                kind,
+            rebuild::ClaimContext {
+                filter: rebuild::ClaimFilter {
+                    job_id: job_id.as_deref(),
+                    kind,
+                },
+                policy,
+                catalog_state,
+                storage,
             },
-            policy,
-            catalog_state,
-            storage,
         )?,
         #[cfg(feature = "desktop_rebuild")]
         Command::ClaimResolved {
@@ -1890,13 +1873,15 @@ pub(crate) fn execute(
                 &tx,
                 &worker,
                 &admission,
-                ClaimFilter {
-                    job_id: Some(&job_id),
-                    kind: Some(JobKind::SuppliedSourceImport),
+                rebuild::ClaimContext {
+                    filter: rebuild::ClaimFilter {
+                        job_id: Some(&job_id),
+                        kind: Some(JobKind::SuppliedSourceImport),
+                    },
+                    policy,
+                    catalog_state,
+                    storage,
                 },
-                policy,
-                catalog_state,
-                storage,
             )?
         }
         #[cfg(not(feature = "desktop_rebuild"))]
@@ -2716,469 +2701,6 @@ pub(crate) fn user(
             )?;
             Ok(Outcome::Job(job, LocalCommit::Committed))
         }
-    }
-}
-#[cfg(feature = "desktop_rebuild")]
-struct SourceReservation {
-    token: u64,
-    tenant: String,
-    id: i64,
-    client: SettingsClient,
-}
-#[cfg(feature = "desktop_rebuild")]
-struct ClaimPlan {
-    job: JobRecord,
-    lease: AttemptLease,
-    source: Option<SourceReservation>,
-}
-#[cfg(feature = "desktop_rebuild")]
-impl ClaimPlan {
-    fn into_claimed(self, state: &mut crate::catalog::State) -> Result<ClaimedAttempt> {
-        let source_work = self
-            .source
-            .map(|source| -> Result<_> {
-                state.activate(source.token, source.tenant, source.id);
-                let proof = state.proof(source.token)?;
-                Ok(crate::catalog::lease(source.client, proof))
-            })
-            .transpose()?;
-        Ok(ClaimedAttempt {
-            job: self.job,
-            lease: self.lease,
-            source_work,
-        })
-    }
-}
-#[cfg(feature = "desktop_rebuild")]
-enum SourceBinding {
-    None,
-    Individual(i64),
-    Wildcard,
-}
-/// Sync reserves each target's Source when it claims the target.
-#[cfg(feature = "desktop_rebuild")]
-fn source_binding(payload: &Payload) -> Result<SourceBinding> {
-    Ok(match payload {
-        Payload::ImportScan { project_id }
-        | Payload::ExtractSourceDocs { project_id }
-        | Payload::SuppliedSourceImport { project_id, .. } => {
-            SourceBinding::Individual(i64::try_from(*project_id)?)
-        }
-        Payload::CheckSourceUpdates {} => SourceBinding::Wildcard,
-        _ => SourceBinding::None,
-    })
-}
-#[cfg(feature = "desktop_rebuild")]
-struct ClaimFilter<'a> {
-    job_id: Option<&'a str>,
-    kind: Option<JobKind>,
-}
-fn claim(
-    tx: &Transaction<'_>,
-    worker: &str,
-    admission: &WorkerAdmission,
-    #[cfg(feature = "desktop_rebuild")] filter: ClaimFilter<'_>,
-    #[cfg(feature = "desktop_rebuild")] policy: Option<AuthPolicy>,
-    #[cfg(feature = "desktop_rebuild")] catalog_state: &crate::catalog::State,
-    #[cfg(feature = "desktop_rebuild")] storage: SettingsClient,
-) -> Result<TransactionDecision> {
-    let mut diagnostics = DocumentDiagnostics::default();
-    recover_in(tx, false)?;
-    let active: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM durable_jobs WHERE state IN ('running','effect_admitted')",
-        [],
-        |r| r.get(0),
-    )?;
-    if active >= admission.total as i64 {
-        return Ok(TransactionDecision::Outcome(Outcome::Claimed(None)));
-    }
-    #[cfg(feature = "desktop_rebuild")]
-    let mut refused = false;
-    for (kind, capacity) in &admission.kinds {
-        #[cfg(feature = "desktop_rebuild")]
-        if filter.kind.is_some_and(|requested| requested != *kind) {
-            continue;
-        }
-        let count:i64=tx.query_row("SELECT COUNT(*) FROM durable_jobs WHERE kind=?1 AND state IN ('running','effect_admitted')",[kind.name()],|r|r.get(0))?;
-        if count >= *capacity as i64 {
-            continue;
-        }
-        let documents=tx.prepare("SELECT id,document FROM durable_jobs WHERE state='queued' AND kind=?1 ORDER BY created,id")?.query_map([kind.name()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        for (id, document) in documents {
-            #[cfg(feature = "desktop_rebuild")]
-            if filter.job_id.is_some_and(|target| target != id) {
-                continue;
-            }
-            let Some(mut job) = decode_row(&id, &document, &mut diagnostics) else {
-                continue;
-            };
-            #[cfg(feature = "desktop_rebuild")]
-            if filter.job_id.is_none() && crate::uploads::awaits_owner_input(tx, &job)? {
-                continue;
-            }
-            let resource = job.payload.resource();
-            if !resource.is_empty() {
-                let count = reserved_resources(tx, &job.tenant, false)?
-                    .iter()
-                    .filter(|reserved| resources_overlap(&resource, reserved))
-                    .count();
-                if count >= admission.per_resource {
-                    continue;
-                }
-            }
-            ensure!(
-                job.attempt < 100 || job.awaits_owner_cleanup(),
-                "Job attempt limit reached"
-            );
-            #[cfg(feature = "desktop_rebuild")]
-            {
-                let refusal = match job.authority_disposition {
-                    AuthorityDisposition::PhysicalOwner => None,
-                    AuthorityDisposition::LegacyMissing => {
-                        Some(AuthorityRefusalReason::MissingOriginal)
-                    }
-                    AuthorityDisposition::Original => {
-                        let Some(policy) = policy else {
-                            if refused {
-                                prune(tx, 1000, 10000)?;
-                            }
-                            return Ok(TransactionDecision::ErrorAfterCommit(
-                                auth::AuthorityFailure::PolicyRequired.into(),
-                            ));
-                        };
-                        refusal_reason(tx, &job, policy)?
-                    }
-                };
-                if let Some(reason) = refusal {
-                    if filter.job_id.is_some() {
-                        crate::uploads::record_targeted_authority_refusal(tx, &job)?;
-                    } else if job.kind == JobKind::SuppliedSourceImport {
-                        crate::uploads::record_recovered_authority_refusal(tx, &job)?;
-                    }
-                    let phase = if filter.job_id.is_some() {
-                        AuthorityRefusalPhase::TargetedClaim
-                    } else {
-                        AuthorityRefusalPhase::Claim
-                    };
-                    if job.kind == JobKind::Sync && crate::source_sync::has_batch(tx, &job.job_id)?
-                    {
-                        job =
-                            crate::source_sync::refuse_authority(tx, job, reason.failure().into())?
-                                .job;
-                    } else {
-                        record_refusal(tx, &mut job, reason, phase, None)?;
-                    }
-                    if filter.job_id.is_some() {
-                        return Ok(TransactionDecision::Refused(CommittedRefusal {
-                            job,
-                            failure: reason.failure(),
-                        }));
-                    }
-                    refused |= job.state.terminal();
-                    continue;
-                }
-            }
-            #[cfg(feature = "desktop_rebuild")]
-            let source = match source_binding(&job.payload)? {
-                SourceBinding::Individual(id) => {
-                    if crate::catalog::get(tx, &job.tenant, id)?.is_none() {
-                        fail_source_unavailable(tx, &mut job)?;
-                        continue;
-                    }
-                    if catalog_state.source_busy(&job.tenant, id) {
-                        if filter.job_id.is_some() {
-                            return Ok(TransactionDecision::ErrorAfterCommit(anyhow!(
-                                crate::catalog::SourceBusy
-                            )));
-                        }
-                        continue;
-                    }
-                    Some(SourceReservation {
-                        token: catalog_state.next_token()?,
-                        tenant: job.tenant.clone(),
-                        id,
-                        client: storage,
-                    })
-                }
-                SourceBinding::None | SourceBinding::Wildcard => None,
-            };
-            job.state = PersistentState::Running;
-            job.attempt += 1;
-            job.generation += 1;
-            let fence = random();
-            job.lease_until = Some(lease_expiry(
-                time::OffsetDateTime::now_utc(),
-                admission.lease_seconds,
-            ));
-            job.fence = Some(fence.clone());
-            job.worker = Some(worker.into());
-            save(tx, &mut job, "claimed")?;
-            let lease = AttemptLease {
-                job_id: job.job_id.clone(),
-                tenant: job.tenant.clone(),
-                generation: job.generation,
-                version: job.state_version,
-                fence,
-                worker: worker.into(),
-            };
-            #[cfg(feature = "desktop_rebuild")]
-            if refused {
-                prune(tx, 1000, 10000)?;
-            }
-            #[cfg(feature = "desktop_rebuild")]
-            return Ok(TransactionDecision::Claimed(ClaimPlan {
-                job,
-                lease,
-                source,
-            }));
-            #[cfg(not(feature = "desktop_rebuild"))]
-            return Ok(TransactionDecision::Outcome(Outcome::Claimed(Some((
-                job, lease,
-            )))));
-        }
-    }
-    #[cfg(feature = "desktop_rebuild")]
-    if refused {
-        prune(tx, 1000, 10000)?;
-    }
-    Ok(TransactionDecision::Outcome(Outcome::Claimed(None)))
-}
-fn proven_primary_printer_receipt(job: &JobRecord) -> Option<&ResultArtifact> {
-    if let Payload::PrinterStart(request) = &job.payload {
-        let upload = request.upload_effect()?;
-        return job.effects.iter().find_map(|effect| {
-            if effect.intent.operation != EffectOperation::PrinterStart
-                || effect.intent.basis_hash != upload.intent.basis_hash
-                || effect.intent.content_hash != upload.intent.content_hash
-                || effect.intent.target != upload.intent.target
-            {
-                return None;
-            }
-            match effect.outcome().ok()? {
-                EffectOutcome::Confirmed(receipt) => Some(receipt),
-                _ => None,
-            }
-        });
-    }
-    let Payload::PrinterUpload {
-        printer_id, start, ..
-    } = &job.payload
-    else {
-        return None;
-    };
-    let confirmed = |operation| {
-        job.effects.iter().find_map(|effect| {
-            if effect.intent.operation != operation || effect.intent.target != *printer_id {
-                return None;
-            }
-            match effect.outcome().ok()? {
-                EffectOutcome::Confirmed(receipt) => Some(receipt),
-                _ => None,
-            }
-        })
-    };
-    if let Some(receipt) = confirmed(EffectOperation::PrinterUploadAndStart) {
-        return Some(receipt);
-    }
-    let upload = confirmed(EffectOperation::PrinterUpload)?;
-    if *start {
-        confirmed(EffectOperation::PrinterStart)
-    } else {
-        Some(upload)
-    }
-}
-fn completion_proven(job: &JobRecord, result: Option<&ResultArtifact>) -> bool {
-    match &job.payload {
-        #[cfg(feature = "desktop_rebuild")]
-        Payload::SuppliedSourceImport { .. } => false,
-        Payload::PrinterUpload { .. } => {
-            proven_primary_printer_receipt(job).is_some_and(|primary| result == Some(primary))
-        }
-        Payload::PrinterStart(request) => request.upload_effect().is_some_and(|upload| {
-            job.effects.iter().any(|effect| {
-                effect.intent.operation == EffectOperation::PrinterStart
-                    && effect.intent.basis_hash == upload.intent.basis_hash
-                    && effect.intent.content_hash == upload.intent.content_hash
-                    && effect.intent.target == upload.intent.target
-                    && effect.confirmed
-                    && effect.receipt.as_ref() == result
-            })
-        }),
-        Payload::ExportStlPack { .. }
-        | Payload::ExportChecklistHtml { .. }
-        | Payload::ExportKitBundle { .. }
-        | Payload::ExportAcceptedPlate3mf { .. }
-        | Payload::ExportDirect3mf { .. } => result.is_some(),
-        _ => true,
-    }
-}
-fn settle_uploaded_only(job: &mut JobRecord) -> bool {
-    let prior = job.result.clone();
-    job.result = job
-        .effects
-        .iter()
-        .find(|effect| effect.intent.operation == EffectOperation::PrinterUpload)
-        .and_then(|effect| match effect.outcome().ok()? {
-            EffectOutcome::Confirmed(receipt) => Some(receipt.clone()),
-            _ => None,
-        });
-    if job.uploaded_only_proof().is_some() {
-        job.state = PersistentState::UploadedOnly;
-        true
-    } else {
-        job.result = prior;
-        false
-    }
-}
-fn resolved_printer_failure(job: &JobRecord) -> bool {
-    matches!(job.payload, Payload::PrinterUpload { .. })
-        && !job.effects.is_empty()
-        && job.effects.iter().all(|effect| {
-            matches!(
-                effect.intent.operation,
-                EffectOperation::PrinterUpload
-                    | EffectOperation::PrinterStart
-                    | EffectOperation::PrinterUploadAndStart
-                    | EffectOperation::SpoolmanDeduction
-            ) && matches!(
-                effect.outcome(),
-                Ok(EffectOutcome::Confirmed(_) | EffectOutcome::Denied)
-            )
-        })
-        && !job.effects.iter().any(|effect| {
-            matches!(effect.outcome(), Ok(EffectOutcome::Confirmed(_)))
-                && matches!(
-                    effect.intent.operation,
-                    EffectOperation::PrinterUpload
-                        | EffectOperation::PrinterStart
-                        | EffectOperation::PrinterUploadAndStart
-                )
-        })
-}
-pub(crate) fn claimed_job(tx: &Transaction<'_>, lease: &AttemptLease) -> Result<JobRecord> {
-    let job = owned(tx, &lease.job_id, &lease.tenant)?;
-    ensure!(
-        job.worker.as_deref() == Some(lease.worker.as_str())
-            && job.generation == lease.generation
-            && job.state_version == lease.version
-            && job.fence.as_deref() == Some(&lease.fence)
-            && job.lease_until.is_some_and(|until| until > now())
-            && matches!(
-                job.state,
-                PersistentState::Running | PersistentState::EffectAdmitted
-            ),
-        "Stale attempt fence"
-    );
-    Ok(job)
-}
-pub(crate) fn claimed_source(
-    tx: &Transaction<'_>,
-    lease: &AttemptLease,
-    source_id: Option<i64>,
-) -> Result<(String, i64)> {
-    let job = claimed_job(tx, lease)?;
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let id = match job.payload {
-        Payload::ImportScan { project_id } | Payload::ExtractSourceDocs { project_id } => {
-            ensure!(
-                source_id.is_none(),
-                "Individual Source attempt uses its stored Source"
-            );
-            i64::try_from(project_id)?
-        }
-        Payload::Sync { project_ids } => {
-            let id = source_id.ok_or_else(|| anyhow!("Sync attempt requires Source"))?;
-            if let Some(ids) = project_ids {
-                ensure!(
-                    u64::try_from(id).is_ok_and(|id| ids.contains(&id)),
-                    "Source outside Sync scope"
-                );
-            }
-            id
-        }
-        Payload::CheckSourceUpdates {} => {
-            source_id.ok_or_else(|| anyhow!("Wildcard Source attempt requires Source"))?
-        }
-        _ => return Err(anyhow!("Attempt is not Source work")),
-    };
-    #[cfg(feature = "desktop_rebuild")]
-    let id = match source_binding(&job.payload)? {
-        SourceBinding::Individual(id) => {
-            ensure!(
-                source_id.is_none(),
-                "Individual Source attempt uses its stored Source"
-            );
-            id
-        }
-        SourceBinding::Wildcard => {
-            source_id.ok_or_else(|| anyhow!("Wildcard Source attempt requires Source"))?
-        }
-        SourceBinding::None => return Err(anyhow!("Attempt is not Source work")),
-    };
-    Ok((job.tenant, id))
-}
-pub(crate) fn source_reserved(tx: &Transaction<'_>, tenant: &str, id: i64) -> Result<bool> {
-    let resource = format!("source:{id}");
-    Ok(reserved_resources(tx, tenant, true)?
-        .iter()
-        .any(|reserved| resources_overlap(&resource, reserved)))
-}
-// The column is retained for damaged rows. Healthy legacy scoped Sync rows may
-// still have source:* in the column; their validated payload supplies the scope.
-fn reserved_resources(tx: &Transaction<'_>, tenant: &str, queued: bool) -> Result<Vec<String>> {
-    let mut diagnostics = DocumentDiagnostics::default();
-    let rows = tx.prepare("SELECT id,document,resource,state FROM durable_jobs WHERE tenant=?1 AND (state IN ('running','effect_admitted','reconciliation_required','quarantined') OR (?2 AND state='queued')) AND resource<>''")?
-        .query_map(params![tenant, queued], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, document, resource, state)| {
-            if state == "quarantined" {
-                return resource;
-            }
-            let Some(job) = decode_row(&id, &document, &mut diagnostics) else {
-                return resource;
-            };
-            #[cfg(feature = "desktop_rebuild")]
-            if job.kind == JobKind::Sync
-                && job.state == PersistentState::ReconciliationRequired
-                && job.effects.is_empty()
-                && job.authority_refusal.as_ref().is_some_and(|refusal| {
-                    refusal.phase == AuthorityRefusalPhase::SourceWriter
-                        && refusal.generation == job.generation - 1
-                })
-                && let Ok(retained) = crate::source_sync::retained_authority_resource(tx, &job)
-            {
-                return retained;
-            }
-            job.payload.resource()
-        })
-        .collect())
-}
-fn resources_overlap(left: &str, right: &str) -> bool {
-    let sources = |resource: &str| -> Option<Vec<String>> {
-        if let Some(ids) = resource.strip_prefix("source-set:") {
-            Some(
-                ids.split(',')
-                    .filter(|id| !id.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
-            )
-        } else {
-            resource
-                .strip_prefix("source:")
-                .map(|id| vec![id.to_owned()])
-        }
-    };
-    match (sources(left), sources(right)) {
-        (Some(left), Some(right)) => {
-            !left.is_empty()
-                && !right.is_empty()
-                && (left.iter().any(|id| id == "*")
-                    || right.iter().any(|id| id == "*")
-                    || left.iter().any(|id| right.contains(id)))
-        }
-        _ => left == right,
     }
 }
 fn advance(

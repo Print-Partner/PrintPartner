@@ -356,7 +356,7 @@ With `PP_DESKTOP_REBUILD` exactly `1` or `true`, `backup_router` also mounts two
 
 Each of the first three removals can fail without failing the operation; the stage's files then stay until the next open. A restore that fails before it publishes its journal leaves the stage in place. After a rollback that itself fails (`RestartRequired`), the stage may or may not remain: the rollback's cleanup removes it before the previous database is reopened, so a failed move back leaves it but a failed reopen does not. The next open removes every leftover or, if a removal fails, refuses to open and reports it (see the open-time cleanup above). Once the `staged-<id>` directory is gone, its `restore_id` answers `Refusal::UnknownRestore` (404), and the backup must be uploaded again.
 
-`POST /api/v2/installation/restore` takes `RestoreRequest` (`restore_id`, `confirmation`; unknown members are refused) and calls `activate`. It answers `RestoreOutcome` (`restored_schema_version`, `schema_version`) once the restored database is serving. The restored database brings its own accounts and sessions, so a session the backup does not hold signs out.
+`POST /api/v2/installation/restore` takes `RestoreRequest` (`restore_id`, `confirmation`; unknown members are refused) and calls `activate`. It answers `RestoreOutcome` (`restored_schema_version`, `schema_version`) once the restored database is serving. The restored database preserves user accounts while backup archives omit active `sessions` ([ADR 0018](adr/0018-secrets-outside-database-and-backups.md)), so existing sessions sign out.
 
 | Refusal | Answer |
 | --- | --- |
@@ -404,7 +404,7 @@ Download streams the archive through a browser `<a download>` navigation on purp
 - The core's own problem, such as 422 `Invalid backup archive` for a truncated file, shows `The backup was not accepted: <reason>. This installation is unchanged.`
 - Anything else (a redirect, a proxy page, a malformed problem, a 200 that fails the contract, a lost answer) shows `The core did not confirm the check. This installation is unchanged. Check backup again.`
 
-**Restore this backup** appears only after a successful check. It opens a dialog that shows the core's confirmation text as sent. Focus starts on Cancel, and Cancel sends nothing. Only **Replace this installation** posts `restoreInstallation`, once, with the `restore_id` and that text and with `redirect: "error"`, so a 307 or 308 from a layer in front of the core is a network error and is never followed with a second POST. On success the section says `Restore complete` and offers Reload; the restored database brings its own sessions, so the page may then ask for sign-in.
+**Restore this backup** appears only after a successful check. It opens a dialog that shows the core's confirmation text as sent. Focus starts on Cancel, and Cancel sends nothing. Only **Replace this installation** posts `restoreInstallation`, once, with the `restore_id` and that text and with `redirect: "error"`, so a 307 or 308 from a layer in front of the core is a network error and is never followed with a second POST. On success the section says `Restore complete` and offers Reload; backup archives omit `sessions` (ADR 0018), so restoring clears active sessions while preserving user accounts and the page asks for sign-in.
 
 One pure function, `restoreVerdict` in `web/apps/ui/src/settings/restoreAnswer.ts`, decides what a failed restore shows. A retry is allowed only for an answer that proves this request changed nothing. Each row needs the core's own problem (`CoreError.problem`: `application/problem+json`, valid against the generated `Problem` schema, and `status` equal to the HTTP status) and, when a code is present, exactly the code listed:
 
@@ -713,3 +713,20 @@ When no row exists for `tenant_id`, reads return the embedded shipped default
 with `revision = 0` and `is_default = true`. `working_drafts::source_reads` and
 `manifest_options::observation` read SQLite `path_hints` first before falling
 back to the shipped default.
+
+## Backup archive secret scrubbing
+
+Per [ADR 0018](adr/0018-secrets-outside-database-and-backups.md) (`GRE-2165`, Slice 1 of `GRE-1006`), every backup archive produced by `pp_storage::archive` (`WriterOwner::create_archive` and `InstallationClient::export_backup`) provides a zero-plaintext guarantee for credentials, tokens, webhooks, and sessions without mutating the live source database.
+
+After SQLite's online backup writes the temporary snapshot copy `print-partner.db` inside the backup work directory and before `archive::write` tars it:
+
+1. **Snapshot-only scrubbing with secure deletion:** `archive::scrub::scrub_snapshot` opens only the temporary snapshot (`SQLITE_OPEN_READ_WRITE`), enables `PRAGMA secure_delete = ON`, switches to `PRAGMA journal_mode = DELETE`, executes all deletions and updates in one transaction, and finishes with `PRAGMA journal_mode = DELETE`, compaction (`VACUUM INTO` inside the backup work directory), and explicit connection closure before tarring. Deleted secret bytes do not remain in SQLite freelist pages, WAL files, or unallocated space, and the live source database stays untouched.
+2. **Secret settings deleted:** When `app_settings` exists, `scrub_snapshot` deletes `github_pat`, `discord_notify_webhook_url`, `integration_webhooks_v1`, and `api_keys_v1` (removing both hashed API keys and any legacy raw-key material) across all `tenant_id`s.
+3. **`integrations` sanitized fail-closed:** Every non-empty `app_settings` row with `key = 'integrations'` (across all `tenant_id`s) is parsed as JSON; unparseable or non-container JSON fails closed (`Err`), aborting archive creation before any tar file is published. Across both creatable (`moonraker`, `prusalink`, `spoolman`) and kept (`bambu`, `home_assistant`, `ai_assistant`, `slicer_sidecar`) integration kinds, recursive sanitization:
+   - Removes any object key whose case-insensitive normalized form (lowercased, `_` and `-` stripped) matches `apikey`, `password`, `passwd`, `accesscode`, `token`, `secret`, `webhooksecret`, `webhookurl`, `webhookid`, `authorization`, `cookie`, `cookies`, `pat`, `privatekey`, `clientsecret`, `refreshtoken`, `bearer`, `credential`, or `credentials`, or whose snake-cased form contains `_secret`, `_token`, `_password`, `_api_key`, `_access_code`, or `_webhook` (preserving non-secret numeric budget knobs `max_tokens` and `daily_token_budget` when not string values).
+   - Strips URL `username`, `password`, `query`, and `fragment` via `url::Url` for URL keys (`base_url`, `baseUrl`, `url`, `endpoint`, `host_url`, `hostUrl`, `webhook`, `ollama_url`, `ollamaUrl`) and any string starting with `http://`, `https://`, `ws://`, `wss://`, `mqtt://`, or `mqtts://`, preserving plain `scheme://host:port/path`.
+   - Preserves non-secret fields (`id`, `type`, `name`, `enabled`, sanitized `base_url`, `username`, `storage`, `created_at`, `updated_at`, etc.) so `printer_setup` summaries remain valid on restore (`has_api_key == false`, `has_password == false`).
+4. **Secret tables cleared:** When present in the snapshot schema, `notification_webhooks`, `sessions`, `password_reset_tokens`, and `plan_shares` are emptied (`DELETE FROM ...`).
+5. **Non-secret state preserved:** `users` (accounts and password hashes needed for single-user sign-in after restore) and all non-secret tables and settings (`build_profiles`, `projects`, `printer.fleet`, `assistant_chat_history`, `assistant_feedback`, `printer.checkoff_links`, etc.) remain intact.
+
+Verification: `pp-storage/tests/backup_secret_scrubbing.rs` (both default and `--no-default-features`) and `pp-storage/tests/backup_secret_scrubbing_restore.rs` (`desktop_rebuild`).

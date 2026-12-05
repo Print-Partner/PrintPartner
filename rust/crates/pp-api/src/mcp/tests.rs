@@ -54,6 +54,8 @@ mod source_mutations;
 mod source_roles;
 #[path = "tests/source_uploads.rs"]
 mod source_uploads;
+#[path = "tests/ticket_t_15_guards.rs"]
+mod ticket_t_15_guards;
 #[path = "tests/web_discovery.rs"]
 mod web_reads;
 #[path = "tests/workspace_tools.rs"]

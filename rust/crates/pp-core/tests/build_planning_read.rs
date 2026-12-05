@@ -9,10 +9,7 @@ fn build_planning_read_needs_the_rebuild_feature() {}
 
 #[cfg(feature = "desktop_rebuild")]
 mod with_feature {
-    use pp_api::{
-        fixtures::{Served, StateGraph},
-        problem::without_envelope,
-    };
+    use pp_api::{fixtures::Served, problem::without_envelope};
     use pp_core::DesktopRebuild;
     use pp_core::rebuild_api::{
         AuthHttpConfig, AuthRoutes, CookieTransport, ProviderClient, ResetMailer, read_router,
@@ -24,6 +21,7 @@ mod with_feature {
             rebuild::AuthLifetimes,
         },
     };
+    use pp_testkit::StateGraph;
     use rusqlite::types::Value as Sql;
     use serde_json::{Value, json};
     use std::{

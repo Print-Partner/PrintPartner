@@ -25,6 +25,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `Spec`, `LeaseForm`, `MarkerState` | Custom contents: lease leftovers (`RustFile` or `NodeDirectory`), a Node database, and a marker state. |
 | `Marker` | `new`, `to_bytes`, `parse` (refuses unknown keys, versions, owners, and timestamp shapes; errors are `MarkerError`). |
 | `snapshot(root)`, `Snapshot` | Recursive listing of a directory with every file's bytes, for byte-for-byte unchanged checks. |
+| `state_graph` | `StateGraph`, `StateGraphError`: captures every SQLite table's sorted rows and SHA-256 digests of non-sidecar files under a data directory. |
 | `allowed_in_empty`, `allowed_in_node_lease` | Entry names that still count as an empty data directory. |
 | `MARKER_FILE`, `MARKER_VERSION`, `MARKER_OWNER`, `FIXTURE_CREATED_AT`, `DATABASE_FILE` | Format constants. |
 | `moonraker` | Loopback Moonraker simulators on their own thread: `RecordedPrinter` replays replies in request order; `RoutedPrinter` answers by request target (unlisted targets get 404, `{ORIGIN}` becomes its origin). Both record request lines and never initiate a connection. `RoutedPrinter::request_heads` also exposes request headers (never upload bodies) for no-start assertions. |

@@ -89,6 +89,11 @@ function FrameBody() {
       run: () => void navigate(d.path),
     })),
     {
+      id: "first-run",
+      label: "Open first-run setup",
+      run: () => void navigate("/first-run"),
+    },
+    {
       id: "shortcuts",
       label: "Show keyboard shortcuts and help",
       shortcut: "?",

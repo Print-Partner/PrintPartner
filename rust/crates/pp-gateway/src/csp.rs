@@ -257,6 +257,7 @@ async fn replacement_spa_documents_and_deep_links_keep_the_nonce_policy() {
     let fixture = Fixture::start(Runtime::RustOnlyReplacement).await;
     for path in [
         "/",
+        "/first-run",
         "/today",
         "/farm",
         "/farm/log",

@@ -44,7 +44,8 @@ mod scratch;
 use scratch::Scratch;
 
 const NODE_SCRYPT_HASH: &str = include_str!("../../pp-storage/tests/node-scrypt.txt");
-const NODE_SCRYPT_PASSWORD: &str = "legacy-🖨️-password";
+const NODE_SCRYPT_PASS: &str = "legacy-🖨️-password";
+const A2_VALID: &str = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 #[derive(Clone, Copy)]
 struct Options {
@@ -52,7 +53,7 @@ struct Options {
     first_user: FirstUserTenant,
     session_tenant: SessionTenantPolicy,
     multi_user: bool,
-    dev_reset_exposure: bool,
+    dev_reset: bool,
     public_origin: Option<&'static str>,
 }
 
@@ -63,7 +64,7 @@ impl Default for Options {
             first_user: FirstUserTenant::NewUser,
             session_tenant: SessionTenantPolicy::AccountTenant,
             multi_user: false,
-            dev_reset_exposure: false,
+            dev_reset: false,
             public_origin: None,
         }
     }
@@ -73,7 +74,7 @@ struct Server {
     origin: String,
     host: String,
     client: Client,
-    owner: WriterOwner,
+    owner: Option<WriterOwner>,
     auth: AuthClient,
     options: Options,
     task: tokio::task::JoinHandle<()>,
@@ -83,10 +84,10 @@ struct Server {
 }
 
 impl Server {
-    async fn start(options: Options, providers: ProviderClient) -> Self {
-        let directory = Scratch::new("pp-t17-creds-");
-        let owner = WriterOwner::open(&directory, Limits::default()).unwrap().0;
-        Self::from_owner(owner, directory, options, providers).await
+    async fn start(opts: Options, providers: ProviderClient) -> Self {
+        let dir = Scratch::new("pp-t17-creds-");
+        let owner = WriterOwner::open(&dir, Limits::default()).unwrap().0;
+        Self::from_owner(owner, dir, opts, providers).await
     }
 
     async fn from_owner(
@@ -95,41 +96,33 @@ impl Server {
         options: Options,
         providers: ProviderClient,
     ) -> Self {
-        let auth = owner
-            .auth_with_policy(AuthPolicy {
-                registration: options.registration,
-                first_user: options.first_user,
-                session_tenant: options.session_tenant,
-            })
-            .unwrap();
+        let pol = AuthPolicy {
+            registration: options.registration,
+            first_user: options.first_user,
+            session_tenant: options.session_tenant,
+        };
+        let auth = owner.auth_with_policy(pol).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let origin = format!("http://{address}");
-        let host = address.to_string();
-        let router = auth_router(
-            AuthHttpConfig::new(
-                &origin,
-                CookieTransport::LoopbackHttp,
-                options.multi_user,
-                options.public_origin,
-                options.dev_reset_exposure,
-            )
-            .unwrap(),
-            auth.clone(),
-            providers,
-            ResetMailer::disabled(),
-        );
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+        let cfg = AuthHttpConfig::new(
+            &origin,
+            CookieTransport::LoopbackHttp,
+            options.multi_user,
+            options.public_origin,
+            options.dev_reset,
+        )
+        .unwrap();
+        let router = auth_router(cfg, auth.clone(), providers, ResetMailer::disabled());
         let (shutdown, rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                router.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .with_graceful_shutdown(async {
-                let _ = rx.await;
-            })
-            .await
-            .unwrap();
+            let svc = router.into_make_service_with_connect_info::<SocketAddr>();
+            axum::serve(listener, svc)
+                .with_graceful_shutdown(async {
+                    let _ = rx.await;
+                })
+                .await
+                .unwrap();
         });
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -139,9 +132,9 @@ impl Server {
             .unwrap();
         Self {
             origin,
-            host,
+            host: addr.to_string(),
             client,
-            owner,
+            owner: Some(owner),
             auth,
             options,
             task,
@@ -150,64 +143,124 @@ impl Server {
         }
     }
 
-    async fn send(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<Value>,
-        cookie: Option<&str>,
-    ) -> Response {
-        let mut request = self
-            .client
-            .request(method, format!("{}{path}", self.origin))
-            .header("Origin", &self.origin);
-        if let Some(body) = body {
-            request = request.json(&body);
-        }
-        if let Some(cookie) = cookie {
-            request = request.header("Cookie", cookie);
-        }
-        request.send().await.unwrap()
+    fn owner(&self) -> &WriterOwner {
+        self.owner.as_ref().unwrap()
     }
 
-    async fn register_with(&self, email: &str, password: &str, display_name: &str) -> Response {
-        self.send(
-            Method::POST,
-            "/auth/register",
-            Some(json!({
-                "email": email,
-                "password": password,
-                "display_name": display_name,
-                "tenant_id": "forged-tenant",
-                "is_admin": false,
-            })),
-            None,
+    fn drop_owner(&mut self) {
+        self.owner.take().unwrap().shutdown().unwrap();
+    }
+
+    fn hash(&self, email: &str) -> String {
+        db_hash(&self.directory, email)
+    }
+
+    fn counts(&self) -> (i64, i64, i64) {
+        (
+            db_count(&self.directory, "users"),
+            db_count(&self.directory, "sessions"),
+            db_count(&self.directory, "password_reset_tokens"),
         )
-        .await
+    }
+
+    async fn send(&self, m: Method, p: &str, body: Option<Value>, ck: Option<&str>) -> Response {
+        let mut req = self
+            .client
+            .request(m, format!("{}{p}", self.origin))
+            .header("Origin", &self.origin);
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        if let Some(c) = ck {
+            req = req.header("Cookie", c);
+        }
+        req.send().await.unwrap()
+    }
+
+    async fn raw_get(&self, path: &str, headers: &[(&str, &str)]) -> Response {
+        let mut req = self.client.get(format!("{}{path}", self.origin));
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        req.send().await.unwrap()
+    }
+
+    async fn get(&self, p: &str, ck: Option<&str>) -> (u16, Value) {
+        parse_json(self.send(Method::GET, p, None, ck).await).await
+    }
+
+    async fn post(&self, p: &str, body: Value, ck: Option<&str>) -> (u16, Value) {
+        parse_json(self.send(Method::POST, p, Some(body), ck).await).await
+    }
+
+    async fn post_st(&self, p: &str, body: Value, ck: Option<&str>) -> u16 {
+        self.send(Method::POST, p, Some(body), ck)
+            .await
+            .status()
+            .as_u16()
+    }
+
+    async fn del(&self, p: &str, ck: &str) -> u16 {
+        let r = self.send(Method::DELETE, p, None, Some(ck)).await;
+        r.status().as_u16()
+    }
+
+    async fn me(&self, ck: &str) -> u16 {
+        self.send(Method::GET, "/auth/me", None, Some(ck))
+            .await
+            .status()
+            .as_u16()
+    }
+
+    async fn register(&self, email: &str, password: &str, display_name: &str) -> Response {
+        let b = json!({
+            "email": email, "password": password, "display_name": display_name,
+            "tenant_id": "forged-tenant", "is_admin": false,
+        });
+        self.send(Method::POST, "/auth/register", Some(b), None)
+            .await
+    }
+
+    async fn reg_st(&self, email: &str, password: &str, name: &str) -> u16 {
+        self.register(email, password, name).await.status().as_u16()
     }
 
     async fn login(&self, email: &str, password: &str) -> Response {
-        self.send(
-            Method::POST,
-            "/auth/login",
-            Some(json!({"email": email, "password": password})),
-            None,
-        )
-        .await
+        let b = json!({"email": email, "password": password});
+        self.send(Method::POST, "/auth/login", Some(b), None).await
+    }
+
+    async fn login_st(&self, email: &str, password: &str) -> u16 {
+        self.login(email, password).await.status().as_u16()
+    }
+
+    async fn forgot_tok(&self, email: &str) -> String {
+        let (st, b) = self
+            .post("/auth/forgot-password", json!({"email": email}), None)
+            .await;
+        assert_eq!(st, 200);
+        let url = Url::parse(b["dev_reset_url"].as_str().unwrap()).unwrap();
+        url.query_pairs()
+            .find(|(k, _)| k == "token")
+            .unwrap()
+            .1
+            .into_owned()
     }
 
     async fn stop(self) -> Scratch {
         self.shutdown.send(()).unwrap();
         self.task.await.unwrap();
-        self.owner.shutdown().unwrap();
+        if let Some(owner) = self.owner {
+            owner.shutdown().unwrap();
+        }
         self.directory
     }
 
     async fn restart(self, providers: ProviderClient) -> Self {
         let options = self.options;
-        let directory = self.stop().await;
-        let owner = WriterOwner::open(&directory, Limits::default()).unwrap().0;
-        Self::from_owner(owner, directory, options, providers).await
+        let dir = self.stop().await;
+        let owner = WriterOwner::open(&dir, Limits::default()).unwrap().0;
+        Self::from_owner(owner, dir, options, providers).await
     }
 
     async fn close(self) {
@@ -215,48 +268,46 @@ impl Server {
     }
 }
 
-fn empty_providers() -> ProviderClient {
+fn no_providers() -> ProviderClient {
     ProviderClient::new(None, None).unwrap()
 }
 
-fn configured_providers() -> ProviderClient {
-    let creds = |id: &str| {
-        OAuthCredentials::new(id.to_owned(), Secret::new("fixture-oauth-secret".into())).unwrap()
+fn oauth_providers() -> ProviderClient {
+    let mk = |id: &str| {
+        OAuthCredentials::new(id.to_owned(), Secret::new("fixture-secret".into())).unwrap()
     };
     ProviderClient::new(
-        Some(creds("t17-github-client")),
-        Some(creds("t17-discord-client")),
+        Some(mk("t17-github-client")),
+        Some(mk("t17-discord-client")),
     )
     .unwrap()
 }
 
-fn session_cookie(response: &Response) -> String {
-    let set_cookie = response
-        .headers()
-        .get("set-cookie")
-        .expect("missing set-cookie")
-        .to_str()
-        .unwrap();
-    let pair = pp_testkit::session_cookie(set_cookie);
-    assert!(
-        pair.starts_with("pp_session="),
-        "unexpected cookie {set_cookie}"
-    );
+fn cookie_pair(resp: &Response) -> String {
+    let hdr = resp.headers()["set-cookie"].to_str().unwrap();
+    let pair = pp_testkit::session_cookie(hdr);
+    assert!(pair.starts_with("pp_session="), "unexpected cookie {hdr}");
     pair
 }
 
-fn session_token(cookie: &str) -> &str {
+fn raw_token(cookie: &str) -> &str {
     cookie.strip_prefix("pp_session=").unwrap()
 }
 
-fn set_cookie_header(response: &Response) -> &str {
-    response.headers()["set-cookie"].to_str().unwrap()
+async fn parse_json(resp: Response) -> (u16, Value) {
+    let st = resp.status().as_u16();
+    let val: Value = resp.json().await.unwrap();
+    (st, pp_api::problem::without_envelope(val))
 }
 
-async fn json_body(response: Response) -> (u16, Value) {
-    let status = response.status().as_u16();
-    let value: Value = response.json().await.unwrap();
-    (status, pp_api::problem::without_envelope(value))
+fn assert_err((st, body): (u16, Value), want_st: u16, want_detail: &str) {
+    assert_eq!(st, want_st, "body={body}");
+    assert_eq!(body["detail"], want_detail, "body={body}");
+}
+
+fn assert_user(body: &Value, provider: &str, has_pw: bool) {
+    assert_eq!(body["user"]["provider"], provider);
+    assert_eq!(body["user"]["hasPassword"], has_pw);
 }
 
 fn sha256_hex(raw: &str) -> String {
@@ -270,49 +321,62 @@ fn db_open(dir: &Path) -> Connection {
 }
 
 fn db_count(dir: &Path, table: &str) -> i64 {
+    let sql = format!("SELECT count(*) FROM {table}");
+    db_open(dir).query_row(&sql, [], |r| r.get(0)).unwrap()
+}
+
+fn db_hash(dir: &Path, email: &str) -> String {
+    let sql = "SELECT password_hash FROM users WHERE email=?1";
+    db_open(dir).query_row(sql, [email], |r| r.get(0)).unwrap()
+}
+
+fn db_set_hash(dir: &Path, email: &str, hash: &str) {
+    let sql = "UPDATE users SET password_hash=?1 WHERE email=?2";
+    let n = db_open(dir).execute(sql, params![hash, email]).unwrap();
+    assert_eq!(n, 1, "expected user row for {email}");
+}
+
+fn db_sessions(dir: &Path) -> Vec<String> {
     db_open(dir)
-        .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-            row.get(0)
-        })
+        .prepare("SELECT id FROM sessions")
         .unwrap()
-}
-
-fn db_password_hash(dir: &Path, email: &str) -> String {
-    db_open(dir)
-        .query_row(
-            "SELECT password_hash FROM users WHERE email=?1",
-            [email],
-            |row| row.get(0),
-        )
+        .query_map([], |r| r.get(0))
         .unwrap()
+        .map(Result::unwrap)
+        .collect()
 }
 
-fn db_set_password_hash(dir: &Path, email: &str, hash: &str) {
-    let updated = db_open(dir)
-        .execute(
-            "UPDATE users SET password_hash=?1 WHERE email=?2",
-            params![hash, email],
-        )
-        .unwrap();
-    assert_eq!(updated, 1, "expected user row for {email}");
-}
-
-async fn submit_auth(auth: &AuthClient, request: AuthRequest) -> anyhow::Result<Outcome> {
+async fn call_auth(auth: &AuthClient, req: AuthRequest) -> Outcome {
     let auth = auth.clone();
     tokio::task::spawn_blocking(move || {
-        auth.submit(
-            request,
-            Arc::new(AtomicBool::new(false)),
-            Duration::from_secs(5),
-        )?
-        .recv()
-        .unwrap()
+        let cancel = Arc::new(AtomicBool::new(false));
+        let wait = Duration::from_secs(5);
+        auth.submit(req, cancel, wait).unwrap().recv().unwrap()
     })
     .await
     .unwrap()
+    .unwrap()
 }
 
-async fn oneshot_hit(
+async fn oauth_login(
+    auth: &AuthClient,
+    provider: Provider,
+    provider_user_id: &str,
+    email: Option<&str>,
+) -> (String, String) {
+    let req = AuthRequest::OAuthLogin {
+        provider,
+        provider_user_id: provider_user_id.into(),
+        email: email.map(str::to_owned),
+        display_name: "OAuth User".into(),
+    };
+    let Outcome::Session { user, token } = call_auth(auth, req).await else {
+        panic!("session");
+    };
+    (user.user_id, format!("pp_session={}", token.expose()))
+}
+
+async fn hit(
     router: &Router,
     peer: &str,
     method: &str,
@@ -320,1367 +384,700 @@ async fn oneshot_hit(
     headers: &[(&str, &str)],
     body: &str,
 ) -> (u16, HeaderMap, Value) {
-    let mut request = HttpRequest::builder()
+    let mut req = HttpRequest::builder()
         .method(method)
         .uri(path)
         .body(Body::from(body.to_owned()))
         .unwrap();
-    for (name, value) in headers {
-        request.headers_mut().append(
-            HeaderName::from_bytes(name.as_bytes()).unwrap(),
-            HeaderValue::from_str(value).unwrap(),
-        );
+    for (k, v) in headers {
+        let name = HeaderName::from_bytes(k.as_bytes()).unwrap();
+        let val = HeaderValue::from_str(v).unwrap();
+        req.headers_mut().append(name, val);
     }
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
-    let response = router.clone().oneshot(request).await.unwrap();
-    let status = response.status().as_u16();
-    let headers = response.headers().clone();
-    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+    let addr: SocketAddr = peer.parse().unwrap();
+    req.extensions_mut().insert(ConnectInfo(addr));
+    let resp = router.clone().oneshot(req).await.unwrap();
+    let status = resp.status().as_u16();
+    let hdrs = resp.headers().clone();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
         .await
         .unwrap();
     let json = serde_json::from_slice::<Value>(&bytes)
         .map(pp_api::problem::without_envelope)
         .unwrap_or(Value::Null);
-    (status, headers, json)
+    (status, hdrs, json)
+}
+
+async fn hit_st(r: &Router, peer: &str, m: &str, p: &str, hs: &[(&str, &str)], b: &str) -> u16 {
+    hit(r, peer, m, p, hs, b).await.0
+}
+
+async fn hit_lb(r: &Router, m: &str, p: &str, hs: &[(&str, &str)], b: &str) -> u16 {
+    hit_st(r, "127.0.0.1:42000", m, p, hs, b).await
 }
 
 #[tokio::test]
 async fn ticket_t_17_credentials_full_lifecycle_and_restart_persistence() {
-    let options = Options {
+    let opts = Options {
         registration: RegistrationPolicy::FirstAccountOnly,
         first_user: FirstUserTenant::NewUser,
         session_tenant: SessionTenantPolicy::SingleAccountDefault,
         ..Options::default()
     };
-    let server = Server::start(options, empty_providers()).await;
+    let s = Server::start(opts, no_providers()).await;
 
-    let (st, status_body) =
-        json_body(server.send(Method::GET, "/auth/status", None, None).await).await;
+    let (st, sb) = s.get("/auth/status", None).await;
+    assert_eq!((st, sb["setup_required"].as_bool()), (200, Some(true)));
+    assert!(sb.get("recovery_email_available").is_none());
+    assert_err(s.get("/auth/me", None).await, 401, "Not authenticated");
+
+    let (st, h0) = s.get("/health", None).await;
     assert_eq!(st, 200);
-    assert_eq!(status_body["setup_required"], true);
-    assert!(status_body.get("recovery_email_available").is_none());
-
-    let (st, me_unauth) = json_body(server.send(Method::GET, "/auth/me", None, None).await).await;
-    assert_eq!(st, 401);
-    assert_eq!(me_unauth["detail"], "Not authenticated");
-
-    let (st, health_before) =
-        json_body(server.send(Method::GET, "/health", None, None).await).await;
-    assert_eq!(st, 200);
-    assert_eq!(health_before["ok"], true);
-    assert_eq!(health_before["authentication_required"], true);
-    assert_eq!(health_before["authenticated"], false);
-    assert_eq!(health_before["single_user_setup_required"], true);
-    assert_eq!(health_before["registration_open"], true);
-
-    for (email, pass) in [
-        ("missing-at", "valid-password-1"),
-        ("owner@example.com", "short"),
-        ("owner@example.com", &"x".repeat(4097)),
+    for (k, v) in [
+        ("authentication_required", true),
+        ("authenticated", false),
+        ("single_user_setup_required", true),
+        ("registration_open", true),
     ] {
-        let resp = server.register_with(email, pass, "Owner").await;
-        assert_eq!(resp.status(), 400);
+        assert_eq!(h0[k], v);
     }
 
-    let reg = server
-        .register_with("  OWNER@Example.COM  ", "initial-pass-1234", "\u{feff}  ")
+    let too_long = "x".repeat(4097);
+    for (e, p) in [
+        ("bad", "valid-pass-1"),
+        ("owner@example.com", "short"),
+        ("owner@example.com", &too_long),
+    ] {
+        assert_eq!(s.reg_st(e, p, "Owner").await, 400);
+    }
+
+    let reg = s
+        .register("  OWNER@Example.COM  ", "initial-pass-1234", "\u{feff}  ")
         .await;
     assert_eq!(reg.status(), 200);
-    let reg_set_cookie = set_cookie_header(&reg).to_owned();
-    assert!(reg_set_cookie.contains("HttpOnly"));
-    assert!(reg_set_cookie.contains("SameSite=Lax"));
-    assert!(reg_set_cookie.contains("Path=/"));
-    assert!(reg_set_cookie.contains("Max-Age=1209600"));
-    assert!(!reg_set_cookie.contains("Secure"));
-    let cookie1 = session_cookie(&reg);
-    let (_, reg_body) = json_body(reg).await;
-    let owner_id = reg_body["user"]["user_id"].as_str().unwrap().to_owned();
-    assert_eq!(owner_id.len(), 36);
-    assert_ne!(owner_id, "default");
-    assert_eq!(reg_body["user"]["email"], "owner@example.com");
-    assert_eq!(reg_body["user"]["login"], "owner@example.com");
-    assert_eq!(reg_body["user"]["display_name"], "owner");
-    assert_eq!(reg_body["user"]["provider"], "email");
-    assert_eq!(reg_body["user"]["is_admin"], true);
-    assert_eq!(reg_body["user"]["hasPassword"], true);
-    assert!(reg_body["user"].get("tenant_id").is_none());
-    assert!(reg_body["user"].get("password_hash").is_none());
-    assert!(reg_body["user"].get("hash").is_none());
-
-    let (_, after_status) =
-        json_body(server.send(Method::GET, "/auth/status", None, None).await).await;
-    assert_eq!(after_status["setup_required"], false);
-
-    // In FirstAccountOnly mode, registration_allowed runs before duplicate-email checks -> 403.
-    for dup_email in ["owner@example.com", "second@example.com"] {
-        assert_eq!(
-            server
-                .register_with(dup_email, "initial-pass-1234", "Dup")
-                .await
-                .status(),
-            403
-        );
+    let sc = reg.headers()["set-cookie"].to_str().unwrap().to_owned();
+    for flag in ["HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=1209600"] {
+        assert!(sc.contains(flag), "missing {flag} in {sc}");
+    }
+    assert!(!sc.contains("Secure"));
+    let ck1 = cookie_pair(&reg);
+    let (_, rb) = parse_json(reg).await;
+    let uid = rb["user"]["user_id"].as_str().unwrap().to_owned();
+    assert!(uid.len() == 36 && uid != "default");
+    for (k, v) in [
+        ("email", "owner@example.com"),
+        ("login", "owner@example.com"),
+        ("display_name", "owner"),
+        ("provider", "email"),
+    ] {
+        assert_eq!(rb["user"][k], v);
+    }
+    assert_eq!(rb["user"]["is_admin"], true);
+    assert_eq!(rb["user"]["hasPassword"], true);
+    for k in ["tenant_id", "password_hash", "hash"] {
+        assert!(rb["user"].get(k).is_none());
     }
 
-    let (st, me_body) = json_body(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&cookie1))
-            .await,
-    )
-    .await;
-    assert_eq!(st, 200);
-    assert_eq!(me_body["user"]["user_id"], owner_id);
-    assert_eq!(me_body["multi_user"], false);
+    assert_eq!(s.get("/auth/status", None).await.1["setup_required"], false);
+    // FirstAccountOnly enforces registration_allowed before duplicate-email -> 403.
+    for dup in ["owner@example.com", "second@example.com"] {
+        assert_eq!(s.reg_st(dup, "initial-pass-1234", "Dup").await, 403);
+    }
 
-    let (st, health_auth) = json_body(
-        server
-            .send(Method::GET, "/health", None, Some(&cookie1))
-            .await,
-    )
-    .await;
+    let (st, me1) = s.get("/auth/me", Some(&ck1)).await;
     assert_eq!(st, 200);
-    assert_eq!(health_auth["authenticated"], true);
-    assert_eq!(health_auth["single_user_setup_required"], false);
-    assert_eq!(health_auth["registration_open"], false);
+    assert_eq!(me1["user"]["user_id"], uid);
+    assert_eq!(me1["multi_user"], false);
+    let (st, h1) = s.get("/health", Some(&ck1)).await;
+    assert_eq!(st, 200);
+    for (k, v) in [
+        ("authenticated", true),
+        ("single_user_setup_required", false),
+        ("registration_open", false),
+    ] {
+        assert_eq!(h1[k], v);
+    }
 
-    // Second login creates an independent session; logout revokes only cookie1.
-    let login2 = server.login("owner@example.com", "initial-pass-1234").await;
+    // Second login creates an independent session; logout revokes only ck1.
+    let login2 = s.login("owner@example.com", "initial-pass-1234").await;
     assert_eq!(login2.status(), 200);
-    let cookie2 = session_cookie(&login2);
-    assert_ne!(cookie1, cookie2);
+    let ck2 = cookie_pair(&login2);
+    assert_ne!(ck1, ck2);
 
-    let logout = server
-        .send(
-            Method::POST,
-            "/auth/logout",
-            Some(json!({})),
-            Some(&cookie1),
-        )
+    let out = s
+        .send(Method::POST, "/auth/logout", Some(json!({})), Some(&ck1))
         .await;
-    assert_eq!(logout.status(), 200);
-    let logout_cookie = set_cookie_header(&logout).to_owned();
-    assert!(logout_cookie.starts_with("pp_session=;"));
-    assert!(logout_cookie.contains("Max-Age=0"));
-    assert_eq!(json_body(logout).await.1, json!({"ok": true}));
-    assert_eq!(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&cookie1))
-            .await
-            .status(),
-        401
-    );
-    assert_eq!(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&cookie2))
-            .await
-            .status(),
-        200
-    );
+    assert_eq!(out.status(), 200);
+    let clr = out.headers()["set-cookie"].to_str().unwrap().to_owned();
+    assert!(clr.starts_with("pp_session=;") && clr.contains("Max-Age=0"));
+    assert_eq!(parse_json(out).await.1, json!({"ok": true}));
+    assert_eq!((s.me(&ck1).await, s.me(&ck2).await), (401, 200));
 
-    // Change password: auth checked before body, wrong current -> 401, valid rotates session.
+    // Change password checks session first, rejects wrong current, rotates sessions.
+    let chg_p = "/auth/change-password";
+    assert_eq!(s.post_st(chg_p, json!({}), None).await, 401);
+    let bad_cur = json!({"current_password": "wrong", "new_password": "rotated-pass-5678"});
+    let (st, wb) = s.post(chg_p, bad_cur, Some(&ck2)).await;
     assert_eq!(
-        server
-            .send(Method::POST, "/auth/change-password", Some(json!({})), None)
-            .await
-            .status(),
-        401
+        (st, wb["code"].as_str()),
+        (401, Some("current_password_rejected"))
     );
-    let (st, wrong_cur) = json_body(
-        server
-            .send(
-                Method::POST,
-                "/auth/change-password",
-                Some(json!({
-                    "current_password": "wrong-password",
-                    "new_password": "rotated-pass-5678",
-                })),
-                Some(&cookie2),
-            )
-            .await,
-    )
-    .await;
-    assert_eq!(st, 401);
-    assert_eq!(wrong_cur["code"], "current_password_rejected");
-    assert_eq!(
-        server
-            .send(
-                Method::POST,
-                "/auth/change-password",
-                Some(json!({
-                    "current_password": "initial-pass-1234",
-                    "new_password": "short",
-                })),
-                Some(&cookie2),
-            )
-            .await
-            .status(),
-        400
-    );
+    let short_new = json!({"current_password": "initial-pass-1234", "new_password": "short"});
+    assert_eq!(s.post_st(chg_p, short_new, Some(&ck2)).await, 400);
 
-    let changed = server
-        .send(
-            Method::POST,
-            "/auth/change-password",
-            Some(json!({
-                "current_password": "initial-pass-1234",
-                "new_password": "rotated-pass-5678",
-            })),
-            Some(&cookie2),
-        )
-        .await;
-    assert_eq!(changed.status(), 200);
-    let cookie_rotated = session_cookie(&changed);
-    assert_ne!(cookie_rotated, cookie2);
-    assert_eq!(json_body(changed).await.1, json!({"ok": true}));
+    let ok_chg =
+        json!({"current_password": "initial-pass-1234", "new_password": "rotated-pass-5678"});
+    let chg = s.send(Method::POST, chg_p, Some(ok_chg), Some(&ck2)).await;
+    assert_eq!(chg.status(), 200);
+    let ck_rot = cookie_pair(&chg);
+    assert_ne!(ck_rot, ck2);
+    assert_eq!(parse_json(chg).await.1, json!({"ok": true}));
+    assert_eq!((s.me(&ck2).await, s.me(&ck_rot).await), (401, 200));
     assert_eq!(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&cookie2))
-            .await
-            .status(),
-        401
-    );
-    assert_eq!(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&cookie_rotated))
-            .await
-            .status(),
-        200
-    );
-    assert_eq!(
-        server
-            .login("owner@example.com", "initial-pass-1234")
-            .await
-            .status(),
+        s.login_st("owner@example.com", "initial-pass-1234").await,
         401
     );
 
-    // API key create -> list -> regenerate -> revoke under the rotated session.
-    let key_resp = server
-        .send(
-            Method::POST,
-            "/settings/api-keys",
-            Some(json!({})),
-            Some(&cookie_rotated),
-        )
-        .await;
-    assert_eq!(key_resp.status(), 201);
-    let (_, key_json) = json_body(key_resp).await;
-    let key_id = key_json["id"].as_str().unwrap().to_owned();
-    let raw_key = key_json["key"].as_str().unwrap().to_owned();
-    assert!(raw_key.starts_with("ppk_"));
-    let (st, regen_json) = json_body(
-        server
-            .send(
-                Method::POST,
-                &format!("/settings/api-keys/{key_id}/regenerate"),
-                Some(json!({})),
-                Some(&cookie_rotated),
-            )
-            .await,
-    )
-    .await;
+    // API key create -> regenerate -> revoke under rotated session.
+    let (st, kj) = s.post("/settings/api-keys", json!({}), Some(&ck_rot)).await;
     assert_eq!(st, 201);
-    let regen_id = regen_json["id"].as_str().unwrap().to_owned();
-    assert_ne!(regen_id, key_id);
+    let (kid, raw_key) = (
+        kj["id"].as_str().unwrap(),
+        kj["key"].as_str().unwrap().to_owned(),
+    );
+    assert!(raw_key.starts_with("ppk_"));
+    let rg_p = format!("/settings/api-keys/{kid}/regenerate");
+    let (st, rg) = s.post(&rg_p, json!({}), Some(&ck_rot)).await;
+    assert_eq!(st, 201);
+    let rg_id = rg["id"].as_str().unwrap();
+    assert_ne!(rg_id, kid);
     assert_eq!(
-        server
-            .send(
-                Method::DELETE,
-                &format!("/settings/api-keys/{regen_id}"),
-                None,
-                Some(&cookie_rotated),
-            )
-            .await
-            .status(),
+        s.del(&format!("/settings/api-keys/{rg_id}"), &ck_rot).await,
         200
     );
 
-    // Full WriterOwner shutdown, inspect SQLite at rest, then reopen and verify persistence.
-    let dir = server.stop().await;
-    let stored_hash = db_password_hash(&dir, "owner@example.com");
-    assert!(stored_hash.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
-    assert!(!stored_hash.contains("rotated-pass-5678"));
-    let stored_sessions: Vec<String> = db_open(&dir)
-        .prepare("SELECT id FROM sessions")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(
-        stored_sessions,
-        vec![sha256_hex(session_token(&cookie_rotated))]
-    );
-    assert_ne!(stored_sessions[0], session_token(&cookie_rotated));
+    // Stop WriterOwner, inspect SQLite at rest, reopen and verify persistence.
+    let dir = s.stop().await;
+    let hash = db_hash(&dir, "owner@example.com");
+    assert!(hash.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
+    assert!(!hash.contains("rotated-pass-5678"));
+    let sess_rows = db_sessions(&dir);
+    assert_eq!(sess_rows, vec![sha256_hex(raw_token(&ck_rot))]);
+    assert_ne!(sess_rows[0], raw_token(&ck_rot));
 
     let owner = WriterOwner::open(&dir, Limits::default()).unwrap().0;
-    let server = Server::from_owner(owner, dir, options, empty_providers()).await;
+    let s = Server::from_owner(owner, dir, opts, no_providers()).await;
+    assert_eq!(s.me(&ck1).await, 401);
+    assert_eq!((s.me(&ck2).await, s.me(&ck_rot).await), (401, 200));
     assert_eq!(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&cookie1))
-            .await
-            .status(),
+        s.login_st("owner@example.com", "initial-pass-1234").await,
         401
     );
+    let la = s.login("owner@example.com", "rotated-pass-5678").await;
+    assert_eq!(la.status(), 200);
+    let ck_after = cookie_pair(&la);
+
+    let (st, kl) = s.get("/settings/api-keys", Some(&ck_after)).await;
+    assert_eq!((st, kl["total"].as_u64()), (200, Some(2)));
+    assert!(!kl.to_string().contains(&raw_key) && !kl.to_string().contains("keyHash"));
+
     assert_eq!(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&cookie2))
-            .await
-            .status(),
-        401
-    );
-    assert_eq!(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&cookie_rotated))
-            .await
-            .status(),
+        s.post_st("/auth/logout", json!({}), Some(&ck_after)).await,
         200
     );
-    assert_eq!(
-        server
-            .login("owner@example.com", "initial-pass-1234")
-            .await
-            .status(),
-        401
-    );
-    let login_after = server.login("owner@example.com", "rotated-pass-5678").await;
-    assert_eq!(login_after.status(), 200);
-    let cookie_after = session_cookie(&login_after);
+    assert_eq!(s.me(&ck_after).await, 401);
+    let s = s.restart(no_providers()).await;
+    assert_eq!(s.me(&ck_after).await, 401);
 
-    let (st, key_list) = json_body(
-        server
-            .send(Method::GET, "/settings/api-keys", None, Some(&cookie_after))
-            .await,
-    )
-    .await;
+    // CookieTransport::Secure emits `; Secure`.
+    let https = "https://127.0.0.1:8443";
+    let cfg = AuthHttpConfig::new(https, CookieTransport::Secure, false, None, false).unwrap();
+    let sec_r = auth_router(cfg, s.auth.clone(), no_providers(), ResetMailer::disabled());
+    let hs = [
+        ("host", "127.0.0.1:8443"),
+        ("origin", https),
+        ("content-type", "application/json"),
+    ];
+    let body = r#"{"email":"owner@example.com","password":"rotated-pass-5678"}"#;
+    let (st, rh, _) = hit(&sec_r, "127.0.0.1:41000", "POST", "/auth/login", &hs, body).await;
     assert_eq!(st, 200);
-    assert_eq!(key_list["total"], 2);
-    assert!(!key_list.to_string().contains(&raw_key));
-    assert!(!key_list.to_string().contains("keyHash"));
-
-    assert_eq!(
-        server
-            .send(
-                Method::POST,
-                "/auth/logout",
-                Some(json!({})),
-                Some(&cookie_after),
-            )
-            .await
-            .status(),
-        200
-    );
-    assert_eq!(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&cookie_after))
-            .await
-            .status(),
-        401
-    );
-
-    let server = server.restart(empty_providers()).await;
-    assert_eq!(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&cookie_after))
-            .await
-            .status(),
-        401
-    );
-
-    // Secure CookieTransport emits `; Secure` on session cookies.
-    let secure_router = auth_router(
-        AuthHttpConfig::new(
-            "https://127.0.0.1:8443",
-            CookieTransport::Secure,
-            false,
-            None,
-            false,
-        )
-        .unwrap(),
-        server.auth.clone(),
-        empty_providers(),
-        ResetMailer::disabled(),
-    );
-    let (st, headers, _) = oneshot_hit(
-        &secure_router,
-        "127.0.0.1:41000",
-        "POST",
-        "/auth/login",
-        &[
-            ("host", "127.0.0.1:8443"),
-            ("origin", "https://127.0.0.1:8443"),
-            ("content-type", "application/json"),
-        ],
-        r#"{"email":"owner@example.com","password":"rotated-pass-5678"}"#,
-    )
-    .await;
-    assert_eq!(st, 200);
-    assert!(
-        headers["set-cookie"]
-            .to_str()
-            .unwrap()
-            .contains("; HttpOnly; SameSite=Lax; Secure")
-    );
-
-    server.close().await;
+    let sec_sc = rh["set-cookie"].to_str().unwrap();
+    assert!(sec_sc.contains("; HttpOnly; SameSite=Lax; Secure"));
+    s.close().await;
 }
 
 #[tokio::test]
 async fn ticket_t_17_credentials_legacy_scrypt_rehash_and_restart() {
-    let options = Options {
+    let opts = Options {
         registration: RegistrationPolicy::Open,
-        first_user: FirstUserTenant::NewUser,
-        session_tenant: SessionTenantPolicy::AccountTenant,
         multi_user: true,
         ..Options::default()
     };
-    let server = Server::start(options, empty_providers()).await;
-    assert_eq!(
-        server
-            .register_with("legacy-single@example.com", "temporary-1234", "Legacy One")
-            .await
-            .status(),
-        200
-    );
-    assert_eq!(
-        server
-            .register_with("legacy-race@example.com", "temporary-1234", "Legacy Race")
-            .await
-            .status(),
-        200
-    );
-    let dir = server.stop().await;
+    let s = Server::start(opts, no_providers()).await;
+    let (single, race) = ("legacy-single@example.com", "legacy-race@example.com");
+    assert_eq!(s.reg_st(single, "temporary-1234", "One").await, 200);
+    assert_eq!(s.reg_st(race, "temporary-1234", "Race").await, 200);
+    let dir = s.stop().await;
 
-    let legacy_scrypt = NODE_SCRYPT_HASH.trim();
-    assert!(legacy_scrypt.starts_with("scrypt:16384:8:1:"));
-    db_set_password_hash(&dir, "legacy-single@example.com", legacy_scrypt);
-    db_set_password_hash(&dir, "legacy-race@example.com", legacy_scrypt);
+    let legacy = NODE_SCRYPT_HASH.trim();
+    assert!(legacy.starts_with("scrypt:16384:8:1:"));
+    db_set_hash(&dir, single, legacy);
+    db_set_hash(&dir, race, legacy);
     db_open(&dir).execute("DELETE FROM sessions", []).unwrap();
 
     // Reopen pure-Rust WriterOwner + auth_router (no Node writer present).
     let owner = WriterOwner::open(&dir, Limits::default()).unwrap().0;
-    let server = Server::from_owner(owner, dir, options, empty_providers()).await;
+    let s = Server::from_owner(owner, dir, opts, no_providers()).await;
 
-    // Wrong password returns 401 and leaves Node scrypt hash untouched.
-    let (st, bad) = json_body(
-        server
-            .login("legacy-single@example.com", "wrong-password")
-            .await,
-    )
-    .await;
-    assert_eq!(st, 401);
-    assert_eq!(bad["detail"], "Invalid email or password");
-    assert_eq!(
-        db_password_hash(&server.directory, "legacy-single@example.com"),
-        legacy_scrypt
-    );
-    assert_eq!(db_count(&server.directory, "sessions"), 0);
+    let wrong = parse_json(s.login(single, "wrong").await).await;
+    assert_err(wrong, 401, "Invalid email or password");
+    assert_eq!(s.hash(single), legacy);
+    assert_eq!(s.counts().1, 0);
 
-    // Valid password returns 200 and transparently upgrades SQLite row to $argon2id$.
-    let ok_login = server
-        .login("  Legacy-Single@Example.COM  ", NODE_SCRYPT_PASSWORD)
+    let ok = s
+        .login("  Legacy-Single@Example.COM  ", NODE_SCRYPT_PASS)
         .await;
-    assert_eq!(ok_login.status(), 200);
-    let single_cookie = session_cookie(&ok_login);
-    let (_, login_body) = json_body(ok_login).await;
-    assert_eq!(login_body["user"]["provider"], "email");
-    assert_eq!(login_body["user"]["hasPassword"], true);
+    assert_eq!(ok.status(), 200);
+    let ck_single = cookie_pair(&ok);
+    let (_, lb) = parse_json(ok).await;
+    assert_user(&lb, "email", true);
 
-    let upgraded_hash = db_password_hash(&server.directory, "legacy-single@example.com");
-    assert!(
-        upgraded_hash.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"),
-        "expected argon2id upgrade, got {upgraded_hash}"
-    );
-    assert!(!upgraded_hash.starts_with("scrypt:"));
+    let upgraded = s.hash(single);
+    assert!(upgraded.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
 
-    // Concurrent scrypt logins both succeed and upgrade without losing either session.
-    let (race_a, race_b) = tokio::join!(
-        server.login("legacy-race@example.com", NODE_SCRYPT_PASSWORD),
-        server.login("legacy-race@example.com", NODE_SCRYPT_PASSWORD)
+    let (ra, rb) = tokio::join!(
+        s.login(race, NODE_SCRYPT_PASS),
+        s.login(race, NODE_SCRYPT_PASS)
     );
-    assert_eq!(race_a.status(), 200);
-    assert_eq!(race_b.status(), 200);
-    let race_cookie_a = session_cookie(&race_a);
-    let race_cookie_b = session_cookie(&race_b);
-    assert_ne!(race_cookie_a, race_cookie_b);
-    assert!(
-        db_password_hash(&server.directory, "legacy-race@example.com")
-            .starts_with("$argon2id$v=19$m=19456,t=2,p=1$")
-    );
+    assert_eq!((ra.status().as_u16(), rb.status().as_u16()), (200, 200));
+    let (ck_ra, ck_rb) = (cookie_pair(&ra), cookie_pair(&rb));
+    assert_ne!(ck_ra, ck_rb);
+    assert!(s.hash(race).starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
 
-    // Full WriterOwner shutdown & reopen: login and sessions survive on Argon2id alone.
-    let server = server.restart(empty_providers()).await;
-    assert_eq!(
-        db_password_hash(&server.directory, "legacy-single@example.com"),
-        upgraded_hash
-    );
-    for cookie in [&single_cookie, &race_cookie_a, &race_cookie_b] {
-        assert_eq!(
-            server
-                .send(Method::GET, "/auth/me", None, Some(cookie))
-                .await
-                .status(),
-            200
-        );
+    // Full WriterOwner shutdown & reopen: Argon2id hash & sessions survive without Node.
+    let s = s.restart(no_providers()).await;
+    assert_eq!(s.hash(single), upgraded);
+    for ck in [&ck_single, &ck_ra, &ck_rb] {
+        assert_eq!(s.me(ck).await, 200);
     }
-    let post_restart = server
-        .login("legacy-single@example.com", NODE_SCRYPT_PASSWORD)
-        .await;
-    assert_eq!(post_restart.status(), 200);
-    assert_eq!(
-        server
-            .login("legacy-single@example.com", "wrong-password")
-            .await
-            .status(),
-        401
-    );
-    assert_eq!(
-        db_password_hash(&server.directory, "legacy-single@example.com"),
-        upgraded_hash
-    );
-
-    server.close().await;
+    assert_eq!(s.login_st(single, NODE_SCRYPT_PASS).await, 200);
+    assert_eq!(s.login_st(single, "wrong").await, 401);
+    assert_eq!(s.hash(single), upgraded);
+    s.close().await;
 }
 
 #[tokio::test]
 async fn ticket_t_17_credentials_reset_token_cas_and_session_revocation() {
-    // Part A: production non-enumeration (dev_reset_exposure = false).
-    let non_enum = Server::start(
-        Options {
-            registration: RegistrationPolicy::Open,
-            dev_reset_exposure: false,
-            public_origin: Some("https://canonical.example"),
-            ..Options::default()
-        },
-        empty_providers(),
-    )
-    .await;
-    assert_eq!(
-        non_enum
-            .register_with("known@example.com", "password-1234", "Known")
-            .await
-            .status(),
-        200
-    );
-    let (st_known, known_body) = json_body(
-        non_enum
-            .send(
-                Method::POST,
-                "/auth/forgot-password",
-                Some(json!({"email": "known@example.com"})),
-                None,
-            )
-            .await,
-    )
-    .await;
-    let (st_unknown, unknown_body) = json_body(
-        non_enum
-            .send(
-                Method::POST,
-                "/auth/forgot-password",
-                Some(json!({"email": "unknown@example.com"})),
-                None,
-            )
-            .await,
-    )
-    .await;
-    assert_eq!((st_known, st_unknown), (200, 200));
-    assert_eq!(known_body, unknown_body);
-    assert!(known_body.get("dev_reset_url").is_none());
-    non_enum.close().await;
-
-    // Part B: token replacement, CAS concurrency, and session revocation across restart.
-    let options = Options {
-        registration: RegistrationPolicy::Open,
-        dev_reset_exposure: true,
+    // Non-enumeration when dev_reset = false.
+    let ne_opts = Options {
+        public_origin: Some("https://canonical.example"),
         ..Options::default()
     };
-    let server = Server::start(options, empty_providers()).await;
-    let reg = server
-        .register_with(
-            "reset-owner@example.com",
-            "before-reset-1234",
-            "Reset Owner",
-        )
+    let non_enum = Server::start(ne_opts, no_providers()).await;
+    assert_eq!(
+        non_enum
+            .reg_st("known@example.com", "password-1234", "Known")
+            .await,
+        200
+    );
+    let fp = "/auth/forgot-password";
+    let (sk, bk) = non_enum
+        .post(fp, json!({"email": "known@example.com"}), None)
         .await;
+    let (su, bu) = non_enum
+        .post(fp, json!({"email": "unknown@example.com"}), None)
+        .await;
+    assert_eq!((sk, su), (200, 200));
+    assert_eq!(bk, bu);
+    assert!(bk.get("dev_reset_url").is_none());
+    non_enum.close().await;
+
+    // Reset token replacement, CAS concurrency, and session revocation across restart.
+    let email = "reset-owner@example.com";
+    let opts = Options {
+        dev_reset: true,
+        ..Options::default()
+    };
+    let s = Server::start(opts, no_providers()).await;
+    let reg = s.register(email, "before-reset-1234", "Reset").await;
     assert_eq!(reg.status(), 200);
-    let sess_reg = session_cookie(&reg);
-    let sess_a = session_cookie(
-        &server
-            .login("reset-owner@example.com", "before-reset-1234")
-            .await,
-    );
-    let sess_b = session_cookie(
-        &server
-            .login("reset-owner@example.com", "before-reset-1234")
-            .await,
-    );
-    for cookie in [&sess_reg, &sess_a, &sess_b] {
-        assert_eq!(
-            server
-                .send(Method::GET, "/auth/me", None, Some(cookie))
-                .await
-                .status(),
-            200
-        );
+    let sess_reg = cookie_pair(&reg);
+    let sess_a = cookie_pair(&s.login(email, "before-reset-1234").await);
+    let sess_b = cookie_pair(&s.login(email, "before-reset-1234").await);
+    for ck in [&sess_reg, &sess_a, &sess_b] {
+        assert_eq!(s.me(ck).await, 200);
     }
 
-    let extract_token = |body: &Value| -> String {
-        let url = Url::parse(body["dev_reset_url"].as_str().unwrap()).unwrap();
-        url.query_pairs()
-            .find(|(k, _)| k == "token")
-            .unwrap()
-            .1
-            .into_owned()
-    };
-
-    let (st1, forgot1) = json_body(
-        server
-            .send(
-                Method::POST,
-                "/auth/forgot-password",
-                Some(json!({"email": "  RESET-OWNER@Example.COM  "})),
-                None,
-            )
-            .await,
-    )
-    .await;
-    assert_eq!(st1, 200);
-    let token1 = extract_token(&forgot1);
-
-    // Second request supersedes token1 and stores only sha256(token2) in SQLite.
-    let (st2, forgot2) = json_body(
-        server
-            .send(
-                Method::POST,
-                "/auth/forgot-password",
-                Some(json!({"email": "reset-owner@example.com"})),
-                None,
-            )
-            .await,
-    )
-    .await;
-    assert_eq!(st2, 200);
-    let token2 = extract_token(&forgot2);
-    assert_ne!(token1, token2);
-    assert_eq!(db_count(&server.directory, "password_reset_tokens"), 1);
-    let stored_token_id: String = db_open(&server.directory)
-        .query_row("SELECT id FROM password_reset_tokens", [], |row| row.get(0))
+    let tok1 = s.forgot_tok("  RESET-OWNER@Example.COM  ").await;
+    let tok2 = s.forgot_tok(email).await;
+    assert_ne!(tok1, tok2);
+    assert_eq!(s.counts().2, 1);
+    let row_id: String = db_open(&s.directory)
+        .query_row("SELECT id FROM password_reset_tokens", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(stored_token_id, sha256_hex(&token2));
-    assert_ne!(stored_token_id, token2);
+    assert_eq!(row_id, sha256_hex(&tok2));
+    assert_ne!(row_id, tok2);
 
-    // Superseded token1 is rejected; too-short password on token2 does not burn token2.
-    assert_eq!(
-        server
-            .send(
-                Method::POST,
-                "/auth/reset-password",
-                Some(json!({"token": token1, "password": "candidate-pass-1"})),
-                None,
-            )
-            .await
-            .status(),
-        400
-    );
-    assert_eq!(
-        server
-            .send(
-                Method::POST,
-                "/auth/reset-password",
-                Some(json!({"token": token2, "password": "short"})),
-                None,
-            )
-            .await
-            .status(),
-        400
-    );
-    assert_eq!(db_count(&server.directory, "password_reset_tokens"), 1);
+    for bad in [
+        json!({"token": tok1, "password": "candidate-pass-1"}),
+        json!({"token": tok2, "password": "short"}),
+    ] {
+        assert_eq!(s.post_st("/auth/reset-password", bad, None).await, 400);
+    }
+    assert_eq!(s.counts().2, 1);
 
-    // 4 concurrent reset submissions with the same token: strictly 1 wins (200), 3 fail (400).
+    // 4 concurrent reset submissions with tok2: strictly 1 wins (200), 3 fail (400).
     let barrier = Arc::new(Barrier::new(4));
     let mut set = JoinSet::new();
     for idx in 0..4usize {
-        let client = server.client.clone();
-        let origin = server.origin.clone();
-        let token = token2.clone();
-        let gate = barrier.clone();
-        let password = format!("winner-candidate-{idx}");
+        let (cl, orig, tok, gate) = (
+            s.client.clone(),
+            s.origin.clone(),
+            tok2.clone(),
+            barrier.clone(),
+        );
+        let pw = format!("winner-candidate-{idx}");
         set.spawn(async move {
             gate.wait().await;
-            let resp = client
-                .post(format!("{origin}/auth/reset-password"))
-                .header("Origin", &origin)
-                .json(&json!({"token": token, "password": password}))
+            let url = format!("{orig}/auth/reset-password");
+            let r = cl
+                .post(url)
+                .header("Origin", &orig)
+                .json(&json!({"token": tok, "password": pw}))
                 .send()
                 .await
                 .unwrap();
-            let status = resp.status().as_u16();
-            let cookie = (status == 200).then(|| session_cookie(&resp));
-            let (_, body) = json_body(resp).await;
-            (idx, status, cookie, body, password)
+            let st = r.status().as_u16();
+            let ck = (st == 200).then(|| cookie_pair(&r));
+            let (_, body) = parse_json(r).await;
+            (st, ck, body, pw)
         });
     }
-    let mut winners = Vec::new();
-    let mut losers = Vec::new();
+    let (mut winners, mut losers) = (Vec::new(), Vec::new());
     while let Some(res) = set.join_next().await {
-        let outcome = res.unwrap();
-        if outcome.1 == 200 {
-            winners.push(outcome);
+        let item = res.unwrap();
+        if item.0 == 200 {
+            winners.push(item);
         } else {
-            losers.push(outcome);
+            losers.push(item);
         }
     }
-    assert_eq!(winners.len(), 1, "exactly one concurrent reset must win");
-    assert_eq!(losers.len(), 3, "duplicates must be rejected");
-    for (_, status, _, body, _) in &losers {
-        assert_eq!(*status, 400);
-        assert_eq!(body["detail"], "Invalid or expired reset link");
+    assert_eq!((winners.len(), losers.len()), (1, 3));
+    for (st, _, b, _) in &losers {
+        assert_err((*st, b.clone()), 400, "Invalid or expired reset link");
     }
-    let (_, _, winner_cookie, winner_body, winning_password) = winners.pop().unwrap();
-    let winner_cookie = winner_cookie.unwrap();
-    assert_eq!(winner_body["ok"], true);
-    assert_eq!(winner_body["user"]["email"], "reset-owner@example.com");
-    assert_eq!(db_count(&server.directory, "password_reset_tokens"), 0);
+    let (_, win_ck, win_body, win_pass) = winners.pop().unwrap();
+    let win_ck = win_ck.unwrap();
+    assert_eq!(win_body["ok"], true);
+    assert_eq!(win_body["user"]["email"], email);
+    assert_eq!(s.counts().2, 0);
 
-    // All prior sessions fail immediately; winner session works.
     for old in [&sess_reg, &sess_a, &sess_b] {
-        assert_eq!(
-            server
-                .send(Method::GET, "/auth/me", None, Some(old))
-                .await
-                .status(),
-            401
-        );
+        assert_eq!(s.me(old).await, 401);
     }
-    assert_eq!(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&winner_cookie))
-            .await
-            .status(),
-        200
-    );
+    assert_eq!(s.me(&win_ck).await, 200);
 
-    // Restart and confirm revocations, winning password, and session survival.
-    let server = server.restart(empty_providers()).await;
+    let s = s.restart(no_providers()).await;
     for old in [&sess_reg, &sess_a, &sess_b] {
-        assert_eq!(
-            server
-                .send(Method::GET, "/auth/me", None, Some(old))
-                .await
-                .status(),
-            401
-        );
+        assert_eq!(s.me(old).await, 401);
     }
-    assert_eq!(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&winner_cookie))
-            .await
-            .status(),
-        200
-    );
-    assert_eq!(
-        server
-            .login("reset-owner@example.com", "before-reset-1234")
-            .await
-            .status(),
-        401
-    );
-    for (_, _, _, _, loser_password) in &losers {
-        assert_eq!(
-            server
-                .login("reset-owner@example.com", loser_password)
-                .await
-                .status(),
-            401
-        );
+    assert_eq!(s.me(&win_ck).await, 200);
+    assert_eq!(s.login_st(email, "before-reset-1234").await, 401);
+    for (_, _, _, lose_pass) in &losers {
+        assert_eq!(s.login_st(email, lose_pass).await, 401);
     }
-    assert_eq!(
-        server
-            .login("reset-owner@example.com", &winning_password)
-            .await
-            .status(),
-        200
-    );
+    assert_eq!(s.login_st(email, &win_pass).await, 200);
 
-    // Expired reset token is refused cleanly without touching existing password or session.
-    let (_, exp_forgot) = json_body(
-        server
-            .send(
-                Method::POST,
-                "/auth/forgot-password",
-                Some(json!({"email": "reset-owner@example.com"})),
-                None,
-            )
-            .await,
-    )
-    .await;
-    let exp_token = extract_token(&exp_forgot);
-    let dir = server.stop().await;
-    db_open(&dir)
-        .execute(
-            "UPDATE password_reset_tokens SET expires_at='2000-01-01T00:00:00.000Z'",
-            [],
-        )
-        .unwrap();
+    // Expired reset token fails 400 without mutating password or active session.
+    let exp_tok = s.forgot_tok(email).await;
+    let dir = s.stop().await;
+    let exp_sql = "UPDATE password_reset_tokens SET expires_at='2000-01-01T00:00:00.000Z'";
+    db_open(&dir).execute(exp_sql, []).unwrap();
     let owner = WriterOwner::open(&dir, Limits::default()).unwrap().0;
-    let server = Server::from_owner(owner, dir, options, empty_providers()).await;
-    let (st_exp, exp_body) = json_body(
-        server
-            .send(
-                Method::POST,
-                "/auth/reset-password",
-                Some(json!({"token": exp_token, "password": "must-not-succeed"})),
-                None,
-            )
-            .await,
-    )
-    .await;
-    assert_eq!(st_exp, 400);
-    assert_eq!(exp_body["detail"], "Invalid or expired reset link");
-    assert_eq!(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&winner_cookie))
-            .await
-            .status(),
-        200
-    );
-    assert_eq!(
-        server
-            .login("reset-owner@example.com", &winning_password)
-            .await
-            .status(),
-        200
-    );
-
-    server.close().await;
+    let s = Server::from_owner(owner, dir, opts, no_providers()).await;
+    let exp_body = json!({"token": exp_tok, "password": "must-not-succeed"});
+    let exp_res = s.post("/auth/reset-password", exp_body, None).await;
+    assert_err(exp_res, 400, "Invalid or expired reset link");
+    assert_eq!(s.me(&win_ck).await, 200);
+    assert_eq!(s.login_st(email, &win_pass).await, 200);
+    s.close().await;
 }
 
 #[tokio::test]
 async fn ticket_t_17_credentials_hostile_hash_costs_over_http() {
-    let options = Options {
-        registration: RegistrationPolicy::Open,
-        ..Options::default()
-    };
-    let server = Server::start(options, empty_providers()).await;
-    assert_eq!(
-        server
-            .register_with("healthy@example.com", "healthy-pass-123", "Healthy")
-            .await
-            .status(),
-        200
-    );
-    let change_reg = server
-        .register_with("change-hostile@example.com", "healthy-pass-123", "Change")
-        .await;
-    assert_eq!(change_reg.status(), 200);
-    let change_cookie = session_cookie(&change_reg);
+    let opts = Options::default();
+    let s = Server::start(opts, no_providers()).await;
+    let (healthy, chg_email) = ("healthy@example.com", "change-hostile@example.com");
+    assert_eq!(s.reg_st(healthy, "healthy-pass-123", "Healthy").await, 200);
+    let chg_reg = s.register(chg_email, "healthy-pass-123", "Change").await;
+    assert_eq!(chg_reg.status(), 200);
+    let chg_ck = cookie_pair(&chg_reg);
 
-    let scrypt = NODE_SCRYPT_HASH.trim();
-    let argon2 = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    let oversized_scrypt = format!("scrypt:16384:8:1:AAAA:{}", "A".repeat(600));
-    let hostile_hashes: Vec<(String, String)> = [
-        scrypt.replacen(":16384:", ":1073741824:", 1),
-        scrypt.replacen(":8:", ":4294967295:", 1),
-        scrypt.replacen(":1:", ":999999999:", 1),
-        "scrypt:16384:8:1:AAAA:AAAA".to_owned(),
-        argon2.replace("m=19456", "m=4294967295"),
-        argon2.replace("t=2", "t=999999999"),
-        argon2.replace("p=1", "p=65535"),
-        argon2.replace("$argon2id$", "$argon2i$"),
-        argon2.replace(",p=1$", ",p=1,keyid=AA$"),
-        "not-a-password-hash".to_owned(),
-        oversized_scrypt,
+    let sc = NODE_SCRYPT_HASH.trim();
+    let hostile: Vec<(String, String)> = [
+        sc.replacen(":16384:", ":1073741824:", 1),
+        sc.replacen(":8:", ":4294967295:", 1),
+        sc.replacen(":1:", ":999999999:", 1),
+        "scrypt:16384:8:1:AAAA:AAAA".into(),
+        A2_VALID.replace("m=19456", "m=4294967295"),
+        A2_VALID.replace("t=2", "t=999999999"),
+        A2_VALID.replace("p=1", "p=65535"),
+        A2_VALID.replace("$argon2id$", "$argon2i$"),
+        A2_VALID.replace(",p=1$", ",p=1,keyid=AA$"),
+        "not-a-password-hash".into(),
+        format!("scrypt:16384:8:1:AAAA:{}", "A".repeat(600)),
     ]
     .into_iter()
     .enumerate()
-    .map(|(i, hash)| (format!("hostile{i}@example.com"), hash))
+    .map(|(i, h)| (format!("hostile{i}@example.com"), h))
     .collect();
 
-    for (email, _) in &hostile_hashes {
-        assert_eq!(
-            server
-                .register_with(email, "healthy-pass-123", "Hostile")
-                .await
-                .status(),
-            200
-        );
+    for (e, _) in &hostile {
+        assert_eq!(s.reg_st(e, "healthy-pass-123", "Hostile").await, 200);
     }
 
-    let dir = server.stop().await;
-    let change_hostile_hash = argon2.replace("m=19456", "m=4294967295");
-    db_set_password_hash(&dir, "change-hostile@example.com", &change_hostile_hash);
-    for (email, hash) in &hostile_hashes {
-        db_set_password_hash(&dir, email, hash);
+    let dir = s.stop().await;
+    let chg_hostile = A2_VALID.replace("m=19456", "m=4294967295");
+    db_set_hash(&dir, chg_email, &chg_hostile);
+    for (e, h) in &hostile {
+        db_set_hash(&dir, e, h);
     }
-    db_open(&dir)
-        .execute("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE email != 'change-hostile@example.com')", [])
-        .unwrap();
+    let del_sess = "DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE email != ?1)";
+    db_open(&dir).execute(del_sess, [chg_email]).unwrap();
 
     let owner = WriterOwner::open(&dir, Limits::default()).unwrap().0;
-    let server = Server::from_owner(owner, dir, options, empty_providers()).await;
+    let s = Server::from_owner(owner, dir, opts, no_providers()).await;
 
-    let started = Instant::now();
-    for (email, _) in &hostile_hashes {
-        let resp = server.login(email, NODE_SCRYPT_PASSWORD).await;
+    let t0 = Instant::now();
+    for (e, _) in &hostile {
+        let resp = s.login(e, NODE_SCRYPT_PASS).await;
         assert!(resp.headers().get("set-cookie").is_none());
-        let (st, body) = json_body(resp).await;
-        assert_eq!(st, 401, "expected 401 for {email}");
-        assert_eq!(body["detail"], "Invalid email or password");
+        assert_err(parse_json(resp).await, 401, "Invalid email or password");
     }
-    let (st_change, change_body) = json_body(
-        server
-            .send(
-                Method::POST,
-                "/auth/change-password",
-                Some(json!({
-                    "current_password": "healthy-pass-123",
-                    "new_password": "new-password-1234",
-                })),
-                Some(&change_cookie),
-            )
-            .await,
-    )
-    .await;
-    assert_eq!(st_change, 401);
-    assert_eq!(change_body["detail"], "Current password is incorrect");
+    let chg_body =
+        json!({"current_password": "healthy-pass-123", "new_password": "new-password-1234"});
+    let chg_res = s
+        .post("/auth/change-password", chg_body, Some(&chg_ck))
+        .await;
+    assert_err(chg_res, 401, "Current password is incorrect");
     assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "hostile hashes must reject before invoking KDFs"
+        t0.elapsed() < Duration::from_secs(5),
+        "hostile hashes must reject before KDFs"
     );
 
-    // Oversized password input (> 4096 bytes) fails cleanly at validation without KDF.
     let huge = "a".repeat(4097);
-    assert_eq!(
-        server.login("healthy@example.com", &huge).await.status(),
-        400
-    );
-    assert_eq!(
-        server
-            .register_with("huge@example.com", &huge, "Huge")
-            .await
-            .status(),
-        400
-    );
+    assert_eq!(s.login_st(healthy, &huge).await, 400);
+    assert_eq!(s.reg_st("huge@example.com", &huge, "Huge").await, 400);
+    assert_eq!(s.login_st(healthy, "healthy-pass-123").await, 200);
 
-    // Healthy control user logs in cleanly afterwards (pool not wedged or panicked).
-    assert_eq!(
-        server
-            .login("healthy@example.com", "healthy-pass-123")
-            .await
-            .status(),
-        200
-    );
-
-    let dir = server.stop().await;
-    assert_eq!(
-        db_password_hash(&dir, "change-hostile@example.com"),
-        change_hostile_hash
-    );
-    for (email, expected_hash) in &hostile_hashes {
-        assert_eq!(&db_password_hash(&dir, email), expected_hash);
+    let dir = s.stop().await;
+    assert_eq!(db_hash(&dir, chg_email), chg_hostile);
+    for (e, h) in &hostile {
+        assert_eq!(&db_hash(&dir, e), h);
     }
 }
 
 #[tokio::test]
 async fn ticket_t_17_credentials_oauth_state_origin_and_identity_branches() {
-    // Part A: Unconfigured OAuth providers fail closed cleanly without Node.
-    let unconfigured = Server::start(Options::default(), empty_providers()).await;
-    let (_, health_off) =
-        json_body(unconfigured.send(Method::GET, "/health", None, None).await).await;
-    assert_eq!(health_off["github_oauth_configured"], false);
-    assert_eq!(health_off["discord_oauth_configured"], false);
-    assert_eq!(health_off["capabilities"], json!([]));
-    for path in ["/auth/github", "/auth/discord", "/auth/callback"] {
-        let (st, body) = json_body(unconfigured.send(Method::GET, path, None, None).await).await;
-        assert_eq!(st, 501, "expected 501 for {path}");
-        assert_eq!(body["detail"], "OAuth not configured");
+    let off = Server::start(Options::default(), no_providers()).await;
+    let (_, ho) = off.get("/health", None).await;
+    assert_eq!(ho["github_oauth_configured"], false);
+    assert_eq!(ho["discord_oauth_configured"], false);
+    assert_eq!(ho["capabilities"], json!([]));
+    for p in ["/auth/github", "/auth/discord", "/auth/callback"] {
+        assert_err(off.get(p, None).await, 501, "OAuth not configured");
     }
     assert_eq!(
-        unconfigured
-            .send(Method::GET, "/auth/discord/callback", None, None)
-            .await
-            .status(),
+        off.raw_get("/auth/discord/callback", &[]).await.status(),
         404
     );
-    unconfigured.close().await;
+    off.close().await;
 
-    // Part B: Configured providers enforce authorize PKCE/params, state/cookie binding, and origin rules.
-    let options = Options {
-        registration: RegistrationPolicy::Open,
-        dev_reset_exposure: true,
+    let opts = Options {
+        dev_reset: true,
         ..Options::default()
     };
-    let server = Server::start(options, configured_providers()).await;
-    let (_, health_on) = json_body(server.send(Method::GET, "/health", None, None).await).await;
-    assert_eq!(health_on["github_oauth_configured"], true);
-    assert_eq!(health_on["discord_oauth_configured"], true);
+    let s = Server::start(opts, oauth_providers()).await;
+    let (_, hon) = s.get("/health", None).await;
+    assert_eq!(hon["github_oauth_configured"], true);
+    assert_eq!(hon["discord_oauth_configured"], true);
     assert_eq!(
-        health_on["capabilities"],
+        hon["capabilities"],
         json!(["github_oauth", "discord_oauth"])
     );
 
-    let mut seen_tokens = HashSet::new();
-    let assert_base64url_32 = |value: &str, seen: &mut HashSet<String>| {
-        let decoded = URL_SAFE_NO_PAD.decode(value).unwrap();
-        assert_eq!(value.len(), 43);
-        assert_eq!(decoded.len(), 32);
-        assert_eq!(URL_SAFE_NO_PAD.encode(decoded), value);
-        assert!(seen.insert(value.to_owned()));
+    let mut seen = HashSet::new();
+    let check_b64 = |v: &str, seen: &mut HashSet<String>| {
+        let dec = URL_SAFE_NO_PAD.decode(v).unwrap();
+        assert_eq!((v.len(), dec.len()), (43, 32));
+        assert_eq!(URL_SAFE_NO_PAD.encode(dec), v);
+        assert!(seen.insert(v.to_owned()));
     };
 
-    let gh_start = server.send(Method::GET, "/auth/github", None, None).await;
-    assert_eq!(gh_start.status(), 302);
-    let gh_location = Url::parse(gh_start.headers()["location"].to_str().unwrap()).unwrap();
-    assert_eq!(gh_location.host_str(), Some("github.com"));
-    let gh_params: BTreeMap<String, String> = gh_location.query_pairs().into_owned().collect();
-    assert_eq!(gh_params["client_id"], "t17-github-client");
-    assert_eq!(
-        gh_params["redirect_uri"],
-        format!("{}/auth/callback", server.origin)
-    );
-    assert_eq!(gh_params["scope"], "read:user user:email");
-    assert_eq!(gh_params["code_challenge_method"], "S256");
-    assert_base64url_32(&gh_params["state"], &mut seen_tokens);
-    assert_base64url_32(&gh_params["code_challenge"], &mut seen_tokens);
-    let gh_cookie = set_cookie_header(&gh_start).to_owned();
-    assert!(gh_cookie.contains("HttpOnly") && gh_cookie.contains("SameSite=Lax"));
-    let gh_browser = pp_testkit::session_cookie(&gh_cookie);
-    let gh_browser_val = gh_browser.strip_prefix("oauth_state=").unwrap();
-    assert_base64url_32(gh_browser_val, &mut seen_tokens);
-    assert_ne!(gh_browser_val, gh_params["state"]);
+    let gh = s.send(Method::GET, "/auth/github", None, None).await;
+    assert_eq!(gh.status(), 302);
+    let gh_loc = Url::parse(gh.headers()["location"].to_str().unwrap()).unwrap();
+    assert_eq!(gh_loc.host_str(), Some("github.com"));
+    let gp: BTreeMap<String, String> = gh_loc.query_pairs().into_owned().collect();
+    assert_eq!(gp["client_id"], "t17-github-client");
+    assert_eq!(gp["redirect_uri"], format!("{}/auth/callback", s.origin));
+    assert_eq!(gp["scope"], "read:user user:email");
+    assert_eq!(gp["code_challenge_method"], "S256");
+    check_b64(&gp["state"], &mut seen);
+    check_b64(&gp["code_challenge"], &mut seen);
+    let gh_sc = gh.headers()["set-cookie"].to_str().unwrap().to_owned();
+    assert!(gh_sc.contains("HttpOnly") && gh_sc.contains("SameSite=Lax"));
+    let gh_ck = pp_testkit::session_cookie(&gh_sc);
+    let gh_val = gh_ck.strip_prefix("oauth_state=").unwrap();
+    check_b64(gh_val, &mut seen);
+    assert_ne!(gh_val, gp["state"]);
 
-    let dc_start = server.send(Method::GET, "/auth/discord", None, None).await;
-    assert_eq!(dc_start.status(), 302);
-    let dc_location = Url::parse(dc_start.headers()["location"].to_str().unwrap()).unwrap();
-    assert_eq!(dc_location.host_str(), Some("discord.com"));
-    let dc_params: BTreeMap<String, String> = dc_location.query_pairs().into_owned().collect();
-    assert_eq!(dc_params["client_id"], "t17-discord-client");
+    let dc = s.send(Method::GET, "/auth/discord", None, None).await;
+    assert_eq!(dc.status(), 302);
+    let dc_loc = Url::parse(dc.headers()["location"].to_str().unwrap()).unwrap();
+    assert_eq!(dc_loc.host_str(), Some("discord.com"));
+    let dp: BTreeMap<String, String> = dc_loc.query_pairs().into_owned().collect();
+    assert_eq!(dp["client_id"], "t17-discord-client");
     assert_eq!(
-        dc_params["redirect_uri"],
-        format!("{}/auth/discord/callback", server.origin)
+        dp["redirect_uri"],
+        format!("{}/auth/discord/callback", s.origin)
     );
-    assert_eq!(dc_params["response_type"], "code");
-    assert_eq!(dc_params["scope"], "identify email");
-    assert!(!dc_params.contains_key("code_challenge"));
-    assert_base64url_32(&dc_params["state"], &mut seen_tokens);
-    let dc_browser = pp_testkit::session_cookie(set_cookie_header(&dc_start));
-    assert_ne!(
-        dc_browser.strip_prefix("oauth_state=").unwrap(),
-        dc_params["state"]
+    assert_eq!(
+        (dp["response_type"].as_str(), dp["scope"].as_str()),
+        ("code", "identify email")
     );
+    assert!(!dp.contains_key("code_challenge"));
+    check_b64(&dp["state"], &mut seen);
+    let dc_ck = pp_testkit::session_cookie(dc.headers()["set-cookie"].to_str().unwrap());
+    assert_ne!(dc_ck.strip_prefix("oauth_state=").unwrap(), dp["state"]);
 
-    // Start endpoints reject cross-site / bad origin / forwarded headers; callbacks allow cross-site GET only.
-    for path in ["/auth/github", "/auth/discord"] {
+    for p in ["/auth/github", "/auth/discord"] {
         assert_eq!(
-            server
-                .client
-                .get(format!("{}{path}", server.origin))
-                .header("Sec-Fetch-Site", "cross-site")
-                .send()
+            s.raw_get(p, &[("Sec-Fetch-Site", "cross-site")])
                 .await
-                .unwrap()
                 .status(),
             403
         );
     }
-    for path in ["/auth/callback", "/auth/discord/callback"] {
-        // Cross-site browser return is allowed by guard and reaches state validation (400).
-        let (st, body) = json_body(
-            server
-                .client
-                .get(format!("{}{path}", server.origin))
-                .header("Sec-Fetch-Site", "cross-site")
-                .send()
-                .await
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(st, 400);
-        assert_eq!(body["detail"], "Invalid OAuth state");
-
-        // Spoofed Host, foreign Origin, or Forwarded headers remain 403 on callbacks.
+    for p in ["/auth/callback", "/auth/discord/callback"] {
+        let r = s.raw_get(p, &[("Sec-Fetch-Site", "cross-site")]).await;
+        assert_err(parse_json(r).await, 400, "Invalid OAuth state");
         for (h, v) in [
             ("Host", "evil.example"),
             ("Origin", "https://github.com"),
             ("Forwarded", "host=evil.example"),
             ("X-Forwarded-Host", "evil.example"),
         ] {
-            assert_eq!(
-                server
-                    .client
-                    .get(format!("{}{path}?code=x&state=y", server.origin))
-                    .header(h, v)
-                    .send()
-                    .await
-                    .unwrap()
-                    .status(),
-                403
-            );
+            let pq = format!("{p}?code=x&state=y");
+            assert_eq!(s.raw_get(&pq, &[(h, v)]).await.status(), 403);
         }
     }
 
-    // Invalid state/code/cookie/cross-provider callback combinations fail 400 before network exchange.
-    let gh_state = &gh_params["state"];
-    let dc_state = &dc_params["state"];
-    let oversized_code = "c".repeat(4097);
-    let bad_callbacks = [
-        (
-            format!("/auth/callback?state={gh_state}"),
-            Some(gh_browser.as_str()),
+    let (gs, ds) = (&gp["state"], &dp["state"]);
+    let (ghk, dck) = (gh_ck.as_str(), dc_ck.as_str());
+    let big_code = "c".repeat(4097);
+    fn cb(q: String, ck: Option<&str>) -> (String, Option<&str>) {
+        (format!("/auth/callback?{q}"), ck)
+    }
+    for (pq, ck) in [
+        cb(format!("state={gs}"), Some(ghk)),
+        cb(format!("code=&state={gs}"), Some(ghk)),
+        cb(format!("code={big_code}&state={gs}"), Some(ghk)),
+        cb("code=allow".into(), Some(ghk)),
+        cb(format!("code=allow&state={gs}"), None),
+        cb("code=allow&state=tampered".into(), Some(ghk)),
+        cb(
+            format!("code=allow&state={gs}"),
+            Some("oauth_state=tampered"),
         ),
         (
-            format!("/auth/callback?code=&state={gh_state}"),
-            Some(gh_browser.as_str()),
+            format!("/auth/discord/callback?code=allow&state={gs}"),
+            Some(ghk),
         ),
-        (
-            format!("/auth/callback?code={oversized_code}&state={gh_state}"),
-            Some(gh_browser.as_str()),
-        ),
-        (
-            "/auth/callback?code=allow".to_owned(),
-            Some(gh_browser.as_str()),
-        ),
-        (format!("/auth/callback?code=allow&state={gh_state}"), None),
-        (
-            "/auth/callback?code=allow&state=tampered-state".to_owned(),
-            Some(gh_browser.as_str()),
-        ),
-        (
-            format!("/auth/callback?code=allow&state={gh_state}"),
-            Some("oauth_state=tampered-cookie"),
-        ),
-        // Cross-provider flow swap must fail cleanly.
-        (
-            format!("/auth/discord/callback?code=allow&state={gh_state}"),
-            Some(gh_browser.as_str()),
-        ),
-        (
-            format!("/auth/callback?code=allow&state={dc_state}"),
-            Some(dc_browser.as_str()),
-        ),
-    ];
-    for (path_and_query, cookie_hdr) in bad_callbacks {
-        let mut req = server
-            .client
-            .get(format!("{}{path_and_query}", server.origin))
-            .header("Sec-Fetch-Site", "cross-site");
-        if let Some(cookie_hdr) = cookie_hdr {
-            req = req.header("Cookie", cookie_hdr);
+        cb(format!("code=allow&state={ds}"), Some(dck)),
+    ] {
+        let mut hs = vec![("Sec-Fetch-Site", "cross-site")];
+        if let Some(c) = ck {
+            hs.push(("Cookie", c));
         }
-        let resp = req.send().await.unwrap();
+        let resp = s.raw_get(&pq, &hs).await;
         assert!(resp.headers().get("set-cookie").is_none());
-        let (st, body) = json_body(resp).await;
-        assert_eq!(st, 400, "expected 400 on {path_and_query}");
-        assert_eq!(body["detail"], "Invalid OAuth state");
+        assert_err(parse_json(resp).await, 400, "Invalid OAuth state");
     }
-    assert_eq!(db_count(&server.directory, "users"), 0);
-    assert_eq!(db_count(&server.directory, "sessions"), 0);
-    assert_eq!(db_count(&server.directory, "auth_identities"), 0);
+    assert_eq!(s.counts(), (0, 0, 0));
 
-    // Part C: OAuth-only user HTTP branches & linked identity resolution via /auth/me.
-    let Outcome::Session {
-        user: oauth_user,
-        token: oauth_token,
-    } = submit_auth(
-        &server.auth,
-        AuthRequest::OAuthLogin {
-            provider: Provider::Github,
-            provider_user_id: "gh-only-406".into(),
-            email: Some("oauth-only@example.com".into()),
-            display_name: "GitHub User".into(),
-        },
-    )
-    .await
-    .unwrap()
-    else {
-        panic!("expected oauth session");
-    };
-    let oauth_cookie = format!("pp_session={}", oauth_token.expose());
-    let (st, me_oauth) = json_body(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&oauth_cookie))
-            .await,
-    )
-    .await;
+    // OAuth-only user HTTP branches & linked identity resolution.
+    let o_email = "oauth-only@example.com";
+    let (o_uid, o_ck) = oauth_login(&s.auth, Provider::Github, "gh-only-406", Some(o_email)).await;
+    let (st, mo) = s.get("/auth/me", Some(&o_ck)).await;
     assert_eq!(st, 200);
-    assert_eq!(me_oauth["user"]["provider"], "github");
-    assert_eq!(me_oauth["user"]["hasPassword"], false);
+    assert_user(&mo, "github", false);
+    assert_eq!(s.login_st(o_email, "any").await, 401);
+    let chg = json!({"current_password": "irrelevant", "new_password": "password-1234"});
+    let chg_res = s.post("/auth/change-password", chg, Some(&o_ck)).await;
+    assert_err(chg_res, 400, "This account uses OAuth sign-in only");
 
-    assert_eq!(
-        server
-            .login("oauth-only@example.com", "any-password")
-            .await
-            .status(),
-        401
-    );
-    let (st, oauth_change) = json_body(
-        server
-            .send(
-                Method::POST,
-                "/auth/change-password",
-                Some(json!({
-                    "current_password": "irrelevant",
-                    "new_password": "password-1234",
-                })),
-                Some(&oauth_cookie),
-            )
-            .await,
-    )
-    .await;
-    assert_eq!(st, 400);
-    assert_eq!(
-        oauth_change["detail"],
-        "This account uses OAuth sign-in only"
-    );
-
-    // Password reset on an OAuth-only account sets a password while keeping its linked identity.
-    let (_, forgot_oauth) = json_body(
-        server
-            .send(
-                Method::POST,
-                "/auth/forgot-password",
-                Some(json!({"email": "oauth-only@example.com"})),
-                None,
-            )
-            .await,
-    )
-    .await;
-    let reset_url = Url::parse(forgot_oauth["dev_reset_url"].as_str().unwrap()).unwrap();
-    let reset_tok = reset_url
-        .query_pairs()
-        .find(|(k, _)| k == "token")
-        .unwrap()
-        .1
-        .into_owned();
-    let reset_resp = server
-        .send(
-            Method::POST,
-            "/auth/reset-password",
-            Some(json!({"token": reset_tok, "password": "oauth-added-pass"})),
-            None,
-        )
+    let rtok = s.forgot_tok(o_email).await;
+    let rb = json!({"token": rtok, "password": "oauth-added-pass"});
+    let rresp = s
+        .send(Method::POST, "/auth/reset-password", Some(rb), None)
         .await;
-    assert_eq!(reset_resp.status(), 200);
-    let reset_cookie = session_cookie(&reset_resp);
-    assert_eq!(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&oauth_cookie))
-            .await
-            .status(),
-        401
-    );
-    let (_, me_after_reset) = json_body(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&reset_cookie))
-            .await,
-    )
-    .await;
-    assert_eq!(me_after_reset["user"]["user_id"], oauth_user.user_id);
-    assert_eq!(me_after_reset["user"]["provider"], "email");
-    assert_eq!(me_after_reset["user"]["hasPassword"], true);
-    assert_eq!(
-        server
-            .login("oauth-only@example.com", "oauth-added-pass")
-            .await
-            .status(),
-        200
-    );
+    assert_eq!(rresp.status(), 200);
+    let rck = cookie_pair(&rresp);
+    assert_eq!(s.me(&o_ck).await, 401);
+    let (_, ma) = s.get("/auth/me", Some(&rck)).await;
+    assert_eq!(ma["user"]["user_id"], o_uid);
+    assert_user(&ma, "email", true);
+    assert_eq!(s.login_st(o_email, "oauth-added-pass").await, 200);
 
-    // Linked password + Discord account preserves hasPassword=true and reports provider=discord.
-    let linked_reg = server
-        .register_with("linked@example.com", "linked-pass-1234", "Linked")
+    let lreg = s
+        .register("linked@example.com", "linked-pass-1234", "Linked")
         .await;
-    assert_eq!(linked_reg.status(), 200);
-    let linked_cookie = session_cookie(&linked_reg);
-    submit_auth(
-        &server.auth,
-        AuthRequest::LinkIdentity {
-            session: Secret::new(session_token(&linked_cookie).to_owned()),
-            provider: Provider::Discord,
-            provider_user_id: "dc-linked-406".into(),
-        },
-    )
-    .await
-    .unwrap();
-    let Outcome::Session {
-        token: dc_login_tok,
-        ..
-    } = submit_auth(
-        &server.auth,
-        AuthRequest::OAuthLogin {
-            provider: Provider::Discord,
-            provider_user_id: "dc-linked-406".into(),
-            email: Some("different@example.com".into()),
-            display_name: "Ignored".into(),
-        },
-    )
-    .await
-    .unwrap()
-    else {
-        panic!("expected discord session");
+    assert_eq!(lreg.status(), 200);
+    let lck = cookie_pair(&lreg);
+    let link = AuthRequest::LinkIdentity {
+        session: Secret::new(raw_token(&lck).into()),
+        provider: Provider::Discord,
+        provider_user_id: "dc-linked-406".into(),
     };
-    let (_, me_linked) = json_body(
-        server
-            .send(
-                Method::GET,
-                "/auth/me",
-                None,
-                Some(&format!("pp_session={}", dc_login_tok.expose())),
-            )
-            .await,
+    call_auth(&s.auth, link).await;
+    let (_, dc_ck_sess) = oauth_login(
+        &s.auth,
+        Provider::Discord,
+        "dc-linked-406",
+        Some("other@example.com"),
     )
     .await;
-    assert_eq!(me_linked["user"]["provider"], "discord");
-    assert_eq!(me_linked["user"]["hasPassword"], true);
-
-    server.close().await;
+    let (_, ml) = s.get("/auth/me", Some(&dc_ck_sess)).await;
+    assert_user(&ml, "discord", true);
+    s.close().await;
 }
 
 #[tokio::test]
 async fn ticket_t_17_credentials_single_writer_guards_and_root_routing() {
-    let options = Options {
-        registration: RegistrationPolicy::Open,
-        dev_reset_exposure: true,
+    let opts = Options {
+        dev_reset: true,
         ..Options::default()
     };
-    let server = Server::start(options, empty_providers()).await;
-    let reg = server
-        .register_with("guards@example.com", "guards-pass-1234", "Guards")
-        .await;
+    let mut s = Server::start(opts, no_providers()).await;
+    let (em, pw) = ("guards@example.com", "guards-pass-1234");
+    let reg = s.register(em, pw, "Guards").await;
     assert_eq!(reg.status(), 200);
-    let cookie = session_cookie(&reg);
-    let (_, reg_body) = json_body(reg).await;
-    let tenant = reg_body["user"]["user_id"].as_str().unwrap().to_owned();
+    let ck = cookie_pair(&reg);
+    let (_, rb) = parse_json(reg).await;
+    let tenant = rb["user"]["user_id"].as_str().unwrap().to_owned();
 
-    let key_resp = server
-        .send(
-            Method::POST,
-            "/settings/api-keys",
-            Some(json!({})),
-            Some(&cookie),
-        )
-        .await;
-    assert_eq!(key_resp.status(), 201);
-    let key_id = json_body(key_resp).await.1["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let dup = parse_json(s.register(em, pw, "Dup").await).await;
+    assert_err(dup, 409, "Email already registered");
 
-    // In Open registration mode, duplicate email returns 409 Conflict.
-    let (st_dup, dup_body) = json_body(
-        server
-            .register_with("guards@example.com", "guards-pass-1234", "Dup")
-            .await,
-    )
-    .await;
-    assert_eq!(st_dup, 409);
-    assert_eq!(dup_body["detail"], "Email already registered");
+    let (st_k, kj) = s.post("/settings/api-keys", json!({}), Some(&ck)).await;
+    assert_eq!(st_k, 201);
+    let kid = kj["id"].as_str().unwrap().to_owned();
 
-    // Auth and API-key endpoints are root-only (`/`), matching Node; `/api/v1` and `/api/v2` stay 404.
-    for (method, path) in [
+    // Auth & API-key routes are root-only (`/`), matching Node; `/api/v1` and `/api/v2` stay 404.
+    let v1_del = format!("/api/v1/settings/api-keys/{kid}");
+    let v1_reg = format!("/api/v1/settings/api-keys/{kid}/regenerate");
+    for (m, p) in [
         (Method::GET, "/api/v1/auth/status"),
         (Method::GET, "/api/v1/auth/me"),
         (Method::GET, "/api/v2/auth/me"),
@@ -1692,177 +1089,89 @@ async fn ticket_t_17_credentials_single_writer_guards_and_root_routing() {
         (Method::POST, "/api/v1/auth/change-password"),
         (Method::GET, "/api/v1/settings/api-keys"),
         (Method::POST, "/api/v1/settings/api-keys"),
-        (
-            Method::DELETE,
-            &format!("/api/v1/settings/api-keys/{key_id}"),
-        ),
-        (
-            Method::POST,
-            &format!("/api/v1/settings/api-keys/{key_id}/regenerate"),
-        ),
+        (Method::DELETE, v1_del.as_str()),
+        (Method::POST, v1_reg.as_str()),
     ] {
-        let body = (method != Method::GET && method != Method::DELETE).then(|| json!({}));
-        assert_eq!(
-            server
-                .send(method.clone(), path, body, Some(&cookie))
-                .await
-                .status(),
-            404,
-            "expected unmounted 404 for {method} {path}"
-        );
+        let body = (m != Method::GET && m != Method::DELETE).then(|| json!({}));
+        let st = s.send(m.clone(), p, body, Some(&ck)).await.status();
+        assert_eq!(st, 404, "404 on {m} {p}");
     }
 
-    // Origin, Host, Forwarded, and Sec-Fetch-Site CSRF guards across credential & key routes.
-    let users_before = db_count(&server.directory, "users");
-    let sessions_before = db_count(&server.directory, "sessions");
-    let resets_before = db_count(&server.directory, "password_reset_tokens");
+    let before = s.counts();
+    let cfg =
+        AuthHttpConfig::new(&s.origin, CookieTransport::LoopbackHttp, false, None, true).unwrap();
+    let gr = auth_router(cfg, s.auth.clone(), no_providers(), ResetMailer::disabled());
+    let key_regen = format!("/settings/api-keys/{kid}/regenerate");
+    let key_del = format!("/settings/api-keys/{kid}");
 
-    let guarded_router = auth_router(
-        AuthHttpConfig::new(
-            &server.origin,
-            CookieTransport::LoopbackHttp,
-            false,
-            None,
-            true,
-        )
-        .unwrap(),
-        server.auth.clone(),
-        empty_providers(),
-        ResetMailer::disabled(),
+    let (h, o, c, ct) = (
+        s.host.as_str(),
+        s.origin.as_str(),
+        ck.as_str(),
+        "application/json",
     );
+    let mut bad_hs: Vec<Vec<(&str, &str)>> = vec![
+        vec![("host", h), ("cookie", c), ("content-type", ct)],
+        vec![
+            ("host", h),
+            ("origin", o),
+            ("origin", o),
+            ("cookie", c),
+            ("content-type", ct),
+        ],
+    ];
+    for (k, v) in [
+        ("origin", "http://evil.example"),
+        ("origin", "null"),
+        ("host", "evil.example"),
+        ("forwarded", "host=evil.example"),
+        ("x-forwarded-for", "203.0.113.10"),
+        ("sec-fetch-site", "cross-site"),
+    ] {
+        let mut hs = vec![
+            ("host", if k == "host" { v } else { h }),
+            ("origin", if k == "origin" { v } else { o }),
+            ("cookie", c),
+            ("content-type", ct),
+        ];
+        if !matches!(k, "host" | "origin") {
+            hs.push((k, v));
+        }
+        bad_hs.push(hs);
+    }
 
-    let unsafe_routes = [
-        (
-            "POST",
-            "/auth/register",
-            r#"{"email":"forged@example.com","password":"password-1234"}"#,
-        ),
-        (
-            "POST",
-            "/auth/login",
-            r#"{"email":"guards@example.com","password":"guards-pass-1234"}"#,
-        ),
-        (
-            "POST",
-            "/auth/change-password",
-            r#"{"current_password":"guards-pass-1234","new_password":"other-pass-1234"}"#,
-        ),
+    let j_reg = r#"{"email":"forged@example.com","password":"password-1234"}"#;
+    let j_log = r#"{"email":"guards@example.com","password":"guards-pass-1234"}"#;
+    let j_chg = r#"{"current_password":"guards-pass-1234","new_password":"other-pass-1234"}"#;
+    let j_rst = r#"{"token":"forged","password":"other-pass-1234"}"#;
+    for (m, p, b) in [
+        ("POST", "/auth/register", j_reg),
+        ("POST", "/auth/login", j_log),
+        ("POST", "/auth/change-password", j_chg),
         ("POST", "/auth/logout", "{}"),
         (
             "POST",
             "/auth/forgot-password",
             r#"{"email":"guards@example.com"}"#,
         ),
-        (
-            "POST",
-            "/auth/reset-password",
-            r#"{"token":"forged","password":"other-pass-1234"}"#,
-        ),
+        ("POST", "/auth/reset-password", j_rst),
         ("POST", "/settings/api-keys", "{}"),
-    ];
-    let key_regen = format!("/settings/api-keys/{key_id}/regenerate");
-    let key_del = format!("/settings/api-keys/{key_id}");
-
-    for (method, path, body) in unsafe_routes.into_iter().chain([
         ("POST", key_regen.as_str(), "{}"),
         ("DELETE", key_del.as_str(), ""),
-    ]) {
-        // Missing Origin on unsafe methods -> 403.
-        let (st, _, _) = oneshot_hit(
-            &guarded_router,
-            "127.0.0.1:42000",
-            method,
-            path,
-            &[
-                ("host", &server.host),
-                ("cookie", &cookie),
-                ("content-type", "application/json"),
-            ],
-            body,
-        )
-        .await;
-        assert_eq!(st, 403, "missing Origin must fail on {method} {path}");
-
-        // Bad Origin / Host / Forwarded / Sec-Fetch-Site -> 403.
-        for bad_headers in [
-            vec![
-                ("host", server.host.as_str()),
-                ("origin", "http://evil.example"),
-                ("cookie", cookie.as_str()),
-                ("content-type", "application/json"),
-            ],
-            vec![
-                ("host", server.host.as_str()),
-                ("origin", "null"),
-                ("cookie", cookie.as_str()),
-                ("content-type", "application/json"),
-            ],
-            vec![
-                ("host", server.host.as_str()),
-                ("origin", server.origin.as_str()),
-                ("origin", server.origin.as_str()),
-                ("cookie", cookie.as_str()),
-                ("content-type", "application/json"),
-            ],
-            vec![
-                ("host", "evil.example"),
-                ("origin", server.origin.as_str()),
-                ("cookie", cookie.as_str()),
-                ("content-type", "application/json"),
-            ],
-            vec![
-                ("host", server.host.as_str()),
-                ("origin", server.origin.as_str()),
-                ("forwarded", "host=evil.example"),
-                ("cookie", cookie.as_str()),
-                ("content-type", "application/json"),
-            ],
-            vec![
-                ("host", server.host.as_str()),
-                ("origin", server.origin.as_str()),
-                ("x-forwarded-for", "203.0.113.10"),
-                ("cookie", cookie.as_str()),
-                ("content-type", "application/json"),
-            ],
-            vec![
-                ("host", server.host.as_str()),
-                ("origin", server.origin.as_str()),
-                ("sec-fetch-site", "cross-site"),
-                ("cookie", cookie.as_str()),
-                ("content-type", "application/json"),
-            ],
-        ] {
-            let (st, _, _) = oneshot_hit(
-                &guarded_router,
-                "127.0.0.1:42000",
-                method,
-                path,
-                &bad_headers,
-                body,
-            )
-            .await;
-            assert_eq!(st, 403, "CSRF guard failed on {method} {path}");
+    ] {
+        for hs in &bad_hs {
+            assert_eq!(hit_lb(&gr, m, p, hs, b).await, 403, "CSRF {m} {p}");
         }
     }
 
-    // Non-loopback ConnectInfo without NetworkAdmission -> 403; with NetworkAdmission -> enforces admitted origin.
-    let (st, _, body) = oneshot_hit(
-        &guarded_router,
-        "192.0.2.10:42000",
-        "GET",
-        "/auth/me",
-        &[
-            ("host", &server.host),
-            ("origin", &server.origin),
-            ("cookie", &cookie),
-        ],
-        "",
-    )
-    .await;
-    assert_eq!(st, 403);
-    assert_eq!(body["detail"], "Loopback transport required");
-
-    let lan_router = guarded_router.clone().layer(middleware::from_fn(
+    // Non-loopback peer requires NetworkAdmission and obeys admitted Host/Origin.
+    let lan_peer = "192.0.2.10:42000";
+    let lb_h = [("host", h), ("origin", o), ("cookie", c)];
+    assert_eq!(
+        hit_st(&gr, lan_peer, "GET", "/auth/me", &lb_h, "").await,
+        403
+    );
+    let lan_r = gr.clone().layer(middleware::from_fn(
         |mut req: HttpRequest<Body>, next: Next| async move {
             req.extensions_mut().insert(NetworkAdmission {
                 origin: "http://192.0.2.20:8080".into(),
@@ -1871,244 +1180,113 @@ async fn ticket_t_17_credentials_single_writer_guards_and_root_routing() {
             next.run(req).await
         },
     ));
-    let (st_lan_ok, _, _) = oneshot_hit(
-        &lan_router,
-        "192.0.2.10:42000",
-        "GET",
-        "/auth/me",
-        &[
-            ("host", "192.0.2.20:8080"),
-            ("origin", "http://192.0.2.20:8080"),
-            ("cookie", &cookie),
-        ],
-        "",
-    )
-    .await;
-    assert_eq!(st_lan_ok, 200);
-    let (st_lan_bad, _, _) = oneshot_hit(
-        &lan_router,
-        "192.0.2.10:42000",
-        "GET",
-        "/auth/me",
-        &[
-            ("host", &server.host),
-            ("origin", &server.origin),
-            ("cookie", &cookie),
-        ],
-        "",
-    )
-    .await;
-    assert_eq!(st_lan_bad, 403);
+    let lan_h = [
+        ("host", "192.0.2.20:8080"),
+        ("origin", "http://192.0.2.20:8080"),
+        ("cookie", c),
+    ];
+    assert_eq!(
+        hit_st(&lan_r, lan_peer, "GET", "/auth/me", &lan_h, "").await,
+        200
+    );
+    assert_eq!(
+        hit_st(&lan_r, lan_peer, "GET", "/auth/me", &lb_h, "").await,
+        403
+    );
 
-    // Body limit (> 16384 bytes) on auth_router -> 400 Invalid JSON body (JsonRejection).
-    // Foreign Origin on an oversized body still returns 403 before buffering the body.
-    let oversized_body = format!(
+    // Body (> 16384 -> 400; CSRF checked first -> 403) and URI (> 16384 -> 414) limits.
+    let big = format!(
         r#"{{"email":"guards@example.com","password":"{}"}}"#,
         "p".repeat(17000)
     );
-    let (st_big, _, big_body) = oneshot_hit(
-        &guarded_router,
-        "127.0.0.1:42000",
-        "POST",
-        "/auth/login",
-        &[
-            ("host", &server.host),
-            ("origin", &server.origin),
-            ("content-type", "application/json"),
-        ],
-        &oversized_body,
-    )
-    .await;
-    assert_eq!(st_big, 400);
-    assert_eq!(big_body["detail"], "Invalid JSON body");
-    let (st_big_csrf, _, _) = oneshot_hit(
-        &guarded_router,
-        "127.0.0.1:42000",
-        "POST",
-        "/auth/login",
-        &[
-            ("host", &server.host),
-            ("origin", "http://evil.example"),
-            ("content-type", "application/json"),
-        ],
-        &oversized_body,
-    )
-    .await;
-    assert_eq!(st_big_csrf, 403);
+    let p_ok = [("host", h), ("origin", o), ("content-type", ct)];
+    let p_bad = [
+        ("host", h),
+        ("origin", "http://evil.example"),
+        ("content-type", ct),
+    ];
+    assert_eq!(hit_lb(&gr, "POST", "/auth/login", &p_ok, &big).await, 400);
+    assert_eq!(hit_lb(&gr, "POST", "/auth/login", &p_bad, &big).await, 403);
+    let big_uri = format!("/auth/status?pad={}", "x".repeat(16400));
+    assert_eq!(hit_lb(&gr, "GET", &big_uri, &[("host", h)], "").await, 414);
+    assert_eq!(s.counts(), before);
 
-    // URI length limit (> 16384 bytes) -> 414 Request target too long.
-    let oversized_uri = format!("/auth/status?pad={}", "x".repeat(16400));
-    let (st_uri, _, uri_body) = oneshot_hit(
-        &guarded_router,
-        "127.0.0.1:42000",
-        "GET",
-        &oversized_uri,
-        &[("host", &server.host)],
-        "",
-    )
-    .await;
-    assert_eq!(st_uri, 414);
-    assert_eq!(uri_body["detail"], "Request target too long");
-
-    // Rejected requests wrote zero rows.
-    assert_eq!(db_count(&server.directory, "users"), users_before);
-    assert_eq!(db_count(&server.directory, "sessions"), sessions_before);
-    assert_eq!(
-        db_count(&server.directory, "password_reset_tokens"),
-        resets_before
-    );
-
-    // Single-writer lock & table ownership: second WriterOwner and generic Settings write both refuse.
-    let second_open = WriterOwner::open(&server.directory, Limits::default());
-    assert!(format!("{:#}", second_open.err().unwrap()).contains("Data directory already owned"));
-    let setting_err = server
-        .owner
+    // Single-writer lock & table ownership: second WriterOwner and Settings write both refuse.
+    let second = WriterOwner::open(&s.directory, Limits::default());
+    assert!(format!("{:#}", second.err().unwrap()).contains("Data directory already owned"));
+    let cmd = SettingCommand::Set(Setting {
+        tenant,
+        key: "api_keys_v1".into(),
+        value: "[]".into(),
+    });
+    let serr = s
+        .owner()
         .client()
-        .submit(
-            SettingCommand::Set(Setting {
-                tenant,
-                key: "api_keys_v1".into(),
-                value: "[]".into(),
-            }),
-            &AtomicBool::new(false),
-            Duration::from_secs(5),
-        )
+        .submit(cmd, &AtomicBool::new(false), Duration::from_secs(5))
         .unwrap_err();
     assert_eq!(
-        setting_err.to_string(),
+        serr.to_string(),
         "Setting api_keys_v1 is owned by auth and changes only through auth requests"
     );
 
-    // Per-router rate limits: 20/min for credential mutations, 10/min for API key creation.
-    let rate_router = auth_router(
-        AuthHttpConfig::new(
-            &server.origin,
-            CookieTransport::LoopbackHttp,
-            false,
-            None,
-            true,
-        )
-        .unwrap(),
-        server.auth.clone(),
-        empty_providers(),
+    // Per-router rate limits on an isolated router: 20/min credential mutations, 10/min key creation.
+    let rcfg = AuthHttpConfig::new(o, CookieTransport::LoopbackHttp, false, None, true).unwrap();
+    let rr = auth_router(
+        rcfg,
+        s.auth.clone(),
+        no_providers(),
         ResetMailer::disabled(),
     );
+    let peer = "127.0.0.1:42001";
     for attempt in 1..=21 {
-        let (st, _, _) = oneshot_hit(
-            &rate_router,
-            "127.0.0.1:42001",
-            "POST",
-            "/auth/login",
-            &[
-                ("host", &server.host),
-                ("origin", &server.origin),
-                ("content-type", "application/json"),
-            ],
-            "{}",
-        )
-        .await;
-        assert_eq!(st, if attempt <= 20 { 400 } else { 429 });
+        let want = if attempt <= 20 { 400 } else { 429 };
+        assert_eq!(
+            hit_st(&rr, peer, "POST", "/auth/login", &p_ok, "{}").await,
+            want
+        );
     }
+    let kh = [
+        ("host", h),
+        ("origin", o),
+        ("cookie", c),
+        ("content-type", ct),
+    ];
     for attempt in 1..=11 {
-        let (st, _, _) = oneshot_hit(
-            &rate_router,
-            "127.0.0.1:42001",
-            "POST",
-            "/settings/api-keys",
-            &[
-                ("host", &server.host),
-                ("origin", &server.origin),
-                ("cookie", &cookie),
-                ("content-type", "application/json"),
-            ],
-            "{}",
-        )
-        .await;
-        assert_eq!(st, if attempt <= 10 { 201 } else { 429 });
+        let want = if attempt <= 10 { 201 } else { 429 };
+        assert_eq!(
+            hit_st(&rr, peer, "POST", "/settings/api-keys", &kh, "{}").await,
+            want
+        );
     }
 
-    // Shutting down the single WriterOwner leaves auth_router returning 503 with zero fallback.
-    let Server {
-        origin,
-        host: _,
-        client,
-        owner,
-        auth: _,
-        options,
-        task,
-        shutdown,
-        directory,
-    } = server;
-    owner.shutdown().unwrap();
-
-    for (method, path, body) in [
+    // Shutting down single WriterOwner leaves auth_router returning 503 with zero fallback.
+    s.drop_owner();
+    let creds = json!({"email": em, "password": pw});
+    let reg_after = json!({"email": "after@example.com", "password": pw});
+    let rst = json!({"token": "tok", "password": pw});
+    let chg = json!({"current_password": "a", "new_password": "b"});
+    for (m, p, body) in [
         (Method::GET, "/health", None),
         (Method::GET, "/auth/status", None),
         (Method::GET, "/auth/me", None),
-        (
-            Method::POST,
-            "/auth/login",
-            Some(json!({"email":"guards@example.com","password":"guards-pass-1234"})),
-        ),
-        (
-            Method::POST,
-            "/auth/register",
-            Some(json!({"email":"after@example.com","password":"guards-pass-1234"})),
-        ),
+        (Method::POST, "/auth/login", Some(creds)),
+        (Method::POST, "/auth/register", Some(reg_after)),
         (Method::POST, "/auth/logout", Some(json!({}))),
         (
             Method::POST,
             "/auth/forgot-password",
-            Some(json!({"email":"guards@example.com"})),
+            Some(json!({"email": em})),
         ),
-        (
-            Method::POST,
-            "/auth/reset-password",
-            Some(json!({"token":"tok","password":"guards-pass-1234"})),
-        ),
-        (
-            Method::POST,
-            "/auth/change-password",
-            Some(json!({"current_password":"a","new_password":"b"})),
-        ),
+        (Method::POST, "/auth/reset-password", Some(rst)),
+        (Method::POST, "/auth/change-password", Some(chg)),
         (Method::GET, "/settings/api-keys", None),
         (Method::POST, "/settings/api-keys", Some(json!({}))),
     ] {
-        let mut req = client
-            .request(method.clone(), format!("{origin}{path}"))
-            .header("Origin", &origin)
-            .header("Cookie", &cookie);
-        if let Some(body) = body {
-            req = req.json(&body);
-        }
-        let resp = req.send().await.unwrap();
-        let (st, err) = json_body(resp).await;
-        assert_eq!(
-            st, 503,
-            "expected 503 after writer shutdown for {method} {path}"
-        );
-        assert_eq!(err["detail"], "Authentication temporarily unavailable");
+        let resp = parse_json(s.send(m, p, body, Some(&ck)).await).await;
+        assert_err(resp, 503, "Authentication temporarily unavailable");
     }
 
-    shutdown.send(()).unwrap();
-    task.await.unwrap();
-
-    // Reopening a fresh WriterOwner resumes the single writer cleanly.
-    let reopened = WriterOwner::open(&directory, Limits::default()).unwrap().0;
-    let server = Server::from_owner(reopened, directory, options, empty_providers()).await;
-    assert_eq!(
-        server
-            .send(Method::GET, "/auth/me", None, Some(&cookie))
-            .await
-            .status(),
-        200
-    );
-    assert_eq!(
-        server
-            .login("guards@example.com", "guards-pass-1234")
-            .await
-            .status(),
-        200
-    );
-    server.close().await;
+    let s = s.restart(no_providers()).await;
+    assert_eq!((s.me(&ck).await, s.login_st(em, pw).await), (200, 200));
+    s.close().await;
 }

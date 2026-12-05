@@ -328,42 +328,11 @@ async fn settings_routes_take_an_api_key_without_origin_and_answer_head() {
 }
 
 #[tokio::test]
-async fn settings_support_bindings_match_node_and_survive_restart() {
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/admin/settings-support.json"
-    ))
-    .unwrap();
-    let cases: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/admin/bindings-cases.json"
-    ))
-    .unwrap();
+async fn settings_support_bindings_and_documents_survive_restart() {
     let (directory, server) = seeded().await;
-    for (step, node) in cases
-        .as_array()
-        .unwrap()
-        .iter()
-        .zip(fixture["bindings"].as_array().unwrap())
-    {
-        let mut step = step.clone();
-        if step["body"].is_string() && step["content_type"].is_null() {
-            step["content_type"] = json!("application/json");
-        }
-        let reply = server.send(&step, &[COOKIE]).await;
-        assert_eq!(reply.status, node["status"].as_u64().unwrap() as u16);
-        let mut body = reply.json();
-        if let Some(bindings) = body.get_mut("bindings") {
-            normalize_stamps(bindings);
-        }
-        assert_eq!(body, node["body"]);
-        let reader = server.owner.client().reader(WAIT).unwrap();
-        let mut stored = match reader.snapshot("default", "printer.plan_bindings").unwrap() {
-            SettingSnapshot::Stored { value } => serde_json::from_str(&value).unwrap(),
-            SettingSnapshot::Missing => Value::Null,
-        };
-        normalize_stamps(&mut stored);
-        assert_eq!(stored, node["stored"]);
-    }
+    let expected_bindings = assert_bindings_lifecycle(&server).await;
     server.stop().await;
+
     let server = Server::start(directory.path(), Some("1")).await;
     let reply = server
         .send(
@@ -373,10 +342,8 @@ async fn settings_support_bindings_match_node_and_survive_restart() {
         .await;
     let mut body = reply.json();
     normalize_stamps(&mut body["bindings"]);
-    assert_eq!(
-        body,
-        fixture["bindings"].as_array().unwrap().last().unwrap()["body"]
-    );
+    assert_eq!(body, expected_bindings);
+
     for path in [
         "/help/workflow",
         "/api/v1/help/workflow",
@@ -404,8 +371,9 @@ async fn settings_support_bindings_match_node_and_survive_restart() {
         cross_site["cross_site"] = json!(true);
         assert_eq!(server.send(&cross_site, &[COOKIE]).await.status, 403);
     }
-    assert_support_reads(&server, &fixture).await;
+    assert_support_reads(&server).await;
     server.stop().await;
+
     rusqlite::Connection::open(directory.path().join("print-partner.db"))
         .unwrap()
         .execute(
@@ -422,25 +390,163 @@ async fn settings_support_bindings_match_node_and_survive_restart() {
         .await;
     assert_eq!(
         String::from_utf8(help.body).unwrap(),
-        fixture["help_off"].as_str().unwrap()
+        include_str!("../src/settings_support/workflow-help.txt")
     );
     server.stop().await;
 }
 
-async fn assert_support_reads(server: &Server, fixture: &Value) {
+async fn assert_binding_step(
+    server: &Server,
+    request: Value,
+    expected_body: Value,
+    expected_stored: Value,
+) {
+    let reply = server.send(&request, &[COOKIE]).await;
+    assert_eq!(reply.status, 200);
+    let mut body = reply.json();
+    if let Some(bindings) = body.get_mut("bindings") {
+        normalize_stamps(bindings);
+    }
+    assert_eq!(body, expected_body);
+
+    let reader = server.owner.client().reader(WAIT).unwrap();
+    let mut stored = match reader.snapshot("default", "printer.plan_bindings").unwrap() {
+        SettingSnapshot::Stored { value } => serde_json::from_str(&value).unwrap(),
+        SettingSnapshot::Missing => Value::Null,
+    };
+    normalize_stamps(&mut stored);
+    assert_eq!(stored, expected_stored);
+}
+
+fn binding_entry(integration_id: &str, profile_id: Option<i64>) -> Value {
+    json!({
+        "integration_id": integration_id,
+        "profile_id": profile_id,
+        "updated_at": "<timestamp>",
+    })
+}
+
+fn binding_put(path: &str, content_type: &str, body: &str) -> Value {
+    json!({
+        "method": "PUT",
+        "path": path,
+        "content_type": content_type,
+        "body": body,
+    })
+}
+
+async fn assert_bindings_lifecycle(server: &Server) -> Value {
+    let a12 = binding_entry("printer/a", Some(12));
+    let a_null = binding_entry("printer/a", None);
+    let second_14 = binding_entry("second", Some(14));
+    let empty_null = binding_entry("", None);
+    let third_null = binding_entry("third", None);
+    let put = "/settings/printer-plan-bindings";
+    let v1 = "/api/v1/settings/printer-plan-bindings";
+    let steps = [
+        (
+            json!({"method":"GET", "path":put}),
+            json!({"bindings":[]}),
+            Value::Null,
+        ),
+        (
+            binding_put(
+                put,
+                "application/json",
+                r#"{"integration_id":" printer/a ","profile_id":12}"#,
+            ),
+            json!({"bindings":[a12]}),
+            json!([a12]),
+        ),
+        (
+            binding_put(
+                v1,
+                "application/json",
+                r#"{"integration_id":"second","profile_id":"14"}"#,
+            ),
+            json!({"bindings":[a12, second_14]}),
+            json!([a12, second_14]),
+        ),
+        (
+            binding_put(
+                put,
+                "application/json",
+                r#"{"integration_id":"printer/a","profile_id":null}"#,
+            ),
+            json!({"bindings":[a_null, second_14]}),
+            json!([a_null, second_14]),
+        ),
+        (
+            json!({"method":"GET", "path":v1}),
+            json!({"bindings":[a_null, second_14]}),
+            json!([a_null, second_14]),
+        ),
+        (
+            json!({"method":"DELETE", "path":format!("{v1}/printer%2Fa")}),
+            json!({"ok":true}),
+            json!([second_14]),
+        ),
+        (
+            json!({"method":"DELETE", "path":format!("{put}/missing")}),
+            json!({"ok":true}),
+            json!([second_14]),
+        ),
+        (
+            binding_put(put, "application/json", "{}"),
+            json!({"bindings":[second_14, empty_null]}),
+            json!([second_14, empty_null]),
+        ),
+        (
+            binding_put(
+                put,
+                "text/plain",
+                r#"{"integration_id":"ignored","profile_id":4}"#,
+            ),
+            json!({"bindings":[second_14, empty_null]}),
+            json!([second_14, empty_null]),
+        ),
+        // Non-string integration_id and bool/blank profile_id do not perform JS coercions.
+        (
+            binding_put(
+                put,
+                "application/json",
+                r#"{"integration_id":123,"profile_id":true}"#,
+            ),
+            json!({"bindings":[second_14, empty_null]}),
+            json!([second_14, empty_null]),
+        ),
+        (
+            binding_put(
+                put,
+                "application/json",
+                r#"{"integration_id":"third","profile_id":""}"#,
+            ),
+            json!({"bindings":[second_14, empty_null, third_null]}),
+            json!([second_14, empty_null, third_null]),
+        ),
+    ];
+    for (request, expected_body, expected_stored) in steps {
+        assert_binding_step(server, request, expected_body, expected_stored).await;
+    }
+    json!({"bindings":[second_14, empty_null, third_null]})
+}
+
+async fn assert_support_reads(server: &Server) {
+    let shapes: Value =
+        serde_json::from_str(include_str!("../src/settings_support/openapi-shapes.json")).unwrap();
+    let mut expected = shapes["metadata"].clone();
+    expected["paths"] = json!({});
+    for group in shapes["route_groups"].as_array().unwrap() {
+        for path in group["paths"].as_array().unwrap() {
+            expected["paths"][path.as_str().unwrap()] = group["shape"].clone();
+        }
+    }
     for path in ["/api/v1/openapi.json", "/api/v2/openapi.json"] {
         let reply = server
             .send(&json!({"method":"GET", "path":path}), &[])
             .await;
         assert_eq!(reply.status, 200);
         assert_document_shapes(&reply.json(), "");
-        let mut expected = fixture["metadata"].clone();
-        expected["paths"] = json!({});
-        for group in fixture["route_groups"].as_array().unwrap() {
-            for path in group["paths"].as_array().unwrap() {
-                expected["paths"][path.as_str().unwrap()] = group["shape"].clone();
-            }
-        }
         assert_eq!(reply.json(), expected);
     }
     let redirect = Client::builder()
@@ -465,10 +571,11 @@ async fn assert_support_reads(server: &Server, fixture: &Value) {
     let help = server
         .send(&json!({"method":"GET", "path":"/help/workflow"}), &[COOKIE])
         .await;
-    assert_eq!(
-        String::from_utf8(help.body).unwrap(),
-        fixture["help_on"].as_str().unwrap()
+    let expected_help = format!(
+        "{}\n- **API.** OpenAPI is available at `/api/v1/openapi.json`. Self-hosted installations can require an API key.\n",
+        include_str!("../src/settings_support/workflow-help.txt")
     );
+    assert_eq!(String::from_utf8(help.body).unwrap(), expected_help);
 }
 
 fn normalize_stamps(value: &mut Value) {

@@ -1,4 +1,4 @@
-//! Remaining settings and static help/document shapes from Node.
+//! Printer-plan bindings, update checks, workflow help, and the static OpenAPI document.
 use crate::{
     accepted::failure,
     admin::{AdminHttpConfig, Gate, response},
@@ -86,12 +86,12 @@ pub fn support_router(
     .merge(public)
 }
 
-const SHAPES: &str = include_str!("../../../../fixtures/admin/settings-support.json");
-fn shapes() -> Option<Value> {
-    serde_json::from_str(SHAPES).ok()
-}
+const OPENAPI_SHAPES: &str = include_str!("settings_support/openapi-shapes.json");
+const WORKFLOW_HELP: &str = include_str!("settings_support/workflow-help.txt");
+const WORKFLOW_HELP_API_TIP: &str = "\n- **API.** OpenAPI is available at `/api/v1/openapi.json`. Self-hosted installations can require an API key.\n";
+
 fn document_shape() -> Option<Value> {
-    let fixture = shapes()?;
+    let fixture: Value = serde_json::from_str(OPENAPI_SHAPES).ok()?;
     let mut document = fixture["metadata"].clone();
     let mut paths = serde_json::Map::new();
     for group in fixture["route_groups"].as_array()? {
@@ -120,15 +120,12 @@ async fn help(
     .await;
     match settled(outcome) {
         Ok(Outcome::Value(mode)) => {
-            let key = if mode.as_deref() == Some("off") {
-                "help_off"
+            let text = if mode.as_deref() == Some("off") {
+                WORKFLOW_HELP.to_owned()
             } else {
-                "help_on"
+                format!("{WORKFLOW_HELP}{WORKFLOW_HELP_API_TIP}")
             };
-            match shapes().and_then(|shape| shape[key].as_str().map(str::to_owned)) {
-                Some(text) => response(StatusCode::OK, "text/plain; charset=utf-8", text),
-                None => internal(),
-            }
+            response(StatusCode::OK, "text/plain; charset=utf-8", text)
         }
         Err(error) => *error,
         _ => internal(),

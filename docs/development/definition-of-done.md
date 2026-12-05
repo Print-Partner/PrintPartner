@@ -6,7 +6,7 @@ Every pull request meets this bar before it merges. The [pull request template](
 
 1. **One job per PR.** Aim for 300 to 600 changed lines. About 1,500 is the hard ceiling, or about 600 for a cross-cutting PR. Split larger work into sequential PRs: each one starts from `main` after the previous one merges, never stacked on an open PR's branch. If you find work that belongs to another ticket, note it on that ticket and leave it out of this PR.
 2. **Unslopped.** Run the unslop pass on code, comments and docs before review. Remove filler comments, dead code and speculative abstractions.
-3. **Reviewed.** Required CI is green, an independent maintainer has approved the current diff in GitHub, and every review thread is resolved. Record what the reviewer checked on [data-loss changes](#who-merges). Chad merges.
+3. **Reviewed.** Required CI is green and every review thread is resolved. The ruleset requires no approval, because the repository has one maintainer (GRE-2138). Record what the reviewer checked on [data-loss changes](#who-merges). Chad merges.
 4. **Docs in the same PR.** When the PR changes behavior, setup or an interface, update the matching page under `docs/` in the same PR.
 5. **Rust test renames.** Record every renamed file in its crate's page under [Test file renames](../records/test-renames.md). Rename PRs add rows only to their crate's file; preserve existing rows verbatim. The shared index is navigation.
 
@@ -16,7 +16,7 @@ Chad merges. An agent opens the PR and stops.
 
 Chad's merge is automatic on most PRs. [Auto-merge](ci-controls.md#auto-merge) enables GitHub auto-merge with Chad's token on each ready PR the `poitee` account opens from this repository, so the PR lands once the ruleset's requirements below are met. To hold a PR, open it as a draft or disable auto-merge on it.
 
-Ask one maintainer with repository write access, other than the author, to approve in GitHub. New commits that change the diff dismiss stale approvals. Devin Review posts actionable bug and security findings. The maintainer reviews the diff, addresses open findings and approves the PR.
+The repository has one maintainer, so the ruleset requires no approving review (owner decision, 2026-12-04, GRE-2138). Devin Review posts actionable bug and security findings as review threads, and an open thread blocks the merge. Nothing else holds a PR once its checks are green: Chad disables auto-merge on a PR he wants to read first.
 
 The reviewer checks failure and recovery paths when the change can lose or corrupt data:
 

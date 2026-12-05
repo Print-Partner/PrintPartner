@@ -15,8 +15,8 @@ This page covers review, linters, action pins and required checks for every work
    Use `zizmor --offline` for a local run without GitHub authentication.
    CI also runs the online audits with its read-only GitHub token.
 4. Fix findings or document a narrow exception and its reason in `.github/zizmor.yml`.
-5. Wait for the PR checks and the independent review on the final commit.
-   The applied ruleset and the pending review requirements are described below.
+5. Wait for the PR checks on the final commit.
+   The applied ruleset is described below.
 
 ## Ownership and checks
 
@@ -173,20 +173,20 @@ The ruleset has these protections:
 - Require a pull request and allow only squash merges.
 - Require six checks from GitHub Actions (integration `15368`). They are
   `actionlint`, `zizmor`, `rust (linux)`, `ui`, `release-audit` and `rust image`.
-- Require one independent GitHub approval, dismiss stale approvals, and require
-  every review thread to be resolved. CODEOWNERS routes review requests to Chad
-  for protected paths. GitHub cannot count an author's own approval, so another
-  maintainer with repository write access must approve Chad's PRs.
+- Require every review thread to be resolved. Required approvals are zero
+  (owner decision, 2026-12-04, GRE-2137): the repository has one maintainer, and
+  GitHub cannot count an author's own approval. CODEOWNERS still routes review
+  requests to Chad for protected paths.
 - Validate the combined branch in the squash merge queue and keep the bypass list empty.
 
 Devin Review posts bug and security findings on ready PRs. Its check is advisory.
-The ruleset relies on GitHub approvals and CI, and Chad merges.
+The ruleset relies on CI and resolved review threads, and Chad merges.
 
 ### Auto-merge
 
 `.github/workflows/auto-merge.yml` runs `gh pr merge <number> --auto --squash --match-head-commit <sha>` when a PR is opened, reopened or marked ready.
 It acts only on a non-draft PR that the `poitee` account opened against the default branch from a branch in this repository. Fork and Dependabot PRs are skipped.
-GitHub then merges the PR when the ruleset is satisfied: the six checks, one independent approval and resolved review threads. The workflow changes none of those requirements.
+GitHub then merges the PR when the ruleset is satisfied: the six checks and resolved review threads. The workflow changes neither requirement.
 
 - The job uses the repository secret `PP_AUTOMERGE_TOKEN`, a fine-grained token for this repository with read and write access to contents and pull requests. Without the secret the job prints a skip line and exits 0.
   `GITHUB_TOKEN` cannot replace it: a merge that `GITHUB_TOKEN` enables starts no `push` runs on `main`, so the main CI runs, the image publish and Pages would not start.

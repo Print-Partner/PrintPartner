@@ -340,7 +340,7 @@ The import will copy these byte for byte; step 2 writes the copy and its checks:
 - Accepted Plan, Required-unit and Plate rows. Step 2 compares their digests with the source's.
 - Original `board_posts` rows, including hidden posts, covers and recipe snapshots.
 - Settings whose value is not a JSON object or array.
-- Two credentials, by name: the settings `github_pat` and `discord_notify_webhook_url`. They stay plain `app_settings` rows on every platform, with no converter and no keychain (architect's ruling, 2026-11-13, on GRE-412). A later converter that rewrites `app_settings` leaves them alone. The report prints their keys, never their values.
+- Two credentials, by name: the settings `github_pat` and `discord_notify_webhook_url`. The import continues to copy them byte for byte from legacy Node databases while printing only their keys (never their values) until `GRE-1006` Slice 2 moves runtime secrets into `native_secrets`. [ADR 0018](adr/0018-secrets-outside-database-and-backups.md) (`GRE-2165`) supersedes the 2026-11-13 GRE-412 ruling that kept them in plain `app_settings` permanently, and whole-installation backup archives scrub them alongside integration and webhook secrets ([Storage](storage.md#backup-archive-secret-scrubbing)).
 - Slicer profile text, which Rust reads and keeps opaque (`ps/profiles.rs`): `printer_profiles.raw_json`, `printer_profiles.resolved_flat_config`, `process_profiles.resolved_flat_config`, `filament_profiles.raw_json`, `filament_profiles.resolved_flat_config`, `filament_profiles.retraction`.
 
 The import will not carry `sessions`, `password_reset_tokens`, lease files or `backups/`. It will carry users and password hashes.

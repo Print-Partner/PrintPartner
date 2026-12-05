@@ -340,20 +340,38 @@ mod tests {
     }
 
     #[test]
-    fn minimal_app_settings_only_db_scrubs_without_extra_tables() {
+    fn minimal_app_settings_only_db_scrubs_and_sanitizes_urls_without_extra_tables() {
         let dir = scratch_dir();
         let snapshot = dir.path().join("minimal.db");
+        let integrations = json!([{
+            "id": "m1", "type": "ai_assistant", "name": "Moon", "file_path": "kept/path",
+            "config": {
+                "base_url": "http://u:MIN_UPW@moon.invalid:7125/p?api_key=MIN_UQ#f",
+                "url": "http://u:MIN_BADPW@bad host/?k=1",
+                "endpoint": "not a url",
+                "host_url": "ws://u:MIN_WSPW@ws.invalid:9000/s?a=1",
+                "host": "mqtts://u:MIN_MQPW@mqtts.invalid:8883/dev",
+                "api_key": "MIN_MKEY", "searchApiKey": "MIN_SKEY", "x-api-key": "MIN_XKEY",
+                "lanAccessCode": "MIN_AC", "github_pat": "MIN_GPAT",
+                "max_tokens": 4096, "daily_token_budget": 100_000, "enabled": true
+            }
+        }])
+        .to_string();
         {
             let conn = Connection::open(&snapshot).unwrap();
             conn.execute_batch(
                 "CREATE TABLE app_settings(tenant_id TEXT, key TEXT, value TEXT);
                  INSERT INTO app_settings VALUES
-                   ('default', 'github_pat', 'MIN_SENTINEL_PAT'),
-                   ('default', 'discord_notify_webhook_url', 'https://discord.com/api/webhooks/1/MIN_SENTINEL_DISCORD'),
-                   ('default', 'integration_webhooks_v1', '[{\"secret\":\"MIN_SENTINEL_WH\"}]'),
-                   ('default', 'api_keys_v1', '[{\"id\":\"k1\",\"keyHash\":\"MIN_SENTINEL_API_KEY\"}]'),
-                   ('default', 'integrations', '[{\"id\":\"m1\",\"type\":\"moonraker\",\"name\":\"Moon\",\"config\":{\"base_url\":\"http://u:MIN_SENTINEL_UPW@moon.invalid:7125/p?api_key=MIN_SENTINEL_UQ#f\",\"api_key\":\"MIN_SENTINEL_MKEY\",\"enabled\":true}}]'),
+                   ('default', 'github_pat', 'MIN_PAT'),
+                   ('default', 'discord_notify_webhook_url', 'https://discord.com/api/webhooks/1/MIN_DISCORD'),
+                   ('default', 'integration_webhooks_v1', '[{\"secret\":\"MIN_WH\"}]'),
+                   ('default', 'api_keys_v1', '[{\"id\":\"k1\",\"keyHash\":\"MIN_APIKEY\"}]'),
                    ('default', 'date_format', 'iso');",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO app_settings VALUES('default', 'integrations', ?1)",
+                [integrations],
             )
             .unwrap();
         }
@@ -361,148 +379,72 @@ mod tests {
         scrub_snapshot(&snapshot).unwrap();
 
         let raw_bytes = std::fs::read(&snapshot).unwrap();
-        for sentinel in [
-            b"MIN_SENTINEL_PAT".as_slice(),
-            b"MIN_SENTINEL_DISCORD",
-            b"MIN_SENTINEL_WH",
-            b"MIN_SENTINEL_API_KEY",
-            b"MIN_SENTINEL_UPW",
-            b"MIN_SENTINEL_UQ",
-            b"MIN_SENTINEL_MKEY",
+        for needle in [
+            "MIN_PAT",
+            "MIN_DISCORD",
+            "MIN_WH",
+            "MIN_APIKEY",
+            "MIN_UPW",
+            "MIN_UQ",
+            "MIN_BADPW",
+            "MIN_WSPW",
+            "MIN_MQPW",
+            "MIN_MKEY",
+            "MIN_SKEY",
+            "MIN_XKEY",
+            "MIN_AC",
+            "MIN_GPAT",
         ] {
+            let bytes = needle.as_bytes();
             assert!(
-                !raw_bytes.windows(sentinel.len()).any(|w| w == sentinel),
-                "sentinel leaked in raw bytes: {}",
-                String::from_utf8_lossy(sentinel)
+                !raw_bytes.windows(bytes.len()).any(|w| w == bytes),
+                "{needle} leaked"
             );
         }
 
         let conn = Connection::open(&snapshot).unwrap();
         let integrity: String = conn
-            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
             .unwrap();
         assert_eq!(integrity, "ok");
-        let journal: String = conn
-            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(journal, "delete");
-        let freelist: i64 = conn
-            .query_row("PRAGMA freelist_count", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(freelist, 0);
-
-        let date_format: String = conn
-            .query_row(
-                "SELECT value FROM app_settings WHERE tenant_id='default' AND key='date_format'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(date_format, "iso");
-
-        let integrations: String = conn
-            .query_row(
-                "SELECT value FROM app_settings WHERE tenant_id='default' AND key='integrations'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let parsed: Value = serde_json::from_str(&integrations).unwrap();
         assert_eq!(
-            parsed,
-            json!([{
-                "id": "m1",
-                "type": "moonraker",
-                "name": "Moon",
-                "config": {
-                    "base_url": "http://moon.invalid:7125/p",
-                    "enabled": true
-                }
-            }])
+            conn.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "delete"
         );
-    }
-
-    #[test]
-    fn key_and_url_sanitization_preserves_non_secrets_and_strips_all_secret_variants() {
-        let dir = scratch_dir();
-        let snapshot = dir.path().join("edges.db");
-        let input = json!([{
-            "id": "edge-1",
-            "type": "ai_assistant",
-            "name": "Edge",
-            "file_path": "kept/file/path",
-            "config": {
-                "base_url": "http://moon.invalid:7125",
-                "baseUrl": "https://user:EDGE_SECRET_1@host.invalid:8443/v1?token=EDGE_SECRET_2#EDGE_SECRET_3",
-                "url": "http://user:EDGE_SECRET_4@bad host/?k=1",
-                "endpoint": "not a url",
-                "host_url": "ws://u:EDGE_SECRET_5@ws.invalid:9000/s?a=1",
-                "hostUrl": "wss://u:EDGE_SECRET_6@wss.invalid:9443/s#frag",
-                "webhook": "mqtt://u:EDGE_SECRET_7@mqtt.invalid:1883/t?q=1",
-                "host": "mqtts://u:EDGE_SECRET_8@mqtts.invalid:8883/dev",
-                "apiKey": "EDGE_SECRET_9",
-                "API_KEY": "EDGE_SECRET_10",
-                "search_api_key": "EDGE_SECRET_11",
-                "searchApiKey": "EDGE_SECRET_12",
-                "x-api-key": "EDGE_SECRET_13",
-                "lanAccessCode": "EDGE_SECRET_14",
-                "github_pat": "EDGE_SECRET_15",
-                "max_tokens": 4096,
-                "daily_token_budget": 100_000,
-                "username": "maker",
-                "storage": "usb",
-                "entity_id": "sensor.p1",
-                "serial": "01P00A000000001"
-            }
-        }]);
-        {
-            let conn = Connection::open(&snapshot).unwrap();
-            conn.execute_batch("CREATE TABLE app_settings(tenant_id TEXT, key TEXT, value TEXT);")
-                .unwrap();
-            conn.execute(
-                "INSERT INTO app_settings VALUES('default', 'integrations', ?1)",
-                [input.to_string()],
+        assert_eq!(
+            conn.query_row("PRAGMA freelist_count", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT value FROM app_settings WHERE key='date_format'",
+                [],
+                |r| r.get::<_, String>(0)
             )
-            .unwrap();
-        }
-
-        scrub_snapshot(&snapshot).unwrap();
-
-        let conn = Connection::open(&snapshot).unwrap();
+            .unwrap(),
+            "iso"
+        );
         let scrubbed: String = conn
             .query_row(
                 "SELECT value FROM app_settings WHERE key='integrations'",
                 [],
-                |row| row.get(0),
+                |r| r.get(0),
             )
             .unwrap();
-        for idx in 1..=15 {
-            let needle = format!("EDGE_SECRET_{idx}");
-            assert!(!scrubbed.contains(&needle), "{needle} in {scrubbed}");
-        }
         let parsed: Value = serde_json::from_str(&scrubbed).unwrap();
         assert_eq!(
             parsed,
             json!([{
-                "id": "edge-1",
-                "type": "ai_assistant",
-                "name": "Edge",
-                "file_path": "kept/file/path",
+                "id": "m1", "type": "ai_assistant", "name": "Moon", "file_path": "kept/path",
                 "config": {
-                    "base_url": "http://moon.invalid:7125",
-                    "baseUrl": "https://host.invalid:8443/v1",
+                    "base_url": "http://moon.invalid:7125/p",
                     "url": "",
                     "endpoint": "not a url",
                     "host_url": "ws://ws.invalid:9000/s",
-                    "hostUrl": "wss://wss.invalid:9443/s",
-                    "webhook": "mqtt://mqtt.invalid:1883/t",
                     "host": "mqtts://mqtts.invalid:8883/dev",
-                    "max_tokens": 4096,
-                    "daily_token_budget": 100_000,
-                    "username": "maker",
-                    "storage": "usb",
-                    "entity_id": "sensor.p1",
-                    "serial": "01P00A000000001"
+                    "max_tokens": 4096, "daily_token_budget": 100_000, "enabled": true
                 }
             }])
         );

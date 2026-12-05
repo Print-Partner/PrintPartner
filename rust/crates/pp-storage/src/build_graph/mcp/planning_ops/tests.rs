@@ -3,7 +3,6 @@ use crate::{
     Limits, WriterOwner,
     auth::{AuthFailure, FirstUserTenant, Outcome, Request as AuthReq, Secret},
     build_graph::{
-        BuildCommand, BuildOutcome,
         create_with_brief::tests::{Fixture as Created, IDLE, read_stored_brief, seeded_voron},
         mcp::{Request as McpRequest, decision_fingerprint},
     },
@@ -15,7 +14,7 @@ use DifferenceResolution as DR;
 use ResolveDifferencesError as RDE;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 fn setup() -> (Created, PositiveId) {
     let c = Created::new();
@@ -106,19 +105,7 @@ fn dir_snap(root: &Path) -> BTreeMap<String, Vec<u8>> {
 
 fn mcp(c: &Created, build: i64, tool: &str, p: Value, act: Option<Value>) -> Value {
     let req = McpRequest::new(build, tool.into(), p, act);
-    let out = c
-        .client
-        .execute(
-            c.session(),
-            BuildCommand::Mcp(req),
-            Arc::new(AtomicBool::new(false)),
-            WAIT,
-        )
-        .unwrap();
-    let BuildOutcome::Mcp(v) = out else {
-        panic!("expected MCP outcome")
-    };
-    v
+    c.client.execute_mcp(c.session(), req, &IDLE, WAIT).unwrap()
 }
 
 fn add_decision(

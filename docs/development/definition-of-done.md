@@ -14,6 +14,8 @@ Every pull request meets this bar before it merges. The [pull request template](
 
 Chad merges. An agent opens the PR and stops.
 
+Chad's merge is automatic on most PRs. [Auto-merge](ci-controls.md#auto-merge) enables GitHub auto-merge with Chad's token on each ready PR the `poitee` account opens from this repository, so the PR lands once the ruleset's requirements below are met. To hold a PR, open it as a draft or disable auto-merge on it.
+
 Ask one maintainer with repository write access, other than the author, to approve in GitHub. New commits that change the diff dismiss stale approvals. Devin Review posts actionable bug and security findings. The maintainer reviews the diff, addresses open findings and approves the PR.
 
 The reviewer checks failure and recovery paths when the change can lose or corrupt data:

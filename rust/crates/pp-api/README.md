@@ -39,6 +39,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `planning` | `planning_router(AcceptedHttpConfig, PlanningClient)`: `/plans/{id}/build-planning` and `/plans/{id}/decisions` at `/`, `/api/v1` and `/api/v2`, with Node's data ([Build planning and decisions](../../../docs/build-planning.md)). |
 | `workflow` | `workflow_router(AcceptedHttpConfig, WorkflowClient)`: `/plans/{id}/workflow` at `/`, `/api/v1`, `/api/v2`, and the task feed at `/api/v1/tasks` and `/api/v2/tasks` ([Build workflow](../../../docs/build-workflow.md)). |
 | `admin` | `admin_router(AdminHttpConfig, ReadClient, AdminFiles)`: legal pages and custom filaments. |
+| `first_run` | `first_run_router(AdminHttpConfig, ReadClient, Arc<dyn FirstRunPort>)`: authenticated `GET /api/v2/first-run` returning `FirstRunStatus` (`data_state`, path-free `import_summary`, `sharing_off`, `explicit_listener`) and `CLIENT_ROUTE` (`readFirstRun`) ([Node import](../../../docs/node-import.md#first-run-status)). With `codegen`: `client_document` adds `FirstRunStatus` and its fixtures to the base contract. |
 | `backup` | `backup_router(AdminHttpConfig, Arc<Mutex<WriterOwner>>, ReadClient)`: whole-installation backup create and download under `/api/v2/installation/backup`, and the `restore` routes behind the same gate. |
 | `restore` | Restore stage (the archive is the request body) and confirmed restore under `/api/v2/installation/restore`, mounted by `backup_router` ([Stage and restore routes](../../../docs/storage.md#stage-and-restore-routes)). |
 | `jobs` | `jobs_router(JobsHttpConfig, AtomicJobClient)`: job list/read, `/ws/jobs/{id}`, and `POST /jobs/sync`, which answers 202 with `SourceSyncAccepted`. |
@@ -53,7 +54,7 @@ Every module except `auth` needs `desktop_rebuild`. Each `*HttpConfig::from_star
 
 Binaries:
 
-- `export-rust-client PATH` (needs `--features codegen`): composes `client_contract::document()` with `send_queue::client_document()`, `catalog::contract::client_document()` and `printer_host::probe::client_document()` and writes the complete generator input (DTO schemas, routes, Rust-serialized fixtures) for `web/packages/rust-client`. `npm --prefix web/packages/rust-client run generate` and `run check` call it through `web/scripts/rust-contracts/client.mjs`.
+- `export-rust-client PATH` (needs `--features codegen`): composes `client_contract::document()` with `send_queue::client_document()`, `kit_catalog::client_document()`, `path_hints::client_document()`, `builds::stack_preset::client_document()`, `builds::recipe::client_document()`, `first_run::client_document()`, `catalog::contract::client_document()` and `printer_host::probe::client_document()` and writes the complete generator input (DTO schemas, routes, Rust-serialized fixtures) for `web/packages/rust-client`. `npm --prefix web/packages/rust-client run generate` and `run check` call it through `web/scripts/rust-contracts/client.mjs`.
 - `auth-http-fixture DISPOSABLE_DIRECTORY [PORT] [single|open|closed] [dev-reset|production] [CONFIG_JSON]`: serves only `auth_router` over a store in that directory on `127.0.0.1` for manual auth checks. Use a disposable directory.
 
 ## Effects and flags

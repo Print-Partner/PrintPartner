@@ -546,6 +546,26 @@ request body and answers a `restore_id` and the confirmation text.
 `POST /api/v2/installation/restore` with that id and the exact text replaces
 the database and files. See [Stage and restore routes](storage.md#stage-and-restore-routes).
 
+### First-run status (Rust-only)
+
+```text
+GET /api/v2/first-run
+```
+
+Served only by the Rust core when `desktop_rebuild` is compiled and
+`PP_DESKTOP_REBUILD` is `1` or `true`, behind a session cookie or API key
+(`401` without a valid credential, `403` on an invalid Host or Origin,
+`Cache-Control: private, no-store`).
+
+Returns `FirstRunStatus`: `data_state` (`"fresh"` when `import-report.json` is
+absent, `"imported"` when a valid completed `import-report.json` is present),
+`import_summary` (`null` when `"fresh"`, or the 14 path-free counts and schema
+fields from [Node import](node-import.md#first-run-status) when `"imported"`),
+`sharing_off`, and `explicit_listener`. An incomplete, malformed, oversized
+(over 256 KiB), non-regular (directory or symlink), or unreadable
+`import-report.json` answers `500` with code `first_run_unavailable` and leaks
+no filesystem path.
+
 ## Background jobs
 
 A background operation returns:

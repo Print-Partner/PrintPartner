@@ -12,6 +12,10 @@ use pp_api::{
     events::{StreamLimits, events_router},
     exports::{bambu_connect::bambu_connect_router, exports_router_with_slicer},
     file_assignments::file_assignments_router,
+    first_run::{
+        FirstRunDataState, FirstRunImportSummary, FirstRunPort, FirstRunReadError, FirstRunStatus,
+        first_run_router,
+    },
     history::history_router,
     integrations::integrations_router,
     jobs::{JobsHttpConfig, jobs_router_with_kit_wake},
@@ -352,8 +356,49 @@ fn mcp_farm(
     })
 }
 
-/// The admin routes: admin files, the printer probe, filaments and
-/// `/settings`, whose update checks run only when `server_updates`.
+struct LocalFirstRun {
+    data_dir: std::path::PathBuf,
+    explicit_listener: bool,
+}
+
+impl FirstRunPort for LocalFirstRun {
+    fn status(&self) -> std::result::Result<FirstRunStatus, FirstRunReadError> {
+        let summary = crate::first_run::read_import_summary(&self.data_dir)
+            .map_err(|_| FirstRunReadError::Unavailable)?;
+        let (data_state, import_summary) = match summary {
+            None => (FirstRunDataState::Fresh, None),
+            Some(s) => (
+                FirstRunDataState::Imported,
+                Some(FirstRunImportSummary {
+                    complete: s.complete,
+                    source_schema: s.source_schema,
+                    schema: s.schema,
+                    builds: s.builds,
+                    sources: s.sources,
+                    printers: s.printers,
+                    unmatched_prints: s.unmatched_prints,
+                    rebased_sources: s.rebased_sources,
+                    sources_outside: s.sources_outside,
+                    sources_missing: s.sources_missing,
+                    verified_tables: s.verified_tables,
+                    verified_rows: s.verified_rows,
+                    files: s.files,
+                    bytes: s.bytes,
+                }),
+            ),
+        };
+        Ok(FirstRunStatus {
+            data_state,
+            import_summary,
+            sharing_off: true,
+            explicit_listener: self.explicit_listener,
+        })
+    }
+}
+
+/// The admin routes: admin files, first-run status, the printer probe,
+/// filaments and `/settings`, whose update checks run only when
+/// `server.update_checks`.
 fn admin_routes(
     config: AdminHttpConfig,
     reads: &pp_storage::read_model::ReadClient,
@@ -362,14 +407,27 @@ fn admin_routes(
         pp_storage::filaments::FilamentClient,
         pp_storage::app_settings::AppSettingsClient,
     ),
-    server_updates: bool,
+    server: ServerOptions,
 ) -> Result<Router> {
+    let data_dir = files.data_directory().into();
     let admin = admin_router(config.clone(), reads.clone(), files);
     let probe = crate::printer_host::probe::router(config.clone(), reads.clone())?;
     let filaments = filaments(config.clone(), reads, filament_client)?;
-    let config = config.with_server_update_checks(server_updates);
+    let first_run = first_run_router(
+        config.clone(),
+        reads.clone(),
+        Arc::new(LocalFirstRun {
+            data_dir,
+            explicit_listener: server.explicit_listener,
+        }),
+    );
+    let config = config.with_server_update_checks(server.update_checks);
     let settings = settings_routes(config, reads.clone(), app_settings)?;
-    Ok(admin.merge(probe).merge(filaments).merge(settings))
+    Ok(admin
+        .merge(probe)
+        .merge(filaments)
+        .merge(first_run)
+        .merge(settings))
 }
 
 /// The settings routes and the GitHub branch and tag listings, which read
@@ -510,7 +568,7 @@ fn read_router_with_updates(
         &accepted_client,
         admin_files.clone(),
         (filament_client.clone(), app_settings),
-        runtime.server.update_checks,
+        runtime.server,
     )?;
     let modules = setup_routes(&owner, policy, config.clone(), features)?;
     let handoff = if runtime.local_desktop {
@@ -1657,6 +1715,237 @@ mod tests {
             after_error.contains("http_error_rate 0.2500\n"),
             "{after_error}"
         );
+
+        server.stop().await.unwrap();
+        let owner = Arc::into_inner(owner).expect("server dropped");
+        owner.into_inner().unwrap().shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn ticket_t_35_first_run_http_returns_fresh_for_new_folder() {
+        let (owner, directory, listener, origin) = bound().await;
+        let owner = Arc::new(Mutex::new(owner));
+        let router = product_router_with_updates(
+            DesktopRebuild::from_value(Some("1")),
+            Arc::clone(&owner),
+            &origin,
+            None,
+            RuntimeInputs::detached(),
+        )
+        .unwrap()
+        .unwrap();
+        let mut server = serve(listener, router);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let unauthenticated = client
+            .get(format!("{origin}/api/v2/first-run"))
+            .header("Origin", &origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauthenticated.status(), 401);
+
+        let cookie = session(&client, &origin, "first-run-fresh@example.com").await;
+        let response = client
+            .get(format!("{origin}/api/v2/first-run"))
+            .header("Origin", &origin)
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response
+                .headers()
+                .get(reqwest::header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("private, no-store")
+        );
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "data_state": "fresh",
+                "import_summary": null,
+                "sharing_off": true,
+                "explicit_listener": false,
+            })
+        );
+
+        server.stop().await.unwrap();
+        let owner = Arc::into_inner(owner).expect("server dropped");
+        owner.into_inner().unwrap().shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn ticket_t_35_first_run_http_returns_imported_summary_with_explicit_listener() {
+        let node = pp_testkit::Installation::create(pp_testkit::Fixture::NodeSchema34).unwrap();
+        pp_testkit::node_installation::populate(node.path()).unwrap();
+        rusqlite::Connection::open(node.database_path())
+            .unwrap()
+            .execute("DELETE FROM users", [])
+            .unwrap();
+        let parent = pp_testkit::Installation::create(pp_testkit::Fixture::Empty).unwrap();
+        let destination = parent.path().join("imported");
+        let attempt = crate::first_run::import_node(node.path(), &destination);
+        let crate::first_run::AttemptResult::Imported(report) = attempt.result else {
+            panic!("import failed: {}", attempt.result);
+        };
+
+        let owner = Arc::new(Mutex::new(
+            WriterOwner::open(&destination, Limits::default())
+                .unwrap()
+                .0,
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router = product_router_with_updates(
+            DesktopRebuild::from_value(Some("1")),
+            Arc::clone(&owner),
+            &origin,
+            None,
+            RuntimeInputs {
+                server: ServerOptions {
+                    update_checks: false,
+                    explicit_listener: true,
+                },
+                ..RuntimeInputs::detached()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let mut server = serve(listener, router);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let cookie = session(&client, &origin, "first-run-imported@example.com").await;
+        let response = client
+            .get(format!("{origin}/api/v2/first-run"))
+            .header("Origin", &origin)
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response
+                .headers()
+                .get(reqwest::header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("private, no-store")
+        );
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "data_state": "imported",
+                "import_summary": {
+                    "complete": report.complete,
+                    "source_schema": report.source_schema,
+                    "schema": report.schema,
+                    "builds": report.builds,
+                    "sources": report.sources,
+                    "printers": report.printers,
+                    "unmatched_prints": report.unmatched_prints,
+                    "rebased_sources": report.rebased_sources,
+                    "sources_outside": report.sources_outside,
+                    "sources_missing": report.sources_missing,
+                    "verified_tables": report.verified_tables,
+                    "verified_rows": report.verified_rows,
+                    "files": report.files,
+                    "bytes": report.bytes,
+                },
+                "sharing_off": true,
+                "explicit_listener": true,
+            })
+        );
+
+        server.stop().await.unwrap();
+        let owner = Arc::into_inner(owner).expect("server dropped");
+        owner.into_inner().unwrap().shutdown().unwrap();
+    }
+
+    #[tokio::test]
+    async fn ticket_t_35_first_run_http_returns_500_for_corrupted_or_symlinked_report() {
+        let (owner, directory, listener, origin) = bound().await;
+        let owner = Arc::new(Mutex::new(owner));
+        let router = product_router_with_updates(
+            DesktopRebuild::from_value(Some("1")),
+            Arc::clone(&owner),
+            &origin,
+            None,
+            RuntimeInputs::detached(),
+        )
+        .unwrap()
+        .unwrap();
+        let mut server = serve(listener, router);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let cookie = session(&client, &origin, "first-run-corrupt@example.com").await;
+
+        let report_path = directory.join(crate::node_import::REPORT_FILE);
+        std::fs::write(&report_path, b"{not json").unwrap();
+        let response = client
+            .get(format!("{origin}/api/v2/first-run"))
+            .header("Origin", &origin)
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 500);
+        assert_eq!(
+            response
+                .headers()
+                .get(reqwest::header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("private, no-store")
+        );
+        let text = response.text().await.unwrap();
+        assert!(!text.contains('/') && !text.contains('\\'), "{text}");
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(body["code"], "first_run_unavailable");
+        assert_eq!(body["detail"], "Could not inspect first-run status");
+
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&report_path).unwrap();
+            let target_dir = pp_testkit::Installation::create(pp_testkit::Fixture::Empty).unwrap();
+            let target = target_dir.path().join("real-report.json");
+            std::fs::write(
+                &target,
+                json!({
+                    "complete": true,
+                    "source_schema": 34,
+                    "schema": 51,
+                    "builds": 1,
+                    "sources": 1,
+                    "printers": 0,
+                    "unmatched_prints": 0,
+                    "rebased_sources": 1,
+                    "sources_outside": 0,
+                    "sources_missing": 0,
+                    "verified_tables": 1,
+                    "verified_rows": 1,
+                    "files": 1,
+                    "bytes": 1,
+                })
+                .to_string(),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(&target, &report_path).unwrap();
+            let response = client
+                .get(format!("{origin}/api/v2/first-run"))
+                .header("Origin", &origin)
+                .header("Cookie", &cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 500);
+            let text = response.text().await.unwrap();
+            assert!(!text.contains('/') && !text.contains('\\'), "{text}");
+            let body: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(body["code"], "first_run_unavailable");
+        }
 
         server.stop().await.unwrap();
         let owner = Arc::into_inner(owner).expect("server dropped");

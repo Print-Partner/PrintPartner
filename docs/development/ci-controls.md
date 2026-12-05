@@ -182,6 +182,18 @@ The ruleset has these protections:
 Devin Review posts bug and security findings on ready PRs. Its check is advisory.
 The ruleset relies on GitHub approvals and CI, and Chad merges.
 
+### Auto-merge
+
+`.github/workflows/auto-merge.yml` runs `gh pr merge <number> --auto --squash --match-head-commit <sha>` when a PR is opened, reopened or marked ready.
+It acts only on a non-draft PR that the `poitee` account opened against the default branch from a branch in this repository. Fork and Dependabot PRs are skipped.
+GitHub then merges the PR when the ruleset is satisfied: the six checks, one independent approval and resolved review threads. The workflow changes none of those requirements.
+
+- The job uses the repository secret `PP_AUTOMERGE_TOKEN`, a fine-grained token for this repository with read and write access to contents and pull requests. Without the secret the job prints a skip line and exits 0.
+  `GITHUB_TOKEN` cannot replace it: a merge that `GITHUB_TOKEN` enables starts no `push` runs on `main`, so the main CI runs, the image publish and Pages would not start.
+- The workflow runs on `pull_request_target` so a PR cannot edit the job that reads the secret. It checks out nothing and passes the PR number and head SHA through `env`.
+- To hold one PR, open it as a draft, or run `gh pr merge <number> --disable-auto`. Marking a draft ready enables auto-merge again.
+- To turn it off for the repository, delete the secret or disable the workflow under Actions.
+
 ### Apply the GitHub review cutover
 
 1. Open [the ruleset editor](https://github.com/Print-Partner/PrintPartner/settings/rules/25285698)

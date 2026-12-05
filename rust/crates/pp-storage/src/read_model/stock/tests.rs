@@ -416,3 +416,113 @@ fn inputs_read_module_state_integrations_and_measured_grams() {
     store.run(off);
     assert_eq!(inputs(), StockInputs::Off(ModuleOffReason::TurnedOff));
 }
+
+#[test]
+fn workflow_stock_maps_shortfalls_and_never_treats_unknown_as_zero() {
+    use super::super::workflow::Stock;
+    let integration = || SpoolmanIntegration {
+        id: "local".into(),
+        base_url: "http://127.0.0.1:7912".into(),
+        api_key: None,
+        enabled: true,
+    };
+    let part_grams = |grams| PartGrams {
+        grams_per_unit: grams,
+        basis: Basis::Measured,
+        unconverted: false,
+        link_ids: vec!["link-1".into()],
+    };
+    let inv_filament = |label: &str| InventoryFilament {
+        label: label.into(),
+        hex: None,
+    };
+    let inv_spool = |id, filament_id, remaining_g| InventorySpool {
+        id,
+        filament_id,
+        remaining_g,
+    };
+    let inventory = Inventory {
+        filaments: HashMap::from([(2, inv_filament("Black")), (3, inv_filament("White"))]),
+        spools: vec![inv_spool(1, 2, Some(50.0)), inv_spool(2, 3, Some(10.0))],
+    };
+    let inventories = HashMap::from([("local".to_owned(), Some(inventory))]);
+
+    // ModuleOff -> NotReady
+    let off = FilamentShortfalls::ModuleOff {
+        module: Module::Spoolman,
+        reason: ModuleOffReason::TurnedOff,
+    };
+    assert_eq!(workflow_stock(&off), Stock::NotReady);
+
+    // NoAcceptedPlan -> NotReady
+    let no_plan = FilamentShortfalls::NoAcceptedPlan { profile_id: 1 };
+    assert_eq!(workflow_stock(&no_plan), Stock::NotReady);
+
+    // Ready with empty filaments -> NotReady
+    let empty = FilamentShortfalls::Ready {
+        profile_id: 1,
+        revision_id: 1,
+        plan_version: 1,
+        filaments: Vec::new(),
+    };
+    assert_eq!(workflow_stock(&empty), Stock::NotReady);
+
+    // GramsNotRecorded -> NotReady
+    let snapshot = plan(&[(10, "spoolman:local:filament:2")]);
+    let accepted = AcceptedRead::Ready { snapshot };
+    let no_grams = StockInputs::On {
+        integrations: vec![integration()],
+        grams: HashMap::new(),
+    };
+    let sf = shortfalls(1, &accepted, &no_grams, &inventories).unwrap();
+    assert_eq!(workflow_stock(&sf), Stock::NotReady);
+
+    // PartNotPrinted -> NotReady (part 10 has grams, part 11 does not)
+    let two_parts = plan(&[
+        (10, "spoolman:local:filament:2"),
+        (11, "spoolman:local:filament:3"),
+    ]);
+    let two_accepted = AcceptedRead::Ready {
+        snapshot: two_parts,
+    };
+    let one_gram = StockInputs::On {
+        integrations: vec![integration()],
+        grams: HashMap::from([(10, part_grams(10.0))]),
+    };
+    let sf = shortfalls(1, &two_accepted, &one_gram, &inventories).unwrap();
+    assert_eq!(workflow_stock(&sf), Stock::NotReady);
+
+    // Unreachable -> NotReady
+    let both_grams = StockInputs::On {
+        integrations: vec![integration()],
+        grams: HashMap::from([(10, part_grams(10.0)), (11, part_grams(10.0))]),
+    };
+    let unreachable_inv = HashMap::from([("local".to_owned(), None)]);
+    let sf = shortfalls(1, &two_accepted, &both_grams, &unreachable_inv).unwrap();
+    assert_eq!(workflow_stock(&sf), Stock::NotReady);
+
+    // All Sufficient -> Ready { shortfalls: 0 }
+    let sufficient_grams = StockInputs::On {
+        integrations: vec![integration()],
+        grams: HashMap::from([(10, part_grams(10.0)), (11, part_grams(5.0))]),
+    };
+    let sf = shortfalls(1, &two_accepted, &sufficient_grams, &inventories).unwrap();
+    assert_eq!(workflow_stock(&sf), Stock::Ready { shortfalls: 0 });
+
+    // 1 Short + 1 Sufficient -> Ready { shortfalls: 1 }
+    // Part 10 needs 10g (has 50g -> Sufficient); Part 11 needs 20g (has 10g -> Short).
+    let one_short_grams = StockInputs::On {
+        integrations: vec![integration()],
+        grams: HashMap::from([(10, part_grams(10.0)), (11, part_grams(20.0))]),
+    };
+    let sf = shortfalls(1, &two_accepted, &one_short_grams, &inventories).unwrap();
+    assert_eq!(workflow_stock(&sf), Stock::Ready { shortfalls: 1 });
+
+    // 1 Short + 1 Unknown -> Ready { shortfalls: 1 }
+    // Part 10 is catalog (Unknown / NotSpoolman); Part 11 needs 20g (has 10g -> Short).
+    let mixed_unknown = AcceptedRead::Ready {
+        snapshot: plan(&[(10, "pla-basic-black"), (11, "spoolman:local:filament:3")]),
+    };
+    let sf = shortfalls(1, &mixed_unknown, &one_short_grams, &inventories).unwrap();
+    assert_eq!(workflow_stock(&sf), Stock::Ready { shortfalls: 1 });
+}

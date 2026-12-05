@@ -358,6 +358,34 @@ fn coordinate(unit: &Value) -> Result<(i64, i64)> {
     ensure!(part > 0 && index >= 0, "Invalid production coordinate");
     Ok((part, index))
 }
+fn is_active_link(row: &Value) -> bool {
+    row["state"]
+        .as_str()
+        .is_some_and(|s| matches!(s, "watching" | "awaiting_verify"))
+}
+fn is_active_queue_item(row: &Value) -> bool {
+    row["state"]
+        .as_str()
+        .is_some_and(|s| matches!(s, "queued" | "sending" | "error"))
+}
+fn queue_row_belongs_to_profile(row: &Value, profile: i64, owners: &HashMap<i64, i64>) -> bool {
+    let units = row["checkoff_units"].as_array();
+    row["profile_id"] == profile
+        || (row["profile_id"].is_null()
+            && units.is_some_and(|u| {
+                u.iter().any(|u| {
+                    u["part_id"]
+                        .as_i64()
+                        .and_then(|id| owners.get(&id))
+                        .copied()
+                        == Some(profile)
+                }) || !u.iter().any(|u| {
+                    u["part_id"]
+                        .as_i64()
+                        .is_some_and(|id| owners.contains_key(&id))
+                })
+            }))
+}
 fn production(tx: &Transaction<'_>, tenant: &str, profile: i64) -> Result<Production> {
     let links = setting(tx, tenant, "printer.checkoff_links")?;
     let table = crate::send_queue::rows(tx, tenant)?;
@@ -404,7 +432,7 @@ fn production(tx: &Transaction<'_>, tenant: &str, profile: i64) -> Result<Produc
             {
                 coordinate(unit)?;
             }
-            if row["profile_id"] == profile && ["watching", "awaiting_verify"].contains(&state) {
+            if row["profile_id"] == profile && is_active_link(row) {
                 link_count += 1;
             }
         }
@@ -439,7 +467,7 @@ fn production(tx: &Transaction<'_>, tenant: &str, profile: i64) -> Result<Produc
                 "Queue owner mismatch"
             );
             let owner = explicit.or_else(|| unit_owners.into_iter().next());
-            if owner == Some(profile) && ["queued", "sending", "error"].contains(&state) {
+            if owner == Some(profile) && is_active_queue_item(row) {
                 queue_count += 1;
             }
         }
@@ -533,9 +561,10 @@ fn remap(
         }
         Ok(())
     };
+    // Settled links and sends keep their original revision coordinates and never block or join remapping.
     if let Some(v) = &production.links {
         for row in v {
-            if row["profile_id"] == profile {
+            if row["profile_id"] == profile && is_active_link(row) {
                 resolve(row, &row["units"], true)?;
                 resolve(row, &row["resolved_units"], false)?;
             }
@@ -543,23 +572,9 @@ fn remap(
     }
     if let Some(v) = &production.queue {
         for row in v {
-            let units = row["checkoff_units"].as_array();
-            let related = row["profile_id"] == profile
-                || (row["profile_id"].is_null()
-                    && units.is_some_and(|u| {
-                        u.iter().any(|u| {
-                            u["part_id"]
-                                .as_i64()
-                                .and_then(|id| production.owners.get(&id))
-                                .copied()
-                                == Some(profile)
-                        }) || !u.iter().any(|u| {
-                            u["part_id"]
-                                .as_i64()
-                                .is_some_and(|id| production.owners.contains_key(&id))
-                        })
-                    }));
-            if related {
+            if queue_row_belongs_to_profile(row, profile, &production.owners)
+                && is_active_queue_item(row)
+            {
                 resolve(row, &row["checkoff_units"], true)?;
             }
         }
@@ -572,9 +587,35 @@ fn remap(
         Remap::Unmappable(missing)
     })
 }
+fn rewrite_coordinate_fields(
+    row: &mut Value,
+    fields: &[&str],
+    mapping: &HashMap<(i64, i64), (i64, i64)>,
+    projection: &HashMap<i64, i64>,
+) -> Result<bool> {
+    let mut changed = false;
+    for field in fields {
+        if let Some(units) = row.get_mut(*field).and_then(Value::as_array_mut) {
+            for unit in units {
+                let slot = coordinate(unit)?;
+                if let Some((part, index)) = mapping.get(&slot) {
+                    unit["part_id"] = json!(
+                        projection
+                            .get(part)
+                            .ok_or_else(|| anyhow!("Missing remap projection"))?
+                    );
+                    unit["unit_index"] = json!(index);
+                    changed = true;
+                }
+            }
+        }
+    }
+    Ok(changed)
+}
 fn write_remap(
     tx: &Transaction<'_>,
     tenant: &str,
+    profile: i64,
     production: Production,
     mapping: &HashMap<(i64, i64), (i64, i64)>,
     projection: &HashMap<i64, i64>,
@@ -582,44 +623,51 @@ fn write_remap(
     if mapping.is_empty() {
         return Ok(());
     }
-    for (key, value, fields, in_table) in [
-        (
-            "printer.checkoff_links",
-            production.links,
-            vec!["units", "resolved_units"],
-            false,
-        ),
-        (
-            crate::send_queue::LEGACY_KEY,
-            production.queue,
-            vec!["checkoff_units"],
-            production.queue_in_table,
-        ),
-    ] {
-        if let Some(mut value) = value {
-            for row in &mut value {
-                for field in &fields {
-                    if let Some(units) = row.get_mut(*field).and_then(Value::as_array_mut) {
-                        for unit in units {
-                            let slot = coordinate(unit)?;
-                            if let Some((part, index)) = mapping.get(&slot) {
-                                unit["part_id"] = json!(
-                                    projection
-                                        .get(part)
-                                        .ok_or_else(|| anyhow!("Missing remap projection"))?
-                                );
-                                unit["unit_index"] = json!(index);
-                            }
-                        }
-                    }
-                }
+    let owners = production.owners;
+    if let Some(mut links) = production.links {
+        let mut changed = false;
+        for row in &mut links {
+            if row["profile_id"] == profile && is_active_link(row) {
+                changed |= rewrite_coordinate_fields(
+                    row,
+                    &["units", "resolved_units"],
+                    mapping,
+                    projection,
+                )?;
             }
-            if in_table {
-                crate::send_queue::write_units(tx, tenant, &value)?;
+        }
+        if changed {
+            tx.execute(
+                "UPDATE app_settings SET value=? WHERE tenant_id=? AND key=?",
+                params![
+                    serde_json::to_string(&links)?,
+                    tenant,
+                    "printer.checkoff_links"
+                ],
+            )?;
+        }
+    }
+    if let Some(mut queue) = production.queue {
+        let mut changed_rows = Vec::new();
+        for row in &mut queue {
+            if queue_row_belongs_to_profile(row, profile, &owners)
+                && is_active_queue_item(row)
+                && rewrite_coordinate_fields(row, &["checkoff_units"], mapping, projection)?
+            {
+                changed_rows.push(row.clone());
+            }
+        }
+        if !changed_rows.is_empty() {
+            if production.queue_in_table {
+                crate::send_queue::write_units(tx, tenant, &changed_rows)?;
             } else {
                 tx.execute(
                     "UPDATE app_settings SET value=? WHERE tenant_id=? AND key=?",
-                    params![serde_json::to_string(&value)?, tenant, key],
+                    params![
+                        serde_json::to_string(&queue)?,
+                        tenant,
+                        crate::send_queue::LEGACY_KEY
+                    ],
                 )?;
             }
         }
@@ -1617,7 +1665,7 @@ pub(crate) fn publish_in_transaction(
         }
         revision_ids.insert(id, revision_part);
     }
-    write_remap(tx, tenant, production, &remapping, &projection_ids)?;
+    write_remap(tx, tenant, profile, production, &remapping, &projection_ids)?;
     for a in &prepared.assignments {
         if let Assignment::Create { .. } = a {
             let (token, name) = allocated

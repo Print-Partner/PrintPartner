@@ -206,9 +206,20 @@ async fn accept_workspace(
     key: &str,
     header: Value,
 ) -> Value {
+    accept_workspace_with_remap(server, workspace, key, header, false).await
+}
+
+async fn accept_workspace_with_remap(
+    server: &ReadServer,
+    workspace: &Value,
+    key: &str,
+    header: Value,
+    remap_checkoff_links: bool,
+) -> Value {
     let mut body = revision_of(workspace);
     let draft_id = body.as_object_mut().unwrap().remove("draft_id").unwrap();
     body["expected_header_version"] = header;
+    body["remap_checkoff_links"] = json!(remap_checkoff_links);
     json_reply(
         keyed(
             server,
@@ -855,5 +866,267 @@ async fn restore_as_draft_brings_back_part_selection_and_filament_roles() {
     assert_eq!(revision_curated(&server, 4), second_parts);
     assert_eq!(revision_parts(&server, 4), revision_parts(&server, 2));
     assert_eq!(fourth["revision_digest"], second["revision_digest"]);
+    server.close().await;
+}
+
+fn part_id_by_match_key(server: &ReadServer, match_key: &str) -> i64 {
+    server
+        .sql()
+        .query_row(
+            "SELECT id FROM parts WHERE tenant_id='default' AND profile_id=1 AND match_key=?1",
+            [match_key],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn checkoff_links(server: &ReadServer) -> Vec<Value> {
+    let raw: String = server
+        .sql()
+        .query_row(
+            "SELECT value FROM app_settings WHERE tenant_id='default' AND key='printer.checkoff_links'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&raw).unwrap()
+}
+
+/// GRE-1274: settled sends (`done`) and verified links keep their original
+/// revision's `part_id` across later Accepts (both in the legacy
+/// `printer.send_queue` setting and the migrated `printer_send_queue` table),
+/// while `plan_revision_parts` and `plan_revision_required_units` keep both
+/// Required-unit resolution and farm `part_filename` reads intact.
+#[tokio::test]
+async fn restore_as_draft_keeps_settled_send_and_verified_link_part_ids_across_accept() {
+    let send_json = json!([{
+        "id": "send-1",
+        "state": "done",
+        "filename": "bracket.3mf",
+        "artifact_path": "exports/bracket.3mf",
+        "printer_id": "sim-1",
+        "profile_id": 1,
+        "checkoff_units": [{"part_id": 1, "unit_index": 0}],
+        "created_at": "2026-08-21T19:00:00.000Z"
+    }]);
+    let link_json = json!([{
+        "id": "link-1",
+        "state": "verified",
+        "profile_id": 1,
+        "printer_id": "sim-1",
+        "integration_id": "int-1",
+        "filename": "gear.3mf",
+        "units": [{"part_id": 3, "unit_index": 1}],
+        "created_at": "2026-08-21T20:00:00.000Z"
+    }]);
+    let setup = format!(
+        "UPDATE print_progress SET completed=1, assembled=1 WHERE part_id=1 AND unit_index=0;
+         UPDATE print_progress SET completed=1 WHERE part_id=3 AND unit_index=1;
+         INSERT INTO app_settings(tenant_id,key,value) VALUES('default','printer.send_queue','{}');
+         INSERT INTO app_settings(tenant_id,key,value) VALUES('default','printer.checkoff_links','{}');",
+        send_json, link_json
+    );
+
+    for legacy_setting in [false, true] {
+        let server = ReadServer::start_limited(8 * 1024 * 1024, &setup).await;
+        if legacy_setting {
+            let sql = server.sql();
+            sql.execute_batch("DELETE FROM printer_send_queue;")
+                .unwrap();
+            sql.execute(
+                "INSERT INTO app_settings(tenant_id,key,value) VALUES('default','printer.send_queue',?1)",
+                [send_json.to_string()],
+            )
+            .unwrap();
+        } else {
+            let count: i64 = server
+                .sql()
+                .query_row("SELECT count(*) FROM printer_send_queue", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 1);
+        }
+
+        // Accept Revision 2 (creates Snapshot 1 of Revision 1 and replaces `parts`).
+        accept_bracket_quantity(&server, 2).await;
+        let checked_off = coordinate_tokens(&server);
+        assert_eq!(checked_off.len(), 2);
+
+        // Restore Snapshot 1 as a draft and Accept as Revision 3.
+        let workspace = json_reply(
+            restore(&server, 1, 1, Some("r-1")).json(&restore_body(json!(2), 2, Value::Null)),
+            200,
+        )
+        .await;
+        let receipt = accept_workspace(&server, &workspace, "accept-3", json!(1)).await;
+        assert_eq!(receipt["revision_id"], 3);
+
+        let rev3_bracket_id = part_id_by_match_key(&server, "bracket.stl");
+        let rev3_gear_id = part_id_by_match_key(&server, "gear.stl");
+        assert!(rev3_bracket_id > 3 && rev3_gear_id > 3);
+
+        // Settled `send-1` keeps part_id=1 (strictly different from Revision 3's `parts` row).
+        let send_units: Value = if legacy_setting {
+            let raw: String = server
+                .sql()
+                .query_row(
+                    "SELECT value FROM app_settings WHERE tenant_id='default' AND key='printer.send_queue'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let items: Vec<Value> = serde_json::from_str(&raw).unwrap();
+            assert_eq!(items.len(), 1);
+            items[0]["checkoff_units"].clone()
+        } else {
+            let raw: String = server
+                .sql()
+                .query_row(
+                    "SELECT checkoff_units FROM printer_send_queue WHERE tenant_id='default' AND id='send-1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            serde_json::from_str(&raw).unwrap()
+        };
+        assert_eq!(send_units, json!([{"part_id": 1, "unit_index": 0}]));
+        assert_ne!(send_units[0]["part_id"], rev3_bracket_id);
+
+        // Settled `link-1` keeps part_id=3 (strictly different from Revision 3's `parts` row).
+        let links = checkoff_links(&server);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0]["units"], json!([{"part_id": 3, "unit_index": 1}]));
+        assert_ne!(links[0]["units"][0]["part_id"], rev3_gear_id);
+
+        // Both still resolve through `plan_revision_parts` + `plan_revision_required_units` to the same tokens.
+        assert_eq!(coordinate_tokens(&server), checked_off);
+
+        // Farm read still reports `part_filename` for `link-1` via `plan_revision_parts`.
+        let farm_client = server.owner.farm_reads(policy()).unwrap();
+        let farm = tokio::task::spawn_blocking(move || {
+            farm_client.read(
+                pp_storage::read_model::Credential::Session(pp_storage::auth::Secret::new(
+                    "required-unit-fixture-secret".into(),
+                )),
+                Arc::new(AtomicBool::new(false)),
+                Duration::from_secs(5),
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let checkoff = farm.checkoff();
+        assert_eq!(checkoff.results.len(), 1);
+        assert_eq!(checkoff.results[0].id, "link-1");
+        assert_eq!(
+            checkoff.results[0].units,
+            vec![pp_storage::read_model::farm::CheckoffUnit {
+                part_id: 3,
+                unit_index: 1,
+                part_filename: Some("gear.stl".into()),
+            }]
+        );
+
+        server.close().await;
+    }
+}
+
+/// GRE-1274: when a later Accept runs with `remap_checkoff_links: true` while
+/// coexisting active links/sends exist on Revision 2's `parts`, active rows
+/// remap to Revision 3's new `parts` IDs without failing on or mutating settled
+/// rows from Revision 1.
+#[tokio::test]
+async fn restore_as_draft_accept_with_active_remap_preserves_settled_rows_from_prior_revisions() {
+    let server = ReadServer::start_limited(8 * 1024 * 1024, EVIDENCE_SETUP).await;
+    accept_bracket_quantity(&server, 2).await;
+
+    let rev2_bracket_id = part_id_by_match_key(&server, "bracket.stl");
+    let rev2_gear_id = part_id_by_match_key(&server, "gear.stl");
+    assert!(rev2_bracket_id > 3 && rev2_gear_id > 3);
+
+    // Insert active `watching` link-2 and active `queued` send-2 referencing Revision 2's parts.
+    {
+        let mut links = checkoff_links(&server);
+        links.push(json!({
+            "id": "link-2",
+            "state": "watching",
+            "profile_id": 1,
+            "filename": "bracket.3mf",
+            "units": [{"part_id": rev2_bracket_id, "unit_index": 1}]
+        }));
+        let sql = server.sql();
+        sql.execute(
+            "UPDATE app_settings SET value=?1 WHERE tenant_id='default' AND key='printer.checkoff_links'",
+            [Value::Array(links).to_string()],
+        )
+        .unwrap();
+        sql.execute(
+            "INSERT INTO printer_send_queue(
+                tenant_id, id, position, filename, artifact_path, printer_id, profile_id,
+                wait_for_idle, start, state, checkoff_units, created_at, updated_at
+             ) VALUES (
+                'default', 'send-2', 1, 'gear.3mf', 'exports/gear.3mf', 'sim-1', 1,
+                1, 1, 'queued', ?1, '2026-08-22T10:00:00.000Z', '2026-08-22T10:00:00.000Z'
+             )",
+            [json!([{"part_id": rev2_gear_id, "unit_index": 0}]).to_string()],
+        )
+        .unwrap();
+    }
+    let checked_off_before = coordinate_tokens(&server);
+    assert_eq!(checked_off_before.len(), 4);
+
+    // Restore Snapshot 1 and Accept as Revision 3 with `remap_checkoff_links: true`.
+    let workspace = json_reply(
+        restore(&server, 1, 1, Some("r-1")).json(&restore_body(json!(2), 2, Value::Null)),
+        200,
+    )
+    .await;
+    let receipt =
+        accept_workspace_with_remap(&server, &workspace, "accept-3", json!(1), true).await;
+    assert_eq!(receipt["revision_id"], 3);
+
+    let rev3_bracket_id = part_id_by_match_key(&server, "bracket.stl");
+    let rev3_gear_id = part_id_by_match_key(&server, "gear.stl");
+    assert!(rev3_bracket_id > rev2_gear_id && rev3_gear_id > rev2_gear_id);
+
+    // Active `link-2` remaps to Revision 3; settled `link-1` keeps part_id=3.
+    let links = checkoff_links(&server);
+    assert_eq!(links.len(), 2);
+    let link_1 = links.iter().find(|l| l["id"] == "link-1").unwrap();
+    let link_2 = links.iter().find(|l| l["id"] == "link-2").unwrap();
+    assert_eq!(link_1["units"], json!([{"part_id": 3, "unit_index": 1}]));
+    assert_eq!(
+        link_2["units"],
+        json!([{"part_id": rev3_bracket_id, "unit_index": 1}])
+    );
+
+    // Active `send-2` remaps to Revision 3; settled `send-1` keeps part_id=1.
+    let sql = server.sql();
+    let send_1_units: Value = serde_json::from_str(
+        &sql.query_row(
+            "SELECT checkoff_units FROM printer_send_queue WHERE tenant_id='default' AND id='send-1'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let send_2_units: Value = serde_json::from_str(
+        &sql.query_row(
+            "SELECT checkoff_units FROM printer_send_queue WHERE tenant_id='default' AND id='send-2'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    drop(sql);
+    assert_eq!(send_1_units, json!([{"part_id": 1, "unit_index": 0}]));
+    assert_eq!(
+        send_2_units,
+        json!([{"part_id": rev3_gear_id, "unit_index": 0}])
+    );
+    assert_eq!(coordinate_tokens(&server), checked_off_before);
     server.close().await;
 }

@@ -620,6 +620,7 @@ fn remapped_settings_match_literal_node_results() {
         write_remap(
             &tx,
             "tenant",
+            1,
             production,
             &mapping,
             &HashMap::from([(21, 31)]),
@@ -694,6 +695,7 @@ fn remapped_queue_rows_match_literal_node_results() {
         write_remap(
             &tx,
             "tenant",
+            1,
             production,
             &mapping,
             &HashMap::from([(21, 31)]),
@@ -734,12 +736,28 @@ fn ownerless_queue_with_deleted_parts_is_unmappable_like_node() {
         case["expected"]["unmappable"][0]["reason"],
         "Checked-off part id 500 no longer exists in this Plan's parts"
     );
+    let prepared = prepared(&cases["prepare"][2]).unwrap();
+
+    // Settled (`done`) ownerless queue items from Node's fixture no longer block remapping.
     let mut connection = database();
     let tx = connection.transaction().unwrap();
     settings(&tx, &case["input"]["links"], &case["input"]["queue"]);
+    let settled = production(&tx, "tenant", 1).unwrap();
+    assert_eq!((settled.link_count, settled.queue_count), (0, 0));
+    let Remap::Mapped(settled_map) = remap(&settled, 1, &HashMap::new(), &prepared).unwrap() else {
+        panic!("settled ownerless queue item must not block remapping")
+    };
+    assert!(settled_map.is_empty());
+    drop(tx);
+
+    // When the same ownerless deleted-part row is active (`queued`), `remap()` rejects it.
+    let mut active_queue = case["input"]["queue"].clone();
+    active_queue[0]["state"] = json!("queued");
+    let mut connection = database();
+    let tx = connection.transaction().unwrap();
+    settings(&tx, &case["input"]["links"], &active_queue);
     let state = production(&tx, "tenant", 1).unwrap();
     assert_eq!((state.link_count, state.queue_count), (0, 0));
-    let prepared = prepared(&cases["prepare"][2]).unwrap();
     let Remap::Unmappable(missing) = remap(&state, 1, &HashMap::new(), &prepared).unwrap() else {
         panic!("expected unmappable deleted queue part")
     };
@@ -748,6 +766,207 @@ fn ownerless_queue_with_deleted_parts_is_unmappable_like_node() {
         serde_json::to_value(missing).unwrap(),
         case["expected"]["unmappable"]
     );
+}
+
+#[test]
+fn settled_rows_stay_untouched_and_do_not_block_active_remap() {
+    let cases = golden();
+    let prepared = prepared(&cases["prepare"][2]).unwrap();
+    let tokens = HashMap::from([
+        ((11, 0), format!("ppu_{:032x}", 1)),
+        ((11, 1), format!("ppu_{:032x}", 2)),
+    ]);
+    let links = json!([
+        {
+            "id": "link-active",
+            "profile_id": 1,
+            "state": "watching",
+            "filename": "bracket.stl",
+            "units": [{"part_id": 11, "unit_index": 0}],
+            "resolved_units": [{"part_id": 11, "unit_index": 0, "result": "confirmed"}]
+        },
+        {
+            "id": "link-awaiting",
+            "profile_id": 1,
+            "state": "awaiting_verify",
+            "filename": "bracket.stl",
+            "units": [{"part_id": 11, "unit_index": 1}]
+        },
+        {
+            "id": "link-verified-deleted",
+            "profile_id": 1,
+            "state": "verified",
+            "filename": "old.stl",
+            "units": [{"part_id": 1, "unit_index": 0}]
+        },
+        {
+            "id": "link-verified-shared",
+            "profile_id": 1,
+            "state": "verified",
+            "filename": "bracket.stl",
+            "units": [{"part_id": 11, "unit_index": 0}]
+        },
+        {
+            "id": "link-applied",
+            "profile_id": 1,
+            "state": "applied",
+            "filename": "old.stl",
+            "units": [{"part_id": 1, "unit_index": 0}]
+        },
+        {
+            "id": "link-dismissed",
+            "profile_id": 1,
+            "state": "dismissed",
+            "filename": "old.stl",
+            "units": [{"part_id": 1, "unit_index": 0}]
+        },
+        {
+            "id": "link-host-failed",
+            "profile_id": 1,
+            "state": "host_failed",
+            "filename": "old.stl",
+            "units": [{"part_id": 1, "unit_index": 0}]
+        },
+        {
+            "id": "link-other-profile",
+            "profile_id": 2,
+            "state": "watching",
+            "filename": "other.stl",
+            "units": [{"part_id": 99, "unit_index": 0}]
+        }
+    ]);
+    let queue = json!([
+        {
+            "id": "q-active",
+            "profile_id": 1,
+            "state": "queued",
+            "filename": "plate.gcode",
+            "artifact_path": "/exports/q-active.gcode",
+            "printer_id": "p1",
+            "checkoff_units": [{"part_id": 11, "unit_index": 1}]
+        },
+        {
+            "id": "q-active-ownerless",
+            "profile_id": null,
+            "state": "error",
+            "filename": "plate.gcode",
+            "artifact_path": "/exports/q-ownerless.gcode",
+            "printer_id": "p1",
+            "checkoff_units": [{"part_id": 11, "unit_index": 0}]
+        },
+        {
+            "id": "q-done-deleted",
+            "profile_id": 1,
+            "state": "done",
+            "filename": "old.gcode",
+            "artifact_path": "/exports/q-done-deleted.gcode",
+            "printer_id": "p1",
+            "checkoff_units": [{"part_id": 1, "unit_index": 0}]
+        },
+        {
+            "id": "q-done-shared",
+            "profile_id": 1,
+            "state": "done",
+            "filename": "plate.gcode",
+            "artifact_path": "/exports/q-done-shared.gcode",
+            "printer_id": "p1",
+            "checkoff_units": [{"part_id": 11, "unit_index": 0}]
+        },
+        {
+            "id": "q-cancelled-shared",
+            "profile_id": 1,
+            "state": "cancelled",
+            "filename": "plate.gcode",
+            "artifact_path": "/exports/q-cancelled.gcode",
+            "printer_id": "p1",
+            "checkoff_units": [{"part_id": 11, "unit_index": 1}]
+        },
+        {
+            "id": "q-other-profile",
+            "profile_id": 2,
+            "state": "queued",
+            "filename": "other.gcode",
+            "artifact_path": "/exports/q-other.gcode",
+            "printer_id": "p1",
+            "checkoff_units": [{"part_id": 99, "unit_index": 0}]
+        }
+    ]);
+
+    for in_table in [false, true] {
+        let mut connection = database();
+        {
+            let tx = connection.transaction().unwrap();
+            settings(&tx, &links, &queue);
+            tx.commit().unwrap();
+        }
+        if in_table {
+            crate::send_queue::recover(&mut connection).unwrap();
+        }
+        let tx = connection.transaction().unwrap();
+        let state = production(&tx, "tenant", 1).unwrap();
+        assert_eq!(state.queue_in_table, in_table);
+        assert_eq!((state.link_count, state.queue_count), (2, 2));
+        let Remap::Mapped(mapping) = remap(&state, 1, &tokens, &prepared).unwrap() else {
+            panic!("settled rows must not block active remap (in_table={in_table})")
+        };
+        assert_eq!(
+            mapping,
+            HashMap::from([((11, 0), (21, 0)), ((11, 1), (21, 1))])
+        );
+        write_remap(
+            &tx,
+            "tenant",
+            1,
+            state,
+            &mapping,
+            &HashMap::from([(21, 31)]),
+        )
+        .unwrap();
+
+        let stored_links = setting(&tx, "tenant", "printer.checkoff_links")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored_links[0]["units"],
+            json!([{"part_id": 31, "unit_index": 0}])
+        );
+        assert_eq!(
+            stored_links[0]["resolved_units"],
+            json!([{"part_id": 31, "unit_index": 0, "result": "confirmed"}])
+        );
+        assert_eq!(
+            stored_links[1]["units"],
+            json!([{"part_id": 31, "unit_index": 1}])
+        );
+        for index in 2..stored_links.len() {
+            assert_eq!(
+                stored_links[index], links[index],
+                "settled or other-profile link {index} changed (in_table={in_table})"
+            );
+        }
+
+        let stored_queue = if in_table {
+            crate::send_queue::rows(&tx, "tenant").unwrap().unwrap()
+        } else {
+            setting(&tx, "tenant", "printer.send_queue")
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(
+            stored_queue[0]["checkoff_units"],
+            json!([{"part_id": 31, "unit_index": 1}])
+        );
+        assert_eq!(
+            stored_queue[1]["checkoff_units"],
+            json!([{"part_id": 31, "unit_index": 0}])
+        );
+        for index in 2..stored_queue.len() {
+            assert_eq!(
+                stored_queue[index]["checkoff_units"], queue[index]["checkoff_units"],
+                "settled or other-profile queue item {index} changed (in_table={in_table})"
+            );
+        }
+    }
 }
 
 #[test]
@@ -790,7 +1009,14 @@ fn token_remap_handles_exclusion_missing_tokens_and_changed_indexes() {
         HashMap::from([((11, 0), (21, 1)), ((11, 1), (21, 0))])
     );
     assert_eq!(
-        error(write_remap(&tx, "tenant", state, &mapping, &HashMap::new())),
+        error(write_remap(
+            &tx,
+            "tenant",
+            1,
+            state,
+            &mapping,
+            &HashMap::new()
+        )),
         "Missing remap projection"
     );
     let state = production(&tx, "tenant", 1).unwrap();
@@ -885,7 +1111,7 @@ fn empty_settings_and_model_utilities_preserve_reference_behavior() {
         .unwrap();
     assert!(setting(&tx, "tenant", "blank").unwrap().is_none());
     let empty = production(&tx, "tenant", 1).unwrap();
-    write_remap(&tx, "tenant", empty, &HashMap::new(), &HashMap::new()).unwrap();
+    write_remap(&tx, "tenant", 1, empty, &HashMap::new(), &HashMap::new()).unwrap();
 }
 
 #[test]

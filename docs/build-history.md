@@ -286,14 +286,20 @@ Restore writes only draft rows and `plan.draft_changed` events. Accepted
 revisions, `parts`, `print_progress`, Required units, Checkoff bursts
 (`print_jobs`, `print_job_parts`), the send queue, Checkoff links and Plates
 are unchanged until Accept, and Accept leaves Checkoff bursts, sends and Plate
-history as they were. Accept rewrites Checkoff coordinates, under
-`remap_checkoff_links`, only for links still `watching` or
-`awaiting_verify` and sends still `queued`, `sending` or in `error`. A finished send's
-`checkoff_units` and a settled link's `units` keep the `{part_id,
-unit_index}` they were recorded with. Each Accept projects the revision onto
-new `parts` rows, so such a coordinate names the Part row of the revision it
-was recorded against, and through that revision it still resolves to the same
-Required-unit token.
+history as they were. Under GRE-1274, matching the active-production definition
+in `web/apps/server/src/db/repository.ts` (`strictProductionState`, where Node
+counts only active links/sends and leaves settled rows unremapped when no active
+production exists), Rust Accept under `remap_checkoff_links` rewrites Checkoff
+coordinates only for active links (`watching`, `awaiting_verify`) and active
+sends (`queued`, `sending`, `error`). Settled sends (`done`, `cancelled`) and
+settled links (`verified`, `applied`, `dismissed`, `host_failed`) keep their
+recorded `{part_id, unit_index}` from their original revision — even when a
+later Accept remaps coexisting active rows in the same transaction. Each Accept
+projects the revision onto new `parts` rows, so such a coordinate names the
+`projection_part_id` of the revision it was recorded against, while
+`plan_revision_parts` and `plan_revision_required_units` preserve both its
+Required-unit resolution and farm checkoff `part_filename` lookup
+(`pp_storage::read_model::farm`).
 
 | Case | Response |
 | --- | --- |

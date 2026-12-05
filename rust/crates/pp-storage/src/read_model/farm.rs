@@ -775,11 +775,47 @@ impl Farm {
     }
 
     /// Fills each result unit's Part file name from the tenant's `parts` rows,
-    /// in the read's own transaction. A Part that is gone, or has an empty file
-    /// name, stays null.
+    /// falling back to `plan_revision_parts` (when present) for settled links
+    /// that retain an earlier revision's `projection_part_id`, in the read's
+    /// own transaction. A Part that is gone, or has an empty file name, stays
+    /// null.
     fn name_parts(&mut self, tx: &Transaction<'_>, tenant: &str) -> Result<()> {
+        if !self.results.iter().any(|result| !result.units.is_empty()) {
+            return Ok(());
+        }
         let mut names: HashMap<i64, Option<String>> = HashMap::new();
         let mut query = tx.prepare("SELECT filename FROM parts WHERE tenant_id=?1 AND id=?2")?;
+        let has_revision_parts = tx
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='plan_revision_parts'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        let mut revision_query = has_revision_parts
+            .then(|| {
+                tx.prepare(
+                    "SELECT filename FROM plan_revision_parts WHERE tenant_id=?1 AND projection_part_id=?2 ORDER BY id DESC LIMIT 1",
+                )
+            })
+            .transpose()?;
+        let mut lookup = |part_id: i64| -> Result<Option<String>> {
+            let live = query
+                .query_row(params![tenant, part_id], |row| row.get::<_, String>(0))
+                .optional()?
+                .filter(|name| !name.is_empty());
+            if live.is_some() {
+                return Ok(live);
+            }
+            let Some(revision_query) = revision_query.as_mut() else {
+                return Ok(None);
+            };
+            Ok(revision_query
+                .query_row(params![tenant, part_id], |row| row.get::<_, String>(0))
+                .optional()?
+                .filter(|name| !name.is_empty()))
+        };
         for unit in self
             .results
             .iter_mut()
@@ -787,14 +823,9 @@ impl Farm {
         {
             unit.part_filename = match names.entry(unit.part_id) {
                 std::collections::hash_map::Entry::Occupied(known) => known.get().clone(),
-                std::collections::hash_map::Entry::Vacant(slot) => slot
-                    .insert(
-                        query
-                            .query_row(params![tenant, unit.part_id], |row| row.get::<_, String>(0))
-                            .optional()?
-                            .filter(|name| !name.is_empty()),
-                    )
-                    .clone(),
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(lookup(unit.part_id)?).clone()
+                }
             };
         }
         Ok(())

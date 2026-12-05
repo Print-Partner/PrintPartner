@@ -4,6 +4,7 @@ import json
 import pathlib
 import re
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -38,6 +39,10 @@ web_path = web.relative_to(package_root).as_posix()
 
 SHIPPED_WORKSPACES = shipped_workspaces(web)
 WORKSPACE_PARENTS = workspace_parents(web)
+
+COMMUNITY_MANIFEST_SLUG = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}')
+RESERVED_COMMUNITY_MANIFEST_SLUGS = frozenset({'kit-catalog', 'registry-index'})
+
 
 def digest(path):
     return hashlib.file_digest(path.open('rb'), 'sha256').hexdigest()
@@ -157,6 +162,189 @@ def dependencies():
     return {'web_path': web_path, 'roots': sorted(roots), 'files': files, 'links': links,
             'unshipped_links': sorted(unshipped_links)}
 
+
+def _strip_yaml_comment(line):
+    quote = None
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if quote is None:
+            if ch == '#':
+                return line[:i]
+            if ch in ("'", '"'):
+                quote = ch
+        elif ch == quote:
+            if quote == "'" and line[i + 1:i + 2] == "'":
+                i += 1
+            else:
+                quote = None
+        elif quote == '"' and ch == '\\':
+            i += 1
+        i += 1
+    return line
+
+
+def _parse_yaml_scalar(raw):
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == "'" and value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+        return json.loads(value)
+    if value in ('null', 'Null', 'NULL', '~', ''):
+        return None
+    if value in ('true', 'True', 'TRUE'):
+        return True
+    if value in ('false', 'False', 'FALSE'):
+        return False
+    return value
+
+
+def _split_yaml_kv(text):
+    if ':' not in text:
+        raise ValueError(f'Unsupported registry index YAML line: {text!r}')
+    key, rest = text.split(':', 1)
+    if rest and not rest[0].isspace():
+        raise ValueError(f'Unsupported registry index YAML line: {text!r}')
+    return key.strip(), _parse_yaml_scalar(rest)
+
+
+def _parse_registry_entries(raw):
+    try:
+        import yaml  # type: ignore[import-not-found]
+    except ModuleNotFoundError:
+        yaml = None
+    if yaml is not None:
+        doc = yaml.safe_load(raw)
+        if not isinstance(doc, dict) or not isinstance(doc.get('entries'), list):
+            raise ValueError('Manifest registry must contain an entries list')
+        return doc['entries']
+    return _parse_registry_entries_stdlib(raw)
+
+
+def _parse_registry_entries_stdlib(raw):
+    lines = [
+        line
+        for line in (_strip_yaml_comment(x).rstrip() for x in raw.splitlines())
+        if line.strip()
+    ]
+    entries, in_entries, item_indent, current = [], False, None, None
+    for line in lines:
+        indent = len(line) - len(line.lstrip(' '))
+        stripped = line.lstrip(' ')
+        if not in_entries:
+            if stripped == 'entries: []':
+                return []
+            if stripped == 'entries:':
+                in_entries = True
+                continue
+            raise ValueError(f'Unsupported registry index YAML line: {stripped!r}')
+        if stripped.startswith('- ') or stripped == '-':
+            if item_indent is None:
+                item_indent = indent
+            elif indent != item_indent:
+                raise ValueError(f'Unexpected registry indentation: {line!r}')
+            current = {}
+            entries.append(current)
+            rest = stripped[1:].strip()
+            if rest:
+                k, v = _split_yaml_kv(rest)
+                current[k] = v
+        elif current is not None and indent > item_indent:
+            k, v = _split_yaml_kv(stripped)
+            current[k] = v
+        else:
+            raise ValueError(f'Unsupported registry index YAML line: {line!r}')
+    if not in_entries:
+        raise ValueError('Manifest registry must contain an entries list')
+    return entries
+
+
+def _find_canonical_manifests_root():
+    for candidate in dict.fromkeys((package_root / 'manifests', web.parent / 'manifests')):
+        if is_link(candidate):
+            raise ValueError('Manifests root cannot be a link')
+        if (candidate / 'registry' / 'index.yaml').is_file():
+            return candidate
+    return None
+
+
+def _ensure_regular_tree_file(root, relative):
+    parts = pathlib.PurePosixPath(relative.replace('\\', '/')).parts
+    if not parts or pathlib.PurePath(relative).anchor or any(p in ('', '.', '..') for p in parts):
+        raise ValueError(f'Community manifest path must be canonical and relative: {relative!r}')
+    current = root
+    for part in parts[:-1]:
+        current = current / part
+        if is_link(current):
+            raise ValueError('Community manifest directory cannot contain a link')
+    target = current / parts[-1]
+    if is_link(target):
+        raise ValueError('Community manifest file cannot be a link')
+    resolved = target.resolve(strict=True)
+    if not resolved.is_relative_to(root) or not resolved.is_file():
+        raise ValueError('Community manifest file escapes manifests/community')
+    return resolved
+
+
+def _canonical_manifest_sources(manifests_root):
+    registry_path = manifests_root / 'registry' / 'index.yaml'
+    if is_link(registry_path):
+        raise ValueError('Registry index cannot be a link')
+    entries = _parse_registry_entries(registry_path.read_text(encoding='utf-8'))
+    community_dir = manifests_root / 'community'
+    if is_link(community_dir):
+        raise ValueError('Community manifests directory cannot be a link')
+    sources = {'registry-index.yaml': registry_path}
+    if not entries:
+        return sources
+    community_root = community_dir.resolve(strict=True)
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError('Registry entry must be a mapping')
+        slug = entry.get('slug')
+        manifest_file = entry.get('manifest_file')
+        if (not isinstance(slug, str) or not COMMUNITY_MANIFEST_SLUG.fullmatch(slug)
+                or slug in RESERVED_COMMUNITY_MANIFEST_SLUGS):
+            raise ValueError(f'Invalid community manifest slug: {slug!r}')
+        if f'{slug}.yaml' in sources:
+            raise ValueError(f'Duplicate community manifest slug: {slug!r}')
+        if not isinstance(manifest_file, str) or not manifest_file:
+            raise ValueError(f'Missing manifest_file for community manifest {slug!r}')
+        sources[f'{slug}.yaml'] = _ensure_regular_tree_file(community_root, manifest_file)
+    return sources
+
+
+def community_manifests():
+    dist_dir = web / 'dist'
+    staged = dist_dir / 'manifests'
+    if is_link(dist_dir) or is_link(staged):
+        raise ValueError('Community manifests stage directory cannot be a link')
+    manifests_root = _find_canonical_manifests_root()
+    if manifests_root is None:
+        if not staged.exists():
+            return {}
+        entries = list(staged.rglob('*'))
+        if any(is_link(path) for path in entries):
+            raise ValueError('Community manifests cannot contain a link')
+        return inventory(staged) if any(path.is_file() for path in entries) else {}
+    sources = _canonical_manifest_sources(manifests_root)
+    staged.mkdir(parents=True, exist_ok=True)
+    for existing in list(staged.iterdir()):
+        if existing.name not in sources:
+            if existing.is_dir() and not is_link(existing):
+                shutil.rmtree(existing)
+            else:
+                existing.unlink()
+    for name, source_path in sources.items():
+        target = staged / name
+        data = source_path.read_bytes()
+        if is_link(target):
+            target.unlink()
+        if not target.is_file() or target.read_bytes() != data:
+            target.write_bytes(data)
+    return inventory(staged)
+
+
 metadata = ['package.json', 'package-lock.json', 'apps/server/package.json',
             'packages/contracts/package.json', 'packages/domain/package.json']
 # Full source installs link rust-client; the Docker partial install does not.
@@ -189,6 +377,7 @@ manifest = {
     'frontend': inventory(frontend),
     'replacement_frontend': inventory(replacement / 'dist') if (replacement / 'dist').exists() else {},
     'backend': backend,
+    'community_manifests': community_manifests(),
     'contracts': inventory(web / ARTIFACTS['contracts']),
     'domain': inventory(web / ARTIFACTS['domain']),
     'metadata': {name: digest(web / name) for name in metadata},
@@ -197,8 +386,16 @@ manifest = {
 encoded = (json.dumps(manifest, sort_keys=True, separators=(',', ':')) + '\n').encode()
 args.output.parent.mkdir(parents=True, exist_ok=True)
 args.output.write_bytes(encoded)
-print(json.dumps({'manifest_sha256': hashlib.sha256(encoded).hexdigest(),
-                  'measured_files': sum(len(manifest[key]) for key in ['frontend', 'replacement_frontend', 'backend', 'contracts', 'domain', 'metadata']) + 1,
-                  'dependency_files': len(manifest['dependencies']['files']),
-                  'dependency_links': len(manifest['dependencies']['links']),
-                  'node_version': manifest['node_version']}))
+print(json.dumps({
+    'manifest_sha256': hashlib.sha256(encoded).hexdigest(),
+    'measured_files': sum(
+        len(manifest[key])
+        for key in (
+            'frontend', 'replacement_frontend', 'backend', 'community_manifests',
+            'contracts', 'domain', 'metadata',
+        )
+    ) + 1,
+    'dependency_files': len(manifest['dependencies']['files']),
+    'dependency_links': len(manifest['dependencies']['links']),
+    'node_version': manifest['node_version'],
+}))

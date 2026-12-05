@@ -239,7 +239,7 @@ pub(super) fn launcher_input(data: std::path::PathBuf, absent: bool) -> pp_core:
         super::copy_directory(&input.assets, &web.join("apps/web/dist"));
         super::copy_directory(
             &input.bundle.community_manifests_dir().unwrap(),
-            &web.join("apps/server/dist/current/data/manifests"),
+            &web.join("dist").join("manifests"),
         );
         input.assets = web.join("apps/web/dist");
         input.bundle.entry = web.join("apps/server/dist/current/desktop.js");

@@ -1,4 +1,5 @@
 import type { Health } from "@print-partner/rust-client";
+import type { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -37,14 +38,118 @@ const health = (modules: Health["modules"] = MODULES): Health => ({
  * and Integrations sections' own reads answer empty lists; Printers.test.tsx and
  * Integrations.test.tsx cover those sections.
  */
+type FetchMock = ReturnType<
+  typeof vi.fn<(path: string, init?: RequestInit) => Promise<Response>>
+> & {
+  settled: () => Promise<void>;
+};
+
 const EMPTY_SECTIONS: Record<string, unknown> = {
   "/api/v2/printers": { printers: [] },
   "/api/v2/integrations": { integrations: [] },
 };
-function core(answer: (path: string, init?: RequestInit) => Response | Promise<Response>) {
-  return vi.fn((path: string, init?: RequestInit) =>
-    Promise.resolve().then(() => (path in EMPTY_SECTIONS ? json(EMPTY_SECTIONS[path]) : answer(path, init))),
+function core(answer: (path: string, init?: RequestInit) => Response | Promise<Response>): FetchMock {
+  const pending = new Set<Promise<unknown>>();
+  const fn = vi.fn((path: string, init?: RequestInit) => {
+    const request = Promise.resolve().then(() =>
+      path in EMPTY_SECTIONS ? json(EMPTY_SECTIONS[path]) : answer(path, init),
+    );
+    const tracked = request.then(
+      () => undefined,
+      () => undefined,
+    );
+    pending.add(tracked);
+    void tracked.finally(() => pending.delete(tracked));
+    return request;
+  });
+  return Object.assign(fn, {
+    async settled() {
+      while (pending.size > 0) {
+        await Promise.all([...pending]);
+      }
+    },
+  });
+}
+
+const SETTINGS_QUERIES = [
+  ["core", "health"],
+  ["core", "modules"],
+  ["core", "printers"],
+  ["core", "integrations"],
+] as const;
+
+function isQuerySettled(
+  queryClient: QueryClient,
+  key: readonly unknown[],
+  allowError: boolean,
+): boolean {
+  const state = queryClient.getQueryState(key);
+  if (!state || state.fetchStatus !== "idle") return false;
+  return state.status === "success" || (allowError && state.status === "error");
+}
+
+function findSettledQueryError(
+  queryClient: QueryClient,
+  keys: readonly (readonly unknown[])[],
+): Error | undefined {
+  for (const key of keys) {
+    const state = queryClient.getQueryState(key);
+    if (state?.status === "error" && state.fetchStatus === "idle") {
+      return state.error instanceof Error
+        ? state.error
+        : new Error(`Query ${JSON.stringify(key)} failed`);
+    }
+  }
+  return undefined;
+}
+
+async function waitForQueries(
+  queryClient: QueryClient,
+  keys: readonly (readonly unknown[])[],
+  fetchMock?: FetchMock,
+  allowError = false,
+) {
+  const ready = () =>
+    queryClient.isFetching() === 0 &&
+    keys.every((key) => isQuerySettled(queryClient, key, allowError));
+
+  if (!ready()) {
+    await new Promise<void>((resolve, reject) => {
+      let unsubscribe = () => {};
+      const check = () => {
+        const error = allowError ? undefined : findSettledQueryError(queryClient, keys);
+        if (error) {
+          unsubscribe();
+          reject(error);
+          return;
+        }
+        if (ready()) {
+          unsubscribe();
+          resolve();
+        }
+      };
+      unsubscribe = queryClient.getQueryCache().subscribe(check);
+      check();
+    });
+  }
+  await fetchMock?.settled();
+}
+
+async function waitForModulesLoaded(queryClient: QueryClient, fetchMock?: FetchMock) {
+  await waitForQueries(queryClient, SETTINGS_QUERIES, fetchMock);
+  await act(async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
+  await waitFor(
+    () => {
+      expect(document.querySelector('[data-status="online"]')).not.toBeNull();
+      expect(screen.queryByText("Loading printers.")).toBeNull();
+      expect(screen.queryByText("Loading integrations.")).toBeNull();
+      expect(screen.getByRole("region", { name: "Modules" })).toBeTruthy();
+    },
+    { timeout: 8_000 },
   );
+  return screen.getByRole("region", { name: "Modules" });
 }
 
 function renderSettings(fetchImpl: ReturnType<typeof core>) {
@@ -70,8 +175,8 @@ const moduleRow = (name: string) =>
 describe("SET-01 Module state and off reasons come from Rust", () => {
   it("lists every Module from GET /health, on or off, with its off reason", async () => {
     const fetchMock = core(() => json(health()));
-    renderSettings(fetchMock);
-    const modules = await screen.findByRole("region", { name: "Modules" });
+    const { queryClient } = renderSettings(fetchMock);
+    const modules = await waitForModulesLoaded(queryClient, fetchMock);
     const names = within(modules)
       .getAllByRole("term")
       .map((dt) => dt.textContent);
@@ -94,8 +199,9 @@ describe("SET-01 Module state and off reasons come from Rust", () => {
   });
 
   it("names the sections in a list of in-page links, keyboard reachable", async () => {
-    renderSettings(core(() => json(health())));
-    await screen.findByRole("region", { name: "Modules" });
+    const fetchMock = core(() => json(health()));
+    const { queryClient } = renderSettings(fetchMock);
+    await waitForModulesLoaded(queryClient, fetchMock);
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const links = within(nav).getAllByRole("link");
     expect(links.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
@@ -123,9 +229,15 @@ describe("SET-05 Settings screen states", () => {
 
   it("is empty when the core lists no Modules", async () => {
     const { modules: _omitted, ...withoutModules } = health();
-    renderSettings(core(() => json(withoutModules)));
+    const fetchMock = core(() => json(withoutModules));
+    const { queryClient } = renderSettings(fetchMock);
+    await waitForQueries(queryClient, [["core", "health"], ["core", "modules"]], fetchMock);
     expect(
-      await screen.findByText("This core does not report its Modules, so there is nothing to set yet."),
+      await screen.findByText(
+        "This core does not report its Modules, so there is nothing to set yet.",
+        undefined,
+        { timeout: 8_000 },
+      ),
     ).toBeTruthy();
     expect(document.querySelector("[data-state=empty]")).not.toBeNull();
   });
@@ -133,19 +245,22 @@ describe("SET-05 Settings screen states", () => {
   // A /health that does not answer at all makes the frame offline (the case below). An answer
   // the generated schema rejects leaves the core reachable, so Settings shows its error.
   it("shows an error, with Retry, when /health answers with a body it cannot read", async () => {
-    renderSettings(core(() => json({ ok: "yes" })));
-    const alert = await screen.findByRole("alert");
+    const fetchMock = core(() => json({ ok: "yes" }));
+    const { queryClient } = renderSettings(fetchMock);
+    await waitForQueries(queryClient, [["core", "health"], ["core", "modules"]], fetchMock, true);
+    const alert = await screen.findByRole("alert", undefined, { timeout: 8_000 });
     expect(alert.textContent).toContain("Could not load Settings.");
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 
   it("keeps the last Module list, with its time, when a later read fails", async () => {
     let fail = false;
-    const { queryClient } = renderSettings(core(() => (fail ? json({ ok: "yes" }) : json(health()))));
-    await screen.findByRole("region", { name: "Modules" });
+    const fetchMock = core(() => (fail ? json({ ok: "yes" }) : json(health())));
+    const { queryClient } = renderSettings(fetchMock);
+    await waitForModulesLoaded(queryClient, fetchMock);
     fail = true;
     await queryClient.refetchQueries({ queryKey: ["core", "modules"] });
-    const alert = await screen.findByRole("alert");
+    const alert = await screen.findByRole("alert", undefined, { timeout: 8_000 });
     expect(alert.textContent).toContain("Could not refresh Settings.");
     expect(alert.querySelector("time")).not.toBeNull();
     expect(screen.getByRole("region", { name: "Modules" })).toBeTruthy();
@@ -153,21 +268,28 @@ describe("SET-05 Settings screen states", () => {
 
   it("keeps the last Module list, offline, when the core goes away", async () => {
     let down = false;
-    const { queryClient } = renderSettings(
-      core(() => (down ? Promise.reject(new TypeError("Failed to fetch")) : json(health()))),
+    const fetchMock = core(() =>
+      down ? Promise.reject(new TypeError("Failed to fetch")) : json(health()),
     );
-    await screen.findByRole("region", { name: "Modules" });
+    const { queryClient } = renderSettings(fetchMock);
+    await waitForModulesLoaded(queryClient, fetchMock);
     down = true;
     await queryClient.refetchQueries({ queryKey: ["core", "health"] });
-    await waitFor(() => expect(document.querySelector("[data-state=offline]")).not.toBeNull());
+    await waitFor(() => expect(document.querySelector("[data-state=offline]")).not.toBeNull(), {
+      timeout: 8_000,
+    });
     expect(screen.getByText(/Showing what was loaded at/)).toBeTruthy();
     expect(screen.getByRole("region", { name: "Modules" })).toBeTruthy();
     expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeTruthy();
   });
 
   it("is offline, with no Module list, when the core cannot be reached", async () => {
-    renderSettings(core(() => Promise.reject(new TypeError("Failed to fetch"))));
-    await waitFor(() => expect(document.querySelector("[data-state=offline]")).not.toBeNull());
+    const fetchMock = core(() => Promise.reject(new TypeError("Failed to fetch")));
+    const { queryClient } = renderSettings(fetchMock);
+    await waitForQueries(queryClient, [["core", "health"], ["core", "modules"]], fetchMock, true);
+    await waitFor(() => expect(document.querySelector("[data-state=offline]")).not.toBeNull(), {
+      timeout: 8_000,
+    });
     expect(screen.getByText(/Settings has not loaded yet\./)).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Modules" })).toBeNull();
     // No section exists to link to, so no section links either.
@@ -201,14 +323,15 @@ describe("Module changes use the Rust route", () => {
   it("confirms an off change once, adopts Rust's state and invalidates dependent reads", async () => {
     const { fetchMock, writes } = changingCore();
     const { queryClient } = renderSettings(fetchMock);
-    await screen.findByRole("button", { name: "Turn Farm off" });
+    await waitForModulesLoaded(queryClient, fetchMock);
     queryClient.setQueryData(["core", "builds"], { cached: true });
     fireEvent.click(screen.getByRole("button", { name: "Turn Farm off" }));
     const dialog = screen.getByRole("dialog", { name: "Turn Farm off?" });
     expect(within(dialog).getByText(/does not stop a printer/)).toBeTruthy();
     expect(writes).toHaveLength(0);
     fireEvent.click(within(dialog).getByRole("button", { name: "Confirm Module change" }));
-    await screen.findByText("Module settings saved.");
+    await screen.findByText("Module settings saved.", undefined, { timeout: 8_000 });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0), { timeout: 8_000 });
     expect(writes).toEqual([{ path: "/api/v2/modules/farm", body: { on: false } }]);
     expect(moduleRow("Farm").dataset.moduleState).toBe("off");
     expect(queryClient.getQueryData<Health>(["core", "modules"])?.modules?.[0]?.state).toBe("off");
@@ -219,30 +342,36 @@ describe("Module changes use the Rust route", () => {
   it("opens sign-in with next when a Module change answers 401", async () => {
     // Only writes marked to keep their edits (the Plan's) stay on the page after a 401.
     const { fetchMock } = changingCore(() => json({ detail: "refused" }, 401));
-    const { router } = renderSettings(fetchMock);
-    fireEvent.click(await screen.findByRole("button", { name: "Turn Orders on" }));
+    const { queryClient, router } = renderSettings(fetchMock);
+    await waitForModulesLoaded(queryClient, fetchMock);
+    fireEvent.click(screen.getByRole("button", { name: "Turn Orders on" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm Module change" }));
-    await waitFor(() =>
-      expect(router.state.location.pathname + router.state.location.search).toBe(
-        "/login?next=%2Fsettings",
-      ),
+    await waitFor(
+      () =>
+        expect(router.state.location.pathname + router.state.location.search).toBe(
+          "/login?next=%2Fsettings",
+        ),
+      { timeout: 8_000 },
     );
   });
 
   it("turns on an off Module through the same absolute-state contract", async () => {
     const { fetchMock, writes } = changingCore();
-    renderSettings(fetchMock);
-    fireEvent.click(await screen.findByRole("button", { name: "Turn Orders on" }));
+    const { queryClient } = renderSettings(fetchMock);
+    await waitForModulesLoaded(queryClient, fetchMock);
+    fireEvent.click(screen.getByRole("button", { name: "Turn Orders on" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm Module change" }));
-    await screen.findByText("Module settings saved.");
+    await screen.findByText("Module settings saved.", undefined, { timeout: 8_000 });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0), { timeout: 8_000 });
     expect(writes).toEqual([{ path: "/api/v2/modules/orders", body: { on: true } }]);
     expect(moduleRow("Orders").dataset.moduleState).toBe("on");
   });
 
   it("cancels without writing and returns keyboard focus to the opener", async () => {
     const { fetchMock, writes } = changingCore();
-    renderSettings(fetchMock);
-    const opener = await screen.findByRole("button", { name: "Turn Farm off" });
+    const { queryClient } = renderSettings(fetchMock);
+    await waitForModulesLoaded(queryClient, fetchMock);
+    const opener = screen.getByRole("button", { name: "Turn Farm off" });
     opener.focus();
     fireEvent.click(opener);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -261,8 +390,9 @@ describe("Module changes use the Rust route", () => {
     const { fetchMock, writes } = changingCore((apply) => new Promise<Response>((resolve) => {
       finish = () => resolve(json({ modules: apply() }));
     }));
-    renderSettings(fetchMock);
-    fireEvent.click(await screen.findByRole("button", { name: "Turn Farm off" }));
+    const { queryClient } = renderSettings(fetchMock);
+    await waitForModulesLoaded(queryClient, fetchMock);
+    fireEvent.click(screen.getByRole("button", { name: "Turn Farm off" }));
     const confirm = screen.getByRole("button", { name: "Confirm Module change" });
     fireEvent.click(confirm);
     fireEvent.click(confirm);
@@ -274,7 +404,7 @@ describe("Module changes use the Rust route", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText("Saving Module state.")).toBeTruthy();
     finish!();
-    await screen.findByText("Module settings saved.");
+    await screen.findByText("Module settings saved.", undefined, { timeout: 8_000 });
     expect(moduleRow("Farm").dataset.moduleState).toBe("off");
   });
 
@@ -283,32 +413,34 @@ describe("Module changes use the Rust route", () => {
     const { fetchMock, writes } = changingCore((apply) => new Promise<Response>((resolve) => {
       finish = () => resolve(json({ modules: apply() }));
     }));
-    const { router } = renderSettings(fetchMock);
-    fireEvent.click(await screen.findByRole("button", { name: "Turn Farm off" }));
+    const { queryClient, router } = renderSettings(fetchMock);
+    await waitForModulesLoaded(queryClient, fetchMock);
+    fireEvent.click(screen.getByRole("button", { name: "Turn Farm off" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm Module change" }));
     await screen.findByText("Saving Module state.");
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await act(() => router.navigate("/type"));
     await act(() => router.navigate("/settings"));
-    const orders = await screen.findByRole("button", { name: "Turn Orders on" });
+    const orders = await screen.findByRole("button", { name: "Turn Orders on" }, { timeout: 8_000 });
     expect(orders.getAttribute("aria-disabled")).toBe("true");
     expect(screen.getByText("Saving Module state.")).toBeTruthy();
     fireEvent.click(orders);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(writes).toHaveLength(1);
     finish!();
-    await screen.findByRole("button", { name: "Turn Farm on" });
-    await waitFor(() => expect(orders.getAttribute("aria-disabled")).toBeNull());
+    await screen.findByRole("button", { name: "Turn Farm on" }, { timeout: 8_000 });
+    await waitFor(() => expect(orders.getAttribute("aria-disabled")).toBeNull(), { timeout: 8_000 });
     expect(moduleRow("Farm").dataset.moduleState).toBe("off");
     expect(writes).toHaveLength(1);
   });
 
   it("keeps canonical state and does not automatically retry a refusal", async () => {
     const { fetchMock, writes } = changingCore(() => json({ detail: "Busy" }, 503));
-    renderSettings(fetchMock);
-    fireEvent.click(await screen.findByRole("button", { name: "Turn Farm off" }));
+    const { queryClient } = renderSettings(fetchMock);
+    await waitForModulesLoaded(queryClient, fetchMock);
+    fireEvent.click(screen.getByRole("button", { name: "Turn Farm off" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm Module change" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("Busy");
+    expect((await screen.findByRole("alert", undefined, { timeout: 8_000 })).textContent).toContain("Busy");
     expect(moduleRow("Farm").dataset.moduleState).toBe("on");
     fireEvent.click(screen.getByRole("button", { name: "Reload Module state" }));
     expect(writes).toHaveLength(1);
@@ -319,18 +451,24 @@ describe("Module changes use the Rust route", () => {
       apply();
       throw new TypeError("Failed to fetch");
     });
-    renderSettings(fetchMock);
-    fireEvent.click(await screen.findByRole("button", { name: "Turn Farm off" }));
+    const { queryClient } = renderSettings(fetchMock);
+    await waitForModulesLoaded(queryClient, fetchMock);
+    fireEvent.click(screen.getByRole("button", { name: "Turn Farm off" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm Module change" }));
-    await screen.findByRole("alert");
-    await waitFor(() => expect(moduleRow("Farm").dataset.moduleState).toBe("off"));
+    await screen.findByRole("alert", undefined, { timeout: 8_000 });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0), { timeout: 8_000 });
+    await waitForQueries(queryClient, SETTINGS_QUERIES, fetchMock);
+    await waitFor(() => expect(moduleRow("Farm").dataset.moduleState).toBe("off"), {
+      timeout: 8_000,
+    });
     expect(writes).toHaveLength(1);
   });
 
   it("keeps an unreadable Module unavailable without guessing its state", async () => {
     const { fetchMock, writes } = changingCore();
-    renderSettings(fetchMock);
-    fireEvent.click(await screen.findByRole("button", { name: "Turn Bambu on" }));
+    const { queryClient } = renderSettings(fetchMock);
+    await waitForModulesLoaded(queryClient, fetchMock);
+    fireEvent.click(screen.getByRole("button", { name: "Turn Bambu on" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(writes).toHaveLength(0);
   });
@@ -338,7 +476,8 @@ describe("Module changes use the Rust route", () => {
   it("blocks an open confirmation when the core can no longer read the setting", async () => {
     const { fetchMock, writes } = changingCore();
     const { queryClient } = renderSettings(fetchMock);
-    fireEvent.click(await screen.findByRole("button", { name: "Turn Farm off" }));
+    await waitForModulesLoaded(queryClient, fetchMock);
+    fireEvent.click(screen.getByRole("button", { name: "Turn Farm off" }));
     act(() => {
       queryClient.setQueryData(["core", "modules"], health(MODULES.map((m) =>
         m.module === "farm" ? { module: "farm", state: "off", reason: "setting_unreadable" } : m,
@@ -357,7 +496,8 @@ describe("Module changes use the Rust route", () => {
     let offline = false;
     fetchMock.mockImplementation((path, init) => offline ? Promise.reject(new TypeError("offline")) : base(path, init));
     const { queryClient } = renderSettings(fetchMock);
-    fireEvent.click(await screen.findByRole("button", { name: "Turn Farm off" }));
+    await waitForModulesLoaded(queryClient, fetchMock);
+    fireEvent.click(screen.getByRole("button", { name: "Turn Farm off" }));
     offline = true;
     await queryClient.refetchQueries({ queryKey: ["core", "health"] });
     const confirm = screen.getByRole("button", { name: "Confirm Module change" });

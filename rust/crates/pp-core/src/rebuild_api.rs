@@ -61,6 +61,7 @@ pub fn is_bambu_connect_staged_file(data: &std::path::Path, path: &std::path::Pa
     bambu_connect::is_staged_file(data, path)
 }
 mod slicer_inbox;
+pub use slicer_inbox::LocalInbox;
 mod web_discovery;
 
 pub struct AuthRoutes {

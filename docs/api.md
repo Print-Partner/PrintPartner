@@ -423,13 +423,25 @@ cargo nextest run --locked --manifest-path rust/Cargo.toml \
 
 ```text
 GET  /api/v2/slicer-instances
+GET  /api/v2/slicer-instances/discovery
 POST /api/v2/plans/:id/exports/slicer-handoff
 ```
 
 These routes require a signed-in session on the Rust-only loopback desktop.
 They are not mounted in Node, on the headless server, or on a shared listener.
+Unauthenticated callers receive `401`, while API-key callers and requests
+carrying shared-listener network admission receive `403`.
 The picker returns `instances` (each with `id`, `name` and `available`) and
 `default_instance_id` (null when the configured default is unavailable).
+
+`GET /api/v2/slicer-instances/discovery` answers with `Cache-Control: no-store`
+and `{"slicers": [...]}` for the allowlisted `orca` and `bambu` kinds without
+executing any slicer binary or exposing raw executable command lines. Each entry
+carries `kind` and `state` (`"installed"`, `"absent"`, `"unsupported"`, or
+`"invalid_bundle"`), optional `version` and `config_dir` when `"installed"`, and
+optional `problem` (`"metadata"`, `"executable"`, or `"version"`) when
+`"invalid_bundle"`. On non-macOS hosts, live desktop discovery reports
+`"unsupported"` without guessing paths.
 Configure them locally in `<data>/slicer-handoff/instances.json`, for example:
 
 ```json

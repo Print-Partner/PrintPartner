@@ -1,5 +1,8 @@
 use pp_os::{Dir, FileOpen, status_of};
-use pp_services::native_slicers::{Artifact, Delivery, Handoff, HandoffFailure, Instance, Picker};
+use pp_services::native_slicers::{
+    Artifact, Delivery, Handoff, HandoffFailure, Instance, NativeRoots, NativeSlicerReport, Picker,
+    discover_all_macos, discover_all_native,
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -12,8 +15,10 @@ const MAX_CONFIG: u64 = 16 * 1024;
 const MAX_INSTANCES: usize = 32;
 const ROOT: &str = "slicer-handoff";
 
-pub(super) struct LocalInbox {
+pub struct LocalInbox {
     data_directory: PathBuf,
+    native_roots: Option<NativeRoots>,
+    force_macos_reader: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -32,7 +37,28 @@ struct ConfiguredInstance {
 
 impl LocalInbox {
     pub(super) fn new(data_directory: PathBuf) -> Self {
-        Self { data_directory }
+        #[cfg(target_os = "macos")]
+        let native_roots = std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+            .map(NativeRoots::for_home);
+        #[cfg(not(target_os = "macos"))]
+        let native_roots = None;
+        Self {
+            data_directory,
+            native_roots,
+            force_macos_reader: false,
+        }
+    }
+
+    /// Creates a local slicer adapter whose native discovery reads deterministic
+    /// macOS bundle fixture roots on any host platform.
+    pub fn with_macos_fixture_roots(data_directory: PathBuf, roots: NativeRoots) -> Self {
+        Self {
+            data_directory,
+            native_roots: Some(roots),
+            force_macos_reader: true,
+        }
     }
 
     fn configured(&self) -> Option<(Dir, Configuration)> {
@@ -127,6 +153,14 @@ impl Handoff for LocalInbox {
             filename,
             already_delivered,
         })
+    }
+
+    fn discover_native(&self) -> NativeSlicerReport {
+        match &self.native_roots {
+            Some(roots) if self.force_macos_reader => discover_all_macos(roots),
+            Some(roots) => discover_all_native(roots),
+            None => NativeSlicerReport::unsupported(),
+        }
     }
 }
 
@@ -320,5 +354,62 @@ mod tests {
             HandoffFailure::ArtifactConflict
         );
         assert_eq!(fs::read(destination).unwrap(), b"tampered file");
+    }
+
+    #[test]
+    fn ticket_t_44_discovery_local_inbox_defaults_and_fixture_roots() {
+        let data = tempfile::tempdir().unwrap();
+        let live = LocalInbox::new(data.path().into());
+        let live_report = live.discover_native();
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(live_report, NativeSlicerReport::unsupported());
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            live_report
+                .slicers
+                .iter()
+                .map(|entry| entry.kind)
+                .collect::<Vec<_>>(),
+            vec!["orca", "bambu"]
+        );
+
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path().join("home");
+        let apps = fixture.path().join("Applications");
+        let contents = apps.join("OrcaSlicer.app/Contents");
+        fs::create_dir_all(contents.join("MacOS")).unwrap();
+        let binary = contents.join("MacOS/OrcaSlicer");
+        fs::write(&binary, b"fixture, never executed").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(
+            contents.join("Info.plist"),
+            "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>OrcaSlicer</string><key>CFBundleShortVersionString</key><string>2.3.1</string></dict></plist>",
+        )
+        .unwrap();
+        let config_dir = home.join("Library/Application Support/OrcaSlicer");
+        fs::create_dir_all(&config_dir).unwrap();
+
+        let adapter = LocalInbox::with_macos_fixture_roots(
+            data.path().into(),
+            NativeRoots {
+                home_dir: home,
+                system_applications: apps,
+            },
+        );
+        let report = adapter.discover_native();
+        assert_eq!(report.slicers.len(), 2);
+        assert_eq!(report.slicers[0].kind, "orca");
+        assert_eq!(report.slicers[0].state, "installed");
+        assert_eq!(report.slicers[0].version.as_deref(), Some("2.3.1"));
+        assert_eq!(
+            report.slicers[0].config_dir.as_deref(),
+            Some(config_dir.display().to_string().as_str())
+        );
+        assert_eq!(report.slicers[1].kind, "bambu");
+        assert_eq!(report.slicers[1].state, "absent");
     }
 }

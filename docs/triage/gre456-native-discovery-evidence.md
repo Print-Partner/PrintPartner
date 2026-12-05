@@ -81,3 +81,27 @@ exit 0
 ```
 
 `cargo fmt --manifest-path rust/Cargo.toml --all --check`, pp-services Clippy with `-D warnings`, crate-boundary self-tests, and the unchanged Rust lint ratchet also passed. The ratchet retained 47 `no-unwrap-expect` hits and 8 `runtime-process-command` hits.
+
+## HTTP route and runtime discovery wiring (2026-12-05)
+
+`pp-services::native_slicers` now provides `NativeSlicerReport`, `NativeSlicerEntry::from_discovery`, `NativeSlicerReport::unsupported`, `discover_all_native`, `discover_all_macos`, and a default `Handoff::discover_native` method returning `"unsupported"` for `"orca"` and `"bambu"`. Serialized entries emit `kind` and `state` (`"installed"`, `"absent"`, `"unsupported"`, or `"invalid_bundle"`), optional `version` and `config_dir` when `"installed"`, and optional `problem` (`"metadata"`, `"executable"`, or `"version"`) when `"invalid_bundle"`, without executing binaries or exposing executable or bundle filesystem paths.
+
+`pp-core::rebuild_api::LocalInbox` resolves `$HOME` via `NativeRoots::for_home` on macOS in `LocalInbox::new`, leaves `native_roots` unset on non-macOS hosts so live production reports `"unsupported"` without guessing, and exposes `LocalInbox::with_macos_fixture_roots` for deterministic cross-platform directory-fixture tests.
+
+`pp-api::exports` mounts `GET /api/v2/slicer-instances/discovery` beside `GET /api/v2/slicer-instances` inside `exports_router_with_slicer`. `pp-api::exports::slicer::discovery` enforces the desktop-only `local_session` guard (`401` unauthenticated, `403` for API keys and `NetworkAdmission`), verifies the credential on `ReadClient`, leaves `GET /api/v2/slicer-instances` unchanged, and responds with `Cache-Control: no-store`.
+
+New integration and unit tests cover all states, refusal paths, Rust-owned disposable SQLite + `LocalInbox::with_macos_fixture_roots` runtime wiring, restart survival, zero Node execution, and headless/detached route omission:
+
+- `rust/crates/pp-api/tests/slicer_discovery_http.rs` (3 tests)
+- `rust/crates/pp-core/tests/slicer_discovery_runtime.rs` (2 tests)
+- `pp-services` (`native_slicers::tests`, 2 unit tests + 12 existing `tests/native_discovery.rs` + 6 existing `discovery` unit tests)
+- `pp-core` (`rebuild_api::slicer_inbox::tests`, 1 unit test)
+
+Observed verification on Linux (`x86_64`, Rust 1.99.0) with `PP_DESKTOP_RELEASE_MANIFEST` pointing to an empty `{}` manifest:
+
+- `cargo test --manifest-path rust/Cargo.toml --locked -p pp-services -p pp-api -p pp-core ticket_t_44_discovery`: 26 passed, 0 failed (`pp-api`: 3, `pp-core` lib: 1, `pp-core` integration: 2, `pp-services` lib: 8, `pp-services` integration: 12)
+- `cargo clippy --manifest-path rust/Cargo.toml --locked -p pp-services -p pp-api -p pp-core --tests -- -D warnings`: exit 0
+- `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`: exit 0
+- `just guidance`, `python3 -B rust/scripts/check-boundaries.py`, and `python3 -B scripts/check-large-files.py`: exit 0
+
+`GRE-380` installed-macOS validation and replacement-UI (`web/apps/ui` / `CLIENT_ROUTES`) integration remain separate slices.

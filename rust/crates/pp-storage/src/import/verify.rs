@@ -245,10 +245,14 @@ fn segments(path: &str) -> Vec<&str> {
 }
 
 /// `parts` as a path below `repos`, when every part is a plain name: not
-/// empty, not `.` or `..`, and not a drive letter.
+/// empty, not `.` or `..`, and not a Windows drive prefix (`C:` or `C:name`).
 fn below(parts: &[&str]) -> Option<String> {
     let plain = |part: &&str| {
-        let drive = part.len() == 2 && part.ends_with(':');
+        let bytes = part.as_bytes();
+        // `C:` and `C:name` are drive-relative. `Path::push` on Windows replaces
+        // the destination with that drive.
+        let drive =
+            bytes.get(1) == Some(&b':') && bytes.first().is_some_and(u8::is_ascii_alphabetic);
         !part.is_empty() && *part != "." && *part != ".." && !drive
     };
     (!parts.is_empty() && parts.iter().all(plain)).then(|| parts.join("/"))

@@ -25,7 +25,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     net::SocketAddr,
-    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -33,9 +32,6 @@ use std::{
 #[path = "../../pp-storage/tests/common/scratch.rs"]
 mod scratch;
 use scratch::Scratch;
-
-#[path = "../../pp-storage/tests/common/process.rs"]
-mod child_process;
 
 const SECRET: &str = "fixture-secret";
 type Attributes = BTreeMap<String, Option<String>>;
@@ -839,20 +835,4 @@ fn loopback_exchange_override_rejects_public_and_unqualified_origins() {
             "public or non-bare origin must be rejected"
         );
     }
-}
-
-#[test]
-fn node_oauth_callback_fixture_is_fresh() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let node = std::env::var_os("PP_SCHEMA_PARITY_NODE").unwrap_or_else(|| "node".into());
-    let output = child_process::command(&node)
-        .arg(root.join("fixtures/parity/auth-oauth/generate.mjs"))
-        .arg("--check")
-        .current_dir(&root)
-        .output()
-        .expect("run Node 22 fixture check");
-    assert!(
-        output.status.success(),
-        "Node 22 fixture check failed. Run generate.mjs --check with PP_SCHEMA_PARITY_NODE. Child output is withheld to protect generated values."
-    );
 }

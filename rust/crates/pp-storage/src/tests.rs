@@ -2461,9 +2461,60 @@ const HISTORICAL_SCHEMA_34: PinnedSchema = PinnedSchema {
     released_version: 34,
     bytes: include_bytes!("../data/historical/schema-34.ts"),
 };
+const PRE_RETIREMENT_NODE_COMMIT: &str = "4acbe1a9fbf478aafcbc2d7c13e9c08f3ca247f0";
+const PRE_RETIREMENT_NODE_APP_SHA256: &str =
+    "6bb713620a739eef5f1959fb401d06d855bf806396ee3035a15e61175c258c87";
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+fn git_archive_tar(commit: &str, paths: &[&str]) -> Vec<u8> {
+    let archive = Command::new("git")
+        .arg("archive")
+        .arg("--format=tar")
+        .arg(commit)
+        .args(paths)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    assert!(
+        archive.status.success(),
+        "pinned Node source {commit} is unavailable: {}",
+        String::from_utf8_lossy(&archive.stderr)
+    );
+    archive.stdout
+}
+
+fn pinned_archive_text(commit: &str, path: &str, sha256: &str) -> String {
+    use std::io::Read;
+
+    let bytes = git_archive_tar(commit, &[path]);
+    let mut archive = tar::Archive::new(bytes.as_slice());
+    for entry in archive.entries().unwrap() {
+        let mut entry = entry.unwrap();
+        if entry.header().entry_type().is_file() && entry.path_bytes().as_ref() == path.as_bytes() {
+            let mut content = Vec::new();
+            entry.read_to_end(&mut content).unwrap();
+            assert_eq!(
+                hex::encode(Sha256::digest(&content)),
+                sha256,
+                "{commit}:{path}"
+            );
+            return String::from_utf8(content).unwrap();
+        }
+    }
+    panic!("missing {path} in pinned Node archive {commit}");
+}
+
+fn assert_pinned_node_app_hooks() {
+    let app = pinned_archive_text(
+        PRE_RETIREMENT_NODE_COMMIT,
+        "web/apps/server/src/app.ts",
+        PRE_RETIREMENT_NODE_APP_SHA256,
+    );
+    assert!(app.contains("migratePrintOutcomesBlob"));
+    assert!(app.contains("backfillAdvisorNotesFromDomainPack"));
 }
 
 fn historical_source(pinned: &PinnedSchema) -> String {
@@ -2651,9 +2702,7 @@ fn ticket_t_7_migrations_historical_order() {
     let schema_text = include_str!("../data/schema.json");
     assert!(!schema_text.contains("print_outcomes"));
     assert!(!schema_text.contains("advisor"));
-    let app = std::fs::read_to_string(repo_root().join("web/apps/server/src/app.ts")).unwrap();
-    assert!(app.contains("migratePrintOutcomesBlob"));
-    assert!(app.contains("backfillAdvisorNotesFromDomainPack"));
+    assert_pinned_node_app_hooks();
     let board: Vec<_> = rust_migrations
         .iter()
         .filter_map(|statement| statement.as_str())
@@ -2970,42 +3019,57 @@ fn plan_input_rows(db: &Path) -> Vec<String> {
 #[cfg(unix)]
 const HISTORICAL_NODE_CLIENT_SHA256: &str =
     "283c23182a1370c0ebfb9a56194db6f859ba763b178d10ec52dca7af780a72e5";
+#[cfg(unix)]
+const PRE_RETIREMENT_NODE_CLIENT_SHA256: &str =
+    "cbe04011918dc217e7ea331aa5f502172583d9e716c787c7a4337fa29a599a56";
+#[cfg(unix)]
+const PRE_RETIREMENT_NODE_PATHS: &[&str] = &[
+    "web/apps/server/src/db",
+    "web/apps/server/src/services",
+    "web/apps/server/src/desktop-account.ts",
+    "web/apps/server/src/desktop-child-credential.ts",
+    "web/apps/server/src/desktop-context.ts",
+    "web/apps/server/src/storage-lease.ts",
+    "web/apps/server/src/lib/guards.ts",
+    "web/apps/server/src/routes/auth-types.ts",
+];
 
 #[cfg(unix)]
-fn materialize_historical_node() -> PathBuf {
-    let root = directory("historical-node-src");
-    let archive = Command::new("git")
-        .args([
-            "archive",
-            "--format=tar",
-            HISTORICAL_SCHEMA_34.commit,
-            "web/apps/server/src/db",
-            "web/apps/server/src/services",
-        ])
-        .current_dir(repo_root())
-        .output()
-        .unwrap();
-    assert!(
-        archive.status.success(),
-        "historical Node client {} is unavailable: {}",
-        HISTORICAL_SCHEMA_34.commit,
-        String::from_utf8_lossy(&archive.stderr)
-    );
-    let archive_path = root.join("historical-node.tar");
-    std::fs::write(&archive_path, &archive.stdout).unwrap();
-    let extracted = Command::new("tar")
-        .arg("-xf")
-        .arg(&archive_path)
-        .arg("-C")
-        .arg(&root)
-        .status()
-        .unwrap();
-    std::fs::remove_file(archive_path).unwrap();
-    assert!(extracted.success(), "tar extract failed");
+fn materialize_node_driver(
+    dir_name: &str,
+    commit: &str,
+    paths: &[&str],
+    expected_client_sha256: &str,
+) -> (PathBuf, Vec<u8>) {
+    let root = directory(dir_name);
+    let archive = git_archive_tar(commit, paths);
+    tar::Archive::new(archive.as_slice()).unpack(&root).unwrap();
     let client = std::fs::read(root.join("web/apps/server/src/db/client.ts")).unwrap();
     assert_eq!(
         hex::encode(Sha256::digest(&client)),
-        HISTORICAL_NODE_CLIENT_SHA256
+        expected_client_sha256,
+        "{commit}:web/apps/server/src/db/client.ts"
+    );
+    std::os::unix::fs::symlink(
+        repo_root().join("web/node_modules"),
+        root.join("node_modules"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("drive.mts"),
+        "import { SqliteDatabase } from \"./web/apps/server/src/db/client.ts\";\nconst database = new SqliteDatabase(process.argv[2]);\ndatabase.connect();\ndatabase.close();\n",
+    )
+    .unwrap();
+    (root, client)
+}
+
+#[cfg(unix)]
+fn materialize_historical_node() -> PathBuf {
+    let (root, client) = materialize_node_driver(
+        "historical-node-src",
+        HISTORICAL_SCHEMA_34.commit,
+        &["web/apps/server/src/db", "web/apps/server/src/services"],
+        HISTORICAL_NODE_CLIENT_SHA256,
     );
     let rebuild = include_bytes!("../data/historical/plan-revision-inputs-rebuild.sql");
     assert_eq!(
@@ -3018,37 +3082,18 @@ fn materialize_historical_node() -> PathBuf {
             .any(|window| window == rebuild),
         "vendored rebuild SQL is not the historical client body"
     );
-    std::os::unix::fs::symlink(
-        repo_root().join("web/node_modules"),
-        root.join("node_modules"),
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("drive.mts"),
-        "import { SqliteDatabase } from \"./web/apps/server/src/db/client.ts\";\nconst database = new SqliteDatabase(process.argv[2]);\ndatabase.connect();\ndatabase.close();\n",
-    )
-    .unwrap();
     root
 }
 
 #[cfg(unix)]
-fn materialize_current_node_driver() -> PathBuf {
-    let root = directory("current-node-driver");
-    let client = serde_json::to_string(
-        &repo_root()
-            .join("web/apps/server/src/db/client.ts")
-            .to_string_lossy()
-            .as_ref(),
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("drive.mts"),
-        format!(
-            "import {{ SqliteDatabase }} from {client};\nconst database = new SqliteDatabase(process.argv[2]);\ndatabase.connect();\ndatabase.close();\n"
-        ),
-    )
-    .unwrap();
-    root
+fn materialize_current_node_driver() -> (PathBuf, String) {
+    let (root, client) = materialize_node_driver(
+        "current-node-driver",
+        PRE_RETIREMENT_NODE_COMMIT,
+        PRE_RETIREMENT_NODE_PATHS,
+        PRE_RETIREMENT_NODE_CLIENT_SHA256,
+    );
+    (root, String::from_utf8(client).unwrap())
 }
 
 #[cfg(unix)]
@@ -3522,17 +3567,13 @@ fn pinned_historical_copies() -> Vec<(&'static str, u64, PathBuf)> {
 #[cfg(unix)]
 #[test]
 fn ticket_t_7_migrations_matches_node_upgrade() {
-    let current_client =
-        std::fs::read_to_string(repo_root().join("web/apps/server/src/db/client.ts")).unwrap();
+    assert_pinned_node_app_hooks();
+    let historical = materialize_historical_node();
+    let (current, current_client) = materialize_current_node_driver();
     assert!(
         !current_client.contains("plan_revision_inputs_v17"),
         "current Node still rebuilds plan_revision_inputs"
     );
-    let app = std::fs::read_to_string(repo_root().join("web/apps/server/src/app.ts")).unwrap();
-    assert!(app.contains("migratePrintOutcomesBlob"));
-    assert!(app.contains("backfillAdvisorNotesFromDomainPack"));
-    let historical = materialize_historical_node();
-    let current = materialize_current_node_driver();
 
     let node_fresh = directory("current-node-fresh");
     run_node_driver(&current, &node_fresh);

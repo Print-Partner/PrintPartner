@@ -12,6 +12,7 @@ pub mod exports;
 pub mod guide;
 #[cfg(feature = "desktop_rebuild")]
 pub mod handoff;
+pub mod home_assistant;
 #[cfg(feature = "desktop_rebuild")]
 pub mod kit;
 pub mod mcp_domain;

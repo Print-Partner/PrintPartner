@@ -75,3 +75,7 @@ required-features = ["desktop_rebuild"]
 [[test]]
 name = "ticket_t_17_sessions"
 required-features = ["desktop_rebuild"]
+
+[[test]]
+name = "ticket_t_46_directories"
+required-features = ["desktop_rebuild"]

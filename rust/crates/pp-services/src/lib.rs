@@ -6,6 +6,7 @@ pub mod build_url;
 pub mod catalog;
 #[cfg(feature = "desktop_rebuild")]
 pub mod checkoff_3mf;
+pub mod directories;
 pub mod discovery;
 pub mod exports;
 pub mod guide;

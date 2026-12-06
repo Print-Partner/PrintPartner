@@ -268,11 +268,36 @@ struct Resources {
 /// Which runtimes a start may choose between.
 #[derive(Clone, Copy)]
 enum Selection {
-    /// The shipped launchers: Rust only with both rebuild gates on.
+    /// The shipped launchers: Rust only with both rebuild gates on. Update
+    /// checks stay off and never read the update-check environment, the
+    /// runtime binds no explicit listener, and the local-desktop routes
+    /// (Bambu Connect handoff, slicer inbox) are mounted.
     Launcher,
-    /// `pp-server`: the launcher gates plus environment update checks and an
-    /// optional explicit listener.
+    /// The standalone `pp-server`, selected only by
+    /// [`CoreRuntime::start_for_server`]: the launcher gates, plus
+    /// `/settings/update-check` turned on. Its process environment then
+    /// configures the check: `PRINT_PARTNER_UPDATE_CHECK=0` turns it off,
+    /// `GITHUB_REPO`, `PRINT_PARTNER_LATEST_VERSION` and
+    /// `PRINT_PARTNER_UPDATE_CHECK_CACHE_HOURS` shape it. `Some` is the
+    /// explicit `PP_LISTEN_ADDR` listener; `None` keeps the loopback one.
+    /// Either way the server mounts no local-desktop routes, and sign-out
+    /// keeps it serving.
     Server(Option<std::net::SocketAddr>),
+}
+
+impl Selection {
+    /// The explicit listener; only the standalone server has one.
+    fn listen(self) -> Option<std::net::SocketAddr> {
+        match self {
+            Self::Launcher => None,
+            Self::Server(listen) => listen,
+        }
+    }
+
+    /// Only the standalone server checks for updates.
+    fn server_updates(self) -> bool {
+        matches!(self, Self::Server(_))
+    }
 }
 
 #[derive(Serialize, Debug)]
@@ -319,16 +344,16 @@ impl ShutdownReceipt {
 /// touches the folder (`first_run::admit_folder`). The marker decision runs
 /// next; release verification runs only on an accepted directory
 /// (`rust_startup::admit`).
-/// `server_updates` is set only for the headless `pp-server`: it checks for
-/// server updates, and sign-out keeps it serving. The desktop launcher does
+/// Only [`Selection::Server`], the headless `pp-server`, checks for server
+/// updates and keeps serving after sign-out. The desktop launcher does
 /// neither.
 #[cfg(feature = "desktop_rebuild")]
 async fn start_rust_resources(
     input: DesktopLaunch,
     desktop_rebuild: DesktopRebuild,
-    listen: Option<std::net::SocketAddr>,
-    server_updates: bool,
+    selection: Selection,
 ) -> Result<Resources> {
+    let (listen, server_updates) = (selection.listen(), selection.server_updates());
     fn prepare_data_dir(data_dir: &Path) -> Result<PathBuf> {
         let data_dir = pp_storage::lease::prepare_directory(data_dir)?;
         if let Some(released) =
@@ -425,7 +450,7 @@ async fn start_rust_resources(
         Arc::clone(&writer),
         &origin,
         community_manifests.as_deref(),
-        rebuild_api::RuntimeInputs::running(server_updates, listen.is_some(), &farm)?
+        rebuild_api::RuntimeInputs::running(selection, &farm)?
             .with_kit_wake(kit_bundle_worker.waker())
             .with_source_uploads(upload_service)
             .with_revocations(revocations),
@@ -570,7 +595,7 @@ impl CoreRuntime {
         );
         #[cfg(not(feature = "desktop_rebuild"))]
         {
-            let _ = (input, selection);
+            let _ = (input, selection.listen(), selection.server_updates());
             unreachable!("DesktopRebuild::enabled requires the desktop_rebuild feature")
         }
         #[cfg(feature = "desktop_rebuild")]
@@ -586,11 +611,6 @@ impl CoreRuntime {
                     .map(use_lease)
             }
 
-            let listen = match selection {
-                Selection::Launcher => None,
-                Selection::Server(listen) => listen,
-            };
-            let server_updates = matches!(selection, Selection::Server(_));
             let (started, startup) = tokio::sync::oneshot::channel();
             let (stop, mut stopped) = tokio::sync::oneshot::channel();
             let (completed, completion) = tokio::sync::oneshot::channel();
@@ -608,20 +628,14 @@ impl CoreRuntime {
                         }
                     };
                     runtime.block_on(async move {
-                        let mut resources = match start_rust_resources(
-                            input,
-                            desktop_rebuild,
-                            listen,
-                            server_updates,
-                        )
-                        .await
-                        {
-                            Ok(resources) => resources,
-                            Err(error) => {
-                                let _ = started.send(Err(error));
-                                return;
-                            }
-                        };
+                        let mut resources =
+                            match start_rust_resources(input, desktop_rebuild, selection).await {
+                                Ok(resources) => resources,
+                                Err(error) => {
+                                    let _ = started.send(Err(error));
+                                    return;
+                                }
+                            };
                         let requested_by_gateway = resources.gateway.shutdown_requested();
                         let requested_by_adapter = requested_by_gateway.clone();
                         let (preferences, mut commands) = preferences::Client::channel();

@@ -1093,18 +1093,25 @@ impl WriterOwner {
                     }
                     #[cfg(feature = "desktop_rebuild")]
                     Envelope::Checkoff { command, reply } => {
-                        let verify = command.is_verify_batch();
-                        let response =
-                            checkoff_progress::execute(&mut connection, command, admission);
-                        let wake = verify
-                            && response
-                                .as_ref()
-                                .is_ok_and(|response| response.status == 200);
+                        let (batch, single) =
+                            (command.is_verify_batch(), command.is_single_verify());
+                        let response = checkoff_progress::execute(
+                            &mut connection,
+                            command,
+                            admission,
+                            &worker.secret_store,
+                        );
+                        let committed = response
+                            .as_ref()
+                            .is_ok_and(|response| response.status == 200);
                         // Wake before the reply. The callback must not use
                         // storage. A caller that waits for this reply has
                         // already seen the wake.
-                        if wake {
+                        if committed && (batch || single) {
                             worker.notify_deduction_wake();
+                        }
+                        if committed && single {
+                            worker.notify_notification_wake();
                         }
                         let _ = reply.send(response);
                     }

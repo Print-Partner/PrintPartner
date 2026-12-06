@@ -6,13 +6,24 @@
 //! progress, the link and its print outcomes together. Node writes each Part's
 //! confirmed units before checking the next Part, so a refused multi-Part
 //! burst can leave earlier Parts marked; here a refusal writes nothing.
+//!
+//! A single-link verify (GRE-1210) also records, in the same transaction, the
+//! Spoolman deduction intent, the `print.verified` and `print.rejected`
+//! notification rows, and the claim of open unattributed prints of the link's
+//! file. Nothing here calls Spoolman or a webhook; the workers send after the
+//! commit.
 
 use super::{
     Body, Outcome, Refusal, Response, archived, complete_rows,
     links::{self, Link, field},
-    progress_changed, read, set_completed,
+    progress_changed, read, set_completed, unattributed,
 };
-use crate::read_model::{AcceptedRead, Part, Snapshot, graph::Unit};
+use crate::{
+    notifications::{self, NotificationStorageError},
+    read_model::{AcceptedRead, Part, Snapshot, graph::Unit},
+    secret_store::SecretStore,
+    spoolman_deductions,
+};
 use rusqlite::Transaction;
 use serde_json::{Map, Value, json};
 use std::{
@@ -356,6 +367,80 @@ pub(super) fn verify(
         units_rejected: decisions.iter().filter(|d| d.reason.is_some()).count(),
         outcomes,
     })))
+}
+
+/// `POST /printer-checkoff/verify`: [`verify`] for one link, then what Node
+/// does after it. A refusal returns before any of it, and the caller commits
+/// only a 200, so a refused verify leaves no deduction, notification or claim.
+pub(super) fn verify_single(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    link_id: &str,
+    body: &Value,
+    repos: &Path,
+    secrets: &SecretStore,
+) -> Outcome {
+    let outcome = verify(tx, tenant, link_id, body, repos, &BTreeSet::new())?;
+    if let Ok(Response {
+        status: 200,
+        body:
+            Body::Verified {
+                link,
+                units_confirmed,
+                units_rejected,
+                outcomes,
+            },
+    }) = &outcome
+    {
+        let profile_id = link["profile_id"].as_i64().unwrap_or_default();
+        unattributed::claim_matching(tx, tenant, link, profile_id)?;
+        if *units_confirmed > 0 {
+            let confirmed = outcomes
+                .iter()
+                .filter(|o| o["result"] == "confirmed")
+                .filter_map(|o| Some((o["part_id"].as_i64()?, o["unit_index"].as_i64()?)))
+                .collect();
+            spoolman_deductions::record_link(tx, tenant, link_id, profile_id, confirmed)?;
+        }
+        for (event, count) in [
+            ("print.verified", ("units_confirmed", *units_confirmed)),
+            ("print.rejected", ("units_rejected", *units_rejected)),
+        ] {
+            if count.1 > 0 {
+                notify(tx, secrets, tenant, event, link, count)?;
+            }
+        }
+    }
+    Ok(outcome)
+}
+
+/// Enqueues one webhook event with Node's payload. Each verify resolves at
+/// least one unit, so the resolved count makes the key one per verify. A stored
+/// webhook row that does not parse must not stop the Checkoff, so it is skipped.
+fn notify(
+    tx: &Transaction<'_>,
+    secrets: &SecretStore,
+    tenant: &str,
+    event: &str,
+    link: &Value,
+    (count_key, count): (&str, usize),
+) -> anyhow::Result<()> {
+    let resolved = link["resolved_units"].as_array().map_or(0, Vec::len);
+    let key = format!(
+        "{event}:{}:{resolved}",
+        link["id"].as_str().unwrap_or_default()
+    );
+    let payload = json!({
+        "link_id": link["id"],
+        "profile_id": link["profile_id"],
+        "filename": link["filename"],
+        "integration_id": link["integration_id"],
+        count_key: count,
+    });
+    match notifications::enqueue_in_tx(tx, secrets, tenant, &key, event, &payload.to_string()) {
+        Ok(_) | Err(NotificationStorageError::StoredRowInvalid { .. }) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Node's `POST /printer-checkoff/:id/manual-complete`: a watching link on a

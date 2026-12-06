@@ -386,7 +386,7 @@ impl NotificationsClient {
             .shared
             .write("notifications.enqueue_event", c, w, move |tx, _| {
                 let t = authorize(tx, &cred, policy)?.id().to_owned();
-                enqueue_for_tenant(tx, &ss, &t, &event_key, &event_type, &payload_json)
+                enqueue_in_tx(tx, &ss, &t, &event_key, &event_type, &payload_json)
             })?;
         if matches!(res, Ok(EnqueueResult::Enqueued { created }) if created > 0) {
             self.shared.notify_notification_wake();
@@ -578,7 +578,10 @@ fn insert_webhook(
     })
 }
 
-fn enqueue_for_tenant(
+/// Records one event's delivery intents inside the caller's transaction, with
+/// no network I/O. `enqueue_event` and a Checkoff verify both call it; the
+/// caller wakes the notification worker after its commit.
+pub(crate) fn enqueue_in_tx(
     tx: &Transaction<'_>,
     secret_store: &crate::secret_store::SecretStore,
     tenant: &str,

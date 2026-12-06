@@ -374,7 +374,10 @@ pub(crate) fn execute(
     let farm = super::farm::FarmTasks::read(&tx, &tenant)?;
     let mut facts = Vec::with_capacity(ids.len());
     let mut unavailable = Vec::new();
+    // The task feed reads every open Build: tables no index serves are
+    // scanned once for the whole feed.
     let mut budget = graph::Budget::default();
+    budget.scan_tables = matches!(command.request, Request::Tasks);
     for (id, name) in ids {
         ensure!(!cancelled(), "Cancelled before admission");
         let accepted = super::accepted_read(&tx, &tenant, id, &command.repos, &mut budget)?;

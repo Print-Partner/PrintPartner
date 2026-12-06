@@ -415,7 +415,7 @@ pub(super) fn verify_single(
 }
 
 /// Enqueues one webhook event with Node's payload. Each verify resolves at
-/// least one unit, so the resolved count makes the key one per verify. A stored
+/// least one unit or extra, so the resolved count makes the key one per verify. A stored
 /// webhook row that does not parse must not stop the Checkoff, so it is skipped.
 fn notify(
     tx: &Transaction<'_>,
@@ -425,7 +425,15 @@ fn notify(
     link: &Value,
     (count_key, count): (&str, usize),
 ) -> anyhow::Result<()> {
-    let resolved = link["resolved_units"].as_array().map_or(0, Vec::len);
+    let resolved = link["resolved_units"].as_array().map_or(0, Vec::len)
+        + link["imported_inventory"]["extras"]
+            .as_array()
+            .map_or(0, |extras| {
+                extras
+                    .iter()
+                    .filter(|e| e["checkoff"]["result"] != "pending")
+                    .count()
+            });
     let key = format!(
         "{event}:{}:{resolved}",
         link["id"].as_str().unwrap_or_default()

@@ -33,7 +33,7 @@ in any step rolls all of it back.
    `units_rejected > 0`) deliveries for every matching target. The payload is
    Node's: `link_id`, `profile_id`, `filename`, `integration_id` and
    `units_confirmed` or `units_rejected`. The event key is
-   `<event>:<link_id>:<resolved unit count>`, so each verify of a link has its
+   `<event>:<link_id>:<resolved unit + extra count>`, so each verify of a link has its
    own key and a replay inserts nothing. Nothing is sent inside the
    transaction. A stored webhook row that does not parse is skipped instead of
    failing the verify.

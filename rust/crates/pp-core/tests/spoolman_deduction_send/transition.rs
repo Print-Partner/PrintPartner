@@ -293,7 +293,12 @@ impl Launcher {
         let single = json!({"link_id": "link-verify", "decisions": [confirm(1, 1)]});
         for prefix in ["", "/api/v1", "/api/v2"] {
             let path = format!("{prefix}/printer-checkoff/verify");
-            self.unmounted(&path, single.clone()).await;
+            let (status, reply) = self.call(Method::POST, &path, Some(single.clone())).await;
+            assert_eq!(
+                status,
+                StatusCode::CONFLICT,
+                "{path}: expected mounted route conflict on verified link, got {status}: {reply}"
+            );
         }
         self.unmounted(&format!("/api/v1{BATCH}"), burst("transition-legacy"))
             .await;

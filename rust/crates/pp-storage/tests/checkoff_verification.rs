@@ -552,8 +552,8 @@ fn ticket_t_61_checkoff_single_verify_records_intent_rows_and_claims_in_its_own_
         [
             "print.verified:link-verify:2",
             "print.rejected:link-verify:2",
-            "print.verified:link-verify:4",
-            "print.rejected:link-verify:4",
+            "print.verified:link-verify:5",
+            "print.rejected:link-verify:5",
         ]
     );
     assert_eq!(wakes.seen(), (3, 3));

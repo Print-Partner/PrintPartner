@@ -239,7 +239,10 @@ pub(super) async fn revoke(
     )
     .await?
     {
-        Outcome::Changed(true) => Ok(Json(DeviceRevoked { success: true }).into_response()),
+        Outcome::Changed(true) => {
+            app.config.revoked();
+            Ok(Json(DeviceRevoked { success: true }).into_response())
+        }
         _ => Err(Failure(StatusCode::NOT_FOUND, "Device not found")),
     }
 }

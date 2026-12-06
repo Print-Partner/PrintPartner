@@ -59,6 +59,40 @@ async fn desktop_lan_admission(request: Request, next: Next) -> Response {
     }
 }
 
+/// The LAN listener's readiness gate over storage (GRE-375): it reports
+/// ready only while a password, a live pairing code or a live paired device
+/// session exists, so turning LAN on never exposes a runtime nobody on the
+/// network can sign in to.
+pub(crate) struct StoredLanAuthReady(pp_storage::auth::rebuild::RebuildAuthClient);
+
+impl StoredLanAuthReady {
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+    pub(crate) fn new(writer: &pp_storage::WriterOwner) -> anyhow::Result<Self> {
+        Ok(Self(writer.rebuild_auth_with_policy(
+            crate::rebuild_api::desktop_policy(),
+            pp_storage::auth::rebuild::AuthLifetimes::default(),
+        )?))
+    }
+}
+
+impl pp_gateway::LanAuthReady for StoredLanAuthReady {
+    fn ready(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<bool, pp_gateway::LanAuthCheckError>> + Send>,
+    > {
+        let client = self.0.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || client.lan_auth_ready(Self::WAIT))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .ok_or(pp_gateway::LanAuthCheckError::Unavailable)
+        })
+    }
+}
+
 pub(super) async fn network_admission(mut request: Request, next: Next) -> Response {
     // MCP clients send no Origin; the MCP key guard decides for those paths.
     let admitted = if matches!(request.uri().path(), "/mcp" | "/api/v1/mcp") {
@@ -135,6 +169,9 @@ mod tests {
             hosts,
         )
         .unwrap();
+        gateway.set_lan_auth_ready(Arc::new(
+            super::StoredLanAuthReady::new(&owner.lock().unwrap()).unwrap(),
+        ));
         (gateway, owner, root)
     }
 
@@ -468,6 +505,16 @@ mod tests {
         let cookie = desktop_cookie(&mut gateway, &host, &origin).await;
         let lan = gateway.lan_control();
         assert!(!lan.status().enabled, "LAN starts off");
+        // GRE-375: the LAN listener binds only once an account can sign in.
+        let account =
+            serde_json::json!({"email": "owner@example.com", "password": "password-1234"});
+        let local = ("POST", "/auth/register", host.as_str());
+        let mut register = request_from("127.0.0.1:40000", local, &origin, Some(&cookie));
+        *register.body_mut() = Body::from(account.to_string());
+        register
+            .headers_mut()
+            .insert("content-type", "application/json".parse().unwrap());
+        assert_eq!(gateway.respond(register).await.status(), StatusCode::OK);
         let config = pp_gateway::LanListenerConfig {
             bind_ip: std::net::Ipv4Addr::LOCALHOST.into(),
             preferred_port: 0,
@@ -689,5 +736,427 @@ mod tests {
             }
             shutdown(gateway, owner).await;
         }
+    }
+}
+
+/// GRE-375 (`T-39`): the desktop LAN listener over real storage. It binds
+/// only once a password, a live pairing code or a live paired device session
+/// exists; a LAN peer signs in or pairs, then uses HTTP and `/ws/printers`;
+/// revoking its session closes its socket at once and leaves other sessions
+/// and the desktop runtime running; and MCP answers a LAN peer's valid key.
+#[cfg(test)]
+mod ticket_t_39_tests {
+    use super::tests::{initialize, shutdown};
+    use axum::http::StatusCode;
+    use pp_gateway::{Gateway, LanError, LanListenerConfig, RustStatus, ServedUi};
+    use pp_storage::{Limits, WriterOwner};
+    use serde_json::{Value, json};
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
+
+    const LAN: LanListenerConfig = LanListenerConfig {
+        bind_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        preferred_port: 0,
+    };
+    const PAST: &str = "2000-01-01T00:00:00.000Z";
+    const FUTURE: &str = "2999-01-01T00:00:00.000Z";
+
+    /// The desktop composition from `start_rust_resources`: product and
+    /// status routes sharing one revocation notifier, the desktop LAN
+    /// admission, and the stored LAN auth gate.
+    async fn desktop() -> (Gateway, Arc<Mutex<WriterOwner>>, tempfile::TempDir) {
+        let root = tempfile::tempdir().unwrap();
+        let writer = WriterOwner::open(&root.path().join("data"), Limits::default())
+            .unwrap()
+            .0;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let revocations = pp_api::printer_stream::SessionRevocations::default();
+        let status_routes = crate::printer_status::StatusRoutes::new(
+            &writer,
+            &origin,
+            Arc::new(tokio::sync::Notify::new()),
+        )
+        .unwrap()
+        .with_revocations(revocations.clone());
+        let lan_auth = super::StoredLanAuthReady::new(&writer).unwrap();
+        let hosts = Arc::new(crate::printer_status::StoredMoonrakerHosts::new(
+            writer.client(),
+        ));
+        let owner = Arc::new(Mutex::new(writer));
+        let routes = crate::rebuild_api::product_router_with_updates(
+            crate::DesktopRebuild::from_value(Some("1")),
+            owner.clone(),
+            &origin,
+            None,
+            crate::rebuild_api::RuntimeInputs::detached().with_revocations(revocations),
+        )
+        .unwrap()
+        .unwrap();
+        let (_, status) = tokio::sync::watch::channel(RustStatus::Ready);
+        let gateway = Gateway::start_rust_only(
+            listener,
+            ServedUi::Legacy(root.path().to_path_buf()),
+            move |watchers| super::for_listener(routes.merge(status_routes.mount(watchers)), None),
+            status,
+            hosts,
+            pp_gateway::SignOut::EndsRuntime,
+        )
+        .unwrap();
+        gateway.set_lan_auth_ready(Arc::new(lan_auth));
+        (gateway, owner, root)
+    }
+
+    /// A client that reports redirects instead of following them.
+    fn client() -> reqwest::Client {
+        let redirect = reqwest::redirect::Policy::none();
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(redirect)
+            .build()
+            .unwrap()
+    }
+
+    /// One request to `base` with its own Origin, the cookie and JSON body.
+    async fn send(
+        base: &str,
+        method: &str,
+        path: &str,
+        cookie: Option<&str>,
+        body: Option<Value>,
+    ) -> reqwest::Response {
+        let mut request = client()
+            .request(method.parse().unwrap(), format!("{base}{path}"))
+            .header("origin", base);
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", cookie);
+        }
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        request.send().await.unwrap()
+    }
+
+    fn account(response: &reqwest::Response) -> String {
+        let set = response.headers()["set-cookie"].to_str().unwrap();
+        pp_testkit::session_cookie(set)
+    }
+
+    /// Redeems the launch target on loopback, registers the owner there and
+    /// returns `(desktop cookie, desktop + account cookies)`.
+    async fn owner_session(gateway: &mut Gateway) -> (String, String) {
+        let local = gateway.origin().to_owned();
+        let launch = gateway.take_launch_target().unwrap().into_url();
+        let redeemed = client().get(launch).send().await.unwrap();
+        assert_eq!(redeemed.status(), StatusCode::SEE_OTHER);
+        let desktop = account(&redeemed);
+        let body = json!({"email": "owner@example.com", "password": "password-1234"});
+        let registered = send(&local, "POST", "/auth/register", Some(&desktop), Some(body)).await;
+        assert_eq!(registered.status(), StatusCode::OK);
+        let both = format!("{desktop}; {}", account(&registered));
+        (desktop, both)
+    }
+
+    async fn sign_in(lan: &str) -> String {
+        let body = json!({"email": "owner@example.com", "password": "password-1234"});
+        let signed = send(lan, "POST", "/auth/login", None, Some(body)).await;
+        assert_eq!(signed.status(), StatusCode::OK);
+        account(&signed)
+    }
+
+    /// Sends a WebSocket upgrade; returns the status line and the socket
+    /// after the response head.
+    async fn upgrade(base: &str, path: &str, cookie: Option<&str>) -> (String, TcpStream) {
+        let host = base.trim_start_matches("http://");
+        let mut socket = TcpStream::connect(host).await.unwrap();
+        let mut head = format!(
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {base}\r\nConnection: Upgrade\r\n\
+             Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        );
+        if let Some(cookie) = cookie {
+            head.push_str(&format!("Cookie: {cookie}\r\n"));
+        }
+        socket
+            .write_all(format!("{head}\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        while !response.ends_with(b"\r\n\r\n") {
+            response.push(socket.read_u8().await.unwrap());
+        }
+        let status = String::from_utf8(response).unwrap();
+        (status.lines().next().unwrap().to_owned(), socket)
+    }
+
+    enum Frame {
+        Text(Value),
+        Close(u16),
+    }
+
+    /// The next server frame, or `None` when nothing arrives within `wait`.
+    async fn frame(socket: &mut TcpStream, wait: Duration) -> Option<Frame> {
+        tokio::time::timeout(wait, async {
+            let opcode = socket.read_u8().await.unwrap() & 0x0f;
+            let length = match socket.read_u8().await.unwrap() & 0x7f {
+                126 => usize::from(socket.read_u16().await.unwrap()),
+                127 => usize::try_from(socket.read_u64().await.unwrap()).unwrap(),
+                short => usize::from(short),
+            };
+            let mut payload = vec![0; length];
+            socket.read_exact(&mut payload).await.unwrap();
+            match opcode {
+                1 => Frame::Text(serde_json::from_slice(&payload).unwrap()),
+                8 => Frame::Close(u16::from_be_bytes([payload[0], payload[1]])),
+                other => panic!("unexpected opcode {other}"),
+            }
+        })
+        .await
+        .ok()
+    }
+
+    /// Opens `/ws/printers` with `cookie` and reads its snapshot. The stream
+    /// opens after the producer's first publish, so a `503` is retried.
+    async fn printers(base: &str, cookie: &str) -> TcpStream {
+        for _ in 0..50 {
+            let (status, mut socket) = upgrade(base, "/ws/printers", Some(cookie)).await;
+            if status.contains(" 503 ") {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+            assert!(status.contains(" 101 "), "{status}");
+            match frame(&mut socket, Duration::from_secs(5)).await {
+                Some(Frame::Text(snapshot)) => assert_eq!(snapshot["type"], "snapshot"),
+                _ => panic!("no snapshot"),
+            }
+            return socket;
+        }
+        panic!("printer stream never opened");
+    }
+
+    async fn closed_with_policy(socket: &mut TcpStream) {
+        let started = std::time::Instant::now();
+        match frame(socket, Duration::from_secs(2)).await {
+            Some(Frame::Close(code)) => assert_eq!(code, 1008),
+            _ => panic!("socket still open {:?} after revocation", started.elapsed()),
+        }
+    }
+
+    async fn still_open(socket: &mut TcpStream) {
+        assert!(
+            frame(socket, Duration::from_millis(300)).await.is_none(),
+            "an unrevoked socket closed"
+        );
+    }
+
+    #[tokio::test]
+    async fn ticket_t_39_lan_enable_needs_a_password_pairing_code_or_paired_device() {
+        let (gateway, owner, root) = desktop().await;
+        let lan = gateway.lan_control();
+        let refused = |result: Result<pp_gateway::LanListenerStatus, LanError>| {
+            assert!(matches!(result, Err(LanError::AuthRequired)), "{result:?}");
+        };
+        refused(lan.enable(LAN).await);
+        let db = rusqlite::Connection::open(root.path().join("data/print-partner.db")).unwrap();
+        // OAuth-only and blank-password users, spent and expired codes, and an
+        // expired paired session give a LAN peer no way in.
+        db.execute_batch(&format!(
+            "INSERT INTO users(id,display_name,created_at) VALUES('oauth','OAuth','{PAST}');
+             INSERT INTO users(id,display_name,password_hash,created_at) VALUES('blank','Blank','  ','{PAST}');
+             INSERT INTO pairing_codes(id,user_id,provider,code_digest,created_at,expires_at,consumed_at)
+               VALUES('spent','oauth','github','{0}','{PAST}','{FUTURE}','{PAST}'),
+                     ('expired','oauth','github','{0}','{PAST}','{PAST}',NULL);
+             INSERT INTO sessions(id,user_id,expires_at,provider,paired_at)
+               VALUES('old-device','oauth','{PAST}','github','{PAST}');",
+            "0".repeat(64)
+        ))
+        .unwrap();
+        refused(lan.enable(LAN).await);
+        assert!(!lan.status().enabled);
+        // Each of the three ways in is enough by itself: renew the expired
+        // code, or the expired paired session, then expire it again.
+        for (table, id) in [("pairing_codes", "expired"), ("sessions", "old-device")] {
+            let expire = |at: &str| format!("UPDATE {table} SET expires_at='{at}' WHERE id='{id}'");
+            let (enable, undo) = (expire(FUTURE), expire(PAST));
+            db.execute_batch(&enable).unwrap();
+            assert!(lan.enable(LAN).await.unwrap().enabled, "{enable}");
+            lan.disable().await.unwrap();
+            db.execute_batch(&undo).unwrap();
+            refused(lan.enable(LAN).await);
+        }
+        // The seeded users close registration, so set a password in place.
+        db.execute_batch("UPDATE users SET password_hash='scrypt:configured' WHERE id='blank'")
+            .unwrap();
+        assert!(
+            lan.enable(LAN).await.unwrap().enabled,
+            "configured password"
+        );
+        drop(db);
+        shutdown(gateway, owner).await;
+    }
+
+    #[tokio::test]
+    async fn ticket_t_39_lan_peer_signs_in_streams_and_loses_a_revoked_session_at_once() {
+        let (mut gateway, owner, _root) = desktop().await;
+        let local = gateway.origin().to_owned();
+        let (desktop, owner_cookies) = owner_session(&mut gateway).await;
+        let address = gateway.lan_control().enable(LAN).await.unwrap().address;
+        let lan = format!("http://{}", address.unwrap());
+        let shutdown_requested = gateway.shutdown_requested();
+
+        // A 127.0.0.1 peer on the LAN socket earns nothing from its address.
+        let plans = send(&lan, "GET", "/api/v1/plans", None, None).await;
+        assert_eq!(plans.status(), StatusCode::UNAUTHORIZED);
+        let (status, _) = upgrade(&lan, "/ws/printers", None).await;
+        assert!(status.contains(" 401 "), "{status}");
+        let page = client()
+            .get(format!("{lan}/"))
+            .header("accept", "text/html")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(page.status(), StatusCode::SEE_OTHER);
+        assert_eq!(page.headers()["location"], "/login");
+        let bootstrap = send(&lan, "GET", "/__desktop/bootstrap?token=0", None, None).await;
+        assert_eq!(bootstrap.status(), StatusCode::FORBIDDEN);
+        // A made-up account cookie passes the gateway and fails in storage.
+        let forged = send(
+            &lan,
+            "GET",
+            "/api/v1/plans",
+            Some("pp_session=forged"),
+            None,
+        )
+        .await;
+        assert_eq!(forged.status(), StatusCode::UNAUTHORIZED);
+
+        // Sign in twice over LAN: HTTP and the printer stream work for both.
+        let (first, second) = (sign_in(&lan).await, sign_in(&lan).await);
+        for cookie in [&first, &second] {
+            let plans = send(&lan, "GET", "/api/v1/plans", Some(cookie), None).await;
+            assert_eq!(plans.status(), StatusCode::OK);
+        }
+        let mut first_socket = printers(&lan, &first).await;
+        let mut second_socket = printers(&lan, &second).await;
+
+        // Signing out over LAN revokes only that session, at once.
+        let out = send(&lan, "POST", "/auth/logout", Some(&first), None).await;
+        assert_eq!(out.status(), StatusCode::OK);
+        closed_with_policy(&mut first_socket).await;
+        still_open(&mut second_socket).await;
+        let plans = send(&lan, "GET", "/api/v1/plans", Some(&first), None).await;
+        assert_eq!(plans.status(), StatusCode::UNAUTHORIZED);
+        let (status, _) = upgrade(&lan, "/ws/printers", Some(&first)).await;
+        assert!(status.contains(" 401 "), "{status}");
+        let plans = send(&lan, "GET", "/api/v1/plans", Some(&second), None).await;
+        assert_eq!(plans.status(), StatusCode::OK);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), shutdown_requested.wait())
+                .await
+                .is_err(),
+            "LAN sign-out keeps the desktop runtime"
+        );
+        let runtime = send(&local, "GET", "/__runtime", Some(&desktop), None).await;
+        assert_eq!(runtime.status(), StatusCode::OK, "desktop session kept");
+        let plans = send(&local, "GET", "/api/v1/plans", Some(&owner_cookies), None).await;
+        assert_eq!(plans.status(), StatusCode::OK, "owner session kept");
+
+        // Pair a device over LAN, then revoke it from Settings -> Devices.
+        let created = send(
+            &local,
+            "POST",
+            "/auth/pairing-codes",
+            Some(&owner_cookies),
+            None,
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let code = created.json::<Value>().await.unwrap()["code"].clone();
+        let body = json!({"code": code, "device_name": "Tablet"});
+        let paired = send(&lan, "POST", "/auth/pairing-codes/redeem", None, Some(body)).await;
+        assert_eq!(paired.status(), StatusCode::OK);
+        let device = account(&paired);
+        let id = paired.json::<Value>().await.unwrap()["device"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let plans = send(&lan, "GET", "/api/v1/plans", Some(&device), None).await;
+        assert_eq!(plans.status(), StatusCode::OK);
+        let mut device_socket = printers(&lan, &device).await;
+        let path = format!("/settings/devices/{id}");
+        let revoked = send(&local, "DELETE", &path, Some(&owner_cookies), None).await;
+        assert_eq!(revoked.status(), StatusCode::OK);
+        closed_with_policy(&mut device_socket).await;
+        still_open(&mut second_socket).await;
+        let plans = send(&lan, "GET", "/api/v1/plans", Some(&device), None).await;
+        assert_eq!(plans.status(), StatusCode::UNAUTHORIZED);
+        let (status, _) = upgrade(&lan, "/ws/printers", Some(&device)).await;
+        assert!(status.contains(" 401 "), "{status}");
+        drop((first_socket, second_socket, device_socket));
+        shutdown(gateway, owner).await;
+    }
+
+    #[tokio::test]
+    async fn ticket_t_39_desktop_lan_mcp_answers_a_valid_key() {
+        let (mut gateway, owner, _root) = desktop().await;
+        let local = gateway.origin().to_owned();
+        let (_, owner_cookies) = owner_session(&mut gateway).await;
+        let created = send(
+            &local,
+            "POST",
+            "/settings/api-keys",
+            Some(&owner_cookies),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let key = created.json::<Value>().await.unwrap()["key"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let address = gateway.lan_control().enable(LAN).await.unwrap().address;
+        let lan = format!("http://{}", address.unwrap());
+        let session = sign_in(&lan).await;
+        let bearer = format!("Bearer {key}");
+        for path in ["/mcp", "/api/v1/mcp"] {
+            let keyed = ("authorization", bearer.as_str());
+            let (origin, cookie) = (("origin", lan.as_str()), ("cookie", session.as_str()));
+            let wrong = ("authorization", "Bearer ppk_not_a_real_key");
+            for (headers, expected) in [
+                (vec![keyed], StatusCode::OK),
+                (
+                    vec![("x-print-partner-api-key", key.as_str())],
+                    StatusCode::OK,
+                ),
+                (vec![keyed, origin], StatusCode::OK),
+                (vec![origin], StatusCode::UNAUTHORIZED),
+                (vec![wrong], StatusCode::UNAUTHORIZED),
+                (vec![origin, cookie], StatusCode::UNAUTHORIZED),
+                (vec![cookie], StatusCode::FORBIDDEN),
+            ] {
+                let mut request = client()
+                    .post(format!("{lan}{path}"))
+                    .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream")
+                    .body(initialize().to_string());
+                for (name, value) in &headers {
+                    request = request.header(*name, *value);
+                }
+                let response = request.send().await.unwrap();
+                assert_eq!(response.status(), expected, "{path} {headers:?}");
+                assert_eq!(
+                    response.headers().contains_key("mcp-session-id"),
+                    expected == StatusCode::OK,
+                    "{path} {headers:?}"
+                );
+            }
+        }
+        shutdown(gateway, owner).await;
     }
 }

@@ -8,7 +8,8 @@
 //! merged away. `?stream=<id>&since=<seq>` resumes: the events after `since`
 //! when this stream still holds them, else a fresh snapshot. Clients never send
 //! commands; anything they send is ignored. The credential is checked again
-//! before each heartbeat.
+//! before each heartbeat, and at once whenever [`SessionRevocations`] reports
+//! that a session, device or key was revoked (GRE-375).
 
 use crate::{
     accepted::{AcceptedHttpConfig, Gate, internal, read_error},
@@ -79,6 +80,30 @@ impl Hub {
     }
 }
 
+/// Tells open sockets that some credential was revoked, so each one checks
+/// its own against storage now instead of at its next heartbeat. `pp-core`
+/// hands [`SessionRevocations::notify`] to the auth routes
+/// (`AuthHttpConfig::with_revocation_notice`), which call it after sign-out,
+/// a password change or reset, and a device or API key revocation.
+#[derive(Clone)]
+pub struct SessionRevocations(Arc<watch::Sender<u64>>);
+
+impl Default for SessionRevocations {
+    fn default() -> Self {
+        Self(Arc::new(watch::channel(0).0))
+    }
+}
+
+impl SessionRevocations {
+    pub fn notify(&self) {
+        self.0.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.0.subscribe()
+    }
+}
+
 /// The stream's printers and event history, fed by `pp-core`'s producer.
 #[derive(Clone)]
 pub struct PrinterStream {
@@ -89,6 +114,8 @@ pub struct PrinterStream {
     /// Each socket holds a read guard; [`PrinterStream::stop`] takes the write
     /// lock, so it returns once every socket has closed.
     sockets: Arc<RwLock<()>>,
+    /// Revocation notices; `None` checks only at heartbeats.
+    revocations: Option<watch::Receiver<u64>>,
 }
 
 impl PrinterStream {
@@ -108,7 +135,15 @@ impl PrinterStream {
             heartbeat,
             stopped: watch::channel(false).0,
             sockets: Arc::default(),
+            revocations: None,
         }
+    }
+
+    /// Recheck each socket's credential as soon as `revoked` changes.
+    #[must_use]
+    pub fn with_revocations(mut self, revoked: watch::Receiver<u64>) -> Self {
+        self.revocations = Some(revoked);
+        self
     }
 
     fn hub(&self) -> std::sync::MutexGuard<'_, Hub> {
@@ -305,6 +340,27 @@ async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
     let _ = socket.send(Message::Close(Some(frame))).await;
 }
 
+/// Waits for the next revocation notice, or forever without a notifier.
+async fn revocation(
+    revoked: &mut Option<watch::Receiver<u64>>,
+) -> Result<(), watch::error::RecvError> {
+    match revoked {
+        Some(revoked) => revoked.changed().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Closes a socket whose credential no longer reads: 1008 when it was
+/// refused, 1013 when storage could not answer.
+async fn refuse(socket: &mut WebSocket, refused: StatusCode) {
+    match refused {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            close(socket, 1008, "Authentication required").await;
+        }
+        _ => close(socket, 1013, "Printer stream busy; resume with since").await,
+    }
+}
+
 async fn pump(
     socket: &mut WebSocket,
     app: &App,
@@ -319,6 +375,10 @@ async fn pump(
     }
     let period = app.stream.heartbeat;
     let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    let mut revoked = app.stream.revocations.clone();
+    if let Some(revoked) = revoked.as_mut() {
+        revoked.mark_unchanged();
+    }
     loop {
         let text = tokio::select! {
             incoming = socket.recv() => match incoming {
@@ -340,14 +400,18 @@ async fn pump(
             },
             _ = beat.tick() => {
                 if let Some(refused) = authenticate(app, presented.clone()).await {
-                    return match refused.status() {
-                        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                            close(socket, 1008, "Authentication required").await;
-                        }
-                        _ => close(socket, 1013, "Printer stream busy; resume with since").await,
-                    };
+                    return refuse(socket, refused.status()).await;
                 }
                 app.stream.heartbeat(last)
+            }
+            changed = revocation(&mut revoked) => {
+                if changed.is_err() {
+                    // The auth routes are gone; heartbeats still recheck.
+                    revoked = None;
+                } else if let Some(refused) = authenticate(app, presented.clone()).await {
+                    return refuse(socket, refused.status()).await;
+                }
+                continue;
             }
         };
         if socket.send(Message::Text(text)).await.is_err() {

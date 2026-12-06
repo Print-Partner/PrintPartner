@@ -4,11 +4,15 @@
 //! so Host and Origin are checked as on an explicit network listener. Turning
 //! it off closes only that socket and its connections. See
 //! docs/network-sharing.md#runtime-lan-listener-toggle-and-port-fallback-gre-374.
+//! It never binds until a [`LanAuthReady`] gate reports that a LAN peer could
+//! sign in or pair (GRE-375); with no gate it stays off.
 use super::GatewayState;
 use serde::Serialize;
 use std::{
+    future::Future,
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
+    pin::Pin,
     sync::{Arc, Weak, atomic::Ordering},
     time::Duration,
 };
@@ -75,9 +79,28 @@ impl LanListenerStatus {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LanRequest;
 
+/// Why the LAN auth readiness check gave no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanAuthCheckError {
+    /// Storage was busy, stopping or failed.
+    Unavailable,
+}
+
+/// Answers whether a LAN peer could authenticate right now: a configured
+/// password, a live pairing code, or a live paired device session. The
+/// gateway asks before each enable that would bind a socket. `pp-core`
+/// implements it over storage, so the gateway never depends on `pp-storage`.
+pub trait LanAuthReady: Send + Sync + 'static {
+    fn ready(&self) -> Pin<Box<dyn Future<Output = Result<bool, LanAuthCheckError>> + Send>>;
+}
+
 /// Why the LAN listener could not be changed. The listener stays as it was.
 #[derive(Debug)]
 pub enum LanError {
+    /// No readiness gate, or nobody could sign in or pair from the network yet.
+    AuthRequired,
+    /// The readiness check failed; the LAN listener stays off.
+    AuthCheckUnavailable,
     /// The gateway is draining or stopped; the LAN listener stays off.
     Stopping,
     /// The listener already runs with another configuration. Disable it first.
@@ -91,6 +114,10 @@ pub enum LanError {
 impl std::fmt::Display for LanError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::AuthRequired => {
+                f.write_str("LAN access needs a password, a pairing code or a paired device first")
+            }
+            Self::AuthCheckUnavailable => f.write_str("LAN auth readiness check unavailable"),
             Self::Stopping => f.write_str("Runtime is stopping"),
             Self::Reconfigure { .. } => f.write_str(
                 "LAN listener already enabled with another configuration; disable it first",
@@ -167,6 +194,8 @@ pub(super) struct LanManager {
     running: tokio::sync::Mutex<Option<RunningLan>>,
     status: std::sync::Mutex<LanListenerStatus>,
     closed: std::sync::atomic::AtomicBool,
+    /// `None` refuses every enable: the listener fails closed.
+    auth: std::sync::Mutex<Option<Arc<dyn LanAuthReady>>>,
 }
 
 impl LanManager {
@@ -175,6 +204,29 @@ impl LanManager {
             running: tokio::sync::Mutex::new(None),
             status: std::sync::Mutex::new(LanListenerStatus::OFF),
             closed: std::sync::atomic::AtomicBool::new(false),
+            auth: std::sync::Mutex::new(None),
+        }
+    }
+
+    pub(super) fn set_auth_ready(&self, gate: Arc<dyn LanAuthReady>) {
+        *self
+            .auth
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(gate);
+    }
+
+    /// `Ok` only when the gate answers that a LAN peer can authenticate.
+    async fn require_auth(&self) -> Result<(), LanError> {
+        let gate = self
+            .auth
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .ok_or(LanError::AuthRequired)?;
+        match gate.ready().await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(LanError::AuthRequired),
+            Err(LanAuthCheckError::Unavailable) => Err(LanError::AuthCheckUnavailable),
         }
     }
 
@@ -226,6 +278,8 @@ async fn enable(
             Err(LanError::Reconfigure { current: status })
         };
     }
+    // Fail closed before any socket exists.
+    manager.require_auth().await?;
     let listener = bind_lan_using(config, bind)
         .and_then(|listener| {
             listener.set_nonblocking(true)?;

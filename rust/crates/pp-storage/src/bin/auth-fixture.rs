@@ -111,8 +111,11 @@ fn output(outcome: Outcome) -> Value {
         Outcome::KeyResolved { principal, commit } => {
             json!({"principal":principal,"commit":commit})
         }
-        // The Node parity fixture never issues pairing requests.
-        Outcome::PairingCode { .. } | Outcome::Redeemed(_) | Outcome::Devices(_) => {
+        // The Node parity fixture never issues pairing or LAN readiness requests.
+        Outcome::PairingCode { .. }
+        | Outcome::Redeemed(_)
+        | Outcome::Devices(_)
+        | Outcome::LanAuthReady(_) => {
             json!({"unsupported":true})
         }
     }

@@ -807,3 +807,26 @@ describe("Backups: a redirected restore", () => {
     expect(received).toEqual([`POST ${RESTORE}`]);
   });
 });
+
+describe("Backups: excluded credentials and post-restore guidance (GRE-2168)", () => {
+  it("explains credential exclusion before backup/restore and guides re-entry after restore completes", async () => {
+    const fake = core(undefined, { stage: () => json(PREVIEW), restore: () => json(RESTORED) });
+    const { region, dialog } = await confirming(fake);
+    expect(
+      within(region).getByText(
+        /Whole-installation backups exclude saved credentials \(integration keys and passwords, GitHub PAT, Discord and outbound webhooks, API keys, and active sessions\)/,
+      ),
+    ).toBeTruthy();
+    expect(
+      within(region).getByText(
+        /Restoring keeps saved credentials already on this host and does not fail if any are missing; after signing back in, re-enter any missing integration, GitHub, Discord, or API key credentials/,
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace this installation" }));
+    const done = await within(dialog).findByRole("status");
+    expect(done.textContent).toContain("Restore complete. Reload to open the restored installation and sign in.");
+    expect(done.textContent).toContain("Any integration, GitHub, Discord, or API key credentials without matching local entries on this host will need to be re-entered");
+    expect(done.textContent).toContain("restore does not fail when saved credentials are absent");
+  });
+});

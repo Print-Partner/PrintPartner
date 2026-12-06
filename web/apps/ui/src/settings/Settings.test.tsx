@@ -1,6 +1,7 @@
 import type { Health } from "@print-partner/rust-client";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
@@ -48,11 +49,14 @@ const EMPTY_SECTIONS: Record<string, unknown> = {
   "/api/v2/printers": { printers: [] },
   "/api/v2/integrations": { integrations: [] },
 };
-function core(answer: (path: string, init?: RequestInit) => Response | Promise<Response>): FetchMock {
+function core(
+  answer: (path: string, init?: RequestInit) => Response | Promise<Response>,
+  sections: Record<string, unknown> = EMPTY_SECTIONS,
+): FetchMock {
   const pending = new Set<Promise<unknown>>();
   const fn = vi.fn((path: string, init?: RequestInit) => {
     const request = Promise.resolve().then(() =>
-      path in EMPTY_SECTIONS ? json(EMPTY_SECTIONS[path]) : answer(path, init),
+      path in sections ? json(sections[path]) : answer(path, init),
     );
     const tracked = request.then(
       () => undefined,
@@ -505,5 +509,62 @@ describe("Module changes use the Rust route", () => {
     expect(screen.getByRole("button", { name: "Confirm Module change", description: /Offline:/ })).toBe(confirm);
     fireEvent.click(confirm);
     expect(writes).toHaveLength(0);
+  });
+});
+
+describe("missing restored credentials on /settings (GRE-2168)", () => {
+  it("renders missing-credential cues in Printers and Integrations, documents exclusion in Backups, and passes axe-core", async () => {
+    const fetchMock = core(() => json(health()), {
+      "/api/v2/printers": {
+        printers: [{
+          id: "p-mk4",
+          name: "MK4",
+          model: "Prusa MK4",
+          integration: { id: "i-mk4", kind: "prusalink" },
+          state: { execution: "idle", bed_clear: "clear", display: "ready" },
+          reason: null,
+          last_heard_at: null,
+          progress_percent: null,
+          loaded_filaments: [],
+        }],
+      },
+      "/api/v2/integrations": {
+        integrations: [{
+          id: "i-mk4",
+          kind: "prusalink",
+          name: "MK4",
+          enabled: true,
+          base_url: "http://mk4.invalid/",
+          username: "maker",
+          has_api_key: false,
+          has_password: false,
+          revision: "rev-1",
+        }],
+      },
+    });
+
+    const { queryClient } = renderSettings(fetchMock);
+    await waitForModulesLoaded(queryClient, fetchMock);
+
+    const printers = screen.getByRole("region", { name: "Printers" });
+    const integrations = screen.getByRole("region", { name: "Integrations" });
+    const backups = screen.getByRole("region", { name: "Backups" });
+
+    expect(printers.querySelector('[data-credential-status="missing"]')?.textContent).toBe(
+      "Password not saved — edit to re-enter if restored from a backup.",
+    );
+    expect(within(integrations).getByRole("note").textContent).toContain(
+      "Whole-installation backups exclude saved keys, passwords, and webhooks",
+    );
+    expect(integrations.querySelector('[data-credential-status="missing"]')?.textContent).toBe(
+      "Password not saved — edit in Printers to re-enter if restored from a backup.",
+    );
+    expect(within(backups).getByText(/Whole-installation backups exclude saved credentials/)).toBeTruthy();
+
+    const results = await axe.run(document.body, {
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"] },
+      rules: { "color-contrast": { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

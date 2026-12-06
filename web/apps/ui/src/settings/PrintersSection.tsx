@@ -1,12 +1,18 @@
 import type { RouteRequest, RouteResponse } from "@print-partner/rust-client";
 import { useQuery, useQueryClient, type QueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { useId, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
+import { useId, useState, type ComponentProps, type FormEvent } from "react";
 import { CoreError } from "../core/client";
 import { readCore, writeCore } from "../core/rust";
 import { reason, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
-import { HIDDEN_NOTE, integrationsQuery, shownAddress, UNSHOWN_ADDRESS } from "./connections";
+import {
+  HIDDEN_NOTE,
+  integrationsQuery,
+  missingPrinterCredentialText,
+  shownAddress,
+  UNSHOWN_ADDRESS,
+} from "./connections";
 
 type Printer = RouteResponse<"listPrinters">["printers"][number];
 type Integration = RouteResponse<"createIntegration">;
@@ -307,7 +313,13 @@ function ConnectionFields({ stored, locked }: { stored: Integration; locked: boo
         {stored.kind === "prusalink" && <Field label="Username" name="username" autoComplete="off" defaultValue={stored.username ?? ""} />}
         <Field label={`New ${secret.word}`} name="secret" type="password" autoComplete="off" aria-describedby={noteId} />
       </div>
-      <p id={noteId}>{secret.held ? `${secret.one} is set. Leave the field empty to keep it.` : `No ${secret.word} is set.`}</p>
+      <p id={noteId} data-credential-status={secret.held ? undefined : "missing"}>
+        {secret.held
+          ? `${secret.one} is set. Leave the field empty to keep it.`
+          : stored.kind === "prusalink"
+            ? "No password is set. Enter the password here if this installation was restored from a backup."
+            : "No API key is set. Enter one here if your printer requires an API key after a backup restore."}
+      </p>
       {secret.held && (
         <label>
           <input type="checkbox" name="remove_secret" /> Remove the stored {secret.word}
@@ -437,12 +449,69 @@ function RemovePrinter({ printer, shared, onClose, onRemoved }: { printer: Print
   );
 }
 
+function PrinterRow({ printer, missingCredentials, offline, onOpen }: {
+  printer: Printer;
+  missingCredentials: string | null;
+  offline: boolean;
+  onOpen: (next: { edit: Printer } | { remove: Printer }) => void;
+}) {
+  return (
+    <div className="pp-fact" data-printer={printer.id}>
+      <dt>{printer.name}</dt>
+      <dd>
+        {printer.model}
+        <span className="pp-fact-detail">{printer.integration ? KIND_NAMES[printer.integration.kind] : "No connection"}</span>
+        {missingCredentials && (
+          <span className="pp-fact-detail" data-credential-status="missing">
+            {missingCredentials}
+          </span>
+        )}
+        <button type="button" className="pp-button" aria-disabled={offline || undefined} onClick={() => onOpen({ edit: printer })}>
+          Edit {printer.name}
+        </button>
+        <button type="button" className="pp-button" aria-disabled={offline || undefined} onClick={() => onOpen({ remove: printer })}>
+          Delete {printer.name}
+        </button>
+      </dd>
+    </div>
+  );
+}
+
+function PrinterList({ list, isError, integrations, offline, onOpen }: {
+  list: Printer[] | undefined;
+  isError: boolean;
+  integrations: Integration[] | undefined;
+  offline: boolean;
+  onOpen: (next: { edit: Printer } | { remove: Printer }) => void;
+}) {
+  if (!list) return isError ? null : <p role="status">Loading printers.</p>;
+  if (list.length === 0) return <p>No printers yet. Add one to see it on Farm.</p>;
+  const byId = new Map((integrations ?? []).map((one) => [one.id, one]));
+  return (
+    <dl className="pp-facts">
+      {list.map((printer) => {
+        const linked = printer.integration ? byId.get(printer.integration.id) : undefined;
+        return (
+          <PrinterRow
+            key={printer.id}
+            printer={printer}
+            missingCredentials={linked ? missingPrinterCredentialText(linked) : null}
+            offline={offline}
+            onOpen={onOpen}
+          />
+        );
+      })}
+    </dl>
+  );
+}
+
 /** The saved printers, with add, edit and delete. */
 export function PrintersSection() {
   const client = useQueryClient();
   const connection = useConnection();
   const offline = connection !== "online";
   const printers = useQuery(printersQuery);
+  const connections = useQuery(integrationsQuery);
   const [dialog, setDialog] = useState<"add" | { edit: Printer } | { remove: Printer } | null>(null);
   const [message, setMessage] = useState("");
   const list = printers.data?.printers;
@@ -458,32 +527,6 @@ export function PrintersSection() {
     setMessage("");
     setDialog(next);
   };
-  let body: ReactNode;
-  if (!list) {
-    body = printers.isError ? null : <p role="status">Loading printers.</p>;
-  } else if (list.length === 0) {
-    body = <p>No printers yet. Add one to see it on Farm.</p>;
-  } else {
-    body = (
-      <dl className="pp-facts">
-        {list.map((printer) => (
-          <div key={printer.id} className="pp-fact" data-printer={printer.id}>
-            <dt>{printer.name}</dt>
-            <dd>
-              {printer.model}
-              <span className="pp-fact-detail">{printer.integration ? KIND_NAMES[printer.integration.kind] : "No connection"}</span>
-              <button type="button" className="pp-button" aria-disabled={offline || undefined} onClick={() => open({ edit: printer })}>
-                Edit {printer.name}
-              </button>
-              <button type="button" className="pp-button" aria-disabled={offline || undefined} onClick={() => open({ remove: printer })}>
-                Delete {printer.name}
-              </button>
-            </dd>
-          </div>
-        ))}
-      </dl>
-    );
-  }
   return (
     <>
       {connection === "offline" && <p>{OFFLINE_REASON}</p>}
@@ -494,7 +537,13 @@ export function PrintersSection() {
           <button type="button" className="pp-button" onClick={() => void printers.refetch()}>Reload printers</button>
         </div>
       )}
-      {body}
+      <PrinterList
+        list={list}
+        isError={printers.isError}
+        integrations={connections.data?.integrations}
+        offline={offline}
+        onOpen={open}
+      />
       {list && (
         <button type="button" className="pp-button" aria-disabled={offline || undefined} onClick={() => open("add")}>
           Add a printer

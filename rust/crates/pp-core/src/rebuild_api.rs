@@ -1282,6 +1282,7 @@ mod tests {
                 status == 200
                     || owner_exists(route, status, body)
                     || invalid_reset(route, status, body)
+                    || refused_pairing(route, status, body)
             }
         }
     }
@@ -1353,6 +1354,19 @@ mod tests {
             || restore
             || owner_exists(route, status, body)
             || invalid_reset(route, status, body)
+            || refused_pairing(route, status, body)
+            || (route.name == "createPairingCode" && status == 201)
+    }
+
+    /// The sample pairing code is malformed, so redemption is refused.
+    fn refused_pairing(
+        route: &pp_api::client_contract::ClientRoute,
+        status: u16,
+        body: &Value,
+    ) -> bool {
+        route.name == "redeemPairingCode"
+            && status == 401
+            && body["detail"] == "Invalid or expired pairing code"
     }
 
     fn invalid_reset(
@@ -1378,8 +1392,9 @@ mod tests {
             "deduction_not_found",
             "stack_preset_not_found",
         ];
-        const DETAILS: [&str; 8] = [
+        const DETAILS: [&str; 9] = [
             "beds[0]: Checkoff link not found",
+            "Device not found",
             "Project not found",
             "Checkoff burst not found",
             "History entry not found",

@@ -648,6 +648,41 @@ pub const CLIENT_ROUTES: &[ClientRoute] = &[
             "SignedIn",
         )
     },
+    // T-18 pairing; see docs/pairing-and-devices.md. Create answers 201.
+    route(
+        "createPairingCode",
+        "POST",
+        "/auth/pairing-codes",
+        None,
+        "PairingCode",
+    ),
+    ClientRoute {
+        auth: ClientAuth::None,
+        ..route(
+            "redeemPairingCode",
+            "POST",
+            "/auth/pairing-codes/redeem",
+            Some("RedeemPairingCode"),
+            "PairedDevice",
+        )
+    },
+    route(
+        "listDevices",
+        "GET",
+        "/settings/devices",
+        None,
+        "DeviceList",
+    ),
+    ClientRoute {
+        text_params: &["id"],
+        ..route(
+            "revokeDevice",
+            "DELETE",
+            "/settings/devices/{id}",
+            None,
+            "DeviceRevoked",
+        )
+    },
     route(
         "createInstallationBackup",
         "POST",
@@ -880,6 +915,23 @@ pub(crate) mod codegen {
         schema(
             "RegisterRequest",
             schemars::schema_for!(crate::auth::RegisterRequest),
+        )?;
+        schema(
+            "PairingCode",
+            schemars::schema_for!(crate::auth::PairingCode),
+        )?;
+        schema(
+            "RedeemPairingCode",
+            schemars::schema_for!(crate::auth::RedeemPairingCode),
+        )?;
+        schema(
+            "PairedDevice",
+            schemars::schema_for!(crate::auth::PairedDevice),
+        )?;
+        schema("DeviceList", schemars::schema_for!(crate::auth::DeviceList))?;
+        schema(
+            "DeviceRevoked",
+            schemars::schema_for!(crate::auth::DeviceRevoked),
         )?;
         schema(
             "SetModuleRequest",

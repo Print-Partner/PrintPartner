@@ -60,6 +60,7 @@ function core(create?: Answer, more: { head?: Answer; stage?: Answer; restore?: 
     "GET /health": () => json(HEALTH),
     "GET /api/v2/printers": () => json({ printers: [] }),
     "GET /api/v2/integrations": () => json({ integrations: [] }),
+    "GET /settings/devices": () => json({ total: 0, devices: [] }),
     [`POST ${CREATE}`]: create,
     [`HEAD ${ARCHIVE}`]: more.head,
     [`POST ${STAGE}`]: more.stage,
@@ -133,7 +134,7 @@ describe("Backups: create", () => {
     expect(within(region).getByRole("button", { name: "Create backup" })).toBeTruthy();
     expect(within(region).getByText(/the database and the files of this whole installation/)).toBeTruthy();
     expect(new Set(fake.fetchMock.mock.calls.map(([path]) => path))).toEqual(
-      new Set(["/health", "/api/v2/printers", "/api/v2/integrations"]),
+      new Set(["/health", "/api/v2/printers", "/api/v2/integrations", "/settings/devices"]),
     );
   });
 

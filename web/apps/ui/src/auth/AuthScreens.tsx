@@ -18,6 +18,7 @@ import {
   statusProblem,
 } from "./messages";
 import { FORGOT_PASSWORD, HOME, RESET_PASSWORD, SETUP, SIGN_IN, nextPath, withNext } from "./next";
+import { PairingRedeemForm, usePairingLink } from "./PairingRedeemForm";
 
 /** Installation-wide auth status. Never cached between visits. */
 function useAuthStatus() {
@@ -152,6 +153,7 @@ export function LoginScreen() {
   const problemId = useId();
   const next = nextPath(params.get("next"), routes);
   const signedOut = (location.state as { signedOut?: boolean } | null)?.signedOut === true;
+  const pairingCode = usePairingLink();
   const submit = useSubmit(async (form) => {
     await writeCore("signIn", {}, { email: text(form, "email"), password: text(form, "password") });
     // Reads that failed while signed out start over.
@@ -191,6 +193,7 @@ export function LoginScreen() {
       {status.isSuccess && (
         <Link to={withNext(FORGOT_PASSWORD, next === HOME ? undefined : next)}>Forgot password?</Link>
       )}
+      {status.isSuccess && <PairingRedeemForm initialCode={pairingCode} next={next} />}
       {status.isSuccess && <PointOfUseHelp topic="sign-in" />}
     </AuthLayout>
   );

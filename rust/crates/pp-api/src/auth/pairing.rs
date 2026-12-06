@@ -14,10 +14,82 @@ use axum::{
 };
 use pp_storage::auth::{
     Outcome, Request, Secret,
-    pairing::{CODE_TTL_SECONDS, DeviceMetadata, Redemption},
+    pairing::{CODE_TTL_SECONDS, Device, DeviceMetadata, Redemption},
 };
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 use std::net::SocketAddr;
+
+#[cfg(feature = "codegen")]
+type Nullable = pp_storage::build_graph::wire::RequiredNullable<String>;
+
+/// The client contract's view of [`Device`]; every member is always sent.
+#[cfg(feature = "codegen")]
+#[derive(Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[schemars(rename = "Device")]
+pub(crate) struct DeviceSchema {
+    id: String,
+    #[schemars(with = "Nullable")]
+    device_name: Option<String>,
+    #[schemars(with = "Nullable")]
+    user_agent: Option<String>,
+    provider: String,
+    #[schemars(with = "Nullable")]
+    created_at: Option<String>,
+    #[schemars(with = "Nullable")]
+    last_seen_at: Option<String>,
+    #[schemars(with = "Nullable")]
+    paired_at: Option<String>,
+    expires_at: String,
+    current: bool,
+}
+
+/// `POST /auth/pairing-codes` 201 body.
+#[derive(Serialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
+pub(crate) struct PairingCode {
+    pub code: String,
+    pub qr_url: String,
+    pub expires_at: String,
+    pub ttl_seconds: i64,
+}
+
+/// `POST /auth/pairing-codes/redeem` 200 body; the session is the
+/// `pp_session` cookie.
+#[derive(Serialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
+pub(crate) struct PairedDevice {
+    pub user: wire::PublicUser,
+    #[cfg_attr(feature = "codegen", schemars(with = "DeviceSchema"))]
+    pub device: Device,
+}
+
+/// `GET /settings/devices` 200 body.
+#[derive(Serialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
+pub(crate) struct DeviceList {
+    pub total: usize,
+    #[cfg_attr(feature = "codegen", schemars(with = "Vec<DeviceSchema>"))]
+    pub devices: Vec<Device>,
+}
+
+/// `DELETE /settings/devices/{id}` 200 body.
+#[derive(Serialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
+pub(crate) struct DeviceRevoked {
+    pub success: bool,
+}
+
+/// `POST /auth/pairing-codes/redeem` body, as the handler reads it. Only the
+/// client contract uses this type.
+#[cfg(feature = "codegen")]
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RedeemPairingCode {
+    pub code: String,
+    #[serde(default)]
+    pub device_name: Option<String>,
+}
 
 const UNEXPECTED: Failure = Failure(
     StatusCode::INTERNAL_SERVER_ERROR,
@@ -57,12 +129,12 @@ pub(super) async fn create(
     Ok(private(
         (
             StatusCode::CREATED,
-            Json(json!({
-                "code": code.expose(),
-                "qr_url": qr_url,
-                "expires_at": expires_at,
-                "ttl_seconds": CODE_TTL_SECONDS,
-            })),
+            Json(PairingCode {
+                code: code.expose().to_owned(),
+                qr_url,
+                expires_at,
+                ttl_seconds: CODE_TTL_SECONDS,
+            }),
         )
             .into_response(),
     ))
@@ -105,10 +177,11 @@ pub(super) async fn redeem(
             token,
             device,
         }) => {
-            let mut response = wire::json_response(json!({
-                "user": wire::public_user(user),
-                "device": device,
-            }));
+            let mut response = Json(PairedDevice {
+                user: wire::public_user(user),
+                device: *device,
+            })
+            .into_response();
             wire::set_cookie(
                 &mut response,
                 "pp_session",
@@ -143,9 +216,13 @@ pub(super) async fn devices(
     else {
         return Err(UNEXPECTED);
     };
-    Ok(private(wire::json_response(
-        json!({"total": devices.len(), "devices": devices}),
-    )))
+    Ok(private(
+        Json(DeviceList {
+            total: devices.len(),
+            devices,
+        })
+        .into_response(),
+    ))
 }
 
 pub(super) async fn revoke(
@@ -162,7 +239,7 @@ pub(super) async fn revoke(
     )
     .await?
     {
-        Outcome::Changed(true) => Ok(wire::json_response(json!({"success": true}))),
+        Outcome::Changed(true) => Ok(Json(DeviceRevoked { success: true }).into_response()),
         _ => Err(Failure(StatusCode::NOT_FOUND, "Device not found")),
     }
 }

@@ -76,6 +76,7 @@ function core({
     if (path === "/health") return json(HEALTH);
     if (path === "/api/v2/printers") return json({ printers: [] });
     if (path === "/api/v2/integrations") return list();
+    if (path === "/settings/devices") return json({ total: 0, devices: [] });
     if (path === "/api/v1/integrations/b1/tls-pin") return pin();
     if (path === "/api/v1/integrations/b1/tls-pin/reset" && init?.method === "POST") return reset();
     return problem(404, `unexpected ${path}`);

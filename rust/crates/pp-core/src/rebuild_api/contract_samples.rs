@@ -105,6 +105,8 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
                 "plan_revision_digest": "0".repeat(64), "required_unit_mapping_digest": "0".repeat(64)},
             "units": [{"token": format!("ppu_{}", "0".repeat(32)), "printed": true}]})
     }),
+    // A malformed code is refused with 401 before any code matches.
+    ("redeemPairingCode", || json!({"code": "not-a-code"})),
     (
         "redeemPasswordReset",
         || json!({"token": "unknown", "password": "fixture-password"}),

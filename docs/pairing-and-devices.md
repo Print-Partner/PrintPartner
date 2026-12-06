@@ -1,6 +1,6 @@
 # Pairing and devices
 
-A signed-in user can pair another device, such as a phone on the shop network, with a six-digit code instead of a password. Settings -> Devices lists every signed-in session and revokes any one of them. This page is the backend contract (GRE-2171, part of GRE-350 T-18). The Settings -> Devices screen is GRE-2172. Pairing does not open the network listener. Sharing stays off by default; see [Network sharing](network-sharing.md).
+A signed-in user can pair another device, such as a phone on the shop network, with a six-digit code instead of a password. Settings -> Sharing and devices lists every signed-in session and revokes any one of them. This page is the backend contract (GRE-2171, part of GRE-350 T-18) and the replacement UI's screens for it (GRE-2172). Pairing does not open the network listener. Sharing stays off by default; see [Network sharing](network-sharing.md).
 
 ## Rules
 
@@ -32,6 +32,17 @@ The routes live on `auth_router` beside `/settings/api-keys` and follow its guar
 `qr_url` is `<origin>/login#pairing-code=<code>`. The code is in the fragment, so a browser never sends it to the server or a proxy log. The redeem body is `{"code": "123456", "device_name": "Shop tablet"}`; `device_name` is optional and clipped to 64 characters, and the `User-Agent` header is stored clipped to 256.
 
 Each device has `id`, `device_name`, `user_agent`, `provider`, `created_at`, `last_seen_at`, `paired_at`, `expires_at` and `current`. `id` is the first 32 hex digits of `SHA-256("pp-device:" + session digest)`; it identifies the session but cannot be used as one. `current` marks the caller's own session.
+
+## Replacement UI
+
+GRE-2172 adds the four routes to `pp-api`'s client contract as `createPairingCode`, `redeemPairingCode`, `listDevices` and `revokeDevice`, so `@print-partner/rust-client` generates them. `web/apps/ui` calls them through `src/core/devices.ts`.
+
+- Settings -> Sharing and devices lists every session: name (or "Unnamed device"), user agent, sign-in provider, paired or signed-in time, last seen, session end, and a "Current device" tag. It never shows a token or digest.
+- Pair a device issues a code and shows it with a countdown from `ttl_seconds`, Copy code, Copy pairing link, and a QR code of `qr_url`. `src/settings/qr.ts` draws the QR code in the page (byte mode, level M, versions 1 to 10); no request leaves the page.
+- Revoke ends another device's session at once and reads the list again. Revoking the current device asks first, then opens `/login`.
+- `/login` has a "Pair with a 6-digit code" form with an optional device name. A `/login#pairing-code=<code>` link opens it with the code filled in and replaces the history entry without the fragment, keeping `?next=`. A refusal shows "Invalid or expired pairing code" (`401`) or "Too many pairing attempts; try again later" (`429`) and never repeats the code. A success opens the `next` page.
+
+Network sharing and HTTPS trust are still set where Print Partner runs, not on this screen.
 
 ## Redemption
 

@@ -772,6 +772,79 @@ async fn secret_settings_match_node_bytes_redact_responses_and_restart() {
     server.stop().await;
 }
 
+/// The PAT mask and the redacted webhook URL that responses display are never
+/// replacements: putting either back answers 400 and changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn secret_display_values_cannot_replace_stored_secrets() {
+    let cases: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/admin/secret-settings-cases.json"
+    ))
+    .unwrap();
+    let (_directory, mut server) = seeded().await;
+    server.keys = cases["keys"].clone();
+    let pat = "obviously-fake-roundtrip-pat";
+    let hook = "https://discord.com/api/webhooks/123/obviously-fake-roundtrip-webhook";
+    // (route, field, stored secret, secret_store key, 200 body, refused values)
+    let routes = [
+        (
+            "github-pat",
+            "token",
+            pat,
+            "github_pat",
+            json!({"configured": true, "masked": "****"}),
+            vec![json!("****"), json!("  ****  ")],
+        ),
+        (
+            "discord-notify",
+            "webhook_url",
+            hook,
+            "discord_notify_webhook_url",
+            json!({"webhook_url": "https://discord.com/[REDACTED]", "notify_on_update": true,
+                "notify_on_sync": false, "auto_sync_updates": true}),
+            vec![json!("https://discord.com/[REDACTED]"), json!("[REDACTED]")],
+        ),
+    ];
+    let secret_store = server.owner.secret_store();
+    for prefix in ["", "/api/v1"] {
+        for (route, field, secret, key, shown, refused) in &routes {
+            let path = format!("{prefix}/settings/{route}");
+            let put = |value: &Value| {
+                json!({"method":"PUT","path":path,"content_type":"application/json",
+                    "body":json!({ (*field): value }).to_string()})
+            };
+            let saved = server.send(&put(&json!(secret)), &[COOKIE]).await;
+            assert_eq!(saved.status, 200, "{path}");
+            assert_eq!(saved.cache_control.as_deref(), Some("private, no-store"));
+            let body = saved.json();
+            assert_eq!(
+                body.as_object().unwrap().len(),
+                shown.as_object().unwrap().len()
+            );
+            assert_eq!(&body, shown, "{path}");
+            let get = json!({"method":"GET","path":path});
+            let before_get = server.send(&get, &[COOKIE]).await.json();
+            let before = server.stored();
+            for value in refused {
+                let reply = server.send(&put(value), &[COOKIE]).await;
+                assert_eq!(reply.status, 400, "{path}: {value}");
+                assert_eq!(reply.content_type.as_deref(), Some(PROBLEM));
+                assert_eq!(reply.cache_control.as_deref(), Some("private, no-store"));
+                assert!(!String::from_utf8_lossy(&reply.body).contains("obviously-fake"));
+                assert_eq!(server.stored(), before, "{path}: {value}");
+                assert_eq!(
+                    secret_store.get("default", key).unwrap().as_deref(),
+                    Some(*secret),
+                    "{path}: {value}"
+                );
+                let after = server.send(&get, &[COOKIE]).await;
+                assert_eq!(after.cache_control.as_deref(), Some("private, no-store"));
+                assert_eq!(after.json(), before_get, "{path}: {value}");
+            }
+        }
+    }
+    server.stop().await;
+}
+
 fn assert_persistent_secrets(server: &Server, expected_stored: &Value) {
     assert_eq!(server.stored(), *expected_stored);
     assert_eq!(expected_stored["github_pat"], Value::Null);

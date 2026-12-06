@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -8,6 +8,10 @@ import {
   TENANT_FEATURE_TOGGLES_CAPABILITY,
   type FeatureSettings,
 } from "@print-partner/contracts";
+import {
+  fetchDiscordNotifySettings,
+  saveDiscordNotifySettings,
+} from "../api/endpoints/settings";
 import SettingsPage from "./SettingsPage";
 
 const state = vi.hoisted((): { capabilities: string[]; featureSettings: FeatureSettings; patchCalls: unknown[]; fetchError: Error | null; patchError: Error | null } => ({
@@ -272,5 +276,119 @@ describe("SettingsPage tenant feature toggles gate and controls", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Failed to save feature toggle: Network error during save");
+  });
+});
+
+describe("SettingsPage Discord webhook replacement", () => {
+  const savedHook = "https://discord.com/[REDACTED]";
+  const replacement = "https://discord.com/api/webhooks/123/obviously-fake-replacement";
+  const settings = (webhookUrl: string | null) => ({
+    webhook_url: webhookUrl,
+    notify_on_update: true,
+    notify_on_sync: false,
+    auto_sync_updates: true,
+  });
+
+  beforeEach(() => {
+    state.capabilities = [];
+    vi.mocked(fetchDiscordNotifySettings).mockResolvedValue(settings(savedHook));
+    vi.mocked(saveDiscordNotifySettings).mockImplementation(async (patch) =>
+      settings(patch.webhook_url === undefined ? savedHook : (patch.webhook_url ?? null)),
+    );
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    vi.mocked(fetchDiscordNotifySettings).mockResolvedValue(settings(null));
+  });
+
+  async function savedWebhook() {
+    const saved = await screen.findByLabelText("Saved webhook URL");
+    return { saved, controls: within(saved.parentElement as HTMLElement) };
+  }
+
+  function replaceForm() {
+    const input = screen.getByPlaceholderText("https://discord.com/api/webhooks/...") as HTMLInputElement;
+    const content = within(input.closest("label")?.parentElement as HTMLElement);
+    return {
+      input,
+      save: content.getByRole("button", { name: "Save" }) as HTMLButtonElement,
+      cancel: content.getByRole("button", { name: "Cancel" }),
+    };
+  }
+
+  it("shows the saved webhook as read-only text, not a pre-filled input", async () => {
+    renderSettingsPage();
+    const { saved, controls } = await savedWebhook();
+    expect(saved.tagName).not.toBe("INPUT");
+    expect(saved.textContent).toBe(savedHook);
+    expect(screen.queryByDisplayValue(savedHook)).toBeNull();
+    expect(screen.queryByPlaceholderText("https://discord.com/api/webhooks/...")).toBeNull();
+    expect(controls.getByRole("button", { name: "Replace" })).toBeTruthy();
+    expect(controls.getByRole("button", { name: "Remove" })).toBeTruthy();
+  });
+
+  it("opens Replace with an empty input and a disabled Save that never clears the webhook", async () => {
+    renderSettingsPage();
+    const { controls } = await savedWebhook();
+    fireEvent.click(controls.getByRole("button", { name: "Replace" }));
+
+    const { input, save } = replaceForm();
+    expect(input.value).toBe("");
+    expect(save.disabled).toBe(true);
+    fireEvent.click(save);
+    fireEvent.change(input, { target: { value: "   " } });
+    expect(save.disabled).toBe(true);
+    fireEvent.click(save);
+
+    await Promise.resolve();
+    expect(saveDiscordNotifySettings).not.toHaveBeenCalled();
+    expect(saveDiscordNotifySettings).not.toHaveBeenCalledWith({ webhook_url: null });
+  });
+
+  it("saves a valid replacement and returns to the read-only view", async () => {
+    renderSettingsPage();
+    const { controls } = await savedWebhook();
+    fireEvent.click(controls.getByRole("button", { name: "Replace" }));
+
+    const { input, save } = replaceForm();
+    fireEvent.change(input, { target: { value: `  ${replacement}  ` } });
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+
+    await waitFor(() => {
+      expect(saveDiscordNotifySettings).toHaveBeenCalledWith({ webhook_url: replacement });
+    });
+    expect(saveDiscordNotifySettings).toHaveBeenCalledTimes(1);
+    expect((await screen.findByLabelText("Saved webhook URL")).textContent).toBe(replacement);
+    expect(screen.queryByPlaceholderText("https://discord.com/api/webhooks/...")).toBeNull();
+  });
+
+  it("cancels Replace without saving and keeps the stored webhook", async () => {
+    renderSettingsPage();
+    const { controls } = await savedWebhook();
+    fireEvent.click(controls.getByRole("button", { name: "Replace" }));
+
+    const { input, cancel } = replaceForm();
+    fireEvent.change(input, { target: { value: replacement } });
+    fireEvent.click(cancel);
+
+    expect((await screen.findByLabelText("Saved webhook URL")).textContent).toBe(savedHook);
+    expect(screen.queryByPlaceholderText("https://discord.com/api/webhooks/...")).toBeNull();
+    expect(saveDiscordNotifySettings).not.toHaveBeenCalled();
+  });
+
+  it("clears the webhook only through the explicit Remove button", async () => {
+    renderSettingsPage();
+    const { controls } = await savedWebhook();
+    fireEvent.click(controls.getByRole("button", { name: "Remove" }));
+
+    await waitFor(() => {
+      expect(saveDiscordNotifySettings).toHaveBeenCalledWith({ webhook_url: null });
+    });
+    expect(saveDiscordNotifySettings).toHaveBeenCalledTimes(1);
+    expect(await screen.findByPlaceholderText("https://discord.com/api/webhooks/...")).toBeTruthy();
+    expect(screen.queryByLabelText("Saved webhook URL")).toBeNull();
   });
 });

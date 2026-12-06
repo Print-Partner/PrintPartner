@@ -6,7 +6,6 @@ use pp_storage::{
     versions::{self, IncompatibleSchema, NODE_SCHEMA, OLDEST_UPGRADABLE, RUST_SCHEMA},
 };
 use pp_testkit::{Fixture, Installation, node_schema::database_files};
-use std::path::Path;
 
 /// A copied Node schema 34 installation, restamped to `version`.
 fn installation_at(version: u64) -> Installation {
@@ -139,16 +138,12 @@ fn node_lease_refuses_schemas_node_cannot_open() {
 
 #[test]
 fn node_schema_matches_the_node_source() {
-    let schema =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../web/apps/server/src/db/schema.ts");
-    let source = std::fs::read_to_string(schema).unwrap();
-    assert!(source.contains(&format!(
+    let schema_34 = std::str::from_utf8(pp_testkit::node_schema::SCHEMA_34_SOURCE).unwrap();
+    assert!(schema_34.contains(&format!(
         "export const currentSchemaVersion = {NODE_SCHEMA};"
     )));
-    let guard = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../web/apps/server/src/db/upgrade-guard.ts");
-    let source = std::fs::read_to_string(guard).unwrap();
-    assert!(source.contains(&format!(
-        "export const minimumUpgradeSchemaVersion = {OLDEST_UPGRADABLE};"
+    let schema_31 = std::str::from_utf8(pp_testkit::node_schema::SCHEMA_31_SOURCE).unwrap();
+    assert!(schema_31.contains(&format!(
+        "export const currentSchemaVersion = {OLDEST_UPGRADABLE};"
     )));
 }

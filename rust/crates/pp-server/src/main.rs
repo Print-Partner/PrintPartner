@@ -131,8 +131,16 @@ fn listen_address() -> Result<Option<std::net::SocketAddr>> {
 
 fn take_bootstrap_url(runtime: &mut CoreRuntime, server_origin: &str) -> Result<String> {
     let url = runtime.take_launch_target()?.into_url();
+    bootstrap_url_for(&url, runtime.origin(), server_origin)
+}
+
+/// `url`, minted for the runtime's loopback `origin`, moved onto
+/// `server_origin`, the address and port clients reach. The error names
+/// neither URL, so a token never reaches the server's output.
+fn bootstrap_url_for(url: &str, origin: &str, server_origin: &str) -> Result<String> {
     let path_and_query = url
-        .strip_prefix(runtime.origin())
+        .strip_prefix(origin)
+        .filter(|rest| rest.starts_with('/'))
         .context("Bootstrap URL does not match runtime origin")?;
     Ok(format!("{server_origin}{path_and_query}"))
 }
@@ -293,7 +301,7 @@ async fn serve(args: Vec<String>) -> Result<()> {
     }
     // `pp-server bootstrap-url` reaches a Rust-only runtime through this socket.
     #[cfg(unix)]
-    let bootstrap = bootstrap::start(&runtime, &data);
+    let bootstrap = bootstrap::start(&runtime, &data, &server_origin);
     // Register signal streams before announcing the origin: a signal sent right after
     // the origin line is queued here instead of taking the default action.
     let stop_signal = platform::stop_signal()?;
@@ -327,4 +335,23 @@ async fn serve(args: Vec<String>) -> Result<()> {
     println!("{}", serde_json::to_string(&receipt)?);
     anyhow::ensure!(receipt.complete(), "Desktop shutdown incomplete");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bootstrap_url_moves_onto_the_server_origin() {
+        let url = "http://127.0.0.1:8080/__desktop/bootstrap?token=t";
+        assert_eq!(
+            bootstrap_url_for(url, "http://127.0.0.1:8080", "http://192.0.2.20:8080").unwrap(),
+            "http://192.0.2.20:8080/__desktop/bootstrap?token=t"
+        );
+        // A port that merely starts with the origin's port is another origin.
+        for origin in ["http://127.0.0.1:80", "http://127.0.0.2:8080"] {
+            let error = bootstrap_url_for(url, origin, "http://192.0.2.20:80").unwrap_err();
+            assert!(!error.to_string().contains("token"), "{error}");
+        }
+    }
 }

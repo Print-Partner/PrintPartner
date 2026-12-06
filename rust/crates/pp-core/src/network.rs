@@ -114,6 +114,10 @@ pub(super) async fn network_admission(mut request: Request, next: Next) -> Respo
 mod trust_classes_tests;
 
 #[cfg(test)]
+#[path = "network/tests/product_admission.rs"]
+mod product_admission_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use axum::{body::Body, extract::ConnectInfo, http::Request};

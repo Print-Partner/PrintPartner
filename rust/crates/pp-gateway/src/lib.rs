@@ -2006,6 +2006,14 @@ mod tests {
 mod ticket_t_11;
 
 #[cfg(test)]
+#[path = "tests/ticket_t_15_guards.rs"]
+mod ticket_t_15_guards;
+
+#[cfg(test)]
+#[path = "tests/ticket_t_40.rs"]
+mod ticket_t_40;
+
+#[cfg(test)]
 #[path = "../../pp-storage/tests/common/cleanup.rs"]
 mod cleanup;
 #[cfg(test)]

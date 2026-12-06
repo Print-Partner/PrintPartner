@@ -9,6 +9,9 @@ use tokio::net::TcpListener;
 
 impl Gateway {
     /// Dispatch through the gateway's HTTP admission; transports supply `ConnectInfo`.
+    /// Test-only: this crate's unit tests, and the `test-support` feature, which
+    /// only `[dev-dependencies]` entries enable, so release binaries never have it.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn respond(
         &self,
         request: axum::http::Request<axum::body::Body>,

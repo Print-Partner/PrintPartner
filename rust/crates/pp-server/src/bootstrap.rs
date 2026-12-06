@@ -80,14 +80,23 @@ fn remove_own_socket(path: &Path, owner: u32) -> Result<()> {
 
 /// Start the listener for a Rust-only runtime. The Node-backed runtime keeps
 /// its data directory as it was, so it gets none. Without the listener the
-/// server still serves; only headless sign-in is unavailable.
-pub(crate) fn start(runtime: &pp_core::CoreRuntime, data_dir: &Path) -> Option<Listener> {
+/// server still serves; only headless sign-in is unavailable. Each URL names
+/// `server_origin`, the address and port the server announced, as the
+/// `--test-credential-file` URL does.
+pub(crate) fn start(
+    runtime: &pp_core::CoreRuntime,
+    data_dir: &Path,
+    server_origin: &str,
+) -> Option<Listener> {
     if !runtime.rust_only() {
         return None;
     }
     let handle = runtime.handle();
+    let (origin, server_origin) = (runtime.origin().to_owned(), server_origin.to_owned());
     let mint: Mint = Arc::new(move || match handle.browser_launch_target() {
-        Ok(target) => Ok(Minted::Url(target.into_url())),
+        Ok(target) => {
+            crate::bootstrap_url_for(&target.into_url(), &origin, &server_origin).map(Minted::Url)
+        }
         // pp-gateway's BootstrapMinter refuses with this once the drain begins.
         Err(error)
             if error

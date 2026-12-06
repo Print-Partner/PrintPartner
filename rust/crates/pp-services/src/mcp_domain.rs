@@ -12,6 +12,7 @@
 pub mod addon;
 mod custom_filaments;
 pub mod interaction_graph;
+pub mod proposal_validation;
 
 pub use custom_filaments::list as list_custom_filaments;
 
@@ -48,7 +49,9 @@ fn catalog() -> &'static Map<String, Value> {
     static CATALOG: OnceLock<Map<String, Value>> = OnceLock::new();
     CATALOG.get_or_init(|| {
         // A malformed catalog lists nothing; the ticket tests fail on that.
-        serde_json::from_str(CATALOG_JSON).unwrap_or_default()
+        let mut catalog = serde_json::from_str(CATALOG_JSON).unwrap_or_default();
+        proposal_validation::tighten(&mut catalog);
+        catalog
     })
 }
 
@@ -308,9 +311,14 @@ impl<P: DomainPort> McpSession<P> {
         Ok(json!({ "resourceTemplates": catalog()["resource_templates"] }))
     }
 
-    /// `tools/call`. Non-object arguments count as `{}`.
+    /// `tools/call`. Non-object arguments count as `{}`, except that a
+    /// `propose_*` tool refuses arguments its schema does not accept before
+    /// anything is proposed (GRE-476).
     pub fn call_tool(&self, name: &str, arguments: &Value) -> Result<ToolResult, McpError> {
         self.tools.assert_enabled()?;
+        if let Err(refusal) = proposal_validation::check(name, arguments) {
+            return Ok(refusal);
+        }
         let empty = Map::new();
         let args = arguments.as_object().unwrap_or(&empty);
         Ok(match self.dispatch(name, args) {

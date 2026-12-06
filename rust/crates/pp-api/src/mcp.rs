@@ -21,6 +21,9 @@
 //! Library Sources to it (`mcp/import_inputs.rs`). `get_build_planning_state` and
 //! `get_plan_draft` read the brief and draft (`mcp/planning_reads.rs`).
 //! Refusals of these tools carry a code from `mcp/write_result.rs`.
+//! Every `propose_*` call is checked against the input schema `tools/list`
+//! shows before any handler runs (GRE-476); a mismatch answers
+//! `invalid_proposal_arguments` with field errors and stages nothing.
 //! On the headless explicit listener (`PP_LISTEN_ADDR`), the same key guard
 //! admits any peer the listener admits; Host and Origin are then checked
 //! against the listener's validated authority (`NetworkAdmission`), and no
@@ -39,7 +42,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use checkoff::CheckoffDomain;
-use pp_services::mcp_domain::{McpTools, ToolResult, server_info};
+use pp_services::mcp_domain::{
+    McpTools, ToolResult, UnportedDomain, proposal_validation, server_info,
+};
 use pp_storage::build_graph::{BuildGraphClient, PositiveId};
 use pp_storage::checkoff_progress::ProgressClient;
 use pp_storage::read_model::farm::FarmClient;
@@ -63,9 +68,9 @@ use rmcp::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     },
 };
-use serde_json::{Value, json};
-use std::sync::Arc;
+use serde_json::{Map, Value, json};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
@@ -726,6 +731,38 @@ fn positive_id(arguments: &Value, field: &str) -> Option<PositiveId> {
         .and_then(|id| PositiveId::new(id).ok())
 }
 
+/// The Rust changes to the catalog's tool descriptions and input schemas.
+fn describe_tools(tools: &mut Value) {
+    plan_history::describe_inputs(tools);
+    plan_checkoff::describe_inputs(tools);
+    plan_history_changes::describe(tools);
+    filament_catalog::describe(tools);
+    guide::describe(tools);
+    source_discovery::describe(tools);
+    workspace_tools::describe(tools);
+}
+
+/// Each `propose_*` input schema exactly as `tools/list` shows it.
+fn proposal_schemas() -> &'static Map<String, Value> {
+    static SCHEMAS: OnceLock<Map<String, Value>> = OnceLock::new();
+    SCHEMAS.get_or_init(|| {
+        let mut tools = McpTools::new(UnportedDomain, None)
+            .list_tools()
+            .unwrap_or(Value::Null);
+        describe_tools(&mut tools);
+        tools["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| {
+                let name = tool["name"].as_str()?;
+                proposal_validation::is_proposal_tool(name)
+                    .then(|| (name.to_owned(), tool["inputSchema"].clone()))
+            })
+            .collect()
+    })
+}
+
 fn internal(message: impl ToString) -> ErrorData {
     ErrorData::internal_error(message.to_string(), None)
 }
@@ -756,13 +793,7 @@ impl ServerHandler for ProductMcp {
             .in_tools(presented, |tools| tools.list_tools())
             .await?
             .map_err(|error| internal(error.0))?;
-        plan_history::describe_inputs(&mut tools);
-        plan_checkoff::describe_inputs(&mut tools);
-        plan_history_changes::describe(&mut tools);
-        filament_catalog::describe(&mut tools);
-        guide::describe(&mut tools);
-        source_discovery::describe(&mut tools);
-        workspace_tools::describe(&mut tools);
+        describe_tools(&mut tools);
         let mut tools: ListToolsResult = serde_json::from_value(tools).map_err(internal)?;
         tools.tools.retain(|tool| {
             (tool.name != guide::URL || self.reads.web_discovery.is_some())
@@ -790,6 +821,14 @@ impl ServerHandler for ProductMcp {
             .and_then(|parts| parts.extensions.get::<KeyPrincipal>())
             .ok_or_else(|| internal("MCP request has no resolved API key"))?;
         let arguments = request.arguments.map(Value::Object).unwrap_or(Value::Null);
+        if let Some(schema) = proposal_schemas().get(request.name.as_ref())
+            && let Err(refusal) =
+                proposal_validation::check_against(&request.name, schema, &arguments)
+        {
+            let result: CallToolResult =
+                serde_json::from_value(refusal.to_json()).map_err(internal)?;
+            return Ok(result.into());
+        }
         let presented = parts
             .and_then(|parts| parts.extensions.get::<PresentedCredential>())
             .cloned()

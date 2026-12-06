@@ -4,7 +4,8 @@
 //! `fixtures/parity/mcp-proposals/*.json` (GRE-577, recorded from the real Node
 //! server) against [`McpSession`], normalize ids and paths the same way, and
 //! compare the result to the golden byte for byte. The catalog test diffs
-//! `tools/list` against the CI-regenerated Node inventory (GRE-542).
+//! `tools/list` against the CI-regenerated Node inventory (GRE-542); the
+//! stricter `propose_*` schemas (GRE-476) must refine Node's, not replace them.
 
 use pp_services::mcp_domain::{
     DomainPort, FarmAccess, McpError, McpSession, ProposedAction, ToolInvocation, UnportedDomain,
@@ -241,19 +242,78 @@ fn ticket_t_62_mcp_domain_tools_list_matches_node_inventory_golden() {
     assert_eq!(golden["toolCount"], json!(tools.len()));
     assert_eq!(golden["server"], server_info()["serverInfo"]);
     let golden_tools = golden["tools"].as_array().unwrap();
+    let mut tightened = 0;
     for (rust, node) in tools.iter().zip(golden_tools) {
-        assert_eq!(
-            rust, node,
-            "tool {} differs from the Node inventory",
-            node["name"]
-        );
+        let name = node["name"].as_str().unwrap();
+        assert_eq!(rust["name"], node["name"]);
+        // GRE-476: Rust lists stricter `propose_*` schemas. Every other tool,
+        // and the deferred brief update, matches Node exactly.
+        if name.starts_with("propose_") && name != "propose_update_build_brief" {
+            assert_tightened(name, &node["inputSchema"], &rust["inputSchema"]);
+            tightened += 1;
+        } else {
+            assert_eq!(rust, node, "tool {name} differs from the Node inventory");
+        }
     }
+    assert_eq!(tightened, 25);
     for tool in listed["tools"].as_array().unwrap() {
         assert!(
             tool["description"].as_str().is_some_and(|d| !d.is_empty()),
             "{} has no description",
             tool["name"]
         );
+    }
+}
+
+/// `tight` keeps Node's tool contract: every required key (except that
+/// `propose_source_mapping` takes `source_id` in place of `source_name`, as
+/// its Rust handler does) and every declared property, refined only by added
+/// keywords. Every object shape it declares refuses unknown keys.
+fn assert_tightened(name: &str, node: &Value, tight: &Value) {
+    let mut node = node.clone();
+    if name == "propose_source_mapping" {
+        node["required"] = json!(["category"]);
+        assert!(tight["properties"]["source_id"].is_object());
+    }
+    refines(name, &node, tight);
+    closed(name, tight);
+}
+
+fn refines(at: &str, node: &Value, tight: &Value) {
+    match (node, tight) {
+        (Value::Object(node), Value::Object(tight)) => {
+            for (key, value) in node {
+                let next = format!("{at}.{key}");
+                let refined = tight
+                    .get(key)
+                    .unwrap_or_else(|| panic!("{next} was dropped"));
+                refines(&next, value, refined);
+            }
+        }
+        _ => assert_eq!(node, tight, "{at} changed"),
+    }
+}
+
+fn closed(at: &str, schema: &Value) {
+    if schema.get("properties").is_some() {
+        assert_eq!(
+            schema["additionalProperties"],
+            json!(false),
+            "{at} accepts unknown keys"
+        );
+    }
+    for (key, value) in schema.as_object().into_iter().flatten() {
+        match (key.as_str(), value) {
+            ("properties", Value::Object(properties)) => {
+                for (name, property) in properties {
+                    closed(&format!("{at}.{name}"), property);
+                }
+            }
+            ("items" | "additionalProperties", Value::Object(_)) => {
+                closed(&format!("{at}.{key}"), value);
+            }
+            _ => {}
+        }
     }
 }
 

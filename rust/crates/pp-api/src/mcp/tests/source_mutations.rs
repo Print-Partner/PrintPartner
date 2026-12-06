@@ -282,7 +282,8 @@ async fn source_add_update_git_ref_and_mapping_schemas_auth_and_validation() {
         (A, vec!["name"]),
         (U, vec!["patch"]),
         (G, vec!["source_name"]),
-        (M, vec!["source_name", "category"]),
+        // GRE-476: the handler takes source_id in place of source_name.
+        (M, vec!["category"]),
     ] {
         assert_eq!(schema(t)["required"], json!(r));
     }
@@ -293,14 +294,14 @@ async fn source_add_update_git_ref_and_mapping_schemas_auth_and_validation() {
 
     let before = projects_snapshot(&c.s);
     for case in concat!(
-        r#"A|blank_name|{};A|blank_name|{"name":"  "};A|invalid_input|{"name":"X","source_kind":"svn"};A|invalid_input|{"name":"X","source_kind":"local","local_path":"/tmp/x"};"#,
+        r#"A|invalid_proposal_arguments|{};A|blank_name|{"name":"  "};A|invalid_proposal_arguments|{"name":"X","source_kind":"svn"};A|invalid_proposal_arguments|{"name":"X","source_kind":"local","local_path":"/tmp/x"};"#,
         r#"A|invalid_url|{"name":"X","source_kind":"printables"};A|invalid_url|{"name":"X","source_kind":"makerworld"};A|invalid_url|{"name":"X","url":"not a url"};A|invalid_url|{"name":"X","url":"javascript:alert(1)"};"#,
         r#"A|invalid_url|{"name":"X","url":"https://store.example.com/item"};A|invalid_url|{"name":"X","source_kind":"local","url":"https://store.example.com/item"};A|invalid_url|{"name":"X","source_kind":"printables","url":"https://makerworld.com/en/1"};A|invalid_url|{"name":"X","url":"https://github.com/onlyowner"};"#,
-        r#"A|name_taken|{"name":"voron trident","url":"https://github.com/other/repo"};A|name_taken|{"name":"X","url":"git@github.com:Example/Trident.git"};A|invalid_plan_id|{"name":"X","plan_id":0};A|invalid_plan_id|{"name":"X","plan_id":"50"};A|plan_not_found|{"name":"X","plan_id":51};"#,
-        r#"U|source_not_found|{"source_id":104,"patch":{"role":"addon"}};U|invalid_input|{"source_id":101};U|invalid_input|{"source_id":101,"patch":{}};U|invalid_input|{"source_id":101,"patch":{"unknown":1}};U|invalid_input|{"source_id":101,"patch":{"local_path":"/tmp/x"}};"#,
-        r#"U|blank_name|{"source_id":101,"patch":{"name":"  "}};U|name_taken|{"source_id":101,"patch":{"name":"stealthburner"}};U|invalid_url|{"source_id":101,"patch":{"url":"not-a-url"}};U|invalid_input|{"source_id":101,"patch":{"tag":123}};U|invalid_input|{"source_id":101,"patch":{"metadata":"bad"}};U|invalid_input|{"source_id":101,"patch":{"metadata_version":-1}};"#,
+        r#"A|name_taken|{"name":"voron trident","url":"https://github.com/other/repo"};A|name_taken|{"name":"X","url":"git@github.com:Example/Trident.git"};A|invalid_plan_id|{"name":"X","plan_id":0};A|invalid_proposal_arguments|{"name":"X","plan_id":"50"};A|plan_not_found|{"name":"X","plan_id":51};"#,
+        r#"U|source_not_found|{"source_id":104,"patch":{"role":"addon"}};U|invalid_proposal_arguments|{"source_id":101};U|invalid_input|{"source_id":101,"patch":{}};U|invalid_proposal_arguments|{"source_id":101,"patch":{"unknown":1}};U|invalid_proposal_arguments|{"source_id":101,"patch":{"local_path":"/tmp/x"}};"#,
+        r#"U|blank_name|{"source_id":101,"patch":{"name":"  "}};U|name_taken|{"source_id":101,"patch":{"name":"stealthburner"}};U|invalid_url|{"source_id":101,"patch":{"url":"not-a-url"}};U|invalid_proposal_arguments|{"source_id":101,"patch":{"tag":123}};U|invalid_proposal_arguments|{"source_id":101,"patch":{"metadata":"bad"}};U|invalid_proposal_arguments|{"source_id":101,"patch":{"metadata_version":-1}};"#,
         r#"G|invalid_input|{"source_id":101};G|invalid_input|{"source_id":101,"tag":"  ","branch":""};G|source_not_found|{"source_name":"Foreign-Kit","tag":"v1"};G|invalid_plan_id|{"source_id":101,"tag":"v1","plan_id":0};G|plan_not_found|{"source_id":101,"tag":"v1","plan_id":51};"#,
-        r#"M|invalid_input|{"source_id":102};M|invalid_input|{"source_id":102,"category":"///"};M|source_not_found|{"source_name":"Foreign-Kit","category":"Mods"};M|invalid_input|{"source_id":102,"category":"Mods","option_groups":"bad"};M|invalid_input|{"source_id":102,"category":"Mods","option_groups":{"g":["a","a"]}};M|invalid_plan_id|{"source_id":102,"category":"Mods","option_groups":{"g":"v"}};M|plan_not_found|{"source_id":102,"category":"Mods","plan_id":51}"#,
+        r#"M|invalid_proposal_arguments|{"source_id":102};M|invalid_input|{"source_id":102,"category":"///"};M|source_not_found|{"source_name":"Foreign-Kit","category":"Mods"};M|invalid_proposal_arguments|{"source_id":102,"category":"Mods","option_groups":"bad"};M|invalid_proposal_arguments|{"source_id":102,"category":"Mods","option_groups":{"g":["a","a"]}};M|invalid_plan_id|{"source_id":102,"category":"Mods","option_groups":{"g":"v"}};M|plan_not_found|{"source_id":102,"category":"Mods","plan_id":51}"#,
     ).split(';') {
         let mut p = case.splitn(3, '|');
         let tool = match p.next().unwrap() { "A" => A, "U" => U, "G" => G, _ => M };

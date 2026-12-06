@@ -240,8 +240,9 @@ pub enum Sufficiency {
 /// Spoolman's state for the Build (the user's choice under its Plan
 /// override, as Checkoff's deduction reads it), configured integrations and
 /// recorded grams for `profile_id`, read on the accepted-read transaction.
-pub(super) fn read_inputs(
+pub(super) fn read_inputs_with_secrets(
     connection: &Connection,
+    secret_store: &crate::secret_store::SecretStore,
     tenant: &str,
     profile_id: i64,
 ) -> Result<StockInputs> {
@@ -251,7 +252,9 @@ pub(super) fn read_inputs(
         return Ok(StockInputs::Off(reason));
     }
     let integrations = match crate::snapshot(connection, tenant, INTEGRATIONS_KEY)? {
-        crate::SettingSnapshot::Stored { value } => parse_integrations(&value),
+        crate::SettingSnapshot::Stored { value } => {
+            parse_integrations(&value, secret_store, tenant)?
+        }
         crate::SettingSnapshot::Missing => Vec::new(),
     };
     Ok(StockInputs::On {
@@ -260,27 +263,45 @@ pub(super) fn read_inputs(
     })
 }
 
+#[cfg(test)]
+pub(super) fn read_inputs(
+    connection: &Connection,
+    tenant: &str,
+    profile_id: i64,
+) -> Result<StockInputs> {
+    let dir = pp_testkit::private_temp_dir(None)?;
+    let store = crate::secret_store::SecretStore::open(dir.path());
+    read_inputs_with_secrets(connection, &store, tenant, profile_id)
+}
+
 /// The stored Spoolman integration `id`, if the integrations document names it.
 /// A document that is not a list reads as no integration. `Err` is a storage
 /// failure, not a missing integration.
 pub(crate) fn spoolman_integration(
     connection: &Connection,
+    secret_store: &crate::secret_store::SecretStore,
     tenant: &str,
     id: &str,
 ) -> Result<Option<SpoolmanIntegration>> {
     match crate::snapshot(connection, tenant, INTEGRATIONS_KEY)? {
-        crate::SettingSnapshot::Stored { value } => Ok(parse_integrations(&value)
-            .into_iter()
-            .find(|row| row.id == id)),
+        crate::SettingSnapshot::Stored { value } => {
+            Ok(parse_integrations(&value, secret_store, tenant)?
+                .into_iter()
+                .find(|r| r.id == id))
+        }
         crate::SettingSnapshot::Missing => Ok(None),
     }
 }
 
 /// Spoolman entries of Node's integration list. Corrupt entries are skipped,
 /// as Node's `loadRaw` skips them.
-fn parse_integrations(value: &str) -> Vec<SpoolmanIntegration> {
+fn parse_integrations(
+    value: &str,
+    secret_store: &crate::secret_store::SecretStore,
+    tenant: &str,
+) -> Result<Vec<SpoolmanIntegration>> {
     let Ok(Value::Array(items)) = serde_json::from_str::<Value>(value) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let text = |config: &Value, keys: [&str; 2]| {
         keys.iter()
@@ -289,19 +310,30 @@ fn parse_integrations(value: &str) -> Vec<SpoolmanIntegration> {
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
     };
-    items
-        .iter()
-        .filter(|item| item.get("type").and_then(Value::as_str) == Some("spoolman"))
-        .filter_map(|item| {
-            let config = item.get("config")?;
-            Some(SpoolmanIntegration {
-                id: item.get("id")?.as_str()?.to_owned(),
-                base_url: text(config, ["base_url", "baseUrl"])?,
-                api_key: text(config, ["api_key", "apiKey"]),
-                enabled: config.get("enabled") != Some(&Value::Bool(false)),
-            })
-        })
-        .collect()
+    let mut parsed = Vec::new();
+    for item in items {
+        let (Some("spoolman"), Some(config), Some(id)) = (
+            item.get("type").and_then(Value::as_str),
+            item.get("config"),
+            item.get("id").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let Some(base_url) = text(config, ["base_url", "baseUrl"]) else {
+            continue;
+        };
+        let api_key = secret_store
+            .read_integration_secret(tenant, id, "api_key")?
+            .and_then(|s| (!s.trim().is_empty()).then(|| s.trim().to_owned()))
+            .or_else(|| text(config, ["api_key", "apiKey"]));
+        parsed.push(SpoolmanIntegration {
+            id: id.to_owned(),
+            base_url,
+            api_key,
+            enabled: config.get("enabled") != Some(&Value::Bool(false)),
+        });
+    }
+    Ok(parsed)
 }
 
 fn read_grams(

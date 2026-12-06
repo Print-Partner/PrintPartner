@@ -8,6 +8,7 @@
 use anyhow::{Result, bail, ensure};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -16,12 +17,22 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
+use url::Url;
 
 pub const SECRETS_DIR: &str = ".pp-secrets";
 pub const SECRETS_FILE: &str = "secrets.json";
 pub const ENV_BACKEND: &str = "PP_SECRET_STORE";
 pub const KEYCHAIN_SERVICE: &str = "com.poitee.printpartner";
 pub const MIGRATED_SETTING_KEYS: [&str; 2] = ["github_pat", "discord_notify_webhook_url"];
+pub const INTEGRATION_CANONICAL_SECRET_FIELDS: [&str; 4] =
+    ["api_key", "password", "access_code", "token"];
+
+const URL_KEYS: &str = "baseurl,url,endpoint,hosturl,webhook,ollamaurl,host";
+const SECRET_KEYS: &str = "apikey,apikeys,password,passwords,passwd,accesscode,accesscodes,\
+token,tokens,secret,secrets,webhooksecret,webhookurl,authorization,cookie,cookies,pat,\
+privatekey,clientsecret,refreshtoken,bearer,credential,credentials";
+const SECRET_WORDS: &str = "secret,secrets,token,password,passwd,authorization,\
+cookie,cookies,pat,bearer,credential,credentials";
 
 const SECRETS_FORMAT_VERSION: u32 = 1;
 const MAX_SECRETS_BYTES: u64 = 1024 * 1024;
@@ -122,6 +133,9 @@ pub trait SecretStoreBackend: Send + Sync {
     fn get(&self, tenant: &str, key: &str) -> Result<Option<SecretValue>>;
     fn set(&self, tenant: &str, key: &str, value: &SecretValue) -> Result<()>;
     fn delete(&self, tenant: &str, key: &str) -> Result<bool>;
+    fn list_keys_with_prefix(&self, _tenant: &str, _prefix: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
 }
 
 /// Platform keychain adapter seam used by [`KeychainSecretStore`].
@@ -213,6 +227,9 @@ impl SecretStoreBackend for InvalidEnvBackend {
         bail!("{}", self.0)
     }
     fn delete(&self, _: &str, _: &str) -> Result<bool> {
+        bail!("{}", self.0)
+    }
+    fn list_keys_with_prefix(&self, _: &str, _: &str) -> Result<Vec<String>> {
         bail!("{}", self.0)
     }
 }
@@ -411,6 +428,21 @@ impl SecretStoreBackend for FileSecretStore {
         self.write_document(&doc)?;
         Ok(true)
     }
+    fn list_keys_with_prefix(&self, tenant: &str, prefix: &str) -> Result<Vec<String>> {
+        let Some(doc) = self.read_document()? else {
+            return Ok(Vec::new());
+        };
+        Ok(doc
+            .tenants
+            .get(tenant)
+            .map(|e| {
+                e.keys()
+                    .filter(|k| k.starts_with(prefix))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
 }
 
 #[cfg(unix)]
@@ -525,6 +557,89 @@ impl SecretStore {
         Ok(self.get(tenant, key)?.is_some())
     }
 
+    pub(crate) fn integration_secret_presence(&self, t: &str, id: &str) -> Result<(bool, bool)> {
+        Ok((
+            self.read_integration_secret(t, id, "api_key")?.is_some(),
+            self.read_integration_secret(t, id, "password")?.is_some(),
+        ))
+    }
+
+    pub(crate) fn read_integration_secret(
+        &self,
+        t: &str,
+        id: &str,
+        f: &str,
+    ) -> Result<Option<String>> {
+        let canon = canonical_integration_field(f);
+        match self.get(t, &integration_secret_key(id, canon))? {
+            Some(found) => Ok(Some(found)),
+            None if canon != f => self.get(t, &integration_secret_key(id, f)),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn write_integration_secret(
+        &self,
+        t: &str,
+        id: &str,
+        f: &str,
+        val: Option<&str>,
+    ) -> Result<()> {
+        let canon = canonical_integration_field(f);
+        let k = integration_secret_key(id, canon);
+        if let Some(s) = val {
+            self.set(t, &k, s)?;
+        } else {
+            _ = self.delete(t, &k)?;
+        }
+        if canon != f {
+            self.delete(t, &integration_secret_key(id, f))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn delete_integration_secrets(&self, tenant: &str, id: &str) -> Result<()> {
+        let prefix = format!("integration:{}:", encode_key_segment(id));
+        validate_identifier(tenant, &prefix)?;
+        let keys = self
+            .lock_backend()?
+            .list_keys_with_prefix(tenant, &prefix)?;
+        for key in keys {
+            self.delete(tenant, &key)?;
+        }
+        for f in INTEGRATION_CANONICAL_SECRET_FIELDS {
+            self.delete(tenant, &integration_secret_key(id, f))?;
+        }
+        for u in URL_KEYS.split(',') {
+            self.delete(tenant, &integration_url_secret_key(id, &[u]))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_webhook_secret(
+        &self,
+        t: &str,
+        id: &str,
+        leg: Option<&str>,
+    ) -> Result<Option<String>> {
+        match self.get(t, &notification_webhook_secret_key(id))? {
+            Some(found) => Ok(Some(found)),
+            None => Ok(leg.filter(|v| !v.is_empty()).map(str::to_owned)),
+        }
+    }
+
+    pub(crate) fn write_webhook_secret(&self, t: &str, id: &str, val: Option<&str>) -> Result<()> {
+        let key = notification_webhook_secret_key(id);
+        match val.filter(|s| !s.is_empty()) {
+            Some(s) => self.set(t, &key, s),
+            None => self.delete(t, &key).map(|_| ()),
+        }
+    }
+
+    pub(crate) fn delete_webhook_secret(&self, tenant: &str, id: &str) -> Result<bool> {
+        self.delete(tenant, &notification_webhook_secret_key(id))
+    }
+
     fn lock_backend(&self) -> Result<std::sync::MutexGuard<'_, Box<dyn SecretStoreBackend>>> {
         self.backend
             .lock()
@@ -548,38 +663,72 @@ pub struct SecretMigrationReport {
     pub cleared_empty: u64,
 }
 
-/// Migrates `github_pat` and `discord_notify_webhook_url` out of SQLite
-/// `app_settings` into `secret_store` inside one immediate writer transaction.
-pub(crate) fn migrate_from_sqlite(
-    connection: &mut Connection,
-    secret_store: &SecretStore,
-    admission: crate::writer_admission::Deadline,
-) -> Result<SecretMigrationReport> {
-    let tx = crate::writer_admission::begin_immediate(connection, admission)?;
-    let rows: Vec<(String, String, SecretValue)> = {
-        let mut stmt = tx.prepare(
-            "SELECT tenant_id, key, value FROM app_settings
-              WHERE key IN ('github_pat', 'discord_notify_webhook_url')
-              ORDER BY tenant_id ASC, key ASC",
-        )?;
-        let mapped = stmt.query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                SecretValue::new(row.get::<_, String>(2)?),
-            ))
-        })?;
-        mapped.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    if rows.is_empty() {
-        tx.commit()?;
-        return Ok(SecretMigrationReport::default());
-    }
+struct MigrationPlan {
+    pending: Vec<(String, String, String, SecretValue)>,
+    integration_updates: Vec<(i64, String)>,
+    has_app_settings: bool,
+    has_settings: bool,
+    has_webhooks: bool,
+}
 
-    let mut report = SecretMigrationReport::default();
-    let mut keys_seen = BTreeSet::new();
-    for (tenant, key, value) in &rows {
-        keys_seen.insert(key.as_str());
+fn collect_migration_plan(tx: &Connection) -> Result<MigrationPlan> {
+    let mut plan = MigrationPlan {
+        pending: Vec::new(),
+        integration_updates: Vec::new(),
+        has_app_settings: table_exists(tx, "app_settings")?,
+        has_settings: false,
+        has_webhooks: false,
+    };
+    if plan.has_app_settings {
+        let q = "SELECT tenant_id, key, value FROM app_settings WHERE key IN ('github_pat', 'discord_notify_webhook_url') ORDER BY tenant_id, key";
+        for (tenant, key, raw) in query_triples::<String>(tx, q)? {
+            plan.has_settings = true;
+            plan.pending
+                .push((tenant, key.clone(), key, SecretValue::new(raw)));
+        }
+        let q = "SELECT rowid, tenant_id, value FROM app_settings WHERE key = 'integrations' ORDER BY rowid";
+        for (rowid, tenant, raw) in query_triples::<i64>(tx, q)? {
+            if raw.trim().is_empty() {
+                continue;
+            }
+            let mut parsed: Value = serde_json::from_str(&raw)
+                .map_err(|_| anyhow::anyhow!("Corrupt integrations JSON"))?;
+            ensure!(
+                parsed.is_array() || parsed.is_object(),
+                "Integrations must be JSON"
+            );
+            if extract_integrations_value(&tenant, &mut parsed, &mut plan.pending)? {
+                let scrubbed = serde_json::to_string(&parsed)?;
+                if scrubbed != raw {
+                    plan.integration_updates.push((rowid, scrubbed));
+                }
+            }
+        }
+    }
+    if table_exists(tx, "notification_webhooks")? {
+        let q = "SELECT tenant_id, id, secret FROM notification_webhooks WHERE secret IS NOT NULL ORDER BY tenant_id, id";
+        for (tenant, wh_id, secret) in query_triples::<String>(tx, q)? {
+            plan.has_webhooks = true;
+            let k = notification_webhook_secret_key(&wh_id);
+            plan.pending.push((
+                tenant,
+                k,
+                "notification_webhooks.secret".into(),
+                SecretValue::new(secret),
+            ));
+        }
+    }
+    Ok(plan)
+}
+
+fn write_and_scrub_plan(
+    tx: &Connection,
+    secret_store: &SecretStore,
+    plan: MigrationPlan,
+) -> Result<(SecretMigrationReport, Vec<String>)> {
+    let (mut report, mut labels_seen) = (SecretMigrationReport::default(), BTreeSet::new());
+    for (tenant, key, label, value) in &plan.pending {
+        labels_seen.insert(label.clone());
         if value.expose().trim().is_empty() {
             report.cleared_empty += 1;
             continue;
@@ -589,27 +738,348 @@ pub(crate) fn migrate_from_sqlite(
             continue;
         }
         secret_store.set(tenant, key, value.expose())?;
-        let readback = secret_store.get(tenant, key)?;
+        let read_back = secret_store.get(tenant, key)?;
         ensure!(
-            readback.as_deref() == Some(value.expose()),
-            "Secret migration read-back failed for {key}"
+            read_back.as_deref() == Some(value.expose()),
+            "Secret migration read-back failed for {label}"
         );
         report.migrated += 1;
     }
+    if plan.has_app_settings && plan.has_settings {
+        let q =
+            "DELETE FROM app_settings WHERE key IN ('github_pat', 'discord_notify_webhook_url')";
+        tx.execute(q, params![])?;
+    }
+    for (rowid, scrubbed) in plan.integration_updates {
+        tx.execute(
+            "UPDATE app_settings SET value = ?1 WHERE rowid = ?2",
+            params![scrubbed, rowid],
+        )?;
+    }
+    if plan.has_webhooks {
+        tx.execute(
+            "UPDATE notification_webhooks SET secret = NULL WHERE secret IS NOT NULL",
+            params![],
+        )?;
+    }
+    Ok((report, labels_seen.into_iter().collect()))
+}
 
-    let del = "DELETE FROM app_settings WHERE key IN ('github_pat', 'discord_notify_webhook_url')";
-    tx.execute(del, params![])?;
+/// Migrates `github_pat`, `discord_notify_webhook_url`, `integrations`
+/// credentials/URL credentials, and `notification_webhooks.secret` out of
+/// SQLite into `secret_store` inside one immediate writer transaction.
+pub(crate) fn migrate_from_sqlite(
+    connection: &mut Connection,
+    secret_store: &SecretStore,
+    admission: crate::writer_admission::Deadline,
+) -> Result<SecretMigrationReport> {
+    let tx = crate::writer_admission::begin_immediate(connection, admission)?;
+    let plan = collect_migration_plan(&tx)?;
+    if plan.pending.is_empty() && plan.integration_updates.is_empty() {
+        tx.commit()?;
+        return Ok(SecretMigrationReport::default());
+    }
+    let (report, keys) = write_and_scrub_plan(&tx, secret_store, plan)?;
     tx.commit()?;
-
-    let keys: Vec<&str> = keys_seen.into_iter().collect();
+    let (m, r, c) = (
+        report.migrated,
+        report.retained_existing,
+        report.cleared_empty,
+    );
     tracing::info!(
-        migrated = report.migrated,
-        retained_existing = report.retained_existing,
-        cleared_empty = report.cleared_empty,
-        keys = ?keys,
-        "Migrated credentials out of SQLite app_settings"
+        migrated = m,
+        retained_existing = r,
+        cleared_empty = c,
+        ?keys,
+        "Migrated credentials out of SQLite into SecretStore"
     );
     Ok(report)
+}
+
+fn query_triples<A: rusqlite::types::FromSql>(
+    tx: &Connection,
+    sql: &str,
+) -> Result<Vec<(A, String, String)>> {
+    let mut stmt = tx.prepare(sql)?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    rows.collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(Into::into)
+}
+
+pub(crate) fn canonical_integration_field(field: &str) -> &str {
+    match field {
+        "api_key" | "apiKey" => "api_key",
+        "access_code" | "accessCode" => "access_code",
+        _ => field,
+    }
+}
+
+fn encode_key_segment(s: &str) -> String {
+    s.replace('%', "%25")
+        .replace('/', "%2F")
+        .replace(':', "%3A")
+        .replace('\0', "%00")
+}
+
+fn integration_scoped_key(id: &str, scope: &str, path: &[&str]) -> String {
+    let segs: Vec<String> = path.iter().map(|p| encode_key_segment(p)).collect();
+    let head = if scope.is_empty() { "" } else { ":" };
+    format!(
+        "integration:{}:{scope}{head}{}",
+        encode_key_segment(id),
+        segs.join(":")
+    )
+}
+
+pub(crate) fn integration_secret_key(id: &str, field: &str) -> String {
+    integration_scoped_key(id, "", &[field])
+}
+
+pub(crate) fn integration_url_secret_key(id: &str, path: &[&str]) -> String {
+    integration_scoped_key(id, "url", path)
+}
+
+pub(crate) fn notification_webhook_secret_key(id: &str) -> String {
+    format!("notification_webhook:{}:secret", encode_key_segment(id))
+}
+
+fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
+    let q = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)";
+    Ok(conn.query_row(q, [name], |r| r.get(0))?)
+}
+
+fn to_snake_ascii(key: &str) -> String {
+    let (mut snake, mut prev) = (String::with_capacity(key.len() + 4), false);
+    for ch in key.chars() {
+        if ch.is_ascii_uppercase() && prev {
+            snake.push('_');
+        }
+        prev = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+        snake.push(if ch == '-' {
+            '_'
+        } else {
+            ch.to_ascii_lowercase()
+        });
+    }
+    snake
+}
+
+fn csv_has(csv: &str, needle: &str) -> bool {
+    csv.split(',').any(|w| w == needle)
+}
+
+fn is_secret_key(key: &str, value: &Value) -> bool {
+    let snake = to_snake_ascii(key);
+    let norm = snake.replace('_', "");
+    // Home Assistant webhook IDs are routing identifiers required by HA notifications.
+    let budget = matches!(snake.as_str(), "max_tokens" | "daily_token_budget");
+    if norm == "webhookid" || (budget && !value.is_string()) {
+        return false;
+    }
+    let sfx = "_secret,_token,_password,_api_key,_access_code,_webhook";
+    csv_has(SECRET_KEYS, &norm)
+        || sfx.split(',').any(|s| snake.contains(s))
+        || snake.split('_').any(|w| csv_has(SECRET_WORDS, w))
+}
+
+fn unparsed_url_secret(raw: &str, eligible: bool) -> Option<(Option<String>, String)> {
+    let cred = ["@", "password=", "api_key=", "token=", "access_code="]
+        .iter()
+        .any(|k| raw.contains(k));
+    (eligible && cred).then(|| {
+        let p = (!raw.trim().is_empty()).then(|| serde_json::json!({ "raw": raw }).to_string());
+        (p, String::new())
+    })
+}
+
+pub(crate) fn extract_url_credentials(raw: &str, url_k: bool) -> Option<(Option<String>, String)> {
+    let scheme = raw
+        .trim_start()
+        .split_once("://")
+        .is_some_and(|(s, _)| csv_has("http,https,ws,wss,mqtt,mqtts", &s.to_ascii_lowercase()));
+    if !url_k && !scheme {
+        return None;
+    }
+    let Ok(mut parsed) = Url::parse(raw) else {
+        return unparsed_url_secret(raw, scheme || (url_k && raw.contains("://")));
+    };
+    let user = (!parsed.username().is_empty()).then(|| parsed.username().to_owned());
+    let pass = parsed.password().map(str::to_owned);
+    let query = parsed.query().map(str::to_owned);
+    if user.is_none()
+        && pass.is_none()
+        && !parsed
+            .query_pairs()
+            .any(|(k, _)| is_secret_key(&k, &Value::Null))
+    {
+        return None;
+    }
+    let mut obj = Map::new();
+    for (k, v) in [("username", user), ("password", pass), ("query", query)] {
+        if let Some(val) = v {
+            obj.insert(k.to_owned(), Value::String(val));
+        }
+    }
+    let _ = (parsed.set_username(""), parsed.set_password(None));
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Some((serde_json::to_string(&obj).ok(), parsed.into()))
+}
+
+fn extract_integrations_value(
+    tenant: &str,
+    root: &mut Value,
+    pending: &mut Vec<(String, String, String, SecretValue)>,
+) -> Result<bool> {
+    let items: Vec<&mut Map<String, Value>> = match root {
+        Value::Array(v) => v.iter_mut().filter_map(Value::as_object_mut).collect(),
+        Value::Object(m) => match m.get_mut("integrations") {
+            Some(Value::Array(v)) => v.iter_mut().filter_map(Value::as_object_mut).collect(),
+            _ => vec![m],
+        },
+        _ => Vec::new(),
+    };
+    let mut changed = false;
+    for obj in items {
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let mut ctx = SecretExtractor {
+            tenant,
+            id: id.as_deref().unwrap_or(""),
+            claimed: BTreeSet::new(),
+            pending: Vec::new(),
+            changed: false,
+        };
+        if let Some(cfg) = obj.get_mut("config") {
+            ctx.walk(cfg, &[], true)?;
+        }
+        for key in obj.keys().cloned().collect::<Vec<_>>() {
+            if !csv_has("config,id,type,name,created_at,updated_at,revision", &key)
+                && let Some(mut c) = obj.remove(&key)
+                && !ctx.entry(&key, &mut c, &[&key], true)?
+            {
+                obj.insert(key, c);
+            }
+        }
+        ensure!(
+            ctx.pending.is_empty() || id.is_some(),
+            "Integration row missing id"
+        );
+        pending.extend(ctx.pending);
+        changed |= ctx.changed;
+    }
+    Ok(changed)
+}
+
+struct SecretExtractor<'a> {
+    tenant: &'a str,
+    id: &'a str,
+    claimed: BTreeSet<String>,
+    pending: Vec<(String, String, String, SecretValue)>,
+    changed: bool,
+}
+
+impl SecretExtractor<'_> {
+    fn walk_object(
+        &mut self,
+        map: &mut Map<String, Value>,
+        path: &[&str],
+        direct: bool,
+    ) -> Result<()> {
+        let mut keys: Vec<String> = map.keys().cloned().collect();
+        keys.sort_by_key(|k| match k.as_str() {
+            "api_key" => 0,
+            "access_code" => 1,
+            "apiKey" | "accessCode" => 3,
+            _ => 2,
+        });
+        let mut cleaned = Map::with_capacity(keys.len());
+        for key in keys {
+            if let Some(mut child) = map.remove(&key) {
+                let mut next = path.to_vec();
+                next.push(&key);
+                if !self.entry(&key, &mut child, &next, direct)? {
+                    cleaned.insert(key, child);
+                }
+            }
+        }
+        *map = cleaned;
+        Ok(())
+    }
+
+    fn walk(&mut self, value: &mut Value, path: &[&str], direct: bool) -> Result<()> {
+        match value {
+            Value::Object(map) => self.walk_object(map, path, direct)?,
+            Value::Array(items) => {
+                for (i, item) in items.iter_mut().enumerate() {
+                    let s = i.to_string();
+                    let mut next = path.to_vec();
+                    next.push(&s);
+                    self.walk(item, &next, false)?;
+                }
+            }
+            Value::String(text) => {
+                let parent = path.last().copied().unwrap_or("");
+                let is_url = csv_has(URL_KEYS, &to_snake_ascii(parent).replace('_', ""));
+                if let Some((payload, clean)) = extract_url_credentials(text, is_url) {
+                    self.changed = true;
+                    *text = clean;
+                    if let Some(sec) = payload {
+                        let k = integration_url_secret_key(self.id, path);
+                        self.pending.push((
+                            self.tenant.into(),
+                            k,
+                            format!("integrations.url.{parent}"),
+                            SecretValue::new(sec),
+                        ));
+                    }
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+        Ok(())
+    }
+
+    fn entry(&mut self, k: &str, v: &mut Value, path: &[&str], direct: bool) -> Result<bool> {
+        if !is_secret_key(k, v) {
+            self.walk(v, path, false)?;
+            return Ok(false);
+        }
+        self.changed = true;
+        if matches!(v, Value::Object(_) | Value::Array(_)) {
+            self.walk(v, path, false)?;
+        } else if !v.is_null() {
+            let raw = v
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| v.to_string());
+            let canon = canonical_integration_field(k);
+            let field = if direct && (canon == k || !self.claimed.contains(canon)) {
+                if !raw.trim().is_empty() {
+                    self.claimed.insert(canon.to_owned());
+                }
+                canon
+            } else {
+                k
+            };
+            let key = if direct {
+                integration_secret_key(self.id, field)
+            } else {
+                integration_scoped_key(self.id, "path", path)
+            };
+            self.pending.push((
+                self.tenant.into(),
+                key,
+                format!("integrations.{field}"),
+                SecretValue::new(raw),
+            ));
+        }
+        Ok(true)
+    }
 }
 
 #[cfg(test)]

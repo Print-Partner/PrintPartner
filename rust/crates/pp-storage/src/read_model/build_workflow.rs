@@ -334,7 +334,11 @@ pub fn rank(
     }
 }
 
-pub(crate) fn execute(connection: &mut Connection, command: Command) -> Result<Read> {
+pub(crate) fn execute(
+    connection: &mut Connection,
+    secret_store: &crate::secret_store::SecretStore,
+    command: Command,
+) -> Result<Read> {
     let cancelled = || command.cancelled.load(Ordering::Acquire);
     ensure!(!cancelled(), "Cancelled before admission");
     let tx = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
@@ -390,9 +394,10 @@ pub(crate) fn execute(connection: &mut Connection, command: Command) -> Result<R
                         workflow::Accepted::Ready {
                             remaining_units, ..
                         },
-                    ) if *remaining_units > 0 => {
-                        Some((accepted, super::stock::read_inputs(&tx, &tenant, id)?))
-                    }
+                    ) if *remaining_units > 0 => Some((
+                        accepted,
+                        super::stock::read_inputs_with_secrets(&tx, secret_store, &tenant, id)?,
+                    )),
                     _ => None,
                 };
                 facts.push(PreparedBuild {

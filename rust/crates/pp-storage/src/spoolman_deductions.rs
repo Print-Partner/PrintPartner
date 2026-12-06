@@ -725,13 +725,14 @@ impl SpoolmanDeductionsClient {
         wait: Duration,
     ) -> Result<Option<DeductionRecord>, DeductionError> {
         let policy = self.policy;
+        let secret_store = Arc::clone(&self.shared.secret_store);
         self.readers
             .read("spoolman_deductions.get", cancelled, wait, move |tx| {
                 let installation = authorize(tx, &credential, policy)?;
                 let Some(deduction) = load(tx, installation.id(), id)? else {
                     return Ok(None);
                 };
-                let integration = contactable(tx, installation.id(), &deduction)?;
+                let integration = contactable(tx, &secret_store, installation.id(), &deduction)?;
                 Ok(Some(DeductionRecord {
                     deduction,
                     integration,
@@ -839,13 +840,14 @@ impl SpoolmanDeductionsClient {
         wait: Duration,
     ) -> Result<SendWork, DeductionError> {
         let policy = self.policy;
+        let secret_store = Arc::clone(&self.shared.secret_store);
         self.readers.read(
             "spoolman_deductions.next_send",
             cancelled,
             wait,
             move |tx| {
                 let installation = runtime_installation(tx, policy)?;
-                next_pending(tx, installation.id())
+                next_pending(tx, &secret_store, installation.id())
             },
         )?
     }
@@ -868,13 +870,21 @@ impl SpoolmanDeductionsClient {
             return Err(DeductionError::GramsBeforeNotFinite);
         }
         let policy = self.policy;
+        let secret_store = Arc::clone(&self.shared.secret_store);
         self.shared.write(
             "spoolman_deductions.claim_for_send",
             cancelled,
             wait,
             move |tx, _| {
                 let installation = runtime_installation(tx, policy)?;
-                claim_for_module(tx, installation.id(), id, admitted.as_ref(), grams_before)
+                claim_for_module(
+                    tx,
+                    &secret_store,
+                    installation.id(),
+                    id,
+                    admitted.as_ref(),
+                    grams_before,
+                )
             },
         )?
     }
@@ -904,7 +914,11 @@ impl SpoolmanDeductionsClient {
 }
 
 #[cfg(feature = "desktop_rebuild")]
-fn next_pending(tx: &Transaction<'_>, tenant: &str) -> Result<SendWork, DeductionError> {
+fn next_pending(
+    tx: &Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
+    tenant: &str,
+) -> Result<SendWork, DeductionError> {
     let pending = {
         let mut statement = tx.prepare(
             "SELECT id, profile_id, integration_id, spool_id, grams
@@ -928,7 +942,17 @@ fn next_pending(tx: &Transaction<'_>, tenant: &str) -> Result<SendWork, Deductio
             return Err(DeductionError::StoredRowInvalid { id });
         }
         match module_on(tx, tenant, profile)? {
-            Some(true) => return ready(tx, tenant, id, spool_id, grams, &integration_id),
+            Some(true) => {
+                return ready(
+                    tx,
+                    secret_store,
+                    tenant,
+                    id,
+                    spool_id,
+                    grams,
+                    &integration_id,
+                );
+            }
             Some(false) | None => held = true,
         }
     }
@@ -938,13 +962,14 @@ fn next_pending(tx: &Transaction<'_>, tenant: &str) -> Result<SendWork, Deductio
 #[cfg(feature = "desktop_rebuild")]
 fn ready(
     tx: &Transaction<'_>,
+    ss: &crate::secret_store::SecretStore,
     tenant: &str,
     id: i64,
     spool_id: i64,
     grams: f64,
     integration_id: &str,
 ) -> Result<SendWork, DeductionError> {
-    let found = crate::read_model::stock::spoolman_integration(tx, tenant, integration_id)
+    let found = crate::read_model::stock::spoolman_integration(tx, ss, tenant, integration_id)
         .map_err(WriterFailure::from)?;
     Ok(match found {
         Some(integration) if integration.enabled => SendWork::Ready {
@@ -961,6 +986,7 @@ fn ready(
 #[cfg(feature = "desktop_rebuild")]
 fn claim_for_module(
     tx: &Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
     tenant: &str,
     id: i64,
     admitted: Option<&SpoolmanIntegration>,
@@ -993,8 +1019,13 @@ fn claim_for_module(
         let Some(integration_id) = integration_id else {
             return Err(DeductionError::StoredRowInvalid { id });
         };
-        let current = crate::read_model::stock::spoolman_integration(tx, tenant, &integration_id)
-            .map_err(WriterFailure::from)?;
+        let current = crate::read_model::stock::spoolman_integration(
+            tx,
+            secret_store,
+            tenant,
+            &integration_id,
+        )
+        .map_err(WriterFailure::from)?;
         if current.as_ref() != Some(admitted) {
             return Ok(ModuleClaim::Changed);
         }
@@ -1014,14 +1045,16 @@ fn load(tx: &Transaction<'_>, tenant: &str, id: i64) -> Result<Option<Deduction>
 
 fn contactable(
     tx: &Transaction<'_>,
+    ss: &crate::secret_store::SecretStore,
     tenant: &str,
     deduction: &Deduction,
 ) -> Result<Option<SpoolmanIntegration>, DeductionError> {
     let Some(target) = &deduction.target else {
         return Ok(None);
     };
-    let found = crate::read_model::stock::spoolman_integration(tx, tenant, &target.integration_id)
-        .map_err(WriterFailure::from)?;
+    let found =
+        crate::read_model::stock::spoolman_integration(tx, ss, tenant, &target.integration_id)
+            .map_err(WriterFailure::from)?;
     Ok(found.filter(|integration| integration.enabled))
 }
 

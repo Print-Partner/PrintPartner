@@ -8,9 +8,13 @@
 //! One deliberate difference: a setting that `serde_json` cannot parse, such as
 //! one with an unpaired UTF-16 surrogate escape, is invalid here, so monitoring
 //! fails closed where Node's `JSON.parse` would accept it.
-use crate::{SettingSnapshot, SettingsClient, tls_pins::Pin};
+use crate::{
+    SettingSnapshot, SettingsClient,
+    secret_store::{INTEGRATION_CANONICAL_SECRET_FIELDS, SecretStore},
+    tls_pins::Pin,
+};
 use anyhow::{Context, Result};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::time::Duration;
 
 /// Node's setting key for the integration list.
@@ -98,6 +102,7 @@ pub fn read(client: &SettingsClient, wait: Duration) -> Result<Option<WatchedHos
     let Some(mut hosts) = watched(raw.as_deref()) else {
         return Ok(None);
     };
+    hydrate_watched(&mut hosts, client.secret_store())?;
     if !hosts.bambu.is_empty() {
         let connection = checkout
             .connection
@@ -308,10 +313,11 @@ pub fn integration(
     wait: Duration,
     id: &str,
 ) -> Result<Option<StoredIntegration>> {
-    Ok(find_integration(
-        &setting(client, wait, INTEGRATIONS_KEY)?,
-        id,
-    ))
+    let Some(mut found) = find_integration(&setting(client, wait, INTEGRATIONS_KEY)?, id) else {
+        return Ok(None);
+    };
+    hydrate_stored(&mut found, client.secret_store())?;
+    Ok(Some(found))
 }
 
 /// Resolve fleet printer `printer_id` to its linked integration.
@@ -345,7 +351,10 @@ pub fn printer_link(
         return Ok(PrinterLink::NotLinked);
     };
     Ok(match find_integration(&read(INTEGRATIONS_KEY)?, &linked) {
-        Some(integration) if integration.enabled => PrinterLink::Linked(integration),
+        Some(mut integration) if integration.enabled => {
+            hydrate_stored(&mut integration, client.secret_store())?;
+            PrinterLink::Linked(integration)
+        }
         _ => PrinterLink::NotAvailable,
     })
 }
@@ -359,14 +368,26 @@ pub fn integration_config(
     id: &str,
 ) -> Result<Option<Value>> {
     let items = setting(client, wait, INTEGRATIONS_KEY)?;
-    Ok(items
+    let Some(mut config) = items
         .as_array()
         .and_then(|items| {
             items
                 .iter()
                 .find(|item| item.is_object() && item["id"].as_str() == Some(id))
         })
-        .map(|item| item["config"].clone()))
+        .map(|item| item["config"].clone())
+    else {
+        return Ok(None);
+    };
+    for field in INTEGRATION_CANONICAL_SECRET_FIELDS {
+        if let Some(sec) = client
+            .secret_store()
+            .read_integration_secret(TENANT, id, field)?
+        {
+            insert_obj_field(&mut config, field, sec);
+        }
+    }
+    Ok(Some(config))
 }
 
 /// How Node's printer upload labels a send: the fleet printer's `name` and
@@ -420,6 +441,54 @@ fn setting(client: &SettingsClient, wait: Duration, key: &str) -> Result<Value> 
         SettingSnapshot::Stored { value } => serde_json::from_str(&value).unwrap_or(Value::Null),
         SettingSnapshot::Missing => Value::Null,
     })
+}
+
+fn insert_obj_field(v: &mut Value, k: &str, val: String) {
+    if !v.is_object() {
+        *v = json!({});
+    }
+    if let Some(o) = v.as_object_mut() {
+        o.insert(k.to_owned(), json!(val));
+    }
+}
+
+fn hydrate_watched(hosts: &mut WatchedHosts, store: &SecretStore) -> Result<()> {
+    if hosts.moonraker.len() <= MAX_HOSTS {
+        for h in &mut hosts.moonraker {
+            if let Some(k) = store.read_integration_secret(TENANT, &h.id, "api_key")? {
+                if k.len() > MAX_CONFIG_BYTES {
+                    *h = projected(h.id.clone(), h.enabled);
+                } else {
+                    h.api_key = Some(k);
+                }
+            }
+        }
+    }
+    for h in &mut hosts.prusalink {
+        hydrate_stored(h, store)?;
+        if h.password
+            .as_ref()
+            .is_some_and(|p| p.len() > MAX_CONFIG_BYTES)
+        {
+            h.base_url.clear();
+        }
+    }
+    for row in &mut hosts.bambu {
+        if let Some(code) = store.read_integration_secret(TENANT, &row.id, "access_code")? {
+            insert_obj_field(&mut row.config, "access_code", code);
+        }
+    }
+    Ok(())
+}
+
+fn hydrate_stored(host: &mut StoredIntegration, store: &SecretStore) -> Result<()> {
+    let key = store.read_integration_secret(TENANT, &host.id, "api_key")?;
+    let pw = store.read_integration_secret(TENANT, &host.id, "password")?;
+    if key.is_some() {
+        host.api_key = key.clone();
+    }
+    host.password = pw.or_else(|| host.password.take()).or(key);
+    Ok(())
 }
 
 /// Node's `loadRaw(...).find((x) => x.id === id)`: the first object whose

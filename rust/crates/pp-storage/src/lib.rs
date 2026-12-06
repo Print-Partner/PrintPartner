@@ -619,6 +619,14 @@ impl Shared {
     }
 }
 impl SettingsClient {
+    pub(crate) fn secret_store(&self) -> &secret_store::SecretStore {
+        &self.shared.secret_store
+    }
+
+    pub(crate) fn shared_secret_store(&self) -> Arc<secret_store::SecretStore> {
+        Arc::clone(&self.shared.secret_store)
+    }
+
     #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn enqueue_auth(&self, work: auth::rebuild::WriterWork) {
         let mut queue = self.shared.queue.lock().unwrap_or_else(stop_poisoned_queue);
@@ -1037,9 +1045,12 @@ impl WriterOwner {
                     Envelope::Features { command, reply } => {
                         let _ = reply.send(features::execute(&mut connection, command, admission));
                     }
-                    Envelope::Filaments(message) => {
-                        filaments::dispatch(&mut connection, message, admission)
-                    }
+                    Envelope::Filaments(message) => filaments::dispatch(
+                        &mut connection,
+                        &worker.secret_store,
+                        message,
+                        admission,
+                    ),
                     #[cfg(feature = "desktop_rebuild")]
                     Envelope::AppSettings { command, reply } => {
                         reply.send(app_settings::execute(
@@ -1118,6 +1129,7 @@ impl WriterOwner {
                     Envelope::Workflow { command, reply } => {
                         let _ = reply.send(read_model::build_workflow::execute(
                             &mut connection,
+                            &worker.secret_store,
                             command,
                         ));
                     }
@@ -1156,7 +1168,11 @@ impl WriterOwner {
                         let _ = reply.send(read_model::planning::execute(&mut connection, command));
                     }
                     Envelope::Read { command, reply } => {
-                        let _ = reply.send(read_model::execute(&mut connection, command));
+                        let _ = reply.send(read_model::execute(
+                            &mut connection,
+                            &worker.secret_store,
+                            command,
+                        ));
                     }
                     Envelope::Catalog { command, reply } => {
                         let _ = reply.send(catalog::execute(

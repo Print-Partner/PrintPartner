@@ -5,17 +5,22 @@
 //! redacted `Debug`) with a [`SecretStoreBackend`] seam for OS keychains.
 //! `.pp-secrets` is excluded from `archive::FULL_ROOTS` and `restore::journal`.
 
+mod integrations;
+mod migration;
+
 use anyhow::{Result, bail, ensure};
-use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt,
     fs::Metadata,
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::Mutex,
 };
+
+pub(crate) use integrations::integration_url_secret_key;
+pub(crate) use migration::{extract_url_credentials, migrate_from_sqlite};
 
 pub const SECRETS_DIR: &str = ".pp-secrets";
 pub const SECRETS_FILE: &str = "secrets.json";
@@ -122,6 +127,9 @@ pub trait SecretStoreBackend: Send + Sync {
     fn get(&self, tenant: &str, key: &str) -> Result<Option<SecretValue>>;
     fn set(&self, tenant: &str, key: &str, value: &SecretValue) -> Result<()>;
     fn delete(&self, tenant: &str, key: &str) -> Result<bool>;
+    fn list_keys_with_prefix(&self, _tenant: &str, _prefix: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
 }
 
 /// Platform keychain adapter seam used by [`KeychainSecretStore`].
@@ -213,6 +221,9 @@ impl SecretStoreBackend for InvalidEnvBackend {
         bail!("{}", self.0)
     }
     fn delete(&self, _: &str, _: &str) -> Result<bool> {
+        bail!("{}", self.0)
+    }
+    fn list_keys_with_prefix(&self, _: &str, _: &str) -> Result<Vec<String>> {
         bail!("{}", self.0)
     }
 }
@@ -411,6 +422,21 @@ impl SecretStoreBackend for FileSecretStore {
         self.write_document(&doc)?;
         Ok(true)
     }
+    fn list_keys_with_prefix(&self, tenant: &str, prefix: &str) -> Result<Vec<String>> {
+        let Some(doc) = self.read_document()? else {
+            return Ok(Vec::new());
+        };
+        Ok(doc
+            .tenants
+            .get(tenant)
+            .map(|e| {
+                e.keys()
+                    .filter(|k| k.starts_with(prefix))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
 }
 
 #[cfg(unix)]
@@ -525,14 +551,16 @@ impl SecretStore {
         Ok(self.get(tenant, key)?.is_some())
     }
 
-    fn lock_backend(&self) -> Result<std::sync::MutexGuard<'_, Box<dyn SecretStoreBackend>>> {
+    pub(super) fn lock_backend(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Box<dyn SecretStoreBackend>>> {
         self.backend
             .lock()
             .map_err(|_| anyhow::anyhow!("Secret store lock poisoned"))
     }
 }
 
-fn validate_identifier(tenant: &str, key: &str) -> Result<()> {
+pub(super) fn validate_identifier(tenant: &str, key: &str) -> Result<()> {
     let valid = !tenant.trim().is_empty()
         && !key.trim().is_empty()
         && !tenant.contains('\0')
@@ -546,70 +574,6 @@ pub struct SecretMigrationReport {
     pub migrated: u64,
     pub retained_existing: u64,
     pub cleared_empty: u64,
-}
-
-/// Migrates `github_pat` and `discord_notify_webhook_url` out of SQLite
-/// `app_settings` into `secret_store` inside one immediate writer transaction.
-pub(crate) fn migrate_from_sqlite(
-    connection: &mut Connection,
-    secret_store: &SecretStore,
-    admission: crate::writer_admission::Deadline,
-) -> Result<SecretMigrationReport> {
-    let tx = crate::writer_admission::begin_immediate(connection, admission)?;
-    let rows: Vec<(String, String, SecretValue)> = {
-        let mut stmt = tx.prepare(
-            "SELECT tenant_id, key, value FROM app_settings
-              WHERE key IN ('github_pat', 'discord_notify_webhook_url')
-              ORDER BY tenant_id ASC, key ASC",
-        )?;
-        let mapped = stmt.query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                SecretValue::new(row.get::<_, String>(2)?),
-            ))
-        })?;
-        mapped.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    if rows.is_empty() {
-        tx.commit()?;
-        return Ok(SecretMigrationReport::default());
-    }
-
-    let mut report = SecretMigrationReport::default();
-    let mut keys_seen = BTreeSet::new();
-    for (tenant, key, value) in &rows {
-        keys_seen.insert(key.as_str());
-        if value.expose().trim().is_empty() {
-            report.cleared_empty += 1;
-            continue;
-        }
-        if secret_store.get(tenant, key)?.is_some() {
-            report.retained_existing += 1;
-            continue;
-        }
-        secret_store.set(tenant, key, value.expose())?;
-        let readback = secret_store.get(tenant, key)?;
-        ensure!(
-            readback.as_deref() == Some(value.expose()),
-            "Secret migration read-back failed for {key}"
-        );
-        report.migrated += 1;
-    }
-
-    let del = "DELETE FROM app_settings WHERE key IN ('github_pat', 'discord_notify_webhook_url')";
-    tx.execute(del, params![])?;
-    tx.commit()?;
-
-    let keys: Vec<&str> = keys_seen.into_iter().collect();
-    tracing::info!(
-        migrated = report.migrated,
-        retained_existing = report.retained_existing,
-        cleared_empty = report.cleared_empty,
-        keys = ?keys,
-        "Migrated credentials out of SQLite app_settings"
-    );
-    Ok(report)
 }
 
 #[cfg(test)]

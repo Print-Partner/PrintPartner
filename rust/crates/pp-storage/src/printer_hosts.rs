@@ -95,6 +95,9 @@ pub fn read(client: &SettingsClient, wait: Duration) -> Result<Option<WatchedHos
         SettingSnapshot::Stored { value } => Some(value),
         SettingSnapshot::Missing => None,
     };
+    let raw = client
+        .secret_store()
+        .hydrate_integrations_raw(TENANT, raw.as_deref())?;
     let Some(mut hosts) = watched(raw.as_deref()) else {
         return Ok(None);
     };
@@ -308,10 +311,11 @@ pub fn integration(
     wait: Duration,
     id: &str,
 ) -> Result<Option<StoredIntegration>> {
-    Ok(find_integration(
-        &setting(client, wait, INTEGRATIONS_KEY)?,
-        id,
-    ))
+    let mut items = setting(client, wait, INTEGRATIONS_KEY)?;
+    client
+        .secret_store()
+        .hydrate_integration_item(TENANT, id, &mut items)?;
+    Ok(find_integration(&items, id))
 }
 
 /// Resolve fleet printer `printer_id` to its linked integration.
@@ -344,7 +348,11 @@ pub fn printer_link(
     else {
         return Ok(PrinterLink::NotLinked);
     };
-    Ok(match find_integration(&read(INTEGRATIONS_KEY)?, &linked) {
+    let mut items = read(INTEGRATIONS_KEY)?;
+    client
+        .secret_store()
+        .hydrate_integration_item(TENANT, &linked, &mut items)?;
+    Ok(match find_integration(&items, &linked) {
         Some(integration) if integration.enabled => PrinterLink::Linked(integration),
         _ => PrinterLink::NotAvailable,
     })
@@ -358,7 +366,10 @@ pub fn integration_config(
     wait: Duration,
     id: &str,
 ) -> Result<Option<Value>> {
-    let items = setting(client, wait, INTEGRATIONS_KEY)?;
+    let mut items = setting(client, wait, INTEGRATIONS_KEY)?;
+    client
+        .secret_store()
+        .hydrate_integration_item(TENANT, id, &mut items)?;
     Ok(items
         .as_array()
         .and_then(|items| {

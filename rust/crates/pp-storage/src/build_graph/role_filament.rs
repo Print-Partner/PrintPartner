@@ -136,13 +136,14 @@ impl BuildGraphClient {
         wait: Duration,
     ) -> Result<Option<SpoolmanIntegration>, RoleFilamentError> {
         let policy = self.policy;
+        let secret_store = self.settings.shared_secret_store();
         let name = "build_graph.role_filament_integration";
         self.settings
             .read(name, &AtomicBool::new(false), wait, move |tx| {
                 let installation = authorize(tx, &credential, policy)?;
                 let tenant = installation.id();
                 check_assignment(tx, tenant, build, true)?;
-                spoolman_integration(tx, tenant, &integration_id)
+                spoolman_integration(tx, &secret_store, tenant, &integration_id)
                     .map_err(|error| RoleFilamentError::Writer(WriterFailure::from(error)))
             })?
     }

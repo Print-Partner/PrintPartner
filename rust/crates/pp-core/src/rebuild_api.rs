@@ -284,6 +284,7 @@ pub(crate) struct RuntimeInputs {
     pub(crate) kit_wake: Option<Arc<tokio::sync::Notify>>,
     pub(crate) source_uploads: Option<Arc<dyn pp_api::catalog::SourceUploads>>,
     pub(crate) http_metrics: pp_api::diagnostics::HttpMetrics,
+    pub(crate) migrate_secrets: bool,
 }
 
 impl RuntimeInputs {
@@ -305,6 +306,7 @@ impl RuntimeInputs {
             kit_wake: None,
             source_uploads: None,
             http_metrics: pp_api::diagnostics::HttpMetrics::default(),
+            migrate_secrets: true,
         })
     }
 
@@ -332,6 +334,7 @@ impl RuntimeInputs {
             kit_wake: None,
             source_uploads: None,
             http_metrics: pp_api::diagnostics::HttpMetrics::default(),
+            migrate_secrets: false,
         }
     }
 }
@@ -818,10 +821,15 @@ pub(crate) fn product_router_with_updates(
     }
     let policy = desktop_policy();
     let lifetimes = AuthLifetimes::default();
-    let settings = owner
-        .lock()
-        .map_err(|_| anyhow!("rebuild owner lock poisoned"))?
-        .client();
+    let settings = {
+        let guard = owner
+            .lock()
+            .map_err(|_| anyhow!("rebuild owner lock poisoned"))?;
+        if runtime.migrate_secrets {
+            guard.migrate_stored_secrets()?;
+        }
+        guard.client()
+    };
     let auth = AuthRoutes {
         http: AuthHttpConfig::new(origin, CookieTransport::LoopbackHttp, false, None, false)?
             .with_tenant_feature_toggles()

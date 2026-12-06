@@ -12,7 +12,7 @@ The desktop app's "Share on network" setting serves the web UI to phones, tablet
 The API milestone fills in these sections:
 
 - Sign-in and sessions for a single user.
-- Device pairing with a code or a QR code.
+- Device pairing with a code or a QR code. The backend is in place: see [Pairing and devices](pairing-and-devices.md).
 - Optional TLS and mDNS discovery.
 - The firewall self-test.
 

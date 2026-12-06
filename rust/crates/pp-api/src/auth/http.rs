@@ -196,6 +196,10 @@ pub fn auth_router(
         .route("/settings/api-keys", get(keys).post(create_key))
         .route("/settings/api-keys/{id}", delete(revoke_key))
         .route("/settings/api-keys/{id}/regenerate", post(rotate_key))
+        .route("/auth/pairing-codes", post(super::pairing::create))
+        .route("/auth/pairing-codes/redeem", post(super::pairing::redeem))
+        .route("/settings/devices", get(super::pairing::devices))
+        .route("/settings/devices/{id}", delete(super::pairing::revoke))
         .route("/health", get(health));
     if discord {
         router = router.route(
@@ -264,6 +268,7 @@ async fn guard(State(app): State<App>, request: axum::extract::Request, next: Ne
                 | "/auth/forgot-password"
                 | "/auth/reset-password"
                 | "/auth/change-password"
+                | "/auth/pairing-codes/redeem"
         );
     let key_create =
         request.method() == Method::POST && request.uri().path() == "/settings/api-keys";

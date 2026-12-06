@@ -7,10 +7,12 @@ use serde_json::{Map, Value};
 use std::path::Path;
 use url::Url;
 
-const SCRUBBED_TABLES: [&str; 4] = [
+const SCRUBBED_TABLES: [&str; 6] = [
     "notification_webhooks",
     "sessions",
     "password_reset_tokens",
+    "pairing_codes",
+    "pairing_attempts",
     "plan_shares",
 ];
 

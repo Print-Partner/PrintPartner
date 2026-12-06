@@ -50,6 +50,9 @@ pub mod printer_status;
 pub mod profile_interpreter;
 
 #[cfg(feature = "desktop_rebuild")]
+mod profile_sync;
+
+#[cfg(feature = "desktop_rebuild")]
 pub mod review_observations;
 
 #[cfg(feature = "desktop_rebuild")]
@@ -258,6 +261,7 @@ struct Resources {
         tokio::task::JoinHandle<()>,
     ); 5],
     imports: Arc<source_acquisition::SourceAcquisitions>,
+    profile_sync: profile_sync::ProfileSync,
 }
 
 /// Which runtimes a start may choose between.
@@ -406,6 +410,7 @@ async fn start_rust_resources(
     )?
     .context("Rust kit bundle worker needs the rebuild setting")?;
     let status_routes = printer_status::StatusRoutes::new(&writer, &origin, send_worker.waker())?;
+    let (profile_sync, profile_routes) = profile_sync::ProfileSync::start(&writer, &origin)?;
     let writer = Arc::new(std::sync::Mutex::new(writer));
     let (imports, upload_service, uploads) = start_imports(&writer, &origin).await?;
     // MCP is composed before the gateway starts the watchers; it reads them
@@ -421,7 +426,8 @@ async fn start_rust_resources(
             .with_source_uploads(upload_service),
     )?
     .context("Rust product routes need the rebuild setting")?
-    .merge(uploads);
+    .merge(uploads)
+    .merge(profile_routes);
     let (status, receiver) = tokio::sync::watch::channel(RustStatus::Starting);
     let product = move |status: pp_gateway::MoonrakerStatus| {
         farm.bind(status.clone());
@@ -483,6 +489,7 @@ async fn start_rust_resources(
         status: Arc::new(status),
         workers: [sends, syncs, deductions, notification_handle, kit_bundles],
         imports,
+        profile_sync,
     })
 }
 
@@ -746,8 +753,11 @@ async fn stop_rust(resources: Resources) -> ShutdownReceipt {
         writer,
         workers,
         imports,
+        profile_sync,
         ..
     } = resources;
+    // Profile sockets close and every profile watcher joins before the drain.
+    profile_sync.stop().await;
     // No new upload, sync, deduction, notification or kit-bundle job starts
     // from here; one in flight may finish below.
     let mut handles = Vec::with_capacity(5);

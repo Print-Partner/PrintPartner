@@ -247,3 +247,68 @@ fn shipped_default_validates_non_empty_categories() {
     catalog.validate().unwrap();
     assert!(!catalog.addon_categories.is_empty());
 }
+
+#[test]
+fn reference_catalog_imports_with_printer_families_and_v24_presets() {
+    let shipped = KitCatalog::shipped_default();
+    assert!(shipped.bases.is_empty() && shipped.stack_presets.is_empty());
+    let yaml = include_str!("../../../../../docs/kit-catalog.yaml");
+    let parsed = parse_document(yaml, CatalogDocumentFormat::Yaml).unwrap();
+    parsed.validate().unwrap();
+    assert_eq!(parsed.bases.len(), 16);
+    for (id, base) in &parsed.bases {
+        let family = base.printer_family.as_deref().map(str::trim);
+        assert!(
+            family.is_some_and(|f| !f.is_empty()),
+            "{id} has no printer_family"
+        );
+    }
+    let family = |id: &str| parsed.bases[id].printer_family.as_deref();
+    assert_eq!(family("ldo_voron_2.4"), family("voron_2.4"));
+    assert_eq!(family("ldo_voron_trident"), Some("voron_trident"));
+    assert_eq!(family("west3d_micron"), Some("micron"));
+
+    let (_dir, owner) = opened(Limits::default());
+    let (s, kc, builds) = (
+        first_session(&owner),
+        owner.kit_catalog(POLICY).unwrap(),
+        owner.build_graph_with_policy(POLICY).unwrap(),
+    );
+    let c = AtomicBool::new(false);
+    let before = builds.mcp_addon_documents();
+    assert_eq!(before["catalog"]["bases"], serde_json::json!({}));
+    assert_eq!(before["catalog"]["stack_presets"], serde_json::json!({}));
+    let stored = kc
+        .import_document(
+            cred(&s),
+            yaml,
+            CatalogDocumentFormat::Yaml,
+            Some(0),
+            &c,
+            WAIT,
+        )
+        .unwrap();
+    assert!(stored.revision == 1 && !stored.is_default && stored.catalog == parsed);
+    let docs = builds.mcp_addon_documents();
+    for preset in ["voron_2.4_stock_sb_tap", "ldo_2.4_sb_tap"] {
+        assert!(
+            docs["catalog"]["stack_presets"][preset].is_object(),
+            "{preset}"
+        );
+    }
+    assert_eq!(
+        docs["catalog"]["stack_presets"].as_object().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        docs["catalog"]["bases"]["ldo_voron_trident"]["printer_family"],
+        "voron_trident"
+    );
+    assert_eq!(
+        docs["default_catalog"]["bases"],
+        serde_json::json!({}),
+        "the shipped default stays taxonomy-only"
+    );
+}
+
+mod preset_overrides;

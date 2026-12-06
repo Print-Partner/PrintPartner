@@ -73,3 +73,7 @@ required-features = ["desktop_rebuild"]
 [[test]]
 name = "backup_secret_scrubbing_restore"
 required-features = ["desktop_rebuild"]
+
+[[test]]
+name = "required_unit_properties"
+required-features = ["desktop_rebuild"]

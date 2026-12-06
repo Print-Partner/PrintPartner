@@ -58,6 +58,10 @@ pub(super) async fn network_admission(mut request: Request, next: Next) -> Respo
 }
 
 #[cfg(test)]
+#[path = "network/tests/trust_classes.rs"]
+mod trust_classes_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use axum::{body::Body, extract::ConnectInfo, http::Request};
@@ -68,7 +72,7 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    async fn gateway(
+    pub(super) async fn gateway(
         listen: Option<SocketAddr>,
     ) -> (Gateway, Arc<Mutex<WriterOwner>>, tempfile::TempDir) {
         let root = tempfile::tempdir().unwrap();
@@ -123,21 +127,29 @@ mod tests {
         origin: &str,
         cookie: Option<&str>,
     ) -> Request<Body> {
+        request_from("192.0.2.10:12345", (method, path, host), origin, cookie)
+    }
+
+    /// One request from `peer` with the given Host, Origin and cookie.
+    pub(super) fn request_from(
+        peer: &str,
+        (method, path, host): (&str, &str, &str),
+        origin: &str,
+        cookie: Option<&str>,
+    ) -> Request<Body> {
         let mut request = Request::builder()
             .method(method)
             .uri(path)
             .header("host", host)
             .header("origin", origin)
-            .extension(ConnectInfo(
-                "192.0.2.10:12345".parse::<SocketAddr>().unwrap(),
-            ));
+            .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
         if let Some(cookie) = cookie {
             request = request.header("cookie", cookie);
         }
         request.body(Body::empty()).unwrap()
     }
 
-    async fn desktop_cookie(gateway: &mut Gateway, host: &str, origin: &str) -> String {
+    pub(super) async fn desktop_cookie(gateway: &mut Gateway, host: &str, origin: &str) -> String {
         let url = gateway.take_launch_target().unwrap().into_url();
         let path = url.strip_prefix(gateway.origin()).unwrap();
         let response = gateway
@@ -147,7 +159,10 @@ mod tests {
         pp_testkit::session_cookie(response.headers()["set-cookie"].to_str().unwrap())
     }
 
-    async fn exchange(gateway: &Gateway, request: Request<Body>) -> (StatusCode, String) {
+    pub(super) async fn exchange(
+        gateway: &Gateway,
+        request: Request<Body>,
+    ) -> (StatusCode, String) {
         let response = gateway.respond(request).await;
         let status = response.status();
         let body = axum::body::to_bytes(response.into_body(), 16384)
@@ -164,6 +179,17 @@ mod tests {
     /// when it has none).
     async fn mcp(
         gateway: &Gateway,
+        target: (&str, &str, &str),
+        headers: &[(&str, &str)],
+        body: &serde_json::Value,
+    ) -> (StatusCode, Option<String>, serde_json::Value) {
+        mcp_from(gateway, "192.0.2.10:12345", target, headers, body).await
+    }
+
+    /// `mcp` from the transport peer `peer`.
+    pub(super) async fn mcp_from(
+        gateway: &Gateway,
+        peer: &str,
         (method, path, host): (&str, &str, &str),
         headers: &[(&str, &str)],
         body: &serde_json::Value,
@@ -175,9 +201,7 @@ mod tests {
             .header("host", host)
             .header("content-type", "application/json")
             .header("accept", "application/json, text/event-stream")
-            .extension(ConnectInfo(
-                "192.0.2.10:12345".parse::<SocketAddr>().unwrap(),
-            ));
+            .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
@@ -216,7 +240,7 @@ mod tests {
         (status, session, answer)
     }
 
-    fn initialize() -> serde_json::Value {
+    pub(super) fn initialize() -> serde_json::Value {
         serde_json::json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -266,7 +290,7 @@ mod tests {
         )
     }
 
-    async fn shutdown(gateway: Gateway, owner: Arc<Mutex<WriterOwner>>) {
+    pub(super) async fn shutdown(gateway: Gateway, owner: Arc<Mutex<WriterOwner>>) {
         gateway.drain().await;
         gateway.stop().await.unwrap();
         Arc::into_inner(owner)

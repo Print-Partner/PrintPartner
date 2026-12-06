@@ -32,8 +32,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     path::Path,
+    sync::Arc,
 };
 
 #[derive(Debug)]
@@ -67,12 +68,71 @@ pub(super) fn budget_check(ok: bool, resource: crate::build_graph::BudgetResourc
     Ok(())
 }
 /// Rows and text bytes one read has loaded, plus each table's column names,
-/// so `rows` runs `PRAGMA table_info` once per table per read.
+/// so `rows` runs `PRAGMA table_info` once per table per read, and the whole
+/// tables `scanned` keeps for the read.
 #[derive(Default)]
 pub(crate) struct Budget {
     rows: usize,
     bytes: usize,
     columns: HashMap<String, Vec<String>>,
+    /// Set for reads of many Builds, such as the task feed: tables no index
+    /// serves are scanned once for the whole read. See `scanned`.
+    pub(crate) scan_tables: bool,
+    scans: HashMap<&'static str, Scan>,
+}
+impl Budget {
+    pub(super) fn scans_tables(&self) -> bool {
+        self.scan_tables
+    }
+}
+#[cfg(test)]
+impl Budget {
+    /// This budget with `scan_tables` set.
+    pub(crate) fn scanning(mut self) -> Self {
+        self.scan_tables = true;
+        self
+    }
+    /// Rows and text bytes charged so far.
+    pub(crate) fn spent(&self) -> (usize, usize) {
+        (self.rows, self.bytes)
+    }
+}
+
+/// One full scan of a table no index can serve, in rowid order: each row's
+/// text bytes and raw values. Rows are converted, checked and charged only
+/// when a lookup selects them, as the per-lookup scan they replace did.
+struct Scan {
+    names: Arc<[String]>,
+    rows: Vec<(i64, Vec<Raw>)>,
+}
+/// A stored value as SQLite returns it, text kept as bytes so that invalid
+/// text fails only the lookup that selects its row.
+enum Raw {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(Vec<u8>),
+    Blob(Vec<u8>),
+}
+impl Raw {
+    fn of(value: ValueRef<'_>) -> Self {
+        match value {
+            ValueRef::Null => Self::Null,
+            ValueRef::Integer(n) => Self::Integer(n),
+            ValueRef::Real(n) => Self::Real(n),
+            ValueRef::Text(t) => Self::Text(t.to_vec()),
+            ValueRef::Blob(b) => Self::Blob(b.to_vec()),
+        }
+    }
+    fn get(&self) -> ValueRef<'_> {
+        match self {
+            Self::Null => ValueRef::Null,
+            Self::Integer(n) => ValueRef::Integer(*n),
+            Self::Real(n) => ValueRef::Real(*n),
+            Self::Text(t) => ValueRef::Text(t),
+            Self::Blob(b) => ValueRef::Blob(b),
+        }
+    }
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -192,9 +252,12 @@ pub struct Part {
     pub artifact: Artifact,
     pub units: Vec<Unit>,
 }
+/// One stored row: the query's column names, shared by every row it
+/// returned, and each column's value in the same order.
 #[derive(Clone)]
 pub(super) struct Row(
-    BTreeMap<String, Value>,
+    Arc<[String]>,
+    Vec<Value>,
     &'static str,
     #[cfg(feature = "desktop_rebuild")] PartManifestMetadata,
 );
@@ -202,20 +265,23 @@ impl Row {
     pub(super) fn same_field(&self, other: &Self, key: &str) -> bool {
         #[cfg(feature = "desktop_rebuild")]
         match key {
-            "requirement" => return self.2.requirement == other.2.requirement,
-            "option_group_id" => return self.2.option_group_id == other.2.option_group_id,
+            "requirement" => return self.3.requirement == other.3.requirement,
+            "option_group_id" => return self.3.option_group_id == other.3.option_group_id,
             _ => {}
         }
         self.v(key) == other.v(key)
     }
 
     pub(super) fn v(&self, k: &str) -> &Value {
-        self.0.get(k).unwrap_or(&Value::Null)
+        self.0
+            .iter()
+            .position(|name| name == k)
+            .map_or(&Value::Null, |i| &self.1[i])
     }
     pub(super) fn s(&self, k: &str) -> Result<&str> {
         self.v(k).as_str().ok_or_else(|| {
             anyhow!(Integrity {
-                code: self.1,
+                code: self.2,
                 message: format!("Invalid stored text {k}")
             })
         })
@@ -226,7 +292,7 @@ impl Row {
             .filter(|n| n.unsigned_abs() <= 9_007_199_254_740_991)
             .ok_or_else(|| {
                 anyhow!(Integrity {
-                    code: self.1,
+                    code: self.2,
                     message: format!("Invalid stored number {k}")
                 })
             })
@@ -262,14 +328,8 @@ impl Row {
         }
     }
 }
-pub(super) fn rows(
-    tx: &Transaction<'_>,
-    table: &str,
-    condition: &str,
-    args: &[&dyn rusqlite::ToSql],
-    code: &'static str,
-    budget: &mut Budget,
-) -> Result<Vec<Row>> {
+/// Column names of `table`, read once per table per read.
+fn columns<'b>(tx: &Transaction<'_>, table: &str, budget: &'b mut Budget) -> Result<&'b [String]> {
     if !budget.columns.contains_key(table) {
         let mut metadata = tx.prepare(&format!("PRAGMA table_info({table})"))?;
         let columns = metadata
@@ -277,7 +337,11 @@ pub(super) fn rows(
             .collect::<rusqlite::Result<Vec<_>>>()?;
         budget.columns.insert(table.to_owned(), columns);
     }
-    let expression = budget.columns[table]
+    Ok(&budget.columns[table])
+}
+/// `SELECT *` plus, as the last column, each row's text bytes.
+fn select(columns: &[String], table: &str) -> String {
+    let expression = columns
         .iter()
         .map(|c| {
             #[cfg(feature = "desktop_rebuild")]
@@ -290,134 +354,272 @@ pub(super) fn rows(
         })
         .collect::<Vec<_>>()
         .join("+");
+    format!("SELECT *,({expression}) FROM {table}")
+}
+fn integrity_error(code: &'static str, message: String) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(Integrity { code, message }))
+}
+fn sql_error(error: rusqlite::Error) -> anyhow::Error {
+    match error {
+        rusqlite::Error::ToSqlConversionFailure(inner) => match inner.downcast::<Integrity>() {
+            Ok(integrity) => anyhow!(*integrity),
+            Err(inner) => anyhow!(rusqlite::Error::ToSqlConversionFailure(inner)),
+        },
+        error => anyhow!(error),
+    }
+}
+/// One stored row as `Row`, after the row text limit.
+fn convert<'a>(
+    names: &Arc<[String]>,
+    table: &str,
+    code: &'static str,
+    bytes: i64,
+    get: impl Fn(usize) -> rusqlite::Result<ValueRef<'a>>,
+) -> rusqlite::Result<Row> {
+    if bytes > 65536 {
+        return Err(integrity_error(
+            code,
+            "Accepted Plan stored row text is corrupt".into(),
+        ));
+    }
+    // Only the manifest columns below read the table name.
+    let _ = table;
+    let mut values = Vec::with_capacity(names.len());
+    #[cfg(feature = "desktop_rebuild")]
+    let mut manifest = PartManifestMetadata::default();
+    for (i, name) in names.iter().enumerate() {
+        #[cfg(feature = "desktop_rebuild")]
+        if matches!(table, "parts" | "plan_revision_parts" | "plan_draft_parts") {
+            let manifest_error = |error: anyhow::Error| -> rusqlite::Error {
+                integrity_error("manifest_text", error.to_string())
+            };
+            match name.as_str() {
+                "requirement" => {
+                    manifest.requirement = read_manifest_text(get(i)?)
+                        .map_err(manifest_error)?
+                        .map(ManifestText);
+                    values.push(Value::from(
+                        manifest.requirement.as_ref().and_then(|v| v.0.as_scalar()),
+                    ));
+                    continue;
+                }
+                "option_group_id" => {
+                    manifest.option_group_id = read_manifest_text(get(i)?)
+                        .map_err(manifest_error)?
+                        .map(OptionGroupId);
+                    values.push(Value::from(
+                        manifest
+                            .option_group_id
+                            .as_ref()
+                            .and_then(|v| v.0.as_scalar()),
+                    ));
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        values.push(match get(i)? {
+            ValueRef::Null => Value::Null,
+            ValueRef::Integer(v) => json!(v),
+            ValueRef::Real(v) => json!(v),
+            ValueRef::Text(v) => Value::String(String::from_utf8(v.to_vec()).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    i,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?),
+            ValueRef::Blob(_) => {
+                return Err(rusqlite::Error::InvalidColumnType(
+                    i,
+                    name.clone(),
+                    rusqlite::types::Type::Blob,
+                ));
+            }
+        });
+    }
+    #[cfg(feature = "desktop_rebuild")]
+    {
+        manifest.manifest_source = names
+            .iter()
+            .position(|name| name == "manifest_source")
+            .and_then(|i| values[i].as_str())
+            .map(str::to_owned);
+    }
+    Ok(Row(
+        names.clone(),
+        values,
+        code,
+        #[cfg(feature = "desktop_rebuild")]
+        manifest,
+    ))
+}
+pub(super) fn rows(
+    tx: &Transaction<'_>,
+    table: &str,
+    condition: &str,
+    args: &[&dyn rusqlite::ToSql],
+    code: &'static str,
+    budget: &mut Budget,
+) -> Result<Vec<Row>> {
+    let select = select(columns(tx, table, budget)?, table);
     // One scan: the last column is the row's text bytes. Each row is checked
     // against the text limit before it is read and charged to the budget
     // right after, so a corrupt or oversized table fails as it did when a
     // separate aggregate query checked it first.
-    let mut stmt = tx.prepare_cached(&format!(
-        "SELECT *,({expression}) FROM {table} WHERE {condition}"
-    ))?;
-    let mut names = stmt
-        .column_names()
-        .map(|v| v.to_string())
-        .collect::<Vec<_>>();
+    let mut stmt = tx.prepare_cached(&format!("{select} WHERE {condition}"))?;
+    let mut names = stmt.column_names().map(str::to_owned).collect::<Vec<_>>();
     let text_bytes = names.len() - 1;
     names.truncate(text_bytes);
+    let names: Arc<[String]> = names.into();
     // A read that has already spent its budget fails here even when this
     // call finds no rows.
     charge(budget, 0, 0, code)?;
     let result = stmt
         .query_map(args, |r| {
             let bytes: i64 = r.get(text_bytes)?;
-            if bytes > 65536 {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    Integrity {
-                        code,
-                        message: "Accepted Plan stored row text is corrupt".into(),
-                    },
-                )));
-            }
-            let mut values = BTreeMap::new();
-            #[cfg(feature = "desktop_rebuild")]
-            let mut manifest = PartManifestMetadata::default();
-            for (i, name) in names.iter().enumerate() {
-                #[cfg(feature = "desktop_rebuild")]
-                if matches!(table, "parts" | "plan_revision_parts" | "plan_draft_parts") {
-                    match name.as_str() {
-                        "requirement" => {
-                            manifest.requirement = read_manifest_text(r.get_ref(i)?)
-                                .map_err(|error| {
-                                    rusqlite::Error::ToSqlConversionFailure(Box::new(Integrity {
-                                        code: "manifest_text",
-                                        message: error.to_string(),
-                                    }))
-                                })?
-                                .map(ManifestText);
-                            values.insert(
-                                name.clone(),
-                                Value::from(
-                                    manifest.requirement.as_ref().and_then(|v| v.0.as_scalar()),
-                                ),
-                            );
-                            continue;
-                        }
-                        "option_group_id" => {
-                            manifest.option_group_id = read_manifest_text(r.get_ref(i)?)
-                                .map_err(|error| {
-                                    rusqlite::Error::ToSqlConversionFailure(Box::new(Integrity {
-                                        code: "manifest_text",
-                                        message: error.to_string(),
-                                    }))
-                                })?
-                                .map(OptionGroupId);
-                            values.insert(
-                                name.clone(),
-                                Value::from(
-                                    manifest
-                                        .option_group_id
-                                        .as_ref()
-                                        .and_then(|v| v.0.as_scalar()),
-                                ),
-                            );
-                            continue;
-                        }
-                        _ => {}
-                    }
-                }
-
-                let value = match r.get_ref(i)? {
-                    ValueRef::Null => Value::Null,
-                    ValueRef::Integer(v) => json!(v),
-                    ValueRef::Real(v) => json!(v),
-                    ValueRef::Text(v) => {
-                        Value::String(String::from_utf8(v.to_vec()).map_err(|e| {
-                            rusqlite::Error::FromSqlConversionFailure(
-                                i,
-                                rusqlite::types::Type::Text,
-                                Box::new(e),
-                            )
-                        })?)
-                    }
-                    ValueRef::Blob(_) => {
-                        return Err(rusqlite::Error::InvalidColumnType(
-                            i,
-                            name.clone(),
-                            rusqlite::types::Type::Blob,
-                        ));
-                    }
-                };
-                values.insert(name.clone(), value);
-            }
-            #[cfg(feature = "desktop_rebuild")]
-            {
-                manifest.manifest_source = values
-                    .get("manifest_source")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-            }
-            let row = Row(
-                values,
-                code,
-                #[cfg(feature = "desktop_rebuild")]
-                manifest,
-            );
-            Ok((bytes, row))
+            Ok((
+                bytes,
+                convert(&names, table, code, bytes, |i| r.get_ref(i))?,
+            ))
         })?
         .map(|found| {
-            let (bytes, row) = found.map_err(|error| match error {
-                rusqlite::Error::ToSqlConversionFailure(inner) => {
-                    match inner.downcast::<Integrity>() {
-                        Ok(integrity) => anyhow!(*integrity),
-                        Err(inner) => anyhow!(rusqlite::Error::ToSqlConversionFailure(inner)),
-                    }
-                }
-                error => anyhow!(error),
-            })?;
+            let (bytes, row) = found.map_err(sql_error)?;
             charge(budget, 1, bytes as usize, code)?;
             Ok(row)
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(result)
+}
+/// The whole of `table` in rowid order, scanned once per read.
+fn load(tx: &Transaction<'_>, table: &'static str, budget: &mut Budget) -> Result<()> {
+    if budget.scans.contains_key(table) {
+        return Ok(());
+    }
+    let select = select(columns(tx, table, budget)?, table);
+    let mut stmt = tx.prepare(&format!("{select} ORDER BY rowid"))?;
+    let mut names = stmt.column_names().map(str::to_owned).collect::<Vec<_>>();
+    let text_bytes = names.len() - 1;
+    names.truncate(text_bytes);
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(text_bytes)?,
+                (0..text_bytes)
+                    .map(|i| r.get_ref(i).map(Raw::of))
+                    .collect::<rusqlite::Result<Vec<_>>>()?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    budget.scans.insert(
+        table,
+        Scan {
+            names: names.into(),
+            rows,
+        },
+    );
+    Ok(())
+}
+/// The rows of `table` whose `column` holds one of `keys`, in rowid order,
+/// as `rows` with `column=?` or `column IN (..)` returns them when no index
+/// serves that column: each selected row is checked, converted and charged
+/// in the same order. With `Budget::scan_tables` set the table is scanned
+/// once per read, so a read of many Builds pays for one scan instead of one
+/// per Build. Otherwise this is `rows` with `column=?1`.
+pub(super) fn scanned(
+    tx: &Transaction<'_>,
+    table: &'static str,
+    column: &str,
+    keys: &HashSet<Key>,
+    code: &'static str,
+    budget: &mut Budget,
+) -> Result<Vec<Row>> {
+    if !budget.scan_tables {
+        let key = match keys.iter().collect::<Vec<_>>()[..] {
+            [Key::Integer(key)] => *key,
+            _ => return Err(anyhow!("Unscanned lookups take one integer key")),
+        };
+        return rows(tx, table, &format!("{column}=?1"), &[&key], code, budget);
+    }
+    load(tx, table, budget)?;
+    charge(budget, 0, 0, code)?;
+    let scan = budget
+        .scans
+        .remove(table)
+        .ok_or_else(|| anyhow!("Table scan is missing"))?;
+    let found = select_rows(&scan, table, column, keys, code, budget);
+    budget.scans.insert(table, scan);
+    found
+}
+fn select_rows(
+    scan: &Scan,
+    table: &str,
+    column: &str,
+    keys: &HashSet<Key>,
+    code: &'static str,
+    budget: &mut Budget,
+) -> Result<Vec<Row>> {
+    let index = scan.names.iter().position(|name| name == column);
+    let mut found = Vec::new();
+    for (bytes, values) in &scan.rows {
+        if !index
+            .and_then(|i| Key::of(&values[i]))
+            .is_some_and(|k| keys.contains(&k))
+        {
+            continue;
+        }
+        let row = convert(&scan.names, table, code, *bytes, |i| Ok(values[i].get()))
+            .map_err(sql_error)?;
+        charge(budget, 1, *bytes as usize, code)?;
+        found.push(row);
+    }
+    Ok(found)
+}
+/// A stored value as SQL equality compares it: integers, text and blobs.
+/// NULL and reals match no key the reads look up.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum Key {
+    Integer(i64),
+    Text(Vec<u8>),
+    Blob(Vec<u8>),
+}
+impl Key {
+    fn of(value: &Raw) -> Option<Self> {
+        match value {
+            Raw::Integer(n) => Some(Self::Integer(*n)),
+            Raw::Text(t) => Some(Self::Text(t.clone())),
+            Raw::Blob(b) => Some(Self::Blob(b.clone())),
+            Raw::Null | Raw::Real(_) => None,
+        }
+    }
+}
+/// The `key_column` values of the `table` rows whose `column` holds one of
+/// `keys`, as a `SELECT key_column FROM table WHERE column IN (..)` subquery
+/// returns them. A subquery's rows are not charged.
+pub(super) fn scanned_keys(
+    tx: &Transaction<'_>,
+    table: &'static str,
+    column: &str,
+    keys: &HashSet<Key>,
+    key_column: &str,
+    budget: &mut Budget,
+) -> Result<HashSet<Key>> {
+    load(tx, table, budget)?;
+    let Some(scan) = budget.scans.get(table) else {
+        return Ok(HashSet::new());
+    };
+    let (Some(at), Some(out)) = (
+        scan.names.iter().position(|name| name == column),
+        scan.names.iter().position(|name| name == key_column),
+    ) else {
+        return Ok(HashSet::new());
+    };
+    Ok(scan
+        .rows
+        .iter()
+        .filter(|(_, values)| Key::of(&values[at]).is_some_and(|k| keys.contains(&k)))
+        .filter_map(|(_, values)| Key::of(&values[out]))
+        .collect())
 }
 /// Adds rows and text bytes to the read's budget and fails once it is spent.
 #[cfg(feature = "desktop_rebuild")]
@@ -644,7 +846,7 @@ fn canonical_part(r: &Row) -> Result<String> {
             },
         );
     }
-    let part = DraftPart::new(Value::Object(scalar), r.2.clone());
+    let part = DraftPart::new(Value::Object(scalar), r.3.clone());
     String::from_utf8(part.json_fields(&fields, false)).map_err(Into::into)
 }
 pub(super) fn verified_revision_parts(
@@ -1129,7 +1331,7 @@ pub(crate) fn read(
             option_group_id: r.os("option_group_id")?,
             manifest_source: r.os("manifest_source")?,
             #[cfg(feature = "desktop_rebuild")]
-            manifest: r.2.clone(),
+            manifest: r.3.clone(),
             artifact,
             units: Vec::new(),
         });
@@ -1150,11 +1352,12 @@ pub(crate) fn read(
         "required_unit_map",
         b,
     )?;
-    let created = rows(
+    // No index leads with `created_in_revision_id`: one scan per read.
+    let created = scanned(
         tx,
         "required_units",
-        "created_in_revision_id=?1",
-        &[&revision_id],
+        "created_in_revision_id",
+        &HashSet::from([Key::Integer(revision_id)]),
         "required_unit_map",
         b,
     )?;

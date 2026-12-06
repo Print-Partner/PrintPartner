@@ -1,6 +1,6 @@
 use super::{
     AcceptedRead,
-    graph::{Budget, Row, check, one, owned, required, rows, sha},
+    graph::{Budget, Key, Row, check, one, owned, required, rows, scanned, scanned_keys, sha},
     views,
     workflow::{
         self, Accepted, Build, Checkoff, Facts, PlateState, Production, Sources, Stock, Working,
@@ -976,25 +976,40 @@ pub(super) fn capture(
         )?;
     }
     let mut units = Vec::new();
-    let unit_rows = rows(
+    // No index leads with `profile_id` or `required_unit_token`: both tables
+    // are scanned once per read, not once per Build.
+    let build = HashSet::from([Key::Integer(id)]);
+    let unit_rows = scanned(
         tx,
         "required_units",
-        "profile_id=?1",
-        &[&id],
+        "profile_id",
+        &build,
         "required_unit_map",
         b,
     )?;
-    // Every revision row naming one of this Build's units, in one scan:
-    // `required_unit_token` has no index of its own.
+    // Every revision row naming one of this Build's units.
+    let member_rows = if b.scans_tables() {
+        let tokens = scanned_keys(tx, "required_units", "profile_id", &build, "token", b)?;
+        scanned(
+            tx,
+            "plan_revision_required_units",
+            "required_unit_token",
+            &tokens,
+            "required_unit_map",
+            b,
+        )?
+    } else {
+        rows(
+            tx,
+            "plan_revision_required_units",
+            "required_unit_token IN (SELECT token FROM required_units WHERE profile_id=?1)",
+            &[&id],
+            "required_unit_map",
+            b,
+        )?
+    };
     let mut memberships: HashMap<String, Vec<Row>> = HashMap::new();
-    for m in rows(
-        tx,
-        "plan_revision_required_units",
-        "required_unit_token IN (SELECT token FROM required_units WHERE profile_id=?1)",
-        &[&id],
-        "required_unit_map",
-        b,
-    )? {
+    for m in member_rows {
         memberships
             .entry(m.s("required_unit_token")?.to_owned())
             .or_default()
@@ -1459,6 +1474,175 @@ mod tests {
         drop(tx);
         drop(connection);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// GRE-1367: the Accepted Plan and Build context each Build reads to, and
+    /// the rows and bytes the read charges, pinned from main at 2ae54a5d.
+    mod read_parity {
+        use crate::read_model::{context, graph};
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+
+        /// Every Build of `tenant` read in id order through one budget, as the
+        /// task feed reads them.
+        fn read_all(
+            (database, repo, tenant, mutation): (&[u8], &str, &str, &str),
+            mut budget: graph::Budget,
+        ) -> String {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(root.path().join(repo)).unwrap();
+            let path = root.path().join("print-partner.db");
+            std::fs::write(&path, database).unwrap();
+            // Migrated as a real installation is before any read.
+            crate::WriterOwner::open(root.path(), crate::Limits::default())
+                .unwrap()
+                .0
+                .shutdown()
+                .unwrap();
+            let mut connection = rusqlite::Connection::open(path).unwrap();
+            let tx = connection.transaction().unwrap();
+            if !mutation.is_empty() {
+                let drops: String = tx
+                .query_row(
+                    "SELECT coalesce(group_concat('DROP TRIGGER \"' || name || '\";', ''),'') FROM sqlite_master WHERE type='trigger'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+                tx.execute_batch(&format!("{drops}{mutation}")).unwrap();
+            }
+            let ids = tx
+                .prepare("SELECT id FROM build_profiles ORDER BY id")
+                .unwrap()
+                .query_map([], |r| r.get::<_, i64>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            let repos = root.path().join("repos");
+            let mut out = String::new();
+            for id in ids {
+                let accepted =
+                    crate::read_model::accepted_read(&tx, tenant, id, &repos, &mut budget);
+                let accepted = match accepted {
+                    Ok(accepted) => accepted,
+                    Err(error) => {
+                        writeln!(out, "{id} accepted error {error:#}").unwrap();
+                        continue;
+                    }
+                };
+                let captured = context::capture(&tx, tenant, id, &accepted, &mut budget);
+                writeln!(
+                    out,
+                    "{id} {} {} {:?}",
+                    serde_json::to_string(&accepted).unwrap(),
+                    match captured {
+                        Ok(captured) => serde_json::to_string(&captured).unwrap(),
+                        Err(error) => format!("error {error:#}"),
+                    },
+                    budget.spent(),
+                )
+                .unwrap();
+            }
+            // The scratch directory's path differs per run.
+            let canonical = root.path().canonicalize().unwrap();
+            out.replace(&canonical.to_string_lossy().into_owned(), "<root>")
+                .replace(&root.path().to_string_lossy().into_owned(), "<root>")
+        }
+
+        fn digest(text: &str) -> String {
+            hex::encode(Sha256::digest(text.as_bytes()))
+        }
+
+        const PLAN: &[u8] = include_bytes!("../../tests/fixtures/accepted-plan-node.db");
+        const PLATE: &[u8] = include_bytes!("../../tests/fixtures/accepted-plate-node.db");
+        const UNITS: &[u8] = include_bytes!("../../tests/fixtures/required-units/unchanged.db");
+        const ACCEPTED: &str = "repos/1/revisions/accepted";
+        const FIXTURE: &str = "repos/1/revisions/fixture";
+
+        /// Fixtures, some corrupted past their triggers, and each one's digest.
+        #[allow(clippy::type_complexity)]
+        const CASES: [(&str, (&[u8], &str, &str, &str), &str); 9] = [
+            (
+                "plan",
+                (PLAN, ACCEPTED, "default", ""),
+                "d4233648ee633dd5857bb1ceab0e7b834304b0b1db514ba3618392b6aa07151e",
+            ),
+            (
+                "plate",
+                (PLATE, ACCEPTED, "default", ""),
+                "30518a1286f135f6ec421fc547d8d6c2434a61989725050fc4b73597a12e22c4",
+            ),
+            (
+                "units",
+                (UNITS, FIXTURE, "default", ""),
+                "548cf1909b54aff3c2c748e46715e5bb01279d6542fc4017cd50de84f67dca3a",
+            ),
+            (
+                "foreign",
+                (UNITS, FIXTURE, "foreign", ""),
+                "f6ac3a44200afae2bae754283ebd0571cfb71d28415edfd6f1e5cdeb83310709",
+            ),
+            (
+                "foreign mapping",
+                (
+                    UNITS,
+                    FIXTURE,
+                    "default",
+                    "UPDATE plan_revision_required_units SET tenant_id='foreign' WHERE rowid=(SELECT min(rowid) FROM plan_revision_required_units);",
+                ),
+                "2f7711b89cbed8bc5cc15a079c1336b207c9b27b2ac936b86f409c80c8c1acff",
+            ),
+            (
+                "foreign part",
+                (
+                    UNITS,
+                    FIXTURE,
+                    "default",
+                    "UPDATE parts SET tenant_id='foreign' WHERE rowid=(SELECT min(rowid) FROM parts);",
+                ),
+                "a42fba1aba8667dcea148eb6c2bf7d2b6bcea0ce6edbdb54a5a74d8978311209",
+            ),
+            (
+                "oversized unit",
+                (
+                    UNITS,
+                    FIXTURE,
+                    "default",
+                    "UPDATE required_units SET created_at=hex(zeroblob(40000)) WHERE rowid=(SELECT max(rowid) FROM required_units);",
+                ),
+                "cd3f8681d3ab89442a9e325e61fee12ab15867f72c62dd2f760d174d12a53277",
+            ),
+            (
+                "foreign plate unit",
+                (
+                    PLATE,
+                    ACCEPTED,
+                    "default",
+                    "UPDATE accepted_plate_units SET tenant_id='foreign' WHERE rowid=(SELECT min(rowid) FROM accepted_plate_units);",
+                ),
+                "b12fd46c464b9092585d40bacec6db617d0893a7d071cd66ea122d78d21f1a07",
+            ),
+            (
+                "foreign revision",
+                (
+                    PLATE,
+                    ACCEPTED,
+                    "default",
+                    "INSERT INTO plan_revisions SELECT 2,'foreign',profile_id,2,id,input_set_id,provenance_kind,digest_format,snapshot_digest,created_by,accepted_by,created_at,accepted_at FROM plan_revisions WHERE id=1;",
+                ),
+                "d3235b2dc6a20d2a38b2521a76614ccf25eb1db1e0cc30db1b786c77f38ff524",
+            ),
+        ];
+
+        #[test]
+        fn read_model_build_reads_match_main() {
+            for (name, case, expected) in CASES {
+                let text = read_all(case, graph::Budget::default());
+                assert_eq!(digest(&text), expected, "{name}: {text}");
+                let text = read_all(case, graph::Budget::default().scanning());
+                assert_eq!(digest(&text), expected, "{name}, one scan per read: {text}");
+            }
+        }
     }
 }
 

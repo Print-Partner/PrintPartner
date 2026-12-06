@@ -4,7 +4,7 @@ use super::super::yaml::{Document, Node};
 use super::*;
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
-fn yaml(bytes: &[u8]) -> Option<Value> {
+pub(crate) fn parse_yaml_value(bytes: &[u8]) -> Option<Value> {
     let flag = AtomicBool::new(false);
     let mut budget = PreparationBudget::new(&flag, Default::default()).ok()?;
     let doc = Document::parse(bytes, &mut budget).ok()?;
@@ -18,7 +18,19 @@ fn yaml(bytes: &[u8]) -> Option<Value> {
         Ok(match doc.node(id, budget)? {
             Node::Null => Value::Null,
             Node::Bool(b) => json!(b),
-            Node::Number(n) => json!(n),
+            Node::Number(n) => {
+                if n.is_finite()
+                    && n.fract() == 0.0
+                    && *n >= (i64::MIN as f64)
+                    && *n <= (i64::MAX as f64)
+                {
+                    let integer = *n as i64;
+                    if (integer as f64) == *n {
+                        return Ok(json!(integer));
+                    }
+                }
+                json!(n)
+            }
             Node::String(s) => json!(String::from_utf16_lossy(s.units())),
             Node::Sequence(ids) => Value::Array(
                 ids.iter()
@@ -36,7 +48,7 @@ fn yaml(bytes: &[u8]) -> Option<Value> {
                     })
                     .collect::<ReadResult<_>>()?,
             ),
-            Node::Alias(_) => unreachable!(),
+            Node::Alias(_) => return Err(super::super::observation::ReadFailure::InvalidDocument),
         })
     }
     value(&doc, doc.root, 0, &mut budget).ok()
@@ -55,16 +67,19 @@ fn read(path: &Path) -> Option<Value> {
     if path.extension().is_some_and(|s| s == "json") {
         serde_json::from_slice(&bytes).ok()
     } else {
-        yaml(&bytes)
+        parse_yaml_value(&bytes)
     }
 }
-pub(crate) fn load(data: &Path) -> Value {
-    let shipped_catalog = yaml(include_bytes!(
+fn shipped_catalog() -> Value {
+    parse_yaml_value(include_bytes!(
         // ast-grep-ignore: no-writer-family-literal -- Read-only addon evidence; no catalog or domain-pack writes.
-        "../../../../../../web/apps/server/src/data/kit-catalog.yaml"
+        "../../../data/kit-catalog.yaml"
     ))
-    .unwrap_or_default();
-    let catalog = [
+    .unwrap_or_default()
+}
+
+fn installed_catalog(data: &Path) -> Option<Value> {
+    [
         // ast-grep-ignore: no-writer-family-literal -- Read-only addon evidence; no catalog or domain-pack writes.
         "kit-catalog.json",
         // ast-grep-ignore: no-writer-family-literal -- Read-only addon evidence; no catalog or domain-pack writes.
@@ -76,7 +91,18 @@ pub(crate) fn load(data: &Path) -> Value {
     ]
     .iter()
     .find_map(|p| read(&data.join(p)).filter(Value::is_object))
-    .unwrap_or_else(|| shipped_catalog.clone());
+}
+
+const SHIPPED_MERGE_CONFLICTS: &[u8] = include_bytes!(
+    // ast-grep-ignore: no-writer-family-literal -- Read-only addon evidence; no catalog or domain-pack writes.
+    "../../../data/assistant-domain/_global/merge_conflicts.yaml"
+);
+
+pub(crate) fn load_with_catalog(data: &Path, catalog_override: Option<Value>) -> Value {
+    let shipped_catalog = shipped_catalog();
+    let catalog = catalog_override
+        .or_else(|| installed_catalog(data))
+        .unwrap_or_else(|| shipped_catalog.clone());
     // ast-grep-ignore: no-writer-family-literal -- Read-only addon evidence; no catalog or domain-pack writes.
     let root = data.join("assistant-domain");
     let sources: Vec<_> = fs::read_dir(root.join("sources"))
@@ -86,7 +112,7 @@ pub(crate) fn load(data: &Path) -> Value {
         .filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|d| read(&d.path().join("compatibility.yaml")))
         .collect();
-    // ast-grep-ignore: no-writer-family-literal -- Read-only addon evidence; no catalog or domain-pack writes.
-    let conflicts=read(&root.join("_global/merge_conflicts.yaml")).unwrap_or_else(||yaml(include_bytes!("../../../../../../web/apps/server/src/data/assistant-domain/_global/merge_conflicts.yaml")).unwrap_or_default());
+    let conflicts = read(&root.join("_global/merge_conflicts.yaml"))
+        .unwrap_or_else(|| parse_yaml_value(SHIPPED_MERGE_CONFLICTS).unwrap_or_default());
     json!({"catalog":catalog,"default_catalog":shipped_catalog,"sources":sources,"merge_conflicts":conflicts})
 }

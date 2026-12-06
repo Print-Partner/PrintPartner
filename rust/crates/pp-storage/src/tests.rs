@@ -1870,13 +1870,9 @@ fn ticket_t_7_migrations_preserves_refused_inputs() {
         &refused_wal_input("30"),
         "Incompatible storage: cannot upgrade database schema version 30 (this release opens schema 31 to",
     );
-    let newer = if cfg!(feature = "desktop_rebuild") {
-        "51"
-    } else {
-        "40"
-    };
+    let newer = (schema::CURRENT_VERSION + 1).to_string();
     assert_refused(
-        &refused_wal_input(newer),
+        &refused_wal_input(&newer),
         &format!("newer than supported version {}", schema::CURRENT_VERSION),
     );
     assert_refused(
@@ -2518,7 +2514,20 @@ fn build_historical_database(
 
 fn upload_columns() -> Vec<(&'static str, &'static str, &'static str)> {
     #[cfg(feature = "desktop_rebuild")]
-    return crate::uploads::added_columns().unwrap();
+    return crate::uploads::added_columns()
+        .unwrap()
+        .into_iter()
+        .chain(
+            include_str!("auth/sessions56.sql")
+                .lines()
+                .filter_map(|line| line.strip_prefix("ALTER TABLE sessions ADD COLUMN "))
+                .map(|definition| {
+                    let definition = definition.trim_end_matches(';');
+                    let column = definition.split_whitespace().next().unwrap();
+                    ("sessions", column, definition)
+                }),
+        )
+        .collect();
     #[cfg(not(feature = "desktop_rebuild"))]
     Vec::new()
 }
@@ -3146,6 +3155,20 @@ fn omit_source_schema(graph: &mut SchemaGraph) {
                     || name == "print_link_grams"
                     || name == "sqlite_autoindex_print_link_grams_1"
                     || name == "build_experiments"
+                    || name == "pending_actions"
+                    || name == "pending_actions_open"
+                    || name == "sqlite_autoindex_pending_actions_1"
+                    || name == "plan_revision_spoolman_colors"
+                    || name.starts_with("trg_plan_revision_spoolman_colors_")
+                    || name.starts_with("notification_")
+                    || name.starts_with("sqlite_autoindex_notification_")
+                    || name == "kit_catalogs"
+                    || name == "sqlite_autoindex_kit_catalogs_1"
+                    || name == "path_hints"
+                    || name == "sqlite_autoindex_path_hints_1"
+                    || name.starts_with("pairing_")
+                    || name == "sqlite_autoindex_pairing_codes_1"
+                    || name == "sessions_device_created"
                     || name == "spoolman_deductions"
                     || name == "spoolman_deductions_burst"
                     || name == "spoolman_deductions_link"

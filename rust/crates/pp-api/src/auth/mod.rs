@@ -2,14 +2,18 @@
 pub(crate) mod contract;
 mod http;
 mod mail;
+mod pairing;
 mod provider;
 mod wire;
 pub use http::{AuthBackend, AuthHttpConfig, CookieTransport, auth_router};
 pub use mail::{Delivery, ResetMailer, SmtpConfig, SmtpSecurity};
+#[cfg(feature = "codegen")]
+pub(crate) use pairing::{DeviceList, DeviceRevoked, PairedDevice, PairingCode, RedeemPairingCode};
 pub use provider::{OAuthCredentials, ProviderClient};
 #[cfg(feature = "codegen")]
 pub(crate) use wire::{
-    AuthStatus, CurrentUser, Health, RegisterRequest, SignInRequest, SignedIn, SignedOut,
+    AuthStatus, CurrentUser, Health, RedeemPasswordReset, RegisterRequest, RequestPasswordReset,
+    ResetRequested, SignInRequest, SignedIn, SignedOut,
 };
 #[cfg(all(test, feature = "desktop_rebuild"))]
 pub(crate) use {provider::network, wire::Failure};

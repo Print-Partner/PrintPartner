@@ -4,7 +4,7 @@
  * Connects an in-memory MCP client to the REAL product MCP server
  * (createProductMcpServer — the same server behind stdio and /api/v1/mcp),
  * calls tools/list, and writes each tool's name and input schema to
- * fixtures/mcp/tools-inventory.json. Descriptions are left out so wording
+ * repo-root fixtures/mcp/tools-inventory.json. Descriptions are left out so wording
  * edits do not churn the golden; names and argument shapes are the contract.
  *
  * tools/list touches no deps, so the repo/jobs/config stubs are never read.
@@ -27,7 +27,7 @@ import { createProductMcpServer } from "../src/mcp/product-mcp.js";
 
 const DEFAULT_OUT = resolve(
   dirname(fileURLToPath(import.meta.url)),
-  "../fixtures/mcp/tools-inventory.json",
+  "../../../../fixtures/mcp/tools-inventory.json",
 );
 
 /** Recursively sort object keys so the golden is stable across key-order churn. */

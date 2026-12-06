@@ -423,19 +423,21 @@ impl SendTargets for QueueTargets {
         if !sliced(item["filename"].as_str().unwrap_or_default()) {
             return refused(StatusCode::BAD_REQUEST, NOT_SLICED);
         }
+        let printer = item["printer_id"].as_str().unwrap_or_default();
+        let host = check_host(&self.settings, printer);
+        if let HostCheck::Unsupported(kind) = &host {
+            return refused(
+                StatusCode::BAD_REQUEST,
+                &format!("Upload is not supported for {kind}"),
+            );
+        }
         let path = Path::new(item["artifact_path"].as_str().unwrap_or_default());
         match staged(&self.exports, path) {
             Ok(_) => {}
             Err(MISSING_ARTIFACT) => return Prepared::Missing,
             Err(reason) => return refused(StatusCode::BAD_REQUEST, reason),
         }
-        let printer = item["printer_id"].as_str().unwrap_or_default();
-        let texts = [
-            "Printer is not linked to a host",
-            "Linked host not found",
-            "Upload is not supported for",
-        ];
-        let (kind, id) = match readable(&self.settings, printer, texts) {
+        let (kind, id) = match prepared_host(host) {
             Ok(host) => host,
             Err((status, detail)) => return Prepared::Refused { status, detail },
         };
@@ -495,40 +497,81 @@ impl SendTargets for QueueTargets {
     }
 }
 
-/// The type and id of `printer`'s linked host when it is a
-/// [`Host::Read`](crate::printer_host::Host::Read) host, or the refusal,
-/// worded with `texts`: not linked, host missing, and the prefix before the
-/// host type that is not read.
-fn readable(
-    settings: &SettingsClient,
-    printer: &str,
-    texts: [&str; 3],
-) -> Result<(String, String), (StatusCode, String)> {
+/// How `printer`'s linked host resolves for queue admission and dispatch.
+enum HostCheck {
+    Read { kind: String, id: String },
+    Unsupported(String),
+    NotFound,
+    NotLinked,
+    NotAvailable,
+    SettingsUnavailable,
+}
+
+fn check_host(settings: &SettingsClient, printer: &str) -> HostCheck {
     let integration = match printer_hosts::printer_link(settings, READER_WAIT, printer) {
         Ok(PrinterLink::Linked(integration)) => integration,
-        Ok(PrinterLink::PrinterNotFound) => {
-            return Err((StatusCode::NOT_FOUND, "Fleet printer not found".into()));
-        }
-        Ok(PrinterLink::NotLinked) => return Err((StatusCode::BAD_REQUEST, texts[0].into())),
-        Ok(PrinterLink::NotAvailable) => return Err((StatusCode::BAD_REQUEST, texts[1].into())),
-        Err(_) => return Err((StatusCode::SERVICE_UNAVAILABLE, SETTINGS_UNAVAILABLE.into())),
+        Ok(PrinterLink::PrinterNotFound) => return HostCheck::NotFound,
+        Ok(PrinterLink::NotLinked) => return HostCheck::NotLinked,
+        Ok(PrinterLink::NotAvailable) => return HostCheck::NotAvailable,
+        Err(_) => return HostCheck::SettingsUnavailable,
     };
     let (kind, id) = (integration.kind.clone(), integration.id.clone());
     match crate::printer_host::host(integration) {
-        Some(crate::printer_host::Host::Read(_)) => Ok((kind, id)),
-        _ => Err((StatusCode::BAD_REQUEST, format!("{} {kind}", texts[2]))),
+        Some(crate::printer_host::Host::Read(_)) => HostCheck::Read { kind, id },
+        _ => HostCheck::Unsupported(kind),
+    }
+}
+
+fn prepared_host(host: HostCheck) -> Result<(String, String), (StatusCode, String)> {
+    match host {
+        HostCheck::Read { kind, id } => Ok((kind, id)),
+        HostCheck::Unsupported(kind) => Err((
+            StatusCode::BAD_REQUEST,
+            format!("Upload is not supported for {kind}"),
+        )),
+        HostCheck::NotFound => Err((StatusCode::NOT_FOUND, "Fleet printer not found".into())),
+        HostCheck::NotLinked => Err((
+            StatusCode::BAD_REQUEST,
+            "Printer is not linked to a host".into(),
+        )),
+        HostCheck::NotAvailable => Err((StatusCode::BAD_REQUEST, "Linked host not found".into())),
+        HostCheck::SettingsUnavailable => {
+            Err((StatusCode::SERVICE_UNAVAILABLE, SETTINGS_UNAVAILABLE.into()))
+        }
     }
 }
 
 /// Add to queue's printer check, in Node's words: a fleet printer linked to
 /// a host the send worker can upload to. The answer is the host's name.
 fn queue_host(settings: &SettingsClient, printer: &str) -> Result<String, (StatusCode, String)> {
-    let texts = [
-        "Printer is not linked to a host. Link a Moonraker or PrusaLink host in Settings.",
-        "Linked printer host was not found",
-        "Queue is not supported for",
-    ];
-    readable(settings, printer, texts)?;
+    match check_host(settings, printer) {
+        HostCheck::Read { .. } => {}
+        HostCheck::Unsupported(kind) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("Queue is not supported for {kind}"),
+            ));
+        }
+        HostCheck::NotFound => {
+            return Err((StatusCode::NOT_FOUND, "Fleet printer not found".into()));
+        }
+        HostCheck::NotLinked => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Printer is not linked to a host. Link a Moonraker or PrusaLink host in Settings."
+                    .into(),
+            ));
+        }
+        HostCheck::NotAvailable => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Linked printer host was not found".into(),
+            ));
+        }
+        HostCheck::SettingsUnavailable => {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, SETTINGS_UNAVAILABLE.into()));
+        }
+    }
     printer_hosts::send_labels(settings, READER_WAIT, printer)
         .map(|labels| labels.host_name.unwrap_or_default())
         .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, SETTINGS_UNAVAILABLE.into()))

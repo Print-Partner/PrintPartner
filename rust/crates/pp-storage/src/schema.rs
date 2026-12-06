@@ -12,7 +12,7 @@ pub use working_copy::InsufficientSpace;
 pub(crate) use working_copy::sweep as sweep_preflight_leftovers;
 
 #[cfg(feature = "desktop_rebuild")]
-pub(crate) const CURRENT_VERSION: u64 = 50;
+pub(crate) const CURRENT_VERSION: u64 = 56;
 /// The newest step that writes its own `pre-schema{N}.db` copy. Every step
 /// from 38 does.
 ///
@@ -23,7 +23,7 @@ pub(crate) const CURRENT_VERSION: u64 = 50;
 /// whose run left `pre-schema38.db` to `pre-schema41.db` and no marker, so an
 /// open from 41 without a marker skips retention.
 #[cfg(feature = "desktop_rebuild")]
-pub(crate) const LAST_COPIED_STEP: u64 = 50;
+pub(crate) const LAST_COPIED_STEP: u64 = 56;
 #[cfg(feature = "desktop_rebuild")]
 const _: () = assert!(CURRENT_VERSION == LAST_COPIED_STEP);
 /// The last step a release without the run marker installs. Its interrupted
@@ -36,6 +36,8 @@ pub(crate) const DRAFT_HEADER_STEP: u64 = 43;
 /// The step that installs the Build header Accept saved before it replaced it.
 #[cfg(feature = "desktop_rebuild")]
 pub(crate) const SNAPSHOT_HEADER_STEP: u64 = 45;
+#[cfg(feature = "desktop_rebuild")]
+const REVISION_SPOOLMAN_COLOR_STEP: u64 = 52;
 #[cfg(not(feature = "desktop_rebuild"))]
 pub(crate) const CURRENT_VERSION: u64 = 35;
 
@@ -189,7 +191,9 @@ pub(crate) fn preflight(
         "Database changed during preflight capture"
     );
     validate_directory()?;
-    let conn = Connection::open(copy.database())?;
+    #[cfg(all(test, unix))]
+    capture_tests::before_preflight_open(path);
+    let conn = crate::dir_vfs::open_in_dir(copy.folder(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let has_settings: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_settings')",
         [],
@@ -476,6 +480,8 @@ pub(crate) fn initialize_with(
         // crash becomes `unknown` and is not sent again.
         crate::spoolman_deductions::interrupt_sending(&mut conn)
             .context("spoolman deduction startup")?;
+        crate::pending_actions::interrupt_applying(&mut conn).context("pending action startup")?;
+        crate::notifications::interrupt_sending(&mut conn).context("notification startup")?;
     }
     // Node's fixture builder connects once to create the input and again to
     // create the expected database. The first Rust open must repeat that
@@ -599,6 +605,30 @@ fn install_steps(
         |connection| Ok(connection.execute_batch(include_str!("spoolman_deductions/schema.sql"))?);
     let install_send_states: fn(&Connection) -> Result<()> =
         crate::spoolman_deductions::install_send_states;
+    let install_pending_actions: fn(&Connection) -> Result<()> =
+        |connection| Ok(connection.execute_batch(include_str!("pending_actions/schema.sql"))?);
+    let install_revision_colors: fn(&Connection) -> Result<()> = |connection| {
+        Ok(connection.execute_batch(include_str!("plan_publication/spoolman_color_schema.sql"))?)
+    };
+    let install_notifications: fn(&Connection) -> Result<()> =
+        |connection| Ok(connection.execute_batch(include_str!("notifications/schema.sql"))?);
+    let install_kit_catalogs: fn(&Connection) -> Result<()> =
+        |connection| Ok(connection.execute_batch(include_str!("kit_catalog/schema.sql"))?);
+    let install_path_hints: fn(&Connection) -> Result<()> =
+        |connection| Ok(connection.execute_batch(include_str!("path_hints/schema.sql"))?);
+    // Step 56 (T-18 pairing): nullable device columns keep every existing
+    // session row, and the trigger stamps `created_at` on new ones.
+    let install_pairing: fn(&Connection) -> Result<()> = |connection| {
+        let (columns, trigger): (Vec<&str>, Vec<&str>) = include_str!("auth/sessions56.sql")
+            .lines()
+            .partition(|line| line.starts_with("ALTER TABLE "));
+        for statement in columns {
+            let column = statement.split_whitespace().nth(5).unwrap_or_default();
+            add_column(connection, "sessions", column, statement)?;
+        }
+        connection.execute_batch(&trigger.join("\n"))?;
+        Ok(connection.execute_batch(include_str!("auth/pairing_schema.sql"))?)
+    };
     for (step, install) in crate::uploads::SCHEMA_STEPS.into_iter().chain([
         (40, install_scan),
         (41, install_sync),
@@ -614,6 +644,12 @@ fn install_steps(
             crate::spoolman_deductions::SEND_STATE_STEP,
             install_send_states,
         ),
+        (crate::pending_actions::SCHEMA_STEP, install_pending_actions),
+        (REVISION_SPOOLMAN_COLOR_STEP, install_revision_colors),
+        (crate::notifications::SCHEMA_STEP, install_notifications),
+        (crate::kit_catalog::SCHEMA_STEP, install_kit_catalogs),
+        (crate::path_hints::SCHEMA_STEP, install_path_hints),
+        (56, install_pairing),
     ]) {
         if version < step {
             let target = (populated && step <= LAST_COPIED_STEP)
@@ -644,7 +680,7 @@ fn install_steps(
 /// Rust-only side tables: each step's objects must match its reference SQL
 /// from that step on and be absent before it.
 #[cfg(feature = "desktop_rebuild")]
-const SIDE_SCHEMAS: [(u64, &str, &str, &str, &str); 8] = [
+const SIDE_SCHEMAS: [(u64, &str, &str, &str, &str); 14] = [
     (
         crate::domain_events::SCHEMA_STEP,
         "name LIKE 'domain_event%'",
@@ -700,6 +736,48 @@ const SIDE_SCHEMAS: [(u64, &str, &str, &str, &str); 8] = [
         include_str!("spoolman_deductions/schema.sql"),
         "Unexpected Spoolman deduction schema",
         "Spoolman deduction schema mismatch",
+    ),
+    (
+        crate::pending_actions::SCHEMA_STEP,
+        "tbl_name = 'pending_actions'",
+        include_str!("pending_actions/schema.sql"),
+        "Unexpected pending action schema",
+        "Pending action schema mismatch",
+    ),
+    (
+        REVISION_SPOOLMAN_COLOR_STEP,
+        "tbl_name = 'plan_revision_spoolman_colors'",
+        include_str!("plan_publication/spoolman_color_schema.sql"),
+        "Unexpected Plan revision Spoolman color schema",
+        "Plan revision Spoolman color schema mismatch",
+    ),
+    (
+        crate::notifications::SCHEMA_STEP,
+        "tbl_name IN ('notification_webhooks', 'notification_deliveries')",
+        include_str!("notifications/schema.sql"),
+        "Unexpected notifications schema",
+        "Notifications schema mismatch",
+    ),
+    (
+        crate::kit_catalog::SCHEMA_STEP,
+        "tbl_name = 'kit_catalogs'",
+        include_str!("kit_catalog/schema.sql"),
+        "Unexpected kit catalog schema",
+        "Kit catalog schema mismatch",
+    ),
+    (
+        crate::path_hints::SCHEMA_STEP,
+        "tbl_name = 'path_hints'",
+        include_str!("path_hints/schema.sql"),
+        "Unexpected path hints schema",
+        "Path hints schema mismatch",
+    ),
+    (
+        56,
+        "tbl_name IN ('pairing_codes', 'pairing_attempts')",
+        include_str!("auth/pairing_schema.sql"),
+        "Unexpected pairing schema",
+        "Pairing schema mismatch",
     ),
 ];
 
@@ -1046,9 +1124,41 @@ mod capture_tests {
 }
 
 #[cfg(all(test, unix))]
+pub(crate) fn set_before_preflight_open(prefix: &Path, hook: impl FnOnce(&Path) + Send + 'static) {
+    capture_tests::set_before_preflight_open(prefix, hook);
+}
+
+#[cfg(all(test, unix))]
 mod capture_tests {
     use super::*;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    type PreflightOpenHook = Box<dyn FnOnce(&Path) + Send>;
+    static BEFORE_PREFLIGHT_OPEN: std::sync::Mutex<Vec<(PathBuf, PreflightOpenHook)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    pub(super) fn set_before_preflight_open(
+        prefix: &Path,
+        hook: impl FnOnce(&Path) + Send + 'static,
+    ) {
+        BEFORE_PREFLIGHT_OPEN
+            .lock()
+            .unwrap()
+            .push((prefix.to_owned(), Box::new(hook)));
+    }
+
+    pub(super) fn before_preflight_open(path: &Path) {
+        let hook = {
+            let mut hooks = BEFORE_PREFLIGHT_OPEN.lock().unwrap();
+            hooks
+                .iter()
+                .position(|(prefix, _)| path.starts_with(prefix))
+                .map(|idx| hooks.remove(idx).1)
+        };
+        if let Some(hook) = hook {
+            hook(path);
+        }
+    }
 
     thread_local! {
         /// Replaces `print-partner.db` once, during the copying pass, right

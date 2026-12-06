@@ -1,14 +1,13 @@
 import { useMutation, type UseMutationResult } from "@tanstack/react-query";
 import { useEffect, useRef, type RefObject } from "react";
-import { CoreError } from "../core/client";
-import { RequestContractError } from "../core/rust";
+import { CoreError, RedirectedWrite } from "../core/client";
+import { isAutoRetryableLostSend, lostSend } from "../core/writes";
 
-// A send that never reached the core, or whose answer was lost: the undo may have landed.
-// A body the client refused to send was not lost.
-const lostSend = (error: Error) =>
-  !(error instanceof CoreError) && !(error instanceof RequestContractError);
 // A resent undo whose first answer was lost finds the burst already undone.
 const ALREADY_UNDONE = "This Checkoff burst was already undone";
+
+export const shouldRetryBurstUndo = (failures: number, error: Error) =>
+  !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableLostSend(error);
 
 /**
  * Undo of a checkoff burst, one at a time: a second click before the first answer would
@@ -40,7 +39,7 @@ export function useBurstUndo<E extends { id: string }, R>(
         return null;
       }
     },
-    retry: (failures: number, error: Error) => failures < 2 && lostSend(error),
+    retry: shouldRetryBurstUndo,
     // The next undo waits for the reload, because until then the table still offers Undo
     // on the entry just undone.
     onSettled: async () => {

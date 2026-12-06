@@ -20,6 +20,9 @@
 //! (`crate::checkoff_progress::history_undo`), checked only for the page's
 //! entries, in the same transaction.
 
+pub mod plan;
+pub mod sources;
+
 use super::Credential;
 use crate::working_drafts::restore::snapshot_revision;
 use crate::{Envelope, Shared, WriterOwner, auth, checkoff_progress::history_undo::Receipts};

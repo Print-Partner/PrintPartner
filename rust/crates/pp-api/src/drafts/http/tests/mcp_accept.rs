@@ -217,6 +217,120 @@ async fn proposed_header() -> ReadServer {
     header_draft(true).await
 }
 
+async fn reviewed_request(server: &ReadServer) -> Value {
+    let preview = server
+        .request(Method::GET, "/api/v2/plans/1/drafts/2/accept-preview")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let mut revision = preview["revision"].clone();
+    revision.as_object_mut().unwrap().remove("draft_id");
+    revision
+}
+
+fn stage_reviewed(mcp: &Mcp, revision: Value) -> reqwest::RequestBuilder {
+    mcp.client
+        .post(format!("{}/api/v2/plans/1/drafts/2/propose", mcp.origin))
+        .header("Origin", &mcp.origin)
+        .header("Cookie", FIXTURE_COOKIE)
+        .json(&revision)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_staged_with_the_ui_session_can_be_confirmed_over_mcp() {
+    let server = proposed_header().await;
+    server
+        .sql()
+        .execute(
+            "DELETE FROM app_settings WHERE tenant_id='default' AND key='build_planning.v1.1'",
+            [],
+        )
+        .unwrap();
+    let mcp = Mcp::start(&server).await;
+    let revision = reviewed_request(&server).await;
+    let mut stale = revision.clone();
+    stale["expected_header_version"] = json!(0);
+    let rejected = stage_reviewed(&mcp, stale).send().await.unwrap();
+    assert_eq!(rejected.status(), 409);
+    assert_eq!(
+        rejected.json::<Value>().await.unwrap()["code"],
+        "draft_changed"
+    );
+    let staged = stage_reviewed(&mcp, revision)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(staged["staged_by"], "UI");
+    assert_ne!(build_name(&server), "Renamed by MCP");
+    let (_, pending) = mcp.call("list_pending_actions", json!({})).await;
+    assert_eq!(pending["actions"][0]["id"], staged["id"]);
+    let (failed, confirmed) = mcp.confirm(staged["id"].as_str().unwrap()).await;
+    assert!(!failed, "{confirmed}");
+    assert_eq!(build_name(&server), "Renamed by MCP");
+    assert_eq!(snapshot_headers(&server), 1);
+    drop(mcp);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_staged_before_a_newer_accept_does_not_report_success() {
+    let server = proposed_header().await;
+    let mcp = Mcp::start(&server).await;
+    let stage = async || {
+        stage_reviewed(&mcp, reviewed_request(&server).await)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let older = stage().await;
+    server
+        .sql()
+        .execute(
+            "UPDATE plan_draft_headers SET name='Newer header', header_version=2 WHERE draft_id=2",
+            [],
+        )
+        .unwrap();
+    let newer = stage().await;
+    let (failed, confirmed) = mcp.confirm(newer["id"].as_str().unwrap()).await;
+    assert!(!failed, "{confirmed}");
+
+    let id = older["id"].as_str().unwrap();
+    let refused = mcp
+        .client
+        .post(format!("{}/api/v2/proposals/{id}/apply", mcp.origin))
+        .header("Origin", &mcp.origin)
+        .header("Cookie", FIXTURE_COOKIE)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 409);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap()["code"],
+        "already_applied"
+    );
+    let (_, pending) = mcp.call("list_pending_actions", json!({})).await;
+    assert_eq!(pending["actions"][0]["id"], id);
+    assert_eq!(build_name(&server), "Newer header");
+    assert_eq!(snapshot_headers(&server), 1);
+    drop(mcp);
+    server.close().await;
+}
+
 fn build_name(server: &ReadServer) -> String {
     server
         .sql()
@@ -226,12 +340,12 @@ fn build_name(server: &ReadServer) -> String {
         .unwrap()
 }
 
-/// Every row but `app_settings`, where each MCP request stamps the key's
-/// `lastUsedAt`.
+/// Exclude API-key usage metadata and proposal records, not the Plan writes
+/// these tests are meant to catch.
 fn plan_rows(server: &ReadServer) -> Vec<(String, Vec<String>)> {
     logical_database(&server.sql())
         .into_iter()
-        .filter(|(table, _)| table != "app_settings")
+        .filter(|(table, _)| !matches!(table.as_str(), "app_settings" | "pending_actions"))
         .collect()
 }
 
@@ -242,6 +356,88 @@ fn snapshot_headers(server: &ReadServer) -> i64 {
             row.get(0)
         })
         .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_plan_checkoff_refuses_a_proposal_from_the_previous_accepted_revision() {
+    let server = proposed_header().await;
+    std::fs::create_dir_all(server.directory.join("repos/1/revisions/fixture")).unwrap();
+    let mcp = Mcp::start(&server).await;
+    let (failed, before) = mcp.call("get_plan_checkoff", json!({"plan_id":1})).await;
+    assert!(!failed, "{before}");
+    let args = json!({
+        "plan_id":1,
+        "rows":[{"part_id":before["parts"][0]["part_id"],"printed_count":0}],
+        "expected":before["accepted_basis"],
+    });
+    let (failed, checkoff) = mcp.call("propose_set_plan_progress", args.clone()).await;
+    assert!(!failed, "{checkoff}");
+    let (failed, accept) = mcp.propose().await;
+    assert!(!failed, "{accept}");
+    let (failed, receipt) = mcp.confirm(accept["action"]["id"].as_str().unwrap()).await;
+    assert!(!failed, "{receipt}");
+
+    let (failed, after) = mcp.call("get_plan_checkoff", json!({"plan_id":1})).await;
+    assert!(!failed, "{after}");
+    assert_ne!(before["accepted_basis"], after["accepted_basis"]);
+    let (failed, refusal) = mcp.call("propose_set_plan_progress", args).await;
+    assert!(failed, "{refusal}");
+    let (failed, refusal) = mcp
+        .confirm(checkoff["action"]["id"].as_str().unwrap())
+        .await;
+    assert!(failed, "{refusal}");
+    assert_eq!(refusal["status"], 409);
+    let (failed, unchanged) = mcp.call("get_plan_checkoff", json!({"plan_id":1})).await;
+    assert!(!failed, "{unchanged}");
+    assert_eq!(unchanged, after);
+    drop(mcp);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_plan_history_reads_the_previous_revision_after_accept() {
+    let server = proposed_header().await;
+    std::fs::create_dir_all(server.directory.join("repos/1/revisions/fixture")).unwrap();
+    let mcp = Mcp::start(&server).await;
+    let query = json!({"plan_id":1,"query":"bracket"});
+    let explicit = json!({"plan_id":1,"query":"bracket","revision_id":1});
+    let (failed, before) = mcp.call("search_plan_parts", explicit.clone()).await;
+    assert!(!failed, "{before}");
+    assert_eq!(before["basis"]["revision_id"], 1);
+    let (failed, proposal) = mcp.propose().await;
+    assert!(!failed, "{proposal}");
+    let (failed, receipt) = mcp
+        .confirm(proposal["action"]["id"].as_str().unwrap())
+        .await;
+    assert!(!failed, "{receipt}");
+
+    let (failed, head) = mcp.call("get_plan_snapshot", json!({"plan_id":1})).await;
+    assert!(!failed, "{head}");
+    assert_eq!(head["basis"]["revision_id"], 2);
+    assert_eq!(head["revisions"].as_array().unwrap().len(), 2);
+    assert!(head["draft"].is_null());
+    let (failed, past) = mcp.call("search_plan_parts", explicit).await;
+    assert!(!failed, "{past}");
+    assert_eq!(past["basis"]["kind"], "historical");
+    assert_eq!(past["basis"]["revision_id"], 1);
+    assert_eq!(past["parts"], before["parts"]);
+    let (failed, after) = mcp.call("search_plan_parts", query).await;
+    assert!(!failed, "{after}");
+    assert_eq!(after["basis"]["revision_id"], 2);
+    assert_eq!(
+        after["parts"][0]["part_key"],
+        before["parts"][0]["part_key"]
+    );
+    assert_ne!(
+        after["parts"][0]["revision_part_id"],
+        before["parts"][0]["revision_part_id"]
+    );
+    assert_eq!(
+        after["parts"][0]["required_unit_tokens"],
+        before["parts"][0]["required_unit_tokens"]
+    );
+    drop(mcp);
+    server.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -337,7 +533,9 @@ async fn gre_1236_mcp_proposes_nothing_when_accept_would_refuse() {
         .call("propose_apply_plan_draft", json!({"plan_id": 1}))
         .await;
     assert!(failed);
-    assert_eq!(invalid, json!({"error": "plan_id and draft_id required"}));
+    // GRE-476: the input schema refuses a missing draft_id before the handler.
+    assert_eq!(invalid["code"], "invalid_proposal_arguments");
+    assert_eq!(invalid["field_errors"][0]["path"], "draft_id");
     let (_, pending) = mcp.call("list_pending_actions", json!({})).await;
     assert_eq!(pending, json!({"actions": []}));
     drop(mcp);
@@ -436,10 +634,8 @@ async fn gre_1236_mcp_confirm_selects_the_automatic_reconciliation_propose_write
 }
 
 /// GRE-1039: a key admits the call, but a write tool still only proposes.
-/// The proposal writes nothing; a second session on the same listener with
-/// the same key can neither see nor confirm it; only `confirm_apply` in the
-/// proposing session applies. The GRE-1236 tests above cover the Accept
-/// outcomes themselves.
+/// Staging leaves the Plan alone. Another authenticated session can confirm
+/// the proposal, but a second confirm cannot publish another revision.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ticket_t_16_mcp_an_authenticated_write_tool_writes_nothing_until_confirm_apply() {
     let server = proposed_header().await;
@@ -455,13 +651,12 @@ async fn ticket_t_16_mcp_an_authenticated_write_tool_writes_nothing_until_confir
     let id = proposed["action"]["id"].as_str().unwrap().to_owned();
 
     let (_, pending) = other.call("list_pending_actions", json!({})).await;
-    assert_eq!(pending, json!({"actions": []}));
-    let (failed, refused) = other.confirm(&id).await;
-    assert!(failed, "{refused}");
-    assert_eq!(plan_rows(&server), before, "another session cannot confirm");
-
-    let (failed, confirmed) = mcp.confirm(&id).await;
+    assert_eq!(pending["actions"][0]["id"], id);
+    let (failed, confirmed) = other.confirm(&id).await;
     assert!(!failed, "{confirmed}");
+    let (failed, repeated) = mcp.confirm(&id).await;
+    assert!(failed, "{repeated}");
+    assert_eq!(repeated["code"], "already_applied");
     assert_eq!(build_name(&server), "Renamed by MCP");
     assert_eq!(snapshot_headers(&server), 1);
     drop((other, mcp));
@@ -471,8 +666,8 @@ async fn ticket_t_16_mcp_an_authenticated_write_tool_writes_nothing_until_confir
 /// GRE-1039: rmcp runs each call on its own task and only signals a
 /// cancellation, so a `confirm_apply` that the client cancels while it runs,
 /// and whose reply it stops reading, still finishes: Accept applies once and
-/// the session serves the next call. The gate holds the confirm after it took
-/// its proposal and before Accept, and is released only after rmcp has
+/// the session serves the next call. A concurrent confirm sees the claim.
+/// The gate holds before Accept and is released only after rmcp has
 /// processed the cancel and fired the request's cancellation token.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ticket_t_16_mcp_a_cancelled_confirm_still_applies_once() {
@@ -488,6 +683,10 @@ async fn ticket_t_16_mcp_a_cancelled_confirm_still_applies_once() {
     tokio::time::timeout(Duration::from_secs(10), gate.entered.notified())
         .await
         .expect("the confirm reaches Accept");
+    let other = mcp.another_session().await;
+    let (failed, in_flight) = other.confirm(&id).await;
+    assert!(failed, "{in_flight}");
+    assert_eq!(in_flight["code"], "applying");
     let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled",
         "params":{"requestId":7,"reason":"client cancelled"}});
     assert_eq!(mcp.send(&cancel).await.status(), 202);
@@ -499,20 +698,23 @@ async fn ticket_t_16_mcp_a_cancelled_confirm_still_applies_once() {
     gate.release.add_permits(1);
 
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while build_name(&server) != "Renamed by MCP" {
+    loop {
+        let (failed, pending) = other.call("list_pending_actions", json!({})).await;
+        assert!(!failed, "{pending}");
+        if pending == json!({"actions": []}) {
+            break;
+        }
         assert!(
             std::time::Instant::now() < deadline,
             "the cancelled confirm did not finish"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(snapshot_headers(&server), 1);
-    let (failed, pending) = mcp.call("list_pending_actions", json!({})).await;
-    assert!(!failed, "{pending}");
-    assert_eq!(pending, json!({"actions": []}));
+    assert_eq!(build_name(&server), "Renamed by MCP");
     let (failed, again) = mcp.confirm(&id).await;
     assert!(failed, "{again}");
+    assert_eq!(again["code"], "already_applied");
     assert_eq!(snapshot_headers(&server), 1);
-    drop(mcp);
+    drop((other, mcp));
     server.close().await;
 }

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { compare, json } from "./model.mjs";
 
 const webRoot = fileURLToPath(new URL("../../", import.meta.url));
-const goldenPath = fileURLToPath(new URL("../../packages/contracts/test-fixtures/desktop/autosave-v1.json", import.meta.url));
+const goldenPath = fileURLToPath(new URL("../../../fixtures/contracts/desktop/autosave-v1.json", import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "pp-parity-verify-"));
 try {
   const captures = [join(root, "a.json"), join(root, "b.json")];

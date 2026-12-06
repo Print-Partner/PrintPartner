@@ -48,6 +48,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      - name: Require successful input selection
+        env:
+          SELECTOR_RESULT: ${{ needs.changes.result }}
+        run: test "$SELECTOR_RESULT" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -64,6 +68,8 @@ jobs:
             PP_COMMIT=${{ github.sha }}
           cache-from: type=gha,scope=dockerfile-rust
           cache-to: type=gha,scope=dockerfile-rust,mode=max
+      - name: Unit-test the smoke test's peer proof
+        run: python3 -B -m unittest discover -s scripts -p test_docker_rust_smoke.py -v
       - name: Smoke-test sign-in and the replacement UI
         run: python3 scripts/docker-rust-smoke.py pp-server:ci
 
@@ -74,6 +80,10 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
+      - name: Require successful input selection
+        env:
+          SELECTOR_RESULT: ${{ needs.changes.result }}
+        run: test "$SELECTOR_RESULT" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

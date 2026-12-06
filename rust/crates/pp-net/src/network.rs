@@ -12,8 +12,8 @@
 //! - ignores `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`, and never retries.
 //!
 //! reqwest does not call the resolver for an IP-literal host. Callers check a
-//! literal host with [`Policy::allows`] before the first request and follow
-//! redirects only within that origin.
+//! literal host with [`Policy::allows`] before the first request and either
+//! restrict redirects to that origin or check the literal host on every hop.
 
 use crate::outbound::{Resolver, permitted};
 use anyhow::Result;
@@ -121,6 +121,27 @@ pub fn checked_client(dns: CheckedDns) -> Result<reqwest::ClientBuilder> {
     checked_client_trusting(dns, Vec::new())
 }
 
+/// Validates an outbound HTTP(S) URL against scheme, userinfo, and literal IP policy.
+pub fn validate_outbound_url(url: &reqwest::Url, policy: Policy) -> Result<()> {
+    anyhow::ensure!(
+        matches!(url.scheme(), "http" | "https"),
+        "Unsupported URL protocol"
+    );
+    anyhow::ensure!(
+        url.username().is_empty() && url.password().is_none(),
+        "Credentials in URL denied"
+    );
+    let host = url
+        .host_str()
+        .map(|host| host.trim_matches(['[', ']']))
+        .filter(|host| !host.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Missing URL host"))?;
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        anyhow::ensure!(policy.allows(ip), "Prohibited target address");
+    }
+    Ok(())
+}
+
 /// [`checked_client`] that also trusts `extra_roots`, for a local TLS fixture.
 pub fn checked_client_trusting(
     dns: CheckedDns,
@@ -131,4 +152,35 @@ pub fn checked_client_trusting(
         .retry(reqwest::retry::never())
         .dns_resolver(Arc::new(dns))
         .tls_backend_preconfigured(tls_config(extra_roots)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outbound_url_check_enforces_scheme_credentials_and_ip_policy() {
+        let public_ok = reqwest::Url::parse("https://discord.com/api/webhooks/1/tok").unwrap();
+        assert!(validate_outbound_url(&public_ok, Policy::Public).is_ok());
+
+        let lan_ok = reqwest::Url::parse("http://192.168.1.25:8123/api/webhook/wh").unwrap();
+        assert!(validate_outbound_url(&lan_ok, Policy::Lan).is_ok());
+        assert!(validate_outbound_url(&lan_ok, Policy::Public).is_err());
+
+        for bad in [
+            "ftp://example.com/hook",
+            "https://user:pass@example.com/hook",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[fd00:ec2::254]/latest/meta-data",
+            "http://0.0.0.0:8080/hook",
+            "http://224.0.0.1/hook",
+        ] {
+            let url = reqwest::Url::parse(bad).unwrap();
+            assert!(validate_outbound_url(&url, Policy::Lan).is_err(), "{bad}");
+            assert!(
+                validate_outbound_url(&url, Policy::Public).is_err(),
+                "{bad}"
+            );
+        }
+    }
 }

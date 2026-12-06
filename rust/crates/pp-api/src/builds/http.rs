@@ -175,7 +175,11 @@ pub fn build_router(config: BuildHttpConfig, client: BuildGraphClient) -> Router
             "/plans/{id}/features",
             get(super::features::read).patch(super::features::patch),
         )
-        .route("/plans/{id}/decisions", post(super::decisions::append));
+        .route("/plans/{id}/decisions", post(super::decisions::append))
+        .route(
+            "/plans/{id}/apply-stack-preset",
+            post(super::stack_preset::apply),
+        );
     Router::new()
         .merge(routes.clone())
         .nest(
@@ -574,6 +578,31 @@ pub(super) async fn run(
     }
 }
 
+/// Executes `op` on a blocking worker with a waiter permit; a full queue or panic is a response.
+pub(super) async fn run_blocking<T: Send + 'static>(
+    app: &App,
+    op: impl FnOnce(BuildGraphClient, Arc<AtomicBool>, Duration) -> T + Send + 'static,
+) -> Result<T, Box<Response>> {
+    let Ok(permit) = app.waiters.clone().try_acquire_owned() else {
+        return Err(Box::new(temporarily_unavailable("writer_queue_full")));
+    };
+    let client = app.client.clone();
+    let wait = app.config.wait;
+    let cancellation = Cancellation::new();
+    let cancelled = cancellation.flag();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        op(client, cancelled, wait)
+    })
+    .await
+    .map_err(|_| {
+        Box::new(failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Build service unavailable",
+        ))
+    })
+}
+
 /// Executes `command` on a blocking worker; a refusal is already a response.
 async fn outcome(
     app: App,
@@ -633,6 +662,11 @@ fn present(
             json_response(StatusCode::OK, &json!(ProfileList { profiles }), head)
         }
         BuildOutcome::Duplicated(copy) => json_response(StatusCode::CREATED, &copy, head),
+        BuildOutcome::ExperimentInputsChanged => crate::problem::coded(
+            StatusCode::CONFLICT,
+            "The Build's Source layers differ from its Accepted Plan. Reconcile them before duplicating.",
+            "inputs_changed",
+        ),
         BuildOutcome::HasExperiments { builds } => super::header::has_experiments(builds),
         BuildOutcome::RenameTaken { name } => crate::problem::duplicate_build_name(&name),
         BuildOutcome::NameRequired => failure(StatusCode::BAD_REQUEST, "Profile name is required"),

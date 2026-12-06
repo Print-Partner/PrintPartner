@@ -17,6 +17,7 @@ row verbatim when moving records.
 | `pp-api` | [pp-api](test-renames/pp-api.md) |
 | `pp-api-types` | [pp-api-types](test-renames/pp-api-types.md) |
 | `pp-core` | [pp-core](test-renames/pp-core.md) |
+| `pp-gateway` | [pp-gateway](test-renames/pp-gateway.md) |
 | `pp-desktop` | [pp-desktop](test-renames/pp-desktop.md) |
 | `pp-net` | [pp-net](test-renames/pp-net.md) |
 | `pp-perf` | [pp-perf](test-renames/pp-perf.md) |

@@ -5,8 +5,9 @@
 //! then checks refusal, fault, restart and authentication behavior.
 use pp_storage::{
     WriterOwner,
-    auth::Secret,
+    auth::{AuthPolicy, FirstUserTenant, RegistrationPolicy, Secret, SessionTenantPolicy},
     checkoff_progress::{Request, Response},
+    notifications::{NewWebhook, Settings},
     read_model::Credential,
 };
 use serde_json::{Value, json};
@@ -21,7 +22,13 @@ mod json_rows;
 mod normalizer;
 use checkoff_fixture::{Fixture, NODE};
 use normalizer::Normalizer;
-use std::{sync::atomic::AtomicBool, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -326,5 +333,299 @@ fn ticket_t_61_checkoff_fault_after_first_write_leaves_no_partial_record() {
         steps[first]["rows"],
         "the retry after restart matches Node"
     );
+    owner.shutdown().unwrap();
+}
+
+const SPOOLMAN: &str = r#"[{"id":"sm-1","type":"spoolman","name":"Spoolman","config":{"base_url":"http://127.0.0.1:7912","enabled":true},"created_at":"2026-11-01T00:00:00.000Z","updated_at":"2026-11-01T00:00:00.000Z"}]"#;
+
+/// Counts of the deduction and notification wakes since [`armed`].
+struct Wakes(Arc<AtomicUsize>, Arc<AtomicUsize>);
+
+impl Wakes {
+    fn seen(&self) -> (usize, usize) {
+        (self.0.load(Ordering::SeqCst), self.1.load(Ordering::SeqCst))
+    }
+}
+
+fn put(fixture: &Fixture, key: &str, value: &str) {
+    let sql = "REPLACE INTO app_settings (tenant_id, key, value) VALUES ('default', ?1, ?2)";
+    fixture.sql().execute(sql, [key, value]).unwrap();
+}
+
+/// A print the host reported with no Build, as `printer.unattributed_prints` stores it.
+fn print(id: &str, integration: &str, filename: &str, dismissed: bool) -> Value {
+    let mut print = json!({
+        "id": id, "integration_id": integration, "printer_id": "sim-1", "host_name": "Voron",
+        "filename": filename, "completed_at": "2026-12-01T00:00:00.000Z", "gcode_objects": [],
+    });
+    if dismissed {
+        print["dismissed"] = true.into();
+        print["dismissed_at"] = "2026-12-01T00:00:00.000Z".into();
+    }
+    print
+}
+
+/// Spoolman Module on with Part 1 pinned to spool 7 and 40 g over the link's 4
+/// units, webhook notifications on for both events, and four unattributed
+/// prints. Wakes are counted from here.
+fn armed(fixture: &Fixture, owner: &WriterOwner) -> Wakes {
+    put(fixture, "feature_toggles", r#"{"spoolman":true}"#);
+    put(fixture, "integrations", SPOOLMAN);
+    fixture
+        .sql()
+        .execute_batch(
+            "UPDATE parts SET spoolman_spool_id = 'spoolman:sm-1:spool:7' WHERE id = 1;
+             INSERT INTO print_link_grams (tenant_id, link_id, grams, units, basis, updated_at)
+             VALUES ('default', 'link-verify', 40, 4, 'estimated', '2026-11-12T00:00:00.000Z');",
+        )
+        .unwrap();
+    let prints = json!([
+        print("u-match", "sim-moonraker", "/gcodes/Plate-A.gcode", false),
+        print("u-other-host", "other-host", "plate-a.gcode", false),
+        print("u-other-file", "sim-moonraker", "plate-b.gcode", false),
+        print("u-dismissed", "sim-moonraker", "plate-a.gcode", true),
+    ]);
+    put(fixture, "printer.unattributed_prints", &prints.to_string());
+    let policy = AuthPolicy {
+        registration: RegistrationPolicy::Open,
+        session_tenant: SessionTenantPolicy::AccountTenant,
+        first_user: FirstUserTenant::NewUser,
+    };
+    let (flag, cancel) = (AtomicBool::new(false), WAIT);
+    let notifications = owner.notifications(policy).unwrap();
+    let on = Settings {
+        enabled: true,
+        allow_private_targets: false,
+    };
+    notifications
+        .set_settings(session(), on, &flag, cancel)
+        .unwrap();
+    let hook = NewWebhook {
+        url: "https://hooks.example.com/verify".into(),
+        events: vec!["print.verified".into(), "print.rejected".into()],
+        secret: None,
+    };
+    notifications
+        .create_webhook(session(), hook, &flag, cancel)
+        .unwrap();
+    let wakes = Wakes(Arc::default(), Arc::default());
+    let (deductions, deliveries) = (wakes.0.clone(), wakes.1.clone());
+    owner
+        .spoolman_deductions(policy)
+        .unwrap()
+        .on_burst(Arc::new(move || {
+            deductions.fetch_add(1, Ordering::SeqCst);
+        }));
+    notifications.on_enqueue(Arc::new(move || {
+        deliveries.fetch_add(1, Ordering::SeqCst);
+    }));
+    wakes
+}
+
+/// `(state, reason, units, spool, grams)` of every deduction row, oldest first.
+type Deduction = (String, Option<String>, i64, Option<i64>, Option<f64>);
+
+fn deductions(fixture: &Fixture) -> Vec<Deduction> {
+    let sql = fixture.sql();
+    let mut rows = sql
+        .prepare(
+            "SELECT state, reason, units, spool_id, grams FROM spoolman_deductions ORDER BY id",
+        )
+        .unwrap();
+    rows.query_map([], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+fn claimed_units(fixture: &Fixture) -> i64 {
+    let sql = "SELECT COUNT(*) FROM spoolman_deduction_units";
+    fixture.sql().query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+/// `(event_key, event_type, payload)` of every delivery, oldest first.
+fn deliveries(fixture: &Fixture) -> Vec<(String, String, Value)> {
+    let sql = fixture.sql();
+    let mut rows = sql
+        .prepare(
+            "SELECT event_key, event_type, payload_json FROM notification_deliveries ORDER BY id",
+        )
+        .unwrap();
+    rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .map(|(key, kind, payload)| (key, kind, serde_json::from_str(&payload).unwrap()))
+        .collect()
+}
+
+/// The ids of unattributed prints a verify claimed, with the Build.
+fn claimed_prints(fixture: &Fixture) -> Vec<(String, i64)> {
+    let raw: String = fixture
+        .sql()
+        .query_row(
+            "SELECT value FROM app_settings WHERE tenant_id='default' AND key='printer.unattributed_prints'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let all: Vec<Value> = serde_json::from_str(&raw).unwrap();
+    all.iter()
+        .filter(|p| p["claimed_at"].is_string())
+        .map(|p| {
+            (
+                p["id"].as_str().unwrap().to_owned(),
+                p["claimed_profile_id"].as_i64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn verify(owner: &WriterOwner, body: &Value) -> Response {
+    apply(owner, session(), "verify", body).unwrap()
+}
+
+#[test]
+fn ticket_t_61_checkoff_single_verify_records_intent_rows_and_claims_in_its_own_commit() {
+    let steps = node()["steps"].clone();
+    let body = |index: usize| steps[index]["body"].clone();
+    let fixture = Fixture::new();
+    let owner = fixture.open();
+    let wakes = armed(&fixture, &owner);
+
+    // A refused verify touches nothing and wakes nothing.
+    assert_eq!(verify(&owner, &body(0)).status, 400);
+    assert!(deductions(&fixture).is_empty() && deliveries(&fixture).is_empty());
+    assert!(claimed_prints(&fixture).is_empty());
+    assert_eq!(wakes.seen(), (0, 0));
+
+    // Confirming (1,1) and rejecting (3,0): one pending deduction for the
+    // confirmed unit's quarter of 40 g, one row per event, one claimed print.
+    assert_eq!(verify(&owner, &body(1)).status, 200);
+    let pending = ("pending".to_owned(), None, 1, Some(7), Some(10.0));
+    assert_eq!(deductions(&fixture), std::slice::from_ref(&pending));
+    assert_eq!(claimed_units(&fixture), 1);
+    let base = json!({ "link_id": "link-verify", "profile_id": 1, "filename": "plate-a.gcode", "integration_id": "sim-moonraker" });
+    let with = |key: &str, count: i64| {
+        let mut payload = base.clone();
+        payload[key] = count.into();
+        payload
+    };
+    let expected = vec![
+        (
+            "print.verified:link-verify:2".to_owned(),
+            "print.verified".to_owned(),
+            with("units_confirmed", 1),
+        ),
+        (
+            "print.rejected:link-verify:2".to_owned(),
+            "print.rejected".to_owned(),
+            with("units_rejected", 1),
+        ),
+    ];
+    assert_eq!(deliveries(&fixture), expected);
+    assert_eq!(
+        claimed_prints(&fixture),
+        [("u-match".to_owned(), 1)],
+        "only the open print of this file on this host is claimed"
+    );
+    assert_eq!(wakes.seen(), (1, 1));
+
+    // The same result again, and a stale host file for a printed unit, add
+    // nothing: the repeat is refused and the stale file confirms no new unit.
+    assert_eq!(verify(&owner, &body(2)).status, 400);
+    assert_eq!(wakes.seen(), (1, 1));
+    assert_eq!(verify(&owner, &body(3)).status, 200);
+    assert_eq!(deductions(&fixture), std::slice::from_ref(&pending));
+    assert_eq!(claimed_units(&fixture), 1);
+    assert_eq!(deliveries(&fixture), expected, "no event for zero units");
+
+    // The rest of the link adds one more deduction row and one more pair of events.
+    assert_eq!(verify(&owner, &body(10)).status, 200);
+    let rows = deductions(&fixture);
+    assert_eq!(rows, [pending.clone(), pending]);
+    assert_eq!(claimed_units(&fixture), 2);
+    let keys: Vec<_> = deliveries(&fixture).into_iter().map(|d| d.0).collect();
+    assert_eq!(
+        keys,
+        [
+            "print.verified:link-verify:2",
+            "print.rejected:link-verify:2",
+            "print.verified:link-verify:5",
+            "print.rejected:link-verify:5",
+        ]
+    );
+    assert_eq!(wakes.seen(), (3, 3));
+    owner.shutdown().unwrap();
+}
+
+#[test]
+fn ticket_t_61_checkoff_single_verify_failure_in_a_side_write_rolls_the_whole_verify_back() {
+    let first = node()["steps"][1]["body"].clone();
+    let fixture = Fixture::new();
+    let owner = fixture.open();
+    let wakes = armed(&fixture, &owner);
+    let before = fixture.rows(&mut Normalizer::default());
+    fixture
+        .sql()
+        .execute_batch(
+            "CREATE TRIGGER injected_fault BEFORE INSERT ON notification_deliveries
+             BEGIN SELECT RAISE(ABORT, 'injected fault'); END;",
+        )
+        .unwrap();
+    assert_eq!(verify(&owner, &first).status, 500);
+    assert_eq!(fixture.rows(&mut Normalizer::default()), before);
+    assert!(deductions(&fixture).is_empty() && deliveries(&fixture).is_empty());
+    assert_eq!(claimed_units(&fixture), 0);
+    assert!(claimed_prints(&fixture).is_empty());
+    assert_eq!(wakes.seen(), (0, 0));
+
+    fixture
+        .sql()
+        .execute_batch("DROP TRIGGER injected_fault")
+        .unwrap();
+    assert_eq!(verify(&owner, &first).status, 200);
+    assert_eq!(
+        (deductions(&fixture).len(), deliveries(&fixture).len()),
+        (1, 2)
+    );
+    assert_eq!(wakes.seen(), (1, 1));
+    owner.shutdown().unwrap();
+}
+
+#[test]
+fn ticket_t_61_checkoff_single_verify_skips_as_a_burst_does_when_spoolman_is_not_ready() {
+    let first = node()["steps"][1]["body"].clone();
+    // Module off: no deduction row, no event, and the print is still claimed.
+    let fixture = Fixture::new();
+    let owner = fixture.open();
+    put(
+        &fixture,
+        "printer.unattributed_prints",
+        &json!([print("u1", "sim-moonraker", "plate-a.gcode", false)]).to_string(),
+    );
+    assert_eq!(verify(&owner, &first).status, 200);
+    assert!(deductions(&fixture).is_empty() && deliveries(&fixture).is_empty());
+    assert_eq!(claimed_prints(&fixture), [("u1".to_owned(), 1)]);
+    owner.shutdown().unwrap();
+
+    // Module on but the pinned Spoolman integration is gone: one skipped row.
+    let fixture = Fixture::new();
+    let owner = fixture.open();
+    let _ = armed(&fixture, &owner);
+    put(&fixture, "integrations", "[]");
+    assert_eq!(verify(&owner, &first).status, 200);
+    assert_eq!(
+        deductions(&fixture),
+        [(
+            "skipped".to_owned(),
+            Some("integration_missing".to_owned()),
+            1,
+            None,
+            None
+        )]
+    );
+    assert_eq!(claimed_units(&fixture), 0, "a skipped row claims no unit");
     owner.shutdown().unwrap();
 }

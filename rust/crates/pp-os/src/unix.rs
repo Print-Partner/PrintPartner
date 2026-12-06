@@ -176,6 +176,16 @@ impl Dir {
         status_of(&self.directory)
     }
 
+    pub(crate) fn available_space(&self) -> io::Result<u64> {
+        let stat = rfs::fstatvfs(&self.directory)?;
+        let block = if stat.f_frsize > 0 {
+            stat.f_frsize
+        } else {
+            stat.f_bsize
+        };
+        Ok(stat.f_bavail.saturating_mul(block))
+    }
+
     pub(crate) fn status_nofollow(&self, name: &str) -> io::Result<Status> {
         let name = CString::new(name)?;
         let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
@@ -327,6 +337,7 @@ impl Dir {
         let access = match how {
             FileOpen::Read => OFlags::RDONLY,
             FileOpen::ReadWrite => OFlags::RDWR,
+            FileOpen::CreateReadWrite => OFlags::RDWR | OFlags::CREATE | OFlags::EXCL,
             FileOpen::CreateWriteOnly => OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
             FileOpen::Append => OFlags::WRONLY | OFlags::APPEND,
             FileOpen::CreateAppend => {

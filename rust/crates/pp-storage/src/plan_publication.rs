@@ -1,6 +1,7 @@
+pub(crate) mod material;
 mod model;
 pub mod preview;
-mod snapshot;
+pub(crate) mod snapshot;
 #[cfg(test)]
 mod tests;
 
@@ -837,15 +838,21 @@ fn historical_mapping(
         "SELECT m.revision_part_id,m.unit_index,u.token,u.object_name FROM plan_revision_required_units m JOIN required_units u ON u.token=m.required_unit_token AND u.tenant_id=?1 AND u.profile_id=?2 WHERE m.tenant_id=?1 AND m.revision_id=?3 ORDER BY m.revision_part_id,m.unit_index",
         &[&tenant, &profile, &revision],
     )?;
+    let mut mapped_by_part: HashMap<i64, Vec<&Value>> = HashMap::new();
+    for unit in &mapped {
+        if let Some(part_id) = unit["revisionPartId"].as_i64() {
+            mapped_by_part.entry(part_id).or_default().push(unit);
+        }
+    }
     let mut expected = 0;
     let mut tokens = HashSet::new();
     for p in &parts {
         let q = num(p, "quantityEffective")?;
         ensure!((1..=10000).contains(&q), "Invalid historical quantity");
-        let units: Vec<_> = mapped
-            .iter()
-            .filter(|u| u["revisionPartId"] == p["id"])
-            .collect();
+        let units = p["id"]
+            .as_i64()
+            .and_then(|part_id| mapped_by_part.get(&part_id))
+            .map_or(&[][..], |units| units.as_slice());
         ensure!(units.len() as i64 == q, "Incomplete historical mapping");
         for (i, u) in units.iter().enumerate() {
             ensure!(
@@ -1588,6 +1595,7 @@ pub(crate) fn publish_in_transaction(
     )?;
     let mut projection_ids = HashMap::new();
     let mut revision_ids = HashMap::new();
+    let saved_colors = material::saved_colors(tx, tenant, profile, &prepared.parts)?;
     for p in &prepared.parts {
         let id = num(p, "id")?;
         let mut projected = projection(p)?;
@@ -1600,7 +1608,14 @@ pub(crate) fn publish_in_transaction(
         immutable["tenantId"] = json!(tenant);
         immutable["revisionId"] = json!(revision);
         immutable["projectionPartId"] = json!(new_id);
-        revision_ids.insert(id, insert_part(tx, "plan_revision_parts", &immutable)?);
+        let revision_part = insert_part(tx, "plan_revision_parts", &immutable)?;
+        if let Some(hex) = saved_colors.get(p) {
+            tx.execute(
+                "INSERT INTO plan_revision_spoolman_colors(revision_part_id, color_hex) VALUES(?,?)",
+                params![revision_part, hex],
+            )?;
+        }
+        revision_ids.insert(id, revision_part);
     }
     write_remap(tx, tenant, production, &remapping, &projection_ids)?;
     for a in &prepared.assignments {

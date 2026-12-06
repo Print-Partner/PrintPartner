@@ -1,13 +1,20 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MutationObserver, onlineManager } from "@tanstack/react-query";
+import { MutationObserver, QueryClient, QueryObserver, onlineManager } from "@tanstack/react-query";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "./App";
+import { shouldRetryManualBurst } from "./builds/BuildCheckoff";
+import { shouldRetryRestoreDraft } from "./builds/BuildHistory";
+import { shouldRetryAcceptDraft, shouldRetryDraftWrite } from "./builds/BuildPlan";
+import { shouldRetryReconcile } from "./builds/PlanReconcile";
 import { PLAN_HELP } from "./builds/planCopy";
-import { RedirectedWrite } from "./core/client";
+import { CoreError, RedirectedRead, RedirectedWrite } from "./core/client";
+import { RequestContractError } from "./core/rust";
 import { HEALTH_TIMEOUT_MS } from "./frame/connection";
 import { SEQUENCE_MS } from "./frame/useShortcuts";
 import { routes } from "./routes";
+import { shouldRetryBurstUndo } from "./screen/BurstUndo";
+import { retryLostSend } from "./today/TodayScreen";
 
 const coreJson = () => new Response("{}", { headers: { "content-type": "application/json" } });
 
@@ -61,7 +68,7 @@ describe("App frame", () => {
 });
 
 describe("FRM-01 rail and G shortcuts", () => {
-  it("lists the five destinations in order with their shortcuts", () => {
+  it("lists the destinations in order with their shortcuts", () => {
     renderAt("/today");
     const links = within(screen.getByRole("navigation", { name: "Main" })).getAllByRole("link");
     expect(links.map((l) => l.textContent)).toEqual([
@@ -70,6 +77,7 @@ describe("FRM-01 rail and G shortcuts", () => {
       "FarmG F",
       "LibraryG L",
       "SettingsG ,",
+      "BoardG N",
     ]);
     expect(links[0].getAttribute("aria-current")).toBe("page");
   });
@@ -80,6 +88,7 @@ describe("FRM-01 rail and G shortcuts", () => {
     ["f", "/farm", "Farm"],
     ["l", "/library", "Library"],
     [",", "/settings", "Settings"],
+    ["n", "/board", "Board"],
   ])("G then %s goes to %s", (key, to, title) => {
     const { path } = renderAt(key === "t" ? "/settings" : "/today");
     press("g");
@@ -143,7 +152,7 @@ describe("FRM-02 palette and shortcut list by keyboard", () => {
     press("k", { ctrlKey: true });
     const input = screen.getByRole("combobox");
     fireEvent.change(input, { target: { value: "go to" } });
-    expect(screen.getAllByRole("option")).toHaveLength(5);
+    expect(screen.getAllByRole("option")).toHaveLength(6);
     press("ArrowDown", {}, input);
     press("ArrowDown", {}, input);
     const active = document.getElementById(input.getAttribute("aria-activedescendant")!);
@@ -181,7 +190,7 @@ describe("FRM-02 palette and shortcut list by keyboard", () => {
       .getAllByRole("row")
       .slice(1)
       .map((r) => r.querySelector("kbd")?.textContent);
-    expect(keys).toEqual(["G T", "G B", "G F", "G L", "G ,", "Cmd/Ctrl K", "?", "Esc"]);
+    expect(keys).toEqual(["G T", "G B", "G F", "G L", "G ,", "G N", "Cmd/Ctrl K", "?", "Esc"]);
     expect(within(dialog).getByRole("heading", { name: "Keyboard shortcuts" })).toBeTruthy();
     expect(dialog.contains(document.activeElement)).toBe(true);
     press("g", {}, document.activeElement!);
@@ -378,4 +387,61 @@ describe("the app's QueryClient", () => {
     await expect(send(mutationFn)).resolves.toBe("receipt");
     expect(mutationFn).toHaveBeenCalledTimes(3);
   });
+
+  it("never retries a RedirectedRead", async () => {
+    const queryFn = vi.fn(() => Promise.reject(new RedirectedRead("GET", "/api/v2/integrations", 302)));
+    const observer = new QueryObserver(createQueryClient(), {
+      queryKey: ["test", "redirected-read"],
+      queryFn,
+      retryDelay: 0,
+      networkMode: "always",
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    await waitFor(() => expect(observer.getCurrentResult().status).toBe("error"));
+    unsubscribe();
+    expect(observer.getCurrentResult().error).toBeInstanceOf(RedirectedRead);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("direct mutation retry predicates", () => {
+  const redirect307 = new RedirectedWrite("POST", "/api/v2/plans", 307);
+  const redirect308 = new RedirectedWrite("PUT", "/api/v2/plans/2/drafts/header", 308);
+  const networkLost = new TypeError("Failed to fetch");
+  const core503 = new CoreError(503, "/api/v2/plans", "Service unavailable");
+  const core409 = new CoreError(409, "/api/v2/plans", "Conflict");
+  const invalidRequest = new RequestContractError("/api/v2/plans");
+
+  it.each([
+    ["BuildCheckoff record", shouldRetryManualBurst, "lost"],
+    ["TodayScreen confirm/undo", retryLostSend, "lost"],
+    ["BurstUndo", shouldRetryBurstUndo, "lost"],
+    ["BuildHistory restore", shouldRetryRestoreDraft, "lost"],
+    ["BuildPlan draft write", shouldRetryDraftWrite, "resend"],
+    ["BuildPlan accept", shouldRetryAcceptDraft, "resend"],
+    ["PlanReconcile", shouldRetryReconcile, "resend"],
+  ] as const)(
+    "%s retry predicate rejects RedirectedWrite directly even on a plain QueryClient",
+    async (_label, predicate, kind) => {
+      expect(predicate(0, redirect307)).toBe(false);
+      expect(predicate(0, redirect308)).toBe(false);
+      expect(predicate(0, networkLost)).toBe(true);
+      expect(predicate(2, networkLost)).toBe(false);
+      expect(predicate(0, core503)).toBe(kind === "resend");
+      expect(predicate(0, core409)).toBe(false);
+      expect(predicate(0, invalidRequest)).toBe(false);
+
+      const plainClient = new QueryClient();
+      const mutationFn = vi.fn(() => Promise.reject(redirect307));
+      await expect(
+        new MutationObserver(plainClient, {
+          mutationFn,
+          retry: predicate,
+          retryDelay: 0,
+          networkMode: "always",
+        }).mutate(),
+      ).rejects.toBeInstanceOf(RedirectedWrite);
+      expect(mutationFn).toHaveBeenCalledTimes(1);
+    },
+  );
 });

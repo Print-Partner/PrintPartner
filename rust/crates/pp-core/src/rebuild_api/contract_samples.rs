@@ -15,8 +15,13 @@ pub(super) fn contract_routes() -> impl Iterator<Item = &'static ClientRoute> {
     pp_api::client_contract::CLIENT_ROUTES
         .iter()
         .chain(std::iter::once(&pp_api::printer_host::probe::CLIENT_ROUTE))
+        .chain(std::iter::once(&pp_api::first_run::CLIENT_ROUTE))
         .chain(&pp_api::catalog::contract::CLIENT_ROUTES)
         .chain(&pp_api::send_queue::CLIENT_ROUTES)
+        .chain(&pp_api::kit_catalog::CLIENT_ROUTES)
+        .chain(&pp_api::path_hints::CLIENT_ROUTES)
+        .chain(&pp_api::builds::stack_preset::CLIENT_ROUTES)
+        .chain(&pp_api::builds::recipe::CLIENT_ROUTES)
 }
 
 /// Builds one sample body.
@@ -31,6 +36,10 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
             "expected_lifecycle_version": 0,
             "expected_base": {"revision_id": null, "plan_version": 0}})
     }),
+    (
+        "applyStackPreset",
+        || json!({"preset_id": "missing_contract_preset"}),
+    ),
     ("autosaveDraft", || {
         json!({"expected_base": {"revision_id": null, "plan_version": 0},
             "expected_draft": null, "remap_checkoff_links": false, "decisions": [{"kind": "set_included",
@@ -38,6 +47,10 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
                 "value": true}]})
     }),
     ("claimUnattributedPrint", || json!({"profile_id": 1})),
+    (
+        "createBoardNote",
+        || json!({"build_id": 1, "body": "Client contract note"}),
+    ),
     ("createBuild", || json!({"name": "Client contract create"})),
     (
         "createIntegration",
@@ -61,6 +74,14 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
         json!({"expected_snapshot_digest": "0".repeat(64),
             "decision": {"kind": "set_included", "draft_part_ids": [1], "value": true}})
     }),
+    (
+        "importKitCatalog",
+        || json!({"document": "version: 1\n", "format": "yaml"}),
+    ),
+    (
+        "importPathHints",
+        || json!({"document": "version: 1\nrules: []\n", "format": "yaml"}),
+    ),
     // An unsupported kind opens no outbound connection.
     (
         "probePrinter",
@@ -84,11 +105,36 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
                 "plan_revision_digest": "0".repeat(64), "required_unit_mapping_digest": "0".repeat(64)},
             "units": [{"token": format!("ppu_{}", "0".repeat(32)), "printed": true}]})
     }),
+    // A malformed code is refused with 401 before any code matches.
+    ("redeemPairingCode", || json!({"code": "not-a-code"})),
+    (
+        "redeemPasswordReset",
+        || json!({"token": "unknown", "password": "fixture-password"}),
+    ),
+    ("refreshDraft", || {
+        json!({"expected_draft": {"draft_id": 1, "state": "open", "lifecycle_version": 0,
+            "snapshot_digest": "0".repeat(64), "base": {"revision_id": null, "plan_version": 0}},
+            "expected_header_version": null})
+    }),
     // The single owner already exists, so the handler refuses a second one.
     (
         "registerOwner",
         || json!({"email": "second@example.com", "password": "password-1234"}),
     ),
+    (
+        "replaceKitCatalog",
+        || json!({"catalog": {"version": 1, "bases": {}, "addon_categories": {}, "stack_presets": {}}}),
+    ),
+    (
+        "replacePathHints",
+        || json!({"hints": {"version": 1, "rules": []}}),
+    ),
+    (
+        "requestPasswordReset",
+        || json!({"email": "absent@example.test"}),
+    ),
+    ("resetKitCatalog", || json!({})),
+    ("resetPathHints", || json!({})),
     // A wrong confirmation is refused before any stage is looked up.
     (
         "restoreInstallation",
@@ -110,6 +156,7 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
         "signIn",
         || json!({"email": "client@example.com", "password": "password-1234"}),
     ),
+    ("stageDraftProposal", || sample("acceptDraft")),
     ("startSourceSync", || json!({"project_ids": [1]})),
     ("undoCheckoffBurst", || json!({"undo_token": "ppb_unknown"})),
     ("undoDismissUnattributedPrint", || json!({})),

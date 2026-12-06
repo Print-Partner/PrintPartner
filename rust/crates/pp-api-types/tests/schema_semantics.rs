@@ -7,7 +7,7 @@ use serde_json::Value;
 #[test]
 fn ticket_t_9_semantics_shared_positive_negative_corpus() {
     let corpus: Value = serde_json::from_str(include_str!(
-        "../../../../web/packages/contracts/test-fixtures/t9/semantics.json"
+        "../../../../fixtures/contracts/t9/semantics.json"
     ))
     .unwrap();
     let cases = corpus["cases"].as_array().unwrap();
@@ -29,7 +29,7 @@ fn ticket_t_9_semantics_shared_positive_negative_corpus() {
 #[test]
 fn ticket_t_9_semantics_frozen_autosave_corpus() {
     let corpus: Value = serde_json::from_str(include_str!(
-        "../../../../web/packages/contracts/test-fixtures/desktop/autosave-v1.json"
+        "../../../../fixtures/contracts/desktop/autosave-v1.json"
     ))
     .unwrap();
     let cases = corpus["normalized"]["schema_cases"].as_array().unwrap();

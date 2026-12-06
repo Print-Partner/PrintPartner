@@ -108,7 +108,11 @@ pub fn admit_upload_routes(
     let routes = Router::new()
         .route("/sources/{id}/upload-files", post(upload_files))
         .route("/sources/{id}/upload-zip", post(upload_zip));
-    let app = App { config, owner };
+    let app = App {
+        config,
+        owner,
+        covers: None,
+    };
     Router::new()
         .merge(routes.clone())
         .nest("/api/v1", routes)

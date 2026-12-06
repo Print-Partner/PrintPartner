@@ -1,14 +1,12 @@
 //! Rust-only startup order on disposable pp-testkit installations, including a
 //! copied Node schema 34 database: the marker decision comes first, and a
-//! refused directory sees none of release verification, cutover recovery or
-//! source-sync admission.
+//! refused directory does not reach release verification.
 //!
 //! pp-core's tests build pp-storage with `test-unmarked-writer`, so
 //! `WriterOwner::open` skips the marker decision here. These tests pass the
 //! gate explicitly with `WriterOwner::open_with_gate`.
 
 use super::{self as rust_startup, Admitted};
-use pp_gateway::ownership::cutover::{CUTOVER_FILE, EVIDENCE_FILE};
 use pp_storage::{
     Limits, WriterOwner,
     ownership_marker::{MARKER_FILE, OwnershipRefusal, WriterGate},
@@ -18,11 +16,6 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-
-/// Matches cutover recovery's private `.operation-cutover.*.tmp` pattern.
-const CUTOVER_TEMPORARY: &str = ".operation-cutover.planted.tmp";
-/// pp-gateway's receipt name is private.
-const SOURCE_SYNC_RECEIPT: &str = "source-sync-admission.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Step {
@@ -38,9 +31,6 @@ enum Step {
 struct Seen {
     step: Step,
     marker: bool,
-    cutover_temporary: bool,
-    cutover_evidence: bool,
-    source_sync_receipt: bool,
 }
 
 type Trace = Arc<Mutex<Vec<Seen>>>;
@@ -49,9 +39,6 @@ fn observe(trace: &Trace, directory: &Path, step: Step) {
     trace.lock().unwrap().push(Seen {
         step,
         marker: directory.join(MARKER_FILE).exists(),
-        cutover_temporary: directory.join(CUTOVER_TEMPORARY).exists(),
-        cutover_evidence: directory.join(EVIDENCE_FILE).exists(),
-        source_sync_receipt: directory.join(SOURCE_SYNC_RECEIPT).exists(),
     });
 }
 
@@ -95,10 +82,6 @@ fn steps(trace: &Trace) -> Vec<Step> {
         .collect()
 }
 
-fn plant_cutover_temporary(installation: &Installation) {
-    std::fs::write(installation.path().join(CUTOVER_TEMPORARY), b"planted").unwrap();
-}
-
 fn reopen_and_close(installation: &Installation) {
     let (writer, _) =
         WriterOwner::open_with_gate(installation.path(), Limits::default(), WriterGate::SwitchOn)
@@ -129,9 +112,6 @@ async fn refused_directory_runs_no_startup_step_and_stays_byte_for_byte_unchange
     ];
     for (fixture, gate, kind) in cases {
         let installation = Installation::create(fixture).unwrap();
-        // Cutover recovery would remove this; source-sync admission would add
-        // its receipt next to it.
-        plant_cutover_temporary(&installation);
         let before = snapshot(installation.path());
         let trace = Trace::default();
         let error = match admit(&installation, gate, &trace, Ok(())).await {
@@ -174,66 +154,33 @@ async fn empty_directory_gets_the_marker_before_any_startup_step() {
         [Step::MarkerDecision, Step::Accepted, Step::Verify]
     );
     let before_decision = at(Step::MarkerDecision);
-    assert!(!before_decision.marker && !before_decision.source_sync_receipt);
-    // The decision wrote the marker; verification runs after it, and source-sync
-    // admission has not run yet.
+    assert!(!before_decision.marker);
+    // The decision wrote the marker; verification runs after it.
     let verify = at(Step::Verify);
     assert!(verify.marker, "verification ran before the marker decision");
-    assert!(!verify.source_sync_receipt && !verify.cutover_evidence);
-    assert!(installation.path().join(SOURCE_SYNC_RECEIPT).exists());
-    assert_eq!(
-        admitted.owners.rust_operations().count(),
-        0,
-        "Rust-only mode admits no cutover"
-    );
     admitted.writer.shutdown().unwrap();
 }
 
 #[tokio::test]
-async fn accepted_schema_34_directory_runs_all_three_steps_after_the_marker_decision() {
+async fn accepted_schema_34_directory_runs_verify_after_the_marker_decision() {
     let installation = marked_schema_34();
-    plant_cutover_temporary(&installation);
     let trace = Trace::default();
     let admitted = admit(&installation, WriterGate::SwitchOn, &trace, Ok(()))
         .await
         .unwrap();
+    let seen = trace.lock().unwrap().clone();
     assert_eq!(
         steps(&trace),
         [Step::MarkerDecision, Step::Accepted, Step::Verify]
     );
-    // Neither cutover recovery nor source-sync admission ran before the marker
-    // decision or before verification.
-    for seen in trace.lock().unwrap().iter() {
-        assert!(
-            seen.cutover_temporary,
-            "{seen:?}: cutover recovery ran early"
-        );
-        assert!(
-            !seen.cutover_evidence,
-            "{seen:?}: cutover recovery ran early"
-        );
-        assert!(
-            !seen.source_sync_receipt,
-            "{seen:?}: source-sync admission ran early"
-        );
-    }
-    // Afterwards both ran: recovery removed the temporary and logged its boot,
-    // and source-sync admission wrote its receipt.
-    let directory = installation.path();
-    assert!(!directory.join(CUTOVER_TEMPORARY).exists());
-    let evidence = std::fs::read_to_string(directory.join(EVIDENCE_FILE)).unwrap();
-    assert!(
-        evidence.contains("\"abandoned_temporaries\":1"),
-        "{evidence}"
-    );
-    assert!(directory.join(SOURCE_SYNC_RECEIPT).exists());
+    let verify = seen.iter().find(|seen| seen.step == Step::Verify).unwrap();
+    assert!(verify.marker, "verification ran before the marker decision");
     admitted.writer.shutdown().unwrap();
 }
 
 #[tokio::test]
-async fn failed_verification_skips_recovery_and_admission_and_releases_the_lease() {
+async fn failed_verification_releases_the_lease() {
     let installation = marked_schema_34();
-    plant_cutover_temporary(&installation);
     let trace = Trace::default();
     let error = admit(
         &installation,
@@ -250,38 +197,17 @@ async fn failed_verification_skips_recovery_and_admission_and_releases_the_lease
         [Step::MarkerDecision, Step::Accepted, Step::Verify]
     );
     let directory = installation.path();
-    assert!(directory.join(CUTOVER_TEMPORARY).exists());
-    assert!(!directory.join(EVIDENCE_FILE).exists());
-    assert!(!directory.join(SOURCE_SYNC_RECEIPT).exists());
     assert!(directory.join(MARKER_FILE).exists());
     reopen_and_close(&installation);
 }
 
-#[tokio::test]
-async fn refused_cutover_record_skips_admission_and_releases_the_lease() {
-    let installation = marked_schema_34();
-    std::fs::write(installation.path().join(CUTOVER_FILE), b"{}").unwrap();
-    let trace = Trace::default();
-    let error = admit(&installation, WriterGate::SwitchOn, &trace, Ok(()))
-        .await
-        .err()
-        .expect("a cutover record without an ownership index refuses startup");
-    assert!(error.to_string().contains("RecordWithoutFlag"), "{error:#}");
-    assert_eq!(
-        steps(&trace),
-        [Step::MarkerDecision, Step::Accepted, Step::Verify]
-    );
-    assert!(!installation.path().join(SOURCE_SYNC_RECEIPT).exists());
-    reopen_and_close(&installation);
-}
-
 /// A web root holding the legacy build, for `select_frontend`.
-fn web_root() -> (tempfile::TempDir, pp_compat::Bundle, std::path::PathBuf) {
+fn web_root() -> (tempfile::TempDir, crate::VerifiedBundle, std::path::PathBuf) {
     let temporary = tempfile::tempdir().unwrap();
     let web_root = temporary.path().join("web");
     let legacy = web_root.join("apps/web/dist");
     std::fs::create_dir_all(&legacy).unwrap();
-    let bundle = pp_compat::Bundle {
+    let bundle = crate::VerifiedBundle {
         node: temporary.path().join("node"),
         entry: web_root.join("apps/server/dist/current/desktop.js"),
         web_root,
@@ -291,7 +217,7 @@ fn web_root() -> (tempfile::TempDir, pp_compat::Bundle, std::path::PathBuf) {
     (temporary, bundle, legacy)
 }
 
-fn select(bundle: &pp_compat::Bundle, legacy: &Path) -> Result<(PathBuf, bool), String> {
+fn select(bundle: &crate::VerifiedBundle, legacy: &Path) -> Result<(PathBuf, bool), String> {
     rust_startup::select_frontend(bundle, legacy.to_owned()).map_err(|error| error.to_string())
 }
 

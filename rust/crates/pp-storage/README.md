@@ -26,6 +26,8 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 Start with `WriterOwner::open(directory, limits)`. It takes the lease, migrates the database, recovers jobs, starts the writer thread, and returns the owner plus `SchemaReady`. `open_at` takes a fixed seed timestamp for tests. Every family handle is a method on `WriterOwner`.
 
+New operation families run writes through `Shared::write` (`src/write.rs`) and reads through `SettingsClient::read` (`src/read.rs`), keeping both helpers `pub(crate)`. Family error enums wrap `WriterFailure` and never implement `From<anyhow::Error>` ([New code](../../AGENTS.md#new-code)).
+
 | Item | What it does |
 | --- | --- |
 | `WriterOwner` | Owns the lease, writer thread and pools. `client`, `backup`, `create_archive`, `database_pages`, `admit_disk_quota`, `shutdown`. |
@@ -79,22 +81,55 @@ Binaries are test fixtures that the parity and process tests run: `storage-fixtu
 - Threads: one writer thread per `WriterOwner` and a process-wide pool of two auth threads. No Tokio runtime, network, or child processes.
 - `backup` and `create_archive` write a new file outside managed storage and refuse a destination inside it.
 - Env: the catalog metadata version guard reads `PP_DESKTOP_REBUILD` (`1` or `true`). The fixture binaries read `PP_READ_SESSION`, `PP_REVIEW_OBSERVATIONS` and `PP_RECONCILIATION_SESSION`.
-- Embedded data: `data/schema.json`, `data/filament-catalog.json`, and pinned Node schemas in `data/historical`.
+- Embedded data: `data/schema.json`, `data/filament-catalog.json`, `data/path-hints.yaml`, `data/kit-catalog.yaml`, `data/assistant-domain/_global/merge_conflicts.yaml`, and pinned Node schemas in `data/historical`.
 
 Cargo features:
 
-- `desktop_rebuild` (default off): enables the gated modules, the optional `pp-domain`, `pp-contracts` and `saphyr-parser` dependencies, and schema version 42 instead of 35. Runtime callers must also check `PP_DESKTOP_REBUILD`.
+- `desktop_rebuild` (default on; `--no-default-features` builds the old path): enables the gated modules, the optional `pp-domain`, `pp-contracts` and `saphyr-parser` dependencies, and schema version 42 instead of 35. Runtime callers must also check `PP_DESKTOP_REBUILD`.
 - `codegen`: adds `schemars` schemas for the TypeScript generator without turning on the gated edges.
 
 ## Tests
 
-- Unit tests: `src/tests.rs` and per-module `tests` modules.
+- Unit tests: `src/tests.rs` and per-module `tests.rs` or `tests/` directories. Keep `.unwrap()`, `.expect(...)`, and Node family literals in out-of-line test files rather than inline `#[cfg(test)]` blocks so [check-ast-grep.py](../../scripts/check-ast-grep.py) does not flag them.
 - Integration tests in `tests/`: auth, jobs (`durable_jobs`, `job_*`, `jobs_*`), catalog, imports and uploads, `working_draft_*`, Required units, Checkoff, archive and retention, writer and lease, and Node parity (`*_parity`). Shared helpers live in `tests/common`.
+- Sandbox permissions: `WriterOwner::open` refuses group- or world-writable directories with `Unsafe data directory permissions`. On Unix, run tests with `umask 0022` and `TMPDIR` pointing to a `0700` directory ([Sandbox test environment](../../AGENTS.md#sandbox-test-environment)).
 - Fixtures: `tests/fixtures` holds Node generators (`*-node.mjs`, `*-node.mts`) and their recorded output. `tests/fixtures/required-units/README.md` explains how to regenerate them.
 - Dev-dependencies: `pp-testkit` (disposable installations, see `tests/testkit_installations.rs`) and `tempfile`.
 - Some parity tests run Node. Set `PP_SCHEMA_PARITY_NODE` to the Node 22.23.3 binary; otherwise they use `node` from `PATH`.
 
 ```sh
 cargo nextest run --manifest-path rust/Cargo.toml -p pp-storage
-cargo nextest run --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild
+cargo nextest run --manifest-path rust/Cargo.toml -p pp-storage --no-default-features
+```
+
+## Editable kit recipe (GRE-2041)
+
+With `desktop_rebuild`, `ReadClient::editable_kit_recipe` captures the saved
+Plan header, layers, parts and typed kit manifest in the same read transaction
+as the credential check. Sources are tenant-scoped and deduplicated in layer
+order. References carry portable URLs and import rules, not local Source
+locations or model bytes. This does not read open draft edits, accepted
+progress, or Checkoff history, and does not create a job or an archive.
+`pp-core::production::kit_recipe` projects the captured fields into the existing
+editable bundle encoder. The capture and export preserve non-scalar UTF-16
+manifest text without substituting replacement characters.
+Nothing calls this read from a runtime route yet; the runtime switch remains
+off by default and production exports still run in Node.
+
+```sh
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core --test on_demand_exports_transition -E 'test(captures_only_saved_owned_recipe)'
+```
+
+## Accepted kit progress (GRE-2038)
+
+With `desktop_rebuild`, `ReadClient::accepted_kit_recipe` reads recipe
+metadata, the verified accepted revision, and Checkoff completion in the same
+read transaction as authorization. It preserves revision Part order and
+Required-unit order. A clean Plan with no accepted basis returns no parts;
+dirty, uninitialized, or corrupt accepted state is refused. It does not read
+working parts for the bundle, open model files, or publish an export. No
+runtime caller or production owner changes.
+
+```sh
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core --test on_demand_exports_transition -E 'test(captures_accepted_kit_progress)'
 ```

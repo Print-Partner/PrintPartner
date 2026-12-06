@@ -19,7 +19,8 @@ import {
   type Source,
   type SourceEvent,
 } from "./sources";
-import { SourceRows, useLibraryJobs } from "./ZipUpload";
+import { useLibraryJobs } from "./libraryJobs";
+import { SourceRows } from "./ZipUpload";
 
 export function LineCell({ line }: { line: Line }) {
   return (
@@ -93,9 +94,10 @@ function SourcesTable({
             key={source.id}
             source={source}
             activity={<ActivityCell events={events} id={source.id} none={noActivity} />}
-            jobId={jobs.jobs[String(source.id)]}
-            note={jobs.refusals[String(source.id)]}
-            remember={jobs.remember}
+            jobId={jobs.jobs[source.id]}
+            note={jobs.refusals[source.id]}
+            starting={jobs.starting.has(source.id)}
+            start={jobs.start}
             forget={jobs.forget}
             selected={source.id === selectedId}
           />
@@ -105,10 +107,6 @@ function SourcesTable({
   );
 }
 
-/**
- * With no events, names the row control that fits the Library: Sync when any Source is a
- * GitHub Source, otherwise Upload ZIP. It does not promise the action records activity.
- */
 function RecentActivity({ events, hasGithub }: { events: SourceEvent[]; hasGithub: boolean }) {
   const headingId = useId();
   return (
@@ -117,8 +115,8 @@ function RecentActivity({ events, hasGithub }: { events: SourceEvent[]; hasGithu
       {events.length === 0 ? (
         <p className="pp-muted">
           {hasGithub
-            ? "No Source activity yet. To bring a GitHub Source up to date, press Sync on its row."
-            : "No Source activity yet. To add or replace a Source's files, press Upload ZIP on its row."}
+            ? "No Source activity yet. Press Sync on a GitHub Source’s row to see the result here."
+            : "No Source activity yet. Press Upload ZIP on a Source’s row. A successful import appears here."}
         </p>
       ) : (
         <ul className="pp-reasons">
@@ -151,7 +149,7 @@ export function LibraryScreen() {
       // empty, offline or back.
       subnav={
         <p className="pp-screen-actions">
-          <AddSource onJob={jobs.remember} onRefused={jobs.refuse} />
+          <AddSource start={jobs.start} />
         </p>
       }
       state={state}
@@ -169,7 +167,7 @@ export function LibraryScreen() {
                   <LibraryFilesNext
                     sourceId={selected.id}
                     kind={selected.source_kind}
-                    running={jobs.jobs[String(selected.id)] != null}
+                    running={jobs.jobs[selected.id] != null}
                   />
                 }
               />

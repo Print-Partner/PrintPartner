@@ -10,6 +10,102 @@ storage writes come first below; the send routes and the upload worker that
 sends to printers (GRE-365) follow in [Routes](#routes-gre-365) and
 [Upload worker](#upload-worker-gre-365-gre-1215).
 
+## Route and worker transition receipt (GRE-2000)
+
+The [whole-runtime cutover](adr/0010-whole-runtime-cutover.md) moves the
+queue and upload worker together onto a separate Rust-owned copy. Node
+still owns production. The receipt below exercises the replacement
+runtime, not the old mixed-runtime worker fence. It does not change
+ownership, the rebuild gate, or either runtime's disk format.
+
+### Compatibility boundary
+
+The [archived compatibility ownership inventory](history/reviewed-operation-resources.md)
+grouped these Node handlers with `job.printer-upload`, startup
+reconciliation, missing-job reconciliation, shutdown interruption and
+the legacy self-host exports migration. The queue prefix in the table
+stands for both `/printer-send-queue` and
+`/api/v1/printer-send-queue`.
+
+| Node route or job | Rust-only boundary |
+| --- | --- |
+| `GET` and `POST` at the queue prefix | Read and stage with `GET` and `POST /api/v2/printer-send-queue`. Staging does not enqueue an upload. |
+| `POST {queue}/{id}/dispatch`, `POST {queue}/drain` | Send now and Send ready at the corresponding `/api/v2` routes each claim a queue row and create its durable upload job. |
+| `DELETE {queue}/{id}` | Remove at the corresponding `/api/v2` route cancels a queued item, not an acknowledged send. |
+| `POST /jobs/printer-upload`, `POST /api/v1/jobs/printer-upload` | No replacement direct-write alias. Stage first, then take an explicit queue send action. |
+| `job.printer-upload` and reconciliation participants | The Rust-only launcher starts one `SendWorker`. Unknown effects require reconciliation by the exact upload job ID; they do not run again. |
+
+The legacy paths are not mounted by the Rust-only product. An authenticated
+request to one cannot enqueue, claim, or cancel work, and is not proxied
+to Node. This is not a claim that an unchanged Node client works against
+Rust. The Farm and Production UI use the Rust route family.
+
+### What the fixture checks
+
+The receipt starts the Rust-only launcher with the same disposable
+directory on three successive opens and points its unused Node path at
+a nonexistent executable. All printer hosts in the fixture are loopback
+simulators. It sends an identical multipart upload to the legacy Add
+and direct upload paths and probes the legacy read, dispatch, drain and
+delete routes with a real staged item ID. The Rust queue and job list
+stay identical before and after every batch of legacy requests.
+
+- Add and Remove create no upload job and make no effect request. A
+  cancelled queue item is not picked up by a later drain. A
+  printer-filtered drain claims only the eligible item for that printer,
+  creates a `printer-upload` job, and sends exactly one upload-only
+  request. Cancelling that acknowledged item is refused.
+- Send now for the other item creates the same kind of durable job. The
+  simulator drops the reply, so the queue and its job keep the unknown
+  outcome across restart. Send now refuses redispatch and Send ready
+  creates no work. Neither path repeats the upload.
+- Rust refuses reconciliation using the other item's job ID. An answer
+  using the correct ID records the user's report that it printed and
+  keeps the queue item and job across another restart, without making up
+  a printer confirmation or result. Repeating the answer is refused;
+  the simulators record only the original two uploads, with no start.
+
+Run the receipt and the neighboring Moonraker and PrusaLink launcher
+tests with:
+
+```sh
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core \
+  --features desktop_rebuild --test runtime_m0 --no-tests=fail \
+  -E 'test(send_queue::)'
+```
+
+[GRE-1999](https://linear.app/greetz/issue/GRE-1999) tracks the remaining
+transition evidence, including the wider startup, shutdown and
+compatibility decision for the old aliases. This fixture does not
+rehearse the data import or grant approval to switch production.
+
+### Legacy self-host export paths
+
+The Node self-host startup migration moves eligible flat exports into
+`exports/tenant-default` but leaves both copies when a destination already
+exists. The one-time Rust import keeps the flat and tenant-relative paths
+as stored on disk. It rebases each queue row to the same relative path in
+the Rust copy; Rust startup does not rerun the Node migration or replace one
+file with another that has the same name.
+
+The GRE-2022 launcher test gives flat and tenant-scoped copies of the same
+filename different bytes. Each explicit Send now uploads the exact bytes
+selected by its row, without starting a print. A missing flat path is
+refused even when the corresponding tenant file exists. No uploads run on
+import or restart. Successful cleanup removes only the two dispatched
+staging directories from the Rust copy. The unrelated flat and tenant
+files and the original Node installation are unchanged. This uses
+synthetic schema 34 data and a loopback PrusaLink fake; it does not change
+the production startup path or claim parity for the Node startup migration.
+
+Only the importer reads the stopped Node installation; the Rust launcher
+opens the separate copy.
+
+```sh
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core \
+  --test runtime_m0 -E 'test(send_self_host_exports::)'
+```
+
 ## Schema 44
 
 The 43 to 44 step installs the table and its index from
@@ -104,6 +200,23 @@ recovery queued again because nothing reached the printer yet, is failed. That
 item says `Interrupted by process restart before the upload began. Nothing was
 sent to the printer. Send now sends it.`, and the upload never starts on its
 own.
+
+**Rust launcher shutdown receipt (GRE-2014).** The loopback proof dispatches
+through the mounted queue. An upload acknowledged during shutdown keeps
+its receipt after restart. An upload whose body reached the fake but
+whose reply stays blocked past the drain bound keeps the admitted intent
+and recovers as unknown on the next open. The same job ID and uncertainty
+survive another open; neither the interrupted send nor an item that was
+only queued is sent automatically. The later reconcile and dispatch are
+separate, explicit actions, and the fake records no start request.
+
+This receipt covers the Rust worker's lifecycle, not the Node migration
+or production ownership switch. Run it from the repository root:
+
+```sh
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core \
+  --test runtime_m0 -E 'test(send_shutdown::)'
+```
 
 ## User actions (GRE-365)
 
@@ -415,6 +528,55 @@ before the effect is admitted and again after, denying the admitted effect.
 Status checks before Send now never trim the queue's terminal history. A
 host that is not Moonraker or PrusaLink fails with "Upload is not supported
 for <type>".
+
+### Lost printer start reply (GRE-2028)
+
+The Rust-only launcher rehearsal stages two disposable files for a loopback
+Moonraker fake. Staging sends nothing. Only Send now makes the fake receive
+one upload, accept it, and receive one start for that filename. The fake
+accepts the start but closes the connection without replying.
+
+The original job keeps its admitted upload-and-start intent and staged bytes
+and awaits reconciliation. Across restart, neither Send ready nor Send now
+repeats the request or sends the other item to that printer. Reconciliation
+with a different job ID is refused. Recording that the original job printed
+closes the queue item without turning the user's report into a printer
+receipt; both records survive another restart. Only a new Send now sends the
+waiting item, and it uploads without starting a print.
+
+This test makes no physical printer request and does not change the rebuild
+gate or Node's production ownership.
+
+```sh
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core \
+  --test runtime_m0 -E 'test(send_start_recovery::)'
+```
+
+### Upload reply after the dispatch session is revoked (GRE-2033)
+
+The Rust-only server uses two sessions for the same disposable account.
+The first dispatches an upload-only item. A loopback Moonraker fake accepts
+one upload and holds its successful reply while that session signs out.
+The other session remains valid, but the worker cannot use it to confirm
+the effect. When the reply arrives, Rust fences the original attempt and
+keeps the matching printer receipt as observed evidence, not as success.
+The proof starts in server mode because desktop sign-out stops the runtime.
+
+After restart in the Rust-only desktop launcher, the original job still
+requires reconciliation. Neither Send now nor Send ready resends or
+dispatches the other waiting item.
+Reconciliation for another job ID is refused. An explicit report that the
+original job printed confirms the existing receipt and records it in the
+reconciliation history. Both records survive another restart; the fake
+receives no second upload or print-start request.
+
+The proof uses disposable data and no physical printer, and changes
+neither Node production ownership nor the rebuild gate.
+
+```sh
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core \
+  --test runtime_m0 -E 'test(runtime_preserves_observed_upload_after_dispatch_session_is_revoked)'
+```
 
 ## Slicer gram estimate (GRE-1238)
 

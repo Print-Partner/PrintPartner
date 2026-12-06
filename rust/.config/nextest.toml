@@ -3,14 +3,14 @@
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 10 }
 
-# Tests that start real Node children (pp-core runtime_m0, pp-compat's ticket_t_2
-# supervisor tests). Under a loaded runner they time out when four run at once
+# Tests that start real child processes (pp-core runtime_m0, gateway and
+# server binaries). Under a loaded runner they time out when four run at once
 # (GRE-956), so at most two run together. Other tests keep the remaining threads.
 [test-groups]
 process-heavy = { max-threads = 2 }
 
 [[profile.default.overrides]]
-filter = 'binary(=runtime_m0) | binary(=gateway_mount) | binary(=server_binary_routes) | binary(=stop_signal) | binary(=bootstrap_url) | (package(=pp-compat) & test(/^ticket_t_2::/))'
+filter = 'binary(=runtime_m0) | binary(=gateway_mount) | binary(=server_binary_routes) | binary(=stop_signal) | binary(=bootstrap_url)'
 test-group = "process-heavy"
 
 # Flaky list: nextest retries each test once and reports a retried pass as FLAKY.
@@ -24,25 +24,23 @@ test-group = "process-heavy"
 filter = 'none()'
 retries = 1
 
-[[profile.default.overrides]]
-filter = 'binary(=process_group_drain) & test(=scratch_root_is_empty_after_drain_tests)'
-threads-required = "num-test-threads"
-
-# Its 60s verification budget assumes an idle runner; see the budget comment in ticket_t_2.rs.
-[[profile.default.overrides]]
-filter = 'package(=pp-compat) & test(=ticket_t_2::ticket_t_3_drain_measured_release_startup_parent_death)'
-threads-required = "num-test-threads"
-
-# Six waits of up to CRASH_CYCLE_DEADLINE (150s) each, plus startup, must end in the
-# test's own diagnostic panic before nextest terminates it.
-[[profile.default.overrides]]
-filter = 'binary(=runtime_m0) & test(=crash_guard_stops_after_five_failures_and_recovers_explicitly)'
-slow-timeout = { period = "60s", terminate-after = 17 }
-
 [profile.pp-local-linux]
 test-threads = 3
 
 # Real-process suites must not compete for the three-vCPU runner's test capacity.
 [[profile.pp-local-linux.overrides]]
-filter = 'binary(=runtime_m0) | package(=pp-compat)'
+filter = 'binary(=runtime_m0)'
 threads-required = "num-test-threads"
+
+# Four tests execute the origin-change JavaScript in Node. The scratch audit
+# also runs them because it re-runs the whole libtest binary.
+[profile.desktop-linux]
+default-filter = '''
+not (
+    test(=origin_change::tests::ticket_t_12_portable_settings_follow_a_replacement_origin)
+    | test(=origin_change::tests::ticket_t_12_portable_settings_follow_a_change_after_the_init_script)
+    | test(=origin_change::tests::ticket_t_12_session_storage_writes_do_not_publish_local_settings)
+    | test(=origin_change::tests::ticket_t_12_origin_change_keeps_a_later_edit_across_reload)
+    | test(=scratch_root_is_empty_after_lib_tests)
+)
+'''

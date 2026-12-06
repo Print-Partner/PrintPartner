@@ -1,6 +1,5 @@
 //! The shipped `pp-server` binary with both rebuild gates on serves the Rust
-//! product routes without a Node child. With the Cargo feature off, the same
-//! runtime values keep the Node-backed runtime.
+//! product routes without a Node child.
 
 #[path = "../../pp-storage/tests/common/process.rs"]
 mod child_process;
@@ -60,31 +59,30 @@ fn cookie(response: &str) -> String {
         .to_owned()
 }
 
-/// Asserts the live process tree under `pp-server`: no child in Rust-only
-/// mode, the receipt's Node child otherwise.
-fn check_children(server: u32, node: &serde_json::Value) {
+/// Asserts the live process tree under `pp-server`: no child process in
+/// Rust-only mode.
+fn check_children(server: u32) {
     let children = process_tree::descendants(server);
-    match node.as_u64() {
-        None => assert_eq!(children, [], "Rust-only pp-server started a process"),
-        Some(pid) => assert!(
-            children.iter().any(|(child, _)| u64::from(*child) == pid),
-            "Node child {pid} missing from {children:?}"
-        ),
-    }
+    assert_eq!(children, [], "Rust-only pp-server started a process");
 }
 
-fn run(value: &str, root: &Path, rust: bool) {
+fn run(value: &str, root: &Path) {
     let bundle = release::launch(root.join("data")).bundle;
     let credentials = root.join("credentials.json");
     let mut command = child_process::command(child_process::bin_exe("pp-server"));
     stop::own_process_group(&mut command);
     let mut child = command
+        .env_remove("PP_LISTEN_ADDR")
         .args(["--data".as_ref(), root.join("data").as_os_str()])
         .args(["--web".as_ref(), bundle.web_root.as_os_str()])
-        .args(["--node".as_ref(), bundle.node.as_os_str()])
         .args(["--commit", &bundle.commit])
         .args(["--test-credential-file".as_ref(), credentials.as_os_str()])
         .env("PP_DESKTOP_REBUILD", value)
+        // A pinned latest version answers the update check with no outbound
+        // request; the repository shows the server read its environment.
+        .env_remove("PRINT_PARTNER_UPDATE_CHECK")
+        .env("GITHUB_REPO", "example/update-fake")
+        .env("PRINT_PARTNER_LATEST_VERSION", "v999.0.0")
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -94,8 +92,8 @@ fn run(value: &str, root: &Path, rust: bool) {
     let origin = origin.trim().to_owned();
     let receipt: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&credentials).unwrap()).unwrap();
-    assert_eq!(receipt["child_pid"].is_null(), rust, "{receipt}");
-    check_children(child.id(), &receipt["child_pid"]);
+    assert!(receipt["child_pid"].is_null(), "{receipt}");
+    check_children(child.id());
     let bootstrap = receipt["bootstrap_url"].as_str().unwrap();
     let response = exchange(
         &origin,
@@ -106,36 +104,31 @@ fn run(value: &str, root: &Path, rust: bool) {
     );
     assert!(response.starts_with("HTTP/1.1 303"), "{response}");
     let desktop = cookie(&response);
-    let cookies = if rust {
-        rust_routes(&origin, &desktop)
-    } else {
-        desktop.clone()
-    };
-    check_children(child.id(), &receipt["child_pid"]);
+    let cookies = rust_routes(&origin, &desktop);
+    let checked = std::panic::catch_unwind(|| update_checks_on(&origin, &cookies));
+    if let Err(panic) = checked {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(panic);
+    }
+    check_children(child.id());
 
     // With Rust routes, logout revokes the Rust session and the headless
-    // server keeps serving until its stop signal (GRE-1453). The Node-backed
-    // runtime's logout still stops the binary. Either way it prints its
+    // server keeps serving until its stop signal (GRE-1453), then prints its
     // shutdown receipt.
     let response = exchange(&origin, "POST", "/auth/logout", &cookies, "");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    assert_eq!(
-        response.contains("set-cookie: pp_session=;"),
-        rust,
-        "{response}"
-    );
-    if rust {
-        // Logout no longer ends the child, so a failed check must.
-        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            signed_out_keeps_serving(&origin, &desktop, &cookies, &mut child)
-        }));
-        if let Err(panic) = checked {
-            let _ = child.kill();
-            let _ = child.wait();
-            std::panic::resume_unwind(panic);
-        }
-        stop::send_stop_signal(&child);
+    assert!(response.contains("set-cookie: pp_session=;"), "{response}");
+    // Logout no longer ends the child, so a failed check must.
+    let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        signed_out_keeps_serving(&origin, &desktop, &cookies, &mut child)
+    }));
+    if let Err(panic) = checked {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(panic);
     }
+    stop::send_stop_signal(&child);
     let mut rest = String::new();
     stdout.read_to_string(&mut rest).unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -194,6 +187,28 @@ fn signed_out_keeps_serving(
     assert!(running(child), "pp-server stopped after signing in again");
 }
 
+/// `pp-server` turns update checks on and configures them from its
+/// environment (GRE-1419); the desktop launcher keeps them off.
+fn update_checks_on(origin: &str, cookies: &str) {
+    for path in [
+        "/settings/update-check?refresh=1",
+        "/api/v1/settings/update-check",
+    ] {
+        let response = exchange(origin, "GET", path, cookies, "");
+        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+        let (_, body) = response.split_once("\r\n\r\n").unwrap();
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["enabled"], true, "{path}: {body}");
+        assert_eq!(body["latest_version"], "v999.0.0", "{path}: {body}");
+        assert_eq!(body["update_available"], true, "{path}: {body}");
+        assert_eq!(
+            body["release_url"], "https://github.com/example/update-fake/releases",
+            "{path}: {body}"
+        );
+        assert!(body["checked_at"].is_string(), "{path}: {body}");
+    }
+}
+
 /// Desktop admission alone is not a session; Rust auth answers until a user
 /// registers.
 fn rust_routes(origin: &str, desktop: &str) -> String {
@@ -235,7 +250,10 @@ fn rust_routes(origin: &str, desktop: &str) -> String {
 
 #[test]
 fn slice0_mount_server_binary_serves_rust_routes() {
-    let compiled = pp_core::DesktopRebuild::from_value(Some("1")).enabled();
+    assert!(
+        pp_core::DesktopRebuild::from_value(Some("1")).enabled(),
+        "pp-server must be built with desktop_rebuild"
+    );
     for value in ["1", "true"] {
         // The root used to be `pp-slice0-server-<value>-<pid>` under the temp
         // directory, created recursively and then chmodded, so a directory
@@ -258,7 +276,7 @@ fn slice0_mount_server_binary_serves_rust_routes() {
         assert_ne!(root.path(), old_name);
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
         assert_mode(root.path(), 0o700);
-        run(value, root.path(), compiled);
+        run(value, root.path());
         root.close().unwrap();
         if planted {
             assert_mode(&old_name, 0o755);

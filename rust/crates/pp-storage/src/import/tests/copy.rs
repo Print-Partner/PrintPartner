@@ -3,7 +3,7 @@ use crate::import::copy::{
     confirm_copy, copy_verified, damage, ensure_room, import_with, publish, recheck, room_needed,
     sync_tree,
 };
-use crate::import::{REPORT_FILE, import};
+use crate::import::{REPORT_FILE, STAGE, import};
 use sha2::{Digest, Sha256};
 
 fn setting(database: &Path, sql: &str) -> String {
@@ -103,6 +103,54 @@ fn a_folder_imports_into_a_new_rust_owned_folder() {
 }
 
 #[test]
+fn board_import_keeps_legacy_rows_and_repeats_the_same_projection() {
+    let source = node_folder();
+    execute(
+        &source,
+        "INSERT INTO board_posts (id, author_user_id, caption, title, cover_url, snapshot_json, created_at, hidden_at, hidden_by_user_id)
+         VALUES ('visible', 'synthetic-owner', 'Check the fit', 'Enclosure', 'https://example.test/cover', '{\"recipe\":1}', '2026-11-23T12:00:00.000Z', NULL, NULL),
+                ('hidden', 'synthetic-owner', 'Not for display', 'Spare', NULL, '{}', '2026-11-24T12:00:00.000Z', '2026-11-25', 'synthetic-owner');
+         INSERT INTO board_comments (id, post_id, author_user_id, body, created_at)
+         VALUES ('comment', 'visible', 'synthetic-owner', 'Legacy comment', '2026-11-23');",
+    );
+    let legacy = verify::digests(
+        &Connection::open_with_flags(
+            source.database_path(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap(),
+        None,
+    )
+    .unwrap();
+    let original = state(source.path());
+    let parent = tempfile::tempdir().unwrap();
+    for folder in ["first", "second"] {
+        let destination = parent.path().join(folder);
+        let report = import(source.path(), &destination).unwrap();
+        let database = destination.join(archive::DATABASE_FILE);
+        let copied = verify::digests(&Connection::open(&database).unwrap(), None).unwrap();
+        for table in ["board_posts", "board_comments"] {
+            assert_eq!(copied[table], legacy[table]);
+        }
+        assert_eq!(
+            setting(
+                &database,
+                "SELECT value FROM app_settings WHERE key = 'board_imported_posts' AND tenant_id = 'default'"
+            ),
+            r#"{"visible":{"caption":"Check the fit","title":"Enclosure","created_at":"2026-11-23T12:00:00.000Z"}}"#
+        );
+        assert_eq!(
+            report.tables["app_settings"].to_string(),
+            setting(&database, "SELECT count(*) FROM app_settings")
+        );
+    }
+    assert!(
+        original == state(source.path()),
+        "the import changed its source"
+    );
+}
+
+#[test]
 fn the_import_report_is_saved_without_stored_values() {
     let (_source, parent, report) = imported();
     assert!(report.complete, "{report}");
@@ -121,8 +169,8 @@ fn the_import_report_is_saved_without_stored_values() {
     );
     assert_eq!(report.rows.len(), inventory::ROWS.len());
     let statuses: Vec<&str> = report.rows.iter().map(|row| row.status.as_str()).collect();
-    assert_eq!(&statuses[..15], &["converted"; 15]);
-    assert_eq!(statuses[15], "checked");
+    assert_eq!(&statuses[..17], &["converted"; 17]);
+    assert_eq!(statuses[17], "checked");
     let summary = report.to_string();
     assert!(
         summary.contains("complete: true. 0 inventory rows are not converted yet."),
@@ -878,6 +926,7 @@ fn publishing_never_replaces_what_the_destination_holds() {
     for name in [
         pp_testkit::DATABASE_FILE,
         "repos",
+        REPORT_FILE,
         ownership_marker::MARKER_FILE,
     ] {
         let held = destination.join(name);
@@ -1248,4 +1297,107 @@ fn a_source_with_an_unfinished_transaction_imports_as_it_was_before_it() {
     assert_eq!(events(&imported), committed);
     assert_eq!(report.tables["app_events"], committed.unsigned_abs());
     drop(writer);
+}
+
+struct ResetPublishMoveFail;
+
+impl Drop for ResetPublishMoveFail {
+    fn drop(&mut self) {
+        damage::PUBLISH_MOVE_FAIL.set(None);
+    }
+}
+
+#[test]
+fn a_mid_publish_failure_leaves_the_report_on_disk_without_a_marker() {
+    let source = node_folder();
+    let parent = tempfile::tempdir().unwrap();
+    let destination = parent.path().join("rust");
+    let _reset = ResetPublishMoveFail;
+    damage::PUBLISH_MOVE_FAIL.set(Some("repos"));
+    let error = import(source.path(), &destination).unwrap_err();
+    drop(_reset);
+    assert!(
+        matches!(&error, ImportError::Io { path, .. } if path.ends_with("repos")),
+        "{error:?}"
+    );
+    assert!(destination.join(REPORT_FILE).is_file());
+    assert!(destination.join(archive::DATABASE_FILE).is_file());
+    assert!(!destination.join("repos").exists());
+    assert!(destination.join(STAGE).symlink_metadata().is_err());
+    assert!(
+        destination
+            .join(ownership_marker::MARKER_FILE)
+            .symlink_metadata()
+            .is_err()
+    );
+    assert_eq!(
+        inspect_destination(&destination),
+        Destination::NotEmpty(REPORT_FILE.to_owned())
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(destination.join(REPORT_FILE)).unwrap()).unwrap();
+    assert_eq!(report["complete"], true);
+
+    let before = entries(&destination);
+    let retry = import(source.path(), &destination).unwrap_err();
+    assert!(
+        matches!(&retry, ImportError::Destination(Destination::NotEmpty(name)) if name == REPORT_FILE),
+        "{retry:?}"
+    );
+    assert_eq!(entries(&destination), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_symlink_destination_or_parent_is_refused_upfront() {
+    let source = node_folder();
+    let source_before = fingerprint(source.path());
+    let parent = tempfile::tempdir().unwrap();
+    let nowhere = parent.path().join("nowhere");
+    let dangling = parent.path().join("dangling");
+    std::os::unix::fs::symlink(&nowhere, &dangling).unwrap();
+    let dangling_trailing = PathBuf::from(format!("{}/", dangling.display()));
+    let dangling_child = dangling.join("child");
+
+    let temporary = tempfile::tempdir().unwrap();
+    let expected = || Destination::Unreadable(ErrorKind::NotFound);
+    for candidate in [&dangling, &dangling_trailing, &dangling_child] {
+        assert_eq!(inspect_destination(candidate), expected(), "{candidate:?}");
+        assert_eq!(
+            place_destination(source.path(), candidate),
+            expected(),
+            "{candidate:?}"
+        );
+        let dry = dry_run_in(
+            source.path(),
+            Some(candidate),
+            temporary.path(),
+            archive::Limits::node(),
+        )
+        .unwrap();
+        assert_eq!(dry.destination, Some(expected()), "{candidate:?}");
+        let error = import(source.path(), candidate).unwrap_err();
+        assert!(
+            matches!(&error, ImportError::Destination(found) if *found == expected()),
+            "{candidate:?}: {error:?}"
+        );
+        assert!(
+            nowhere.symlink_metadata().is_err(),
+            "{candidate:?} created target"
+        );
+    }
+    assert!(fingerprint(source.path()) == source_before);
+
+    // A valid symlink to an empty folder (with or without trailing slash) stays accepted.
+    let target = parent.path().join("empty_target");
+    std::fs::create_dir(&target).unwrap();
+    let valid_link = parent.path().join("valid");
+    std::os::unix::fs::symlink(&target, &valid_link).unwrap();
+    let valid_trailing = PathBuf::from(format!("{}/", valid_link.display()));
+    assert_eq!(inspect_destination(&valid_link), Destination::Free);
+    assert_eq!(inspect_destination(&valid_trailing), Destination::Free);
+    assert_eq!(
+        place_destination(source.path(), &valid_trailing),
+        Destination::Free
+    );
 }

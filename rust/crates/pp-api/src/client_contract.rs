@@ -70,6 +70,27 @@ pub(crate) const fn route(
 }
 
 pub const CLIENT_ROUTES: &[ClientRoute] = &[
+    route(
+        "listBoardBuilds",
+        "GET",
+        "/api/v2/board/builds",
+        None,
+        "BoardBuilds",
+    ),
+    route(
+        "listBoardNotes",
+        "GET",
+        "/api/v2/board/notes",
+        None,
+        "BoardFeed",
+    ),
+    route(
+        "createBoardNote",
+        "POST",
+        "/api/v2/board/notes",
+        Some("CreateBoardNoteRequest"),
+        "BoardNote",
+    ),
     route("listBuilds", "GET", "/api/v2/plans", None, "ProfileList"),
     route(
         "readBuild",
@@ -123,6 +144,40 @@ pub const CLIENT_ROUTES: &[ClientRoute] = &[
         "/api/v2/plans/{id}/drafts/{draft_id}/accept-preview",
         None,
         "DraftAcceptPreview",
+    ),
+    route(
+        "listProposals",
+        "GET",
+        "/api/v2/proposals",
+        None,
+        "ProposalList",
+    ),
+    ClientRoute {
+        text_params: &["id"],
+        ..route(
+            "applyProposal",
+            "POST",
+            "/api/v2/proposals/{id}/apply",
+            None,
+            "ProposalDecision",
+        )
+    },
+    ClientRoute {
+        text_params: &["id"],
+        ..route(
+            "dismissProposal",
+            "POST",
+            "/api/v2/proposals/{id}/dismiss",
+            None,
+            "ProposalDecision",
+        )
+    },
+    route(
+        "stageDraftProposal",
+        "POST",
+        "/api/v2/plans/{id}/drafts/{draft_id}/propose",
+        Some("AcceptDraftRequest"),
+        "Proposal",
     ),
     route(
         "editDraftParts",
@@ -183,6 +238,16 @@ pub const CLIENT_ROUTES: &[ClientRoute] = &[
             "/api/v2/plans/{id}/drafts/save",
             Some("SavePlanChoicesRequest"),
             "DraftAutosaved",
+        )
+    },
+    ClientRoute {
+        headers: &["Idempotency-Key"],
+        ..route(
+            "refreshDraft",
+            "POST",
+            "/api/v2/plans/{id}/drafts/{draft_id}/refresh",
+            Some("RefreshDraftRequest"),
+            "RefreshDraftReceipt",
         )
     },
     ClientRoute {
@@ -393,6 +458,13 @@ pub const CLIENT_ROUTES: &[ClientRoute] = &[
         None,
         "SendQueue",
     ),
+    route(
+        "stageBambuConnect",
+        "POST",
+        "/api/v2/plans/{id}/bambu-connect-handoff",
+        None,
+        "BambuConnectStage",
+    ),
     route("listSources", "GET", "/api/v1/sources", None, "SourceList"),
     route(
         "listSourceActivity",
@@ -407,6 +479,14 @@ pub const CLIENT_ROUTES: &[ClientRoute] = &[
         "/api/v1/sources/{id}/files",
         None,
         "SourceFileList",
+    ),
+    // Takes `?path=`, the STEP file's path as `listSourceFiles` gives it.
+    route(
+        "readStepPartTree",
+        "GET",
+        "/api/v1/sources/{id}/step-conversion",
+        None,
+        "StepPartTree",
     ),
     ClientRoute {
         text_params: &["module"],
@@ -548,6 +628,61 @@ pub const CLIENT_ROUTES: &[ClientRoute] = &[
         auth: ClientAuth::None,
         ..route("signOut", "POST", "/auth/logout", None, "SignedOut")
     },
+    ClientRoute {
+        auth: ClientAuth::None,
+        ..route(
+            "requestPasswordReset",
+            "POST",
+            "/auth/forgot-password",
+            Some("RequestPasswordReset"),
+            "ResetRequested",
+        )
+    },
+    ClientRoute {
+        auth: ClientAuth::None,
+        ..route(
+            "redeemPasswordReset",
+            "POST",
+            "/auth/reset-password",
+            Some("RedeemPasswordReset"),
+            "SignedIn",
+        )
+    },
+    // T-18 pairing; see docs/pairing-and-devices.md. Create answers 201.
+    route(
+        "createPairingCode",
+        "POST",
+        "/auth/pairing-codes",
+        None,
+        "PairingCode",
+    ),
+    ClientRoute {
+        auth: ClientAuth::None,
+        ..route(
+            "redeemPairingCode",
+            "POST",
+            "/auth/pairing-codes/redeem",
+            Some("RedeemPairingCode"),
+            "PairedDevice",
+        )
+    },
+    route(
+        "listDevices",
+        "GET",
+        "/settings/devices",
+        None,
+        "DeviceList",
+    ),
+    ClientRoute {
+        text_params: &["id"],
+        ..route(
+            "revokeDevice",
+            "DELETE",
+            "/settings/devices/{id}",
+            None,
+            "DeviceRevoked",
+        )
+    },
     route(
         "createInstallationBackup",
         "POST",
@@ -641,6 +776,7 @@ pub(crate) mod codegen {
                 BuildHeader, BuildHeaderView, DraftHeaderReceipt, DraftHeaderSaved,
                 DraftHeaderState, HeaderView, SaveDraftHeaderRequest,
             },
+            refresh::{RefreshDraftReceipt, RefreshDraftRequest},
             restore::RestoreSnapshotRequest,
         },
     };
@@ -669,6 +805,22 @@ pub(crate) mod codegen {
             schemars::schema_for!(ProfileList<ProfileSummary>),
         )?;
         schema("ProfileSummary", schemars::schema_for!(ProfileSummary))?;
+        schema(
+            "BoardBuilds",
+            schemars::schema_for!(crate::builds::board::BoardBuilds),
+        )?;
+        schema(
+            "BoardFeed",
+            schemars::schema_for!(crate::builds::board::BoardFeed),
+        )?;
+        schema(
+            "BoardNote",
+            schemars::schema_for!(crate::builds::board::BoardNote),
+        )?;
+        schema(
+            "CreateBoardNoteRequest",
+            schemars::schema_for!(crate::builds::board::CreateBoardNoteRequest),
+        )?;
         schema("ProfileLayers", schemars::schema_for!(ProfileLayers))?;
         schema(
             "CreateBuildRequest",
@@ -690,6 +842,14 @@ pub(crate) mod codegen {
         )?;
         schema("DraftHeaderSaved", schemars::schema_for!(DraftHeaderSaved))?;
         schema(
+            "RefreshDraftRequest",
+            schemars::schema_for!(RefreshDraftRequest),
+        )?;
+        schema(
+            "RefreshDraftReceipt",
+            schemars::schema_for!(RefreshDraftReceipt),
+        )?;
+        schema(
             "RestoreSnapshotRequest",
             schemars::schema_for!(RestoreSnapshotRequest),
         )?;
@@ -699,6 +859,15 @@ pub(crate) mod codegen {
         )?;
         schema("DraftAutosaved", schemars::schema_for!(DraftAutosaved))?;
         schema("AcceptDraftRequest", schemars::schema_for!(ApplyRequest))?;
+        schema("Proposal", schemars::schema_for!(crate::mcp::Proposal))?;
+        schema(
+            "ProposalList",
+            schemars::schema_for!(crate::mcp::ProposalList),
+        )?;
+        schema(
+            "ProposalDecision",
+            schemars::schema_for!(crate::mcp::ProposalDecision),
+        )?;
         // Node's receipt parser refuses unknown keys; as a response the
         // client strips them like every other answer.
         let mut receipt = schemars::schema_for!(ApplyPlanDraftReceipt);
@@ -728,12 +897,41 @@ pub(crate) mod codegen {
         schema("SignedIn", schemars::schema_for!(crate::auth::SignedIn))?;
         schema("SignedOut", schemars::schema_for!(crate::auth::SignedOut))?;
         schema(
+            "ResetRequested",
+            schemars::schema_for!(crate::auth::ResetRequested),
+        )?;
+        schema(
+            "RequestPasswordReset",
+            schemars::schema_for!(crate::auth::RequestPasswordReset),
+        )?;
+        schema(
+            "RedeemPasswordReset",
+            schemars::schema_for!(crate::auth::RedeemPasswordReset),
+        )?;
+        schema(
             "SignInRequest",
             schemars::schema_for!(crate::auth::SignInRequest),
         )?;
         schema(
             "RegisterRequest",
             schemars::schema_for!(crate::auth::RegisterRequest),
+        )?;
+        schema(
+            "PairingCode",
+            schemars::schema_for!(crate::auth::PairingCode),
+        )?;
+        schema(
+            "RedeemPairingCode",
+            schemars::schema_for!(crate::auth::RedeemPairingCode),
+        )?;
+        schema(
+            "PairedDevice",
+            schemars::schema_for!(crate::auth::PairedDevice),
+        )?;
+        schema("DeviceList", schemars::schema_for!(crate::auth::DeviceList))?;
+        schema(
+            "DeviceRevoked",
+            schemars::schema_for!(crate::auth::DeviceRevoked),
         )?;
         schema(
             "SetModuleRequest",
@@ -842,6 +1040,10 @@ pub(crate) mod codegen {
         )?;
         schema("SendQueue", schemars::schema_for!(SendQueue))?;
         schema(
+            "BambuConnectStage",
+            schemars::schema_for!(crate::exports::bambu_connect::BambuConnectStage),
+        )?;
+        schema(
             "SourceList",
             schemars::schema_for!(crate::catalog::wire::SourceList),
         )?;
@@ -852,6 +1054,10 @@ pub(crate) mod codegen {
         schema(
             "SourceFileList",
             schemars::schema_for!(crate::source_files::SourceFileList),
+        )?;
+        schema(
+            "StepPartTree",
+            schemars::schema_for!(crate::source_files::StepPartTree),
         )?;
         schema("FarmLogPage", schemars::schema_for!(FarmLogPage))?;
         schema("FarmLogEntry", schemars::schema_for!(FarmLogEntry))?;
@@ -1880,6 +2086,72 @@ pub(crate) mod codegen {
         ])
     }
 
+    /// A STEP part tree in each state: queued, converting, done three levels
+    /// deep, and failed (`no_products`, `malformed`).
+    fn step_part_tree_fixtures() -> Result<Vec<Value>, serde_json::Error> {
+        use crate::source_files::{
+            StepConversionFailure, StepConversionState, StepPart, StepPartTree,
+        };
+        let part = |name: &str, instance: Option<&str>, depth| StepPart {
+            name: name.into(),
+            product_id: format!("{name}-id"),
+            instance: instance.map(Into::into),
+            depth,
+        };
+        let tree = |state, sha256: Option<String>, failure, parts| StepPartTree {
+            source_id: MAX_SAFE,
+            path: format!("cad/{UNICODE}.step"),
+            state,
+            sha256,
+            failure,
+            parts,
+        };
+        let done = vec![
+            part("Printer", None, 0),
+            part("Frame", Some("Frame:1"), 1),
+            part("Carriage", Some("Carriage:1"), 2),
+            part(UNICODE, Some(UNICODE), 3),
+            part("Bed", Some("Bed:1"), 1),
+        ];
+        Ok(vec![
+            served(
+                "StepPartTree",
+                "queued",
+                tree(StepConversionState::Queued, None, None, vec![]),
+            )?,
+            served(
+                "StepPartTree",
+                "converting",
+                tree(StepConversionState::Converting, None, None, vec![]),
+            )?,
+            served(
+                "StepPartTree",
+                "done",
+                tree(StepConversionState::Done, Some("ab".repeat(32)), None, done),
+            )?,
+            served(
+                "StepPartTree",
+                "failed",
+                tree(
+                    StepConversionState::Failed,
+                    None,
+                    Some(StepConversionFailure::NoProducts),
+                    vec![],
+                ),
+            )?,
+            served(
+                "StepPartTree",
+                "failed-malformed",
+                tree(
+                    StepConversionState::Failed,
+                    None,
+                    Some(StepConversionFailure::Malformed),
+                    vec![],
+                ),
+            )?,
+        ])
+    }
+
     fn installation_backup_fixtures() -> Result<Vec<Value>, serde_json::Error> {
         use crate::backup::{InstallationBackup, InstallationBackupWarning};
         let created = InstallationBackup {
@@ -2431,6 +2703,7 @@ pub(crate) mod codegen {
             username: filled.then(|| "maker".into()),
             has_api_key: false,
             has_password: filled,
+            revision: filled.then(|| "2026-11-07T05:00:00.000Z".into()),
         };
         let list = |integrations| IntegrationList { integrations };
         let mut cases = vec![
@@ -2500,6 +2773,12 @@ pub(crate) mod codegen {
             ("address", json!({"base_url": "http://fixture.invalid"})),
             ("pause", json!({"name": "Voron", "enabled": false})),
             ("password", json!({"password": "fixture-password"})),
+            (
+                "revision",
+                json!({"expected_revision": "2026-11-07T05:00:00.000Z", "api_key": "fixture-key"}),
+            ),
+            ("null-revision", json!({"expected_revision": null})),
+            ("revision-not-text", json!({"expected_revision": 1})),
             ("clear", json!({"api_key": null, "password": null})),
             ("kind", json!({"kind": "prusalink"})),
             ("enabled-not-boolean", json!({"enabled": "no"})),
@@ -2582,6 +2861,16 @@ pub(crate) mod codegen {
             )?,
         ];
         cases.extend(crate::auth::contract::fixtures()?);
+        cases.extend(crate::mcp::proposal_fixtures()?);
+        cases.extend(crate::builds::board::fixtures()?);
+        cases.push(served(
+            "BambuConnectStage",
+            "staged",
+            crate::exports::bambu_connect::BambuConnectStage {
+                filename: "fixture.gcode.3mf".into(),
+                connect_url: "bambu-connect://import-file?path=%2Ffixture.gcode.3mf&name=fixture&version=1.0.0".into(),
+            },
+        )?);
         for (name, value) in [
             ("on", json!({"on": true})),
             ("off", json!({"on": false})),
@@ -2634,6 +2923,7 @@ pub(crate) mod codegen {
         cases.push(served("SendQueue", "every-state", queue)?);
         cases.extend(catalog_fixtures()?);
         cases.extend(source_file_fixtures()?);
+        cases.extend(step_part_tree_fixtures()?);
         cases.extend(installation_backup_fixtures()?);
         cases.extend(installation_restore_fixtures()?);
         let log = farm_log();
@@ -2747,6 +3037,19 @@ pub(crate) mod codegen {
             cases.push(served("DraftAcceptPreview", name, value)?);
         }
         cases.extend(header_fixtures()?);
+        cases.push(request::<RefreshDraftRequest>("RefreshDraftRequest", "observed", json!({
+            "expected_draft": {"draft_id": 1, "state": "open", "lifecycle_version": 0,
+                "snapshot_digest": "a".repeat(64), "base": {"revision_id": null, "plan_version": 0}},
+            "expected_header_version": null
+        })));
+        cases.push(served(
+            "RefreshDraftReceipt",
+            "committed",
+            RefreshDraftReceipt {
+                source_draft_id: serde_json::from_value(json!(1))?,
+                successor_draft_id: serde_json::from_value(json!(2))?,
+            },
+        )?);
         cases.extend(experiment_fixtures()?);
         cases.extend(lifecycle_fixtures(&workspaces[0])?);
         for (index, value) in workspaces.into_iter().enumerate() {

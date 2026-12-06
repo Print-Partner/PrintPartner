@@ -31,6 +31,9 @@ impl ManifestInputDetail {
         units.extend(suffix.encode_utf16());
         Self(crate::manifest_text::JsText::from_units(units))
     }
+    pub(crate) fn into_string(self) -> String {
+        String::from_utf16_lossy(self.0.units())
+    }
     pub fn into_body(self) -> ManifestJsonBody {
         let mut output = b"{\"detail\":".to_vec();
         self.0.write_json(&mut output);

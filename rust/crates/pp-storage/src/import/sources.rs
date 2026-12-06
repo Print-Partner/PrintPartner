@@ -6,7 +6,10 @@
 
 use super::convert::Counts as Notes;
 use super::{ImportError, convert::SettingsReport, io_error};
-use crate::read_model::views::js_trim;
+use crate::{
+    catalog::{categories, normalize_rule},
+    read_model::views::js_trim,
+};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value, json};
 use std::path::Path;
@@ -130,19 +133,6 @@ fn paths_text(raw: &str, notes: &mut Notes) -> String {
     serde_json::to_string(&rules).expect("list")
 }
 
-/// The normalization the import-rule readers share: JavaScript trim, slash
-/// separators, no leading slash, and a trailing slash unless the rule is a
-/// file that ends in `.stl`.
-fn normalize_rule(rule: &str) -> String {
-    let replaced = rule.replace('\\', "/");
-    let rule = js_trim(&replaced).trim_start_matches('/');
-    if rule.is_empty() || rule.ends_with('/') || rule.to_lowercase().ends_with(".stl") {
-        rule.to_owned()
-    } else {
-        format!("{rule}/")
-    }
-}
-
 fn categories(connection: &Connection, notes: &mut Notes) -> Result<(), ImportError> {
     let text: Option<String> = connection
         .query_row(
@@ -173,7 +163,7 @@ fn category_text(raw: &str, notes: &mut Notes) -> String {
             notes.note(&format!("source_categories index {index}: is not text"));
             continue;
         };
-        let path = category_path(text);
+        let path = categories::normalize(text);
         let segments: Vec<&str> = path
             .split('/')
             .filter(|segment| !segment.is_empty())
@@ -202,14 +192,6 @@ fn category_text(raw: &str, notes: &mut Notes) -> String {
         }
     }
     serde_json::to_string(&out).expect("list")
-}
-
-fn category_path(raw: &str) -> String {
-    raw.split('/')
-        .map(js_trim)
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 fn events(connection: &Connection, notes: &mut Notes) -> Result<(), ImportError> {

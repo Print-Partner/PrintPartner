@@ -164,6 +164,44 @@ body {
   color: var(--interaction-on-accent);
 }
 
+a.pp-header-button {
+  text-decoration: none;
+}
+
+.pp-proposals {
+  display: grid;
+  gap: 16px;
+  list-style: none;
+  padding: 0;
+}
+
+.pp-proposal {
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  padding: 16px;
+}
+
+.pp-proposal h2,
+.pp-proposal h3 {
+  margin-top: 0;
+}
+
+.pp-proposal-meta {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 16px;
+}
+
+.pp-proposal-meta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.pp-proposal pre {
+  overflow: auto;
+  max-height: 20rem;
+}
+
 /* docs/product/ui-tokens.md: an accent-filled control opts out of the forced-colors
    backplate, so its HighlightText label stays on its Highlight fill. */
 @media (forced-colors: active) {
@@ -219,6 +257,44 @@ body {
 .pp-export-action > .pp-banner {
   flex-basis: 100%;
   margin: 0;
+}
+
+.pp-managed-plates {
+  display: grid;
+  gap: 12px;
+  margin: 16px 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-raised);
+}
+
+.pp-managed-plates h2,
+.pp-managed-plates-revision {
+  margin: 0;
+}
+
+.pp-managed-plates-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pp-managed-plate-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.pp-managed-plate-info {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* A send row's actions: separate buttons, none styled as the default. */
@@ -512,6 +588,11 @@ body {
   color: var(--text-muted);
 }
 
+.pp-fact-detail[data-credential-status="missing"],
+p[data-credential-status="missing"] {
+  color: var(--status-attention);
+}
+
 /* A SHA-256 or file name has no spaces; let it wrap on a phone. */
 .pp-digest {
   overflow-wrap: anywhere;
@@ -657,6 +738,7 @@ body {
 }
 
 /* Checkoff targets are 44 to 48 px (docs/product/ui-ux-target.md, Density). */
+.pp-bed .pp-unit,
 .pp-checkoff-parts .pp-unit {
   min-height: 44px;
   min-width: 44px;
@@ -720,6 +802,22 @@ body {
   color: var(--status-danger);
 }
 
+.pp-plan-refresh {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--surface-raised);
+}
+
+.pp-plan-refresh p,
+.pp-plan-refresh ul {
+  margin: 0;
+}
+
 .pp-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
@@ -733,6 +831,7 @@ body {
 
 .pp-field input,
 .pp-field select,
+.pp-field textarea,
 .pp-quantity {
   box-sizing: border-box;
   min-height: var(--touch-target-min);
@@ -742,6 +841,22 @@ body {
   background: var(--surface-base);
   color: var(--text);
   font: inherit;
+}
+
+.pp-board-form {
+  display: grid;
+  gap: 12px;
+  max-width: 42rem;
+}
+
+.pp-board-form textarea {
+  padding: 8px 12px;
+  resize: vertical;
+}
+
+.pp-board-note {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 /* A file field's native button and name otherwise set its width, wider than a zoomed phone. */
@@ -812,6 +927,53 @@ body {
 }
 
 .pp-help-section li + li {
+  margin-top: 4px;
+}
+
+.pp-help-topic + .pp-help-topic {
+  margin-top: 12px;
+}
+
+.pp-help-topic h4 {
+  margin: 0 0 4px;
+  font-size: var(--text-base);
+}
+
+.pp-help-topic p {
+  margin: 0 0 4px;
+}
+
+.pp-context-help-wrap {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.pp-context-help {
+  box-sizing: border-box;
+  max-width: 48rem;
+  padding: 12px 16px;
+  border: 1px solid var(--line-strong);
+  border-left: 4px solid var(--interaction-accent);
+  border-radius: 4px;
+  background: var(--surface-raised);
+}
+
+.pp-context-help h2 {
+  margin: 0 0 4px;
+  font-size: var(--text-md);
+}
+
+.pp-context-help p {
+  margin: 0 0 8px;
+}
+
+.pp-context-help ul {
+  margin: 0 0 12px;
+  padding-left: 1.25rem;
+}
+
+.pp-context-help li + li {
   margin-top: 4px;
 }
 
@@ -1033,4 +1195,57 @@ body {
 .pp-builds-table .pp-stl-placeholder {
   width: var(--row-height);
   height: var(--row-height);
+}
+
+.pp-step-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 16px;
+  margin: 0 0 8px;
+}
+
+.pp-step-meta > p {
+  margin: 0;
+}
+
+.pp-step-filter {
+  max-width: 24rem;
+  margin: 0 0 12px;
+}
+
+.pp-step-tree,
+.pp-step-tree ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  list-style: none;
+  border-left: 1px solid var(--line);
+}
+
+.pp-step-tree li {
+  margin: 4px 0;
+}
+
+.pp-machine-source {
+  margin: 0 0 24px;
+}
+
+.pp-machine-source h3 {
+  margin: 16px 0 6px;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.pp-machine-assembly {
+  margin: 8px 0 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-sunken);
+}
+
+.pp-machine-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
 }

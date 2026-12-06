@@ -13,7 +13,7 @@ ci_affected = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci_affected)
 
 WORKSPACE_PACKAGES = frozenset({
-    "pp-api", "pp-api-types", "pp-compat", "pp-contracts", "pp-core", "pp-desktop",
+    "pp-api", "pp-api-types", "pp-contracts", "pp-core", "pp-desktop",
     "pp-domain", "pp-drivers", "pp-gateway", "pp-net", "pp-server", "pp-services",
     "pp-source", "pp-storage",
 })
@@ -50,6 +50,10 @@ class CiAffectedNextestFilterTests(unittest.TestCase):
             "rust/Cargo.toml",
             "rust/Cargo.lock",
             "rust-toolchain.toml",
+            "LICENSE",
+            "LICENSE-SUMMARY.md",
+            "ATTRIBUTION.md",
+            "THIRD_PARTY_NOTICES.md",
             "rust/tests/lifecycle_m0.py",
             "rust/scripts/build-desktop-manifest.py",
             "rust/.config/nextest.toml",
@@ -69,12 +73,20 @@ class CiAffectedNextestFilterTests(unittest.TestCase):
                     "all()")
 
     def test_crate_plus_shared_input_forces_all(self):
-        self.assertEqual(
-            ci_affected.filter_expression(
-                "pull_request",
-                ["rust/crates/pp-storage/src/lib.rs", "web/package.json"],
-                WORKSPACE_PACKAGES),
-            "all()")
+        for shared in (
+            "web/package.json",
+            "LICENSE",
+            "LICENSE-SUMMARY.md",
+            "ATTRIBUTION.md",
+            "THIRD_PARTY_NOTICES.md",
+        ):
+            with self.subTest(shared=shared):
+                self.assertEqual(
+                    ci_affected.filter_expression(
+                        "pull_request",
+                        ["rust/crates/pp-storage/src/lib.rs", shared],
+                        WORKSPACE_PACKAGES),
+                    "all()")
 
     def test_unknown_crate_directory_forces_all(self):
         self.assertEqual(
@@ -119,12 +131,12 @@ class CiAffectedNextestFilterTests(unittest.TestCase):
                         expected)
 
     def test_real_workspace_source_readers_cover_gateway_guards(self):
-        # pp-gateway's ticket_t_7 tests read these crates' sources without a
-        # Cargo dependency on them.
+        # pp-gateway's tests read pp-storage's test helpers without a Cargo
+        # dependency on it.
         crates = SCRIPT.parents[1] / "rust" / "crates"
         packages = ci_affected.workspace_packages(crates)
         readers = ci_affected.source_readers(crates)
-        for changed in ["pp-storage", "pp-core", "pp-source"]:
+        for changed in ["pp-storage"]:
             with self.subTest(changed=changed):
                 selected = ci_affected.filter_expression(
                     "pull_request", [f"rust/crates/{changed}/src/lib.rs"],
@@ -134,7 +146,7 @@ class CiAffectedNextestFilterTests(unittest.TestCase):
 
     def test_package_from_path(self):
         self.assertEqual(
-            ci_affected.package_for_path("rust/crates/pp-gateway/src/ownership/resources.rs"),
+            ci_affected.package_for_path("rust/crates/pp-gateway/src/lib.rs"),
             "pp-gateway")
         self.assertIsNone(ci_affected.package_for_path("rust/Cargo.toml"))
         self.assertIsNone(ci_affected.package_for_path("docs/development/ci.md"))

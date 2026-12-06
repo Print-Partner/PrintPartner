@@ -53,7 +53,10 @@ fn checkout(source: i64, path: &Path) -> OwnedCheckoutReadRequest {
     }
 }
 fn catalog(purpose: CatalogPurpose) -> OwnedCatalogReadRequest {
-    OwnedCatalogReadRequest { purpose }
+    OwnedCatalogReadRequest {
+        purpose,
+        tenant: None,
+    }
 }
 fn document(read: ReadResult<DocumentRead>) -> String {
     match read {
@@ -274,7 +277,7 @@ fn ticket_t_10_draftreads_catalog_documents_match_node_locations() {
     let mut b = PreparationBudget::new(&cancelled, PreparationLimits::default()).unwrap();
     assert_eq!(
         document(reads.read_catalog_document(&catalog(CatalogPurpose::ShippedHintsFirst), &mut b)),
-        include_str!("../../../../../../web/apps/server/src/data/path-hints.yaml")
+        include_str!("../../../data/path-hints.yaml")
     );
     for purpose in [
         CatalogPurpose::ShippedHintsSecond,

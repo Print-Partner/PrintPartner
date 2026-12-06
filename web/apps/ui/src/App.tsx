@@ -1,14 +1,59 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  type DefaultError,
+  type DefaultedQueryObserverOptions,
+  type FetchQueryOptions,
+  type QueryKey,
+  type QueryObserverOptions,
+} from "@tanstack/react-query";
 import { useEffect } from "react";
 import { RouterProvider, type createBrowserRouter } from "react-router";
 import { isAuthPath, signInFor } from "./auth/next";
 import { keepsEdits, signedOut } from "./auth/SignedOutNote";
-import { onUnauthorized, RedirectedWrite } from "./core/client";
+import { onUnauthorized, RedirectedRead, RedirectedWrite } from "./core/client";
 
 type AppRouter = ReturnType<typeof createBrowserRouter>;
 type MutationOptionsAny = NonNullable<Parameters<QueryClient["defaultMutationOptions"]>[0]>;
 
 class AppQueryClient extends QueryClient {
+  override defaultQueryOptions<
+    TQueryFnData = unknown,
+    TError = DefaultError,
+    TData = TQueryFnData,
+    TQueryData = TQueryFnData,
+    TQueryKey extends QueryKey = QueryKey,
+    TPageParam = never,
+  >(
+    options:
+      | QueryObserverOptions<TQueryFnData, TError, TData, TQueryData, TQueryKey, TPageParam>
+      | DefaultedQueryObserverOptions<TQueryFnData, TError, TData, TQueryData, TQueryKey>,
+  ): DefaultedQueryObserverOptions<TQueryFnData, TError, TData, TQueryData, TQueryKey> {
+    const merged = super.defaultQueryOptions(options);
+    if (options._defaulted || merged.retry === false) return merged;
+    const retry = merged.retry ?? 3;
+    return {
+      ...merged,
+      retry: (failures: number, error: TError) =>
+        !(error instanceof RedirectedRead) &&
+        (typeof retry === "function" ? retry(failures, error) : retry === true || failures < retry),
+    };
+  }
+
+  override fetchQuery<
+    TQueryFnData,
+    TError = DefaultError,
+    TData = TQueryFnData,
+    TQueryKey extends QueryKey = QueryKey,
+    TPageParam = never,
+  >(options: FetchQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>): Promise<TData> {
+    if (options.retry !== undefined) return super.fetchQuery(options);
+    const defaultRetry = this.getDefaultOptions().queries?.retry;
+    const retry =
+      typeof defaultRetry === "boolean" || typeof defaultRetry === "number" ? defaultRetry : false;
+    return super.fetchQuery({ ...options, retry });
+  }
+
   override defaultMutationOptions<T extends MutationOptionsAny>(options?: T): T {
     const merged = super.defaultMutationOptions(options);
     if (options?._defaulted || !merged.retry) return merged;
@@ -45,7 +90,7 @@ const unsavedWrite = (queryClient: QueryClient) =>
  * its unsaved edit stays on screen with `SignedOutNote`; while one is pending or refused,
  * read 401s (such as the refetch after the failed save) do not navigate either. Every other
  * mutation's 401 opens sign-in as before. Sign-in clears the cache. Provisional (GRE-1429
- * review). The two account screens handle their own answers.
+ * review). The public account screens handle their own answers.
  */
 function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
   useEffect(() => {

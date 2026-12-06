@@ -54,7 +54,7 @@ A `Spec` combines the same parts: `lease_leftovers` (`RustFile` or `NodeDirector
 
 "Empty" allows only these top-level entries: `printpartner.lock`, `.desktop-lease` (a Rust regular file, or a Node directory holding only `owner.json` and `previous-marker.json`), `.desktop-lease-candidate-*`, `.desktop-lease-release-*`, `.desktop-lease-retired-*`, `.desktop-owner.json`, `.desktop-owner-release-*.json`, and `lost+found`. `allowed_in_empty` and `allowed_in_node_lease` encode that rule for tests. The leftover owner records name PID 2147483647, which no process can hold, so they describe a dead owner.
 
-The schema 34 database replays `schemaMigrations` from the pinned Node source in `rust/crates/pp-storage/data/historical/schema-34.ts` (commit `71e25e77`, SHA-256 checked), opens it in WAL mode with foreign keys on, and stamps `app_settings.schema_version = 34`. It skips Node's post-migration repairs and starter seeds and holds no user rows. The `ticket_t_7_migrations_historical_order` test uses the same parser.
+`pp-testkit::node_schema` replays `schemaMigrations` from the pinned Node sources in `rust/crates/pp-storage/data/historical/schema-{31,33,34}.ts` (SHA-256 checked; schema 32 applies the `v32` migration step from schema 33 on top of schema 31), opens it in WAL mode with foreign keys on, and stamps `app_settings.schema_version` (`31`–`34`). It skips Node's post-migration repairs and starter seeds and holds no user rows. `rust/crates/pp-storage/tests/historical_formats.rs` exercises importing and opening schemas 31–34 and pre-cutover folders in Rust. The `ticket_t_7_migrations_historical_order` test uses the same parser.
 
 ### Ownership marker format
 
@@ -80,7 +80,7 @@ In a `desktop_rebuild` build, `WriterOwner::open`, `open_at` and `open_with_job_
 | `1` or `true` | present but invalid | any | Refuse. Nothing changes. |
 | unset or anything else | any | any | Refuse before any write. |
 
-In Rust-only startup only `prepare_data_dir` runs before this decision. It creates the data directory if it is missing (`pp_storage::lease::prepare_directory`) and finishes a lease release that this process failed earlier (`StorageLease::retry_failed_release_if_present`). It creates no schema, marker or other file in an existing directory. Release verification, `cutover::recover` and source-sync admission run after it, and only on an accepted directory; see [Rust-only product entry point](desktop-rebuild.md#rust-only-product-entry-point). `pp-core`'s `rust_startup` tests prove the order on pp-testkit installations, including a copied Node schema 34 database.
+In Rust-only startup only `prepare_data_dir` runs before this decision. It creates the data directory if it is missing (`pp_storage::lease::prepare_directory`) and finishes a lease release that this process failed earlier (`StorageLease::retry_failed_release_if_present`). It creates no schema, marker or other file in an existing directory. Release verification and source-sync admission run after it, and only on an accepted directory; see [Rust-only product entry point](desktop-rebuild.md#rust-only-product-entry-point). `pp-core`'s `rust_startup` tests prove the order on pp-testkit installations, including a copied Node schema 34 database.
 
 Taking the lock can create `printpartner.lock` and the `.desktop-lease` reservation. On any refusal, and when the marker write fails, the lock removes the lease files this open created, while it still holds the lock and only if each name still refers to the file it opened. Lease files that already existed stay with the same bytes and modification time, so the directory listing after a refusal matches the one before.
 
@@ -90,7 +90,7 @@ The writer creates `.pp-rust-owned.json.tmp-<16 hex>` in the data directory with
 
 A standalone Node lease is a `.desktop-lease` directory. The Rust lock refuses it before creating `printpartner.lock`, so Rust writes nothing while Node holds the lease. A Node lease published after that check still fails the existing `.desktop-lease` reservation.
 
-The Node-backed runtime (`pp-core` supervising the Node child) takes its lease with `ownership_marker::lease_unmarked`, which runs `refuse_marked` while the lock is held and, on refusal, removes the lease files it created. Any marker entry, valid or not, refuses the start before cutover recovery, Source Sync admission or the Node child. Unmarked directories start as before. Node itself reads schema 34 and refuses newer databases (`web/apps/server/src/db/client.ts`).
+The Node-backed runtime (`pp-core` supervising the Node child) takes its lease with `ownership_marker::lease_unmarked`, which runs `refuse_marked` while the lock is held and, on refusal, removes the lease files it created. Any marker entry, valid or not, refuses the start before the Node child. Unmarked directories start as before. Node itself reads schema 34 and refuses newer databases (`web/apps/server/src/db/client.ts`).
 
 The test-only Cargo feature `pp-storage/test-unmarked-writer` turns the decision off for `WriterOwner::open` in tests that open unmarked fixture directories. Only `[dev-dependencies]` entries enable it (pp-storage on itself, pp-api and pp-core), and `rust/scripts/check-boundaries.py` refuses it in any feature table, default, or normal dependency, so release builds never contain it. pp-storage also fails to compile with a `compile_error!` if the feature is enabled without `debug_assertions`, so an optimized build with `--features` or `--all-features` cannot ship it. With it on, `WriterOwner::open_with_gate` takes an explicit gate; the marker tests in `rust/crates/pp-storage/tests/ownership_marker.rs` use it on pp-testkit installations and copied Node schema 34 databases. A manual run of a pp-storage fixture binary in a `desktop_rebuild` build adds `--features desktop_rebuild,test-unmarked-writer`.
 
@@ -102,22 +102,22 @@ The test-only Cargo feature `pp-storage/test-unmarked-writer` turns the decision
 | --- | --- |
 | No database, an empty file, or no `schema_version` row | `Fresh`: install the full schema. |
 | 31 to 34 (Node; 31 shipped in Print Partner v3.3.0) | `NodeUpgrade`: replay Node's migrations, then the Rust steps. |
-| 35 to 49, `desktop_rebuild` builds only | `RustUpgrade`: run only the later Rust steps. |
-| The build's newest: 35 without `desktop_rebuild`, 50 with it | `Current`: nothing to migrate. |
+| 35 to 54, `desktop_rebuild` builds only | `RustUpgrade`: run only the later Rust steps. |
+| The build's newest: 35 without `desktop_rebuild`, 55 with it | `Current`: nothing to migrate. |
 | 1 to 30, or above the newest (a value above `u64::MAX` counts as `u64::MAX`) | Refused with `IncompatibleSchema`. |
 
 `ticket_t_7_migrations` opens a fresh directory and Node-built schema 31, 32, 33 and 34 databases through the writer and checks each against its named path.
 
 The refusal is terminal. The version is read from the preflight copy, made in a private `.pp-preflight-<id>` folder inside the data folder, before the integrity check, so a refused database, its `-wal` and its `-journal` keep their bytes. The message names the version found, the supported range and the recovery step:
 
-- Too old: `Incompatible storage: cannot upgrade database schema version 30 (this release opens schema 31 to 50). Install Print Partner v3.3.0, start it once so it upgrades the database, then install this release. The database was not changed.`
-- Too new: `Incompatible storage: database schema version 51 is newer than supported version 50 (this release opens schema 31 to 50). Install the Print Partner release that last opened this data folder, or restore a backup made by this release. The database was not changed.`
+- Too old: `Incompatible storage: cannot upgrade database schema version 30 (this release opens schema 31 to 55). Install Print Partner v3.3.0, start it once so it upgrades the database, then install this release. The database was not changed.`
+- Too new: `Incompatible storage: database schema version 56 is newer than supported version 55 (this release opens schema 31 to 55). Install the Print Partner release that last opened this data folder, or restore a backup made by this release. The database was not changed.`
 
 Each runtime stops on it instead of reopening the database:
 
-- **Node-backed start.** Node opens 31 to 34. Right after `lease_unmarked`, and before cutover recovery or the Node child, `pp-core` runs the same preflight (`versions::node_refusal`) and refuses any other version against the range 31 to 34. Preflight reads and checks the version first and records it, before `PRAGMA integrity_check` and the Rust schema validations. So an unsupported version is refused here even when the file also fails its integrity check or does not match the Rust schema; those errors themselves are unchanged. The child never starts, so the supervisor never backs off and restarts it. A failure before the version is read, such as a file SQLite cannot open or a non-numeric version, logs `node_schema_preflight_unchecked` and leaves the decision to Node, as before. The check copies the database into a private `.pp-preflight-<id>` folder in the data folder. Too little free disk for that copy is a failure before the version is read, so it logs `node_schema_preflight_unchecked` and leaves the decision to Node; only the Rust-only start refuses it. For a version this build's Rust schema accepts, it runs `PRAGMA integrity_check` once per start, including versions 35 up to the Rust schema ceiling, which Node then refuses. A nonzero version below 31, or a version newer than the Rust schema ceiling, returns before that check.
+- **Node-backed start.** Node opens 31 to 34. Right after `lease_unmarked`, and before the Node child, `pp-core` runs the same preflight (`versions::node_refusal`) and refuses any other version against the range 31 to 34. Preflight reads and checks the version first and records it, before `PRAGMA integrity_check` and the Rust schema validations. So an unsupported version is refused here even when the file also fails its integrity check or does not match the Rust schema; those errors themselves are unchanged. The child never starts, so the supervisor never backs off and restarts it. A failure before the version is read, such as a file SQLite cannot open or a non-numeric version, logs `node_schema_preflight_unchecked` and leaves the decision to Node, as before. The check copies the database into a private `.pp-preflight-<id>` folder in the data folder. Too little free disk for that copy is a failure before the version is read, so it logs `node_schema_preflight_unchecked` and leaves the decision to Node; only the Rust-only start refuses it. For a version this build's Rust schema accepts, it runs `PRAGMA integrity_check` once per start, including versions 35 up to the Rust schema ceiling, which Node then refuses. A nonzero version below 31, or a version newer than the Rust schema ceiling, returns before that check.
 - **Rust-only start.** `WriterOwner::open` refuses during its preflight, and startup returns the error once; nothing retries it.
-- **Desktop.** The startup dialog is titled "Print Partner cannot open this data folder" and shows the message. Stderr gets `desktop_startup_failed: core_startup -> incompatible_storage: found=51 supported=31..=50 direction=newer`. `core.log` does not: it attaches only after core startup admits the data directory.
+- **Desktop.** The startup dialog is titled "Print Partner cannot open this data folder" and shows the message. Stderr gets `desktop_startup_failed: core_startup -> incompatible_storage: found=52 supported=31..=51 direction=newer`. `core.log` does not: it attaches only after core startup admits the data directory.
 - **Headless `pp-server`.** It writes `incompatible_storage: found=<n> supported=<oldest>..=<newest> direction=<older|newer>` and the message to stderr and exits with code 78 (`EX_CONFIG`). Other start failures exit with 1. Docker restart policies restart on any non-zero code, so a container with a restart policy starts again, and each start refuses again without writing. Stop the container before you recover the data folder.
 
 A downgrade refuses the live schema before restore cleanup. It preserves the database, all SQLite sidecars (`-wal`, `-shm`, `-journal`), saved backup archives, and pending restore uploads and stages. Repeated refused starts do not prune or replace these copies. This does not restore older data automatically; rollback after new writes still needs informed owner approval (ADR 0010).
@@ -134,7 +134,7 @@ start preserves the database, SQLite sidecars and recovery copies.
 | Fresh and Node schemas 31–34 | `ticket_t_7_migrations` checks the named paths and historical migration inputs. |
 | Version range and actionable recovery text | `schema_versions` checks the typed writer refusal and the Node lease refusal without changing database bytes. |
 | Downgrade preserves recovery copies | `downgrade_recovery` checks repeated refusal, an uncheckpointed WAL version, saved archives and staged copies. |
-| No headless reopen loop or partial startup | `pp-server/tests/unsupported_schema.rs` starts `pp-server` three times for each of schema 30 and 51 in each runtime mode, 12 starts in all: on the workspace test build in the default run, and on the release build `Dockerfile.rust` ships in an ignored test you run by hand (below). The Rust-only starts use the image's arguments and `PP_DESKTOP_REBUILD=1` on a Rust-owned directory; the Node-backed starts use an unmarked Node directory. Each start gets only the variables it sets. Each must exit 78 within 30 seconds, print the `incompatible_storage:` diagnostic line once and the recovery line once on stderr, print nothing on stdout, and leave no status file or test credential file after it exits. The first start may add only the empty `printpartner.lock` lease file; every other file in the data directory, the database and its SQLite sidecars included, stays byte for byte the same, and the second and third starts change nothing. The comparison is by content; modification times are not compared. |
+| No headless reopen loop or partial startup | `pp-server/tests/unsupported_schema.rs` starts `pp-server` three times for each unsupported schema below `OLDEST_UPGRADABLE` and above `RUST_SCHEMA`, 6 starts in all: on the workspace test build in the default run, and on the release build `Dockerfile.rust` ships in an ignored test you run by hand (below). The Rust-only starts use the image's arguments and `PP_DESKTOP_REBUILD=1` on a Rust-owned directory. Each start gets only the variables it sets. Each must exit 78 within 30 seconds, print the `incompatible_storage:` diagnostic line once and the recovery line once on stderr, print nothing on stdout, and leave no status file after it exits. The first start may add only the empty `printpartner.lock` lease file; every other file in the data directory, the database and its SQLite sidecars included, stays byte for byte the same, and the second and third starts change nothing. The comparison is by content; modification times are not compared. |
 
 Schema admission changes no routes or workers. A refused startup never announces
 an origin or publishes launch credentials; it cannot activate a second mutation
@@ -147,7 +147,7 @@ Run the ticket's acceptance selector; it must run a nonzero count:
 cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(ticket_t_8_versions)' --success-output immediate
 ```
 
-It runs two tests: the storage writer refusal in `pp-storage` and the 12
+It runs two tests: the storage writer refusal in `pp-storage` and the 6
 headless starts on the workspace test build of `pp-server`. `pp-server` builds
 with `desktop_rebuild` by default (GRE-1646), so the headless test runs without
 naming the feature. The test build turns on pp-storage's `test-unmarked-writer`
@@ -156,7 +156,7 @@ refusal is the same one the shipped binary makes.
 
 #### Release binary proof
 
-`ticket_t_8_versions_release_binary_refuses_without_restarts` repeats the 12
+`ticket_t_8_versions_release_binary_refuses_without_restarts` repeats the 6
 starts on the binary the image ships. It is `#[ignore]`d, because it first
 builds the release `pp-server`, so neither the selector above nor CI runs it.
 On a fleet VM at two jobs the test took 21 minutes. Expect that on every run:
@@ -169,10 +169,10 @@ cargo test --locked --manifest-path rust/Cargo.toml -p pp-server --test unsuppor
 
 `cargo test` is used because nextest's default profile stops a test after 10
 minutes. Set `PP_SERVER_RELEASE_BINARY` to a binary built with `cargo build
---locked --release -p pp-server` to skip the build. Before the 12 starts the
+`--locked --release -p pp-server` to skip the build. Before the 6 starts the
 test checks that the binary refuses an unmarked Node directory in Rust-only
 mode with exit 1, which a build without the ownership gate would not do. It
-prints the runtime mode, attempt, exit code and version diagnostic for every
+prints the schema, attempt, exit code and version diagnostic for every
 start. These are disposable installations; no real library or printer is used.
 
 The test runs `cargo build --locked --offline --release -p pp-server` into
@@ -291,6 +291,8 @@ Staging (`WriterOwner::installation`, then `InstallationClient::begin_upload` an
 3. A first pass over the archive (`archive::declared_bytes`) totals the sizes its tar headers declare and counts its entries, extracting nothing. If that total would leave less than the reserve free, `stage` refuses with `Refusal::NoSpace` and nothing is extracted. `archive::extract` then runs the same entry, scope, ratio and `integrity_check` validation as `archive::validate` and writes every entry under `<data>/.pp-restore/staged-<32 hex>/`. It stops with `Refusal::LargerThanDeclared`, and tries to remove the stage, before it writes more than the first pass counted, so an archive cannot fill the disk past what was checked. The second pass decompresses the archive again, which takes minutes at 50 GB; restores are rare. The entry guard admits only regular files and directories under the core files and declared roots, with no absolute, `.` or `..` component, so a hostile entry cannot write outside the stage or create a link. After the tar end-of-archive block, validation reads the gzip stream to its end, so a damaged CRC or length trailer refuses the archive, and so does anything after the tar end other than zero padding, or more than 1 MiB of padding. Both exporters (Rust's `archive::write` and Node's `tar.c({ gzip: true })`) write exactly one gzip member, so the file must end where that member ends. Any byte after it is refused, including padding, a second member, and the rest of a tar split across members, whose entries tar iteration would never see. `archive::validate` shares this code, so it refuses the same archives. Only a `full` scope is accepted.
 4. `schema::preflight` admits the staged database as startup admits a live one: a schema newer than this build, older than 31, missing (version 0), or failing a job-table check refuses with `Refusal::UnsupportedSchema`.
 
+Both staging passes and standalone validation check each GNU long-name, GNU long-link, and local or global PAX header before tar reads its payload. Each extension payload may hold up to 64 KiB. A larger extension refuses the archive as invalid. The tar parser still resolves names and sizes from supported extensions within the limit.
+
 Staging tries to remove the upload file whether it succeeds or not. A refusal tries to remove only its own staged copy and keeps an earlier successful stage. Those two removals ignore errors: a file that could not be removed stays until the next open tries again. Earlier `staged-<32 hex>` directories are removed only after the new stage is complete, and nothing else is removed. If that removal fails, the earlier stage stays, and `stage` still returns the new stage, with `Staged::cleanup_error` describing the failure; the next open tries again. Staging never removes `.pp-restore` itself, so an upload starting at the same time keeps its directory; the next open removes it. Stages for one owner run one at a time. While a stage runs, the data volume holds the upload, the new extraction and the earlier stage at once.
 
 Restore work belongs to the `WriterOwner` that created the client. Shutdown first closes all admission at once: new storage writes, reader checkouts, uploads, upload writes and stages are refused from then on. It then waits for reader checkouts and restore work against one shared 5 s deadline, so the drain takes at most 5 s in total before the writer thread is joined. If a checkout or restore work is still running at the deadline, shutdown fails and the owner keeps its lease until the process exits, so no other owner can clear `.pp-restore` under it.
@@ -301,18 +303,17 @@ A `full` archive need not contain every root in `includedRoots`. Both the Rust (
 
 `WriterOwner::open` runs `restore::recover` under the directory lock, after the ownership marker decision and both read-only schema preflights, before opening the live database for writes. Unsupported schemas refuse before cleanup, so their recovery uploads and staged copies remain available to the release that created them. It checks every entry before it removes any: `incoming-<id>.tar.gz` and `journal.json.tmp` must be regular files and `staged-<id>` a real directory, all read without following a link through the `.pp-restore` handle. With an activation journal, `journal.json` must be a regular file, and the `prior-<id>` and `staged-<id>` it names must be real directories where they exist; either may be missing. Open then rolls back or finishes the interrupted activation, as described under confirmed activation. It then removes the remaining entries and `.pp-restore` itself. If a removal fails, the open refuses with "could not be cleared" and storage does not start; each later open tries again. Any other entry, a link or a wrong type under one of those names, or a `.pp-restore` that is not a real directory, refuses the open and removes nothing, because this build cannot tell whether it holds the only copy of an installation.
 
-Threat model for `.pp-restore` (GRE-1347). Staging, activation and `recover` open `<data>/.pp-restore` once, relative to a handle on the data directory, without following a link (`openat` with `O_NOFOLLOW | O_DIRECTORY` on Unix). That open is the check: a link, a regular file or any other non-directory at that name refuses, and nothing is written or removed. After the check, every create, open, read, rename and removal of a `.pp-restore` entry goes through the held handle: the upload file, extraction of each stage entry (one no-follow directory open per path component), the schema preflight's reads of stage files, the journal and its temporary file, the `prior-<id>` copy, and removal of stages and leftovers. Live entries move only through the data-directory handle. If another process replaces `.pp-restore` with a link after the check, none of those operations follows it.
+Threat model for `.pp-restore` (GRE-1347, completed in GRE-1802). Staging, activation and `recover` open `<data>/.pp-restore` once, relative to a handle on the data directory, without following a link (`openat` with `O_NOFOLLOW | O_DIRECTORY` on Unix). That open is the check: a link, a regular file or any other non-directory at that name refuses with a typed `Refusal::WorkDirInvalid` (HTTP `409 Conflict` on staging without leaking paths), and nothing is written or removed. After the check, every create, open, read, rename, space query and removal of a `.pp-restore` entry goes through the held handle:
 
-Not covered yet, tracked in GRE-1802:
+- the upload file, extraction of each stage entry (one no-follow directory open per path component), the journal and its temporary file, the `prior-<id>` copy, and removal of stages and leftovers (including non-Unicode entry names on Windows via wide UTF-16 encoding in `pp_os::Dir::remove_all`);
+- the archive `integrity_check` (`archive.rs`) and schema preflight working copy (`schema.rs`), which open the staged database and WAL/rollback files through a handle-anchored SQLite VFS (`dir_vfs`, `"pp_dir_vfs"`) with in-memory shared-memory buffers and `PRAGMA temp_store = MEMORY` (preceded by an explicit pathname-vs-handle identity check via `archive::same_directory`, which still inspects the directory metadata by path to refuse an in-place replacement);
+- the free-space check (`schema/working_copy.rs`), which queries the filesystem through the opened `pp_os::Dir` handle (`Dir::available_space` via `fstatvfs` on Unix and `NtQueryVolumeInformationFile` + `FileFsFullSizeInformation` on Windows).
 
-- The archive `integrity_check` opens the staged database by pathname (`archive.rs`), because SQLite has no handle-based open. An identity check that the path still names the handle runs just before it, but a swap between that check and the open is not ruled out.
-- The schema preflight opens its working copy by pathname (`schema.rs`), after the same identity check, with the same gap.
-- The free-space check (`fs4::available_space`, `schema/working_copy.rs`) reads the stage path with no check before it. It only reads.
-- On Windows, handle-based removal refuses an entry whose name is not valid Unicode. A non-Unicode name inside a journal's `prior-<id>` copy would leave that copy and `journal.json` behind, and every later open refuses with "Restore journal cleanup failed". Unix removes such names.
+Live entries move only through the data-directory handle. If another process replaces `.pp-restore` with a link after the check, none of those operations follows it.
 
-Only the effective user or root can replace `.pp-restore`, because store admission requires the data directory to belong to the effective user and to deny group and other write (see [Desktop rebuild](desktop-rebuild.md)). Print Partner is single-user, so the remaining gaps matter only for a hostile process running as that user, which could already change the data directory directly.
+Only the effective user or root can replace `.pp-restore`, because store admission requires the data directory to belong to the effective user and to deny group and other write (see [Desktop rebuild](desktop-rebuild.md)). Print Partner is single-user, so replacing `.pp-restore` already requires an attacker running as that user, who could modify the data directory directly.
 
-Tests: `pp-storage/src/restore/tests.rs` (`ticket_t_8_restore_*`, on pp-testkit installations with a copied schema-34 database).
+Tests: `pp-storage/src/restore/tests.rs` (`ticket_t_8_restore_*`, on pp-testkit installations with a copied schema-34 database) and `pp-storage/src/restore/tests/swap.rs` (`gre_1347_*`, `gre_1802_*`).
 
 ## Whole-installation restore: confirmed activation
 
@@ -320,12 +321,12 @@ Tests: `pp-storage/src/restore/tests.rs` (`ticket_t_8_restore_*`, on pp-testkit 
 
 Activation runs on the writer thread, so no write runs beside it:
 
-1. It pauses admission: new writer, authentication and restore work is refused from then on.
+1. It refuses with `Refusal::Busy`, and changes nothing, while a pending MCP action is `applying`: the action's apply is a separate write after its claim, and would otherwise land in the restored database. It then pauses admission: new writer, authentication and restore work is refused from then on.
 2. It closes idle readers and waits up to 5 s for reader checkouts to return. A reader still out refuses the activation with `Refusal::Busy` and changes nothing: the database and the archive keep their bytes, work queued behind the activation still runs, and job streams stay open.
 3. Once the readers have drained, it closes job streams and fails the work queued behind it. It checkpoints and closes the writer's connection.
 4. It syncs the stage and publishes `.pp-restore/journal.json` before the first rename: it writes and syncs `journal.json.tmp`, renames it over `journal.json`, and syncs `.pp-restore`. Then it creates `prior-<32 hex>`. The journal names the staged directory, the `prior-<id>` directory, and the managed names present on each side. The managed names are the four SQLite files (`print-partner.db`, `-wal`, `-shm`, `-journal`) and `archive::FULL_ROOTS`.
 5. It moves each live managed name into `prior-<id>`, then each staged one into the data directory, one rename at a time, syncing both directories after each. The ownership marker, the lease files, `backups/` and everything else stay where they are.
-6. It opens the restored database as startup does (schema admission, migrations, recovery of durable jobs and sends), and refreshes every consumer of the old database: Source work leases, publication tokens, the import epoch, event cursors, print-file previews and the reader connections.
+6. It opens the restored database as startup does (schema admission, migrations, recovery of durable jobs and sends), invalidates every open `pending_actions` row in the restored database before committing the journal, and refreshes every consumer of the old database: Source work leases, publication tokens, the import epoch, event cursors, print-file previews and the reader connections.
 7. It marks the journal `committed`, tries to remove the prior and staged copies and then the journal, installs the new readers and reopens admission. Those removals ignore errors. If one fails, the restore still succeeds and the journal stays with whatever copies remain. Until a restart, activating a stage that still exists answers `RestartRequired`; an id whose stage is gone answers `UnknownRestore`. The next open retries the cleanup; if it fails again, the open refuses with "Restore journal cleanup failed" and storage does not start. Work that a family queued while this ran fails then; it does not run against the restored database.
 
 The journal stays where the next open looks for it. The request opens `.pp-restore` when it admits the stage, and activation uses that handle later, so another process could move the directory in between. Before it publishes the journal (both times) and before each live rename, and at each step until the commit, activation checks that `<data>/.pp-restore` still names, without following a link, the directory it holds open. If not, it moves nothing more and rolls back through its handles, which works wherever the directory now is. The journal is removed only after the prior and staged copies are gone. So a crash leaves a journal outside `.pp-restore` only if another process moves the directory after one check and the process dies before the next one; that is the same as another process deleting the journal.
@@ -355,7 +356,7 @@ With `PP_DESKTOP_REBUILD` exactly `1` or `true`, `backup_router` also mounts two
 
 Each of the first three removals can fail without failing the operation; the stage's files then stay until the next open. A restore that fails before it publishes its journal leaves the stage in place. After a rollback that itself fails (`RestartRequired`), the stage may or may not remain: the rollback's cleanup removes it before the previous database is reopened, so a failed move back leaves it but a failed reopen does not. The next open removes every leftover or, if a removal fails, refuses to open and reports it (see the open-time cleanup above). Once the `staged-<id>` directory is gone, its `restore_id` answers `Refusal::UnknownRestore` (404), and the backup must be uploaded again.
 
-`POST /api/v2/installation/restore` takes `RestoreRequest` (`restore_id`, `confirmation`; unknown members are refused) and calls `activate`. It answers `RestoreOutcome` (`restored_schema_version`, `schema_version`) once the restored database is serving. The restored database brings its own accounts and sessions, so a session the backup does not hold signs out.
+`POST /api/v2/installation/restore` takes `RestoreRequest` (`restore_id`, `confirmation`; unknown members are refused) and calls `activate`. It answers `RestoreOutcome` (`restored_schema_version`, `schema_version`) once the restored database is serving. The restored database preserves user accounts while backup archives omit active `sessions` ([ADR 0018](adr/0018-secrets-outside-database-and-backups.md)), so existing sessions sign out.
 
 | Refusal | Answer |
 | --- | --- |
@@ -403,7 +404,7 @@ Download streams the archive through a browser `<a download>` navigation on purp
 - The core's own problem, such as 422 `Invalid backup archive` for a truncated file, shows `The backup was not accepted: <reason>. This installation is unchanged.`
 - Anything else (a redirect, a proxy page, a malformed problem, a 200 that fails the contract, a lost answer) shows `The core did not confirm the check. This installation is unchanged. Check backup again.`
 
-**Restore this backup** appears only after a successful check. It opens a dialog that shows the core's confirmation text as sent. Focus starts on Cancel, and Cancel sends nothing. Only **Replace this installation** posts `restoreInstallation`, once, with the `restore_id` and that text and with `redirect: "error"`, so a 307 or 308 from a layer in front of the core is a network error and is never followed with a second POST. On success the section says `Restore complete` and offers Reload; the restored database brings its own sessions, so the page may then ask for sign-in.
+**Restore this backup** appears only after a successful check. It opens a dialog that shows the core's confirmation text as sent. Focus starts on Cancel, and Cancel sends nothing. Only **Replace this installation** posts `restoreInstallation`, once, with the `restore_id` and that text and with `redirect: "error"`, so a 307 or 308 from a layer in front of the core is a network error and is never followed with a second POST. On success the section says `Restore complete` and offers Reload; backup archives omit `sessions` (ADR 0018), so restoring clears active sessions while preserving user accounts and the page asks for sign-in.
 
 One pure function, `restoreVerdict` in `web/apps/ui/src/settings/restoreAnswer.ts`, decides what a failed restore shows. A retry is allowed only for an answer that proves this request changed nothing. Each row needs the core's own problem (`CoreError.problem`: `application/problem+json`, valid against the generated `Problem` schema, and `status` equal to the HTTP status) and, when a code is present, exactly the code listed:
 
@@ -524,14 +525,22 @@ and only when `failure` is `refused`. `spool_grams_before` is the grams Spoolman
 reported before the send, stored when a row is claimed, and may be null.
 
 A claim moves one `pending` row to `sending` and stores that before value. It
-applies only while the row is still `pending`, and it commits before any
-request. The send worker's claim also requires the stored integration to equal
+applies only while the row is still `pending`, and it commits before the
+stock-changing PUT. The send worker's claim requires the stored integration to equal
 the one it read before the spool read; otherwise the row stays `pending`. A finish applies only while the row is `sending`. Opening the database
 marks every `sending` row `unknown` with failure `interrupted`, before seeding
 and before job recovery, and does not send it. Nothing in this step returns
 `sending`, `unknown` or `failed` to `pending`. Reconcile is the only later
 write that returns `unknown` or `failed` to `pending`. Undoing a burst still
 removes only its `pending` and `skipped` rows.
+
+The GRE-1427 recovery tests use the Rust Checkoff and deduction routes, the
+deduction worker, and a loopback Spoolman fake. They observe the committed
+`sending` claim before the fake applies the deduction. A lost reply stays
+`unknown` after reopen; interruption before the worker records the reply
+recovers as `unknown` on reopen. Neither is resent. Undoing and re-verifying
+Checkoff after a successful deduction neither restores the remote stock nor
+deducts it again.
 
 With the Spoolman Module off at send time the row stays `pending` and is sent
 once the Module is on again. That is not a new skip reason, and this step does
@@ -540,6 +549,95 @@ commit uses to wake it (with a 30 second recheck, as the printer send worker
 does), are GRE-411 part 2b. The migration takes `backups/pre-schema50.db` and
 validates the columns before stamping version 50. A failed step leaves the
 database at 49.
+
+### Checkoff and deduction launcher receipt (GRE-2001)
+
+The [recovery transition inventory](recovery-transitions.md#spoolman-deduction)
+identifies Checkoff and Spoolman as one route and worker boundary. In the
+Rust-only launcher, the burst routes and deduction routes use the same
+Rust owner. The launcher spawns and drains its background deduction
+worker. A deduction is not a generic durable job; it belongs to the
+deduction tables and their recovery rules.
+
+| Entry point | Rust-only behavior |
+| --- | --- |
+| `POST /printer-checkoff/verify-batch` and its `/api/v2` alias | Same Checkoff transaction and idempotency receipt. Verify and Verify batch in the replacement UI both use the batch contract. |
+| `GET` on the same batch paths with `idempotency_key` | Reads the stored applied or undone receipt; does not replay the write. |
+| `POST /printer-checkoff/verify-batch/undo` and its `/api/v2` alias | Undoes Checkoff, not a stock change the worker already made. |
+| `GET /api/v2/spoolman/deductions` and `GET /api/v2/spoolman/deductions/{id}` | List the persisted row or read its detail, including before/current spool grams when known. |
+| `POST /api/v2/spoolman/deductions/{id}/reconcile` | The user's `deducted` answer records that stock already moved; `retry` is a new explicit dispatch of an unresolved row; `dismiss` does not send it. |
+| Legacy single-link `POST /printer-checkoff/verify` and prefixed forms, and `/api/v1` batch/undo paths | No Rust handler or Node fallback. The replacement uses the mounted batch contract; it does not silently replay a mutation through the old route. |
+
+The launcher receipt starts with a disposable Checkoff fixture and a
+loopback Spoolman fake. Both batch aliases observe the same receipt and
+deduction. While the fake holds the PUT before changing stock, the
+deduction list already shows the committed `sending` row. The fake then
+subtracts stock but drops the reply. The row survives restart as
+`unknown`, with the same ID and before/current gram evidence. Neither
+alias replay nor restart repeats the PUT. Reconcile as `deducted`,
+undo through both aliases, and verify again without creating another
+deduction or changing stock again. A separate refusal fixture keeps the
+row failed across restart and makes one more PUT only after an explicit
+`retry` on that same row.
+
+The proof uses the launcher with no Node executable. It does not switch
+production ownership, reconcile a real spool, or claim that a Node
+single-link client can use Rust unchanged. The
+[whole-runtime cutover](adr/0010-whole-runtime-cutover.md) and the other
+operation proofs in [GRE-2002](https://linear.app/greetz/issue/GRE-2002)
+remain separate.
+
+Run the launcher receipt and the neighboring worker/recovery tests:
+
+```sh
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core \
+  --features desktop_rebuild --test spoolman_deduction_send --no-tests=fail
+```
+
+## Pending MCP actions
+
+Schema 51, compiled only with `desktop_rebuild`, adds the `pending_actions` table
+and `PendingActionsClient` (GRE-475). Rust MCP uses this queue for staging,
+listing, confirming, and dismissing proposals. Each row stores an action's id, type,
+Build id, label, summary, and opaque JSON parameters, along with `staged_by`
+(the display label passed by the caller of `stage`, normalized and never empty),
+`depends_on` (a JSON array of action ids), `created_at`, and `expires_at`
+(8 hours after creation).
+
+A stored row is in state `pending`, `applying`, `applied`, `dismissed`,
+`unknown`, or `invalidated_by_restore`. Calling `claim` moves a `pending` row to
+`applying` in its own write transaction before any domain write runs. It refuses
+a row whose `expires_at` has passed, reported as `expired` and never stored, and
+refuses a row with any dependency that is not `applied`, naming the first action
+to apply. A successful `claim` returns a `Claim` that carries the row and an
+opaque `ClaimToken` minted from 32 random bytes. Storage persists only the
+token's 32-byte SHA-256 digest in `claim_digest` while the row is `applying`.
+
+Calling `settle` requires that `ClaimToken` and needs no MCP key, so revoking a
+key during an apply cannot leave a row stuck in `applying`. Settlement updates
+the row only when `id`, `state='applying'`, and `claim_digest` all match, and
+clears `claim_digest` on exit. A stale or repeated settlement changes nothing
+and returns `false`. A caller settles as `End::Applied`, as `End::Released`
+(moving the row back to `pending` only for a failure positively known to have
+written nothing), or as `End::Unknown` (for any ambiguous outcome where a write
+may have committed).
+If settlement cannot be recorded, MCP reports uncertainty and keeps retrying
+the settlement in the background without rerunning the operation.
+
+Opening the database moves every `applying` row to `unknown` and clears its
+`claim_digest` before seeding and job recovery. Nothing returns `unknown` to
+`pending`. Restoring a backup moves every open row in that backup (`pending`,
+`applying`, or `unknown`) to `invalidated_by_restore` and clears `claim_digest`
+before committing the restore journal. Invalidated rows stay in `list` until
+dismissed, cannot be claimed or used as dependencies, and must be staged again
+under a new id after checking whether earlier effects survived the restore.
+Rows that were `applied` or `dismissed` in the backup keep their state.
+
+A `pending`, `expired`, `unknown`, or `invalidated_by_restore` row can be
+dismissed. Staging accepts only dependencies that exist and can still apply, and
+`depends_on` never changes, so dependencies cannot form a cycle. Rows are never
+deleted. The migration writes `backups/pre-schema51.db` and validates the table
+and index before stamping version 51. A failed step leaves the database at 50.
 
 ## Experiment ancestry
 
@@ -557,3 +655,96 @@ refuses while experiments reference the Build. The API checks before deleting
 settings or rows and names the experiments in a 409 problem. The foreign key
 also protects the link from a direct SQL delete. Archiving does not remove the
 Build or its ancestry. See [Experiments](build-workflow.md#experiments).
+
+## Outbound notifications
+
+Schema 53, compiled only with `desktop_rebuild`, adds `notification_webhooks`
+and `notification_deliveries` for `pp_storage::notifications` (GRE-436).
+Outbound notifications are opt-in and off by default (`notifications.enabled`
+and `notifications.allow_private_targets` in `app_settings`, both owned by
+`NotificationsClient`).
+
+When an event fires while `notifications.enabled` is true,
+`NotificationsClient::enqueue_event` inserts at most one `pending` delivery
+intent per `(tenant_id, event_key, target_kind, target_id)` (`UNIQUE`
+constraint with `INSERT OR IGNORE`) across matching enabled webhooks,
+configured Discord webhook settings, and enabled `home_assistant` entries in
+`integrations`. `NotificationsClient::claim_next_pending` commits
+`state='sending'` before any HTTP request runs. `WriterOwner::open` calls
+`notifications::interrupt_sending`, moving any `sending` row left by a crash to
+`state='unknown'` (`last_error='interrupted'`) so restarts never auto-retry
+ambiguous deliveries. `NotificationsClient::reconcile` moves `unknown` or
+`failed` rows according to `ReconcileAnswer::Retry`, `Dismiss`, or
+`MarkDelivered` (`unknown` only).
+
+## Writable kit catalog
+
+Schema 54, compiled only with `desktop_rebuild`, adds `kit_catalogs`
+(`tenant_id` primary key, integer `revision`, validated `catalog_json`, and
+`updated_at`) for `pp_storage::kit_catalog` (`GRE-2065`). Rust never writes
+`kit-catalog.yaml` or `kit-catalog.json` on disk; mutations (`replace`,
+`import_document`, and `reset_to_default`) persist only in SQLite with
+optimistic compare-and-swap on `expected_revision` and boundary size/entry caps
+(`512 KiB`, `256` bases, `128` categories, `256` sources per category, `256`
+presets, `64`-byte `[a-zA-Z0-9._-]` IDs) plus cross-reference validation.
+
+When no row exists for `tenant_id`, reads return the embedded shipped default
+with `revision = 0` and `is_default = true`. `ReadClient::plan_history`,
+`BuildGraphClient::mcp_addon_documents`, and
+`BuildGraphClient::apply_stack_preset` read `kit_catalogs` first before falling
+back (`GRE-2065`, `GRE-2069`). `apply_stack_preset` observes projected option
+groups outside the writer lock, refuses missing bases or invalid/over-limit
+default selections with zero writes, and commits source ref updates, base and
+`pick_one` addon layer replacements, `kit_manifest_<id>` selections and
+`suggested_excludes`, `config_modified_at`, and optional `plan_decisions`
+entries in one transaction.
+
+## Writable path hints
+
+Schema 55, compiled only with `desktop_rebuild`, adds `path_hints`
+(`tenant_id` primary key, integer `revision`, validated `rules_json`, and
+`updated_at`) for `pp_storage::path_hints` (`GRE-2072`). Rust never writes
+`path-hints.yaml` on disk; mutations (`replace`, `import_document`, and
+`reset_to_default`) persist only in SQLite with optimistic compare-and-swap on
+`expected_revision`, v1 schema validation (`version == 1`, non-blank rule
+fields, unknown-field rejection), and boundary caps (`512 KiB`, `1024` rules).
+
+When no row exists for `tenant_id`, reads return the embedded shipped default
+with `revision = 0` and `is_default = true`. `working_drafts::source_reads` and
+`manifest_options::observation` read SQLite `path_hints` first before falling
+back to the shipped default.
+
+## Backup archive secret scrubbing
+
+Per [ADR 0018](adr/0018-secrets-outside-database-and-backups.md) (`GRE-2165`, Slice 1 of `GRE-1006`), every backup archive produced by `pp_storage::archive` (`WriterOwner::create_archive` and `InstallationClient::export_backup`) provides a zero-plaintext guarantee for credentials, tokens, webhooks, and sessions without mutating the live source database.
+
+After SQLite's online backup writes the temporary snapshot copy `print-partner.db` inside the backup work directory and before `archive::write` tars it:
+
+1. **Snapshot-only scrubbing with secure deletion:** `archive::scrub::scrub_snapshot` opens only the temporary snapshot (`SQLITE_OPEN_READ_WRITE`), enables `PRAGMA secure_delete = ON`, switches to `PRAGMA journal_mode = DELETE`, executes all deletions and updates in one transaction, and finishes with `PRAGMA journal_mode = DELETE`, compaction (`VACUUM INTO` inside the backup work directory), and explicit connection closure before tarring. Deleted secret bytes do not remain in SQLite freelist pages, WAL files, or unallocated space, and the live source database stays untouched.
+2. **Secret settings deleted:** When `app_settings` exists, `scrub_snapshot` deletes `github_pat`, `discord_notify_webhook_url`, `integration_webhooks_v1`, and `api_keys_v1` (removing both hashed API keys and any legacy raw-key material) across all `tenant_id`s.
+3. **`integrations` sanitized fail-closed:** Every non-empty `app_settings` row with `key = 'integrations'` (across all `tenant_id`s) is parsed as JSON; unparseable or non-container JSON fails closed (`Err`), aborting archive creation before any tar file is published. Across both creatable (`moonraker`, `prusalink`, `spoolman`) and kept (`bambu`, `home_assistant`, `ai_assistant`, `slicer_sidecar`) integration kinds, recursive sanitization:
+   - Removes any object key whose case-insensitive normalized form (lowercased, `_` and `-` stripped) matches `apikey`, `password`, `passwd`, `accesscode`, `token`, `secret`, `webhooksecret`, `webhookurl`, `webhookid`, `authorization`, `cookie`, `cookies`, `pat`, `privatekey`, `clientsecret`, `refreshtoken`, `bearer`, `credential`, or `credentials`, or whose snake-cased form contains `_secret`, `_token`, `_password`, `_api_key`, `_access_code`, or `_webhook` (preserving non-secret numeric budget knobs `max_tokens` and `daily_token_budget` when not string values).
+   - Strips URL `username`, `password`, `query`, and `fragment` via `url::Url` for URL keys (`base_url`, `baseUrl`, `url`, `endpoint`, `host_url`, `hostUrl`, `webhook`, `ollama_url`, `ollamaUrl`) and any string starting with `http://`, `https://`, `ws://`, `wss://`, `mqtt://`, or `mqtts://`, preserving plain `scheme://host:port/path`.
+   - Preserves non-secret fields (`id`, `type`, `name`, `enabled`, sanitized `base_url`, `username`, `storage`, `created_at`, `updated_at`, etc.) so `printer_setup` summaries remain valid on restore (`has_api_key == false`, `has_password == false`).
+4. **Secret tables cleared:** When present in the snapshot schema, `notification_webhooks`, `sessions`, `password_reset_tokens`, and `plan_shares` are emptied (`DELETE FROM ...`).
+5. **Non-secret state preserved:** `users` (accounts and password hashes needed for single-user sign-in after restore) and all non-secret tables and settings (`build_profiles`, `projects`, `printer.fleet`, `assistant_chat_history`, `assistant_feedback`, `printer.checkoff_links`, etc.) remain intact.
+
+Verification: `pp-storage/tests/backup_secret_scrubbing.rs` (both default and `--no-default-features`) and `pp-storage/tests/backup_secret_scrubbing_restore.rs` (`desktop_rebuild`).
+
+## Secret store and credential migration
+
+Per [ADR 0018](adr/0018-secrets-outside-database-and-backups.md) (`GRE-2166` Slice 2A, `GRE-2167` Slice 2B, and `GRE-2168` Slice 2C of `GRE-1006`), `pp_storage::secret_store` keeps `github_pat`, `discord_notify_webhook_url`, `integrations` credentials (including URL-embedded credentials), and `notification_webhooks.secret` outside SQLite and outside backup archives:
+
+1. **Lazy non-backup store (`SecretStore`):** `SecretStore::open(data_dir)` stores configuration only without touching disk, so `WriterOwner::open` never creates directories before `ownership_marker::admit_writer` or empty-directory checks. On first non-empty write (`SecretStore::set`), `FileSecretStore` creates `<data-dir>/.pp-secrets` via `pp_os::create_private_dir` (`0700` on Unix) and writes `<data-dir>/.pp-secrets/secrets.json` atomically using a `create_new` temporary file (`0600` on Unix), `sync_all`, `pp_os::publish_rename`, and `pp_os::sync_directory`.
+2. **Fail-closed checks and memory hygiene:** Every read, write, and delete inspects `.pp-secrets` and `secrets.json` with `symlink_metadata` / no-follow opens, refuses symlinks and group/world-accessible Unix modes (`(mode & 0o077) != 0`), rejects corrupt or oversized JSON without echoing contents, wraps secret strings in zeroizing buffers (`SecretValue`), and redacts `Debug` and error formatting.
+3. **Backend adapter seam (`PP_SECRET_STORE`):** `BackendKind` parses `PP_SECRET_STORE` (`auto`, `file`, `keychain`), defaulting to `FileSecretStore` under `auto` in Docker, Linux, and tests, alongside `SecretStoreBackend` and the `KeychainSecretStore` (`com.poitee.printpartner`) adapter seam.
+4. **Excluded from backups and restores:** `.pp-secrets` is outside `archive::FULL_ROOTS` and `restore::journal`, so backup exports exclude it and whole-installation restores leave local host secrets intact. Restored integrations whose credentials are absent locally report `has_api_key = false` / `has_password = false` without failing restore.
+5. **Runtime reads and writes:**
+   - `app_settings` stores and clears `github_pat` and `discord_notify_webhook_url` in `SecretStore` while keeping non-secret Discord booleans in SQLite; `app_settings`, `notifications`, and `source_sync` check `SecretStore` first with read-only SQLite fallback.
+   - `printer_setup` stores and deletes `api_key` / `password` under `integration:<id>:<field>` in `SecretStore`, omits secret fields and URL-embedded credentials from SQLite `integrations`, reports `has_api_key` / `has_password` from `SecretStore` presence with SQLite fallback, and clears all `integration:<id>:*` keys on delete. Non-secret `webhook_id` values (for Home Assistant) and sanitized base URLs remain in SQLite.
+   - `notifications` stores `notification_webhooks.secret` under `notification_webhook:<id>:secret` in `SecretStore`, sets SQLite `notification_webhooks.secret = NULL`, deletes the secret entry on webhook delete, and resolves `WebhookSummary.has_secret` and `ClaimedTarget::Webhook.secret` from `SecretStore` with SQLite fallback.
+   - Integration consumers (`printer_hosts`, `read_model::stock`, `build_graph::role_filament`, `spoolman_deductions`, `filaments::runtime`) hydrate credentials from `SecretStore` first with read-only SQLite fallback.
+6. **Idempotent SQLite migration (`WriterOwner::migrate_stored_secrets` and Rust-only startup):** Runs on the writer thread inside an immediate SQLite transaction, copies non-empty `github_pat`, `discord_notify_webhook_url`, `integrations` secret fields / nested secrets / URL-embedded credentials (`integration:<id>:<field>`, `integration:<id>:path:...`, `integration:<id>:url:...`), and `notification_webhooks.secret` rows into `SecretStore` with read-back verification before scrubbing SQLite rows, preserves pre-existing `SecretStore` entries without overwriting newer local credentials across restore, counts empty values as `cleared_empty`, logs only key labels and counts, never auto-runs inside `WriterOwner::open`, and runs automatically during admitted Rust-only startup (`RuntimeInputs::running`).
+7. **Settings UI missing-credential surfacing (`GRE-2168` Slice 2C):** `IntegrationsSection` marks restored integrations lacking local host credentials (`data-credential-status="missing"`) with kind-specific re-entry cues and a non-alert notice banner explaining backup secret exclusion; `PrintersSection` and `SpoolmanDialog` show non-blocking missing-credential hints when editing or viewing affected connections; and `BackupsSection` notes excluded credentials before backup/restore and in `RestoreNote` without failing restore when local secrets are absent.
+
+Verification: `pp-storage/src/secret_store.rs` unit tests (both default and `--no-default-features`), `pp-storage/tests/secret_store_migration.rs` (`desktop_rebuild`), `pp-core/tests/runtime_m0` (`integration_setup`), `pp-api/tests/settings_routes_http.rs`, and `web/apps/ui/src/settings/{Integrations,Printers,Backups,Settings}.test.tsx`.

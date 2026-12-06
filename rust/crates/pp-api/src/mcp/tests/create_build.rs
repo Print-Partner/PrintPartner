@@ -1,5 +1,6 @@
 //! `propose_create_build` and its `confirm_apply` (GRE-1441 PR 1), through
 //! the MCP router with an API key.
+use super::proposal_validation::INVALID_ARGUMENTS;
 use super::reads::{call, session};
 use super::*;
 use pp_storage::read_model::{
@@ -265,24 +266,24 @@ async fn mcp_create_build_propose_refuses_with_a_code() {
     let long_key = "k".repeat(201);
     for (args, code) in [
         (json!({ "name": "  ", "request": "r" }), "blank_name"),
-        (json!({ "request": "r" }), "blank_name"),
+        (json!({ "request": "r" }), INVALID_ARGUMENTS),
         (json!({ "name": "A", "request": " \n " }), "blank_request"),
-        (json!({ "name": "A", "request": 7 }), "blank_request"),
+        (json!({ "name": "A", "request": 7 }), INVALID_ARGUMENTS),
         (
             json!({ "name": "A", "request": "r", "urls": ["ftp://example.com/kit"] }),
             "invalid_url",
         ),
         (
             json!({ "name": "A", "request": "r", "urls": [7] }),
-            "invalid_url",
+            INVALID_ARGUMENTS,
         ),
         (
             json!({ "name": "A", "request": "r", "urls": "https://github.com/x/y" }),
-            "invalid_url",
+            INVALID_ARGUMENTS,
         ),
         (
             json!({ "name": "A", "request": "r", "idempotency_key": 7 }),
-            "invalid_idempotency_key",
+            INVALID_ARGUMENTS,
         ),
         (
             json!({ "name": "A", "request": "r", "idempotency_key": long_key }),

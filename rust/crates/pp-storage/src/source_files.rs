@@ -26,8 +26,9 @@ use crate::{
 use rusqlite::{OptionalExtension, Transaction};
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -86,9 +87,10 @@ pub enum SourceFilesError {
     SnapshotUnavailable,
     #[error("the revision holds more than {MAX_FILES} files")]
     TooManyFiles,
-    /// The path names no regular STL file of the current revision, or the
-    /// Source has no revision.
-    #[error("the current revision has no STL file at that path")]
+    /// The path names no regular file of the requested kind (an STL for a
+    /// thumbnail, a STEP file for a part tree) in the current revision, or
+    /// the Source has no revision.
+    #[error("the current revision has no such file at that path")]
     FileNotFound,
     /// The STL is corrupt or over the reader's caps. Nothing was cached.
     #[error("the STL cannot be rendered")]
@@ -112,6 +114,8 @@ pub struct SourceFilesClient {
     data: PathBuf,
     /// Names at a revision's root that belong to the snapshot writer.
     internal: Vec<String>,
+    /// The STEP part-tree queue and its worker.
+    steps: Arc<StepJobs>,
 }
 
 impl WriterOwner {
@@ -127,6 +131,7 @@ impl WriterOwner {
             repos: lease.data_dir().join("repos"),
             data: lease.data_dir().to_path_buf(),
             internal: Vec::new(),
+            steps: Arc::new(StepJobs::new(lease.data_dir().to_path_buf(), self.client())),
         })
     }
 }
@@ -139,6 +144,66 @@ struct Current {
 }
 
 impl SourceFilesClient {
+    /// Reads a package from the Source's current revision without following
+    /// links or retaining more than the caller's byte cap.
+    pub fn read_model_package(
+        &self,
+        credential: Credential,
+        source_id: i64,
+        path: &str,
+        max_bytes: usize,
+        cancelled: &AtomicBool,
+        wait: Duration,
+    ) -> Result<Vec<u8>, PackageError> {
+        if path.len() > 4096
+            || !crate::read_model::graph::safe_path(path)
+            || path.contains([':', '\\'])
+            || !path.to_ascii_lowercase().ends_with(".3mf")
+        {
+            return Err(PackageError::File);
+        }
+        let (_, root) = self
+            .snapshot(
+                "source_files.read_package",
+                &credential,
+                source_id,
+                cancelled,
+                wait,
+            )?
+            .ok_or(PackageError::File)?;
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let mut directory = pp_os::Dir::open(&root).map_err(|_| PackageError::File)?;
+        for component in parent.split('/').filter(|component| !component.is_empty()) {
+            directory = directory
+                .open_dir_nofollow(component)
+                .map_err(|_| PackageError::File)?;
+        }
+        if !directory
+            .status_nofollow(name)
+            .is_ok_and(|metadata| metadata.is_file())
+        {
+            return Err(PackageError::File);
+        }
+        let file = directory
+            .open_read_nofollow(name)
+            .map_err(|_| PackageError::File)?;
+        let metadata = file.metadata().map_err(|_| PackageError::File)?;
+        if !metadata.is_file() {
+            return Err(PackageError::File);
+        }
+        if metadata.len() > max_bytes as u64 {
+            return Err(PackageError::Limit);
+        }
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        file.take((max_bytes as u64).saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|_| PackageError::File)?;
+        if bytes.len() > max_bytes {
+            return Err(PackageError::Limit);
+        }
+        Ok(bytes)
+    }
+
     /// Leaves `name` out of the list when it sits at a revision's root: an
     /// entry the snapshot writer keeps there, such as `pp_source::MANIFEST`.
     pub fn skipping_at_root(mut self, name: &str) -> Self {
@@ -195,6 +260,16 @@ impl SourceFilesClient {
             .ok_or(SourceFilesError::SnapshotUnavailable)?;
         Ok(Some((revision_id, root)))
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PackageError {
+    #[error("The current Source revision has no 3MF file at that path")]
+    File,
+    #[error("The 3MF exceeds the file size limit")]
+    Limit,
+    #[error(transparent)]
+    Source(#[from] SourceFilesError),
 }
 
 fn current(
@@ -257,8 +332,12 @@ fn walk(root: &Path, internal: &[String]) -> Result<Vec<SourceFile>, SourceFiles
     Ok(files)
 }
 
+mod step;
 mod thumbnail;
-pub use thumbnail::{SourceThumbnail, THUMBNAIL_CONCURRENCY};
+pub use pp_domain::step_assembly::{PartNode, PartTree};
+use step::StepJobs;
+pub use step::{PART_TREE_FORMAT, StepConversion, StepFailure};
+pub use thumbnail::{SourceThumbnail, StlReadError, THUMBNAIL_CONCURRENCY};
 
 #[cfg(test)]
 mod tests;

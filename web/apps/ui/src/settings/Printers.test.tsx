@@ -46,7 +46,7 @@ const printer = (id: string, name: string, integration: Printer["integration"]):
   loaded_filaments: [],
 });
 const VORON = printer("p-1", "Voron", { id: "i-1", kind: "moonraker" });
-const VIEW = { id: "i-9", kind: "moonraker", name: "Micron", enabled: true, base_url: "http://micron.test", username: null, has_api_key: true, has_password: false };
+const VIEW = { id: "i-9", kind: "moonraker", name: "Micron", enabled: true, base_url: "http://micron.test", username: null, has_api_key: true, has_password: false, revision: "fixture-revision" };
 const CONFIG = { id: "p-9", name: "Micron", model: "Micron+", bed_width_mm: 180, bed_depth_mm: 180, bed_height_mm: 160, margin_mm: 4, max_filament_slots: 1, integration_id: "i-9" };
 const PROBE = { kind: "moonraker", reachable: true, credentials_needed: false, reason: "Printer responded successfully.", capabilities: ["status"] };
 const LIST = "GET /api/v2/printers";
@@ -721,5 +721,55 @@ describe("Redirected writes and reconciliation reads in Printer Settings", () =>
       if (forbid) expect(alert).not.toContain(forbid);
       cleanup();
     }
+  });
+});
+
+describe("missing restored printer credentials (GRE-2168)", () => {
+  const PRUSA_PRINTER = printer("p-prusa", "MK4", { id: "i-prusa", kind: "prusalink" });
+  const MOON_RESTORED = printer("p-moon", "Voron Restored", { id: "i-moon", kind: "moonraker" });
+  const MOON_SAVED = printer("p-saved", "RatRig", { id: "i-saved", kind: "moonraker" });
+
+  it("shows missing-credential cues on restored printer rows and edit forms, and clears them when saved", async () => {
+    let prusaPasswordSaved = false;
+    const integrations = () => [
+      { ...STORED, id: "i-prusa", kind: "prusalink", name: "MK4", username: "maker", has_api_key: false, has_password: prusaPasswordSaved },
+      { ...STORED, id: "i-moon", kind: "moonraker", name: "Voron Restored", has_api_key: false, has_password: false },
+      { ...STORED, id: "i-saved", kind: "moonraker", name: "RatRig", has_api_key: true, has_password: false },
+    ];
+    renderPrinters({
+      [LIST]: () => json({ printers: [PRUSA_PRINTER, MOON_RESTORED, MOON_SAVED] }),
+      [CONNECTIONS]: () => json({ integrations: integrations() }),
+      "PATCH /api/v2/integrations/i-prusa": (body) => {
+        if ((body as { password?: string }).password) prusaPasswordSaved = true;
+        return json(integrations()[0]);
+      },
+    });
+
+    const region = await section();
+    await within(region).findByText("MK4");
+    const printerRow = (name: string) => within(region).getByText(name, { selector: "dt" }).closest(".pp-fact") as HTMLElement;
+
+    expect(printerRow("MK4").querySelector('[data-credential-status="missing"]')?.textContent).toBe(
+      "Password not saved — edit to re-enter if restored from a backup.",
+    );
+    expect(printerRow("Voron Restored").querySelector('[data-credential-status="missing"]')?.textContent).toBe(
+      "No API key saved — edit to re-enter if required after restore.",
+    );
+    expect(printerRow("RatRig").querySelector('[data-credential-status="missing"]')).toBeNull();
+
+    fireEvent.click(within(region).getByRole("button", { name: "Edit Voron Restored" }));
+    const moonDialog = screen.getByRole("dialog", { name: "Edit Voron Restored" });
+    expect((await within(moonDialog).findByText(/No API key is set\. Enter one here/)).getAttribute("data-credential-status")).toBe("missing");
+    press("Cancel");
+
+    fireEvent.click(within(region).getByRole("button", { name: "Edit MK4" }));
+    const prusaDialog = screen.getByRole("dialog", { name: "Edit MK4" });
+    expect((await within(prusaDialog).findByText(/No password is set\. Enter the password here/)).getAttribute("data-credential-status")).toBe("missing");
+    type("New password", "restored-prusa-pw-canary");
+    press("Save changes");
+    await screen.findByText("Saved MK4.");
+
+    await waitFor(() => expect(printerRow("MK4").querySelector('[data-credential-status="missing"]')).toBeNull());
+    expect(document.body.textContent).not.toContain("restored-prusa-pw-canary");
   });
 });

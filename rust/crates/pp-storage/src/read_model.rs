@@ -2,12 +2,18 @@
 pub mod build_workflow;
 mod context;
 #[cfg(feature = "desktop_rebuild")]
+mod direct_export;
+#[cfg(feature = "desktop_rebuild")]
+pub use direct_export::DirectExportPlan;
+#[cfg(feature = "desktop_rebuild")]
 pub mod farm;
 pub(crate) mod graph;
 #[cfg(feature = "desktop_rebuild")]
 pub mod history;
 #[cfg(feature = "desktop_rebuild")]
 mod json_body;
+#[cfg(feature = "desktop_rebuild")]
+pub mod metrics;
 #[cfg(feature = "desktop_rebuild")]
 pub mod planning;
 pub use context::{CapturedContext, PlateRef, RevisionRef, UnitHistory};
@@ -98,9 +104,9 @@ pub type HeadPlates = (
 pub struct ReadClient {
     /// The writer queue reads submit to, and the reader pool
     /// [`ReadClient::read_plan`] reads on.
-    storage: crate::SettingsClient,
-    repos: PathBuf,
-    policy: auth::AuthPolicy,
+    pub(crate) storage: crate::SettingsClient,
+    pub(crate) repos: PathBuf,
+    pub(crate) policy: auth::AuthPolicy,
 }
 pub(super) struct Command {
     credential: Credential,
@@ -213,21 +219,40 @@ impl ReadClient {
         self.submit(credential, target, cancelled, wait)
     }
 
-    /// Reads one Accepted Plan on the read seam, never through the writer
-    /// thread. `None` names no Build: the credential is still checked, and
-    /// the answer is [`AcceptedRead::Missing`], as for a Build the caller's
-    /// tenant does not have.
-    /// Opens an accepted Part's STL under this client's Source snapshots with
-    /// [`crate::accepted_artifacts::open_verified`]. It reads files only, not
-    /// storage, so it holds no reader while it hashes.
+    /// Opens a verified accepted artifact as a stream or within a byte bound.
     #[cfg(feature = "desktop_rebuild")]
     pub fn open_artifact(
         &self,
         artifact: &Artifact,
-    ) -> Result<(std::fs::File, u64), crate::accepted_artifacts::ArtifactFailure> {
-        crate::accepted_artifacts::open_verified(&self.repos, artifact)
+        mode: crate::accepted_artifacts::ArtifactOpenMode<'_>,
+    ) -> Result<crate::accepted_artifacts::OpenedArtifact, crate::accepted_artifacts::ArtifactFailure>
+    {
+        match mode {
+            crate::accepted_artifacts::ArtifactOpenMode::Stream => {
+                crate::accepted_artifacts::open_verified(&self.repos, artifact).map(
+                    |(file, length)| crate::accepted_artifacts::OpenedArtifact::Stream {
+                        file,
+                        length,
+                    },
+                )
+            }
+            crate::accepted_artifacts::ArtifactOpenMode::Bounded {
+                max_bytes,
+                cancelled,
+            } => crate::accepted_artifacts::read_verified_bounded(
+                &self.repos,
+                artifact,
+                max_bytes,
+                cancelled,
+            )
+            .map(crate::accepted_artifacts::OpenedArtifact::Bounded),
+        }
     }
 
+    /// Reads one Accepted Plan on the read seam, never through the writer
+    /// thread. `None` names no Build: the credential is still checked, and
+    /// the answer is [`AcceptedRead::Missing`], as for a Build the caller's
+    /// tenant does not have.
     #[cfg(feature = "desktop_rebuild")]
     pub fn read_plan(
         &self,
@@ -236,20 +261,47 @@ impl ReadClient {
         cancelled: &AtomicBool,
         wait: Duration,
     ) -> Result<AcceptedRead, crate::WriterFailure> {
+        self.with_plan(
+            "read_model.read_plan",
+            credential,
+            profile_id,
+            cancelled,
+            wait,
+            |_, _, plan| Ok(plan),
+        )
+    }
+
+    #[cfg(feature = "desktop_rebuild")]
+    fn with_plan<T>(
+        &self,
+        name: &'static str,
+        credential: Credential,
+        profile_id: Option<i64>,
+        cancelled: &AtomicBool,
+        wait: Duration,
+        convert: impl FnOnce(
+            &rusqlite::Transaction<'_>,
+            &str,
+            AcceptedRead,
+        ) -> Result<T, crate::WriterFailure>,
+    ) -> Result<T, crate::WriterFailure> {
         use crate::WriterFailure;
         let ids = match profile_id {
             Some(id) => vec![plan_id(id).map_err(WriterFailure::Internal)?],
             None => Vec::new(),
         };
-        let (policy, repos) = (self.policy, &self.repos);
-        let name = "read_model.read_plan";
-        self.storage
-            .read(name, cancelled, wait, |tx| {
-                let installation = crate::write::authorize(tx, &credential, policy)?;
-                let batch = read_batch(tx, installation.id(), Target::Profiles(ids), repos)?;
-                Ok::<_, WriterFailure>(batch.builds.into_iter().next())
-            })?
-            .map(|build| build.map_or(AcceptedRead::Missing, |build| build.accepted))
+        let (policy, repos, secret_store) = (self.policy, &self.repos, self.storage.secret_store());
+        self.storage.read(name, cancelled, wait, |tx| {
+            let installation = crate::write::authorize(tx, &credential, policy)?;
+            let tenant = installation.id();
+            let batch = read_batch(tx, secret_store, tenant, Target::Profiles(ids), repos)?;
+            let plan = batch
+                .builds
+                .into_iter()
+                .next()
+                .map_or(AcceptedRead::Missing, |build| build.accepted);
+            convert(tx, tenant, plan)
+        })?
     }
 
     fn submit(
@@ -367,10 +419,14 @@ pub(crate) fn owned_build<'c>(
     Ok((tx, exists.then_some((tenant, build))))
 }
 
-pub(super) fn execute(connection: &mut Connection, command: Command) -> Result<Batch> {
+pub(super) fn execute(
+    connection: &mut Connection,
+    secret_store: &crate::secret_store::SecretStore,
+    command: Command,
+) -> Result<Batch> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
     let tenant = read_tenant(&tx, &command.credential, command.policy)?;
-    let batch = read_batch(&tx, &tenant, command.target, &command.repos)?;
+    let batch = read_batch(&tx, secret_store, &tenant, command.target, &command.repos)?;
     tx.commit()?;
     Ok(batch)
 }
@@ -379,10 +435,12 @@ pub(super) fn execute(connection: &mut Connection, command: Command) -> Result<B
 /// writer thread and [`ReadClient::read_plan`] on the read seam.
 fn read_batch(
     tx: &rusqlite::Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
     tenant: &str,
     target: Target,
     repos: &std::path::Path,
 ) -> Result<Batch> {
+    let _ = secret_store;
     #[cfg(feature = "desktop_rebuild")]
     let stock_profile = match target {
         Target::Stock(id) => Some(id),
@@ -439,7 +497,12 @@ fn read_batch(
                 .iter()
                 .any(|b| !matches!(b.accepted, AcceptedRead::Missing)) =>
         {
-            Some(stock::read_inputs(tx, tenant, id)?)
+            Some(stock::read_inputs_with_secrets(
+                tx,
+                secret_store,
+                tenant,
+                id,
+            )?)
         }
         _ => None,
     };
@@ -476,7 +539,7 @@ pub(crate) fn read_tenant(
 }
 
 /// The Accepted Plan of `profile`, with integrity failures as a read result.
-fn accepted_read(
+pub(crate) fn accepted_read(
     tx: &rusqlite::Transaction<'_>,
     tenant: &str,
     profile: i64,

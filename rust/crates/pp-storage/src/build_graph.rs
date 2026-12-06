@@ -1,8 +1,11 @@
+pub mod board;
+pub mod kit_recipe;
 pub mod manifest_options;
 mod model;
 pub mod wire;
 pub use manifest_options::{ManifestOptionsCommand, ManifestOptionsOutcome};
 mod experiments;
+pub mod history;
 pub(crate) const SCHEMA_STEP: u64 = 48;
 pub use experiments::{ExperimentBuild, ExperimentCopy};
 pub mod create_with_brief;
@@ -19,6 +22,17 @@ pub mod header;
 pub use header::{ArchiveRefusal, BuildPatch, SpecialRequest};
 pub mod variants;
 pub use variants::{VariantCommand, VariantOutcome};
+pub mod stack_preset;
+pub use stack_preset::{
+    AppliedPresetDecision, ApplyStackPresetOutcome, ApplyStackPresetRequest, BaseGitRef,
+    StackPresetError, resolve_stack_preset_id, stack_preset_base_ref,
+};
+pub mod kit_import;
+pub use kit_import::{
+    ImportedPartProgressIntent, KitImportError, KitImportLayer, KitImportLayerProject,
+    KitImportPart, KitImportProgressIntent, KitImportRequest, KitImportResult, KitImportSourceRef,
+    KitUnmatchedSource,
+};
 mod decisions;
 pub mod mcp;
 pub use decisions::DecisionOutcome;
@@ -49,6 +63,15 @@ pub enum BudgetResource {
 /// The most Builds one installation lists. `List` refuses more, so `Create`
 /// refuses to make the next one and the Builds list stays readable.
 pub const MAX_BUILDS: usize = 64;
+
+fn at_build_limit(tx: &Transaction<'_>, tenant: &str) -> Result<bool> {
+    let count: i64 = tx.query_row(
+        "SELECT count(*) FROM build_profiles WHERE tenant_id=?1",
+        [tenant],
+        |row| row.get(0),
+    )?;
+    Ok(count >= MAX_BUILDS as i64)
+}
 
 #[derive(Debug)]
 pub enum Failure {
@@ -145,6 +168,7 @@ pub enum BuildOutcome {
         profile: Box<ProfileSummary>,
     },
     Duplicated(ExperimentCopy),
+    ExperimentInputsChanged,
     HasExperiments {
         builds: Vec<ExperimentBuild>,
     },
@@ -351,7 +375,7 @@ fn source_name(tx: &Transaction<'_>, tenant: &str, source: i64) -> Result<Option
     .map_err(Into::into)
 }
 
-fn duplicate_source(
+pub(super) fn duplicate_source(
     tx: &Transaction<'_>,
     tenant: &str,
     build: i64,
@@ -366,7 +390,7 @@ fn duplicate_source(
     .map_err(Into::into)
 }
 
-fn layers(
+pub(crate) fn layers(
     tx: &Transaction<'_>,
     tenant: &str,
     build: i64,
@@ -394,7 +418,12 @@ fn layers(
     Ok(layers)
 }
 
-fn mark_modified(tx: &Transaction<'_>, tenant: &str, build: i64, now: &str) -> Result<()> {
+pub(super) fn mark_modified(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    build: i64,
+    now: &str,
+) -> Result<()> {
     ensure!(
         tx.execute(
             "UPDATE build_profiles SET config_modified_at=?1 WHERE tenant_id=?2 AND id=?3",
@@ -428,12 +457,7 @@ pub(crate) fn mutation(
                     name: name.as_str().to_owned(),
                 });
             }
-            let count: i64 = tx.query_row(
-                "SELECT count(*) FROM build_profiles WHERE tenant_id=?1",
-                [tenant],
-                |row| row.get(0),
-            )?;
-            if count >= MAX_BUILDS as i64 {
+            if at_build_limit(tx, tenant)? {
                 return Ok(BuildOutcome::BuildLimitReached);
             }
             let source = if let Some(source) = base_source {
@@ -613,13 +637,15 @@ pub(crate) fn mutation(
             }
             tx.pragma_update(None, "defer_foreign_keys", "ON")?;
             tx.execute(
-                "DELETE FROM app_settings WHERE tenant_id=?1 AND key IN (?2,?3,?4,?5)",
+                "DELETE FROM app_settings WHERE tenant_id=?1 AND key IN (?2,?3,?4,?5,?6,?7)",
                 params![
                     tenant,
                     format!("production_setup:{build}"),
                     format!("role_filaments_{build}"),
                     format!("feature_toggles:plan:{build}"),
-                    format!("kit_manifest_{build}")
+                    format!("kit_manifest_{build}"),
+                    crate::plan_publication::material::experiment_color_key(build),
+                    board::key(build),
                 ],
             )?;
             ensure!(

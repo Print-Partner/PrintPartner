@@ -6,11 +6,13 @@ import type {
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { CoreError } from "../core/client";
+import { CoreError, RedirectedWrite } from "../core/client";
 import { useModule } from "../core/modules";
-import { readCore, RequestContractError, writeCore } from "../core/rust";
+import { readCore, writeCore } from "../core/rust";
 import { tasksQuery, type Task } from "../core/workflow";
+import { isAutoRetryableLostSend, lostSend, newKey, resendable } from "../core/writes";
 import { useConnection } from "../frame/connection";
+import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { queryScreenState } from "../screen/queryState";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import {
@@ -90,17 +92,6 @@ type Tally =
   | { kind: "undone"; printer: string; units: number }
   | { kind: "replayed"; printer: string };
 
-/**
- * A new idempotency key. `crypto.randomUUID` exists only in secure contexts, and a shared
- * core may be opened over plain HTTP on the LAN, so random bytes build the key there.
- */
-const newKey = () =>
-  typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
-        b.toString(16).padStart(2, "0"),
-      ).join("");
-
 const printersOf = (undos: readonly Undo[]) => pickedPrinters(undos.flatMap((u) => u.picks));
 
 const tallyText = (t: Tally) =>
@@ -113,18 +104,11 @@ const tallyText = (t: Tally) =>
       ? nothingMarked(t.printer)
       : `Undid the ${t.printer} confirmation. ${plural(t.units, "unit")} ${t.units === 1 ? "is" : "are"} waiting again.`;
 
-// A send that never reached the core, or whose answer was lost, is resent with the same
-// key; the core answers a repeat with the first receipt and writes nothing, or with 409
-// `burst_undone:` when that burst was undone.
-// A body the client refused to send was not lost; resending it fails the same way.
-const lostSend = (error: Error) =>
-  !(error instanceof CoreError) && !(error instanceof RequestContractError);
 // The core refuses a key whose burst was undone with 409 `burst_undone:` and writes nothing.
 const burstUndone = (error: unknown) =>
   error instanceof CoreError && error.status === 409 && !!error.detail?.startsWith("burst_undone:");
-const retryLostSend = (failures: number, error: Error) => failures < 2 && lostSend(error);
-const resendable = (error: Error) =>
-  !(error instanceof RequestContractError) && !(error instanceof CoreError && error.status < 500);
+export const retryLostSend = (failures: number, error: Error) =>
+  !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableLostSend(error);
 // A resent undo whose first answer was lost finds the burst already undone.
 const ALREADY_UNDONE = "This Checkoff burst was already undone";
 
@@ -450,14 +434,17 @@ function CheckoffStatus({ checkoff }: { checkoff: Checkoff }) {
   );
 }
 
+const taskUnitCount = (action: Task["next_action"]) =>
+  action.unit_count === null ? null : plural(action.unit_count, "unit");
+
 /** The hero when no bed waits: the top-ranked task, its reason and what it covers. */
 function TopTask({ task }: { task: Task }) {
-  const { unit_count, item_count, issue_count } = task.next_action;
+  const { item_count, issue_count } = task.next_action;
   const counts = [
-    unit_count !== null && plural(unit_count, "unit"),
-    item_count !== null && plural(item_count, "item"),
-    issue_count !== null && plural(issue_count, "issue"),
-  ].filter((c) => c !== false);
+    taskUnitCount(task.next_action),
+    item_count === null ? null : plural(item_count, "item"),
+    issue_count === null ? null : plural(issue_count, "issue"),
+  ].filter((count) => count !== null);
   return (
     <section className="pp-hero" aria-labelledby="pp-hero-title">
       <h2 id="pp-hero-title">{task.next_action.label}</h2>
@@ -534,16 +521,21 @@ function RankedTasks({
         </div>
       ) : (
         <ol className="pp-tasks" aria-label="Ranked tasks">
-          {tasks.map((task) => (
-            <li key={task.plan_id}>
-              <Link to={`/builds/${task.plan_id}`} className="pp-link">
-                {task.build_name}
-              </Link>{" "}
-              {task.next_action.label}
-              {task.attention && <span className="pp-tag">Needs you</span>}
-              <span className="pp-fact-detail">{task.rank_reason}</span>
-            </li>
-          ))}
+          {tasks.map((task) => {
+            const action = task.next_action;
+            const units = action.stage_id === "checkoff" ? taskUnitCount(action) : null;
+            return (
+              <li key={task.plan_id}>
+                <Link to={`/builds/${task.plan_id}`} className="pp-link">
+                  {task.build_name}
+                </Link>{" "}
+                {action.label}
+                {units && ` (${units})`}
+                {task.attention && <span className="pp-tag">Needs you</span>}
+                <span className="pp-fact-detail">{task.rank_reason}</span>
+              </li>
+            );
+          })}
         </ol>
       )}
     </>
@@ -581,6 +573,11 @@ export function TodayScreen() {
   return (
     <ScreenTemplate
       title="Today"
+      subnav={
+        <div className="pp-screen-actions">
+          <PointOfUseHelp topic="today" />
+        </div>
+      }
       state={queryScreenState(results, connection)}
       renderData={(data) => {
         const beds = bedsToClear(data.results, printerName);

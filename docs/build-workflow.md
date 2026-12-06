@@ -27,9 +27,18 @@ including `1.0`.
    progress, the newest open draft, plate state, the send queue and printer
    Checkoff links. The same transaction reads the farm settings once and adds
    each Build's beds to clear and suggested unmatched prints (GRE-1166, see
-   [Clear beds and match](#clear-beds-and-match)).
-2. `WorkflowClient::read` adds the inputs other owners compute
-   (`WorkflowInputs`), then resolves each Build with `workflow::resolve`.
+   [Clear beds and match](#clear-beds-and-match)). For each Build with a ready
+   Accepted Plan and remaining units, it also reads `stock::read_inputs`
+   (Spoolman Module state, configured integrations, and recorded grams per Part).
+2. Outside storage, HTTP (`/plans/{id}/workflow`, `/tasks`) and MCP
+   (`get_build_workflow`, `plan_accept`) share `pp_api::workflow::resolve_workflow`:
+   it calls `WorkflowClient::read_prepared`, fetches each referenced enabled
+   Spoolman integration once per request (`PreparedRead::integrations_to_read`,
+   deduplicated by integration ID and skipped when the Spoolman Module is off
+   or no grams are recorded), and calls `WorkflowClient::finish_prepared` to
+   compute `stock::shortfalls`, map `stock::workflow_stock`, and resolve each
+   Build with `workflow::resolve`. Standalone `WorkflowClient::read` callers
+   still supply stock through `WorkflowInputs`.
 3. The task feed is `rank` over those resolved workflows. It never picks a next
    action of its own; each task's `next_action` is the Build workflow's.
 
@@ -146,19 +155,24 @@ every Rust `BuildWorkflow` fixture with it.
 
 ## Adapter inputs
 
-`WorkflowInputs::inputs(tenant, build)` returns `BuildInputs { stock }` after
-the storage transaction, outside the writer thread.
+Standalone `WorkflowClient::read` callers still pass `WorkflowInputs::inputs(tenant, build)`
+for `BuildInputs { stock }` outside the writer thread.
 
 - **Due date.** Storage owns it: the read takes each Build's `due_date` from
   `build_profile_details`, which Accept writes from the draft header
   ([Draft headers](draft-headers.md)), in the same transaction as the Build's
   facts (GRE-1100). A Build without a row there has no due date.
-- **Stock.** The Spoolman shortfall computation owns stock. This read does not
-  call or depend on it.
-
-The Rust-only startup (`rebuild_api::read_router`) passes `PendingInputs`:
-`stock: not_ready`. Consumers wait for the integrated shortfall
-result rather than a second local stock authority.
+- **Stock.** The Spoolman shortfall computation (`read_model::stock`) owns
+  stock. `rebuild_api::read_router` passes `SpoolmanInventory` via
+  `AcceptedHttpConfig::with_stock` to the HTTP workflow/task routes and via
+  `McpFarm.inventory` to MCP (`get_build_workflow` and `plan_accept`), while
+  `guard.build_workflow` keeps `PendingInputs` for standalone unit callers of
+  `WorkflowClient::read`. Each workflow/task request deduplicates Spoolman reads
+  by integration ID across all Builds in the batch, skips Spoolman completely
+  when the Spoolman Module is off or no grams are recorded
+  (`grams_not_recorded`), and maps `stock::shortfalls` through
+  `stock::workflow_stock`, which returns `not_ready` whenever any filament's
+  sufficiency is `unknown` rather than claiming zero shortfalls.
 
 ## Tests
 

@@ -21,6 +21,8 @@ describe("dev server core proxy", () => {
     }
     expect(proxy["/ws"].ws).toBe(true);
     expect(proxy["/api"].ws).toBe(false);
+    expect(proxy["/settings/devices"].ws).toBe(false);
+    expect(proxy["/settings"]).toBeUndefined();
   });
 
   it.each([

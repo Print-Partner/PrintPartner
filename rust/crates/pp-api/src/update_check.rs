@@ -113,6 +113,17 @@ impl UpdateCheck {
         Some((version.into(), url.into()))
     }
 }
+#[cfg(test)]
+impl UpdateCheck {
+    /// A server check whose release request goes to `endpoint`, a loopback
+    /// fake, and whose cache never answers a `refresh=1` request.
+    pub(crate) fn fake(endpoint: String) -> Self {
+        Self {
+            endpoint,
+            ..Self::configured(true, |_| None)
+        }
+    }
+}
 fn cache_hours(raw: Option<&str>) -> f64 {
     match raw.map(str::trim) {
         None => 12.0,

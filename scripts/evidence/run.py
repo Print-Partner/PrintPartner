@@ -241,7 +241,15 @@ def parse_args(argv):
     parser.add_argument("--out", type=Path, help="directory for the PNGs (default: a new temporary directory)")
     parser.add_argument("--empty-states", action="store_true",
                         help="prepare empty Today, History, Farm log and overdue Builds on synthetic data")
+    parser.add_argument("--farm-send-queue", action="store_true",
+                        help="seed queued and interrupted sends for two synthetic Builds before startup")
+    parser.add_argument("--step-assembly", action="store_true",
+                        help="copy the nested STEP fixture into Build 2's first Source snapshot before startup")
     parser.add_argument("--review-plan", action="store_true", help="open Review and accept on Plan shots")
+    parser.add_argument("--apply-proposal", action="store_true",
+                        help="stage an MCP proposal, capture Apply, then apply it and capture the result")
+    parser.add_argument("--board-flow", action="store_true",
+                        help="capture an empty Board, its filled note form, and the saved note")
     parser.add_argument("--full-page", action="store_true", help="capture the whole scrolled page")
     parser.add_argument("--rebuild", action="store_true", help="build even if the checkout is unchanged")
     parser.add_argument("--display", nargs="?", const=os.environ.get("EVIDENCE_DISPLAY", ":99"),
@@ -256,6 +264,10 @@ def parse_args(argv):
         args.shot = ["/builds"]
     if not args.shot:
         parser.error("give at least one --shot")
+    if args.apply_proposal and (args.shot.count("/apply") != 1 or "orders" not in args.module):
+        parser.error("--apply-proposal needs one --shot /apply and --module orders")
+    if args.board_flow and (args.shot.count("/board") != 1 or args.display):
+        parser.error("--board-flow needs one --shot /board and uses headless screenshots")
     return args
 
 
@@ -290,6 +302,27 @@ def prepare_empty_states(seed):
         db.execute("DELETE FROM app_settings WHERE key IN "
                    "('printer.checkoff_links','printer.farm_log','printer.send_queue')")
     say("prepared synthetic empty states (History uses Build 1000)")
+
+
+def seed_farm_send_queue(seed):
+    if not (seed / "SYNTHETIC-DATASET.json").is_file():
+        raise SystemExit("Farm send queue requires a synthetic seed")
+    with sqlite3.connect(seed / "print-partner.db") as db:
+        builds = db.execute("SELECT id FROM build_profiles ORDER BY id LIMIT 2").fetchall()
+        if len(builds) != 2:
+            raise RuntimeError("Farm send queue evidence needs two synthetic Builds")
+        # The Rust import marks the old "sending" row Outcome unknown on startup.
+        # Neither row has an upload job or a printer with a host link.
+        sends = (("bracket", "queued"), ("spindle", "sending"))
+        rows = [
+            {"id": f"evidence-send-{i}", "filename": f"{name}.gcode",
+             "artifact_path": str(seed / f"{name}.gcode"), "profile_id": build,
+             "printer_id": f"synthetic-printer-{i}", "state": state}
+            for i, ((build,), (name, state)) in enumerate(zip(builds, sends, strict=True), 1)
+        ]
+        db.execute("INSERT INTO app_settings(tenant_id,key,value) VALUES('default','printer.send_queue',?)",
+                   (json.dumps(rows),))
+    say("prepared synthetic sends for two Builds")
 
 
 def seed_planning_brief(seed, steps):
@@ -334,6 +367,29 @@ def seed_order_holder(seed, steps):
         say("prepared an order holder in the disposable seed")
 
 
+def seed_step_assembly(seed, build=2):
+    """Copies the checked-in STEP assembly fixture into `build`'s first Source snapshot."""
+    if not (seed / "SYNTHETIC-DATASET.json").is_file():
+        raise SystemExit("STEP assembly seed requires a synthetic seed")
+    with sqlite3.connect(seed / "print-partner.db") as db:
+        row = db.execute(
+            "SELECT rev.snapshot_locator "
+            "FROM profile_layers layer "
+            "JOIN projects src ON src.id = layer.project_id "
+            "JOIN source_revisions rev ON rev.id = src.current_source_revision_id "
+            "WHERE layer.profile_id = ? AND rev.snapshot_locator IS NOT NULL "
+            "ORDER BY layer.layer_order, layer.id LIMIT 1",
+            (build,),
+        ).fetchone()
+    db.close()
+    if row is None or not row[0]:
+        raise RuntimeError(f"no Source snapshot for Build {build}")
+    target = seed / "repos" / row[0] / "cad" / "printer.step"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / "fixtures/step/nested-assembly.step", target)
+    say(f"seeded STEP assembly at {row[0]}/cad/printer.step")
+
+
 def display_geometry(name):
     out = subprocess.run(["xdpyinfo", "-display", name], check=True, capture_output=True, text=True).stdout
     width, height = re.search(r"dimensions:\s+(\d+)x(\d+)", out).groups()
@@ -342,7 +398,9 @@ def display_geometry(name):
 
 def capture(args, origin, ui_origin, credential, out_dir, node, browser_tmp):
     config = {"root": str(ROOT), "coreOrigin": origin, "uiOrigin": ui_origin, "shots": [{"path": path, "file": shot_name(path)} for path in args.shot],
-              "emptyStates": args.empty_states, "reviewPlan": args.review_plan, "steps": args.step, "outDir": str(out_dir), "fullPage": args.full_page, "display": None}
+              "emptyStates": args.empty_states, "reviewPlan": args.review_plan, "applyProposal": args.apply_proposal,
+              "boardFlow": args.board_flow,
+              "steps": args.step, "outDir": str(out_dir), "fullPage": args.full_page, "display": None}
     if args.display:
         width, height = display_geometry(args.display)
         config["display"] = {"name": args.display, "width": width, "height": height, "evidenceBin": EVIDENCE_BIN}
@@ -381,6 +439,10 @@ def session(args, work, out_dir, node, binary):
         turn_on_modules(seed, args.module)
         seed_order_holder(seed, args.step)
         seed_planning_brief(seed, args.step)
+        if args.farm_send_queue:
+            seed_farm_send_queue(seed)
+        if args.step_assembly:
+            seed_step_assembly(seed)
         if args.empty_states:
             prepare_empty_states(seed)
         # verify.py copies the seed into its own temporary data directory under launch_tmp,
@@ -492,6 +554,10 @@ def main(argv=None):
         return 1
     # Only this run's files: --out may hold PNGs from earlier runs.
     shots = list(dict.fromkeys(out_dir / shot_name(path) for path in args.shot))
+    if args.apply_proposal:
+        shots.append(out_dir / "apply-confirmed.png")
+    if args.board_flow:
+        shots.extend(out_dir / name for name in ("board-create.png", "board-populated.png"))
     for shot in shots:
         say(f"saved {shot}")
     if args.self_test:

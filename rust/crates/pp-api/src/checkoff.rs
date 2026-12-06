@@ -18,9 +18,14 @@
 //!
 //! Node's `POST /printer-checkoff/{id}/manual-complete` (GRE-1169) shares it
 //! too: it marks a watching print on a hand-tracked printer finished and
-//! checks nothing off. Node's single-link verify and dismiss stay on Node,
-//! because they deduct Spoolman stock, send webhooks and claim unattributed
-//! prints after the write, and Rust has none of that yet.
+//! checks nothing off.
+//!
+//! Single-link `POST /printer-checkoff/verify` and `/dismiss` (GRE-1210) share
+//! it, also under `/api/v1`. Storage writes the verified units, the Spoolman
+//! deduction intent, the `print.verified` and `print.rejected` notification
+//! rows and the claim of matching unattributed prints in the verify's one
+//! transaction, then wakes the deduction and notification workers. Dismiss
+//! turns a `host_failed` link into `dismissed`. No Node fallback.
 //!
 //! Node's accepted Progress import (`POST /plans/{id}/progress/import`)
 //! shares the router and the same writer transaction rules.
@@ -76,8 +81,8 @@ struct App {
 }
 
 /// Mounts the burst routes at `/` and `/api/v2` when `PP_DESKTOP_REBUILD` was
-/// exactly `1` or `true`; otherwise nothing. Manual-complete also keeps
-/// Node's `/api/v1` alias.
+/// exactly `1` or `true`; otherwise nothing. Manual-complete, single-link
+/// verify and dismiss also keep Node's `/api/v1` alias.
 pub fn checkoff_router(config: AcceptedHttpConfig, client: ProgressClient) -> Router {
     let Some(gate) = Gate::open(config) else {
         return Router::new();
@@ -87,6 +92,8 @@ pub fn checkoff_router(config: AcceptedHttpConfig, client: ProgressClient) -> Ro
             "/printer-checkoff/{id}/manual-complete",
             post(manual_complete),
         )
+        .route("/printer-checkoff/verify", post(verify_link))
+        .route("/printer-checkoff/dismiss", post(dismiss_link))
         .route(
             "/printer-checkoff/verify-batch",
             post(verify_batch).get(burst_status),
@@ -119,10 +126,13 @@ pub fn checkoff_router(config: AcceptedHttpConfig, client: ProgressClient) -> Ro
             "/printer-checkoff/unattributed/{id}/dismiss/undo",
             post(undo_dismiss_unattributed),
         );
-    let v1 = Router::new().route(
-        "/printer-checkoff/{id}/manual-complete",
-        post(manual_complete),
-    );
+    let v1 = Router::new()
+        .route(
+            "/printer-checkoff/{id}/manual-complete",
+            post(manual_complete),
+        )
+        .route("/printer-checkoff/verify", post(verify_link))
+        .route("/printer-checkoff/dismiss", post(dismiss_link));
     gate.guard(routes.clone().nest("/api/v2", routes).nest("/api/v1", v1))
         .with_state(App { gate, client })
 }
@@ -134,6 +144,25 @@ async fn manual_complete(
     Path(id): Path<String>,
 ) -> Response {
     run(app, presented, Request::ManualComplete { id }).await
+}
+
+/// Node's `POST /printer-checkoff/verify`: `link_id`, `decisions` and
+/// `additional_decisions` for one awaiting link.
+async fn verify_link(
+    State(app): State<App>,
+    Extension(presented): Extension<PresentedCredential>,
+    body: Bytes,
+) -> Response {
+    apply(app, presented, &body, |body| Request::Verify { body }).await
+}
+
+/// Node's `POST /printer-checkoff/dismiss`: a `host_failed` link to `dismissed`.
+async fn dismiss_link(
+    State(app): State<App>,
+    Extension(presented): Extension<PresentedCredential>,
+    body: Bytes,
+) -> Response {
+    apply(app, presented, &body, |body| Request::Dismiss { body }).await
 }
 
 async fn verify_batch(

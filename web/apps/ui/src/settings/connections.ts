@@ -1,10 +1,46 @@
+import type { RouteResponse } from "@print-partner/rust-client";
 import { readCore } from "../core/rust";
+
+export type Integration = RouteResponse<"listIntegrations">["integrations"][number];
 
 /** `GET /api/v2/integrations`: every connection, without its secrets. */
 export const integrationsQuery = {
   queryKey: ["core", "integrations"],
-  queryFn: ({ signal }: { signal: AbortSignal }) => readCore("listIntegrations", {}, signal),
+  queryFn: ({ signal }: { signal: AbortSignal }) =>
+    readCore("listIntegrations", {}, signal, undefined, { rejectRedirect: true }),
 } as const;
+
+export function needsCredentialReentry(integration: Integration): boolean {
+  if (integration.kind === "prusalink") return !integration.has_password;
+  if (integration.kind === "moonraker" || integration.kind === "spoolman") {
+    return !integration.has_api_key;
+  }
+  return !integration.has_api_key && !integration.has_password;
+}
+
+export function missingIntegrationCredentialText(integration: Integration): string | null {
+  if (!needsCredentialReentry(integration)) return null;
+  if (integration.kind === "prusalink") {
+    return "Password not saved — edit in Printers to re-enter if restored from a backup.";
+  }
+  if (integration.kind === "moonraker") {
+    return "No API key saved — edit in Printers to re-enter if required after restore.";
+  }
+  if (integration.kind === "spoolman") {
+    return "No API key saved — edit to re-enter if required after restore.";
+  }
+  return "Credentials not saved on this host — re-enter if restored from a backup.";
+}
+
+export function missingPrinterCredentialText(integration: Integration): string | null {
+  if (integration.kind === "prusalink" && !integration.has_password) {
+    return "Password not saved — edit to re-enter if restored from a backup.";
+  }
+  if (integration.kind === "moonraker" && !integration.has_api_key) {
+    return "No API key saved — edit to re-enter if required after restore.";
+  }
+  return null;
+}
 
 /** A stored address as the screen may show it. `text` is null when it can't be shown. */
 export interface ShownAddress {

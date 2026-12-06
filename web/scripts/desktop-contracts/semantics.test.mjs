@@ -6,7 +6,7 @@ import { z } from "zod";
 import { semanticFixtureSchema } from "../../packages/contracts/test-fixtures/t9/schema.ts";
 import { auditRefinements } from "./refinements.mjs";
 
-const corpus = JSON.parse(readFileSync(new URL("../../packages/contracts/test-fixtures/t9/semantics.json", import.meta.url), "utf8"));
+const corpus = JSON.parse(readFileSync(new URL("../../../fixtures/contracts/t9/semantics.json", import.meta.url), "utf8"));
 for (const item of corpus.cases) {
   test(`ticket_t_9_semantics: ${item.name}`, () => {
     const result = semanticFixtureSchema.safeParse(item.input);

@@ -59,14 +59,13 @@ allow = [
 # Reason: rust/Cargo.toml [workspace.package] sets license = "AGPL-3.0-only".
 # cargo-deny also checks first-party crates; AGPL is allowed only for these
 # crates, not for third-party dependencies. Crates covered: pp-api, pp-api-types,
-# pp-compat, pp-contracts, pp-core, pp-desktop, pp-domain, pp-drivers,
+# pp-contracts, pp-core, pp-desktop, pp-domain, pp-drivers,
 # pp-gateway, pp-net, pp-os, pp-perf, pp-server, pp-services, pp-source,
 # pp-storage, pp-testkit, and the excluded fuzz crate pp-net-fuzz (rust/fuzz,
 # checked with its own lock).
 exceptions = [
     { crate = "pp-api", allow = ["AGPL-3.0-only"] },
     { crate = "pp-api-types", allow = ["AGPL-3.0-only"] },
-    { crate = "pp-compat", allow = ["AGPL-3.0-only"] },
     { crate = "pp-contracts", allow = ["AGPL-3.0-only"] },
     { crate = "pp-core", allow = ["AGPL-3.0-only"] },
     { crate = "pp-desktop", allow = ["AGPL-3.0-only"] },

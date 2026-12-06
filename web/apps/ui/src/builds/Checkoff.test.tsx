@@ -503,4 +503,27 @@ describe("CHK-03 a redirected burst", () => {
       expect(servers.destination).toEqual([]);
     },
   );
+
+  it.each([307, 308] as const)(
+    "an undo %i reaches the core once, is not followed or automatically retried, and keeps Undo available",
+    async (status) => {
+      servers.redirectWith(status);
+      const fetchMock = core(
+        reads(units, (path, init) =>
+          path.endsWith("/undo") ? servers.forward(path, init) : json(RECEIPT),
+        ),
+      );
+      renderAt(fetchMock);
+      await screen.findByRole("group", { name: /^bracket\.stl/ });
+      fireEvent.keyDown(box("bracket.stl", 1), { key: "f" });
+      fireEvent.click(screen.getByRole("button", { name: "Record 2 picked units" }));
+      await screen.findByText(/Recorded: \+2 printed/);
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("Could not undo the burst.");
+      expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(servers.first).toEqual(["POST /api/v2/plans/2/checkoff/bursts/undo"]);
+      expect(servers.destination).toEqual([]);
+    },
+  );
 });

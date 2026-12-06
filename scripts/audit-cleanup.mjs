@@ -75,14 +75,10 @@ for (const file of markdownFiles) {
 const sourceSet = new Set(sourceFiles.map((file) => normalize(file)));
 const inboundCounts = new Map(sourceFiles.map((file) => [normalize(file), 0]));
 const moduleSpecifierPattern =
-  /(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s*)["']((?:\.{1,2}\/|@\/)[^"']+)["']/g;
+  /(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s*)["'](\.{1,2}\/[^"']+)["']/g;
 
 function resolveModule(importer, specifier) {
-  const base = normalize(
-    specifier.startsWith("@/") && importer.startsWith("web/apps/web/")
-      ? join("web/apps/web/src", specifier.slice(2))
-      : join(dirname(importer), specifier),
-  );
+  const base = normalize(join(dirname(importer), specifier));
   const withoutRuntimeExtension = base.replace(/\.(?:[cm]?js|jsx)$/u, "");
   const candidates = [
     base,

@@ -81,7 +81,7 @@ const fn pending(step: u8, shapes: &'static [Shape], target: &'static str) -> Ro
 
 /// The rows the import converts or checks, in step order.
 #[rustfmt::skip]
-pub const ROWS: [Row; 16] = [
+pub const ROWS: [Row; 18] = [
     Row { status: Status::Converted, ..pending(2, &[Column("projects", "local_path")], "<data>/repos/<snapshot_locator>") },
     Row { status: Status::Converted, ..pending(3, &[Setting("printer.fleet")], "typed fleet document") },
     Row { status: Status::Converted, ..pending(3, &[Setting("integrations")], "typed integrations document") },
@@ -98,6 +98,22 @@ pub const ROWS: [Row; 16] = [
     Row { status: Status::Converted, ..pending(6, &[SettingPrefix("role_filaments_"), SettingPrefix("plan_variant_selection_"), SettingPrefix("kit_manifest_")], "one struct per setting") },
     Row { status: Status::Converted, ..pending(6, &[Column("plan_snapshots", "payload_json")], "SnapshotPayload") },
     Row { status: Status::Converted, ..pending(6, &[Setting("api_keys_v1")], "StoredKey") },
+    Row { status: Status::Converted, ..pending(6, &[
+        // ast-grep-ignore: no-writer-family-literal -- Names the Node files the import reads; this module writes nothing.
+        File("kit-catalog.json"),
+        // ast-grep-ignore: no-writer-family-literal -- Names the Node files the import reads; this module writes nothing.
+        File("kit-catalog.yaml"),
+        // ast-grep-ignore: no-writer-family-literal -- Names the Node files the import reads; this module writes nothing.
+        File("manifests/kit-catalog.json"),
+        // ast-grep-ignore: no-writer-family-literal -- Names the Node files the import reads; this module writes nothing.
+        File("manifests/kit-catalog.yaml"),
+        Column("kit_catalogs", "catalog_json"),
+    ], "KitCatalog in kit_catalogs") },
+    Row { status: Status::Converted, ..pending(6, &[
+        // ast-grep-ignore: no-writer-family-literal -- Names the Node file the import reads; this module writes nothing.
+        File("path-hints.yaml"),
+        Column("path_hints", "rules_json"),
+    ], "PathHints in path_hints") },
     Row { status: Status::Checked, ..pending(6, &[
         Setting("stl_naming_defaults"),
         SettingPrefix("build_planning.v1."),
@@ -111,10 +127,9 @@ pub const ROWS: [Row; 16] = [
     ], "checked with today's typed reader, not rewritten") },
 ];
 
-/// What the import copies byte for byte and no converter may rewrite: slicer
-/// profile text, which Rust reads and keeps opaque (`profiles.rs`), and the
-/// two credentials Rust reads as plain settings (`app_settings.rs`).
-pub const COPIED: [Shape; 8] = [
+/// What the import copies byte for byte and no converter may rewrite.
+pub const COPIED: [Shape; 9] = [
+    Table("board_posts"),
     Column("printer_profiles", "raw_json"),
     Column("printer_profiles", "resolved_flat_config"),
     Column("process_profiles", "resolved_flat_config"),
@@ -130,7 +145,7 @@ pub const COPIED: [Shape; 8] = [
 /// Stored data no Rust code reads. The import keeps it byte for byte, also
 /// for features the product has cut.
 pub const UNUSED: [Shape; 11] = [
-    Table("board_posts"),
+    Table("board_comments"),
     Table("plan_shares"),
     Table("printer_telemetry"),
     Table("slicer_instances"),

@@ -80,6 +80,8 @@ pub mod filaments;
 #[cfg(feature = "desktop_rebuild")]
 pub mod file_assignments;
 #[cfg(feature = "desktop_rebuild")]
+pub mod first_run;
+#[cfg(feature = "desktop_rebuild")]
 pub mod fixtures;
 #[cfg(feature = "desktop_rebuild")]
 pub mod history;
@@ -88,6 +90,8 @@ pub mod integrations;
 #[cfg(feature = "desktop_rebuild")]
 pub mod jobs;
 #[cfg(feature = "desktop_rebuild")]
+pub mod kit_catalog;
+#[cfg(feature = "desktop_rebuild")]
 mod loopback;
 #[cfg(feature = "desktop_rebuild")]
 pub mod mcp;
@@ -95,6 +99,10 @@ pub mod mcp;
 pub mod modules;
 #[cfg(feature = "desktop_rebuild")]
 mod multipart_form;
+#[cfg(feature = "desktop_rebuild")]
+pub mod notifications;
+#[cfg(feature = "desktop_rebuild")]
+pub mod path_hints;
 #[cfg(feature = "desktop_rebuild")]
 pub mod planning;
 #[cfg(feature = "desktop_rebuild")]
@@ -107,6 +115,8 @@ pub mod printer_status;
 pub mod printer_stream;
 #[cfg(feature = "desktop_rebuild")]
 pub mod printers;
+#[cfg(feature = "desktop_rebuild")]
+pub mod profile_sync;
 #[cfg(feature = "desktop_rebuild")]
 pub mod restore;
 #[cfg(feature = "desktop_rebuild")]

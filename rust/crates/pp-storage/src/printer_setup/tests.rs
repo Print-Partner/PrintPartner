@@ -59,6 +59,10 @@ impl Fixture {
             .delete_integration(self.session(), id.into(), &IDLE, WAIT)
     }
 
+    fn sec(&self, key: &str) -> Option<String> {
+        self.owner.secret_store().get("default", key).unwrap()
+    }
+
     /// The stored document's text.
     fn stored(&self) -> Option<String> {
         let reader = self.owner.client().reader(WAIT).unwrap();
@@ -120,6 +124,7 @@ fn create_stores_rows_the_readers_accept_and_answers_without_secrets() {
         username: None,
         has_api_key: true,
         has_password: false,
+        revision: moon.revision.clone(),
     };
     assert_eq!(moon, expected);
     assert_eq!(moon.id.len(), 32);
@@ -136,15 +141,30 @@ fn create_stores_rows_the_readers_accept_and_answers_without_secrets() {
     let rows: Value = serde_json::from_str(&text).unwrap();
     let stamp = rows[0]["created_at"].as_str().unwrap();
     assert!(stamp.len() == 24 && stamp.ends_with('Z'), "{stamp}");
+    assert_eq!(moon.revision.as_deref(), Some(stamp));
     assert_eq!(
         rows[0],
         json!({"id": moon.id, "type": "moonraker", "name": "Voron",
-            "config": {"base_url": "http://moon.test:7125", "enabled": true,
-                "api_key": "moon-key-canary"},
+            "config": {"base_url": "http://moon.test:7125", "enabled": true},
             "created_at": stamp, "updated_at": stamp})
     );
-    // The status watchers and the host lookup read what was written.
-    let watched = printer_hosts::watched(Some(&text)).unwrap();
+    assert!(!text.contains("moon-key-canary") && !text.contains("prusa-password-canary"));
+    assert_eq!(
+        fixture
+            .sec(&format!("integration:{}:api_key", moon.id))
+            .as_deref(),
+        Some("moon-key-canary")
+    );
+    assert_eq!(
+        fixture
+            .sec(&format!("integration:{}:password", prusa.id))
+            .as_deref(),
+        Some("prusa-password-canary")
+    );
+    // The status watchers and the host lookup read what was written from SecretStore.
+    let watched = printer_hosts::read(&fixture.owner.client(), WAIT)
+        .unwrap()
+        .unwrap();
     let host = &watched.moonraker[0];
     let read = (host.id.as_str(), host.api_key.as_deref(), host.enabled);
     assert_eq!(read, (moon.id.as_str(), Some("moon-key-canary"), true));
@@ -285,16 +305,24 @@ fn keys_the_shape_does_not_name_are_never_shown_and_an_edit_keeps_them_byte_for_
     for trace in ["canary", "port", "7125", "legacy", "capabilities"] {
         assert!(!shown.contains(trace), "{trace} is in {shown}");
     }
-    // The stored row differs only in what the edit set and its time.
+    // The stored row omits api_key (moved into SecretStore) and keeps unread keys byte for byte.
     let after = fixture.stored().unwrap();
-    let expected = stored
-        .replace("Voron", "Renamed")
-        .replace(r#""enabled":true"#, r#""enabled":false"#);
+    let expected = stored.replace("Voron", "Renamed").replace(
+        r#""enabled":true,"api_key":"moon-key","#,
+        r#""enabled":false,"#,
+    );
     let updated = after.find(r#""updated_at":""#).unwrap();
     assert_eq!(after[..updated], expected[..updated]);
     assert!(after.ends_with(&format!(r#"",{on_row}}}]"#)), "{after}");
-    // The hosts the watchers read are the typed fields alone.
-    let hosts = format!("{:?}", printer_hosts::project(Some(&after)));
+    assert_eq!(
+        fixture.sec("integration:moon-1:api_key").as_deref(),
+        Some("moon-key")
+    );
+    // The hosts the watchers read get moon-key from SecretStore and ignore unread fields.
+    let w = printer_hosts::read(&fixture.owner.client(), WAIT)
+        .unwrap()
+        .unwrap();
+    let hosts = format!("{:?}", w.moonraker);
     assert!(
         hosts.contains("moon-key") && !hosts.contains("canary"),
         "{hosts}"

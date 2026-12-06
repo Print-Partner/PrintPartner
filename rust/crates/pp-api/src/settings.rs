@@ -1,8 +1,9 @@
 //! `GET`/`PUT` `/settings/date-format`, `/settings/build-tracking`,
-//! `/settings/spoolman-default`, and `/settings/import-free-space-reserve`.
-//! The first three match Node's `routes/settings.ts` (GRE-1357).
-//! `fixtures/admin/settings-oracle.json` records Node's replies. The import
-//! reserve is Rust-only (GRE-1445).
+//! `/settings/spoolman-default`, `/settings/source-update-check`, and
+//! `/settings/import-free-space-reserve`.
+//! The first four match Node's `routes/settings.ts` (GRE-1357, GRE-1400).
+//! `fixtures/admin/settings-oracle.json` and `fixtures/admin/source-update-check-oracle.json`
+//! record Node's replies. The import reserve is Rust-only (GRE-1445).
 
 mod secrets;
 
@@ -18,7 +19,10 @@ use axum::{
     routing::get,
 };
 use pp_storage::{
-    app_settings::{self, AppSettingsClient, Key, Outcome, Write},
+    app_settings::{
+        self, AppSettingsClient, Key, MAX_SOURCE_UPDATE_INTERVAL_HOURS, Outcome, SourceUpdateCheck,
+        Write,
+    },
     build_graph::variants::json_body_refused,
     read_model::ReadClient,
 };
@@ -76,6 +80,10 @@ pub fn settings_router(
         .route(
             "/settings/import-free-space-reserve",
             get(get_import_reserve).put(put_import_reserve),
+        )
+        .route(
+            "/settings/source-update-check",
+            get(get_source_update_check).put(put_source_update_check),
         );
     gate.guard(
         Router::new()
@@ -216,6 +224,88 @@ async fn put_import_reserve(
     }
 }
 
+async fn get_source_update_check(
+    State(app): State<App>,
+    Extension(presented): Extension<PresentedCredential>,
+) -> Response {
+    match read_outcome(&app, presented, Key::SourceUpdateCheck).await {
+        Ok(Outcome::SourceUpdateCheck(state)) => ok(&source_update_check_body(&state)),
+        Ok(_) => unexpected_outcome(),
+        Err(refused) => *refused,
+    }
+}
+
+async fn put_source_update_check(
+    State(app): State<App>,
+    Extension(presented): Extension<PresentedCredential>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Value::Object(members) = (match body_value(&headers, &body) {
+        Ok(value) => value,
+        Err(refused) => return *refused,
+    }) else {
+        return failure(StatusCode::BAD_REQUEST, "request body must be an object");
+    };
+    let interval_hours = match members.get("interval_hours") {
+        Some(value) => match parse_interval_hours(value) {
+            Some(hours) => Some(hours),
+            None => {
+                return failure(
+                    StatusCode::BAD_REQUEST,
+                    "interval_hours must be 0 or a whole number from 1 through 168",
+                );
+            }
+        },
+        None => None,
+    };
+    let auto_sync_updates = match members.get("auto_sync_updates") {
+        Some(value) => match value.as_bool() {
+            Some(enabled) => Some(enabled),
+            None => {
+                return failure(
+                    StatusCode::BAD_REQUEST,
+                    "auto_sync_updates must be a boolean",
+                );
+            }
+        },
+        None => None,
+    };
+    match write(
+        &app,
+        presented,
+        Write::SourceUpdateCheck {
+            interval_hours,
+            auto_sync_updates,
+        },
+    )
+    .await
+    {
+        Ok(Outcome::SourceUpdateCheck(state)) => ok(&source_update_check_body(&state)),
+        Ok(_) => unexpected_outcome(),
+        Err(refused) => *refused,
+    }
+}
+
+fn parse_interval_hours(value: &Value) -> Option<u16> {
+    let number = value.as_number()?;
+    if let Some(hours) = number.as_u64() {
+        return u16::try_from(hours)
+            .ok()
+            .filter(|&hours| hours <= MAX_SOURCE_UPDATE_INTERVAL_HOURS);
+    }
+    let float = number.as_f64()?;
+    (0..=MAX_SOURCE_UPDATE_INTERVAL_HOURS).find(|&hours| f64::from(hours) == float)
+}
+
+fn source_update_check_body(state: &SourceUpdateCheck) -> Value {
+    json!({
+        "interval_hours": state.interval_hours,
+        "auto_sync_updates": state.auto_sync_updates,
+        "last_checked_at": state.last_checked_at,
+    })
+}
+
 /// `request.body[name]` as Node's handler sees it, `Null` when absent. Fastify
 /// refuses an empty or unparsable JSON body, reads `text/plain` as a string,
 /// and leaves the body `undefined` without a content type. Rust refuses a
@@ -284,7 +374,7 @@ async fn read(
 ) -> Result<Option<String>, Box<Response>> {
     match read_outcome(app, presented, key).await? {
         Outcome::Value(value) => Ok(value),
-        _ => Err(Box::new(unreadable())),
+        _ => Err(Box::new(unexpected_outcome())),
     }
 }
 
@@ -359,6 +449,12 @@ pub(crate) fn settled(
             "Internal Server Error",
         ))),
     }
+}
+
+/// Storage answered a command with an outcome its route never asks for: a
+/// server fault, not a bad request.
+fn unexpected_outcome() -> Response {
+    failure(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
 }
 
 fn ok(body: &Value) -> Response {

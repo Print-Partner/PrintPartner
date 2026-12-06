@@ -4,6 +4,7 @@
 use super::create_build::{
     build_planning, confirm, database, execute, json_call, orders_on, pending,
 };
+use super::proposal_validation::INVALID_ARGUMENTS;
 use super::*;
 use pp_storage::read_model::planning::{self, BuildPlanningPhase, SourceRole};
 
@@ -253,11 +254,6 @@ async fn mcp_source_roles_confirm_refuses_with_a_code_and_changes_nothing() {
             "evidence_not_found",
         ),
         (
-            json!([{ "evidence_id": "E1", "role": "base" }]),
-            "invalid_source_role",
-        ),
-        (json!(["E1"]), "invalid_role_assignment"),
-        (
             json!([
                 { "evidence_id": "E1", "role": "structural_base" },
                 { "evidence_id": "E2", "role": "structural_base" },
@@ -291,16 +287,25 @@ async fn mcp_source_roles_propose_refuses_with_a_code() {
     let seeded = Seeded::new().await;
     let roles = json!([{ "evidence_id": "E1", "role": "addon" }]);
     let cases = vec![
-        (json!({ "roles": roles }), "invalid_plan_id"),
+        // GRE-476: the input schema refuses these before the handler runs.
+        (json!({ "roles": roles }), INVALID_ARGUMENTS),
         (json!({ "plan_id": 0, "roles": roles }), "invalid_plan_id"),
         (
             json!({ "plan_id": seeded.build.to_string(), "roles": roles }),
-            "invalid_plan_id",
+            INVALID_ARGUMENTS,
         ),
-        (json!({ "plan_id": seeded.build }), "invalid_roles"),
+        (json!({ "plan_id": seeded.build }), INVALID_ARGUMENTS),
         (
             json!({ "plan_id": seeded.build, "roles": { "E1": "addon" } }),
-            "invalid_roles",
+            INVALID_ARGUMENTS,
+        ),
+        (
+            json!({ "plan_id": seeded.build, "roles": [{ "evidence_id": "E1", "role": "base" }] }),
+            INVALID_ARGUMENTS,
+        ),
+        (
+            json!({ "plan_id": seeded.build, "roles": ["E1"] }),
+            INVALID_ARGUMENTS,
         ),
         (
             json!({ "plan_id": seeded.build + 1, "roles": roles }),

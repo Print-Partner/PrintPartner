@@ -1,22 +1,37 @@
-//! Authenticated diagnostics over a bounded, scrubbed snapshot of core.log.
+//! Authenticated diagnostics over a bounded, scrubbed snapshot of core.log,
+//! plus in-memory HTTP instrumentation and domain Prometheus metrics (`/metrics`).
 use crate::{
     accepted::failure,
     admin::{AdminHttpConfig, Gate, response},
+    farm::FarmObservations,
+    loopback::PresentedCredential,
+    problem::{Problem, ProblemCode, ProblemType, ToProblem, refused},
 };
 use axum::{
-    Json, Router,
-    extract::{Query, State},
+    Extension, Json, Router,
+    extract::{Query, Request, State},
     http::StatusCode,
+    middleware::{self, Next},
     response::Response,
     routing::get,
 };
-use pp_storage::read_model::ReadClient;
+use pp_storage::read_model::{
+    ReadClient,
+    metrics::{FarmMetrics, LabeledPlateCount, MetricsError, PlanMetricState, PlanProgressMetrics},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
+    collections::{HashMap, VecDeque},
+    fmt::Write as _,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
+
+const MAX_DURATION_SAMPLES: usize = 1000;
 
 /// One scrubbed row and its stable cursor.
 #[derive(Clone)]
@@ -30,6 +45,141 @@ pub struct LogRecord {
 /// Implementations must apply the unchanged Scrubber before returning records.
 pub trait LogRecords: Send + Sync {
     fn records(&self) -> std::io::Result<Vec<LogRecord>>;
+}
+
+#[derive(Clone, Copy)]
+struct HttpObserved;
+
+#[derive(Default)]
+struct HttpCounters {
+    requests_total: u64,
+    errors_total: u64,
+    success_total: u64,
+    durations_ms: VecDeque<u64>,
+}
+
+struct HttpSnapshot {
+    requests_total: u64,
+    errors_total: u64,
+    success_total: u64,
+    error_rate: String,
+    duration_sum: u64,
+    duration_count: usize,
+    p50: u64,
+    p95: u64,
+    p99: u64,
+}
+
+/// Process-local HTTP request counters and recent latency samples reported by
+/// `/metrics`.
+#[derive(Clone, Default)]
+pub struct HttpMetrics(Arc<Mutex<HttpCounters>>);
+
+impl HttpMetrics {
+    /// Wraps `router` to record every request except scrapes of `/metrics` and
+    /// `/api/v1/metrics`. Nested wrappers skip requests already marked on entry.
+    pub fn observe(&self, router: Router) -> Router {
+        router.layer(middleware::from_fn_with_state(self.clone(), record_http))
+    }
+
+    /// Records one completed HTTP response status and latency sample in
+    /// milliseconds, keeping at most the newest 1,000 duration samples.
+    pub fn record(&self, status: StatusCode, duration_ms: u64) {
+        let Ok(mut counters) = self.0.lock() else {
+            return;
+        };
+        counters.requests_total = counters.requests_total.saturating_add(1);
+        if status.as_u16() >= 400 {
+            counters.errors_total = counters.errors_total.saturating_add(1);
+        } else {
+            counters.success_total = counters.success_total.saturating_add(1);
+        }
+        if counters.durations_ms.len() >= MAX_DURATION_SAMPLES {
+            counters.durations_ms.pop_front();
+        }
+        counters.durations_ms.push_back(duration_ms);
+    }
+
+    fn snapshot(&self) -> HttpSnapshot {
+        let Ok(counters) = self.0.lock() else {
+            return HttpSnapshot {
+                requests_total: 0,
+                errors_total: 0,
+                success_total: 0,
+                error_rate: "0".into(),
+                duration_sum: 0,
+                duration_count: 0,
+                p50: 0,
+                p95: 0,
+                p99: 0,
+            };
+        };
+        let mut sorted: Vec<u64> = counters.durations_ms.iter().copied().collect();
+        sorted.sort_unstable();
+        let duration_count = sorted.len();
+        let duration_sum = sorted.iter().fold(0_u64, |acc, &ms| acc.saturating_add(ms));
+        let p50 = sorted.get(duration_count / 2).copied().unwrap_or(0);
+        let p95 = sorted
+            .get((duration_count * 95) / 100)
+            .copied()
+            .unwrap_or(0);
+        let p99 = sorted
+            .get((duration_count * 99) / 100)
+            .copied()
+            .unwrap_or(0);
+        let error_rate = if counters.requests_total > 0 {
+            format!(
+                "{:.4}",
+                counters.errors_total as f64 / counters.requests_total as f64
+            )
+        } else {
+            "0".into()
+        };
+        HttpSnapshot {
+            requests_total: counters.requests_total,
+            errors_total: counters.errors_total,
+            success_total: counters.success_total,
+            error_rate,
+            duration_sum,
+            duration_count,
+            p50,
+            p95,
+            p99,
+        }
+    }
+}
+
+async fn record_http(
+    State(metrics): State<HttpMetrics>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    if request.extensions().get::<HttpObserved>().is_some() {
+        return next.run(request).await;
+    }
+    request.extensions_mut().insert(HttpObserved);
+    let skip = matches!(request.uri().path(), "/metrics" | "/api/v1/metrics");
+    let started = Instant::now();
+    let response = next.run(request).await;
+    if !skip {
+        let ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+        metrics.record(response.status(), ms);
+    }
+    response
+}
+
+impl ToProblem for MetricsError {
+    fn to_problem(&self) -> Problem {
+        match self {
+            Self::InvalidFeatureToggles => Problem::new(
+                ProblemType::Internal,
+                500,
+                "Stored feature toggles are invalid.",
+            )
+            .with_problem_code(ProblemCode::FeatureTogglesInvalid),
+            Self::Reader(failure) => failure.to_problem(),
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -91,14 +241,28 @@ struct App {
     source: Arc<dyn LogRecords>,
     clear: Arc<tokio::sync::Mutex<()>>,
     view: Arc<Mutex<View>>,
+    client: ReadClient,
+    wait: Duration,
+    observations: Arc<dyn FarmObservations>,
+    http: HttpMetrics,
+}
+
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 pub fn diagnostics_router(
     config: AdminHttpConfig,
     client: ReadClient,
     source: Arc<dyn LogRecords>,
+    observations: Arc<dyn FarmObservations>,
+    http: HttpMetrics,
 ) -> Router {
-    let Some(gate) = Gate::new(config, client) else {
+    let Some((gate, wait)) = Gate::with_wait(config, client.clone()) else {
         return Router::new();
     };
     let app = App {
@@ -112,6 +276,10 @@ pub fn diagnostics_router(
             },
             cleared: HashMap::new(),
         })),
+        client,
+        wait,
+        observations,
+        http: http.clone(),
     };
     let routes = Router::new()
         .route(
@@ -121,8 +289,10 @@ pub fn diagnostics_router(
         .route("/settings/logging/logs", get(logs).delete(clear))
         .route("/settings/logging/stats", get(stats))
         .route("/metrics", get(metrics));
-    gate.guard(Router::new().merge(routes.clone()).nest("/api/v1", routes))
-        .with_state(app)
+    http.observe(
+        gate.guard(Router::new().merge(routes.clone()).nest("/api/v1", routes))
+            .with_state(app),
+    )
 }
 fn reply(value: Value) -> Response {
     response(
@@ -279,25 +449,263 @@ async fn stats(State(app): State<App>) -> Response {
         Err(_) => failed(),
     }
 }
-async fn metrics(State(app): State<App>) -> Response {
+async fn metrics(
+    State(app): State<App>,
+    Extension(presented): Extension<PresentedCredential>,
+) -> Response {
+    let guard = CancelOnDrop(Arc::new(AtomicBool::new(false)));
+    let cancelled = guard.0.clone();
+    let client = app.client.clone();
+    let wait = app.wait;
+    let domain = tokio::task::spawn_blocking(move || {
+        client.read_metrics(presented.into_credential(), &cancelled, wait)
+    })
+    .await;
+    drop(guard);
+    let domain = match domain {
+        Ok(Ok(domain)) => domain,
+        Ok(Err(error)) => return refused(&error),
+        Err(_) => return failed(),
+    };
     let rows = match snapshot(&app, false).await {
         Ok(rows) => rows,
         Err(_) => return failed(),
     };
     let summary = summary(&rows);
-    let mut body = String::from(
-        "# HELP core_log_records Retained visible core log records\n# TYPE core_log_records gauge\n",
-    );
-    for level in ["debug", "info", "warn", "error"] {
-        body.push_str(&format!(
-            "core_log_records{{severity=\"{level}\"}} {}\n",
-            summary["bySeverity"][level]
-        ));
+    if matches!(domain.plans, PlanProgressMetrics::Unavailable) {
+        log::error!(
+            target: "pp_api::diagnostics",
+            "[metrics] Accepted Plan progress collection unavailable"
+        );
     }
-    body.push_str(&format!("# HELP app_info Application build info\n# TYPE app_info gauge\napp_info{{version=\"{}\",runtime=\"rust\"}} 1\n", env!("CARGO_PKG_VERSION")));
+    let body = render_metrics(&app, &summary, domain);
     response(
         StatusCode::OK,
         "text/plain; version=0.0.4; charset=utf-8",
         body,
     )
+}
+
+fn render_metrics(
+    app: &App,
+    log_summary: &Value,
+    domain: pp_storage::read_model::metrics::DomainMetrics,
+) -> String {
+    let http = app.http.snapshot();
+    let mut body = String::new();
+    let _ = writeln!(body, "# HELP http_requests_total Total HTTP requests");
+    let _ = writeln!(body, "# TYPE http_requests_total counter");
+    let _ = writeln!(body, "http_requests_total {}", http.requests_total);
+    let _ = writeln!(body);
+
+    let _ = writeln!(
+        body,
+        "# HELP http_request_duration_ms HTTP request duration in milliseconds"
+    );
+    let _ = writeln!(body, "# TYPE http_request_duration_ms summary");
+    let _ = writeln!(body, "http_request_duration_ms_sum {}", http.duration_sum);
+    let _ = writeln!(
+        body,
+        "http_request_duration_ms_count {}",
+        http.duration_count
+    );
+    let _ = writeln!(
+        body,
+        "http_request_duration_ms{{quantile=\"0.5\"}} {}",
+        http.p50
+    );
+    let _ = writeln!(
+        body,
+        "http_request_duration_ms{{quantile=\"0.95\"}} {}",
+        http.p95
+    );
+    let _ = writeln!(
+        body,
+        "http_request_duration_ms{{quantile=\"0.99\"}} {}",
+        http.p99
+    );
+    let _ = writeln!(body);
+
+    let _ = writeln!(
+        body,
+        "# HELP http_errors_total Total HTTP errors (4xx, 5xx)"
+    );
+    let _ = writeln!(body, "# TYPE http_errors_total counter");
+    let _ = writeln!(body, "http_errors_total {}", http.errors_total);
+    let _ = writeln!(body);
+
+    let _ = writeln!(
+        body,
+        "# HELP http_success_total Total successful HTTP requests (2xx, 3xx)"
+    );
+    let _ = writeln!(body, "# TYPE http_success_total counter");
+    let _ = writeln!(body, "http_success_total {}", http.success_total);
+    let _ = writeln!(body);
+
+    let _ = writeln!(body, "# HELP http_error_rate Error rate (errors / total)");
+    let _ = writeln!(body, "# TYPE http_error_rate gauge");
+    let _ = writeln!(body, "http_error_rate {}", http.error_rate);
+    let _ = writeln!(body);
+
+    let _ = writeln!(
+        body,
+        "# HELP core_log_records Retained visible core log records"
+    );
+    let _ = writeln!(body, "# TYPE core_log_records gauge");
+    for level in ["debug", "info", "warn", "error"] {
+        let _ = writeln!(
+            body,
+            "core_log_records{{severity=\"{level}\"}} {}",
+            log_summary["bySeverity"][level]
+        );
+    }
+    let _ = writeln!(body);
+
+    let _ = writeln!(body, "# HELP app_info Application build info");
+    let _ = writeln!(body, "# TYPE app_info gauge");
+    let _ = writeln!(
+        body,
+        "app_info{{version=\"{}\",runtime=\"rust\"}} 1",
+        escape_label(env!("CARGO_PKG_VERSION"))
+    );
+    let _ = writeln!(body);
+
+    write_plate_counter(
+        &mut body,
+        "plates_sent_total",
+        "Total print plates sent to printers",
+        &domain.print_jobs.sent,
+    );
+    write_plate_counter(
+        &mut body,
+        "plates_completed_total",
+        "Total print plates completed successfully",
+        &domain.print_jobs.completed,
+    );
+    write_plate_counter(
+        &mut body,
+        "plates_failed_total",
+        "Total print plates that failed",
+        &domain.print_jobs.failed,
+    );
+
+    let _ = writeln!(
+        body,
+        "# HELP filament_consumed_g Total filament consumed in grams (from recorded print jobs)"
+    );
+    let _ = writeln!(body, "# TYPE filament_consumed_g gauge");
+    let _ = writeln!(
+        body,
+        "filament_consumed_g {}",
+        domain.print_jobs.filament_consumed_g
+    );
+    let _ = writeln!(body);
+
+    let _ = writeln!(
+        body,
+        "# HELP plan_progress_collection_available Whether accepted Plan progress was collected"
+    );
+    let _ = writeln!(body, "# TYPE plan_progress_collection_available gauge");
+    match domain.plans {
+        PlanProgressMetrics::Collected(plans) => {
+            let _ = writeln!(body, "plan_progress_collection_available 1");
+            let _ = writeln!(body);
+            let _ = writeln!(
+                body,
+                "# HELP plan_progress_state Accepted Progress state per active plan"
+            );
+            let _ = writeln!(body, "# TYPE plan_progress_state gauge");
+            for plan in &plans {
+                let _ = writeln!(
+                    body,
+                    "plan_progress_state{{plan_id=\"{}\",plan_name=\"{}\",state=\"{}\"}} 1",
+                    plan.id,
+                    escape_label(&plan.name),
+                    plan.state.as_str()
+                );
+            }
+            let _ = writeln!(body);
+            let _ = writeln!(
+                body,
+                "# HELP parts_remaining Remaining print units per active plan"
+            );
+            let _ = writeln!(body, "# TYPE parts_remaining gauge");
+            for plan in &plans {
+                if let PlanMetricState::Ready { remaining_units } = plan.state {
+                    let _ = writeln!(
+                        body,
+                        "parts_remaining{{plan_id=\"{}\",plan_name=\"{}\"}} {}",
+                        plan.id,
+                        escape_label(&plan.name),
+                        remaining_units
+                    );
+                }
+            }
+            let _ = writeln!(body);
+        }
+        PlanProgressMetrics::Unavailable => {
+            let _ = writeln!(body, "plan_progress_collection_available 0");
+            let _ = writeln!(body);
+        }
+    }
+
+    match domain.farm {
+        FarmMetrics::Disabled => {
+            let _ = writeln!(body, "# FEATURE_DISABLED: Feature farm is disabled.");
+            let _ = writeln!(body);
+        }
+        FarmMetrics::Enabled(farm) => {
+            let (idle, printing) =
+                farm.host_counts(|integration| app.observations.observe(integration));
+            let _ = writeln!(
+                body,
+                "# HELP printers_idle Number of printers currently idle"
+            );
+            let _ = writeln!(body, "# TYPE printers_idle gauge");
+            let _ = writeln!(body, "printers_idle {idle}");
+            let _ = writeln!(body);
+            let _ = writeln!(
+                body,
+                "# HELP printers_printing Number of printers currently printing or paused"
+            );
+            let _ = writeln!(body, "# TYPE printers_printing gauge");
+            let _ = writeln!(body, "printers_printing {printing}");
+            let _ = writeln!(body);
+        }
+        FarmMetrics::Unavailable => {}
+    }
+
+    body
+}
+
+fn write_plate_counter(body: &mut String, name: &str, help: &str, entries: &[LabeledPlateCount]) {
+    let _ = writeln!(body, "# HELP {name} {help}");
+    let _ = writeln!(body, "# TYPE {name} counter");
+    if entries.is_empty() {
+        let _ = writeln!(body, "{name} 0");
+    } else {
+        for entry in entries {
+            let _ = writeln!(
+                body,
+                "{name}{{printer_id=\"{}\",material=\"{}\"}} {}",
+                escape_label(&entry.printer_id),
+                escape_label(&entry.material),
+                entry.count
+            );
+        }
+    }
+    let _ = writeln!(body);
+}
+
+fn escape_label(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            other => out.push(other),
+        }
+    }
+    out
 }

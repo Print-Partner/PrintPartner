@@ -55,3 +55,24 @@ cancels older reads, survives leaving Builds, and never overwrites a newer list:
 if the cache moved on, as after sign-out or sign-in, it answers with the cache's
 list or not at all, and its 401 opens no sign-in. `FirstBuild.test.tsx` covers
 each case.
+
+## Machine tab
+
+The **Machine** tab (`/builds/:id/machine`, `GRE-1967`, `BuildMachine.tsx`) gives
+a Build-local view of the mechanical assemblies inside a Build's attached
+Sources without duplicating Plan or Checkoff state:
+
+- **Contracts read.** Uses `GET /api/v2/plans/{id}` (`readBuild`),
+  `GET /api/v2/plans/{id}/layers` (`listBuildLayers`),
+  `GET /api/v1/sources/{id}/files` (`listSourceFiles`) for each distinct Source
+  referenced by the Build's layers, and
+  `GET /api/v1/sources/{id}/step-conversion?path=` (`readStepPartTree`) for
+  `.step` / `.stp` files in those Sources, sharing TanStack Query keys and the
+  Rust SHA-256 conversion cache with Library.
+- **Authoritative Build context.** Shows Build name, accepted print progress
+  with a link to **Checkoff**, and accepted Plan status/part count with a link
+  to **Plan**.
+- **Explicitly dropped prototype behavior.** No second Build/Plan part list, no
+  separate machine assembly/checkoff lifecycle or mutable status fields, no
+  independent STEP upload/cache outside Library Sources, and no WebGL / OCCT
+  B-rep 3D viewport (deferred to GRE-1784).

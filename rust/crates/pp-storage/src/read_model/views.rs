@@ -31,22 +31,22 @@ pub fn catalog_color(id: &str) -> Option<&'static Color> {
     }
     COLORS
         .get_or_init(|| {
-            serde_json::from_str::<Catalog>(include_str!("../../data/filament-catalog.json"))
+            serde_json::from_str::<Catalog>(crate::BUNDLED_FILAMENT_CATALOG_JSON)
                 .map(|catalog| catalog.colors)
                 .unwrap_or_default()
         })
         .iter()
         .find(|c| c.id == id)
 }
+pub(crate) const JS_SPACE: &[char] = &[
+    '\t', '\n', '\u{b}', '\u{c}', '\r', ' ', '\u{a0}', '\u{1680}', '\u{2000}', '\u{2001}',
+    '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}',
+    '\u{200a}', '\u{2028}', '\u{2029}', '\u{202f}', '\u{205f}', '\u{3000}', '\u{feff}',
+];
+
 /// JavaScript `String.prototype.trim`: Node trims ids with this whitespace set,
 /// which differs from Rust's `str::trim` (U+0085, U+FEFF).
 pub fn js_trim(text: &str) -> &str {
-    const JS_SPACE: &[char] = &[
-        '\t', '\n', '\u{b}', '\u{c}', '\r', ' ', '\u{a0}', '\u{1680}', '\u{2000}', '\u{2001}',
-        '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}',
-        '\u{2009}', '\u{200a}', '\u{2028}', '\u{2029}', '\u{202f}', '\u{205f}', '\u{3000}',
-        '\u{feff}',
-    ];
     text.trim_matches(JS_SPACE)
 }
 /// The built-in catalog colour a Part's filament id names, as Node's

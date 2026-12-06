@@ -3509,31 +3509,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pp-compat"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "hex",
- "hmac",
- "http-body-util",
- "hyper",
- "hyper-util",
- "libc",
- "pp-os",
- "rand 0.9.5",
- "regex",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tokio-util",
- "tracing",
- "url",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "pp-contracts"
 version = "0.1.0"
 dependencies = [
@@ -3549,6 +3524,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "dom_query",
+ "encoding_rs",
  "flate2",
  "fs2",
  "hex",
@@ -3557,7 +3534,6 @@ dependencies = [
  "hyper-util",
  "libc",
  "pp-api",
- "pp-compat",
  "pp-gateway",
  "pp-net",
  "pp-os",
@@ -3566,7 +3542,9 @@ dependencies = [
  "pp-source",
  "pp-storage",
  "pp-testkit",
+ "quick-xml",
  "rand 0.9.5",
+ "regex",
  "regress 0.11.1",
  "reqwest",
  "rusqlite",
@@ -3650,11 +3628,8 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "libc",
- "pp-compat",
  "pp-drivers",
  "pp-net",
- "pp-os",
  "pp-testkit",
  "rand 0.9.5",
  "serde",
@@ -3664,7 +3639,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tower",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3727,10 +3701,13 @@ dependencies = [
 name = "pp-services"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "crc32fast",
  "hex",
+ "hmac",
  "icu_collator",
  "plist",
+ "quick-xml",
  "rand 0.9.5",
  "regex",
  "regress 0.11.1",

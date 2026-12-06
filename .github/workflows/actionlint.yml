@@ -28,7 +28,6 @@ jobs:
       - name: Validate shared agent guidance
         run: |
           python3 -B -m unittest discover -s scripts -p test_agent_guidance.py -v
-          python3 -B -m unittest discover -s scripts -p test_post_pp_score_status.py -v
           python3 -B -m unittest discover -s scripts -p test_e2e_receipt.py -v
           python3 -B scripts/check-agent-guidance.py
           python3 -B -m unittest discover -s scripts -p test_agent_guard.py -v
@@ -63,7 +62,6 @@ jobs:
       - name: Lint Python with Ruff
         run: |
           python3 -B -m unittest discover -s scripts -p test_ruff_lint.py -v
-          python3 -B -m unittest discover -s scripts -p test_operation_inventory.py -v
           ruff check scripts rust/scripts web/scripts slicer-sidecar .claude/hooks
 
   changes:
@@ -134,7 +132,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Run zizmor 1.31.1
-        uses: zizmorcore/zizmor-action@53290badfa369cb0bf7ad16342cb62c2fa47ac7b # v0.8.0
+        uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
         with:
           version: 1.31.1
           min-severity: informational

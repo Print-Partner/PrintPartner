@@ -2,9 +2,9 @@ import type { BuildHistoryPage, RestoreSnapshotRequest } from "@print-partner/ru
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Link, useNavigate, useOutletContext } from "react-router";
-import { CoreError, RedirectedRead } from "../core/client";
+import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
 import { readCore, writeCore } from "../core/rust";
-import { lostSend, newKey } from "../core/writes";
+import { isAutoRetryableLostSend, lostSend, newKey } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { UndoOutcome, useBurstUndo } from "../screen/BurstUndo";
 import { OlderEntries, pagedScreenState } from "../screen/OlderEntries";
@@ -74,6 +74,12 @@ class PlanReadError extends Error {
 
 /** A sent restore whose answer was lost: it may have landed. */
 const restoreLost = (error: Error) => lostSend(error) && !(error instanceof PlanReadError);
+
+export const shouldRetryRestoreDraft = (failures: number, error: Error) =>
+  !(error instanceof RedirectedWrite) &&
+  failures < 2 &&
+  isAutoRetryableLostSend(error) &&
+  !(error instanceof PlanReadError);
 
 /** A restore's request, kept with its key so a resend repeats both. */
 interface PendingRestore {
@@ -235,7 +241,7 @@ function useRestore(id: number) {
       const snapshot = { id, snapshot_id: Number(entry.link.id) };
       return writeCore("restoreSnapshotAsDraft", snapshot, restore.body, restore.key);
     },
-    retry: (failures: number, error: Error) => failures < 2 && restoreLost(error),
+    retry: shouldRetryRestoreDraft,
     onSuccess: (workspace, entry) => {
       pending.current.delete(entry.link.id);
       // A replay answers the draft the first restore made, which may since be accepted or

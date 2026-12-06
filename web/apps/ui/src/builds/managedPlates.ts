@@ -1,0 +1,185 @@
+import { z } from "zod";
+import { CoreError, fetchCore, RedirectedRead } from "../core/client";
+import { ContractError, RequestContractError } from "../core/rust";
+
+const managedPlateSchema = z.object({
+  plate_id: z.string().min(1),
+  ordinal: z.number().int().positive(),
+  printer: z.object({
+    id: z.string(),
+    name: z.string(),
+    model: z.string(),
+  }),
+  units: z.array(z.object({ token: z.string() })),
+});
+
+const plateWorkspaceSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("empty_plan") }),
+  z.object({
+    kind: z.literal("setup"),
+    expected_plate_revision_id: z.number().int().positive().nullable(),
+  }),
+  z.object({
+    kind: z.literal("ready"),
+    plate_revision_id: z.number().int().positive(),
+    plate_revision_number: z.number().int().positive(),
+    plates: z.array(managedPlateSchema),
+    unplaced: z.array(z.unknown()),
+    unassigned: z.array(z.unknown()),
+  }),
+]);
+
+const slicerInstanceSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  available: z.boolean(),
+});
+
+const slicerPickerSchema = z.object({
+  instances: z.array(slicerInstanceSchema),
+  default_instance_id: z.string().min(1).nullable(),
+});
+
+const slicerHandoffRequestSchema = z.strictObject({
+  plate_revision_id: z.number().int().positive(),
+  plate_ordinal: z.number().int().positive(),
+  instance_id: z.string().min(1).nullable(),
+});
+
+const slicerDeliverySchema = z.object({
+  instance_id: z.string().min(1),
+  filename: z.string().min(1),
+  already_delivered: z.boolean(),
+});
+
+export type ManagedPlate = z.output<typeof managedPlateSchema>;
+type ManagedPlateWorkspace = z.output<typeof plateWorkspaceSchema>;
+export type ReadyPlateWorkspace = Extract<ManagedPlateWorkspace, { kind: "ready" }>;
+type SlicerInstance = z.output<typeof slicerInstanceSchema>;
+export type SlicerPicker = z.output<typeof slicerPickerSchema>;
+export type SlicerHandoffRequest = z.input<typeof slicerHandoffRequestSchema>;
+export type SlicerDelivery = z.output<typeof slicerDeliverySchema>;
+
+const NO_RETRY_STATUSES = new Set([401, 403, 404]);
+
+function shouldRetryCoreRead(failures: number, error: Error): boolean {
+  if (error instanceof RedirectedRead) return false;
+  if (error instanceof ContractError) return false;
+  if (error instanceof CoreError && NO_RETRY_STATUSES.has(error.status)) return false;
+  return failures < 3;
+}
+
+async function parseCoreJson<T>(
+  path: string,
+  response: Response,
+  schema: z.ZodType<T>,
+): Promise<T> {
+  const parsed = schema.safeParse(await response.json().catch(() => undefined));
+  if (!parsed.success) throw new ContractError(path);
+  return parsed.data;
+}
+
+async function readCheckedJson<T>(
+  path: string,
+  schema: z.ZodType<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  const response = await fetchCore(
+    path,
+    { headers: { accept: "application/json" }, signal },
+    { rejectRedirect: true },
+  );
+  return parseCoreJson(path, response, schema);
+}
+
+export const managedPlatesQuery = (build: number) => ({
+  queryKey: ["core", "plates", build] as const,
+  queryFn: ({ signal }: { signal: AbortSignal }) =>
+    readCheckedJson(`/api/v2/plans/${build}/plates`, plateWorkspaceSchema, signal),
+  retry: shouldRetryCoreRead,
+});
+
+export const slicerPickerQuery = () => ({
+  queryKey: ["core", "slicer-instances"] as const,
+  queryFn: ({ signal }: { signal: AbortSignal }) =>
+    readCheckedJson("/api/v2/slicer-instances", slicerPickerSchema, signal),
+  retry: shouldRetryCoreRead,
+});
+
+export function managedArchivePath(build: number, plateRevisionId: number): string {
+  return `/api/v2/plans/${build}/exports/managed-3mf?plate_revision_id=${plateRevisionId}`;
+}
+
+export async function deliverPlateToSlicer(
+  build: number,
+  input: SlicerHandoffRequest,
+): Promise<SlicerDelivery> {
+  const path = `/api/v2/plans/${build}/exports/slicer-handoff`;
+  const body = slicerHandoffRequestSchema.safeParse(input);
+  if (!body.success) throw new RequestContractError(path);
+  const response = await fetchCore(path, {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify(body.data),
+  });
+  return parseCoreJson(path, response, slicerDeliverySchema);
+}
+
+export type DefaultPickerStatus =
+  | { kind: "active"; instance: SlicerInstance }
+  | { kind: "missing" }
+  | { kind: "unavailable" }
+  | { kind: "selection-unavailable" };
+
+export type PickerSelection =
+  | { kind: "empty" }
+  | { kind: "none-available"; instances: readonly SlicerInstance[] }
+  | {
+      kind: "ready";
+      instances: readonly SlicerInstance[];
+      selected: SlicerInstance | null;
+      defaultStatus: DefaultPickerStatus;
+    };
+
+/**
+ * Resolves the picker selection without silently switching to another instance when
+ * the configured default or the user's earlier choice is missing or unavailable.
+ */
+export function resolvePickerSelection(
+  picker: SlicerPicker,
+  chosenId: string | undefined,
+): PickerSelection {
+  if (picker.instances.length === 0) return { kind: "empty" };
+  const available = picker.instances.filter((instance) => instance.available);
+  if (available.length === 0) {
+    return { kind: "none-available", instances: picker.instances };
+  }
+
+  const defaultInstance =
+    picker.default_instance_id === null
+      ? null
+      : (available.find((instance) => instance.id === picker.default_instance_id) ?? null);
+  const baseDefaultStatus: DefaultPickerStatus = defaultInstance
+    ? { kind: "active", instance: defaultInstance }
+    : picker.instances.some((instance) => !instance.available)
+      ? { kind: "unavailable" }
+      : { kind: "missing" };
+
+  let selected: SlicerInstance | null;
+  let defaultStatus: DefaultPickerStatus = baseDefaultStatus;
+  if (chosenId === undefined) {
+    selected = defaultInstance;
+  } else if (chosenId === "") {
+    selected = null;
+  } else {
+    selected = available.find((instance) => instance.id === chosenId) ?? null;
+    if (!selected) defaultStatus = { kind: "selection-unavailable" };
+  }
+
+  return {
+    kind: "ready",
+    instances: picker.instances,
+    selected,
+    defaultStatus,
+  };
+}

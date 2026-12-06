@@ -8,13 +8,18 @@
 //! feed, orders the results. Every consumer goes through `WorkflowClient::read`,
 //! so the feed is a view over the projection, not a second ranking engine.
 
-use super::{Credential, context, graph, workflow};
+use super::{
+    AcceptedRead, Credential, context, graph,
+    stock::{self, Inventory, SpoolmanIntegration, StockInputs},
+    workflow,
+};
 use crate::{Envelope, Shared, WriterOwner, auth};
 use anyhow::{Context, Result, anyhow, ensure};
 use pp_domain::PositiveId;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use std::{
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::{
         Arc,
@@ -140,15 +145,49 @@ pub(crate) struct Command {
     cancelled: Arc<AtomicBool>,
 }
 
-/// The caller's tenant, the facts and due date of each Build read and the task
-/// feed's unreadable Builds, in id order. `None` when the requested Build does
-/// not exist.
-pub(crate) type Read = Option<(
-    String,
-    Vec<(Facts, Option<time::Date>)>,
-    Vec<UnavailableBuild>,
-    u64,
-)>;
+/// One Build's facts, due date, and optional stock inputs read in one storage
+/// transaction.
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedBuild {
+    facts: Facts,
+    due: Option<time::Date>,
+    stock: Option<(AcceptedRead, StockInputs)>,
+}
+
+/// The caller's tenant, each requested Build's prepared facts/stock inputs,
+/// and the task feed's unreadable Builds, in id order. `None` when the
+/// requested Build does not exist.
+pub(crate) type Read = Option<(String, Vec<PreparedBuild>, Vec<UnavailableBuild>, u64)>;
+
+/// Storage-side workflow read ready for Spoolman inventory fetches outside
+/// storage before [`WorkflowClient::finish_prepared`].
+#[derive(Debug, Clone)]
+pub struct PreparedRead {
+    request: Request,
+    tenant: String,
+    builds: Vec<PreparedBuild>,
+    unavailable: Vec<UnavailableBuild>,
+    reserve: u64,
+}
+
+impl PreparedRead {
+    /// Configured, enabled Spoolman integrations referenced by Builds with
+    /// remaining units and recorded grams, deduplicated and sorted by ID.
+    pub fn integrations_to_read(&self) -> Vec<SpoolmanIntegration> {
+        let mut by_id = BTreeMap::new();
+        for build in &self.builds {
+            if let Some((AcceptedRead::Ready { snapshot }, inputs @ StockInputs::On { grams, .. })) =
+                &build.stock
+                && !grams.is_empty()
+            {
+                for integration in stock::integrations_to_read(snapshot, inputs) {
+                    by_id.entry(integration.id.clone()).or_insert(integration);
+                }
+            }
+        }
+        by_id.into_values().collect()
+    }
+}
 
 impl WriterOwner {
     pub fn build_workflow(
@@ -179,6 +218,19 @@ impl WorkflowClient {
         cancelled: Arc<AtomicBool>,
         wait: Duration,
     ) -> Result<Outcome> {
+        match self.read_prepared(credential, request, cancelled, wait)? {
+            Some(prepared) => self.finish_prepared(prepared, None),
+            None => Ok(Outcome::MissingBuild),
+        }
+    }
+
+    pub fn read_prepared(
+        &self,
+        credential: Credential,
+        request: Request,
+        cancelled: Arc<AtomicBool>,
+        wait: Duration,
+    ) -> Result<Option<PreparedRead>> {
         let flag = cancelled.clone();
         let read = super::submit_read(&self.shared, &flag, wait, |reply| Envelope::Workflow {
             command: Command {
@@ -190,13 +242,43 @@ impl WorkflowClient {
             },
             reply,
         })?;
-        let Some((tenant, facts, unavailable, reserve)) = read else {
-            return Ok(Outcome::MissingBuild);
-        };
-        let mut resolved = Vec::with_capacity(facts.len());
-        for (mut facts, due) in facts {
-            facts.stock = self.inputs.inputs(&tenant, facts.build.id).stock;
-            resolved.push((workflow::resolve(&facts)?, due));
+        Ok(
+            read.map(|(tenant, builds, unavailable, reserve)| PreparedRead {
+                request,
+                tenant,
+                builds,
+                unavailable,
+                reserve,
+            }),
+        )
+    }
+
+    pub fn finish_prepared(
+        &self,
+        prepared: PreparedRead,
+        inventories: Option<&HashMap<String, Option<Inventory>>>,
+    ) -> Result<Outcome> {
+        let PreparedRead {
+            request,
+            tenant,
+            builds,
+            unavailable,
+            reserve,
+        } = prepared;
+        let mut resolved = Vec::with_capacity(builds.len());
+        for mut build in builds {
+            build.facts.stock = match inventories {
+                Some(inv) => build
+                    .stock
+                    .as_ref()
+                    .and_then(|(accepted, inputs)| {
+                        stock::shortfalls(build.facts.build.id, accepted, inputs, inv)
+                    })
+                    .as_ref()
+                    .map_or(Stock::NotReady, stock::workflow_stock),
+                None => self.inputs.inputs(&tenant, build.facts.build.id).stock,
+            };
+            resolved.push((workflow::resolve(&build.facts)?, build.due));
         }
         Ok(match request {
             Request::Build(_) => Outcome::Workspace(Box::new(
@@ -252,7 +334,11 @@ pub fn rank(
     }
 }
 
-pub(crate) fn execute(connection: &mut Connection, command: Command) -> Result<Read> {
+pub(crate) fn execute(
+    connection: &mut Connection,
+    secret_store: &crate::secret_store::SecretStore,
+    command: Command,
+) -> Result<Read> {
     let cancelled = || command.cancelled.load(Ordering::Acquire);
     ensure!(!cancelled(), "Cancelled before admission");
     let tx = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
@@ -288,7 +374,10 @@ pub(crate) fn execute(connection: &mut Connection, command: Command) -> Result<R
     let farm = super::farm::FarmTasks::read(&tx, &tenant)?;
     let mut facts = Vec::with_capacity(ids.len());
     let mut unavailable = Vec::new();
+    // The task feed reads every open Build: tables no index serves are
+    // scanned once for the whole feed.
     let mut budget = graph::Budget::default();
+    budget.scan_tables = matches!(command.request, Request::Tasks);
     for (id, name) in ids {
         ensure!(!cancelled(), "Cancelled before admission");
         let accepted = super::accepted_read(&tx, &tenant, id, &command.repos, &mut budget)?;
@@ -302,7 +391,23 @@ pub(crate) fn execute(connection: &mut Connection, command: Command) -> Result<R
                 build.checkoff.beds_to_clear =
                     farm.beds(id).min(build.checkoff.awaiting_verification);
                 build.checkoff.match_suggestions = farm.matches(id);
-                facts.push((build, due));
+                let stock = match (&accepted, &build.accepted_plan) {
+                    (
+                        AcceptedRead::Ready { .. },
+                        workflow::Accepted::Ready {
+                            remaining_units, ..
+                        },
+                    ) if *remaining_units > 0 => Some((
+                        accepted,
+                        super::stock::read_inputs_with_secrets(&tx, secret_store, &tenant, id)?,
+                    )),
+                    _ => None,
+                };
+                facts.push(PreparedBuild {
+                    facts: build,
+                    due,
+                    stock,
+                });
             }
             Err(error)
                 if command.request == Request::Tasks

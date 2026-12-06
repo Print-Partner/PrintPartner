@@ -106,6 +106,44 @@ class EmptyStates(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT * FROM app_settings").fetchall(), [('printer.fleet', 'kept')])
 
 
+class FarmSendQueue(unittest.TestCase):
+    def test_requires_synthetic_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit):
+                run.seed_farm_send_queue(Path(tmp))
+            self.assertFalse((Path(tmp) / "print-partner.db").exists())
+
+
+class StepAssemblySeed(unittest.TestCase):
+    def test_requires_synthetic_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit):
+                run.seed_step_assembly(Path(tmp))
+            self.assertFalse((Path(tmp) / "print-partner.db").exists())
+
+    def test_copies_nested_step_into_build_2_first_source_snapshot(self):
+        args = parse("--step-assembly", "--shot", "/builds/2/machine")
+        self.assertTrue(args.step_assembly)
+        with tempfile.TemporaryDirectory() as tmp:
+            seed = Path(tmp)
+            (seed / "SYNTHETIC-DATASET.json").write_text("{}")
+            (seed / "repos/5/revisions/r1").mkdir(parents=True)
+            with sqlite3.connect(seed / "print-partner.db") as db:
+                db.executescript(
+                    "CREATE TABLE profile_layers(id INTEGER, profile_id INTEGER, layer_order INTEGER, project_id INTEGER);"
+                    "CREATE TABLE projects(id INTEGER, current_source_revision_id INTEGER);"
+                    "CREATE TABLE source_revisions(id INTEGER, snapshot_locator TEXT);"
+                    "INSERT INTO projects VALUES(5, 10);"
+                    "INSERT INTO source_revisions VALUES(10, '5/revisions/r1');"
+                    "INSERT INTO profile_layers VALUES(1, 2, 0, 5);"
+                )
+            with contextlib.redirect_stdout(io.StringIO()):
+                run.seed_step_assembly(seed)
+            copied = seed / "repos/5/revisions/r1/cad/printer.step"
+            self.assertTrue(copied.is_file())
+            self.assertIn("PRN-1", copied.read_text())
+
+
 class Stop(Exception):
     pass
 

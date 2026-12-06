@@ -2,16 +2,30 @@ use super::*;
 use reqwest::{Client, Method, RequestBuilder};
 use std::net::SocketAddr;
 
+#[path = "tests/analysis.rs"]
+mod analysis;
+#[path = "tests/analysis_reads.rs"]
+mod analysis_reads;
 #[path = "tests/create_build.rs"]
 mod create_build;
 #[path = "tests/draft_parts.rs"]
 mod draft_parts;
 #[path = "tests/farm_status.rs"]
 mod farm_status;
+#[path = "tests/filament_catalog.rs"]
+mod filament_catalog;
+#[path = "tests/guide_notes.rs"]
+mod guide_notes;
 #[path = "tests/import_inputs.rs"]
 mod import_inputs;
 #[path = "../../tests/support/mcp_rpc.rs"]
 mod mcp_rpc;
+#[path = "tests/plan_checkoff.rs"]
+mod plan_checkoff;
+#[path = "tests/plan_history.rs"]
+mod plan_history;
+#[path = "tests/plan_history_changes.rs"]
+mod plan_history_changes;
 #[path = "tests/planning.rs"]
 mod planning;
 #[path = "tests/planning_reads.rs"]
@@ -20,16 +34,34 @@ mod planning_reads;
 mod print_stats;
 #[path = "tests/progress_reads.rs"]
 mod progress_reads;
+#[path = "tests/proposal_validation.rs"]
+mod proposal_validation;
 #[path = "tests/reads.rs"]
 mod reads;
 #[path = "tests/rebuild_plan.rs"]
 mod rebuild_plan;
+#[path = "tests/recipe_edits.rs"]
+mod recipe_edits;
+#[path = "tests/recipe_replay.rs"]
+mod recipe_replay;
 #[path = "tests/role_filament.rs"]
 mod role_filament;
 #[path = "tests/session_keys.rs"]
 mod session_keys;
+#[path = "tests/source_discovery.rs"]
+mod source_discovery;
+#[path = "tests/source_mutations.rs"]
+mod source_mutations;
 #[path = "tests/source_roles.rs"]
 mod source_roles;
+#[path = "tests/source_uploads.rs"]
+mod source_uploads;
+#[path = "tests/ticket_t_15_guards.rs"]
+mod ticket_t_15_guards;
+#[path = "tests/web_discovery.rs"]
+mod web_reads;
+#[path = "tests/workspace_tools.rs"]
+mod workspace_tools;
 #[path = "tests/writer_failures.rs"]
 mod writer_failures;
 use mcp_rpc::{policy, rpc};
@@ -73,6 +105,35 @@ impl McpServer {
     /// The flag on for `default`, with `seed` run on the fixture first.
     async fn seeded(seed: &str) -> Self {
         Self::open(Some("1"), "default", seed, |config| config).await
+    }
+
+    async fn seeded_with_uploads(
+        seed: &str,
+        uploads: Option<Arc<dyn crate::catalog::SourceUploads>>,
+    ) -> Self {
+        let directory = crate::scratch::Scratch::new("pp-mcp-http-");
+        let database = directory.join("print-partner.db");
+        std::fs::write(
+            &database,
+            include_bytes!("../../../pp-storage/tests/fixtures/required-units/unchanged.db"),
+        )
+        .unwrap();
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch(&seed.replace(
+                "<data-dir>",
+                &directory.to_string_lossy().replace('\'', "''"),
+            ))
+            .unwrap();
+        Self::serve_with(
+            directory,
+            Some("1"),
+            "default",
+            |config| config,
+            None,
+            uploads,
+        )
+        .await
     }
 
     async fn configured(
@@ -137,15 +198,31 @@ impl McpServer {
         configure: impl FnOnce(McpHttpConfig) -> McpHttpConfig,
         observations: Option<Arc<dyn crate::farm::FarmObservations>>,
     ) -> Self {
+        Self::serve_with(directory, flag, tenant, configure, observations, None).await
+    }
+
+    async fn serve_with(
+        directory: crate::scratch::Scratch,
+        flag: Option<&str>,
+        tenant: &str,
+        configure: impl FnOnce(McpHttpConfig) -> McpHttpConfig,
+        observations: Option<Arc<dyn crate::farm::FarmObservations>>,
+        uploads: Option<Arc<dyn crate::catalog::SourceUploads>>,
+    ) -> Self {
         let owner = pp_storage::WriterOwner::open(&directory, pp_storage::Limits::default())
             .unwrap()
             .0;
         let (listener, origin) = mcp_rpc::listen().await;
         let config = configure(McpHttpConfig::from_startup(&origin, tenant, flag).unwrap());
         let explicit = config.explicit_listener;
-        let (router, _) = match observations {
-            Some(observations) => test_router_watching(&owner, config, policy(), observations),
-            None => test_router(&owner, config, policy()),
+        let (router, _) = match (observations, uploads) {
+            (Some(observations), None) => {
+                test_router_watching(&owner, config, policy(), observations)
+            }
+            (None, uploads) => test_router_with_uploads(&owner, config, policy(), uploads),
+            (Some(observations), uploads) => {
+                test_router_watching_uploads(&owner, config, policy(), observations, uploads)
+            }
         };
         let router = if explicit {
             lan_peers(router, &origin)

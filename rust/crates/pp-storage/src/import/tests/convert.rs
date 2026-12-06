@@ -892,3 +892,192 @@ fn a_build_document_the_typed_shape_cannot_store_is_refused() {
     assert!(matches!(error, ImportError::Settings(_)), "{error:?}");
     assert!(!destination.join(ownership_marker::MARKER_FILE).exists());
 }
+
+#[test]
+fn kit_catalog_converts_valid_absent_and_malformed() {
+    let yaml = include_str!("../../../tests/fixtures/kit-workspace/kit-catalog.yaml");
+    let parent = tempfile::tempdir().unwrap();
+    let imp = |src: &Path, name: &str| import(src, &parent.path().join(name));
+    assert_eq!(
+        imp(node_folder().path(), "absent")
+            .unwrap()
+            .tables
+            .get("kit_catalogs")
+            .copied()
+            .unwrap_or(0),
+        0
+    );
+
+    let folder = node_folder();
+    std::fs::create_dir_all(folder.path().join("manifests")).unwrap();
+    std::fs::write(
+        folder.path().join("manifests/kit-catalog.yaml"),
+        format!("{yaml}\nextra_top_key: hidden-val\n"),
+    )
+    .unwrap();
+    let archive = archive_of(folder.path(), 2, "full");
+    for report in [run(folder.path()).unwrap(), run(archive.path()).unwrap()] {
+        let t = report.to_string();
+        assert!(
+            t.contains("dropped kit_catalog extra_top_key = 1")
+                && t.contains("file manifests/kit-catalog.yaml = 1")
+        );
+        assert!(
+            t.contains("kit_catalogs.catalog_json = 1")
+                && !t.contains("hidden-val")
+                && !t.contains("would refuse")
+                && report.unnamed.is_empty()
+        );
+    }
+    assert_eq!(
+        imp(folder.path(), "from-yaml").unwrap().tables["kit_catalogs"],
+        1
+    );
+
+    std::fs::write(
+        folder.path().join("kit-catalog.json"),
+        r#"{"version":1,"bases":{"json_base":{"source_name":"Json-Base"}}}"#,
+    )
+    .unwrap();
+    imp(folder.path(), "from-json").unwrap();
+    let raw: String = Connection::open(parent.path().join("from-json/print-partner.db"))
+        .unwrap()
+        .query_row(
+            "SELECT catalog_json FROM kit_catalogs WHERE tenant_id = 'default'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let parsed: crate::kit_catalog::KitCatalog = serde_json::from_str(&raw).unwrap();
+    assert!(
+        parsed.bases.contains_key("json_base") && !parsed.bases.contains_key("example_printer")
+    );
+
+    for (file, body, fault) in [
+        (
+            "kit-catalog.json",
+            "{not-json",
+            "kit catalog is not valid JSON = 1",
+        ),
+        (
+            "manifests/kit-catalog.json",
+            "[]",
+            "kit catalog is not an object = 1",
+        ),
+        (
+            "kit-catalog.yaml",
+            "version: 1\nstack_presets:\n  p:\n    base: missing\n",
+            "kit catalog failed validation = 1",
+        ),
+    ] {
+        let bad = node_folder();
+        let target = bad.path().join(file);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, body).unwrap();
+        let text = run(bad.path()).unwrap().to_string();
+        assert!(
+            text.contains(fault) && text.contains("The import would refuse this installation."),
+            "{text}"
+        );
+        let dest_name = file.replace(['/', '.'], "_");
+        assert!(matches!(
+            imp(bad.path(), &dest_name).unwrap_err(),
+            ImportError::Settings(_)
+        ));
+        assert!(
+            !parent
+                .path()
+                .join(dest_name)
+                .join(ownership_marker::MARKER_FILE)
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn path_hints_converts_valid_absent_and_malformed() {
+    let parent = tempfile::tempdir().unwrap();
+    let imp = |src: &Path, name: &str| import(src, &parent.path().join(name));
+    assert_eq!(
+        imp(node_folder().path(), "absent")
+            .unwrap()
+            .tables
+            .get("path_hints")
+            .copied()
+            .unwrap_or(0),
+        0
+    );
+
+    let folder = node_folder();
+    let yaml = "version: 1\nrules:\n  - path: \"**/rail_mount.stl\"\n    option_group: rail_mounts\n    variant_id: printed_mount\n    label: Printed Mount\n";
+    std::fs::write(folder.path().join("path-hints.yaml"), yaml).unwrap();
+    let archive = archive_of(folder.path(), 2, "full");
+    for report in [run(folder.path()).unwrap(), run(archive.path()).unwrap()] {
+        let t = report.to_string();
+        assert!(
+            t.contains("file path-hints.yaml = 1")
+                && t.contains("path_hints.rules_json = 1")
+                && !t.contains("would refuse")
+                && report.unnamed.is_empty(),
+            "{t}"
+        );
+    }
+    assert_eq!(
+        imp(folder.path(), "from-yaml").unwrap().tables["path_hints"],
+        1
+    );
+    let raw: String = Connection::open(parent.path().join("from-yaml/print-partner.db"))
+        .unwrap()
+        .query_row(
+            "SELECT rules_json FROM path_hints WHERE tenant_id = 'default'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let parsed: crate::path_hints::PathHints = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        (
+            parsed.version,
+            parsed.rules.len(),
+            parsed.rules[0].option_group.as_str()
+        ),
+        (1, 1, "rail_mounts")
+    );
+
+    for (body, fault) in [
+        ("version: [unclosed", "path hints is not valid YAML = 1"),
+        ("[]", "path hints is not an object = 1"),
+        (
+            "version: 1\nrules: []\nextra: true\n",
+            "path hints failed validation = 1",
+        ),
+        (
+            "version: 2\nrules: []\n",
+            "path hints failed validation = 1",
+        ),
+        (
+            "version: 1\nrules:\n  - path: \"  \"\n    option_group: g\n    variant_id: v\n",
+            "path hints failed validation = 1",
+        ),
+    ] {
+        let bad = node_folder();
+        std::fs::write(bad.path().join("path-hints.yaml"), body).unwrap();
+        let text = run(bad.path()).unwrap().to_string();
+        assert!(
+            text.contains(fault) && text.contains("The import would refuse this installation."),
+            "{text}"
+        );
+        let dest_name = fault.replace([' ', '='], "_");
+        assert!(matches!(
+            imp(bad.path(), &dest_name).unwrap_err(),
+            ImportError::Settings(_)
+        ));
+        assert!(
+            !parent
+                .path()
+                .join(dest_name)
+                .join(ownership_marker::MARKER_FILE)
+                .exists()
+        );
+    }
+}

@@ -7,6 +7,7 @@
 //! It never binds until a [`LanAuthReady`] gate reports that a LAN peer could
 //! sign in or pair (GRE-375); with no gate it stays off.
 use super::GatewayState;
+use super::lan_self_test::{LanSelfTestProbe, LanSelfTestReport, SystemLanProbe};
 use serde::Serialize;
 use std::{
     future::Future,
@@ -376,5 +377,31 @@ impl LanListenerControl {
         self.state
             .upgrade()
             .map_or(LanListenerStatus::OFF, |state| state.lan.status())
+    }
+
+    /// Check that another device on the LAN could reach the listener, with
+    /// the real network calls and optionally `hostname` (GRE-379).
+    pub async fn self_test(&self, hostname: Option<&str>) -> LanSelfTestReport {
+        self.self_test_with(SystemLanProbe, hostname).await
+    }
+
+    /// `self_test` with scripted network calls. Runs on the gateway's runtime
+    /// against the listener's current status; a gone gateway fails at `Bind`.
+    pub async fn self_test_with(
+        &self,
+        probe: impl LanSelfTestProbe,
+        hostname: Option<&str>,
+    ) -> LanSelfTestReport {
+        let status = self.status();
+        let hostname = hostname.map(str::to_owned);
+        let checked = self.runtime.spawn(async move {
+            super::lan_self_test::run(status, &probe, hostname.as_deref()).await
+        });
+        match checked.await {
+            Ok(report) => report,
+            Err(_) => {
+                super::lan_self_test::run(LanListenerStatus::OFF, &SystemLanProbe, None).await
+            }
+        }
     }
 }

@@ -1473,3 +1473,145 @@ mod ticket_t_40_tests {
         shutdown(gateway, owner).await;
     }
 }
+
+/// GRE-379 (`T-43`): the LAN self-test over real storage and the desktop
+/// gateway. Port fallback's actual address and port reach the report and the
+/// macOS firewall guidance, and `127.0.0.1:<port>/health` answering `200`
+/// never makes the LAN `Reachable`.
+#[cfg(test)]
+mod ticket_t_43_tests {
+    use super::tests::shutdown;
+    use super::ticket_t_39_tests::{desktop, owner_session};
+    use pp_gateway::{
+        LanListenerConfig, LanProbeFuture, LanSelfTestFailure, LanSelfTestOutcome,
+        LanSelfTestProbe, LanSelfTestStage, SystemLanProbe,
+    };
+    use std::{
+        io,
+        net::{IpAddr, Ipv4Addr, SocketAddr},
+        sync::{Arc, Mutex},
+    };
+
+    const LAN_IP: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 20));
+    const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    const WILDCARD: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+
+    /// Routes to `route`, and answers `get_health` by sending the real
+    /// request to `forward`, which stands in for the LAN path to this host.
+    struct Probe {
+        route: Option<IpAddr>,
+        forward: SocketAddr,
+        asked: Arc<Mutex<Vec<SocketAddr>>>,
+    }
+
+    impl Probe {
+        fn new(route: Option<IpAddr>, forward: SocketAddr) -> Self {
+            Self {
+                route,
+                forward,
+                asked: Arc::default(),
+            }
+        }
+    }
+
+    impl LanSelfTestProbe for Probe {
+        fn route(&self, _bind_ip: IpAddr) -> io::Result<IpAddr> {
+            self.route
+                .ok_or_else(|| io::ErrorKind::NetworkUnreachable.into())
+        }
+
+        fn resolve_host<'a>(&'a self, host: &'a str) -> LanProbeFuture<'a, Vec<IpAddr>> {
+            unreachable!("no hostname is given: {host}")
+        }
+
+        fn get_health(&self, target: SocketAddr) -> LanProbeFuture<'_, u16> {
+            self.asked.lock().unwrap().push(target);
+            SystemLanProbe.get_health(self.forward)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ticket_t_43_self_test_reports_actual_fallback_port_and_ignores_localhost_health() {
+        let (mut gateway, owner, _root) = desktop().await;
+        owner_session(&mut gateway).await;
+        let lan = gateway.lan_control();
+
+        // A loopback-only listener fails at Bind although /health answers.
+        let loopback = LanListenerConfig {
+            bind_ip: LOOPBACK,
+            preferred_port: 0,
+        };
+        let status = lan.enable(loopback).await.unwrap();
+        let local = SocketAddr::new(LOOPBACK, status.actual_port.unwrap());
+        assert_eq!(SystemLanProbe.get_health(local).await.unwrap(), 200);
+        let report = lan
+            .self_test_with(Probe::new(Some(LAN_IP), local), None)
+            .await;
+        let failure = report.failure().map(|(stage, _)| stage);
+        assert_eq!(failure, Some(LanSelfTestStage::Bind), "{report:?}");
+        lan.disable().await.unwrap();
+
+        // Hold the preferred port so the wildcard listener falls back.
+        let taken = std::net::TcpListener::bind((WILDCARD, 0)).unwrap();
+        let preferred = taken.local_addr().unwrap().port();
+        let wildcard = LanListenerConfig {
+            bind_ip: WILDCARD,
+            preferred_port: preferred,
+        };
+        let status = lan.enable(wildcard).await.unwrap();
+        assert!(status.fallback_used, "{status:?}");
+        let port = status.actual_port.unwrap();
+        assert_ne!(port, preferred);
+        let local = SocketAddr::new(LOOPBACK, port);
+        let target = SocketAddr::new(LAN_IP, port);
+        assert_eq!(SystemLanProbe.get_health(local).await.unwrap(), 200);
+
+        // Localhost answers 200 throughout; none of these is Reachable.
+        let no_route = lan.self_test_with(Probe::new(None, local), None).await;
+        let failure = no_route.failure().map(|(stage, _)| stage);
+        assert_eq!(failure, Some(LanSelfTestStage::Route), "{no_route:?}");
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let unreachable = Probe::new(Some(LAN_IP), closed);
+        let asked = unreachable.asked.clone();
+        let report = lan.self_test_with(unreachable, None).await;
+        assert_eq!(
+            report.failure(),
+            Some((
+                LanSelfTestStage::Reachability,
+                &LanSelfTestFailure::Refused { target }
+            ))
+        );
+        assert_eq!(*asked.lock().unwrap(), vec![target]);
+        assert!(!no_route.is_reachable() && !report.is_reachable());
+
+        // The failure's guidance names the actual address and fallback port.
+        let guidance = report.guidance.as_ref().unwrap();
+        assert_eq!(report.lan_address, Some(target));
+        assert_eq!(report.listener, status);
+        assert_eq!((guidance.lan_address, guidance.actual_port), (LAN_IP, port));
+        assert_eq!(guidance.requested_port, Some(preferred));
+        assert!(guidance.fallback_used);
+        assert_eq!(guidance.url, format!("http://{target}"));
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("127.0.0.1"), "{json}");
+        assert!(!json.contains(&format!("{LAN_IP}:{preferred}")), "{json}");
+
+        // The desktop product's /health over the LAN listener: Reachable.
+        let healthy = Probe::new(Some(LAN_IP), local);
+        let asked = healthy.asked.clone();
+        let report = lan.self_test_with(healthy, None).await;
+        assert_eq!(
+            report.outcome,
+            LanSelfTestOutcome::Reachable {
+                url: format!("http://{target}")
+            }
+        );
+        assert_eq!(*asked.lock().unwrap(), vec![target]);
+        assert_eq!(report.guidance.unwrap().actual_port, port);
+        drop(taken);
+        shutdown(gateway, owner).await;
+    }
+}

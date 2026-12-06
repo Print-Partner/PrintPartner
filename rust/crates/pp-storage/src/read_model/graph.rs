@@ -5,9 +5,7 @@ pub(crate) use super::context::{
     UntrackedReasonFacts,
 };
 #[cfg(feature = "desktop_rebuild")]
-use crate::manifest_text::{
-    DraftPart, ManifestText, OptionGroupId, PartManifestMetadata, read_manifest_text,
-};
+use crate::manifest_text::{ManifestText, OptionGroupId, PartManifestMetadata, read_manifest_text};
 
 #[cfg(feature = "desktop_rebuild")]
 pub(crate) fn build_summary(
@@ -67,14 +65,14 @@ pub(super) fn budget_check(ok: bool, resource: crate::build_graph::BudgetResourc
     );
     Ok(())
 }
-/// Rows and text bytes one read has loaded, plus each table's column names,
+/// Rows and text bytes one read has loaded, plus how each table is selected,
 /// so `rows` runs `PRAGMA table_info` once per table per read, and the whole
 /// tables `scanned` keeps for the read.
 #[derive(Default)]
 pub(crate) struct Budget {
     rows: usize,
     bytes: usize,
-    columns: HashMap<String, Vec<String>>,
+    shapes: HashMap<String, Shape>,
     /// Set for reads of many Builds, such as the task feed: tables no index
     /// serves are scanned once for the whole read. See `scanned`.
     pub(crate) scan_tables: bool,
@@ -104,6 +102,34 @@ impl Budget {
 struct Scan {
     names: Arc<[String]>,
     rows: Vec<(i64, Vec<Raw>)>,
+    /// Per looked-up column, the positions in `rows` of each key, ascending.
+    /// Built on the first lookup by that column, so each later lookup visits
+    /// only the rows it selects.
+    indexes: HashMap<usize, HashMap<Key, Vec<usize>>>,
+}
+impl Scan {
+    /// Positions of the rows whose column `at` holds one of `keys`, in
+    /// rowid order.
+    fn positions(&mut self, at: usize, keys: &HashSet<Key>) -> Vec<usize> {
+        let rows = &self.rows;
+        let index = self.indexes.entry(at).or_insert_with(|| {
+            let mut index: HashMap<Key, Vec<usize>> = HashMap::new();
+            for (position, (_, values)) in rows.iter().enumerate() {
+                if let Some(key) = Key::of(&values[at]) {
+                    index.entry(key).or_default().push(position);
+                }
+            }
+            index
+        });
+        let mut found: Vec<usize> = keys
+            .iter()
+            .filter_map(|key| index.get(key))
+            .flatten()
+            .copied()
+            .collect();
+        found.sort_unstable();
+        found
+    }
 }
 /// A stored value as SQLite returns it, text kept as bytes so that invalid
 /// text fails only the lookup that selects its row.
@@ -328,33 +354,105 @@ impl Row {
         }
     }
 }
-/// Column names of `table`, read once per table per read.
-fn columns<'b>(tx: &Transaction<'_>, table: &str, budget: &'b mut Budget) -> Result<&'b [String]> {
-    if !budget.columns.contains_key(table) {
+/// The columns `SELECT *` returns and, for each, whether Rust adds its text
+/// bytes.
+type Columns = (Arc<[String]>, Arc<[bool]>);
+/// How a read selects one table, built once per table per read: `SELECT *`
+/// plus, as the last column, the text bytes SQLite measures. Rust adds the
+/// bytes of every other text column from the values it reads anyway, so a
+/// scan does not cast each column again in SQL.
+struct Shape {
+    select: String,
+    /// The `PRAGMA table_info` columns whose bytes the last column holds.
+    sql_measured: Vec<String>,
+    table_columns: Vec<String>,
+    /// Set by the first query.
+    columns: Option<Columns>,
+}
+impl Shape {
+    fn columns(&mut self, statement: &rusqlite::Statement<'_>) -> Columns {
+        if let Some((names, measured)) = &self.columns {
+            return (names.clone(), measured.clone());
+        }
+        let mut names = statement
+            .column_names()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        names.truncate(names.len().saturating_sub(1));
+        let measured = names
+            .iter()
+            .map(|name| self.table_columns.contains(name) && !self.sql_measured.contains(name))
+            .collect::<Arc<[bool]>>();
+        let names: Arc<[String]> = names.into();
+        self.columns = Some((names.clone(), measured.clone()));
+        (names, measured)
+    }
+}
+/// `table`'s shape, reading its columns once per read.
+fn shape<'b>(tx: &Transaction<'_>, table: &str, budget: &'b mut Budget) -> Result<&'b mut Shape> {
+    if !budget.shapes.contains_key(table) {
         let mut metadata = tx.prepare(&format!("PRAGMA table_info({table})"))?;
         let columns = metadata
             .query_map([], |r| r.get::<_, String>(1))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        budget.columns.insert(table.to_owned(), columns);
+        let (select, sql_measured) = select(&columns, table);
+        budget.shapes.insert(
+            table.to_owned(),
+            Shape {
+                select,
+                sql_measured,
+                table_columns: columns,
+                columns: None,
+            },
+        );
     }
-    Ok(&budget.columns[table])
+    budget
+        .shapes
+        .get_mut(table)
+        .ok_or_else(|| anyhow!("Table shape is missing"))
 }
-/// `SELECT *` plus, as the last column, each row's text bytes.
-fn select(columns: &[String], table: &str) -> String {
-    let expression = columns
+/// `SELECT *` plus, as the last column, the text bytes of the columns SQLite
+/// measures, and those columns. Manifest text may be a PPJS blob, so its
+/// stored size comes from SQLite; every other column counts its text bytes,
+/// which Rust adds (`text_bytes`).
+fn select(columns: &[String], table: &str) -> (String, Vec<String>) {
+    let measured = columns
         .iter()
-        .map(|c| {
+        .filter(|c| {
             #[cfg(feature = "desktop_rebuild")]
             if matches!(c.as_str(), "requirement" | "option_group_id") {
-                return format!("coalesce(length(cast(\"{c}\" AS blob)),0)");
+                return true;
             }
-            format!(
-                "CASE WHEN typeof(\"{c}\")='text' THEN length(cast(\"{c}\" AS blob)) ELSE 0 END"
-            )
+            let _ = c;
+            false
         })
-        .collect::<Vec<_>>()
-        .join("+");
-    format!("SELECT *,({expression}) FROM {table}")
+        .cloned()
+        .collect::<Vec<_>>();
+    let expression = measured
+        .iter()
+        .map(|c| format!("coalesce(length(cast(\"{c}\" AS blob)),0)"))
+        .collect::<Vec<_>>();
+    let expression = if expression.is_empty() {
+        "0".to_owned()
+    } else {
+        expression.join("+")
+    };
+    (format!("SELECT *,({expression}) FROM {table}"), measured)
+}
+/// A row's text bytes: what SQLite measured plus the bytes of each text value
+/// in a column `measured` marks, as `length(cast(c AS blob))` counts them.
+fn text_bytes<'a>(
+    sql: i64,
+    measured: &[bool],
+    get: impl Fn(usize) -> rusqlite::Result<ValueRef<'a>>,
+) -> rusqlite::Result<i64> {
+    let mut bytes = sql;
+    for (i, rust) in measured.iter().enumerate() {
+        if *rust && let ValueRef::Text(text) = get(i)? {
+            bytes = bytes.saturating_add(text.len() as i64);
+        }
+    }
+    Ok(bytes)
 }
 fn integrity_error(code: &'static str, message: String) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(Integrity { code, message }))
@@ -462,22 +560,20 @@ pub(super) fn rows(
     code: &'static str,
     budget: &mut Budget,
 ) -> Result<Vec<Row>> {
-    let select = select(columns(tx, table, budget)?, table);
-    // One scan: the last column is the row's text bytes. Each row is checked
-    // against the text limit before it is read and charged to the budget
-    // right after, so a corrupt or oversized table fails as it did when a
-    // separate aggregate query checked it first.
-    let mut stmt = tx.prepare_cached(&format!("{select} WHERE {condition}"))?;
-    let mut names = stmt.column_names().map(str::to_owned).collect::<Vec<_>>();
-    let text_bytes = names.len() - 1;
-    names.truncate(text_bytes);
-    let names: Arc<[String]> = names.into();
+    let shape = shape(tx, table, budget)?;
+    // One scan: the last column and the text values give the row's text
+    // bytes. Each row is checked against the text limit before it is read
+    // and charged to the budget right after, so a corrupt or oversized table
+    // fails as it did when a separate aggregate query checked it first.
+    let mut stmt = tx.prepare_cached(&format!("{} WHERE {condition}", shape.select))?;
+    let (names, measured) = shape.columns(&stmt);
+    let sql_bytes = names.len();
     // A read that has already spent its budget fails here even when this
     // call finds no rows.
     charge(budget, 0, 0, code)?;
     let result = stmt
         .query_map(args, |r| {
-            let bytes: i64 = r.get(text_bytes)?;
+            let bytes = text_bytes(r.get(sql_bytes)?, &measured, |i| r.get_ref(i))?;
             Ok((
                 bytes,
                 convert(&names, table, code, bytes, |i| r.get_ref(i))?,
@@ -496,26 +592,25 @@ fn load(tx: &Transaction<'_>, table: &'static str, budget: &mut Budget) -> Resul
     if budget.scans.contains_key(table) {
         return Ok(());
     }
-    let select = select(columns(tx, table, budget)?, table);
-    let mut stmt = tx.prepare(&format!("{select} ORDER BY rowid"))?;
-    let mut names = stmt.column_names().map(str::to_owned).collect::<Vec<_>>();
-    let text_bytes = names.len() - 1;
-    names.truncate(text_bytes);
+    let shape = shape(tx, table, budget)?;
+    let mut stmt = tx.prepare(&format!("{} ORDER BY rowid", shape.select))?;
+    let (names, measured) = shape.columns(&stmt);
+    let sql_bytes = names.len();
     let rows = stmt
         .query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(text_bytes)?,
-                (0..text_bytes)
-                    .map(|i| r.get_ref(i).map(Raw::of))
-                    .collect::<rusqlite::Result<Vec<_>>>()?,
-            ))
+            let values = (0..sql_bytes)
+                .map(|i| r.get_ref(i).map(Raw::of))
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let bytes = text_bytes(r.get(sql_bytes)?, &measured, |i| Ok(values[i].get()))?;
+            Ok((bytes, values))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     budget.scans.insert(
         table,
         Scan {
-            names: names.into(),
+            names,
             rows,
+            indexes: HashMap::new(),
         },
     );
     Ok(())
@@ -543,31 +638,29 @@ pub(super) fn scanned(
     }
     load(tx, table, budget)?;
     charge(budget, 0, 0, code)?;
-    let scan = budget
+    let mut scan = budget
         .scans
         .remove(table)
         .ok_or_else(|| anyhow!("Table scan is missing"))?;
-    let found = select_rows(&scan, table, column, keys, code, budget);
+    let found = select_rows(&mut scan, table, column, keys, code, budget);
     budget.scans.insert(table, scan);
     found
 }
 fn select_rows(
-    scan: &Scan,
+    scan: &mut Scan,
     table: &str,
     column: &str,
     keys: &HashSet<Key>,
     code: &'static str,
     budget: &mut Budget,
 ) -> Result<Vec<Row>> {
-    let index = scan.names.iter().position(|name| name == column);
-    let mut found = Vec::new();
-    for (bytes, values) in &scan.rows {
-        if !index
-            .and_then(|i| Key::of(&values[i]))
-            .is_some_and(|k| keys.contains(&k))
-        {
-            continue;
-        }
+    let Some(at) = scan.names.iter().position(|name| name == column) else {
+        return Ok(Vec::new());
+    };
+    let positions = scan.positions(at, keys);
+    let mut found = Vec::with_capacity(positions.len());
+    for position in positions {
+        let (bytes, values) = &scan.rows[position];
         let row = convert(&scan.names, table, code, *bytes, |i| Ok(values[i].get()))
             .map_err(sql_error)?;
         charge(budget, 1, *bytes as usize, code)?;
@@ -605,7 +698,7 @@ pub(super) fn scanned_keys(
     budget: &mut Budget,
 ) -> Result<HashSet<Key>> {
     load(tx, table, budget)?;
-    let Some(scan) = budget.scans.get(table) else {
+    let Some(scan) = budget.scans.get_mut(table) else {
         return Ok(HashSet::new());
     };
     let (Some(at), Some(out)) = (
@@ -615,10 +708,9 @@ pub(super) fn scanned_keys(
         return Ok(HashSet::new());
     };
     Ok(scan
-        .rows
-        .iter()
-        .filter(|(_, values)| Key::of(&values[at]).is_some_and(|k| keys.contains(&k)))
-        .filter_map(|(_, values)| Key::of(&values[out]))
+        .positions(at, keys)
+        .into_iter()
+        .filter_map(|position| Key::of(&scan.rows[position].1[out]))
         .collect())
 }
 /// Adds rows and text bytes to the read's budget and fails once it is spent.
@@ -670,7 +762,10 @@ pub(super) fn owned(r: &Row, tenant: &str, profile: Option<i64>, code: &'static 
     )
 }
 pub(super) fn sha(s: &str) -> String {
-    hex::encode(Sha256::digest(s.as_bytes()))
+    sha_bytes(s.as_bytes())
+}
+pub(super) fn sha_bytes(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
 }
 pub(super) fn digest(s: &str) -> bool {
     s.len() == 64
@@ -832,22 +927,21 @@ fn canonical_part(r: &Row) -> Result<String> {
         "manifest_source",
         "artifact_digest",
     ];
-    let mut scalar = serde_json::Map::new();
-    for key in fields {
-        if matches!(key, "requirement" | "option_group_id" | "manifest_source") {
-            continue;
-        }
-        scalar.insert(
-            key.into(),
-            match key {
-                "included" => json!(r.b(key)?),
-                "geometry_same" => json!(r.ob(key)?),
-                _ => r.v(key).clone(),
-            },
-        );
-    }
-    let part = DraftPart::new(Value::Object(scalar), r.3.clone());
-    String::from_utf8(part.json_fields(&fields, false)).map_err(Into::into)
+    let included = json!(r.b("included")?);
+    let geometry_same = json!(r.ob("geometry_same")?);
+    let mut output = Vec::with_capacity(1024);
+    crate::manifest_text::write_part_fields(
+        &fields,
+        false,
+        &r.3,
+        |key| match key {
+            "included" => &included,
+            "geometry_same" => &geometry_same,
+            _ => r.v(key),
+        },
+        &mut output,
+    );
+    String::from_utf8(output).map_err(Into::into)
 }
 pub(super) fn verified_revision_parts(
     tx: &Transaction<'_>,
@@ -856,11 +950,12 @@ pub(super) fn verified_revision_parts(
     digest: &str,
     b: &mut Budget,
 ) -> Result<Vec<Row>> {
-    let mut revision_parts = rows(
+    // No index leads with `revision_id`: one scan per read.
+    let mut revision_parts = scanned(
         tx,
         "plan_revision_parts",
-        "revision_id=?1",
-        &[&revision_id],
+        "revision_id",
+        &HashSet::from([Key::Integer(revision_id)]),
         "revision",
         b,
     )?;
@@ -922,7 +1017,15 @@ pub(crate) fn read(
         "accepted_inputs",
         b,
     )?;
-    let mut projection = rows(tx, "parts", "profile_id=?1", &[&id], "projection", b)?;
+    // No index leads with `profile_id`: one scan per read.
+    let mut projection = scanned(
+        tx,
+        "parts",
+        "profile_id",
+        &HashSet::from([Key::Integer(id)]),
+        "projection",
+        b,
+    )?;
     let Some(revision_id) = p.on("accepted_plan_revision_id")? else {
         if version == 0 {
             let history: bool = tx.query_row(
@@ -1344,15 +1447,16 @@ pub(crate) fn read(
         "required_unit_map",
         b,
     )?;
-    let mut mappings = rows(
+    // No index leads with `revision_id` or `created_in_revision_id`: one
+    // scan per read.
+    let mut mappings = scanned(
         tx,
         "plan_revision_required_units",
-        "revision_id=?1",
-        &[&revision_id],
+        "revision_id",
+        &HashSet::from([Key::Integer(revision_id)]),
         "required_unit_map",
         b,
     )?;
-    // No index leads with `created_in_revision_id`: one scan per read.
     let created = scanned(
         tx,
         "required_units",

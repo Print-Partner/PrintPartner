@@ -37,6 +37,8 @@ pub use lan::{
 pub mod printer_host;
 mod rust_only;
 mod stall;
+mod ws_limit;
+pub use ws_limit::DEFAULT_MAX_WS_PER_IP;
 
 /// The web UI build the gateway serves, and the Content-Security-Policy every
 /// asset response carries. Only a Rust-only runtime serves the replacement UI
@@ -292,6 +294,8 @@ struct GatewayState {
     rust_status: tokio::sync::watch::Receiver<RustStatus>,
     /// The runtime LAN listener, off until the user enables it.
     lan: lan::LanManager,
+    /// Upgraded WebSockets per network peer address (GRE-376).
+    ws: ws_limit::WsLimiter,
     /// The runtime the gateway's tasks run on.
     runtime: tokio::runtime::Handle,
 }
@@ -311,6 +315,8 @@ impl GatewayState {
 
 /// Serve one accepted connection until it ends or `cancelled` fires. A
 /// connection from the LAN listener carries [`LanRequest`] on each request.
+/// A `101` response's WebSocket permit moves into the transport, so it lives
+/// until the upgrade handler drops the socket.
 fn serve_connection(
     connections: &TaskTracker,
     state: Arc<GatewayState>,
@@ -319,20 +325,35 @@ fn serve_connection(
     lan: bool,
 ) {
     connections.spawn(async move {
+        let slot = ws_limit::PermitSlot::default();
+        let held = slot.clone();
         let service = hyper::service::service_fn(move |request| {
             let state = state.clone();
+            let held = held.clone();
             let mut request = request.map(Body::new);
             request.extensions_mut().insert(ConnectInfo(peer));
             if lan {
                 request.extensions_mut().insert(LanRequest);
             }
-            async move { Ok::<_, std::convert::Infallible>(handle(State(state), request).await) }
+            async move {
+                let mut response = handle(State(state), request).await;
+                if let Some(permit) = response
+                    .extensions_mut()
+                    .remove::<ws_limit::UpgradePermit>()
+                {
+                    *held
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(permit);
+                }
+                Ok::<_, std::convert::Infallible>(response)
+            }
         });
         let mut http = hyper::server::conn::http1::Builder::new();
         http.max_buf_size(32 * 1024);
         // Lingers after the last response so an early 413 is not
         // lost to a reset; cancellation still closes at once.
-        let connection = pp_net::http1::serve(&http, stall::StallGuard::new(stream), service);
+        let transport = ws_limit::TrackedStream::new(stall::StallGuard::new(stream), slot);
+        let connection = pp_net::http1::serve(&http, transport, service);
         tokio::select! {
             biased;
             _ = cancelled.cancelled() => {},
@@ -426,6 +447,7 @@ impl Gateway {
             product: Mutex::new(None),
             rust_status: status,
             lan: lan::LanManager::new(),
+            ws: ws_limit::WsLimiter::new(),
             runtime: tokio::runtime::Handle::current(),
         });
         let routes = product(MoonrakerStatus(Arc::downgrade(&state)));
@@ -504,6 +526,12 @@ impl Gateway {
     /// enable fails with `LanError::AuthRequired`.
     pub fn set_lan_auth_ready(&self, gate: Arc<dyn LanAuthReady>) {
         self.state.lan.set_auth_ready(gate);
+    }
+    /// Lower the per-IP WebSocket cap for network peers, from
+    /// [`DEFAULT_MAX_WS_PER_IP`] to at least 1. Tests use a small cap; a
+    /// higher one is refused.
+    pub fn set_max_ws_per_ip(&self, cap: usize) -> Result<()> {
+        self.state.ws.set_cap(cap)
     }
     pub fn monitoring_control(&self) -> MonitoringControl {
         MonitoringControl(self.state.clone())
@@ -989,7 +1017,7 @@ async fn handle(
     if path == "/__runtime" && request.method() == "GET" {
         let gateway = serde_json::json!({
             "active_requests": state.access.lock().expect("Session mutex poisoned").active.saturating_sub(1),
-            "active_upgrades": 0,
+            "active_upgrades": state.ws.active(),
         });
         let mut body = serde_json::json!({
             "proof_class": "headless_unsigned",
@@ -1073,7 +1101,40 @@ async fn handle(
     {
         return retired_direct_3mf_job();
     }
-    product_response(&state, product, request, admission, Streams::Release).await
+    // Host, Origin, forwarded headers and credentials passed above. A network
+    // peer at its WebSocket cap gets 429 before any product route runs; the
+    // key is the accepted TCP peer, never a header (GRE-376).
+    let permit = if upgrade {
+        let peer = request
+            .extensions()
+            .get::<ConnectInfo<std::net::SocketAddr>>()
+            .map_or(
+                std::net::Ipv4Addr::UNSPECIFIED.into(),
+                |ConnectInfo(peer)| peer.ip(),
+            );
+        match state.ws.acquire(peer, state.network || lan) {
+            Some(permit) => Some(permit),
+            None => {
+                return error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many WebSocket connections",
+                );
+            }
+        }
+    } else {
+        None
+    };
+    let mut response =
+        product_response(&state, product, request, admission, Streams::Release).await;
+    // Any other answer drops the permit here.
+    if let Some(permit) = permit
+        && response.status() == StatusCode::SWITCHING_PROTOCOLS
+    {
+        response
+            .extensions_mut()
+            .insert(ws_limit::UpgradePermit::new(permit));
+    }
+    response
 }
 
 fn route_needs_snapshot(route: &Route) -> bool {

@@ -760,7 +760,7 @@ mod ticket_t_39_tests {
         net::TcpStream,
     };
 
-    const LAN: LanListenerConfig = LanListenerConfig {
+    pub(super) const LAN: LanListenerConfig = LanListenerConfig {
         bind_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
         preferred_port: 0,
     };
@@ -770,7 +770,7 @@ mod ticket_t_39_tests {
     /// The desktop composition from `start_rust_resources`: product and
     /// status routes sharing one revocation notifier, the desktop LAN
     /// admission, and the stored LAN auth gate.
-    async fn desktop() -> (Gateway, Arc<Mutex<WriterOwner>>, tempfile::TempDir) {
+    pub(super) async fn desktop() -> (Gateway, Arc<Mutex<WriterOwner>>, tempfile::TempDir) {
         let root = tempfile::tempdir().unwrap();
         let writer = WriterOwner::open(&root.path().join("data"), Limits::default())
             .unwrap()
@@ -824,7 +824,7 @@ mod ticket_t_39_tests {
     }
 
     /// One request to `base` with its own Origin, the cookie and JSON body.
-    async fn send(
+    pub(super) async fn send(
         base: &str,
         method: &str,
         path: &str,
@@ -843,14 +843,14 @@ mod ticket_t_39_tests {
         request.send().await.unwrap()
     }
 
-    fn account(response: &reqwest::Response) -> String {
+    pub(super) fn account(response: &reqwest::Response) -> String {
         let set = response.headers()["set-cookie"].to_str().unwrap();
         pp_testkit::session_cookie(set)
     }
 
     /// Redeems the launch target on loopback, registers the owner there and
     /// returns `(desktop cookie, desktop + account cookies)`.
-    async fn owner_session(gateway: &mut Gateway) -> (String, String) {
+    pub(super) async fn owner_session(gateway: &mut Gateway) -> (String, String) {
         let local = gateway.origin().to_owned();
         let launch = gateway.take_launch_target().unwrap().into_url();
         let redeemed = client().get(launch).send().await.unwrap();
@@ -863,7 +863,7 @@ mod ticket_t_39_tests {
         (desktop, both)
     }
 
-    async fn sign_in(lan: &str) -> String {
+    pub(super) async fn sign_in(lan: &str) -> String {
         let body = json!({"email": "owner@example.com", "password": "password-1234"});
         let signed = send(lan, "POST", "/auth/login", None, Some(body)).await;
         assert_eq!(signed.status(), StatusCode::OK);
@@ -895,13 +895,13 @@ mod ticket_t_39_tests {
         (status.lines().next().unwrap().to_owned(), socket)
     }
 
-    enum Frame {
+    pub(super) enum Frame {
         Text(Value),
         Close(u16),
     }
 
     /// The next server frame, or `None` when nothing arrives within `wait`.
-    async fn frame(socket: &mut TcpStream, wait: Duration) -> Option<Frame> {
+    pub(super) async fn frame(socket: &mut TcpStream, wait: Duration) -> Option<Frame> {
         tokio::time::timeout(wait, async {
             let opcode = socket.read_u8().await.unwrap() & 0x0f;
             let length = match socket.read_u8().await.unwrap() & 0x7f {
@@ -1157,6 +1157,319 @@ mod ticket_t_39_tests {
                 );
             }
         }
+        shutdown(gateway, owner).await;
+    }
+}
+
+/// GRE-376 (`T-40`): `/ws/jobs/{id}` over the desktop LAN listener and real
+/// storage. A tablet reconnects to a fresh snapshot and keeps terminal
+/// outcomes; the per-IP cap answers `429`; and rebinding, spoofed, cross-site
+/// and revoked upgrades fail with an HTTP status before `subscribe`.
+#[cfg(test)]
+mod ticket_t_40_tests {
+    use super::tests::shutdown;
+    use super::ticket_t_39_tests::{
+        Frame, LAN, account, desktop, frame, owner_session, send, sign_in,
+    };
+    use axum::http::StatusCode;
+    use pp_storage::{
+        auth::Secret,
+        jobs::{
+            AtomicJobClient, CompletedResult, Credential, JobKind, Outcome, Payload,
+            ServerWorkerClient, SourceUpdatesResult, UserOperation, WorkerAdmission,
+            WorkerOperation,
+        },
+    };
+    use serde_json::{Value, json};
+    use std::{sync::atomic::AtomicBool, time::Duration};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    fn jobs(
+        owner: &std::sync::Mutex<pp_storage::WriterOwner>,
+    ) -> (AtomicJobClient, ServerWorkerClient) {
+        let owner = owner.lock().unwrap();
+        let policy = crate::rebuild_api::desktop_policy();
+        let admission = WorkerAdmission {
+            kinds: vec![(JobKind::CheckSourceUpdates, 1)],
+            total: 1,
+            per_resource: 1,
+            lease_seconds: 60,
+        };
+        let worker = owner.job_worker_with_policy(policy, admission).unwrap();
+        (owner.jobs(policy).unwrap(), worker)
+    }
+
+    fn submit(client: &AtomicJobClient, cookie: &str, operation: UserOperation) -> Outcome {
+        let token = cookie.strip_prefix("pp_session=").unwrap().to_owned();
+        let credential = Credential::Session(Secret::new(token));
+        client
+            .submit(credential, operation, &AtomicBool::new(false), WAIT)
+            .unwrap()
+            .receive()
+            .unwrap()
+    }
+
+    fn enqueue(client: &AtomicJobClient, cookie: &str, key: &str) -> String {
+        let operation = UserOperation::Enqueue {
+            key: key.into(),
+            payload_version: 1,
+            payload: Payload::CheckSourceUpdates {},
+        };
+        match submit(client, cookie, operation) {
+            Outcome::Job(job, _) => job.job_id,
+            _ => panic!("enqueued job expected"),
+        }
+    }
+
+    fn finished() -> WorkerOperation {
+        WorkerOperation::FinishPublic {
+            artifact: None,
+            result: Box::new(CompletedResult::SourceUpdates(SourceUpdatesResult {
+                checked: vec![],
+                skipped: vec![],
+                updates_available: 0,
+                checked_count: 0,
+            })),
+        }
+    }
+
+    /// A WebSocket upgrade to `base`: same-origin by default, with each of
+    /// `replace` taking the place of the header of that name. Returns the
+    /// status line and the socket after the response head.
+    async fn upgrade(base: &str, path: &str, replace: &[(&str, &str)]) -> (String, TcpStream) {
+        let address = base.trim_start_matches("http://");
+        let mut headers = vec![("host", address), ("origin", base)];
+        headers.retain(|(name, _)| replace.iter().all(|(set, _)| set != name));
+        headers.extend_from_slice(replace);
+        let mut head = format!(
+            "GET {path} HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        );
+        for (name, value) in headers.iter().filter(|(_, value)| !value.is_empty()) {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        let mut socket = TcpStream::connect(address).await.unwrap();
+        socket
+            .write_all(format!("{head}\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        while !response.ends_with(b"\r\n\r\n") {
+            response.push(socket.read_u8().await.unwrap());
+        }
+        let status = String::from_utf8(response).unwrap();
+        (status.lines().next().unwrap().to_owned(), socket)
+    }
+
+    /// Opens `/ws/jobs/{job}` with `cookie` and returns its first snapshot.
+    async fn open(base: &str, job: &str, cookie: &str) -> (Value, TcpStream) {
+        let path = format!("/ws/jobs/{job}");
+        let (status, mut socket) = upgrade(base, &path, &[("cookie", cookie)]).await;
+        assert!(status.contains(" 101 "), "{path}: {status}");
+        match frame(&mut socket, WAIT).await {
+            Some(Frame::Text(snapshot)) => {
+                assert_eq!(snapshot["job_id"], job);
+                (snapshot, socket)
+            }
+            _ => panic!("no snapshot on {path}"),
+        }
+    }
+
+    /// Reopens until the per-IP cap has a place again.
+    async fn open_when_free(base: &str, job: &str, cookie: &str) -> TcpStream {
+        let path = format!("/ws/jobs/{job}");
+        for _ in 0..100 {
+            let (status, socket) = upgrade(base, &path, &[("cookie", cookie)]).await;
+            if status.contains(" 101 ") {
+                return socket;
+            }
+            assert!(status.contains(" 429 "), "{status}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no WebSocket place came back for {path}");
+    }
+
+    async fn closes_with(socket: &mut TcpStream, code: u16) {
+        match frame(socket, WAIT).await {
+            Some(Frame::Close(closed)) => assert_eq!(closed, code),
+            _ => panic!("expected close {code}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ticket_t_40_lan_tablet_reconnects_and_keeps_terminal_outcomes() {
+        let (mut gateway, owner, _root) = desktop().await;
+        owner_session(&mut gateway).await;
+        let address = gateway.lan_control().enable(LAN).await.unwrap().address;
+        let lan = format!("http://{}", address.unwrap());
+        let tablet = sign_in(&lan).await;
+        let (client, worker) = jobs(&owner);
+
+        // Connect, then drop the socket while the job starts and moves.
+        let job = enqueue(&client, &tablet, "t40-done");
+        let (snapshot, socket) = open(&lan, &job, &tablet).await;
+        assert_eq!(snapshot["status"], "pending");
+        drop(socket);
+        let mut lease = worker.claim().unwrap().unwrap().lease;
+        worker
+            .update(&mut lease, WorkerOperation::Progress(40))
+            .unwrap();
+        let (snapshot, mut socket) = open(&lan, &job, &tablet).await;
+        assert_eq!(snapshot["status"], "running");
+        assert_eq!(snapshot["progress"], 40);
+        assert!(
+            frame(&mut socket, Duration::from_millis(200))
+                .await
+                .is_none()
+        );
+        drop(socket);
+        worker.update(&mut lease, finished()).unwrap();
+
+        // A failed job and a cancelled one end while nobody listens.
+        let failed = enqueue(&client, &tablet, "t40-error");
+        let mut lease = worker.claim().unwrap().unwrap().lease;
+        worker.update(&mut lease, WorkerOperation::Fail).unwrap();
+        let cancelled = enqueue(&client, &tablet, "t40-cancel");
+        let cancel = UserOperation::Cancel {
+            job_id: cancelled.clone(),
+        };
+        submit(&client, &tablet, cancel);
+
+        // Each reconnect gets the retained terminal snapshot, then 1000.
+        for _ in 0..2 {
+            for (job, status) in [
+                (&job, "done"),
+                (&failed, "error"),
+                (&cancelled, "cancelled"),
+            ] {
+                let (snapshot, mut socket) = open(&lan, job, &tablet).await;
+                assert_eq!(snapshot["status"], status, "{job}");
+                closes_with(&mut socket, 1000).await;
+            }
+        }
+        let detail = send(
+            &lan,
+            "GET",
+            &format!("/api/v1/jobs/{job}"),
+            Some(&tablet),
+            None,
+        )
+        .await;
+        assert_eq!(detail.status(), StatusCode::OK);
+        assert_eq!(detail.json::<Value>().await.unwrap()["status"], "done");
+        shutdown(gateway, owner).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ticket_t_40_lan_job_socket_cap_rebinding_and_revocation_fail_before_subscribe() {
+        let (mut gateway, owner, _root) = desktop().await;
+        let local = gateway.origin().to_owned();
+        let (_, owner_cookies) = owner_session(&mut gateway).await;
+        gateway.set_max_ws_per_ip(2).unwrap();
+        let address = gateway.lan_control().enable(LAN).await.unwrap().address;
+        let lan = format!("http://{}", address.unwrap());
+        let port = address.unwrap().port();
+        let tablet = sign_in(&lan).await;
+        let (client, _worker) = jobs(&owner);
+        let job = enqueue(&client, &tablet, "t40-cap");
+        let path = format!("/ws/jobs/{job}");
+
+        // Rebinding, spoofed and cross-site upgrades answer before upgrade.
+        let rebound = format!("attacker.example:{port}");
+        let rebound_origin = format!("http://{rebound}");
+        let named = format!("localhost:{port}");
+        let named_origin = format!("http://{named}");
+        let cookie = ("cookie", tablet.as_str());
+        for (replace, expected) in [
+            (vec![("origin", "http://attacker.example")], " 403 "),
+            (vec![("origin", "")], " 403 "),
+            (
+                vec![("host", &rebound), ("origin", &rebound_origin)],
+                " 403 ",
+            ),
+            (vec![("host", &named), ("origin", &named_origin)], " 403 "),
+            (vec![("forwarded", "for=192.0.2.9;proto=https")], " 403 "),
+            (vec![("x-forwarded-for", "192.0.2.9")], " 403 "),
+            (vec![("x-forwarded-host", &rebound)], " 403 "),
+            (vec![("x-forwarded-proto", "https")], " 403 "),
+            (vec![("sec-fetch-site", "cross-site")], " 403 "),
+            (vec![], " 401 "),
+            (vec![("cookie", "pp_session=forged")], " 401 "),
+        ] {
+            let mut headers = replace.clone();
+            if !headers.iter().any(|(name, _)| *name == "cookie") && !replace.is_empty() {
+                headers.push(cookie);
+            }
+            let (status, _) = upgrade(&lan, &path, &headers).await;
+            assert!(status.contains(expected), "{replace:?}: {status}");
+        }
+
+        // Two sockets fill the address's places; the third gets 429.
+        let (_, first) = open(&lan, &job, &tablet).await;
+        let (_, mut second) = open(&lan, &job, &tablet).await;
+        let (status, _) = upgrade(&lan, &path, &[cookie]).await;
+        assert!(status.contains(" 429 "), "{status}");
+        drop(first);
+        let mut third = open_when_free(&lan, &job, &tablet).await;
+
+        // Sign-out over LAN closes the tablet's sockets 1008, frees their
+        // places, and its cookie is refused before upgrade.
+        let out = send(&lan, "POST", "/auth/logout", Some(&tablet), None).await;
+        assert_eq!(out.status(), StatusCode::OK);
+        for socket in [&mut second, &mut third] {
+            let mut closed = None;
+            while let Some(next) = frame(socket, WAIT).await {
+                if let Frame::Close(code) = next {
+                    closed = Some(code);
+                    break;
+                }
+            }
+            assert_eq!(closed, Some(1008));
+        }
+        drop((second, third));
+        let (status, _) = upgrade(&lan, &path, &[cookie]).await;
+        assert!(status.contains(" 401 "), "signed out: {status}");
+
+        // A paired device reads the same job until Settings -> Devices
+        // revokes it.
+        let created = send(
+            &local,
+            "POST",
+            "/auth/pairing-codes",
+            Some(&owner_cookies),
+            None,
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let code = created.json::<Value>().await.unwrap()["code"].clone();
+        let body = json!({"code": code, "device_name": "Tablet"});
+        let paired = send(&lan, "POST", "/auth/pairing-codes/redeem", None, Some(body)).await;
+        assert_eq!(paired.status(), StatusCode::OK);
+        let device = account(&paired);
+        let id = paired.json::<Value>().await.unwrap()["device"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut socket = open_when_free(&lan, &job, &device).await;
+        let revoke = format!("/settings/devices/{id}");
+        let revoked = send(&local, "DELETE", &revoke, Some(&owner_cookies), None).await;
+        assert_eq!(revoked.status(), StatusCode::OK);
+        let mut closed = None;
+        while let Some(next) = frame(&mut socket, WAIT).await {
+            if let Frame::Close(code) = next {
+                closed = Some(code);
+                break;
+            }
+        }
+        assert_eq!(closed, Some(1008), "revoked device socket");
+        drop(socket);
+        let (status, _) = upgrade(&lan, &path, &[("cookie", device.as_str())]).await;
+        assert!(status.contains(" 401 "), "revoked device: {status}");
         shutdown(gateway, owner).await;
     }
 }

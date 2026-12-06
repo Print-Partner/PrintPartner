@@ -225,7 +225,16 @@ fn ticket_t_45_handoff_blocks_shells_non_allowlisted_and_outside_root() {
 #[test]
 fn ticket_t_45_handoff_rejects_argument_injection_and_print_flags() {
     let (tmp, apps, s) = env();
-    let bin = exe(&apps, "OrcaSlicer", "#!/bin/sh\nexit 99\n", 0o750);
+    let bin = exe(
+        &apps,
+        if cfg!(windows) {
+            "OrcaSlicer.exe"
+        } else {
+            "OrcaSlicer"
+        },
+        "#!/bin/sh\nexit 99\n",
+        0o750,
+    );
     let p = Plate::new("args");
     let r = p.req("orca", 5, 6, 1);
     let chk = |arg: &str, want: E| {

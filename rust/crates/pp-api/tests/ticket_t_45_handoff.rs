@@ -6,8 +6,11 @@ mod accepted_plate;
 mod loopback;
 
 use accepted_plate::{data_dir, initialize_fixture};
-use axum::http::{Request, StatusCode, header, request::Builder};
-use axum::{Extension, Router, body::to_bytes};
+#[cfg(unix)]
+use axum::body::to_bytes;
+#[cfg(unix)]
+use axum::http::{Request, header, request::Builder};
+use axum::{Extension, Router, http::StatusCode};
 use pp_api::accepted::AcceptedHttpConfig;
 use pp_api::exports::{exports_router, exports_router_with_slicer};
 use pp_api::{NetworkAdmission, plates::plates_router};
@@ -20,8 +23,10 @@ use pp_services::native_slicers::{
 };
 use pp_storage::{Limits, WriterOwner, auth};
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::io::{Cursor, Read};
 use std::{fs, path::Path, path::PathBuf, sync::Arc};
+#[cfg(unix)]
 use zip::ZipArchive;
 
 const COOKIE: &str = "pp_session=read-fixture-secret";
@@ -158,12 +163,14 @@ async fn post_h(r: &Router, rev: u64, ord: u32, inst: &str) -> (StatusCode, Valu
     loopback::send(r, "POST", HANDOFF, Some(&b.to_string()), Some(COOKIE)).await
 }
 
+#[cfg(unix)]
 async fn err(r: &Router, q: (u64, u32, &str), st: u16, code: &str) {
     let (got, body) = post_h(r, q.0, q.1, q.2).await;
     assert_eq!(got.as_u16(), st);
     assert_eq!(body["code"], code);
 }
 
+#[cfg(unix)]
 async fn nostore(r: &Router, req: Builder, body: Vec<u8>) -> Value {
     let resp = loopback::respond(r, req, body).await;
     assert_eq!(resp.status(), StatusCode::OK);

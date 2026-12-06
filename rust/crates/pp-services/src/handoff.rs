@@ -760,7 +760,10 @@ fn is_bad_ft(m: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        return (m.file_attributes() & 0x0400) != 0;
+        (m.file_attributes() & 0x0400) != 0
     }
-    false
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }

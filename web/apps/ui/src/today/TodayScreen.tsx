@@ -4,7 +4,7 @@ import type {
   VerifyBatchReceipt,
 } from "@print-partner/rust-client";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { CoreError } from "../core/client";
 import { useModule } from "../core/modules";
@@ -563,7 +563,7 @@ function RankedTasks({
  * each confirms with one verify-batch request and an Undo. With printer links down the
  * same confirm is the manual checkoff, and prints a down printer was watching stay listed.
  */
-export function TodayScreen() {
+export function TodayScreen({ firstRunPrompt = null }: { firstRunPrompt?: ReactNode } = {}) {
   const connection = useConnection();
   const farm = useModule("farm");
   const results = useQuery(checkoffQuery);
@@ -601,6 +601,11 @@ export function TodayScreen() {
           (r) => r.state === "watching" && linkNote(r.printer_id) !== null,
         );
         const top = tasks.data?.tasks[0];
+        const showFirstRunPrompt =
+          results.isSuccess &&
+          beds.length === 0 &&
+          tasks.data !== undefined &&
+          tasks.data.tasks.length === 0;
         return (
           <>
             {tasks.data?.disk_notice ? (
@@ -609,6 +614,7 @@ export function TodayScreen() {
               </p>
             ) : null}
             <CheckoffStatus checkoff={checkoff} />
+            {showFirstRunPrompt && firstRunPrompt}
             {beds.length > 0 ? (
               <ClearBeds
                 beds={beds}

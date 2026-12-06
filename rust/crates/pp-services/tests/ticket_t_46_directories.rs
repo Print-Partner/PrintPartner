@@ -191,7 +191,7 @@ fn ticket_t_46_directories_native_layouts_populate_slicer_env_and_watch_roots() 
         ("PP_EXCHANGE_DIR", &p.join("ex")),
         ("PP_COMPOSE_FILE", &p.join("c.yml")),
     ]);
-    port.docker_socket = Some("/run/docker.sock".into());
+    port.docker_socket = Some(s(&p.join("docker.sock")));
     port.extra_portable.insert("PP_CUSTOM".into(), "on".into());
     let (so, sp, sm) = (s(&d_orca), s(&d_prusa), s(&m_home));
     let list = [
@@ -301,9 +301,10 @@ fn ticket_t_46_directories_reconfigure_cancels_old_subscriptions_and_preserves_p
             .all(|ev| ev.generation() >= 2 && ev.path().is_none_or(|ep| !ep.starts_with(&orca_a)))
     );
 
-    let bad_cfg = w
-        .settings()
-        .with_slicer_dir(ProfileSlicer::Orca, Some("/tmp/../escape".into()));
+    let bad_cfg = w.settings().with_slicer_dir(
+        ProfileSlicer::Orca,
+        Some(s(&orca_a.join("..").join("escape"))),
+    );
     bad(w.reconfigure(bad_cfg), F::ParentTraversal);
     assert_eq!((w.generation(), w.is_running()), (2, true));
 
@@ -349,6 +350,7 @@ fn ticket_t_46_directories_corrupt_files_and_unsafe_paths_fail_cleanly() {
     w.stop();
 
     let too_long = format!("/{}", "a".repeat(MAX_PATH_BYTES));
+    let parent_escape = s(&p.join("a").join("..").join("x"));
     let checks = [
         ("", F::Empty),
         ("  ", F::Empty),
@@ -356,7 +358,7 @@ fn ticket_t_46_directories_corrupt_files_and_unsafe_paths_fail_cleanly() {
         ("/tmp/a\0b", F::ControlCharacter),
         ("/tmp/a\nb", F::ControlCharacter),
         ("rel/dir", F::NotAbsolute),
-        ("/tmp/../x", F::ParentTraversal),
+        (parent_escape.as_str(), F::ParentTraversal),
     ];
     for (raw, reason) in checks {
         bad(

@@ -11,6 +11,8 @@ pub mod discovery;
 pub mod exports;
 pub mod guide;
 #[cfg(feature = "desktop_rebuild")]
+pub mod handoff;
+#[cfg(feature = "desktop_rebuild")]
 pub mod kit;
 pub mod mcp_domain;
 pub mod native_slicers;

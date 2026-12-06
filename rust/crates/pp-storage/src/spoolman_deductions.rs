@@ -870,21 +870,14 @@ impl SpoolmanDeductionsClient {
             return Err(DeductionError::GramsBeforeNotFinite);
         }
         let policy = self.policy;
-        let secret_store = Arc::clone(&self.shared.secret_store);
+        let ss = Arc::clone(&self.shared.secret_store);
         self.shared.write(
             "spoolman_deductions.claim_for_send",
             cancelled,
             wait,
             move |tx, _| {
-                let installation = runtime_installation(tx, policy)?;
-                claim_for_module(
-                    tx,
-                    &secret_store,
-                    installation.id(),
-                    id,
-                    admitted.as_ref(),
-                    grams_before,
-                )
+                let inst = runtime_installation(tx, policy)?;
+                claim_for_module(tx, &ss, inst.id(), id, admitted.as_ref(), grams_before)
             },
         )?
     }
@@ -916,7 +909,7 @@ impl SpoolmanDeductionsClient {
 #[cfg(feature = "desktop_rebuild")]
 fn next_pending(
     tx: &Transaction<'_>,
-    secret_store: &crate::secret_store::SecretStore,
+    ss: &crate::secret_store::SecretStore,
     tenant: &str,
 ) -> Result<SendWork, DeductionError> {
     let pending = {
@@ -942,17 +935,7 @@ fn next_pending(
             return Err(DeductionError::StoredRowInvalid { id });
         }
         match module_on(tx, tenant, profile)? {
-            Some(true) => {
-                return ready(
-                    tx,
-                    secret_store,
-                    tenant,
-                    id,
-                    spool_id,
-                    grams,
-                    &integration_id,
-                );
-            }
+            Some(true) => return ready(tx, ss, tenant, id, spool_id, grams, &integration_id),
             Some(false) | None => held = true,
         }
     }
@@ -986,7 +969,7 @@ fn ready(
 #[cfg(feature = "desktop_rebuild")]
 fn claim_for_module(
     tx: &Transaction<'_>,
-    secret_store: &crate::secret_store::SecretStore,
+    ss: &crate::secret_store::SecretStore,
     tenant: &str,
     id: i64,
     admitted: Option<&SpoolmanIntegration>,
@@ -1019,13 +1002,9 @@ fn claim_for_module(
         let Some(integration_id) = integration_id else {
             return Err(DeductionError::StoredRowInvalid { id });
         };
-        let current = crate::read_model::stock::spoolman_integration(
-            tx,
-            secret_store,
-            tenant,
-            &integration_id,
-        )
-        .map_err(WriterFailure::from)?;
+        let current =
+            crate::read_model::stock::spoolman_integration(tx, ss, tenant, &integration_id)
+                .map_err(WriterFailure::from)?;
         if current.as_ref() != Some(admitted) {
             return Ok(ModuleClaim::Changed);
         }

@@ -192,7 +192,7 @@ impl PrinterSetupClient {
         wait: Duration,
     ) -> Result<IntegrationSummary, PrinterSetupError> {
         let policy = self.policy;
-        let secret_store = Arc::clone(&self.shared.secret_store);
+        let ss = Arc::clone(&self.shared.secret_store);
         let name = "printer_setup.create_integration";
         self.shared.write(name, cancelled, wait, move |tx, _| {
             let installation = authorize(tx, &credential, policy)?;
@@ -208,15 +208,10 @@ impl PrinterSetupClient {
             let (api_key, password) = (api_slot.take(), pw_slot.take());
             entries.push(Entry::Host(row));
             save(tx, &installation, &entries)?;
-            for (field, secret) in [("api_key", api_key), ("password", password)] {
-                if let Some(secret) = secret {
-                    secret_store
-                        .write_integration_secret(
-                            installation.id(),
-                            &summary.id,
-                            field,
-                            Some(secret.expose()),
-                        )
+            for (f, sec) in [("api_key", api_key), ("password", password)] {
+                if let Some(s) = sec {
+                    let t = installation.id();
+                    ss.write_integration_secret(t, &summary.id, f, Some(s.expose()))
                         .map_err(WriterFailure::Internal)?;
                 }
             }
@@ -260,7 +255,8 @@ impl PrinterSetupClient {
             let mut summary = row.summary();
             save(tx, &installation, &entries)?;
             let patches = [("api_key", ks, in_k, ilk), ("password", ps, in_p, ilp)];
-            let (hk, hp) = sync_patch_secrets(&secret_store, tenant, &id, patches, uc, up)?;
+            let (hk, hp) = sync_patch_secrets(&secret_store, tenant, &id, patches, uc, up)
+                .map_err(WriterFailure::Internal)?;
             (summary.has_api_key, summary.has_password) = (hk, hp);
             Ok(summary)
         })?
@@ -372,7 +368,7 @@ fn sync_patch_secrets(
     patches: [(&str, Option<bool>, bool, Option<Secret>); 2],
     base_url_changed: bool,
     url_payload: Option<String>,
-) -> Result<(bool, bool), WriterFailure> {
+) -> anyhow::Result<(bool, bool)> {
     let mut flags = [false, false];
     for (idx, (field, patch_set, in_store, inline)) in patches.into_iter().enumerate() {
         let (has, write) = match (patch_set, inline) {
@@ -382,27 +378,17 @@ fn sync_patch_secrets(
             (None, _) => (in_store, None),
         };
         if let Some(next) = write {
-            let val = next.as_ref().map(Secret::expose);
-            store
-                .write_integration_secret(tenant, id, field, val)
-                .map_err(WriterFailure::Internal)?;
+            store.write_integration_secret(tenant, id, field, next.as_ref().map(Secret::expose))?;
         }
         flags[idx] = has;
     }
     let url_key = integration_url_secret_key(id, &["base_url"]);
     if base_url_changed {
-        store
-            .delete(tenant, &url_key)
-            .map_err(WriterFailure::Internal)?;
+        store.delete(tenant, &url_key)?;
     } else if let Some(payload) = url_payload
-        && store
-            .get(tenant, &url_key)
-            .map_err(WriterFailure::Internal)?
-            .is_none()
+        && store.get(tenant, &url_key)?.is_none()
     {
-        store
-            .set(tenant, &url_key, &payload)
-            .map_err(WriterFailure::Internal)?;
+        store.set(tenant, &url_key, &payload)?;
     }
     Ok((flags[0], flags[1]))
 }

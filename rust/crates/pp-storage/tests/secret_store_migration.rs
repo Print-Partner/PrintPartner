@@ -399,17 +399,8 @@ fn sec(owner: &WriterOwner, key: &str) -> Option<String> {
     owner.secret_store().get("default", key).unwrap()
 }
 
-#[test]
-fn slice2b_migrates_all_integrations_and_webhook_secrets_idempotently() {
-    let (_install, root) = marked_install();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let owner = open_marked(&root);
-    let _ = auth(&owner, true, &cancel);
-    let _ = owner.spoolman_deductions(POLICY).unwrap();
-    owner.shutdown().unwrap();
-
+fn seed_slice2b(root: &Path, hook: &str) -> Connection {
     let ts = "2026-01-01T00:00:00.000Z";
-    let hook = "https://discord.com/api/webhooks/778/2B_HOOK";
     let ints = json!([
         {"id": "moon-1", "type": "moonraker", "name": "V", "created_at": ts, "updated_at": ts, "config": {"base_url": "http://moon.invalid:7125", "enabled": true, "api_key": "2B_MOON"}},
         {"id": "spool-1", "type": "spoolman", "name": "S", "created_at": ts, "updated_at": ts, "config": {"base_url": "http://spool.invalid:7912", "enabled": true, "apiKey": "2B_SPOOL"}},
@@ -427,7 +418,7 @@ fn slice2b_migrates_all_integrations_and_webhook_secrets_idempotently() {
         ("default", "default_spoolman_integration_id", "spool-1"),
         ("default", "feature_toggles", "{\"spoolman\":true}"),
     ];
-    seed_app_settings(&root, &settings);
+    seed_app_settings(root, &settings);
     let db = Connection::open(root.join(archive::DATABASE_FILE)).unwrap();
     let sql = format!(
         "INSERT INTO notification_webhooks(id,tenant_id,url,events_json,secret,enabled,created_at,updated_at) VALUES \
@@ -439,6 +430,20 @@ fn slice2b_migrates_all_integrations_and_webhook_secrets_idempotently() {
          VALUES(10,'default','b1','link-1',1,'pending',1,'spool-1',42,12.5,'measured','{ts}','{ts}');"
     );
     db.execute_batch(&sql).unwrap();
+    db
+}
+
+#[test]
+fn slice2b_migrates_all_integrations_and_webhook_secrets_idempotently() {
+    let (_install, root) = marked_install();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let owner = open_marked(&root);
+    let _ = auth(&owner, true, &cancel);
+    let _ = owner.spoolman_deductions(POLICY).unwrap();
+    owner.shutdown().unwrap();
+
+    let hook = "https://discord.com/api/webhooks/778/2B_HOOK";
+    let db = seed_slice2b(&root, hook);
 
     let owner = open_marked(&root);
     assert!(!root.join(SECRETS_DIR).exists());
@@ -479,73 +484,62 @@ fn slice2b_migrates_all_integrations_and_webhook_secrets_idempotently() {
     let row = |id: &str| listed.iter().find(|i| i.id == id).unwrap();
     assert!(row("moon-1").has_api_key && !row("moon-1").has_password);
     assert!(row("spool-1").has_api_key && row("prusa-1").has_password);
-    assert_eq!(
-        row("legacy-1").base_url.as_deref(),
-        Some("http://192.168.1.5:7125/")
-    );
+    let leg_url = row("legacy-1").base_url.as_deref();
+    assert_eq!(leg_url, Some("http://192.168.1.5:7125/"));
     let cl = owner.client();
     let w = printer_hosts::read(&cl, WAIT).unwrap().unwrap();
     let bc = printer_hosts::integration_config(&cl, WAIT, "bambu-1")
         .unwrap()
         .unwrap();
-    let (mk, pk) = (
-        w.moonraker
-            .iter()
-            .find(|h| h.id == "moon-1")
-            .unwrap()
-            .api_key
-            .as_deref(),
-        w.prusalink[0].password.as_deref(),
-    );
-    assert!(mk == Some("2B_MOON") && pk == Some("2B_PRUSA"));
+    let m1 = w.moonraker.iter().find(|h| h.id == "moon-1").unwrap();
+    let p_pw = w.prusalink[0].password.as_deref();
+    assert!(m1.api_key.as_deref() == Some("2B_MOON") && p_pw == Some("2B_PRUSA"));
     assert!(bc["access_code"] == "2B_BAMBU" && w.bambu[0].config["access_code"] == "2B_BAMBU");
 
     let c = || cred(&sess);
-    let sw = owner
-        .spoolman_deductions(POLICY)
-        .unwrap()
-        .next_send(&cancel, WAIT)
-        .unwrap();
+    let sd = owner.spoolman_deductions(POLICY).unwrap();
+    let sw = sd.next_send(&cancel, WAIT).unwrap();
     let ok_sw = matches!(sw, SendWork::Ready { integration: s, .. } if s.api_key.as_deref() == Some("2B_SPOOL"));
     let fil = owner.filaments_with_policy(POLICY).unwrap();
-    let fo = fil
-        .submit(c(), FilamentRequest::Catalog(Default::default()), WAIT)
-        .unwrap();
-    let ok_fo = matches!(fo, FilamentOutcome::Catalog { integration: Some(v), .. } if v["config"]["api_key"] == "2B_SPOOL");
+    let fo = fil.submit(c(), FilamentRequest::Catalog(Default::default()), WAIT);
+    let ok_fo = matches!(fo.unwrap(), FilamentOutcome::Catalog { integration: Some(v), .. } if v["config"]["api_key"] == "2B_SPOOL");
     assert!(ok_sw && ok_fo);
 
+    assert_slice2b_webhooks(&owner, &sess, &cancel);
+    owner.shutdown().unwrap();
+}
+
+fn assert_slice2b_webhooks(owner: &WriterOwner, sess: &str, cancel: &Arc<AtomicBool>) {
     let notif = owner.notifications(POLICY).unwrap();
-    let (ev, ty, py) = ("e2b".into(), "job.done".into(), "{}".into());
-    notif
-        .set_settings(
-            c(),
-            NotificationSettings {
-                enabled: true,
-                allow_private_targets: true,
-            },
-            &cancel,
+    let ns = NotificationSettings {
+        enabled: true,
+        allow_private_targets: true,
+    };
+    notif.set_settings(cred(sess), ns, cancel, WAIT).unwrap();
+    let hooks = notif.list_webhooks(cred(sess), cancel, WAIT).unwrap();
+    assert_eq!(hooks.len(), 3);
+    assert!(hooks.iter().all(|h| h.has_secret == (h.id == "wh-1")));
+    let enq = notif
+        .enqueue_event(
+            cred(sess),
+            "e2b".into(),
+            "job.done".into(),
+            "{}".into(),
+            cancel,
             WAIT,
         )
         .unwrap();
-    let hooks = notif.list_webhooks(c(), &cancel, WAIT).unwrap();
-    assert!(hooks.len() == 3 && hooks.iter().all(|h| h.has_secret == (h.id == "wh-1")));
-    let enq = notif.enqueue_event(c(), ev, ty, py, &cancel, WAIT).unwrap();
     assert!(matches!(enq, EnqueueResult::Enqueued { created } if created >= 4));
-    let mut got = Vec::new();
-    while let Some(d) = notif.claim_next_pending(&cancel, WAIT).unwrap() {
-        got.push(d.target);
+    let (mut has_wh, mut has_ha) = (false, false);
+    use ClaimedTarget::{HomeAssistant as Ha, Webhook as Wh};
+    while let Some(d) = notif.claim_next_pending(cancel, WAIT).unwrap() {
+        has_wh |= matches!(&d.target, Wh { secret: Some(x), .. } if x.expose() == "2B_WH");
+        has_ha |= matches!(&d.target, Ha { webhook_id: w, .. } if w == "pp_kept_wh");
         notif
-            .finish_delivery(d.id, DeliveryEnd::Delivered, &cancel, WAIT)
+            .finish_delivery(d.id, DeliveryEnd::Delivered, cancel, WAIT)
             .unwrap();
     }
-    let has_wh = got.iter().any(
-        |t| matches!(t, ClaimedTarget::Webhook { secret: Some(s), .. } if s.expose() == "2B_WH"),
-    );
-    let has_ha = got.iter().any(
-        |t| matches!(t, ClaimedTarget::HomeAssistant { webhook_id: w, .. } if w == "pp_kept_wh"),
-    );
     assert!(has_wh && has_ha);
-    owner.shutdown().unwrap();
 }
 
 #[test]
@@ -557,15 +551,14 @@ fn slice2b_crud_backup_and_restore_preserve_local_secrets_without_overwrite() {
     let sess = auth(&owner, true, &cancel);
     let c = || cred(&sess);
     let setup = owner.printer_setup(POLICY).unwrap();
-    let add = |k, u: &str, a: Option<&str>, p: Option<&str>| {
-        let s = |v: &str| Secret::new(v.into());
-        let u_name = p.map(|_| "m".into());
+    let s = |v: &str| Secret::new(v.into());
+    let add = |kind, u: &str, a: Option<&str>, p: Option<&str>| {
         let r = NewIntegration {
-            kind: k,
+            kind,
             name: "H".into(),
             base_url: u.into(),
             enabled: true,
-            username: u_name,
+            username: p.map(|_| "m".into()),
             api_key: a.map(s),
             password: p.map(s),
         };
@@ -574,41 +567,41 @@ fn slice2b_crud_backup_and_restore_preserve_local_secrets_without_overwrite() {
     let moon = add(Moonraker, "http://m.invalid:7125", Some("LOC_MOON_1"), None);
     let prusa = add(Prusalink, "http://p.invalid", None, Some("BK_PRUSA_PW"));
     let notif = owner.notifications(POLICY).unwrap();
-    let hook = |u: &str, s: &str| {
-        let sec_val = Some(Secret::new(s.into()));
-        let r = NewWebhook {
+    let hook = |u: &str, k: &str| {
+        let w = NewWebhook {
             url: u.into(),
             events: vec!["job.done".into()],
-            secret: sec_val,
+            secret: Some(s(k)),
         };
-        notif.create_webhook(c(), r, &cancel, WAIT).unwrap()
+        notif.create_webhook(c(), w, &cancel, WAIT).unwrap()
     };
     let wh = hook("https://h.invalid/live", "LOC_WH_1");
     assert!(moon.has_api_key && prusa.has_password && wh.has_secret);
     assert_no_sqlite_secrets(&root, &["LOC_MOON_1", "BK_PRUSA_PW", "LOC_WH_1"]);
     let tmp = hook("https://h.invalid/tmp", "TMP_WH");
-    let tk = format!("notification_webhook:{}:secret", tmp.id);
-    notif.delete_webhook(c(), tmp.id, &cancel, WAIT).unwrap();
-    assert_eq!(sec(&owner, &tk), None);
+    notif
+        .delete_webhook(c(), tmp.id.clone(), &cancel, WAIT)
+        .unwrap();
+    assert_eq!(
+        sec(&owner, &format!("notification_webhook:{}:secret", tmp.id)),
+        None
+    );
 
     let inst = owner.installation().unwrap();
     let bk = inst.export_backup("3.9.0").unwrap();
     let bytes = std::fs::read(&bk.path).unwrap();
     let mut tar = Vec::new();
-    GzDecoder::new(bytes.as_slice())
-        .read_to_end(&mut tar)
-        .unwrap();
-    for s in ["LOC_MOON_1", "BK_PRUSA_PW", "LOC_WH_1"] {
-        assert!(!tar.windows(s.len()).any(|w| w == s.as_bytes()));
+    GzDecoder::new(&bytes[..]).read_to_end(&mut tar).unwrap();
+    for k in ["LOC_MOON_1", "BK_PRUSA_PW", "LOC_WH_1"] {
+        assert!(!tar.windows(k.len()).any(|w| w == k.as_bytes()));
     }
     drop(bk);
-    let key = Some(Some(Secret::new("NEW_MOON_2".into())));
-    let patch = IntegrationPatch {
-        api_key: key,
+    let p = IntegrationPatch {
+        api_key: Some(Some(s("NEW_MOON_2"))),
         ..Default::default()
     };
     setup
-        .update_integration(c(), moon.id.clone(), patch, &cancel, WAIT)
+        .update_integration(c(), moon.id.clone(), p, &cancel, WAIT)
         .unwrap();
     let mk = format!("integration:{}:api_key", moon.id);
     let pk = format!("integration:{}:password", prusa.id);
@@ -635,13 +628,11 @@ fn slice2b_crud_backup_and_restore_preserve_local_secrets_without_overwrite() {
     owner.secret_store().set("default", &pk, "KEEP_PW").unwrap();
     owner.shutdown().unwrap();
     let cfg = json!({"base_url": "http://p.invalid", "enabled": true, "username": "m", "password": "STALE_PW"});
-    let stale =
-        json!([{"id": prusa.id, "type": "prusalink", "name": "H", "config": cfg}]).to_string();
+    let stale = json!([{"id": prusa.id, "type": "prusalink", "name": "H", "config": cfg}]);
     let q = "UPDATE app_settings SET value=?1 WHERE tenant_id='default' AND key='integrations'";
-    Connection::open(root.join(archive::DATABASE_FILE))
-        .unwrap()
-        .execute(q, [stale])
-        .unwrap();
+    let db = Connection::open(root.join(archive::DATABASE_FILE)).unwrap();
+    db.execute(q, [stale.to_string()]).unwrap();
+    drop(db);
     let owner = open_marked(&root);
     let r = report_tuple(owner.migrate_stored_secrets().unwrap());
     assert_eq!(r, (0, 1, 0));

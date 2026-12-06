@@ -353,10 +353,10 @@ impl NotificationsClient {
         w: Duration,
     ) -> Result<Option<String>, NotificationStorageError> {
         let policy = self.policy;
-        let ss = self.secret_store.clone();
+        let secret_store = self.secret_store.clone();
         self.readers
             .read("notifications.discord_url", c, w, move |tx| {
-                read_discord_url(tx, &ss, authorize(tx, &cred, policy)?.id())
+                read_discord_url(tx, &secret_store, authorize(tx, &cred, policy)?.id())
             })?
     }
 

@@ -60,6 +60,22 @@ Checks:
 
 - `cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(ticket_t_39)'` runs [`pp-gateway/tests/ticket_t_39.rs`](../rust/crates/pp-gateway/tests/ticket_t_39.rs) (gate, admission matrix, LAN sign-out) and `pp-core`'s `network::ticket_t_39_tests` (stored readiness, sign-in and pairing over LAN, HTTP and `/ws/printers`, revocation within 2 seconds, MCP keys).
 
+## LAN WebSocket and rebinding (GRE-376)
+
+Code: [`pp-gateway/src/ws_limit.rs`](../rust/crates/pp-gateway/src/ws_limit.rs), `handle` and `serve_connection` in [`pp-gateway/src/lib.rs`](../rust/crates/pp-gateway/src/lib.rs).
+
+- **Per-IP WebSocket cap.** A network peer, on the runtime LAN listener or an explicit `PP_LISTEN_ADDR` listener, holds at most `DEFAULT_MAX_WS_PER_IP` (8) upgraded WebSockets at once. The key is the TCP peer address the gateway accepted (`ConnectInfo`), with IPv4-mapped IPv6 folded into IPv4. `Forwarded` and `X-Forwarded-*` never change it; they are refused anyway. The next upgrade gets `429 Too Many Requests` before any product route runs, so `/ws/jobs/{id}` never calls `subscribe` for it. Desktop loopback upgrades are counted but never refused, because the loopback peer is the desktop itself.
+- **Order.** Host, Origin, forwarded headers, `Sec-Fetch-Site` and the LAN credential check run first, so a rebinding (`Host: attacker.example:<port>` or `localhost:<port>`), foreign or missing `Origin`, spoofed or cross-site upgrade fails `400`, `401` or `403` without taking a place. The cap check runs last, just before dispatch.
+- **Place lifetime.** A `101` response's permit moves into the connection's transport, which hyper hands to the WebSocket handler. The place comes back when that handler drops the socket: a close frame, a dropped TCP connection, a server close such as `1008` after revocation, or `1000` after a terminal job snapshot. Any other answer to an upgrade (`401`, `403`, `404`, `503`) frees the place at once. `Gateway::respond` callers own the transport, so the permit lives as long as they keep the `101` response.
+- **`/__runtime`.** `gateway.active_upgrades` reports live permits, loopback included: `0` when idle.
+- **Tuning.** `Gateway::set_max_ws_per_ip(cap)` accepts 1 through 8; tests lower the cap with it. Nothing raises it.
+- **`/ws/jobs/{id}` over LAN.** A signed-in or paired tablet gets the job's current public snapshot on each connect. A tablet that disconnects while the job moves gets the fresh state when it reconnects. A job that ended (`done`, `error`, `cancelled`) is retained: each reconnect sends that terminal snapshot, then closes `1000`.
+- **Revocation.** `POST /auth/logout` over LAN and `DELETE /settings/devices/{id}` close that session's job sockets with `1008` and free their places. The revoked cookie then gets `401` before upgrade, and `subscribe` is never called.
+
+Checks:
+
+- `cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(ticket_t_40)'` runs [`pp-gateway/tests/ticket_t_40.rs`](../rust/crates/pp-gateway/tests/ticket_t_40.rs) (cap, per-address budgets, place release, refused upgrades, rebinding and spoofing matrix on the explicit and LAN listeners, loopback counting; gate-free), the `ws_limit` unit tests, and `pp-core`'s `network::ticket_t_40_tests` (LAN `/ws/jobs/{id}` reconnect and terminal retention, the cap, rebinding fixtures, and sign-out and device revocation over real storage).
+
 ## Inbound guard contract (GRE-454)
 
 All Rust-only HTTP, WebSocket, and MCP endpoints are admitted by [`pp-gateway`](../rust/crates/pp-gateway/src/lib.rs) (with [`rust_only`](../rust/crates/pp-gateway/src/rust_only.rs) and [`pp_net::inbound`](../rust/crates/pp-net/src/inbound.rs)) in front of [`pp-api`](../rust/crates/pp-api/src/loopback.rs) guards:

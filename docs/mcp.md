@@ -11,6 +11,24 @@ Print Partner exposes product operations to AI assistants over the Model Context
 - Read tools return current data. Write tools stage a proposal; they do not change the Build, Plan, or Checkoff until the client calls `confirm_apply`.
 - Rust keeps existing tool names. The Plan history reads below use explicit Plan IDs.
 
+## Check proposal arguments
+
+Rust checks every `propose_*` call against the input schema `tools/list` shows, before the tool reads storage or stages anything (GRE-476). The schemas are stricter than Node's: each object refuses keys it does not declare (`additionalProperties: false`), and item shapes and enums list what the Rust handler accepts. For example, `propose_edit_plan_draft_parts` takes `quantity_override`, not `quantity`, and a Build Source role is `structural_base`, `overlay`, `addon` or `evidence`, never `base`. A Library Source's own `role` is still free text.
+
+A refused call stages nothing and answers with `isError`:
+
+```json
+{ "ok": false, "code": "invalid_proposal_arguments", "tool": "propose_edit_plan_draft_parts",
+  "error": "Invalid propose_edit_plan_draft_parts arguments: Unknown key \"quantity\" in Part edit at parts[0]; …",
+  "field_errors": [{ "path": "parts[0].quantity", "code": "unknown_key", "message": "…" }] }
+```
+
+`field_errors` lists every problem. `path` is `$` for the arguments object, then `field`, `field[0]` and `field[0].key`. `code` is `invalid_type`, `required`, `unknown_key`, `invalid_enum`, `too_short`, `too_small`, `too_large`, `duplicate_item` or `no_match`. A schema-valid call can still be refused by the tool with its own `code`.
+
+- `catalog.json` stays byte-identical to Node's export. The stricter schemas live in `rust/crates/pp-services/src/mcp_domain/proposal_schemas.json`, and the parity test checks that each one keeps Node's declared properties and required keys.
+- `propose_source_mapping` also takes `source_id`, and requires only `category`: the handler resolves `source_id` or `source_name` and refuses a call with neither.
+- `propose_update_build_brief` keeps Node's schema until the planning tests in PR #2089 can change. Rust still checks its types and required keys at propose, and checks its rows at confirm.
+
 ## Discover public web evidence
 
 Set `PP_ASSISTANT_WEB_DISCOVERY=1` on the Rust runtime and restart to enable `fetch_web_page`. Set `SEARCH_PROVIDER=brave` and `SEARCH_API_KEY` (or `BRAVE_API_KEY`) as well to enable `web_search`. Rust has no implicit search fallback. Tools that are off are not listed, and calling them by name returns `disabled`.

@@ -439,11 +439,21 @@ async fn verify_batch_mcp_undo_conflicts_and_lookups_write_nothing() {
     assert!(is_error);
     assert_eq!(unknown["error"], UNKNOWN_ACTION);
 
+    // The input schema refuses an unknown result before anything is
+    // proposed (GRE-476).
+    let (maybe, is_error) = mcp
+        .call(
+            "propose_verify_printer_checkoff",
+            json!({ "link_id": "link-verify", "decisions": [{ "part_id": 3, "unit_index": 0, "result": "maybe" }] }),
+        )
+        .await;
+    assert!(is_error, "{maybe}");
+    assert_eq!(maybe["code"], "invalid_proposal_arguments");
     // A refused burst writes nothing and stays pending for a retry.
     let refused = mcp
         .propose(
             "link-verify",
-            json!([{ "part_id": 3, "unit_index": 0, "result": "maybe" }]),
+            json!([{ "part_id": 3, "unit_index": 0, "result": "rejected", "reason": "not-a-reason" }]),
         )
         .await;
     let (answer, is_error) = mcp.confirm(&refused).await;

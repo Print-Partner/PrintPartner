@@ -1,6 +1,7 @@
 //! HTTP integration tests for the five recipe-edit and planning MCP tools (`GRE-2085`).
 
 use super::create_build::{confirm, database, execute, json_call, pending};
+use super::proposal_validation::INVALID_ARGUMENTS;
 use super::reads::session;
 use super::*;
 
@@ -124,12 +125,18 @@ async fn recipe_edits_tools_listed_and_require_auth() {
 async fn resolve_differences_and_checklist_propose_validate_and_confirm() {
     let (server, headers) = setup_server().await;
     let before = db_state(&server);
-    for (tool, args, msg) in [
+    // GRE-476: the input schema refuses these before the handler runs.
+    for (tool, args) in [
+        ("propose_resolve_build_differences", json!({})),
         (
-            "propose_resolve_build_differences",
-            json!({}),
-            "plan_id required",
+            "propose_add_build_checklist_items",
+            json!({"plan_id":1,"items":[{"title":"Gantry","category":"bogus"}]}),
         ),
+    ] {
+        let (res, err) = json_call(&server, &headers, tool, args).await;
+        assert!(err && res["code"] == INVALID_ARGUMENTS, "{tool}: {res}");
+    }
+    for (tool, args, msg) in [
         (
             "propose_resolve_build_differences",
             json!({"plan_id":3,"group_id":"g","resolution":"choose_source_a","rationale":"ok"}),
@@ -150,22 +157,10 @@ async fn resolve_differences_and_checklist_propose_validate_and_confirm() {
         assert!(err && res["error"] == msg, "{tool}: {res}");
     }
     let (_, res_id) = propose_ok(&server, &headers, "propose_resolve_build_differences", json!({"plan_id":1,"group_id":"group-brackets","resolution":"choose_source_a","rationale":"Keep base"})).await;
-    let (_, bad_cat) = propose_ok(
-        &server,
-        &headers,
-        "propose_add_build_checklist_items",
-        json!({"plan_id":1,"items":[{"title":"Gantry","category":"bogus"}]}),
-    )
-    .await;
     let (_, chk_id) = propose_ok(&server, &headers, "propose_add_build_checklist_items", json!({"plan_id":1,"items":[{"id":"chk-belt","title":"Verify belt","category":"test_fit"},{"id":"chk-belt","title":"Duplicate belt","category":"safety"}]})).await;
-    assert_eq!(pending(&server, &headers).await.len(), 3);
+    assert_eq!(pending(&server, &headers).await.len(), 2);
     assert_eq!(db_state(&server), before);
 
-    let (bad, err) = confirm(&server, &headers, &bad_cat).await;
-    assert!(
-        err && bad["ok"] == false && bad["detail"] == "Invalid checklist category",
-        "{bad}"
-    );
     let (res, err) = confirm(&server, &headers, &res_id).await;
     assert!(
         !err && res["ok"] == true && res["result"]["affected_entries"] == 2,

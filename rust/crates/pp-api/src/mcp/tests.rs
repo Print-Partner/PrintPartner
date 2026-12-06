@@ -34,6 +34,8 @@ mod planning_reads;
 mod print_stats;
 #[path = "tests/progress_reads.rs"]
 mod progress_reads;
+#[path = "tests/proposal_validation.rs"]
+mod proposal_validation;
 #[path = "tests/reads.rs"]
 mod reads;
 #[path = "tests/rebuild_plan.rs"]

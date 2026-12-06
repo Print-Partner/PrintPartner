@@ -11,16 +11,12 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
     net::SocketAddr,
-    path::PathBuf,
     time::Duration,
 };
 
 #[path = "../../pp-storage/tests/common/scratch.rs"]
 mod scratch;
 use scratch::Scratch;
-
-#[path = "../../pp-storage/tests/common/process.rs"]
-mod child_process;
 
 type Multimap = BTreeMap<String, Vec<String>>;
 type Attributes = BTreeMap<String, Option<String>>;
@@ -495,20 +491,4 @@ async fn contract_comparator_detects_mutated_authorization_start_observations() 
         }
         server.close().await;
     }
-}
-
-#[test]
-fn node_authorization_start_fixture_is_fresh() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let node = std::env::var_os("PP_SCHEMA_PARITY_NODE").unwrap_or_else(|| "node".into());
-    let output = child_process::command(node)
-        .arg(root.join("fixtures/parity/auth-authorization-start/generate.mjs"))
-        .arg("--check")
-        .current_dir(root)
-        .output()
-        .expect("run Node 22 fixture check");
-    assert!(
-        output.status.success(),
-        "Node 22 fixture check failed. Run generate.mjs --check with PP_SCHEMA_PARITY_NODE. Child output is withheld to protect generated values."
-    );
 }

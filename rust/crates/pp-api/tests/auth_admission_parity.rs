@@ -15,7 +15,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
-    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
@@ -33,9 +32,6 @@ use tokio::{
 #[path = "../../pp-storage/tests/common/scratch.rs"]
 mod scratch;
 use scratch::Scratch;
-
-#[path = "../../pp-storage/tests/common/process.rs"]
-mod child_process;
 
 // The gateway's connection serving, compiled from its source because pp-api
 // may not depend on pp-net (rust/scripts/check-boundaries.py).
@@ -1266,36 +1262,6 @@ async fn api_key_auth_admission_parity() {
     for route in [Route::Create, Route::Revoke, Route::Regenerate] {
         compare(route).await;
     }
-}
-#[test]
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "macOS runners intermittently reset the Node probe's upload with write ECONNRESET before it reads the response; the Linux auth-admission-freshness workflow owns the canonical check"
-)]
-fn node_auth_admission_snapshot_is_current() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .canonicalize()
-        .unwrap();
-    let node = std::env::var_os("PP_TEST_NODE").unwrap_or_else(|| "node".into());
-    let output = child_process::command(node)
-        .current_dir(root)
-        .args([
-            "--conditions=development",
-            "fixtures/parity/auth-admission/generate.mjs",
-            "--check",
-            // The auth-admission-freshness workflow owns the canonical Node 22.23.3 gate.
-            "--additional-runtime",
-        ])
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "Node freshness failed:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(stdout.contains("auth admission: 77 real-listener cases passed on "));
 }
 #[test]
 fn comparator_rejects_response_and_work_changes() {

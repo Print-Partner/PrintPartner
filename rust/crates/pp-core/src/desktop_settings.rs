@@ -57,6 +57,14 @@ impl DesktopSettings {
         .collect()
     }
 
+    pub fn read(owner: &StorageLease) -> Result<Self> {
+        read(owner)
+    }
+
+    pub fn update(owner: &StorageLease, field: DesktopSetting) -> Result<Self> {
+        update(owner, field)
+    }
+
     fn values(&self) -> [&Option<String>; 6] {
         [
             &self.exchange_dir,

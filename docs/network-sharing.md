@@ -14,7 +14,7 @@ The API milestone fills in these sections:
 - Sign-in and sessions for a single user.
 - Device pairing with a code or a QR code. The backend is in place: see [Pairing and devices](pairing-and-devices.md).
 - Optional TLS and mDNS discovery.
-- The firewall self-test.
+- A setting or UI that runs the firewall self-test. The backend is in place: see [LAN self-test and macOS firewall guidance](#lan-self-test-and-macos-firewall-guidance-gre-379).
 
 The Docker image does not use this setting. It requires sign-in. See [Docker image](docker.md).
 
@@ -75,6 +75,32 @@ Code: [`pp-gateway/src/ws_limit.rs`](../rust/crates/pp-gateway/src/ws_limit.rs),
 Checks:
 
 - `cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(ticket_t_40)'` runs [`pp-gateway/tests/ticket_t_40.rs`](../rust/crates/pp-gateway/tests/ticket_t_40.rs) (cap, per-address budgets, place release, refused upgrades, rebinding and spoofing matrix on the explicit and LAN listeners, loopback counting; gate-free), the `ws_limit` unit tests, and `pp-core`'s `network::ticket_t_40_tests` (LAN `/ws/jobs/{id}` reconnect and terminal retention, the cap, rebinding fixtures, and sign-out and device revocation over real storage).
+
+## LAN self-test and macOS firewall guidance (GRE-379)
+
+The LAN self-test tells the user whether another device on the network could reach the running LAN listener, and if not, which stage failed. No setting or UI runs it yet. Code: [`pp-gateway/src/lan_self_test.rs`](../rust/crates/pp-gateway/src/lan_self_test.rs), `self_test` in [`pp-gateway/src/lan.rs`](../rust/crates/pp-gateway/src/lan.rs).
+
+- **Entry points.** `LanListenerControl::self_test(hostname)` uses `SystemLanProbe`. `self_test_with(probe, hostname)` takes any `LanSelfTestProbe` (`route`, `resolve_host`, `get_health`, `timeout`), so tests script each network call. Both run on the gateway's runtime against the listener's current status and return a `LanSelfTestReport`. Neither changes the listener.
+- **Stages.** `Bind`, `Route`, `Dns`, `Reachability` run in that order. The first failure ends the test; later stages report `skipped`. `Dns` also reports `skipped` when no hostname is given.
+  - `Bind` fails with `listener_off` when the listener is off or the gateway is gone, and with `loopback_bind` when it is bound to `127.0.0.1`, `::1` or an IPv4-mapped loopback address.
+  - `Route` turns a wildcard bind (`0.0.0.0`, `::`) into the address the OS would send from, and checks an explicit bind's own address. It fails with `no_route` on a route lookup error, `not_routable` for a loopback, unspecified, multicast or broadcast address, and `link_local_only` for `169.254.0.0/16` or `fe80::/10`. The LAN address is that address with the listener's actual bound port.
+  - `Dns` resolves the hostname with `resolve_host`. It fails with `dns_failed` on an error or timeout, `dns_empty` with no addresses, `dns_loopback_only` when every address is loopback or unspecified (`localhost` always is), and `dns_mismatch` when the LAN address is not among them.
+  - `Reachability` sends `GET /health` to `<LAN address>:<actual port>` with that literal address as `Host`. `200` passes. A timeout, refusal, reset or early close, non-HTTP answer, other socket error, or any other status fails with `timeout`, `refused`, `reset`, `invalid_response`, `io` or `http_status`.
+- **Loopback is never evidence.** The self-test never probes a loopback or unspecified target (`loopback_target`) and never falls back to `127.0.0.1` or `localhost`. A listener whose `127.0.0.1:<port>/health` answers `200` still fails at `Bind`, `Route`, `Dns` or `Reachability` as above.
+- **`SystemLanProbe`.** `route` connects an unbound UDP socket toward a documentation address (`192.0.2.1` or `2001:db8::1`) and reads the local address the OS picked; a UDP connect sends no packet. A host with no default route fails at `Route`. `resolve_host` uses the system resolver. `get_health` reads only the status line. Each call has 3 seconds (`LAN_SELF_TEST_TIMEOUT`).
+- **Report.** `outcome` is `{"status": "reachable", "url"}` or `{"status": "failed", "stage", "failure"}`. `steps` lists all four stages with `passed`, `failed` or `skipped`. `listener` is the `LanListenerStatus`, and `lan_address` is the LAN address once `Route` passed.
+- **macOS firewall guidance.** Once `Route` passes, `guidance` names the listener's actual address and port: `lan_address`, `actual_port`, `requested_port`, `fallback_used` and `url` (`http://<LAN address>:<actual port>`), never the preferred port after a fallback and never loopback. Its `steps` tell the user to:
+  1. Open System Settings -> Network -> Firewall, choose Options…, and set Print Partner to Allow incoming connections.
+  2. Turn on Print Partner in System Settings -> Privacy & Security -> Local Network.
+  3. Join the other device to the same network, avoid guest networks, AP or client isolation and VPNs, and allow TCP `<actual port>` through any other firewall.
+  4. Open the URL on the other device and sign in or pair. After a fallback, this step says which port was in use and which one the listener chose.
+  5. Run the self-test again after each change.
+
+  The report holds no token, cookie, password or key.
+
+Checks:
+
+- `cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(ticket_t_43)'` runs [`pp-gateway/tests/ticket_t_43.rs`](../rust/crates/pp-gateway/tests/ticket_t_43.rs) (each stage's failures while localhost `/health` answers `200`, a healthy probe, and the guidance after a port fallback; gate-free) and `pp-core`'s `network::ticket_t_43_tests` (the desktop gateway over real storage: fallback address and port in the report and guidance, and no `Reachable` from localhost `/health`). These tests bind `0.0.0.0` with an OS port and stand in for the LAN path with a scripted `route` of `192.0.2.x`.
 
 ## Inbound guard contract (GRE-454)
 

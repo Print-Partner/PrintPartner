@@ -29,10 +29,16 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 mod assets;
 mod lan;
+mod lan_self_test;
 pub use assets::{AssetSnapshot, MAX_REPLACEMENT_DOCUMENT_BYTES, REPLACEMENT_DOCUMENT};
 pub use lan::{
     DEFAULT_LAN_PORT, LAN_FALLBACK_SCAN_COUNT, LanAuthCheckError, LanAuthReady, LanError,
     LanListenerConfig, LanListenerControl, LanListenerStatus, LanRequest, bind_lan_using,
+};
+pub use lan_self_test::{
+    FirewallGuidance, LAN_SELF_TEST_TIMEOUT, LanProbeFuture, LanSelfTestFailure,
+    LanSelfTestOutcome, LanSelfTestProbe, LanSelfTestReport, LanSelfTestStage, LanSelfTestStatus,
+    LanSelfTestStep, SystemLanProbe,
 };
 pub mod printer_host;
 mod rust_only;

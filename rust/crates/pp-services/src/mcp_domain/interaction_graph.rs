@@ -4,7 +4,7 @@
 use super::addon::{explain, list, trim, unique};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 macro_rules! pub_structs { ($($n:ident { $($(#[$m:meta])* $f:ident : $t:ty),* $(,)? })+) => { $( #[derive(Clone, Debug, PartialEq, Eq, Serialize)] pub struct $n { $( $(#[$m])* pub $f: $t ),* } )+ }; }
 pub_structs! {
@@ -99,6 +99,135 @@ fn slots_occupied(layers: &[String], docs: &Value) -> BTreeMap<String, Vec<Strin
     slots
 }
 
+fn same(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// A layer's printer family as declared by `docs.catalog`.
+enum Family {
+    /// The layer is a catalog base with this non-blank `printer_family`.
+    Base(String),
+    /// The layer is an addon whose every target base has a known family.
+    Targets(Vec<String>),
+}
+
+/// Resolve `name` to a catalog base by `source_name`, then by base id, ignoring case.
+/// The inner value is the base's trimmed `printer_family`, or `None` when it is blank or absent.
+fn catalog_base<'a>(name: &str, docs: &'a Value) -> Option<Option<&'a str>> {
+    let bases = docs["catalog"]["bases"].as_object()?;
+    let name = trim(name);
+    let base = bases
+        .values()
+        .find(|b| {
+            b["source_name"]
+                .as_str()
+                .is_some_and(|s| same(trim(s), name))
+        })
+        .or_else(|| bases.iter().find(|(id, _)| same(id, name)).map(|(_, b)| b))?;
+    Some(
+        base["printer_family"]
+            .as_str()
+            .map(trim)
+            .filter(|f| !f.is_empty()),
+    )
+}
+
+/// Families an addon targets: catalog `compatible_bases`, else the source's `attaches_to_bases`.
+/// `None` unless every listed target is a catalog base with a known family.
+fn target_families(name: &str, docs: &Value) -> Option<Vec<String>> {
+    let name = trim(name);
+    let mut targets: Vec<String> = docs["catalog"]["addon_categories"]
+        .as_object()
+        .into_iter()
+        .flat_map(|cats| cats.values())
+        .flat_map(|cat| cat["sources"].as_array().into_iter().flatten())
+        .filter(|src| src["name"].as_str().is_some_and(|n| same(trim(n), name)))
+        .flat_map(|src| list(&src["compatible_bases"]))
+        .collect();
+    if targets.is_empty() {
+        targets = explain(name, docs)?.attaches_to_bases;
+    }
+    if targets.is_empty() {
+        return None;
+    }
+    let mut families: Vec<String> = Vec::new();
+    for target in &targets {
+        let family = catalog_base(target, docs)??;
+        if !families.iter().any(|f| same(f, family)) {
+            families.push(family.to_owned());
+        }
+    }
+    Some(families)
+}
+
+fn family_of(name: &str, docs: &Value) -> Option<Family> {
+    match catalog_base(name, docs) {
+        Some(family) => family.map(|f| Family::Base(f.to_owned())),
+        None => target_families(name, docs).map(Family::Targets),
+    }
+}
+
+fn mixed_pair(a: &str, fa: &Family, b: &str, fb: &Family) -> Option<(String, String, String)> {
+    let addon_msg = |addon: &str, families: &[String], base: &str, family: &str| {
+        (!families.iter().any(|f| same(f, family))).then(|| {
+            let list = families
+                .iter()
+                .map(|f| format!("\"{f}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            (
+                addon.to_owned(),
+                base.to_owned(),
+                format!("\"{addon}\" only targets printer family {list} (plan has \"{base}\" in \"{family}\")."),
+            )
+        })
+    };
+    match (fa, fb) {
+        (Family::Base(x), Family::Base(y)) => (!same(x, y)).then(|| {
+            (
+                a.to_owned(),
+                b.to_owned(),
+                format!("\"{a}\" (printer family \"{x}\") and \"{b}\" (printer family \"{y}\") mix different printer families."),
+            )
+        }),
+        (Family::Targets(fs), Family::Base(y)) => addon_msg(a, fs, b, y),
+        (Family::Base(x), Family::Targets(fs)) => addon_msg(b, fs, a, x),
+        (Family::Targets(_), Family::Targets(_)) => None,
+    }
+}
+
+/// Mixed-printer-family warnings and conflicts over `layers`, once per pair.
+/// With `only`, keeps the pairs that include that layer.
+fn mixed_families(
+    layers: &[String],
+    only: Option<&str>,
+    docs: &Value,
+) -> (Vec<InteractionWarning>, Vec<StackConflict>) {
+    let (mut w, mut cf, mut seen) = (Vec::new(), Vec::new(), BTreeSet::new());
+    let families: Vec<_> = layers.iter().map(|l| family_of(l, docs)).collect();
+    for i in 0..layers.len() {
+        for j in (i + 1)..layers.len() {
+            let (a, b) = (&layers[i], &layers[j]);
+            if same(a, b) || only.is_some_and(|o| !same(a, o) && !same(b, o)) {
+                continue;
+            }
+            let (Some(fa), Some(fb)) = (&families[i], &families[j]) else {
+                continue;
+            };
+            let Some((x, y, msg)) = mixed_pair(a, fa, b, fb) else {
+                continue;
+            };
+            let (lx, ly) = (x.to_lowercase(), y.to_lowercase());
+            if !seen.insert(if lx <= ly { (lx, ly) } else { (ly, lx) }) {
+                continue;
+            }
+            iw_push! { w; "warning", "compat_mixed_family", msg, vec![x.clone(), y.clone()], None, None };
+            cf_push! { cf; x, y, "mixed_printer_family".into() };
+        }
+    }
+    (w, cf)
+}
+
 /// Explain a source's compatibility, slot ownership, replacements, and curated merge conflicts.
 pub fn explain_source(source_name: &str, docs: &Value) -> Option<SourceExplanation> {
     let r = explain(source_name, docs)?;
@@ -145,14 +274,20 @@ pub fn replacements_when_adding(
     docs: &Value,
 ) -> ReplacementsResult {
     let (mut w, mut ex, mut cf) = (Vec::new(), Vec::new(), Vec::new());
+    let layers = norm(layers_in);
+    let added = trim(addon);
+    let mut stack = layers.clone();
+    if !added.is_empty() && !stack.iter().any(|l| same(l, added)) {
+        stack.push(added.to_owned());
+    }
+    let (mixed_w, mixed_cf) = mixed_families(&stack, Some(added), docs);
     let Some(ad) = explain_source(addon, docs) else {
         return ReplacementsResult {
-            warnings: w,
+            warnings: mixed_w,
             suggested_excludes: ex,
-            conflicts: cf,
+            conflicts: mixed_cf,
         };
     };
-    let layers = norm(layers_in);
     let (nm, nl) = (&ad.source_name, ad.source_name.to_lowercase());
     for p in ad
         .conflicts_with
@@ -205,6 +340,8 @@ pub fn replacements_when_adding(
             iw_push! { w; "info", "merge_conflict_curated", format!("{}: {txt}", mc.id), vec![nm.into()], Some(mc.id.clone()), None };
         }
     }
+    w.extend(mixed_w);
+    cf.extend(mixed_cf);
     ReplacementsResult {
         warnings: w,
         suggested_excludes: ex,
@@ -275,6 +412,9 @@ pub fn conflicts_for_stack(layer_names: &[String], docs: &Value) -> StackCompati
         };
         iw_push! { w; sev, "merge_conflict_curated", format!("{}: {txt}", mc.id), inv, Some(mc.id.clone()), None };
     }
+    let (mixed_w, mixed_cf) = mixed_families(&layers, None, docs);
+    w.extend(mixed_w);
+    cf.extend(mixed_cf);
     StackCompatibilityResult {
         layers,
         warnings: w,

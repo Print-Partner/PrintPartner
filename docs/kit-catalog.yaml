@@ -3,6 +3,10 @@
 #
 # LDO-Extras: local-only — add as a folder source.
 # See docs/examples/golden-ldo-voron-2.4-sb-tap.md.
+#
+# Every base names a printer_family. check_stack_compatibility warns
+# compat_mixed_family when a stack mixes bases of different families, or adds
+# an addon whose compatible_bases all sit in another family.
 version: 1
 
 bases:
@@ -43,6 +47,7 @@ bases:
   ldo_voron_trident:
     label: LDO Voron Trident
     source_name: LDOVoronTrident
+    printer_family: voron_trident
     compatible_addons:
       - toolhead
       - probe
@@ -51,6 +56,7 @@ bases:
   voron_trident:
     label: Voron Trident
     source_name: Voron-Trident
+    printer_family: voron_trident
     compatible_addons:
       - toolhead
       - probe
@@ -59,6 +65,7 @@ bases:
   voron_0:
     label: Voron 0
     source_name: Voron-0
+    printer_family: voron_0
     compatible_addons:
       - toolhead
       - probe
@@ -66,6 +73,7 @@ bases:
   ldo_voron_0:
     label: LDO Voron 0
     source_name: LDOVoron0
+    printer_family: voron_0
     compatible_addons:
       - toolhead
       - probe
@@ -73,6 +81,7 @@ bases:
   voron_switchwire:
     label: Voron Switchwire
     source_name: Voron-Switchwire
+    printer_family: voron_switchwire
     compatible_addons:
       - toolhead
       - probe
@@ -81,6 +90,7 @@ bases:
   ldo_voron_switchwire:
     label: LDO Voron Switchwire
     source_name: LDOVoronSW
+    printer_family: voron_switchwire
     compatible_addons:
       - toolhead
       - probe
@@ -89,6 +99,7 @@ bases:
   voron_legacy:
     label: Voron Legacy
     source_name: Voron-Legacy
+    printer_family: voron_legacy
     compatible_addons:
       - toolhead
       - probe
@@ -96,6 +107,7 @@ bases:
   leviathan:
     label: Leviathan
     source_name: Leviathan
+    printer_family: leviathan
     compatible_addons:
       - toolhead
       - probe
@@ -105,6 +117,7 @@ bases:
   pocket_watch:
     label: Pocket Watch
     source_name: Pocket-Watch
+    printer_family: pocket_watch
     compatible_addons:
       - toolhead
       - probe
@@ -112,6 +125,7 @@ bases:
   micron:
     label: Micron
     source_name: Micron
+    printer_family: micron
     compatible_addons:
       - toolhead
       - probe
@@ -119,6 +133,7 @@ bases:
   west3d_micron:
     label: West3D Micron
     source_name: West3D-Micron
+    printer_family: micron
     compatible_addons:
       - toolhead
       - probe
@@ -126,6 +141,7 @@ bases:
   boop:
     label: Boop
     source_name: Boop
+    printer_family: boop
     compatible_addons:
       - toolhead
       - probe
@@ -133,12 +149,14 @@ bases:
   ldo_milo:
     label: LDO Milo
     source_name: LDO-Milo-V1.5
+    printer_family: ldo_milo
     compatible_addons:
       - toolhead
       - probe
   ldo_picobilical:
     label: LDO Picobilical
     source_name: LDO-Picobilical
+    printer_family: ldo_picobilical
     compatible_addons:
       - toolhead
       - probe

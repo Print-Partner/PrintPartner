@@ -37,6 +37,8 @@ use std::{
 mod checkoff_http;
 #[path = "../../pp-storage/tests/common/js_json.rs"]
 mod js_json;
+#[path = "checkoff_mcp/kit_catalog_compat.rs"]
+mod kit_catalog_compat;
 #[path = "support/mcp_rpc.rs"]
 mod mcp_rpc;
 

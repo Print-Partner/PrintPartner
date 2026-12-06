@@ -131,6 +131,22 @@ fn catalog_slot_keys(catalog: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+const MIXED_FAMILY_WARNING: &str = "compat_mixed_family";
+const MIXED_FAMILY_CONFLICT: &str = "mixed_printer_family";
+
+/// Whether two source pairs name the same layers in either order, ignoring case.
+fn same_pair(a: &str, b: &str, c: &str, d: &str) -> bool {
+    let eq = |x: &str, y: &str| x.to_lowercase() == y.to_lowercase();
+    (eq(a, c) && eq(b, d)) || (eq(a, d) && eq(b, c))
+}
+
+fn same_sources(x: &Option<Vec<String>>, y: &Option<Vec<String>>) -> bool {
+    match (x.as_deref(), y.as_deref()) {
+        (Some([a, b]), Some([c, d])) => same_pair(a, b, c, d),
+        _ => false,
+    }
+}
+
 fn layer_name(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(js_trim(text).to_owned()),
@@ -256,11 +272,17 @@ impl ProductMcp {
             let full = interaction_graph::conflicts_for_stack(&combined, &docs);
             let mut warnings = check.warnings;
             for warning in full.warnings {
-                if warning.code != "compat_conflict"
-                    || !warnings
+                let duplicate = match warning.code {
+                    "compat_conflict" => warnings
                         .iter()
-                        .any(|existing| existing.message == warning.message)
-                {
+                        .any(|existing| existing.message == warning.message),
+                    MIXED_FAMILY_WARNING => warnings.iter().any(|existing| {
+                        existing.code == MIXED_FAMILY_WARNING
+                            && same_sources(&existing.sources, &warning.sources)
+                    }),
+                    _ => false,
+                };
+                if !duplicate {
                     warnings.push(warning);
                 }
             }
@@ -271,7 +293,16 @@ impl ProductMcp {
                 }
             }
             let mut conflicts = check.conflicts;
-            conflicts.extend(full.conflicts);
+            for conflict in full.conflicts {
+                let duplicate = conflict.reason == MIXED_FAMILY_CONFLICT
+                    && conflicts.iter().any(|existing| {
+                        existing.reason == MIXED_FAMILY_CONFLICT
+                            && same_pair(&existing.a, &existing.b, &conflict.a, &conflict.b)
+                    });
+                if !duplicate {
+                    conflicts.push(conflict);
+                }
+            }
             Ok(ok_json(&StackCompatibilityAddingResponse {
                 plan_id,
                 adding,

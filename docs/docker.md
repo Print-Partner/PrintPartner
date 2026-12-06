@@ -211,6 +211,10 @@ docker buildx imagetools inspect "ghcr.io/print-partner/pp-server@$DIGEST" --for
 docker buildx imagetools inspect "ghcr.io/print-partner/pp-server@$DIGEST" --format '{{ json (index .Provenance "linux/arm64") }}'
 ```
 
+Use cosign v3.0.6 or later to verify release images and `release-identity.json.sigstore.json` blobs. The release workflow signs with cosign v3.0.6. Cosign v3 stores each image signature as a Sigstore `v0.3` bundle (`application/vnd.dev.sigstore.bundle.v0.3+json`) attached as an OCI referrer, and cosign v2 cannot read those bundles.
+
+To go back to cosign v2 signing for a release, set `cosign-release: v2.6.1` in `.github/workflows/release.yml` and `.github/workflows/release-signing-check.yml`.
+
 `scripts/test_rust_image_workflows.py` pins these jobs, runs the publish job's index check on sample indexes, and runs `registry-tag-state.sh` against a fake `docker`.
 
 ## Importing Node data

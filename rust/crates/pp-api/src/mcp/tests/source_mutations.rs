@@ -423,3 +423,120 @@ async fn source_add_update_git_ref_and_mapping_propose_confirm_idempotent_and_st
     execute(&c.s, "DELETE FROM build_profiles WHERE id=50");
     c.cerr(&stale_plan, "plan_not_found").await;
 }
+
+/// GRE-480: one repository can back several named Sources when each pins a
+/// different ref. A second Source at the same repository and ref is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn source_mutations_add_source_pins_one_repo_at_distinct_refs() {
+    let c = Ctx::new().await;
+    // Voron-Trident (101) pins example/trident at the default `main`.
+    for (args, code) in [
+        (
+            json!({"name":"Trident-Main","url":"https://github.com/example/trident"}),
+            "name_taken",
+        ),
+        (
+            json!({"name":"Trident-Main","url":"https://github.com/Example/Trident.git","branch":" main "}),
+            "name_taken",
+        ),
+        (
+            json!({"name":"Trident-Main","url":"https://github.com/example/trident/tree/main"}),
+            "name_taken",
+        ),
+        (
+            json!({"name":"voron trident","url":"https://github.com/example/trident","tag":"v9"}),
+            "name_taken",
+        ),
+    ] {
+        let (v, err) = json_call(&c.s, &c.h, A, args.clone()).await;
+        assert!(err && v["code"] == code, "{args}: {v}");
+        assert!(v["hint"].as_str().unwrap().contains("tag or branch"), "{v}");
+    }
+
+    let tagged = c
+        .apply(
+            A,
+            json!({"name":"Trident-v2","url":"git@github.com:Example/Trident.git","tag":"v2.0"}),
+        )
+        .await;
+    let t = &tagged["result"]["source"];
+    assert!(
+        t["url"] == "https://github.com/Example/Trident" && t["tag"] == "v2.0",
+        "{t}"
+    );
+    let branched = c
+        .apply(A, json!({"name":"Trident-RevD","url":"https://github.com/example/trident","branch":"rev-d"}))
+        .await;
+    assert_eq!(branched["result"]["source"]["branch"], "rev-d");
+    let tree = c
+        .apply(
+            A,
+            json!({"name":"Trident-RevE","url":"https://github.com/example/trident/tree/rev-e"}),
+        )
+        .await;
+    let e = &tree["result"]["source"];
+    assert!(
+        e["url"] == "https://github.com/example/trident" && e["branch"] == "rev-e",
+        "{e}"
+    );
+
+    // Each pinned ref is now taken, whatever spelling names it.
+    c.err(
+        A,
+        json!({"name":"Dup-Tag","url":"https://github.com/example/trident","tag":"v2.0"}),
+        "name_taken",
+    )
+    .await;
+    c.err(
+        A,
+        json!({"name":"Dup-Tree","url":"https://github.com/example/trident/tree/rev-d"}),
+        "name_taken",
+    )
+    .await;
+    c.err(
+        A,
+        json!({"name":"Dup-Branch","url":"https://github.com/example/trident","branch":"rev-e"}),
+        "name_taken",
+    )
+    .await;
+
+    // Two pending proposals race for the same repository and ref: the
+    // second confirm is refused as stale and creates nothing.
+    let first = c
+        .ok(
+            A,
+            json!({"name":"Trident-v3","url":"https://github.com/example/trident","tag":"v3"}),
+        )
+        .await;
+    let second = c
+        .ok(
+            A,
+            json!({"name":"Trident-v3b","url":"https://github.com/example/trident/","tag":"v3"}),
+        )
+        .await;
+    c.conf(&first).await;
+    let before = projects_snapshot(&c.s);
+    c.cerr(&second, "name_taken").await;
+    assert_eq!(projects_snapshot(&c.s), before);
+    let pinned: Vec<(String, String, Option<String>)> = {
+        let db = database(&c.s);
+        let mut st = db
+            .prepare("SELECT name, branch, tag FROM projects WHERE tenant_id='default' AND lower(url) LIKE 'https://github.com/example/trident%' ORDER BY id")
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let names: Vec<_> = pinned.iter().map(|p| p.0.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Voron-Trident",
+            "Trident-v2",
+            "Trident-RevD",
+            "Trident-RevE",
+            "Trident-v3"
+        ]
+    );
+}

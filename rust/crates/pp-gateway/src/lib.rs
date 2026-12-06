@@ -28,7 +28,12 @@ use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 mod assets;
+mod lan;
 pub use assets::{AssetSnapshot, MAX_REPLACEMENT_DOCUMENT_BYTES, REPLACEMENT_DOCUMENT};
+pub use lan::{
+    DEFAULT_LAN_PORT, LAN_FALLBACK_SCAN_COUNT, LanError, LanListenerConfig, LanListenerControl,
+    LanListenerStatus, LanRequest, bind_lan_using,
+};
 pub mod printer_host;
 mod rust_only;
 mod stall;
@@ -285,6 +290,55 @@ struct GatewayState {
     product: Mutex<Option<axum::Router>>,
     /// Reported on `/__runtime` with `compat.state = "not_used"`.
     rust_status: tokio::sync::watch::Receiver<RustStatus>,
+    /// The runtime LAN listener, off until the user enables it.
+    lan: lan::LanManager,
+    /// The runtime the gateway's tasks run on.
+    runtime: tokio::runtime::Handle,
+}
+
+impl GatewayState {
+    /// Draining, stopped, or asked to end: no new listener may start.
+    fn stopping(&self) -> bool {
+        self.cancelled.is_cancelled()
+            || self.shutdown_requested.is_cancelled()
+            || self
+                .access
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .draining
+    }
+}
+
+/// Serve one accepted connection until it ends or `cancelled` fires. A
+/// connection from the LAN listener carries [`LanRequest`] on each request.
+fn serve_connection(
+    connections: &TaskTracker,
+    state: Arc<GatewayState>,
+    (stream, peer): (tokio::net::TcpStream, std::net::SocketAddr),
+    cancelled: CancellationToken,
+    lan: bool,
+) {
+    connections.spawn(async move {
+        let service = hyper::service::service_fn(move |request| {
+            let state = state.clone();
+            let mut request = request.map(Body::new);
+            request.extensions_mut().insert(ConnectInfo(peer));
+            if lan {
+                request.extensions_mut().insert(LanRequest);
+            }
+            async move { Ok::<_, std::convert::Infallible>(handle(State(state), request).await) }
+        });
+        let mut http = hyper::server::conn::http1::Builder::new();
+        http.max_buf_size(32 * 1024);
+        // Lingers after the last response so an early 413 is not
+        // lost to a reset; cancellation still closes at once.
+        let connection = pp_net::http1::serve(&http, stall::StallGuard::new(stream), service);
+        tokio::select! {
+            biased;
+            _ = cancelled.cancelled() => {},
+            _ = connection => {},
+        }
+    });
 }
 
 /// Native power adapters call suspend before sleep and resume after wake.
@@ -371,6 +425,8 @@ impl Gateway {
             sign_out,
             product: Mutex::new(None),
             rust_status: status,
+            lan: lan::LanManager::new(),
+            runtime: tokio::runtime::Handle::current(),
         });
         let routes = product(MoonrakerStatus(Arc::downgrade(&state)));
         *state
@@ -414,29 +470,13 @@ impl Gateway {
                     _ = stopping.cancelled() => break,
                     next = Listener::accept(&mut listener) => next,
                 };
-                let state = gateway.clone();
-                let cancelled = stopping.clone();
-                accepted.spawn(async move {
-                    let service = hyper::service::service_fn(move |request| {
-                        let state = state.clone();
-                        let mut request = request.map(Body::new);
-                        request.extensions_mut().insert(ConnectInfo(peer));
-                        async move {
-                            Ok::<_, std::convert::Infallible>(handle(State(state), request).await)
-                        }
-                    });
-                    let mut http = hyper::server::conn::http1::Builder::new();
-                    http.max_buf_size(32 * 1024);
-                    // Lingers after the last response so an early 413 is not
-                    // lost to a reset; cancellation still closes at once.
-                    let connection =
-                        pp_net::http1::serve(&http, stall::StallGuard::new(stream), service);
-                    tokio::select! {
-                        biased;
-                        _ = cancelled.cancelled() => {},
-                        _ = connection => {},
-                    }
-                });
+                serve_connection(
+                    &accepted,
+                    gateway.clone(),
+                    (stream, peer),
+                    stopping.clone(),
+                    false,
+                );
             }
             Ok(())
         });
@@ -455,6 +495,10 @@ impl Gateway {
         self.launch
             .take()
             .context("Launch target already transferred")
+    }
+    /// Turns the runtime LAN listener on and off. It starts off.
+    pub fn lan_control(&self) -> LanListenerControl {
+        LanListenerControl::new(&self.state)
     }
     pub fn monitoring_control(&self) -> MonitoringControl {
         MonitoringControl(self.state.clone())
@@ -521,6 +565,9 @@ impl Gateway {
             .active
     }
     pub async fn stop(self) -> Result<()> {
+        // The LAN listener closes before the loopback listener and refuses
+        // later enables.
+        self.state.lan.close().await;
         self.state.watcher_cancelled.cancel();
         self.state.watcher_tasks.close();
         self.state.watcher_tasks.wait().await;
@@ -855,12 +902,28 @@ async fn handle(
             "active_requests": state.access.lock().expect("Session mutex poisoned").active.saturating_sub(1),
             "active_upgrades": 0,
         });
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "proof_class": "headless_unsigned",
             "rust": *state.rust_status.borrow(),
             "compat": {"state": "not_used"},
             "gateway": gateway,
         });
+        // Reported only while the LAN listener runs; absent means off.
+        let lan = state.lan.status();
+        if lan.enabled
+            && let Some(body) = body.as_object_mut()
+        {
+            body.insert(
+                "lan".into(),
+                serde_json::json!({
+                    "enabled": lan.enabled,
+                    "address": lan.address.map(|address| address.to_string()),
+                    "requested_port": lan.requested_port,
+                    "actual_port": lan.actual_port,
+                    "fallback_used": lan.fallback_used,
+                }),
+            );
+        }
         return axum::Json(body).into_response();
     }
     if path == "/auth/logout" && request.method() == "POST" {

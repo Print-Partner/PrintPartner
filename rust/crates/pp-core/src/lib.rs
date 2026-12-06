@@ -247,6 +247,7 @@ pub struct CoreRuntime {
     handle: CoreHandle,
     launch: Option<LaunchTarget>,
     shutdown_requested: pp_gateway::ShutdownRequested,
+    lan: pp_gateway::LanListenerControl,
 }
 #[cfg(feature = "desktop_rebuild")]
 struct Resources {
@@ -635,6 +636,7 @@ impl CoreRuntime {
                                 requested_by_adapter,
                                 resources.origin_change.clone(),
                                 runtime_dir,
+                                resources.gateway.lan_control(),
                             ))
                         });
                         if started.send(public).is_ok() {
@@ -671,7 +673,7 @@ impl CoreRuntime {
                     });
                 })
                 .context("Core owner thread unavailable")?;
-            let (origin, handle, launch, shutdown_requested, origin_change, runtime_dir) =
+            let (origin, handle, launch, shutdown_requested, origin_change, runtime_dir, lan) =
                 startup.await.context("Core owner startup failed")??;
             Ok(Self {
                 desktop_rebuild,
@@ -685,6 +687,7 @@ impl CoreRuntime {
                 handle,
                 launch: Some(launch),
                 shutdown_requested,
+                lan,
             })
         }
     }
@@ -714,6 +717,11 @@ impl CoreRuntime {
         self.launch
             .take()
             .context("Launch target already transferred")
+    }
+    /// The runtime LAN listener. Desktop startup leaves it off; enabling and
+    /// disabling it never touches the loopback listener, sessions or workers.
+    pub fn lan_control(&self) -> pp_gateway::LanListenerControl {
+        self.lan.clone()
     }
     pub fn shutdown_requested(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
         let requested = self.shutdown_requested.clone();

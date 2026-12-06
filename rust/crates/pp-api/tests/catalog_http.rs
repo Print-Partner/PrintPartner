@@ -338,6 +338,10 @@ async fn refuse_mounted_reads(server: &Server) {
         "/api/v1/sources/1",
         "/sources/activity",
         "/api/v1/sources/activity",
+        "/sources/maintenance",
+        "/api/v1/sources/maintenance",
+        "/sources/1/cover",
+        "/api/v1/sources/1/cover",
         "/sources/1/import-rules",
         "/api/v1/sources/1/import-rules",
         "/sources/1/naming",
@@ -374,6 +378,17 @@ async fn refuse_mounted_reads(server: &Server) {
     }
     let (status, _) = server.send(Method::POST, "/sources", &[]).await;
     assert_eq!(status, 404);
+    for path in ["/sources/bulk-category", "/api/v1/sources/bulk-category"] {
+        let (status, _) = server
+            .exchange(
+                Method::POST,
+                path,
+                &[],
+                Some(&json!({"source_ids": [1], "category": "Mods"})),
+            )
+            .await;
+        assert_eq!(status, 404, "{path}");
+    }
     for path in [
         "/settings/stl-naming/preview",
         "/api/v1/settings/stl-naming/preview",
@@ -621,10 +636,22 @@ fn assert_source(actual: &Value, expected: &Value, directory: &Path) {
 
 #[cfg(feature = "desktop_rebuild")]
 async fn serve(account_tenant: bool) -> (Scratch, Arc<Mutex<WriterOwner>>, Server, String) {
-    use pp_api::{
-        auth::{AuthHttpConfig, CookieTransport, ProviderClient, ResetMailer, auth_router},
-        catalog::{CatalogHttpConfig, admit_catalog_routes},
-    };
+    use pp_api::catalog::{CatalogHttpConfig, admit_catalog_routes};
+    serve_with(account_tenant, |origin, owner, chosen| {
+        admit_catalog_routes(
+            CatalogHttpConfig::from_startup(origin, "default", chosen, Some("1")).unwrap(),
+            owner,
+        )
+    })
+    .await
+}
+
+#[cfg(feature = "desktop_rebuild")]
+async fn serve_with(
+    account_tenant: bool,
+    build: impl FnOnce(&str, Arc<Mutex<WriterOwner>>, AuthPolicy) -> axum::Router,
+) -> (Scratch, Arc<Mutex<WriterOwner>>, Server, String) {
+    use pp_api::auth::{AuthHttpConfig, CookieTransport, ProviderClient, ResetMailer, auth_router};
     use pp_storage::auth::SessionTenantPolicy;
     let (directory, owner) = open();
     let chosen = if account_tenant {
@@ -638,11 +665,8 @@ async fn serve(account_tenant: bool) -> (Scratch, Arc<Mutex<WriterOwner>>, Serve
     };
     let (bound, origin) = listener().await;
     let auth = owner.lock().unwrap().auth_with_policy(chosen).unwrap();
-    let router = admit_catalog_routes(
-        CatalogHttpConfig::from_startup(&origin, "default", chosen, Some("1")).unwrap(),
-        Arc::clone(&owner),
-    )
-    .merge(auth_router(
+    let catalog = build(&origin, Arc::clone(&owner), chosen);
+    let router = catalog.merge(auth_router(
         AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false).unwrap(),
         auth,
         ProviderClient::new(None, None).unwrap(),
@@ -2024,6 +2048,271 @@ async fn catalog_patch_non_integer_metadata_version_is_rejected() {
     assert_eq!(status, 200);
     assert_eq!(stored["metadata"]["note"], created["metadata"]["note"]);
     assert_eq!(files(&directory), snapshot);
+    server.stop().await;
+    shutdown(owner, directory);
+}
+
+#[cfg(feature = "desktop_rebuild")]
+fn require_rebuild_child(test_name: &str) -> bool {
+    if matches!(
+        std::env::var("PP_DESKTOP_REBUILD").ok().as_deref(),
+        Some("1" | "true")
+    ) {
+        return true;
+    }
+    let output = child_process::command(std::env::current_exe().unwrap())
+        .args(["--exact", test_name, "--test-threads=1"])
+        .env("PP_DESKTOP_REBUILD", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
+#[cfg(feature = "desktop_rebuild")]
+#[tokio::test]
+async fn catalog_bulk_category_and_maintenance_match_node() {
+    if !require_rebuild_child("catalog_bulk_category_and_maintenance_match_node") {
+        return;
+    }
+    let (directory, owner, mut server, cookie) = serve(false).await;
+    let (unauth, _) = server.send(Method::GET, "/sources/maintenance", &[]).await;
+    assert_eq!(unauth, 401);
+    for path in ["/sources/maintenance", "/api/v1/sources/maintenance"] {
+        let (status, body) = server.send(Method::GET, path, &[("Cookie", &cookie)]).await;
+        assert_eq!(
+            (status, body["code"].as_str(), body["detail"].as_str()),
+            (
+                501,
+                Some("source_maintenance_unsupported"),
+                Some("Source maintenance reporting is not supported by this web API."),
+            ),
+            "{path}"
+        );
+    }
+
+    let mut ids = Vec::new();
+    for name in ["Bulk-Alpha", "Bulk-Beta"] {
+        let (status, created) = server
+            .exchange(
+                Method::POST,
+                "/sources",
+                &[("Cookie", &cookie)],
+                Some(&json!({"name": name, "source_kind": "upload"})),
+            )
+            .await;
+        assert_eq!(status, 200);
+        ids.push(created["id"].as_i64().unwrap());
+    }
+
+    let (empty_status, empty_body) = server
+        .exchange(
+            Method::POST,
+            "/sources/bulk-category",
+            &[("Cookie", &cookie)],
+            Some(&json!({"source_ids": ["not-a-number"], "category": "Mods"})),
+        )
+        .await;
+    assert_eq!(
+        (empty_status, empty_body["detail"].as_str()),
+        (400, Some("source_ids must be a non-empty array"))
+    );
+
+    let (status, bulk) = server
+        .exchange(
+            Method::POST,
+            "/api/v1/sources/bulk-category",
+            &[("Cookie", &cookie)],
+            Some(&json!({"source_ids": [ids[0], ids[0] as f64, ids[1], 99999], "category": " Voron / Toolheads "})),
+        )
+        .await;
+    assert_eq!(
+        (status, bulk["succeeded"].as_u64(), bulk["failed"].as_u64()),
+        (200, Some(2), Some(1))
+    );
+    assert_eq!(bulk["updated"][0]["category"], "Voron/Toolheads");
+
+    let (clear_status, cleared) = server
+        .exchange(
+            Method::POST,
+            "/sources/bulk-category",
+            &[("Cookie", &cookie)],
+            Some(&json!({"source_ids": ids, "category": null})),
+        )
+        .await;
+    assert_eq!(
+        (clear_status, cleared["succeeded"].as_u64()),
+        (200, Some(2))
+    );
+    assert_eq!(
+        (
+            &cleared["updated"][0]["category"],
+            &cleared["updated"][1]["category"]
+        ),
+        (&Value::Null, &Value::Null)
+    );
+
+    server.stop().await;
+    shutdown(owner, directory);
+}
+
+#[cfg(feature = "desktop_rebuild")]
+#[tokio::test]
+async fn catalog_cover_serves_repo_remote_and_reuses_cache() {
+    if !require_rebuild_child("catalog_cover_serves_repo_remote_and_reuses_cache") {
+        return;
+    }
+    use pp_api::catalog::{
+        CatalogHttpConfig, CoverFetcher, CoverFuture, admit_catalog_routes_with_covers,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Clone)]
+    struct MockCoverFetcher {
+        downloads: Arc<AtomicUsize>,
+        image: Vec<u8>,
+    }
+    impl CoverFetcher for MockCoverFetcher {
+        fn fetch_page<'a>(&'a self, _url: &'a str) -> CoverFuture<'a, String> {
+            Box::pin(async { None })
+        }
+        fn download_image<'a>(&'a self, _url: &'a str) -> CoverFuture<'a, Vec<u8>> {
+            let (downloads, image) = (Arc::clone(&self.downloads), self.image.clone());
+            Box::pin(async move {
+                downloads.fetch_add(1, Ordering::SeqCst);
+                Some(image)
+            })
+        }
+    }
+
+    let downloads = Arc::new(AtomicUsize::new(0));
+    let remote_png = b"\x89PNG\r\n\x1a\nREMOTE".to_vec();
+    let (dl_clone, img_clone) = (Arc::clone(&downloads), remote_png.clone());
+    let (directory, owner, mut server, cookie) = serve_with(false, move |origin, owner, chosen| {
+        admit_catalog_routes_with_covers(
+            CatalogHttpConfig::from_startup(origin, "default", chosen, Some("1")).unwrap(),
+            owner,
+            MockCoverFetcher {
+                downloads: Arc::clone(&dl_clone),
+                image: img_clone,
+            },
+        )
+    })
+    .await;
+
+    let (_, repo_src) = server
+        .exchange(
+            Method::POST,
+            "/sources",
+            &[("Cookie", &cookie)],
+            Some(&json!({"name": "Repo", "source_kind": "upload"})),
+        )
+        .await;
+    let repo_id = repo_src["id"].as_i64().unwrap();
+    let rev_dir = directory
+        .join("repos")
+        .join(repo_id.to_string())
+        .join("revisions/r1");
+    std::fs::create_dir_all(&rev_dir).unwrap();
+    let local_png = b"\x89PNG\r\n\x1a\nLOCAL".to_vec();
+    std::fs::write(rev_dir.join("cover.png"), &local_png).unwrap();
+    rusqlite::Connection::open(directory.join("print-partner.db"))
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO source_revisions(id, tenant_id, project_id, upstream_revision_key, manifest_digest, snapshot_locator, synced_at)
+             VALUES (501, 'default', {repo_id}, 'r1', 'dig-1', '{repo_id}/revisions/r1', '2026-11-28T00:00:00Z');
+             UPDATE projects SET current_source_revision_id = 501, last_synced_at = '2026-11-28T00:00:00Z' WHERE id = {repo_id};"
+        ))
+        .unwrap();
+
+    let get_raw = |path: String| {
+        let client = server.client.clone();
+        let (origin, cookie) = (server.origin.clone(), cookie.clone());
+        async move {
+            client
+                .get(format!("{origin}{path}"))
+                .header("Origin", &origin)
+                .header("Cookie", &cookie)
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+
+    let res = get_raw(format!("/sources/{repo_id}/cover")).await;
+    assert_eq!(
+        (
+            res.status().as_u16(),
+            res.headers()["content-type"].to_str().unwrap()
+        ),
+        (200, "image/png")
+    );
+    assert_eq!(res.bytes().await.unwrap().as_ref(), local_png.as_slice());
+    assert!(
+        directory
+            .join("covers")
+            .join(format!("source_{repo_id}.meta.json"))
+            .exists()
+    );
+    assert_eq!(downloads.load(Ordering::SeqCst), 0);
+
+    let (_, remote_src) = server
+        .exchange(Method::POST, "/sources", &[("Cookie", &cookie)], Some(&json!({"name": "Remote", "source_kind": "upload", "metadata": {"image_url": "https://cdn.example.test/hero.png"}})))
+        .await;
+    let remote_id = remote_src["id"].as_i64().unwrap();
+    for path in [
+        format!("/sources/{remote_id}/cover"),
+        format!("/api/v1/sources/{remote_id}/cover"),
+    ] {
+        let r = get_raw(path).await;
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.bytes().await.unwrap().as_ref(), remote_png.as_slice());
+    }
+    assert_eq!(downloads.load(Ordering::SeqCst), 1);
+
+    server
+        .exchange(
+            Method::PATCH,
+            &format!("/sources/{remote_id}"),
+            &[("Cookie", &cookie)],
+            Some(&json!({"metadata": {"note": "bust"}})),
+        )
+        .await;
+    let refreshed = get_raw(format!("/sources/{remote_id}/cover")).await;
+    assert_eq!(
+        (
+            refreshed.status().as_u16(),
+            downloads.load(Ordering::SeqCst)
+        ),
+        (200, 2)
+    );
+
+    let (_, bare) = server
+        .exchange(
+            Method::POST,
+            "/sources",
+            &[("Cookie", &cookie)],
+            Some(&json!({"name": "Bare", "source_kind": "upload"})),
+        )
+        .await;
+    let bare_id = bare["id"].as_i64().unwrap();
+    assert_eq!(
+        get_raw(format!("/sources/{bare_id}/cover")).await.status(),
+        204
+    );
+    assert_eq!(
+        server
+            .send(Method::GET, "/sources/999999/cover", &[("Cookie", &cookie)])
+            .await
+            .0,
+        404
+    );
+
     server.stop().await;
     shutdown(owner, directory);
 }

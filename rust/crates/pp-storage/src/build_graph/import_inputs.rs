@@ -245,7 +245,7 @@ fn prepare(
 ) -> Result<Prepared, ImportInputsError> {
     let brief = stored_brief::<ImportInputsError>(tx, tenant, build)?;
     let mut items = Vec::with_capacity(inputs.len());
-    let mut library: Option<Vec<(String, i64)>> = None;
+    let mut library: Option<Vec<LibraryGit>> = None;
     let mut new_sources: Vec<(CreateSource, Vec<usize>)> = Vec::new();
     let mut new_keys: Vec<String> = Vec::new();
     for input in inputs {
@@ -287,8 +287,8 @@ fn prepare(
                     Some(library) => library,
                     None => library.insert(git_sources(tx, tenant, repo_key)?),
                 };
-                if let Some((_, id)) = library.iter().find(|(stored, _)| *stored == key) {
-                    item.source_id = Some(*id);
+                if let Some(id) = library_match(library, &key, branch.as_deref()) {
+                    item.source_id = Some(id);
                 } else if let Some(planned) = new_keys.iter().position(|planned| *planned == key) {
                     new_sources[planned].1.push(items.len());
                 } else {
@@ -324,24 +324,56 @@ fn prepare(
     })
 }
 
-/// Each Library Source with a git repository URL, by its key, oldest first.
+/// A Library Source with a git repository URL: its key, the ref it pins
+/// (its tag, else its branch) and its id.
+struct LibraryGit {
+    key: String,
+    pinned: String,
+    id: i64,
+}
+
+/// Each Library Source with a git repository URL, oldest first.
 fn git_sources(
     tx: &Transaction<'_>,
     tenant: &str,
     repo_key: RepoKey,
-) -> Result<Vec<(String, i64)>, ImportInputsError> {
-    let mut rows = tx.prepare("SELECT url, id FROM projects WHERE tenant_id=?1 ORDER BY id")?;
+) -> Result<Vec<LibraryGit>, ImportInputsError> {
+    let mut rows =
+        tx.prepare("SELECT url, branch, tag, id FROM projects WHERE tenant_id=?1 ORDER BY id")?;
     let rows = rows.query_map(params![tenant], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
     })?;
     let mut sources = Vec::new();
     for row in rows {
-        let (url, id) = row?;
+        let (url, branch, tag, id) = row?;
         if let Some(key) = repo_key(&url) {
-            sources.push((key, id));
+            let tag = tag.filter(|tag| !trim_js(tag).is_empty());
+            let pinned = tag.as_deref().unwrap_or(&branch);
+            let pinned = trim_js(pinned).to_owned();
+            sources.push(LibraryGit { key, pinned, id });
         }
     }
     Ok(sources)
+}
+
+/// The Library Source a git input attaches. Several Sources can pin one
+/// repository at different refs (GRE-480): the oldest that pins the input's
+/// branch (`main` when absent) wins, else the repository's oldest Source.
+fn library_match(library: &[LibraryGit], key: &str, branch: Option<&str>) -> Option<i64> {
+    let wanted = branch
+        .map(trim_js)
+        .filter(|b| !b.is_empty())
+        .unwrap_or("main");
+    let same_repo = || library.iter().filter(|source| source.key == key);
+    same_repo()
+        .find(|source| source.pinned == wanted)
+        .or_else(|| same_repo().next())
+        .map(|source| source.id)
 }
 
 /// The git Source `item` needs, named as Node names it: the last two path

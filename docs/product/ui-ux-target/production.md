@@ -32,6 +32,16 @@ Numbers preserve the [product build order](../ui-ux-target.md#build-order); Line
 - **Upload and start print:** offered only when the printer's execution state is idle (Ready, or Bed to clear after a finished print), which is what the route accepts for a start. Otherwise it is disabled and says why. Send opens a confirmation naming the file and the printer, whose first line says when the bed needs clearing. Only its Start print runs Add with `start` and `wait_for_idle` on, then Send now.
 
 The UI never sends `force`. Nothing is sent when the tab or sheet opens, when a file is chosen, on reload or on reconnect. A refusal from Send now leaves a Not sent row and shows the core's reason. A lost answer, or a 5xx from Add or Send now (the write may have committed), re-reads the queue and repeats nothing.
+`Production and Send help` under the Build tabs discloses these rules and `Outcome unknown` reconciliation inline from `workflowHelp.ts`.
+
+## Bambu Connect (GRE-1994)
+
+On local Rust desktop, a Build with Bambu enabled has a separate **Bambu Connect**
+section. Choose a sliced file and press **Stage file**. Only after staging succeeds
+does **Open in Bambu Connect** appear. Opening hands the staged file to Connect;
+choose the printer and press **Send** there. Choosing a new file clears the previous
+Open action. Print Partner never retries staging or opening on its own, writes to the
+send queue, changes Checkoff, or contacts a printer. Bambu LAN stays status-only.
 
 ## Row actions (GRE-1524)
 
@@ -48,6 +58,21 @@ Each send row offers actions for its state. Only Send now on an Upload and start
 - **It printed** and **It did not print** are separate, explicitly labelled buttons. Neither is styled or focused as the default, so a mis-tap or Enter never records an answer. Each sends Reconcile with `{printed, job_id}`, where `job_id` is the row's `upload_job_id`. It printed makes the row Sent; It did not print makes it Failed, and Send now sends it again only when pressed.
 - **Answers from the core:** a 4xx, including 409 `send_changed` for an answer about an earlier send, re-reads the queue and shows the problem's detail on the row. A 5xx or no answer re-reads and says Print Partner could not confirm what the core did. Nothing is repeated on its own.
 - **One write at a time:** a row's buttons are off, and say so, from the press until the queue has been read again. Offline, they say why. A row's last notice stays until its next action, so a refusal's reason is still shown after the re-read changes the row.
+
+## Managed Plates and local slicer handoff (GRE-1990)
+
+In `/builds/:id/production`, the **Managed Plates** section reads `GET /api/v2/plans/{id}/plates`
+and shows empty-plan, setup, unplaced-unit, loading, error, and ready states. For a ready
+Plate revision, **Download managed 3MF** (`GET /api/v2/plans/{id}/exports/managed-3mf?plate_revision_id=`)
+stays available regardless of local slicer availability.
+
+When `GET /api/v2/slicer-instances` is mounted (local Rust desktop), the section shows the
+local slicer picker and an explicit **Send Plate N to slicer** button per Plate (`POST
+/api/v2/plans/{id}/exports/slicer-handoff`). If `default_instance_id` is `null` or a
+previously selected instance becomes unavailable, the UI keeps the selection empty and states
+why without silently switching to another slicer. On headless servers or shared listeners
+(`404` or `403`), the section explains that local slicer handoff is desktop-only while
+keeping managed 3MF download available.
 
 ## Downloads (GRE-1534, GRE-426 part 1)
 

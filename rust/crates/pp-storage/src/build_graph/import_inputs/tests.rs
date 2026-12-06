@@ -386,3 +386,39 @@ fn import_inputs_reuses_or_creates_a_git_source() {
         .collect();
     assert_eq!(kept, [json!("overlay")], "{stored}");
 }
+
+/// GRE-480: when several Library Sources pin one repository, a git input
+/// attaches the one that pins its branch, else the repository's oldest.
+#[test]
+fn import_inputs_prefers_the_source_pinned_at_the_requested_ref() {
+    let fixture = fixture();
+    fixture
+        .database()
+        .execute_batch(
+            "INSERT INTO projects(id,tenant_id,name,url,branch,tag) VALUES \
+             (10,'default','S3-v2','https://github.com/example/s3','main','v2'), \
+             (11,'default','S3-dev','https://github.com/example/s3','dev',NULL);",
+        )
+        .unwrap();
+    let sources = library(&fixture);
+    let s3 = "https://github.com/Example/S3.git";
+    for (branch, id) in [
+        (Some(" dev "), 11),
+        (Some("v2"), 10),
+        (None, 3),
+        (Some("main"), 3),
+        (Some("rc-1"), 3),
+    ] {
+        let imported = import(&fixture, vec![git(s3, branch)]).unwrap();
+        assert_eq!(
+            (imported[0].source_id, imported[0].source_created),
+            (Some(id), false),
+            "{branch:?}"
+        );
+    }
+    assert_eq!(
+        library(&fixture),
+        sources,
+        "no Source is created or changed"
+    );
+}

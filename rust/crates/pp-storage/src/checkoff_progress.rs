@@ -42,6 +42,8 @@ pub mod print_file;
 #[cfg(feature = "desktop_rebuild")]
 pub mod reconcile;
 #[cfg(feature = "desktop_rebuild")]
+pub mod sliced_import;
+#[cfg(feature = "desktop_rebuild")]
 mod unattributed;
 #[cfg(feature = "desktop_rebuild")]
 pub use unattributed::{DismissUndo, UndoDismissError};
@@ -488,6 +490,11 @@ impl Command {
     pub(crate) fn is_verify_batch(&self) -> bool {
         matches!(self.op, Op::VerifyBatch(_))
     }
+
+    /// A single-link verify, which records deduction and notification rows.
+    pub(crate) fn is_single_verify(&self) -> bool {
+        matches!(self.op, Op::Verify { .. })
+    }
 }
 impl WriterOwner {
     pub fn checkoff_progress(&self) -> Result<ProgressClient> {
@@ -802,6 +809,7 @@ pub(crate) fn execute(
     connection: &mut Connection,
     command: Command,
     admission: crate::writer_admission::Deadline,
+    secrets: &crate::secret_store::SecretStore,
 ) -> Result<Response> {
     let import = command.op.is_import();
     let tx = match crate::writer_admission::begin_immediate(connection, admission) {
@@ -820,7 +828,7 @@ pub(crate) fn execute(
     };
     let (tenant, _) =
         auth::authority::queries::reconciliation_actor(&tx, command.credential, command.policy)?;
-    let response = match mutate(&tx, &tenant, command.op, &command.repos) {
+    let response = match mutate(&tx, &tenant, command.op, &command.repos, secrets) {
         Ok(Ok(response)) => response,
         Ok(Err(refusal)) => return Ok(refusal.response(import)),
         Err(error) if error.is::<graph::Integrity>() => {
@@ -883,10 +891,16 @@ fn import_current(tx: &Transaction<'_>, tenant: &str, import: Import, repos: &Pa
     import_counts(tx, tenant, &snapshot, import)
 }
 
-fn mutate(tx: &Transaction<'_>, tenant: &str, op: Op, repos: &Path) -> Outcome {
+fn mutate(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    op: Op,
+    repos: &Path,
+    secrets: &crate::secret_store::SecretStore,
+) -> Outcome {
     let (mut snapshot, token, change) = match op {
         Op::Verify { link_id, body } => {
-            return verify::verify(tx, tenant, &link_id, &body, repos, &Default::default());
+            return verify::verify_single(tx, tenant, &link_id, &body, repos, secrets);
         }
         Op::Dismiss { link_id } => return verify::dismiss(tx, tenant, &link_id),
         Op::VerifyBatch(burst) => return burst::verify_batch(tx, tenant, burst, repos),
@@ -1208,9 +1222,20 @@ mod tests {
         }
     }
 
+    /// Never read: these commands are not a single verify.
+    fn secrets() -> crate::secret_store::SecretStore {
+        crate::secret_store::SecretStore::open(std::path::Path::new(""))
+    }
+
     fn assert_expired_admission(import: bool) {
         let mut connection = Connection::open_in_memory().unwrap();
-        let response = execute(&mut connection, command(import), Deadline::expired()).unwrap();
+        let response = execute(
+            &mut connection,
+            command(import),
+            Deadline::expired(),
+            &secrets(),
+        )
+        .unwrap();
         let body = if import {
             json!({ "detail": "Plan draft update is unavailable", "code": "transaction_unavailable" })
         } else {
@@ -1236,7 +1261,13 @@ mod tests {
                 .sqlite_error_code(),
             Some(rusqlite::ErrorCode::ReadOnly)
         );
-        let response = execute(&mut connection, command(import), Deadline::at_dequeue()).unwrap();
+        let response = execute(
+            &mut connection,
+            command(import),
+            Deadline::at_dequeue(),
+            &secrets(),
+        )
+        .unwrap();
         let body = if import {
             json!({ "detail": "Accepted Progress import failed", "code": "internal_error" })
         } else {

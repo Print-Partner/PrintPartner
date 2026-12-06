@@ -34,11 +34,28 @@ describe("Help explains destinations and draft acceptance", () => {
     expect(opener.getAttribute("aria-haspopup")).toBe("dialog");
     expect(within(dialog).getByRole("heading", { name: "Where to go" })).toBeTruthy();
     expect(within(dialog).getByRole("heading", { name: "Plan changes" })).toBeTruthy();
+    expect(within(dialog).getByRole("heading", { name: "Workflow" })).toBeTruthy();
     expect(within(dialog).getByRole("heading", { name: "Keyboard shortcuts" })).toBeTruthy();
     expect(dialog.contains(document.activeElement)).toBe(true);
   });
 
-  it("describes the five destinations in rail order", () => {
+  it("covers sign-in, Today, Checkoff, and explicit Send in the Workflow section", () => {
+    const { dialog } = openHelp();
+    const workflow = within(dialog).getByRole("region", { name: "Workflow" });
+    expect(within(workflow).getByRole("heading", { level: 4, name: "Sign-in and setup" })).toBeTruthy();
+    expect(within(workflow).getByRole("heading", { level: 4, name: "Today" })).toBeTruthy();
+    expect(within(workflow).getByRole("heading", { level: 4, name: "Checkoff" })).toBeTruthy();
+    expect(
+      within(workflow).getByRole("heading", { level: 4, name: "Production and explicit Send" }),
+    ).toBeTruthy();
+    expect(workflow.textContent).toContain("Setup creates the single owner account");
+    expect(workflow.textContent).toContain("Today puts finished printer beds first");
+    expect(workflow.textContent).toContain("Switch between Mark printed and Mark assembled");
+    expect(workflow.textContent).toContain("Upload only is selected each time Send a file opens");
+    expect(workflow.textContent).not.toMatch(/no separate acceptance|changes save automatically/i);
+  });
+
+  it("describes the destinations in rail order", () => {
     const { dialog } = openHelp();
     const links = within(dialog).getAllByRole("link");
     expect(links.map((link) => link.textContent)).toEqual([
@@ -47,6 +64,7 @@ describe("Help explains destinations and draft acceptance", () => {
       "Farm",
       "Library",
       "Settings",
+      "Board",
     ]);
     for (const destination of DESTINATIONS) {
       expect(within(dialog).getByText(destination.help + ".")).toBeTruthy();

@@ -15,7 +15,6 @@ build/
 AGENTS.md
 !/AGENTS.md
 !/rust/AGENTS.md
-!/rust/crates/pp-compat/AGENTS.md
 !/web/apps/server/AGENTS.md
 !/web/apps/ui/AGENTS.md
 !/web/apps/web/AGENTS.md

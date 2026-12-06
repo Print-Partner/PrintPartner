@@ -141,22 +141,31 @@ Rows without method do not contribute to `byMethod`; absent durations count
 as zero. Timestamps, methods and HTTP durations are not invented.
 
 `/metrics` returns Prometheus text version 0.0.4 with `core_log_records`
-gauges by severity and `app_info` with version and Rust runtime. Counts can
-fall after clear or rotation. Node HTTP counters, print-job totals, Plan
-progress and live printer gauges are not inferred from log messages or
-reported as fabricated zeroes; this endpoint makes no printer network calls.
-Read failures return 500 without exposing paths or raw records. All responses
+gauges by severity, `app_info` with version and `runtime="rust"`, in-memory
+HTTP request instrumentation (excluding scrapes of `/metrics` and
+`/api/v1/metrics`), `print_jobs` plate counters and consumed grams, active
+Accepted Plan progress states and remaining units, and watcher-backed
+`printers_idle` and `printers_printing` gauges when `Feature::Farm` is
+enabled. `core_log_records` counts can fall after clear or rotation.
+When the `farm` feature is off, `/metrics` emits `# FEATURE_DISABLED: Feature farm is disabled.`
+without reading printer settings or making printer network calls; corrupt
+`feature_toggles` fail closed with `500` `FEATURE_TOGGLES_INVALID` before
+domain collection. Plan-level `feature_toggles:plan:<id>` overrides are ignored.
+When active Plan progress collection fails, `plan_progress_collection_available 0`
+is reported without dropping HTTP, log, or `print_jobs` metrics.
+Log read failures return 500 without exposing paths or raw records. All responses
 use `private, no-store`.
 
 | Node metric names | Rust status |
 | --- | --- |
 | `app_info` | Served with version and `runtime="rust"`; no Node-version label |
-| `http_requests_total`, `http_request_duration_ms` (quantiles), `http_request_duration_ms_sum`, `http_request_duration_ms_count`, `http_errors_total`, `http_success_total`, `http_error_rate` | Missing; HTTP instrumentation in GRE-1395 |
-| `plates_sent_total`, `plates_completed_total`, `plates_failed_total`, `filament_consumed_g` | Missing; domain metrics in GRE-1395 |
-| `plan_progress_collection_available`, `plan_progress_state`, `parts_remaining`, `printers_idle`, `printers_printing` | Missing; domain metrics in GRE-1395 |
+| `http_requests_total`, `http_request_duration_ms` (quantiles `0.5`, `0.95`, `0.99`), `http_request_duration_ms_sum`, `http_request_duration_ms_count`, `http_errors_total`, `http_success_total`, `http_error_rate` | Served from in-memory `HttpMetrics` wrapper across `product_router` and `diagnostics_router` (bounded 1,000-sample duration window) |
+| `plates_sent_total`, `plates_completed_total`, `plates_failed_total`, `filament_consumed_g` | Served from `print_jobs` grouped by `(printer_id, material, status)` for the caller tenant |
+| `plan_progress_collection_available`, `plan_progress_state`, `parts_remaining` | Served from active non-archived `build_profiles` and `accepted_read` (`ready`, `empty`, `compatibility_dirty`, `uninitialized`, `integrity`) |
+| `printers_idle`, `printers_printing` | Served from `Farm::host_counts` and `FarmObservations` when `Module::Farm` is enabled; omitted with `# FEATURE_DISABLED` when off; zero printer network calls |
 
 [GRE-1395](https://linear.app/greetz/issue/GRE-1395/port-remaining-node-http-request-and-domain-prometheus-metrics-to-rust)
-tracks the coordinator-approved split. `core_log_records` is a Rust-only gauge.
+ported the HTTP-request and domain Prometheus metrics above. `core_log_records` is a Rust-only gauge.
 The core writer currently captures info and above; selecting debug in the view
 cannot recover events the writer did not capture. External in-place truncation
 of a retained file is not supported; rotation creates a new file identity.
@@ -172,7 +181,7 @@ Settings screen. `{module}` is one of the five `GET /health` lists (`farm`,
 - It mounts only under `/api/v2` and only when `PP_DESKTOP_REBUILD` is `1` or
   `true`, so only the Rust-only runtime serves it. Node keeps
   `PATCH /settings/features` at `/` and `/api/v1` in mixed mode, as
-  `operations.json` records, so the two never write the same setting.
+  the retired `operations.json` recorded, so the two never wrote the same setting.
 - The accepted gate admits loopback requests with an exact Host and Origin and
   a credential; storage proves the credential inside the write's transaction
   (401, or 403 when the account needs an owner mapping). 30 requests a minute
@@ -200,14 +209,14 @@ cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core -p pp-stor
   --no-tests=fail -E 'test(module_route) | test(client_routes_match_registrations) | test(health_modules) | test(unreadable_stored_layer)'
 ```
 
-## Integration create, edit and delete routes (GRE-1439, GRE-1481)
+## Integration create, edit and delete routes (GRE-1439, GRE-1481, GRE-1938)
 
 `POST /api/v2/integrations` adds a Moonraker, PrusaLink or Spoolman integration
 and `DELETE /api/v2/integrations/{id}` removes one of any kind, for the
 replacement Settings screen. They are `createIntegration` and
 `deleteIntegration` in the generated `@print-partner/rust-client`. Both answer
 `200` with an `IntegrationView`: `id`, `kind`, `name`, `enabled`, `base_url`,
-`username`, `has_api_key` and `has_password`. Delete answers the view it
+`username`, `has_api_key`, `has_password` and `revision`. Delete answers the view it
 removed. No response or problem carries an API key or a password.
 
 - They mount only under `/api/v2` and only when `PP_DESKTOP_REBUILD` is `1` or
@@ -226,6 +235,14 @@ removed. No response or problem carries an API key or a password.
   stored value; for the other three, null keeps it. `kind` is not a field: an
   integration's kind never changes. Only the fields a request sends are
   checked, so a row that predates a check can still be edited.
+- To guard an edit, read the integration from `GET /api/v2/integrations`
+  and send its `revision` as `expected_revision` in the PATCH body. Treat the
+  value as an opaque string scoped to the integration ID. It changes on every
+  successful PATCH, including credential-only changes, and the response and
+  later reads return the new value. The writer authorizes first and compares
+  the revision in the same transaction as the edit. On `integration_changed`,
+  reload and let the user review the latest values before saving again. Absent
+  or null `expected_revision` keeps the earlier unconditional PATCH behavior.
 - An edit that changes `base_url` must also send each stored `api_key` and
   `password`, as the value to use at the new address or as null. Without that
   the stored secret would be sent to whatever host the caller named, so the
@@ -254,6 +271,7 @@ removed. No response or problem carries an API key or a password.
 | No stored integration has that id | `404` | `integration_not_found` |
 | The installation already has 64 integrations | `409` | `integration_limit` |
 | An edit names an integration of a kind that cannot be edited here | `409` | `integration_not_editable` |
+| The supplied `expected_revision` differs from the stored revision. The address and credentials stay as stored. | `409` | `integration_changed` |
 | The stored `integrations` document is not the typed shape. Every write is refused and the stored text is left as it is. | `500` | `integrations_unreadable` |
 | The write could not start before its deadline | `503` | `transaction_unavailable` |
 
@@ -281,9 +299,9 @@ Settings screen, in stored order. It is `listIntegrations` in the generated
 `@print-partner/rust-client` and answers `200` with
 `{"integrations": [IntegrationView, ...]}`, the same view the create and
 delete routes answer. Kinds those routes cannot create (Bambu, Home Assistant,
-AI assistant, slicer sidecar) are listed too, with `base_url: null`, so they
-can be deleted. No secret is read into the answer: a view says only whether an
-API key or password is set.
+AI assistant, slicer sidecar) are listed too, with `base_url: null` and
+`revision: null`, so they can be deleted. A view reports only whether an API
+key or password is set.
 
 - Same mount, gate and credential proof as create and delete; storage reads
   through the read seam (`SettingsClient::read`), so the credential check and
@@ -376,7 +394,9 @@ Discord flags use `"1"` and `"0"` in `discord_notify_on_update`,
 `discord_notify_on_sync`, and `discord_auto_sync_updates`; missing defaults are
 true, false, true. A Discord partial update and its readback share one writer
 transaction. PAT replies expose only `configured` and `masked`, matching Node.
-Native secret storage and migration remain later work under GRE-1330.
+Since GRE-1006, writes of the PAT and webhook URL go to `secret_store` and delete
+the legacy `app_settings` row; reads fall back to that row. GRE-1330 owns
+retiring the legacy bytes.
 
 Differences by design:
 
@@ -385,6 +405,18 @@ Differences by design:
   Invalid legacy text returns `[REDACTED]`. Node returns the complete URL.
   A masked response is not a valid replacement URL; omit `webhook_url` to keep
   the stored value. These settings routes never return the stored secret.
+- `PUT /settings/github-pat` with the displayed mask `****` (after trimming)
+  answers 400 `Enter a replacement token, not its mask` and writes nothing.
+  `PUT /settings/discord-notify` with a redacted URL such as
+  `https://discord.com/[REDACTED]` or `[REDACTED]` fails webhook validation:
+  400, nothing written (GRE-1418).
+- A storage outcome a route never asks for answers 500 `Internal Server Error`,
+  not 400. Request validation and storage errors keep their mappings (GRE-1418).
+- The old web Settings page shows a saved webhook as read-only text
+  (`Saved webhook URL`) with Replace and Remove buttons. Replace opens an empty
+  input; Save stays disabled while it is blank and never sends
+  `webhook_url: null`. Cancel leaves Replace without writing. Only Remove sends
+  `{ "webhook_url": null }` to clear the webhook (GRE-1418).
 - Errors use the Rust problem envelope, with Node validation detail where applicable.
 - Null Discord JSON bodies and non-string webhook values answer 400 rather than
   Node's TypeError. PAT null or absent bodies use the Rust malformed-request
@@ -402,6 +434,25 @@ fake values. The Node oracle records exact stored bytes; Rust checks them,
 asserts the stricter response redaction, refuses unauthorized/cross-site writes,
 and reopens the database to check restart persistence.
 
+## Source update-check settings (GRE-1400)
+
+- `GET`/`PUT /settings/source-update-check` and
+  `/api/v1/settings/source-update-check` read or update
+  `source_update_check_hours` (`24` default; `0` or whole integer `1..=168`),
+  shared `discord_auto_sync_updates` (`true` unless `"0"`), and read-only
+  `source_update_check_last_run_at` (`null` when empty or unset) atomically in
+  one `pp-storage` transaction.
+- Partial updates change only the supplied fields after validating both;
+  non-object JSON or text bodies answer `400`, malformed JSON or `null`
+  bodies use Rust's redacted problem response, and invalid `interval_hours` or
+  `auto_sync_updates` answers `400` without writing either key.
+- Routes require authentication, enforce same-origin checks for `PUT`, and
+  stay unmounted (`404`) when `PP_DESKTOP_REBUILD` is off.
+- `fixtures/admin/source-update-check-cases.json` and
+  `fixtures/admin/source-update-check-oracle.json` verify request/reply and
+  stored-byte parity against Node alongside shared `discord_auto_sync_updates`
+  reads and restart persistence in `settings_routes_http.rs`.
+
 ## Custom filament mutations and catalog (GRE-1358)
 
 In Rust-only mode, authenticated `POST /filaments/custom` adds a trimmed name,
@@ -417,9 +468,8 @@ leaves the previous published file readable. At writer startup, Rust removes
 regular `.custom-filaments-*` temporary files older than one hour and keeps
 recent temporary files. A directory-sync error after a successful live-store rename is
 logged; the write still succeeds because the entry is already published, so
-the response must not invite a duplicate retry. The live-format version is 1;
-regenerate its declaration with
-`python3 scripts/generate-filament-format.py`.
+the response must not invite a duplicate retry. The live-format version is 1
+(historically recorded in `docs/history/reviewed-operation-resources.md`).
 
 `GET /filaments/catalog` combines the bundled colors and custom colors. Spoolman
 access is checked before connector lookup and again after the network read.
@@ -457,6 +507,15 @@ at `/` and `/api/v1`.
   version override and cache environment variables, matching Node desktop.
   Only `pp-server`/Docker opts into Node server environment settings. Disabled
   desktop checks have no HTTP client and make no outbound request.
+  `CoreRuntime::start_for_launcher` selects `Selection::Launcher` and
+  `start_for_server` selects `Selection::Server`; `RuntimeInputs::running`
+  derives update checks, the explicit listener and the local-desktop routes
+  from that one value. `pp-core`'s
+  `selection_launcher_keeps_update_checks_off_and_server_turns_them_on` and
+  `selection_launcher_product_router_answers_update_check_off` cover the
+  mapping, and `pp-server`'s `slice0_mount_server_binary_serves_rust_routes`
+  shows the started binary answers `enabled: true` from its environment. That
+  test pins `PRINT_PARTNER_LATEST_VERSION`, so it sends no outbound request.
 - `GET /settings/update-check` on the server follows Node's enabled flag, version override,
   release response cap (1 MiB), version comparison, cache interval and
   `refresh=1`. Upstream failures return no latest release and expose no
@@ -464,39 +523,53 @@ at `/` and `/api/v1`.
   Redirects are deliberately disabled by coordinator decision, unlike Node's
   default fetch behavior. A renamed or transferred `GITHUB_REPO` can therefore
   yield no latest release; configure its current canonical name. Fetches run
-  outside the cache lock and auth admission permit. Tests use a loopback fake,
-  never GitHub.
+  outside the cache lock and the auth admission permit: the route's
+  authentication-only gate drops its permit before the handler runs. Tests use
+  a loopback fake, never GitHub.
+  `settings_support_update_check_fetch_holds_no_admission_permit` holds a fetch
+  open at the fake while 64 other requests take all 64 of the gate's slots;
+  the 65th answers `503`.
 - `GET`/`PUT /settings/printer-plan-bindings` and
   `DELETE /settings/printer-plan-bindings/{integration_id}` read or update
   `printer.plan_bindings`. Credential proof and each read-modify-write run
   in one writer transaction. Replacement preserves position; deletion removes
-  all matching entries. Timestamps use UTC milliseconds, as Node does.
-- `GET /help/workflow` returns Node's text. The API tip follows the stored
-  `external_access_mode`, including Node's default for an unknown value.
+  all matching entries. Timestamps use UTC milliseconds.
+- `GET /help/workflow` serves `rust/crates/pp-api/src/settings_support/workflow-help.txt`
+  with the API tip appended unless stored `external_access_mode` is `"off"`.
 - `/openapi.json` redirects with `302` to `/api/v1/openapi.json`.
-  That document and `/api/v2/openapi.json` are public, as in Node: Node exempts
-  `.json` paths from the session hook and explicitly exempts OpenAPI from
+  That document and `/api/v2/openapi.json` stay public without session or
   API-key authentication. Help and settings remain authenticated. Sharing
   defaults and MCP authentication stay unchanged.
+- Unmatched paths do not reach this gate. The one product-wide `404` fallback
+  lives on `pp-core`'s composed product router in
+  `rebuild_api::product_router_with_updates`, outside every family's gate
+  (GRE-1419). An unmatched path answers a bare `404` without taking an
+  admission permit and without Origin or credential checks, even when all 64
+  slots are held or the request is an unsafe method with a foreign or missing
+  `Origin`. Registered routes keep their own `401`, `403` and `503` problem
+  responses. `pp-api`'s
+  `settings_support_unmatched_paths_skip_the_full_gate_and_origin_check` and
+  `pp-core`'s `product_router_fallback_answers_unmatched_paths_outside_every_gate`
+  cover this. Before GRE-1419 the fallback sat inside the settings gate, so an
+  unmatched path anywhere in the product answered `401` or `503`.
 
 The OpenAPI document contains route and schema shapes only: no credentials,
 user data, data-directory paths or hostnames. A test checks string values for
 `token`, `secret`, `password`, absolute filesystem paths and URLs. The sole
 structural exception is a path parameter whose `name` is `token`; it contains
-no token value. The document is generated from Node, with repeated route
-shapes grouped in `fixtures/admin/settings-support.json`. The Node oracle
-checks its freshness; Rust expands the groups without consulting stored data.
+no token value. Repeated route shapes are grouped in
+`rust/crates/pp-api/src/settings_support/openapi-shapes.json` and expanded by Rust
+without consulting stored data.
 
-The binding fixtures compare replies and persisted values after each request
-and after reopening storage. As on the other settings routes, malformed JSON
-and null request bodies use Rust's redacted problem responses. Numeric ids and
-numeric strings written by the UI preserve Node's coercion. Exotic JavaScript
-coercions and unpaired UTF-16 surrogates remain outside the supported parity
-scope. Source update-check is deferred to GRE-1400 after GRE-1360 because it
-shares Discord auto-sync state.
+`PUT /settings/printer-plan-bindings` trims string `integration_id` values and
+accepts numeric or numeric-string `profile_id` values without JavaScript
+coercions (other non-string or blank values become `""` or `null`). Integration
+tests verify replies and persisted rows after each request and after reopening
+storage. As on the other settings routes, malformed JSON and null request bodies
+use Rust's redacted problem responses. Source update-check later landed in
+GRE-1400 on top of the shared `discord_auto_sync_updates` state from GRE-1360
+(see Source update-check settings above).
 
 ```sh
-npm --prefix web run test -w @print-partner/server -- src/routes/settings-support.oracle.test.ts src/routes/admin-routes.oracle.test.ts
-# Regenerate the Node snapshot only when its contract changes:
-UPDATE_ADMIN_ORACLE=1 npm --prefix web run test -w @print-partner/server -- src/routes/settings-support.oracle.test.ts
+npm --prefix web run test -w @print-partner/server -- src/routes/admin-routes.oracle.test.ts
 ```

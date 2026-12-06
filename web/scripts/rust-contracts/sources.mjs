@@ -13,7 +13,8 @@ export function sourcePaths(repo) {
     ".github/workflows/desktop-contracts.yml",
     "rust/crates/pp-domain/Cargo.toml", "rust/crates/pp-api-types/Cargo.toml",
     "web/package.json", "web/package-lock.json",
-    "web/packages/contracts/test-fixtures/desktop/autosave-v1.json",
+    "fixtures/contracts/desktop/autosave-v1.json",
+    "fixtures/contracts/t9/semantics.json",
     ...[
       "rust/crates/pp-domain/src", "rust/crates/pp-api-types/src", "rust/crates/pp-api-types/tests",
       "web/packages/contracts/src", "web/packages/contracts/test-fixtures/t9",

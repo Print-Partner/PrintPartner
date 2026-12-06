@@ -6,8 +6,7 @@
 //! A refused propose answers `{"error": detail, "code": code}` with
 //! `isError`. A refused confirm answers `{"ok": false, "code": code,
 //! "detail": detail}` and keeps the proposal pending, except for
-//! `outcome_unknown`, which also carries `"outcome_unknown": true` so the
-//! session drops the proposal instead of risking a second apply.
+//! `outcome_unknown`, which keeps the proposal visible but not confirmable.
 
 use pp_services::mcp_domain::ToolInvocation;
 use pp_storage::WriterFailure;
@@ -50,6 +49,7 @@ pub(super) enum Code {
     InvalidPlanId,
     PlanNotFound,
     NoPlanningBrief,
+    StalePlan,
     // propose_set_build_source_roles
     InvalidRoles,
     PlanningBriefInvalid,
@@ -87,6 +87,22 @@ pub(super) enum Code {
     NoStls,
     WouldWipe,
     IdempotencyConflict,
+    // Plan history changes
+    InvalidProposal,
+    BuildArchived,
+    SnapshotNotFound,
+    SnapshotNotRestorable,
+    SnapshotRestoreRefused,
+    PrintedUnitsAffected,
+    PrintRemaining,
+    BuildLimitReached,
+    InputsChanged,
+    // source discovery & provenance
+    SourceNotSynced,
+    PathDenied,
+    BinaryFileRefused,
+    SnapshotUnavailable,
+    CategoryNotFound,
 }
 
 impl Code {
@@ -119,6 +135,7 @@ impl Code {
             Self::InvalidPlanId => "invalid_plan_id",
             Self::PlanNotFound => "plan_not_found",
             Self::NoPlanningBrief => "no_planning_brief",
+            Self::StalePlan => "stale_plan",
             Self::InvalidRoles => "invalid_roles",
             Self::PlanningBriefInvalid => "planning_brief_invalid",
             Self::InvalidRoleAssignment => "invalid_role_assignment",
@@ -150,6 +167,20 @@ impl Code {
             Self::NoStls => "no_stls",
             Self::WouldWipe => "would_wipe",
             Self::IdempotencyConflict => "idempotency_conflict",
+            Self::InvalidProposal => "invalid_proposal",
+            Self::BuildArchived => "build_archived",
+            Self::SnapshotNotFound => "snapshot_not_found",
+            Self::SnapshotNotRestorable => "snapshot_not_restorable",
+            Self::SnapshotRestoreRefused => "snapshot_restore_refused",
+            Self::PrintedUnitsAffected => "printed_units_affected",
+            Self::PrintRemaining => "print_remaining",
+            Self::BuildLimitReached => "build_limit_reached",
+            Self::InputsChanged => "inputs_changed",
+            Self::SourceNotSynced => "source_not_synced",
+            Self::PathDenied => "path_denied",
+            Self::BinaryFileRefused => "binary_file_refused",
+            Self::SnapshotUnavailable => "snapshot_unavailable",
+            Self::CategoryNotFound => "category_not_found",
         }
     }
 }

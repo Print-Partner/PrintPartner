@@ -88,10 +88,10 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   `writeCore` checks the body against the generated request schema before it
   sends, and the answer against the response schema.
 
-## Sign-in and setup
+## Sign-in, setup and recovery
 
 `/login` and `/setup` render outside the frame (`src/auth/`). Both read
-`GET /auth/status` first, which says only whether the owner account exists yet.
+`GET /auth/status` first, which reports first-run state and whether this installation can send reset email.
 
 - **First run.** The bootstrap link (`pp-server bootstrap-url`, or the desktop
   app) opens the UI. With no account, the setup screen takes an email and the
@@ -100,6 +100,11 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   in `next`. `next` is used only when it is a same-origin path to a screen this UI
   routes (`src/auth/next.ts`); `//host`, full URLs and unknown paths open Today.
   The email is never filled in from the core.
+- **Password recovery.** The request screen sends an email address to the Rust
+  auth routes only when reset mail is configured. It shows the same confirmation
+  for every address and never displays a reset link from the response. Opening a
+  reset link replaces the URL to remove the token. A successful reset uses the
+  new session and opens Today; an invalid or expired link offers a fresh request.
 - **Signed out.** A 401 opens `/login?next=<this page>` (`App.tsx`), from a read
   or a write. Writes that hold an edit only on screen opt out with
   `meta: KEEP_EDITS` (the Plan's header save and autosave): their 401 never
@@ -126,15 +131,18 @@ uses the same `GET /api/v1/sources/{id}/thumbnail?path=` route as Library, at
 the row height. The row reads `listBuildLayers` and that Source's file list
 only once the row is in the viewport; a failed image says "No preview". The
 PNG is not tinted. `/builds/:id` opens the Build workspace: the tab
-bar Overview, Sources, Plan, Production, Checkoff and History (the Machine tab is
-parked), with Overview at the index route (`src/builds/BuildWorkspace.tsx`).
+bar Overview, Sources, Plan, Production, Checkoff, Machine and History, with
+Overview at the index route (`src/builds/BuildWorkspace.tsx`).
 Overview reads `GET /api/v2/plans/{id}`, `/layers` and `/workflow` and shows
 progress, part count, the Plan's freshness with its reasons in words, the next
 action with its reason, the count of open decisions, the order number and customer
 request, last use, and the layers in layer order. Checkoff is described below.
 The Sources tab lists each layer's Source and the revision the Accepted Plan
 used, then each Source's files grouped as in Library, with a thumbnail beside
-each STL (`src/library/BuildSources.tsx`). Nothing on Overview changes data.
+each STL (`src/library/BuildSources.tsx`). The Machine tab (`src/builds/BuildMachine.tsx`)
+shows authoritative Build progress and Plan links beside each attached Source's
+`.step`/`.stp` assemblies, reusing Library's Rust `readStepPartTree` cache and
+adding client-side part filtering without a second Plan or machine lifecycle. Nothing on Overview or Machine changes data.
 
 - **Order fields follow the Orders Module.** `useModule` (`src/core/modules.ts`)
   reads the Module list from `GET /health`. Orders on shows the Order column and

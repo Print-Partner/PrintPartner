@@ -79,9 +79,30 @@ cargo nextest run --manifest-path rust/Cargo.toml -p <crate>   # review fix only
 ```
 
 - Image crates compile `desktop_rebuild` by default, so leave the flag off for them. For `pp-desktop` and `pp-drivers`, pass `--features desktop_rebuild`. `--no-default-features` builds the old path of an image crate.
-- These commands do not build or check the desktop web assets, which `pp-compat` embeds and the runtime tests read. If the merge or the fix changed anything under `web/`, run `just ci --only web-assets` first.
+- These commands do not build or check the desktop web assets, which `pp-core` embeds and the runtime tests read. If the merge or the fix changed anything under `web/`, run `just ci --only web-assets` first.
 
 For the last two rows, hosted CI at the pushed head is the full check: do not rerun `just ci --fast` or `just ci`. Local runs share each machine's cargo queue and took 80 to 90 minutes when this was decided, and every landing on `main` made open PRs pay that again. If hosted CI fails, fix it and push again; that push is not a review round. In the PR description, list the commands you ran, their summaries, and for the last two rows that hosted CI is the full check. [Run the required checks with one command](ci.md#run-the-required-checks-with-one-command) says what `--fast` leaves out.
+
+### Rust sandbox environment
+
+When running Rust builds, Clippy, or unit tests in a clean worktree or sandbox, match the directory permissions and manifest setup documented in [Rust core](../../rust/AGENTS.md#sandbox-test-environment):
+
+```sh
+umask 0022
+mkdir -p "$HOME/.cache/pp-tmp" && chmod 700 "$HOME/.cache/pp-tmp"
+export TMPDIR="$HOME/.cache/pp-tmp"
+printf '{}' > "$TMPDIR/pp-manifest.json"
+export PP_DESKTOP_RELEASE_MANIFEST="$TMPDIR/pp-manifest.json"
+```
+
+Remove the temporary manifest file after the run. Runtime tests that launch Node or verify release bytes need the real `rust/bundle-manifest.json` and `PP_TEST_NODE` from [Run a job locally](ci.md#run-a-job-locally) instead of `{}`.
+
+Every Rust PR also checks workspace edges and the ast-grep ratchet ([Ast-grep ratchet](../../rust/AGENTS.md#ast-grep-ratchet)):
+
+```sh
+python3 rust/scripts/check-boundaries.py
+python3 -B rust/scripts/check-ast-grep.py
+```
 
 A full local CI run exits 0 even when steps print SKIP, because a tool or platform is missing. A SKIP is not a pass. List each one in the PR description. For steps that must run on your machine, add `--fail-on-skip`:
 
@@ -116,6 +137,8 @@ A hook adapter can send one JSON object on stdin to `python3 -B scripts/agent-gu
 The guard rejects other operations, missing or extra fields, a relative or missing `cwd`, an empty path, and a patch with no `*** Add File:`, `*** Update File:`, `*** Delete File:`, or `*** Move to:` line. A unified diff has none of those lines, so the guard rejects it rather than leave its paths unchecked. A `cwd` that contains `..` is resolved through symlinks first, as the kernel does when it enters the directory; any other `cwd` is used as given, like the shell's logical `$PWD`. Map your runner's shell tool to `command`, its file writes to `file`, and its patch tool to `patch`; never pass a tool through unchecked.
 
 The guard refuses pull-request merges, force pushes, pushes to `main`, release publishing or editing, tag pushes, and hook bypasses. It also refuses edits to real `.env` files, Git metadata, generated manifests, and the Claude Code settings and hooks that run the guard: `.claude/settings.json`, `.claude/settings.local.json`, and `.claude/hooks/`.
+
+The guard still recognizes the [historical scoring workflow](score-records.md). Follow [Who merges](definition-of-done.md#who-merges) for the current GitHub review process.
 
 One checkout is exempt, and no guard rule was removed. `PP_COORDINATOR_WORKTREE` must be an absolute path, it must be the git top level of the checkout, and that top level must sit outside `/persist/worktrees/t3`. From that checkout, and only from there, the guard allows `gh pr merge <number> --squash --match-head-commit <40-character sha>` and a command that names `pp-review-gate` or `pp-score`. A path in the guard's sensitive class still needs the two scores `scripts/merge-classes.json` requires. This process does not use that checkout. Chad merges.
 
@@ -196,7 +219,7 @@ Before large or risky work, write the plan down and challenge it. Risky work inc
 
 ## Review and merge
 
-Required checks must be green on the head, and every review thread resolved. A second review is required only for a data-loss change. Chad merges. See [Who merges](definition-of-done.md#who-merges).
+Required checks must be green and every review thread must be resolved. The ruleset requires no approval. Review data-loss changes for failure and recovery paths. Chad merges in GitHub. See [Who merges](definition-of-done.md#who-merges).
 
 Every PR says `Fixes GRE-xxx`. Put unmet acceptance items in a child ticket that quotes them verbatim; see [Fixes only](definition-of-done.md#fixes-only). `linear-pr-sync.yml` sets the ticket states that follow a PR, so don't move them yourself.
 

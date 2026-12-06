@@ -946,7 +946,7 @@ pub enum Decision {
     Abandon,
 }
 
-fn timestamp(seconds: i64) -> String {
+pub(super) fn timestamp(seconds: i64) -> String {
     let Ok(time) = time::OffsetDateTime::from_unix_timestamp(seconds) else {
         return format!("invalid-timestamp:{seconds}");
     };

@@ -21,11 +21,15 @@
 //! Library Sources to it (`mcp/import_inputs.rs`). `get_build_planning_state` and
 //! `get_plan_draft` read the brief and draft (`mcp/planning_reads.rs`).
 //! Refusals of these tools carry a code from `mcp/write_result.rs`.
+//! Every `propose_*` call is checked against the input schema `tools/list`
+//! shows before any handler runs (GRE-476); a mismatch answers
+//! `invalid_proposal_arguments` with field errors and stages nothing.
 //! On the headless explicit listener (`PP_LISTEN_ADDR`), the same key guard
 //! admits any peer the listener admits; Host and Origin are then checked
 //! against the listener's validated authority (`NetworkAdmission`), and no
 //! peer is trusted by its address.
 
+use crate::accepted::AcceptedHttpConfig;
 use crate::loopback::{
     LoopbackOrigin, PresentedCredential, admit, principal, rebuild_flag_enabled,
     require_api_key_tenant,
@@ -38,7 +42,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use checkoff::CheckoffDomain;
-use pp_services::mcp_domain::{McpSession, ToolResult, server_info};
+use pp_services::mcp_domain::{
+    McpTools, ToolResult, UnportedDomain, proposal_validation, server_info,
+};
 use pp_storage::build_graph::{BuildGraphClient, PositiveId};
 use pp_storage::checkoff_progress::ProgressClient;
 use pp_storage::read_model::farm::FarmClient;
@@ -62,9 +68,9 @@ use rmcp::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     },
 };
-use serde_json::{Value, json};
-use std::sync::Arc;
+use serde_json::{Map, Value, json};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
@@ -86,6 +92,8 @@ pub struct McpHttpConfig {
     confirm_gate: Option<Arc<plan_accept::ConfirmGate>>,
     #[cfg(test)]
     clock: Option<Arc<rate_limit::ManualClock>>,
+    #[cfg(test)]
+    web_discovery: Option<Arc<dyn web_discovery::Discovery>>,
 }
 
 impl McpHttpConfig {
@@ -105,6 +113,8 @@ impl McpHttpConfig {
             confirm_gate: None,
             #[cfg(test)]
             clock: None,
+            #[cfg(test)]
+            web_discovery: None,
         })
     }
 
@@ -163,7 +173,14 @@ struct Reads {
     drafts: WorkingDraftClient,
     planning: PlanningClient,
     progress: ProgressClient,
+    sources: pp_storage::source_files::SourceFilesClient,
+    catalog: pp_storage::catalog::CatalogKeyAccess,
     accepted: ReadClient,
+    filaments: pp_storage::filaments::FilamentClient,
+    jobs: pp_storage::jobs::AtomicJobClient,
+    web_discovery: Option<Arc<dyn web_discovery::Discovery>>,
+    review_observer: Option<Arc<dyn McpReviewObserver>>,
+    source_uploads: Option<Arc<dyn crate::catalog::SourceUploads>>,
     farm: McpFarm,
     wait: Duration,
     #[cfg(test)]
@@ -172,14 +189,55 @@ struct Reads {
 
 /// The storage clients MCP tools read and write, each used with the
 /// request's API key.
+#[derive(Clone)]
 pub struct McpClients {
     pub builds: BuildGraphClient,
     pub workflow: WorkflowClient,
     pub drafts: WorkingDraftClient,
     pub planning: PlanningClient,
     pub progress: ProgressClient,
+    pub sources: pp_storage::source_files::SourceFilesClient,
+    pub catalog: pp_storage::catalog::CatalogKeyAccess,
     pub accepted: ReadClient,
+    pub filaments: pp_storage::filaments::FilamentClient,
+    pub jobs: pp_storage::jobs::AtomicJobClient,
+    pub web_discovery: Option<Arc<dyn web_discovery::Discovery>>,
+    pub review_observer: Option<Arc<dyn McpReviewObserver>>,
+    pub source_uploads: Option<Arc<dyn crate::catalog::SourceUploads>>,
     pub farm: McpFarm,
+}
+
+impl McpClients {
+    fn reads(self, wait: Duration) -> Reads {
+        Reads {
+            builds: self.builds,
+            workflow: self.workflow,
+            drafts: self.drafts,
+            planning: self.planning,
+            progress: self.progress,
+            sources: self.sources,
+            catalog: self.catalog,
+            accepted: self.accepted,
+            filaments: self.filaments,
+            jobs: self.jobs,
+            web_discovery: self.web_discovery,
+            review_observer: self.review_observer,
+            source_uploads: self.source_uploads,
+            farm: self.farm,
+            wait,
+            #[cfg(test)]
+            confirm_gate: None,
+        }
+    }
+}
+
+/// Local observations only; MCP Review does not need live filament inventory.
+pub trait McpReviewObserver: Send + Sync {
+    fn observe(
+        &self,
+        snapshot: &pp_storage::read_model::Snapshot,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> anyhow::Result<pp_storage::read_model::views::ReviewObservations>;
 }
 
 /// What `get_farm_status` and the farm tools' Module gate read: the farm
@@ -197,6 +255,10 @@ pub struct McpFarm {
     /// unreachable, so a Spoolman assignment is refused.
     pub inventory: Option<Arc<dyn crate::accepted::InventoryReader>>,
 }
+
+/// Matches Node's `MAX_ASSISTANT_ACTION_BODY_BYTES` (`96 MiB`) so 64 MiB base64
+/// inline uploads reach MCP handlers instead of hitting `rmcp`'s 4 MiB default.
+const MAX_MCP_REQUEST_BODY_BYTES: usize = 96 * 1024 * 1024;
 
 /// Mounts the MCP transport at `/mcp` and `/api/v1/mcp` when the rebuild flag
 /// was on at startup. Otherwise nothing is mounted. `get_build_workflow` reads
@@ -218,27 +280,12 @@ pub fn mcp_router(config: McpHttpConfig, auth: RebuildAuthClient, clients: McpCl
         StreamableHttpServerConfig::default()
             .with_allowed_hosts([config.host.clone()])
             .with_allowed_origins([config.origin.clone()])
-    };
-    let McpClients {
-        builds,
-        workflow,
-        drafts,
-        planning,
-        progress,
-        accepted,
-        farm,
-    } = clients;
+    }
+    .with_max_request_body_bytes(MAX_MCP_REQUEST_BODY_BYTES);
     let reads = Reads {
-        builds,
-        workflow,
-        drafts,
-        planning,
-        progress,
-        accepted,
-        farm,
-        wait: config.wait,
         #[cfg(test)]
         confirm_gate: config.confirm_gate.clone(),
+        ..clients.reads(config.wait)
     };
     let rule = rate_limit::Rule::new(config.limit, config.window);
     #[cfg(test)]
@@ -324,6 +371,33 @@ pub(crate) fn test_router_watching(
     policy: auth::AuthPolicy,
     observations: Arc<dyn crate::farm::FarmObservations>,
 ) -> (Router, RebuildAuthClient) {
+    test_router_watching_uploads(owner, config, policy, observations, None)
+}
+
+#[cfg(test)]
+pub(crate) fn test_router_with_uploads(
+    owner: &pp_storage::WriterOwner,
+    config: McpHttpConfig,
+    policy: auth::AuthPolicy,
+    source_uploads: Option<Arc<dyn crate::catalog::SourceUploads>>,
+) -> (Router, RebuildAuthClient) {
+    test_router_watching_uploads(
+        owner,
+        config,
+        policy,
+        Arc::new(crate::farm::Unwatched),
+        source_uploads,
+    )
+}
+
+#[cfg(test)]
+fn test_router_watching_uploads(
+    owner: &pp_storage::WriterOwner,
+    config: McpHttpConfig,
+    policy: auth::AuthPolicy,
+    observations: Arc<dyn crate::farm::FarmObservations>,
+    source_uploads: Option<Arc<dyn crate::catalog::SourceUploads>>,
+) -> (Router, RebuildAuthClient) {
     let inventory: Option<Arc<dyn crate::accepted::InventoryReader>> =
         Some(Arc::new(TestInventory));
     let auth = owner
@@ -351,26 +425,79 @@ pub(crate) fn test_router_watching(
         )
         .unwrap();
     let accepted = owner.accepted_reads_with_policy(policy).unwrap();
-    let router = mcp_router(
-        config,
-        auth.clone(),
-        McpClients {
-            builds,
-            workflow,
-            drafts,
-            planning,
-            progress,
-            accepted,
-            farm: McpFarm {
-                reads: owner.farm_reads(policy).unwrap(),
-                observations,
-                modules: owner.client(),
-                activity: owner.print_activity(policy).unwrap(),
-                inventory,
-            },
+    let http = crate::accepted::AcceptedHttpConfig::from_startup(
+        &config.origin,
+        &config.api_key_tenant,
+        config.enabled.then_some("1"),
+    )
+    .unwrap();
+    let clients = McpClients {
+        builds,
+        workflow,
+        drafts,
+        planning,
+        progress,
+        sources: owner.source_files(policy).unwrap(),
+        catalog: owner
+            .catalog_key_access(policy, config.api_key_tenant.clone())
+            .unwrap(),
+        accepted,
+        filaments: owner.filaments_with_policy(policy).unwrap(),
+        jobs: owner.jobs(policy).unwrap(),
+        web_discovery: config.web_discovery.clone(),
+        review_observer: Some(Arc::new(FixtureReviewObserver)),
+        source_uploads,
+        farm: McpFarm {
+            reads: owner.farm_reads(policy).unwrap(),
+            observations,
+            modules: owner.client(),
+            activity: owner.print_activity(policy).unwrap(),
+            inventory,
         },
-    );
+    };
+    let router = product_proposal_routes(http, config, auth.clone(), clients);
     (router, auth)
+}
+
+#[cfg(test)]
+struct FixtureReviewObserver;
+
+#[cfg(test)]
+impl McpReviewObserver for FixtureReviewObserver {
+    fn observe(
+        &self,
+        snapshot: &pp_storage::read_model::Snapshot,
+        _: &std::sync::atomic::AtomicBool,
+    ) -> anyhow::Result<pp_storage::read_model::views::ReviewObservations> {
+        use pp_storage::read_model::{
+            Provenance,
+            views::{MediaObservation, ReviewObservations},
+        };
+        let available_input_roots = match &snapshot.provenance {
+            Provenance::Tracked { inputs, .. } => {
+                inputs.iter().map(|input| input.input_id).collect()
+            }
+            Provenance::Legacy => Default::default(),
+        };
+        let media_by_part_id = snapshot
+            .parts
+            .iter()
+            .filter(|part| part.included)
+            .map(|part| {
+                (
+                    part.projection_part_id,
+                    MediaObservation {
+                        artifact_missing: false,
+                        thumb_empty: true,
+                    },
+                )
+            })
+            .collect();
+        Ok(ReviewObservations {
+            available_input_roots,
+            media_by_part_id,
+        })
+    }
 }
 
 async fn guard(
@@ -498,63 +625,45 @@ fn failure(status: StatusCode, detail: &str) -> Response {
     (status, Json(json!({ "detail": detail }))).into_response()
 }
 
-/// One MCP session: its own pending proposals, product tools from the catalog.
-/// `turn` runs one session tool call at a time, so the caller's key set on
-/// the domain belongs to the call that uses it. The blocking task holds it, so
-/// a call whose request was cancelled still finishes before the next starts.
+/// Session handler. Each tool call uses its own credential; proposals belong
+/// to the installation's queue, not to this handler.
+#[derive(Clone)]
 struct ProductMcp {
-    session: Arc<McpSession<CheckoffDomain>>,
-    turn: Arc<tokio::sync::Mutex<()>>,
     reads: Reads,
 }
 
 impl ProductMcp {
     fn new(reads: Reads) -> Self {
-        Self {
-            session: Arc::new(McpSession::new(
-                CheckoffDomain::new(
-                    reads.progress.clone(),
-                    reads.builds.clone(),
-                    reads.drafts.clone(),
-                    reads.farm.clone(),
-                    reads.wait,
-                ),
-                None,
-            )),
-            turn: Arc::new(tokio::sync::Mutex::new(())),
-            reads,
-        }
+        Self { reads }
     }
 
-    /// A catalog or session tool, on a blocking thread with the caller's key.
-    async fn session_tool(
-        &self,
-        name: String,
-        arguments: Value,
-        presented: Option<PresentedCredential>,
-    ) -> Result<ToolResult, ErrorData> {
-        self.in_session(presented, move |session| {
-            session.call_tool(&name, &arguments)
-        })
-        .await?
-        .map_err(|error| internal(error.0))
-    }
-
-    /// Runs `work` on the session, on a blocking thread, with the caller's
-    /// key set on the domain for its duration.
-    async fn in_session<T: Send + 'static>(
+    async fn in_tools<T: Send + 'static>(
         &self,
         presented: Option<PresentedCredential>,
-        work: impl FnOnce(&McpSession<CheckoffDomain>) -> T + Send + 'static,
+        work: impl FnOnce(&McpTools<CheckoffDomain>) -> T + Send + 'static,
     ) -> Result<T, ErrorData> {
-        let turn = self.turn.clone().lock_owned().await;
-        let session = self.session.clone();
+        let Reads {
+            progress,
+            sources,
+            accepted,
+            builds,
+            drafts,
+            farm,
+            wait,
+            ..
+        } = self.reads.clone();
         tokio::task::spawn_blocking(move || {
-            let _turn = turn;
-            session.port().set_caller(presented);
-            let result = work(&session);
-            session.port().set_caller(None);
-            result
+            let domain = CheckoffDomain {
+                progress,
+                sources,
+                accepted,
+                builds,
+                drafts,
+                farm,
+                wait,
+                caller: presented,
+            };
+            work(&McpTools::new(domain, None))
         })
         .await
         .map_err(internal)
@@ -590,17 +699,21 @@ impl ProductMcp {
     /// The Build's workflow read with the caller's key, or `None` when the
     /// read failed.
     async fn workflow(&self, id: PositiveId, presented: PresentedCredential) -> Option<Outcome> {
-        let Reads { workflow, wait, .. } = self.reads.clone();
-        let read = tokio::task::spawn_blocking(move || {
-            workflow.read(
-                presented.into_credential(),
-                Request::Build(Some(id)),
-                Arc::new(AtomicBool::new(false)),
-                wait,
-            )
-        })
-        .await;
-        read.ok()?.ok()
+        let Reads {
+            workflow,
+            wait,
+            farm,
+            ..
+        } = self.reads.clone();
+        crate::workflow::resolve_workflow(
+            workflow,
+            presented.into_credential(),
+            Request::Build(Some(id)),
+            wait,
+            farm.inventory,
+        )
+        .await?
+        .ok()
     }
 }
 
@@ -616,6 +729,38 @@ fn positive_id(arguments: &Value, field: &str) -> Option<PositiveId> {
             })
         })
         .and_then(|id| PositiveId::new(id).ok())
+}
+
+/// The Rust changes to the catalog's tool descriptions and input schemas.
+fn describe_tools(tools: &mut Value) {
+    plan_history::describe_inputs(tools);
+    plan_checkoff::describe_inputs(tools);
+    plan_history_changes::describe(tools);
+    filament_catalog::describe(tools);
+    guide::describe(tools);
+    source_discovery::describe(tools);
+    workspace_tools::describe(tools);
+}
+
+/// Each `propose_*` input schema exactly as `tools/list` shows it.
+fn proposal_schemas() -> &'static Map<String, Value> {
+    static SCHEMAS: OnceLock<Map<String, Value>> = OnceLock::new();
+    SCHEMAS.get_or_init(|| {
+        let mut tools = McpTools::new(UnportedDomain, None)
+            .list_tools()
+            .unwrap_or(Value::Null);
+        describe_tools(&mut tools);
+        tools["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| {
+                let name = tool["name"].as_str()?;
+                proposal_validation::is_proposal_tool(name)
+                    .then(|| (name.to_owned(), tool["inputSchema"].clone()))
+            })
+            .collect()
+    })
 }
 
 fn internal(message: impl ToString) -> ErrorData {
@@ -644,11 +789,24 @@ impl ServerHandler for ProductMcp {
             .get::<axum::http::request::Parts>()
             .and_then(|parts| parts.extensions.get::<PresentedCredential>())
             .cloned();
-        let tools = self
-            .in_session(presented, |session| session.list_tools())
+        let mut tools = self
+            .in_tools(presented, |tools| tools.list_tools())
             .await?
             .map_err(|error| internal(error.0))?;
-        serde_json::from_value(tools).map_err(internal)
+        describe_tools(&mut tools);
+        let mut tools: ListToolsResult = serde_json::from_value(tools).map_err(internal)?;
+        tools.tools.retain(|tool| {
+            (tool.name != guide::URL || self.reads.web_discovery.is_some())
+                && web_discovery::enabled(&tool.name, self.reads.web_discovery.as_deref())
+        });
+        if let Some(list) = tools
+            .tools
+            .iter_mut()
+            .find(|tool| tool.name == "list_pending_actions")
+        {
+            list.description = Some("List the installation's open proposals, including proposals from other authenticated sessions.".into());
+        }
+        Ok(tools)
     }
 
     async fn call_tool(
@@ -663,48 +821,107 @@ impl ServerHandler for ProductMcp {
             .and_then(|parts| parts.extensions.get::<KeyPrincipal>())
             .ok_or_else(|| internal("MCP request has no resolved API key"))?;
         let arguments = request.arguments.map(Value::Object).unwrap_or(Value::Null);
+        if let Some(schema) = proposal_schemas().get(request.name.as_ref())
+            && let Err(refusal) =
+                proposal_validation::check_against(&request.name, schema, &arguments)
+        {
+            let result: CallToolResult =
+                serde_json::from_value(refusal.to_json()).map_err(internal)?;
+            return Ok(result.into());
+        }
         let presented = parts
             .and_then(|parts| parts.extensions.get::<PresentedCredential>())
-            .cloned();
-        let confirming = (request.name == "confirm_apply")
-            .then(|| arguments.get("action_id").and_then(Value::as_str))
-            .flatten()
-            .and_then(|id| self.session.pending(id))
-            .filter(|action| action.action_type == plan_accept::PROPOSE);
-        let result = match presented {
-            Some(presented) if request.name == "get_build_workflow" => {
-                self.build_workflow(&arguments, presented).await
+            .cloned()
+            .ok_or_else(|| internal("MCP request has no credential"))?;
+        let peer = context.peer.peer_info();
+        let staged_by = pp_storage::pending_actions::StagedBy::label(
+            peer.as_ref()
+                .map(|info| info.client_info.name.as_str())
+                .unwrap_or_default(),
+        );
+        let result = match request.name.as_ref() {
+            "get_build_workflow" => self.build_workflow(&arguments, presented).await,
+            filament_catalog::MATCH => self.find_filament_matches(&arguments, presented).await,
+            guide::IMPORT => {
+                self.propose_guide_note(arguments, presented, staged_by)
+                    .await
             }
-            Some(presented) if planning_reads::TOOLS.contains(&request.name.as_ref()) => {
+            name @ (guide::TEXT | guide::URL) => {
+                tokio::select! {
+                    () = context.ct.cancelled() => return Err(internal("Guide intake cancelled")),
+                    result = guide::ingest(name, &arguments, self.reads.web_discovery.as_deref()) => result,
+                }
+            }
+            name if web_discovery::TOOLS.contains(&name) => {
+                tokio::select! {
+                    () = context.ct.cancelled() => return Err(internal("Web discovery cancelled")),
+                    result = web_discovery::call(name, &arguments, self.reads.web_discovery.as_deref()) => result,
+                }
+            }
+            name if source_discovery::TOOLS.contains(&name) => {
+                tokio::select! {
+                    () = context.ct.cancelled() => return Err(internal("Source discovery cancelled")),
+                    result = self.source_discovery_tool(name, &arguments, presented) => result,
+                }
+            }
+            name if source_mutations::READ_TOOLS.contains(&name)
+                || source_mutations::PROPOSE_TOOLS.contains(&name) =>
+            {
+                self.source_mutation_tool(name, &arguments, presented, staged_by)
+                    .await
+            }
+            name if planning_reads::TOOLS.contains(&name) => {
                 self.planning_read(&request.name, &arguments, presented)
                     .await
             }
-            Some(presented) if reads::TOOLS.contains(&request.name.as_ref()) => {
+            name if plan_history::TOOLS.contains(&name) => {
+                self.plan_history_tool(&request.name, &arguments, presented)
+                    .await
+            }
+            name if reads::TOOLS.contains(&name) => {
                 self.read_tool(&request.name, &arguments, presented).await
             }
-            Some(presented) if progress_reads::TOOLS.contains(&request.name.as_ref()) => {
+            name if progress_reads::TOOLS.contains(&name) => {
                 self.progress_tool(&request.name, &arguments, presented)
                     .await
             }
-            Some(presented) if request.name == plan_accept::PROPOSE => {
-                self.propose_accept(&arguments, presented).await
+            name if workspace_tools::TOOLS.contains(&name) => {
+                self.workspace_tool(name, &arguments, presented).await
             }
-            Some(presented) if confirming.is_some() => {
+            name if analysis::TOOLS.contains(&name) => {
+                self.analysis_tool(name, &arguments, presented).await
+            }
+            name if analysis_reads::TOOLS.contains(&name) => {
+                self.analysis_read_tool(name, &arguments, presented).await
+            }
+            plan_accept::PROPOSE => self.propose_accept(&arguments, presented, staged_by).await,
+            name if plan_history_changes::TOOLS.contains(&name) => {
+                self.propose_history_change(name, &arguments, presented, staged_by)
+                    .await
+            }
+            name if recipe_edits::TOOLS.contains(&name) => {
+                self.recipe_edit_tool(name, &arguments, presented, staged_by)
+                    .await
+            }
+            name if recipe_replay::TOOLS.contains(&name) => {
+                self.recipe_replay_tool(name, &arguments, presented, staged_by)
+                    .await
+            }
+            source_uploads::TOOL => {
+                self.propose_import_source_files(arguments, presented, staged_by)
+                    .await
+            }
+            "confirm_apply" => {
                 #[cfg(test)]
                 if let Some(gate) = &self.reads.confirm_gate {
                     gate.watch(context.ct.clone().cancelled_owned());
                 }
-                // Taken before Accept so a concurrent confirm cannot apply it twice.
-                match confirming.and_then(|action| self.session.take_pending(&action.id)) {
-                    Some(action) => self.confirm_accept(action, presented).await,
-                    None => {
-                        self.session_tool(request.name.to_string(), arguments, Some(presented))
-                            .await?
-                    }
-                }
+                self.confirm_proposal(arguments, presented).await
             }
-            presented => {
-                self.session_tool(request.name.to_string(), arguments, presented)
+            "list_pending_actions" => self.list_proposals(presented).await,
+            "dismiss_proposed_action" => self.dismiss_proposal(arguments, presented).await,
+            _ => {
+                self.product_tool(request.name.to_string(), arguments, presented, staged_by)
                     .await?
             }
         };
@@ -713,6 +930,10 @@ impl ServerHandler for ProductMcp {
     }
 }
 
+#[path = "mcp/analysis.rs"]
+mod analysis;
+#[path = "mcp/analysis_reads.rs"]
+mod analysis_reads;
 #[path = "mcp/checkoff.rs"]
 mod checkoff;
 #[path = "mcp/create_build.rs"]
@@ -721,10 +942,41 @@ mod create_build;
 mod draft_parts;
 #[path = "mcp/farm_status.rs"]
 mod farm_status;
+#[path = "mcp/filament_catalog.rs"]
+mod filament_catalog;
+#[path = "mcp/guide.rs"]
+mod guide;
 #[path = "mcp/import_inputs.rs"]
 mod import_inputs;
+#[path = "mcp/pending_actions.rs"]
+mod pending_actions;
+#[path = "mcp/web_discovery.rs"]
+pub mod web_discovery;
+#[path = "mcp/workspace_tools.rs"]
+mod workspace_tools;
+use pending_actions::http::proposal_router;
+
+/// Mounts MCP and the replacement UI's proposal endpoints over the same clients.
+pub fn product_proposal_routes(
+    http: AcceptedHttpConfig,
+    mcp: McpHttpConfig,
+    auth: RebuildAuthClient,
+    clients: McpClients,
+) -> Router {
+    proposal_router(http, clients.clone()).merge(mcp_router(mcp, auth, clients))
+}
+#[cfg(feature = "codegen")]
+pub(crate) use pending_actions::http::{
+    Proposal, ProposalDecision, ProposalList, proposal_fixtures,
+};
 #[path = "mcp/plan_accept.rs"]
 pub(crate) mod plan_accept;
+#[path = "mcp/plan_checkoff.rs"]
+mod plan_checkoff;
+#[path = "mcp/plan_history.rs"]
+mod plan_history;
+#[path = "mcp/plan_history_changes.rs"]
+mod plan_history_changes;
 #[path = "mcp/planning.rs"]
 mod planning;
 #[path = "mcp/planning_reads.rs"]
@@ -739,12 +991,23 @@ mod rate_limit;
 mod reads;
 #[path = "mcp/rebuild_plan.rs"]
 mod rebuild_plan;
+#[path = "mcp/recipe_edits.rs"]
+mod recipe_edits;
+#[path = "mcp/recipe_replay.rs"]
+mod recipe_replay;
 #[path = "mcp/role_filament.rs"]
 mod role_filament;
 #[path = "mcp/session_keys.rs"]
 mod session_keys;
+mod sliced_checkoff;
+#[path = "mcp/source_discovery.rs"]
+mod source_discovery;
+#[path = "mcp/source_mutations.rs"]
+mod source_mutations;
 #[path = "mcp/source_roles.rs"]
 mod source_roles;
+#[path = "mcp/source_uploads.rs"]
+mod source_uploads;
 #[path = "mcp/write_result.rs"]
 mod write_result;
 

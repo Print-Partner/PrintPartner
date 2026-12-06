@@ -46,9 +46,10 @@ depend on `pp-api`. This is a call/ownership sketch, not a full Cargo graph.
 The [accepted UI target](product/ui-ux-target.md) owns Today, Build-local tabs,
 History/Accept, and burst Checkoff. New order fields, transactional duplicate-order
 protection, and Spoolman shortfall tasks are in this program. One order has one
-authoritative Build. STEP conversion and the Machine tab stay parked and are not
-part of the current build order. Re-entry needs Chad's approval. There is no
-old-screen visual or route-shape parity requirement.
+authoritative Build. STEP part trees ([GRE-1007](gre-1007-step-part-trees.md),
+GRE-1965) and the read-only Build-local Machine tab (GRE-1967) re-entered with
+Chad's approval; 3D B-rep geometry tessellation (GRE-1784) remains out of this
+program. There is no old-screen visual or route-shape parity requirement.
 
 Preserve history, immutable Plan/Plate/Required-unit IDs, draft autosave, and
 restart recovery. Rust owns its stored formats; the import converts Node's
@@ -64,12 +65,12 @@ Order features no longer wait until Rust reaches parity with Node. The
 protection and Spoolman shortfall tasks in this program. These stay out:
 
 - Multi-user accounts, SaaS, hosted planning and tenant modes, Postgres, and the
-  community board. They have no target owner.
+  community board. The private Board shows local Build notes and read-only imported posts, not community posting.
 - Product analytics and default-on telemetry. Sentry stays opt-in.
 - Porting the old screens, and old-screen visual or route-shape parity
   ([ADR 0008](adr/0008-replace-the-old-screens.md)).
-- STEP conversion and the Machine tab. They are parked; re-entry needs Chad's
-  approval.
+- STEP 3D B-rep mesh tessellation (GRE-1784); only STEP product-structure part
+  trees and the read-only Build Machine tab re-entered under GRE-1965 / GRE-1967.
 - Headless modes other than Docker: launchd, systemd and Windows Service.
 - An `/api/v3` namespace, or old route aliases kept only for screen parity.
 - Turning on `desktop_rebuild` or `PP_DESKTOP_REBUILD` by default.
@@ -98,7 +99,18 @@ compatibility routing, the parity fixtures and the Node 22 schema oracle, and
 the operation inventory in report mode. Deferred until after cutover: the
 Windows follow-ups, Home Assistant and webhooks, profile sync, the
 reference-sharing routes, 3MF and kit-bundle exports, farm reflow, queue move,
-and Bambu beyond status-only. Pulled forward: the Rust-only Docker image,
+and Bambu beyond status-only. The owner subsequently pulled kit-bundle export
+back into the pre-cutover build (GRE-2035). The gated Rust kit-bundle worker
+uses one durable job kind for both editable recipes and accepted progress. It
+publishes under `exports/kit-bundles/` and records the result only after the
+ZIP is durable. Restart removes an interrupted job's uncommitted file before
+retrying; completed files are kept. No aliases or download routes use the
+worker yet. The encoder preserves lone UTF-16 surrogates in part metadata
+and kit manifests as lowercase JSON escapes, matching Node's
+`JSON.stringify`. Valid pairs are emitted as UTF-8.
+
+Pulled forward in the November 8
+plan: the Rust-only Docker image,
 unsigned Mac and Linux try-it builds on copied data, and a measured
 Node-versus-Rust baseline of the four operations the owner named as slow:
 thumbnail load, a Plan change, a Checkoff session, and an STL pack or HTML
@@ -109,17 +121,15 @@ Daily-loop plan, approved by the owner on 2026-11-12. It narrows the re-scope.
 A walk through the Rust-only runtime on that date broke at sign-in, at adding a
 printer, at importing a Source, and at moving existing data: routes were
 mounted, but the owner could not do the work. [The daily loop](product/daily-loop.md)
-lists the steps he must be able to walk and what done means for each. Until
-he has walked them, lanes take only tickets labelled `daily-loop`. Paused
-until then: Windows work, the maintainability plan under GRE-1306, CI and
-process changes that are not fixes for a red `main`, and hardware receipts.
+lists the steps he must be able to walk and what done means for each.
 
-The baseline gateway inventory has 781 compatibility routes. The operation
-manifest has eight Node-owned operations and 82 reviewed resource sets. The
-[operation inventory](development/operation-inventory.md) report tracks that
-split; it lists 0 of the 781 routes as migrated to Rust. The
-per-route cutover machinery works. Whole-runtime cutover makes it unused, not
-defective; removal is scheduled retirement work after replacement evidence.
+The baseline gateway inventory had 781 compatibility routes, eight
+Node-owned operations, and 82 reviewed resource sets (archived under
+[Reviewed operation resource sets](history/reviewed-operation-resources.md)).
+Per-route cutover machinery and the compatibility operation inventory
+report have been retired after whole-runtime cutover; the remaining
+compatibility manifest and proxy machinery are being removed under
+`GRE-1115`.
 
 Mounting an authenticated Rust-only product entry point is the prerequisite to
 UI work. Keep GRE-621's existing scope and issue untouched. Track any remaining
@@ -142,7 +152,7 @@ Keep the existing operation crates and deepen their private family modules.
 Do not require a blanket split, consolidation or rename, or freeze the crate
 count. Keep `pp-services`, `pp-source`, `pp-contracts`, and `pp-perf` initially.
 The narrow `pp-os` filesystem crate, specified in ADR 0015, exists with
-`pp-storage`, `pp-source` and `pp-compat` as its consumers. This is not a move of all
+`pp-storage`, `pp-source` and `pp-core` as its consumers. This is not a move of all
 platform code into one crate.
 
 The following allowed workspace dependencies reflect
@@ -161,9 +171,8 @@ Each linked crate README lists its public interface, effects, flags and tests.
 | [`pp-storage`](../rust/crates/pp-storage/README.md) | Typed family handles; SQL, transactions, writer/read pool, migrations, durable jobs, lease, backups | `pp-os`; `pp-domain`, `pp-contracts`, both gated |
 | [`pp-source`](../rust/crates/pp-source/README.md) | Immutable Source revision bytes, bounded extraction/materialization; no catalog SQL | `pp-os` |
 | [`pp-api`](../rust/crates/pp-api/README.md) | Thin authenticated HTTP/MCP/event adapters over family handles | `pp-storage`; `pp-services` gated |
-| [`pp-gateway`](../rust/crates/pp-gateway/README.md) | Listeners, bootstrap/session admission, assets; temporary proxy/ownership code | `pp-compat`, `pp-drivers`, `pp-net`, `pp-os` |
-| [`pp-compat`](../rust/crates/pp-compat/README.md) | Temporary Node supervision/private socket, retired with Node | `pp-os` (Windows log entries, Node path spelling) |
-| [`pp-core`](../rust/crates/pp-core/README.md) | Compose handles/adapters, lock/startup, workers, bounded shutdown | `pp-gateway`, `pp-compat`, `pp-storage`, `pp-perf`, `pp-os`; `pp-source`, `pp-net`, `pp-api`, `pp-services` gated |
+| [`pp-gateway`](../rust/crates/pp-gateway/README.md) | Listeners, bootstrap/session admission, assets, and Moonraker watchers | `pp-drivers`, `pp-net` |
+| [`pp-core`](../rust/crates/pp-core/README.md) | Compose handles/adapters, lock/startup, logs/redaction, workers, bounded shutdown | `pp-gateway`, `pp-storage`, `pp-perf`, `pp-os`; `pp-source`, `pp-net`, `pp-api`, `pp-services` gated |
 | [`pp-desktop`](../rust/crates/pp-desktop/README.md) | Tauri shell, native menus/tray, installed lifecycle | `pp-core`, `pp-os` (focus identity, Windows pipe security) |
 | [`pp-server`](../rust/crates/pp-server/README.md) | Docker launcher, signals, headless lifecycle | `pp-core` |
 | [`pp-perf`](../rust/crates/pp-perf/README.md) | Measurement records and regression comparison, not product telemetry | none |
@@ -175,12 +184,11 @@ The table is the implemented graph, not a manifest for the amendment.
 uses it for the data-directory lease's file mechanics, preflight opens, backup
 reads and durable backup publication. `pp-source` uses it for every Source
 directory operation: the pinned root walk, staging, enumeration, publication by
-no-replace rename and its directory locks. `pp-compat` uses it on Windows for
+no-replace rename and its directory locks. `pp-core` uses `pp-os` on Windows for
 its log writes relative to the pinned log directory: append opens,
 exclusive creates, the archive security open and the replacing rotation
 rename. Read-only tail reads still open by path. Its Unix logs still call `openat` and `renameat` through libc.
-On every platform it hands Node paths in `pp_os::display_path` spelling, and
-`pp-storage` stores, returns and compares Source paths in that spelling, and
+`pp-storage` stores, returns and compares Source paths in `pp_os::display_path` spelling, and
 `pp-core`'s review observations compare a snapshot root with the repos root
 in it.
 `pp-core` uses it for its state files (`desktop.toml`, browser preferences and
@@ -212,7 +220,7 @@ propose a DTO or pure-domain edge, as ADR 0007 anticipated, but must update the
 checker, manifests, and dependency documentation together. Do not assume a new
 `pp-services -> pp-storage/net/drivers` edge. `pp-core` composes implementations
 through injected ports. Keep transaction orchestration inside `pp-storage`.
-Retirement later removes `pp-compat` and its edges in its own reviewed change.
+`pp-compat` and its edges have been retired into `pp-core`.
 
 The checker currently enforces workspace edges, not third-party SQL imports.
 Removing `pp-api`'s `rusqlite` dependency is a real, separately verified slice:
@@ -243,8 +251,9 @@ use the same operation interface. A transport must not repeat its policy.
 | --- | --- |
 | Authentication, sessions, API keys, pairing | `pp-api` admission; `pp-storage::auth` owns credential/session transactions; gateway owns listener admission |
 | Product Module choices and settings | `pp-storage` feature/settings modules; `pp-api` exposes effective state and off reasons; recheck before worker effects |
-| Sources, manifests, imports, scan, docs, sync | `pp-storage` catalog/scan/sync/upload transactions; `GET /sources/{id}/files` lists the current revision's snapshot through the read seam, and `GET /sources/{id}/thumbnail` renders and caches one STL (`pp-storage::source_files`, GRE-430); `pp-domain::step_assembly` reads and checks a STEP file's product structure and builds its part tree ([GRE-1007, GRE-1855](gre-1007-step-part-trees.md); the worker and route are GRE-1801 and GRE-1785); `pp-source` stages immutable bytes; `pp-services` decides sync policy; core composes checked fetch/watchers |
+| Sources, manifests, imports, scan, docs, sync | `pp-storage` catalog/scan/sync/upload transactions; `GET /sources/{id}/files` lists the current revision's snapshot through the read seam, `GET /sources/{id}/thumbnail` renders and caches one STL (`pp-storage::source_files`, GRE-430), and `SourceFilesClient::step_conversion` reads a STEP file's part tree once per hash in the background and caches it under `thumbs/sources/step` ([GRE-1007, GRE-1855, GRE-1801](gre-1007-step-part-trees.md); route and UI follow in GRE-1785); `pp-source` stages immutable bytes; `pp-services` decides sync policy; core composes checked fetch/watchers |
 | Builds, drafts, parts, order/customer/due-date fields | `pp-storage` build/draft modules own lifecycle, autosave receipts and order authority; `pp-services` holds extracted pure policy where useful |
+| Private Board | `pp-storage::build_graph::board` owns tenant-scoped notes in Rust-owned `app_settings` values; creating a note checks the Build in the writer transaction. `pp-api::builds::board` serves the replacement UI. No Node fallback or MCP tools |
 | Accept, proposals, accepted Plans, Required units, Plates | `pp-storage` publication owns one atomic acceptance transaction; UI and MCP share proposal/draft state |
 | Checkoff, assembly, bed confirmation, unmatched prints | `pp-storage::checkoff_progress` owns bursts, matching confirmation, receipts, compensating undo and the farm log ([Farm log](farm-log.md)); drivers only supply observations |
 | Workflow, readiness, Today tasks, History | `pp-storage::read_model` owns consistent projections; task feed extends the GRE-415 workflow projection, not a second ranking engine (served by `read_model::build_workflow`, [Build workflow](build-workflow.md)); History includes legacy assistant decisions |
@@ -260,6 +269,11 @@ use the same operation interface. A transport must not repeat its policy.
 | Reference sharing | Storage owns reference projections, `pp-api` exposes them under [ADR 0004](adr/0004-share-references-without-redistributing-models.md); do not redistribute model bytes or imply LAN admission |
 | Assistant and old API aggregators | AI uses authenticated MCP over the same operations; assistant HTTP routes are not a separate policy engine. Rust routers replace v1/v2 aggregators |
 | Community board, hosted/tenant/Postgres modes | No target owner; excluded from this single-user product |
+
+Rust keeps assistant decisions in Build History. Node chat and feedback remain
+private archival data in imports and installation backups; no HTTP, MCP or UI
+surface serves them. There is no in-app conversation UI or bulk domain-pack
+endpoint in Rust.
 
 One runtime owns the complete operation, including routes, workers, tables, and
 files. Within Rust, only storage writes SQL. `pp-source` owns staged immutable
@@ -502,7 +516,7 @@ switch on, and only a directory that carries the durable ownership marker
 `.pp-rust-owned.json` or is empty, in which case it writes the marker before
 any schema. It refuses a non-empty unmarked directory unchanged. The Node-backed
 runtime refuses any marked directory. Rust-only startup makes this decision
-before release verification, cutover recovery and source-sync admission, so a
+before release verification and source-sync admission, so a
 refused directory sees none of them. See [Storage](storage.md#ownership-marker-decision).
 Opening a marked directory with the rebuild build can migrate data even though
 the runtime switch is process-local. Turning the switch off is not a downgrade. Preflight

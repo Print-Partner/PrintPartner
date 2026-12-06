@@ -24,24 +24,20 @@ use std::{
     time::Duration,
 };
 
-/// The files the Node build copies to `dist/data/legal`; `legal.ts` reads that
-/// copy first, so it always serves these bytes.
+/// Legal documents embedded directly from the repository root.
 const LEGAL: [(&str, &str); 4] = [
     (
         "/legal/summary",
-        include_str!("../../../../web/apps/server/src/data/legal/LICENSE-SUMMARY.md"),
+        include_str!("../../../../LICENSE-SUMMARY.md"),
     ),
-    (
-        "/legal/license",
-        include_str!("../../../../web/apps/server/src/data/legal/LICENSE"),
-    ),
+    ("/legal/license", include_str!("../../../../LICENSE")),
     (
         "/legal/attribution",
-        include_str!("../../../../web/apps/server/src/data/legal/ATTRIBUTION.md"),
+        include_str!("../../../../ATTRIBUTION.md"),
     ),
     (
         "/legal/third-party",
-        include_str!("../../../../web/apps/server/src/data/legal/THIRD_PARTY_NOTICES.md"),
+        include_str!("../../../../THIRD_PARTY_NOTICES.md"),
     ),
 ];
 

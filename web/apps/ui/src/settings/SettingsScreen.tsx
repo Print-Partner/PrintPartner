@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useId, type ReactNode } from "react";
 import { healthQuery } from "../core/modules";
 import { BackupsSection } from "./BackupsSection";
+import { DevicesSection } from "./DevicesSection";
 import { IntegrationsSection } from "./IntegrationsSection";
 import { ModuleList } from "./ModulesSection";
 import { PrintersSection } from "./PrintersSection";
@@ -10,7 +11,7 @@ import { useConnection } from "../frame/connection";
 import { queryScreenState } from "../screen/queryState";
 import { ScreenTemplate, type ScreenState } from "../screen/ScreenTemplate";
 
-/** The Settings sections, in page order. Sharing and devices names its availability; the others work. */
+/** The Settings sections, in page order. */
 const SECTIONS = [
   { id: "modules", label: "Modules" },
   { id: "printers", label: "Printers" },
@@ -44,11 +45,7 @@ function Sections({ modules }: { modules: Modules }) {
       {SECTIONS.slice(2).map((s) => (
         <Section key={s.id} id={s.id} label={s.label}>
           {s.id === "integrations" ? <IntegrationsSection /> : s.id === "sharing" ? (
-            <>
-              <p>This screen cannot show sharing status or paired devices yet.</p>
-              <p>Share on network is off by default. Pairing, device revocation and HTTPS trust
-                are not available here yet.</p>
-            </>
+            <DevicesSection />
           ) : <BackupsSection />}
         </Section>
       ))}
@@ -78,9 +75,8 @@ const hasData = (state: ScreenState<Modules>) =>
 
 /**
  * `/settings`: Modules, printers, integrations, sharing and devices, and backups. Module state is
- * read from GET /health and written through setModule. Printers, integrations and backups call
- * their own routes. Sharing and devices lands when its Rust contract arrives. Settings stays
- * reachable when a Module is off.
+ * read from GET /health and written through setModule. Printers, integrations, devices and
+ * backups call their own routes. Settings stays reachable when a Module is off.
  */
 export function SettingsScreen() {
   // The same cached GET /health that useModule reads, seen as its Module list. A core that

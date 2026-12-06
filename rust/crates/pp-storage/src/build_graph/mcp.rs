@@ -3,6 +3,7 @@
 use super::*;
 use serde_json::{Value, json};
 mod brief_update;
+pub mod planning_ops;
 #[derive(Clone)]
 pub struct Request {
     pub build: i64,
@@ -12,6 +13,7 @@ pub struct Request {
     pub action: Option<Value>,
     source_stamp: Option<Source>,
     source_allowed: bool,
+    filesystem_policy: Option<crate::working_drafts::source_reads::SourceFilesystemPolicy>,
 }
 impl Request {
     pub fn new(build: i64, tool: String, params: Value, action: Option<Value>) -> Self {
@@ -23,6 +25,7 @@ impl Request {
             action,
             source_stamp: None,
             source_allowed: false,
+            filesystem_policy: None,
         }
     }
     fn failure(&self, detail: &str) -> Value {
@@ -62,6 +65,12 @@ pub(crate) fn execute(
     let failure = |detail: &str| request.failure(detail);
     if request.tool == "propose_update_build_brief" {
         return brief(tx, account, request);
+    }
+    if request.tool == "propose_resolve_build_differences" {
+        return planning_ops::mcp_resolve_differences(tx, account, request, repos);
+    }
+    if request.tool == "propose_add_build_checklist_items" {
+        return planning_ops::mcp_add_checklist_items(tx, account, request);
     }
     if !build_exists(tx, account, *build)? {
         return Ok(failure(if *apply {
@@ -108,6 +117,11 @@ impl BuildGraphClient {
         cancelled: Arc<AtomicBool>,
         wait: Duration,
     ) -> Result<BuildOutcome> {
+        if request.tool == "propose_resolve_build_differences" && request.apply {
+            request.filesystem_policy = Some(
+                crate::working_drafts::source_reads::SourceFilesystemPolicy::for_auth(&self.policy),
+            );
+        }
         if request.tool == "add_addon" {
             let captured = {
                 let mut reader = self.settings.reader(wait)?;
@@ -154,10 +168,64 @@ impl BuildGraphClient {
         )
     }
     /// Local domain packs and kit catalog, read off the writer thread.
+    /// Reads SQLite `kit_catalogs` first, falling back when no row exists.
     pub fn mcp_addon_documents(&self) -> Value {
-        crate::working_drafts::source_reads::mcp_documents(
+        let cancel = AtomicBool::new(false);
+        let stored_catalog = self
+            .settings
+            .read(
+                "build_graph.mcp_addon_documents",
+                &cancel,
+                Duration::from_secs(5),
+                |tx| {
+                    let tenant = match crate::write::single_account(tx) {
+                        Ok(installation) => installation.id().to_owned(),
+                        Err(_) => "default".to_owned(),
+                    };
+                    crate::kit_catalog::read_catalog_json_for_tenant(tx, &tenant)
+                },
+            )
+            .ok()
+            .and_then(Result::ok)
+            .flatten();
+        crate::working_drafts::source_reads::mcp_documents_with_catalog(
             self.repos.parent().unwrap_or(&self.repos),
+            stored_catalog,
         )
+    }
+
+    /// Whether `action_type` with `params` matches a `dismissed_action`
+    /// decision in `build`'s latest 80 decisions for the caller's tenant.
+    pub fn is_dismissed_fingerprint(
+        &self,
+        credential: read_model::Credential,
+        build: PositiveId,
+        action_type: &str,
+        params: &Value,
+        wait: Duration,
+    ) -> std::result::Result<bool, crate::WriterFailure> {
+        let policy = self.policy;
+        let build_id = i64::try_from(build.get()).ok();
+        let action_type = action_type.to_owned();
+        let params = params.clone();
+        self.settings.read(
+            "build_graph.is_dismissed_fingerprint",
+            &AtomicBool::new(false),
+            wait,
+            move |tx| {
+                let installation = crate::write::authorize(tx, &credential, policy)?;
+                let Some(build_id) = build_id else {
+                    return Ok(false);
+                };
+                Ok(is_dismissed_fingerprint_tx(
+                    tx,
+                    installation.id(),
+                    build_id,
+                    &action_type,
+                    &params,
+                )?)
+            },
+        )?
     }
 }
 fn log(
@@ -395,6 +463,95 @@ fn missing_source(sources: &[Source], needle: &str) -> String {
         "Source not found: \"{needle}\".{hint} Call list_sources and use an existing name — do not invent sources."
     )
 }
+const DISMISS_DECISION_WINDOW: i64 = 80;
+const PATTERN_KEYS: [&str; 7] = [
+    "source_name",
+    "preset_id",
+    "tag",
+    "branch",
+    "base_id",
+    "layer_id",
+    "workflow",
+];
+
+/// Canonical fingerprint for an assistant action (`action_type` + canonical
+/// `PATTERN_KEYS` + sorted `selections`), matching `preferences-digest.ts`.
+pub fn decision_fingerprint(action_type: Option<&str>, params: &Value) -> String {
+    let kind = crate::read_model::views::js_trim(action_type.unwrap_or_default());
+    let kind = if kind.is_empty() { "?" } else { kind };
+    let mut parts = Vec::new();
+    if let Some(obj) = params.as_object() {
+        for key in PATTERN_KEYS {
+            let Some(value) = obj.get(key) else {
+                continue;
+            };
+            if value.is_null() || value.as_str() == Some("") {
+                continue;
+            }
+            parts.push(format!(
+                "{key}={}",
+                crate::checkoff_progress::links::js_string(value)
+            ));
+        }
+        if let Some(selections) = obj.get("selections").and_then(Value::as_object) {
+            let mut sels: Vec<String> = selections
+                .iter()
+                .map(|(key, value)| {
+                    let encoded = if let Some(items) = value.as_array() {
+                        let mut sorted = items.clone();
+                        sorted.sort_by(|left, right| {
+                            crate::read_model::views::folder_compare(
+                                &crate::checkoff_progress::links::js_string(left),
+                                &crate::checkoff_progress::links::js_string(right),
+                            )
+                        });
+                        serde_json::to_string(&sorted).unwrap_or_else(|_| "[]".into())
+                    } else {
+                        crate::checkoff_progress::links::js_string(value)
+                    };
+                    format!("{key}={encoded}")
+                })
+                .collect();
+            sels.sort();
+            if !sels.is_empty() {
+                parts.push(format!("selections={{{}}}", sels.join(",")));
+            }
+        }
+    }
+    parts.sort();
+    format!("{kind}|{}", parts.join(";"))
+}
+
+pub(crate) fn is_dismissed_fingerprint_tx(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    build: i64,
+    action_type: &str,
+    params: &Value,
+) -> rusqlite::Result<bool> {
+    if build <= 0 {
+        return Ok(false);
+    }
+    let target = decision_fingerprint(Some(action_type), params);
+    let mut stmt = tx.prepare(
+        "SELECT action_type,params_json FROM plan_decisions \
+         WHERE tenant_id=?1 AND profile_id=?2 AND kind='dismissed_action' \
+         AND id IN (SELECT id FROM plan_decisions WHERE tenant_id=?1 AND profile_id=?2 \
+         ORDER BY created_at DESC,id DESC LIMIT ?3)",
+    )?;
+    let rows = stmt.query_map(params![tenant, build, DISMISS_DECISION_WINDOW], |r| {
+        Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (kind, raw) = row?;
+        let parsed: Value = serde_json::from_str(&raw).unwrap_or_default();
+        if decision_fingerprint(kind.as_deref(), &parsed) == target {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn proposed_addon(
     tx: &Transaction<'_>,
     account: &str,
@@ -402,28 +559,13 @@ fn proposed_addon(
     name: &str,
     cancelled: &AtomicBool,
 ) -> Result<Value> {
-    let mut stmt=tx.prepare("SELECT action_type,params_json FROM plan_decisions WHERE tenant_id=?1 AND profile_id=?2 AND kind='dismissed_action' AND id IN (SELECT id FROM plan_decisions WHERE tenant_id=?1 AND profile_id=?2 ORDER BY created_at DESC,id DESC LIMIT 80)")?;
-    let rows = stmt
-        .query_map(params![account, build], |r| {
-            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let dismissed = rows.iter().any(|(kind, raw)| {
-        let p: Value = serde_json::from_str(raw).unwrap_or_default();
-        kind.as_deref() == Some("add_addon")
-            && p["source_name"] == name
-            && [
-                "preset_id",
-                "tag",
-                "branch",
-                "base_id",
-                "layer_id",
-                "workflow",
-            ]
-            .iter()
-            .all(|k| p.get(*k).is_none_or(|v| v.is_null() || v == ""))
-            && p["selections"].as_object().is_none_or(|v| v.is_empty())
-    });
+    let dismissed = is_dismissed_fingerprint_tx(
+        tx,
+        account,
+        build,
+        "add_addon",
+        &json!({ "source_name": name }),
+    )?;
     Ok(
         json!({"source_name":name,"layers":layers(tx,account,build,cancelled)?.into_iter().map(wire::layer).collect::<Vec<_>>(),"dismissed":dismissed}),
     )
@@ -533,8 +675,7 @@ mod confirmation_tests {
         .unwrap();
         let db = rusqlite::Connection::open(path).unwrap();
         db.execute_batch(
-            &include_str!("../../../../../fixtures/parity/mcp-proposals/build-planning/seed.sql")
-                .replace("<data-dir>", root.path().to_str().unwrap()),
+            &pp_testkit::mcp_planning::SEED.replace("<data-dir>", root.path().to_str().unwrap()),
         )
         .unwrap();
         (root, db)

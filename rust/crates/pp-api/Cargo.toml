@@ -66,3 +66,7 @@ pp-testkit = { path = "../pp-testkit" }
 [[test]]
 name = "printer_probe"
 required-features = ["desktop_rebuild"]
+
+[[test]]
+name = "first_run"
+required-features = ["desktop_rebuild"]

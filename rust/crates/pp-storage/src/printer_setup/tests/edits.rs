@@ -41,10 +41,19 @@ fn an_edit_changes_what_it_sends_and_keeps_the_rest() {
     assert_eq!(moved.base_url.as_deref(), Some("https://mk4.test:8443"));
     let after = row(&fixture);
     let config = json!({"base_url": "https://mk4.test:8443", "enabled": true,
-        "username": "maker", "password": "new-pw-canary"});
+        "username": "maker"});
     assert_eq!(after["config"], config);
-    // The status watchers read the new address and password.
-    let watched = printer_hosts::watched(fixture.stored().as_deref()).unwrap();
+    assert!(!fixture.stored().unwrap().contains("new-pw-canary"));
+    assert_eq!(
+        fixture
+            .sec(&format!("integration:{}:password", created.id))
+            .as_deref(),
+        Some("new-pw-canary")
+    );
+    // The status watchers read the new address and password from SecretStore.
+    let watched = printer_hosts::read(&fixture.owner.client(), WAIT)
+        .unwrap()
+        .unwrap();
     let host = &watched.prusalink[0];
     let read = (host.base_url.as_str(), host.password.as_deref());
     assert_eq!(read, ("https://mk4.test:8443", Some("new-pw-canary")));
@@ -67,14 +76,55 @@ fn an_edit_changes_what_it_sends_and_keeps_the_rest() {
     assert_eq!((cleared.username, cleared.has_password), (None, false));
     let config = json!({"base_url": "http://mk4.test", "enabled": false});
     assert_eq!(row(&fixture)["config"], config);
+    assert_eq!(
+        fixture.sec(&format!("integration:{}:password", created.id)),
+        None
+    );
 
     // With no stored secret, the address changes alone. An edit that sends
     // nothing answers the stored integration.
     let moved = patch(None, Some("http://moved.test"));
-    let moved = fixture.change(&created.id, moved).unwrap();
+    let mut moved = fixture.change(&created.id, moved).unwrap();
     assert_eq!(moved.base_url.as_deref(), Some("http://moved.test"));
-    let same = fixture.change(&created.id, IntegrationPatch::default());
-    assert_eq!(same.unwrap(), moved);
+    let same = fixture
+        .change(&created.id, IntegrationPatch::default())
+        .unwrap();
+    assert_ne!(same.revision, moved.revision);
+    moved.revision = same.revision.clone();
+    assert_eq!(same, moved);
+}
+
+#[test]
+fn a_malformed_legacy_timestamp_is_redacted_and_still_allows_a_guarded_edit() {
+    let fixture = Fixture::new();
+    let old = json!([{"id": "spool-1", "type": "spoolman", "name": "Spools", "created_at": "",
+        "config": {"base_url": "http://spool.test", "enabled": true, "api_key": "legacy-key-canary"},
+        "updated_at": "legacy-key-canary"}]);
+    fixture.seed(&old.to_string());
+    let list = fixture
+        .client
+        .list_integrations(fixture.session(), &IDLE, WAIT)
+        .unwrap();
+    let revision = list[0].revision.as_deref();
+    assert_eq!(revision, Some("legacy"));
+    let edited = fixture
+        .change(
+            "spool-1",
+            IntegrationPatch {
+                expected_revision: list[0].revision.clone(),
+                ..patch(Some("Renamed"), None)
+            },
+        )
+        .unwrap();
+    assert_ne!(edited.revision.as_deref(), revision);
+    assert_eq!(
+        row(&fixture)["config"],
+        json!({"base_url": "http://spool.test", "enabled": true})
+    );
+    assert_eq!(
+        fixture.sec("integration:spool-1:api_key").as_deref(),
+        Some("legacy-key-canary")
+    );
 }
 
 #[test]
@@ -126,7 +176,14 @@ fn an_edit_checks_only_what_it_sends() {
     fixture.seed(&old.to_string());
     let renamed = fixture.change("moon-1", patch(Some("Voron"), None));
     assert_eq!(renamed.unwrap().name, "Voron");
-    assert!(fixture.stored().unwrap().contains("u:old-canary@moon.test"));
+    let stored = fixture.stored().unwrap();
+    assert!(stored.contains("http://moon.test/"), "{stored}");
+    assert!(!stored.contains("old-canary"), "{stored}");
+    assert!(
+        fixture
+            .sec("integration:moon-1:url:base_url")
+            .is_some_and(|v| v.contains("old-canary"))
+    );
 }
 
 #[test]

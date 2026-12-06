@@ -61,6 +61,7 @@ const INTEGRATIONS = PRINTERS.filter((p) => p.integration).map((p) => ({
   username: null,
   has_api_key: p.integration.kind !== "bambu",
   has_password: false,
+  revision: p.integration.kind === "bambu" ? null : "fixture-revision",
 }));
 const SETUP_LISTS = {
   "/api/v2/printers": { printers: PRINTERS },
@@ -338,6 +339,57 @@ function planRead(found, rest) {
   };
 }
 
+const SLICER_PICKER = {
+  default_instance_id: "orca",
+  instances: [
+    { id: "orca", name: "OrcaSlicer", available: true },
+    { id: "bambu", name: "Bambu Studio", available: false },
+  ],
+};
+
+function managedPlates(id) {
+  return {
+    kind: "ready",
+    plate_revision_id: 2,
+    plate_revision_number: 2,
+    plates: [
+      {
+        plate_id: "plate_00000000000000000000000000000001",
+        ordinal: 1,
+        printer: { id: "micron", name: "Micron", model: "Voron Micron" },
+        units: [{ token: fixtureToken(1) }, { token: fixtureToken(2) }],
+      },
+    ],
+    unplaced: [],
+    unassigned: [],
+    basis: { profile_id: id },
+  };
+}
+
+function planEndpoint(pathname, builds) {
+  const plan = /^\/api\/v2\/plans\/(\d+)(\/drafts.*)$/.exec(pathname);
+  const planned = plan && builds[Number(plan[1]) - 1] && planRead(builds[Number(plan[1]) - 1], plan[2]);
+  if (planned) return { status: 200, body: planned };
+  const match = /^\/api\/v2\/plans\/(\d+)(\/layers|\/workflow|\/checkoff\/units|\/history|\/plates)?$/.exec(pathname);
+  const found = match && builds[Number(match[1]) - 1];
+  if (!found) return undefined;
+  if (!match[2]) return { status: 200, body: found };
+  if (match[2] === "/workflow") return { status: 200, body: workflow(found) };
+  if (match[2] === "/checkoff/units") return { status: 200, body: checkoffUnits(found.id) };
+  if (match[2] === "/history") return { status: 200, body: history(found) };
+  if (match[2] === "/plates") return { status: 200, body: managedPlates(found.id) };
+  return {
+    status: 200,
+    body: {
+      profile_id: found.id,
+      layers: [
+        { id: 1, layer_order: 0, layer_type: "base", project_id: 1, project_name: "Fixture Source 01" },
+        { id: 2, layer_order: 1, layer_type: "addon", project_id: 2, project_name: "Fixture Source 02" },
+      ],
+    },
+  };
+}
+
 /** A `core` handler for serveDist. Orders is on so the Order column is measured too. */
 export function fakeCore(count, { orders = "on" } = {}) {
   const builds = Array.from({ length: count }, (_, i) => build(i + 1));
@@ -384,25 +436,7 @@ export function fakeCore(count, { orders = "on" } = {}) {
     if (pathname === "/api/v2/printer-checkoff") return { status: 200, body: { results: CHECKOFF } };
     if (SETUP_LISTS[pathname]) return { status: 200, body: SETUP_LISTS[pathname] };
     if (pathname === "/api/v2/farm-log") return { status: 200, body: { entries: FARM_LOG, next_cursor: null } };
-    const plan = /^\/api\/v2\/plans\/(\d+)(\/drafts.*)$/.exec(pathname);
-    const planned = plan && builds[Number(plan[1]) - 1] && planRead(builds[Number(plan[1]) - 1], plan[2]);
-    if (planned) return { status: 200, body: planned };
-    const match = /^\/api\/v2\/plans\/(\d+)(\/layers|\/workflow|\/checkoff\/units|\/history)?$/.exec(pathname);
-    const found = match && builds[Number(match[1]) - 1];
-    if (!found) return undefined;
-    if (!match[2]) return { status: 200, body: found };
-    if (match[2] === "/workflow") return { status: 200, body: workflow(found) };
-    if (match[2] === "/checkoff/units") return { status: 200, body: checkoffUnits(found.id) };
-    if (match[2] === "/history") return { status: 200, body: history(found) };
-    return {
-      status: 200,
-      body: {
-        profile_id: found.id,
-        layers: [
-          { id: 1, layer_order: 0, layer_type: "base", project_id: 1, project_name: "Fixture Source 01" },
-          { id: 2, layer_order: 1, layer_type: "addon", project_id: 2, project_name: "Fixture Source 02" },
-        ],
-      },
-    };
+    if (pathname === "/api/v2/slicer-instances") return { status: 200, body: SLICER_PICKER };
+    return planEndpoint(pathname, builds);
   };
 }

@@ -179,6 +179,75 @@ pub fn stringify(value: &Value, pretty: bool) -> String {
     out
 }
 
+pub(super) fn pretty_export(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    let mut tokens = json
+        .char_indices()
+        .filter(|(_, c)| !c.is_ascii_whitespace())
+        .peekable();
+    let mut depth = 0;
+    while let Some((index, token)) = tokens.next() {
+        match token {
+            '"' => {
+                let mut escaped = false;
+                for (end, ch) in json[index + 1..].char_indices() {
+                    if ch == '"' && !escaped {
+                        let end = index + 1 + end;
+                        out.push_str(&json[index..=end]);
+                        while tokens.next_if(|(next, _)| *next <= end).is_some() {}
+                        break;
+                    }
+                    escaped = ch == '\\' && !escaped;
+                }
+            }
+            '{' | '[' => {
+                out.push(token);
+                if tokens
+                    .next_if(|(_, c)| matches!((token, *c), ('{', '}') | ('[', ']')))
+                    .is_some()
+                {
+                    out.push(if token == '{' { '}' } else { ']' });
+                } else {
+                    depth += 1;
+                    indent(&mut out, depth);
+                }
+            }
+            '}' | ']' => {
+                depth -= 1;
+                indent(&mut out, depth);
+                out.push(token);
+            }
+            ',' => {
+                out.push(token);
+                indent(&mut out, depth);
+            }
+            ':' => out.push_str(": "),
+            '-' | '0'..='9' => {
+                let mut end = index + 1;
+                while let Some((next, _)) = tokens.next_if(|(next, c)| {
+                    *next == end && matches!(c, '0'..='9' | '.' | '+' | '-' | 'e' | 'E')
+                }) {
+                    end = next + 1;
+                }
+                let number = &json[index..end];
+                match number.parse::<f64>() {
+                    Ok(value) if value.is_finite() => {
+                        out.push_str(ryu_js::Buffer::new().format(value))
+                    }
+                    _ => out.push_str("null"),
+                }
+            }
+            _ => out.push(token),
+        }
+    }
+    out
+}
+
+fn indent(out: &mut String, depth: usize) {
+    out.push('\n');
+    out.extend(std::iter::repeat_n(' ', depth * 2));
+}
+
 fn write_value(out: &mut String, value: &Value, pretty: bool, depth: usize) {
     match value {
         Value::Null => out.push_str("null"),

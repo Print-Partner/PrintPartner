@@ -1,5 +1,6 @@
 import type { Health } from "@print-partner/rust-client";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
@@ -7,8 +8,11 @@ import { routes } from "../routes";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-const problem = (status: number, detail: string) =>
-  new Response(JSON.stringify({ type: "about:blank", title: "Refused", status, detail }), {
+const problem = (status: number, detail: string, code?: string) =>
+  new Response(JSON.stringify({
+    type: status === 409 ? "urn:print-partner:problem:conflict" : "about:blank",
+    title: "Refused", status, detail, code,
+  }), {
     status,
     headers: { "content-type": "application/problem+json" },
   });
@@ -39,6 +43,7 @@ const view = (id: string, kind: string, name: string, more: Record<string, unkno
   username: null,
   has_api_key: false,
   has_password: false,
+  revision: kind === "bambu" ? null : "fixture-revision",
   ...more,
 });
 const LIST = {
@@ -71,6 +76,7 @@ function core({
     if (path === "/health") return json(HEALTH);
     if (path === "/api/v2/printers") return json({ printers: [] });
     if (path === "/api/v2/integrations") return list();
+    if (path === "/settings/devices") return json({ total: 0, devices: [] });
     if (path === "/api/v1/integrations/b1/tls-pin") return pin();
     if (path === "/api/v1/integrations/b1/tls-pin/reset" && init?.method === "POST") return reset();
     return problem(404, `unexpected ${path}`);
@@ -97,6 +103,164 @@ afterEach(() => {
 
 const section = () => screen.findByRole("region", { name: "Integrations" });
 const row = (name: string) => screen.getByText(name, { selector: "dt" }).closest(".pp-fact") as HTMLElement;
+const SPOOLMAN_PATH = "/api/v2/integrations";
+const SPOOLMAN_URL = "http://spoolman.test:7912";
+const spoolman = view("s1", "spoolman", "Spools", { base_url: SPOOLMAN_URL, has_api_key: true });
+const editSpoolman = async (name = "Spools") => {
+  await screen.findByText(name, { selector: "dt" });
+  fireEvent.click(within(row(name)).getByRole("button", { name: `Edit ${name}` }));
+  return screen.getByRole("dialog", { name: "Edit Spoolman" });
+};
+const fill = (dialog: HTMLElement, label: string | RegExp, value: string) =>
+  fireEvent.change(within(dialog).getByLabelText(label), { target: { value } });
+const saveSpoolman = (dialog: HTMLElement) =>
+  fireEvent.click(within(dialog).getByRole("button", { name: "Save Spoolman" }));
+
+describe("Spoolman settings", () => {
+  it("adds a Spoolman connection and removes it only after confirmation", async () => {
+    const writes: { method: string; body: unknown; path: string }[] = [];
+    let integrations: (typeof spoolman)[] = [];
+    renderSettings(core({
+      list: () => json({ integrations }),
+      other: (path, init) => {
+        if (!init?.method || !path.startsWith(SPOOLMAN_PATH)) return;
+        writes.push({ method: init.method, path, body: init.body ? JSON.parse(String(init.body)) : undefined });
+        integrations = init.method === "POST" ? [spoolman] : [];
+        return json(spoolman);
+      },
+    }).fetchMock);
+    await screen.findByText("No integrations yet.");
+    fireEvent.click(screen.getByRole("button", { name: "Add Spoolman" }));
+    const add = screen.getByRole("dialog", { name: "Add Spoolman" });
+    fill(add, "Name", spoolman.name);
+    fill(add, "Base URL", SPOOLMAN_URL);
+    fill(add, /API key/, SECRET);
+    saveSpoolman(add);
+    await screen.findByText("Added Spools.");
+    expect(within(row("Spools")).getByText("API key saved")).toBeTruthy();
+    expect(document.body.textContent).not.toContain(SECRET);
+    const open = () => fireEvent.click(within(row("Spools")).getByRole("button", { name: "Remove Spools" }));
+    open();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(writes).toHaveLength(1);
+    open();
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Remove Spools?" })).getByRole("button", { name: "Remove Spoolman" }));
+    await screen.findByText("Removed Spools.");
+    expect(writes).toEqual([
+      { method: "POST", path: SPOOLMAN_PATH, body: { kind: "spoolman", name: "Spools", base_url: SPOOLMAN_URL, api_key: SECRET } },
+      { method: "DELETE", path: `${SPOOLMAN_PATH}/s1`, body: undefined },
+    ]);
+    expect(screen.getByText("No integrations yet.")).toBeTruthy();
+  });
+
+  it("guards edits, keeps the omitted key, and makes an address change carry a replacement or null", async () => {
+    const patches: unknown[] = [];
+    let stored = { ...spoolman, base_url: `${SPOOLMAN_URL}/?key=${SECRET}` };
+    renderSettings(core({
+      list: () => json({ integrations: [stored] }),
+      other: (path, init) => {
+        if (path !== `${SPOOLMAN_PATH}/s1` || init?.method !== "PATCH") return;
+        const patch = JSON.parse(String(init.body));
+        const { name, base_url: baseUrl, api_key: apiKey } = patch;
+        patches.push(patch);
+        stored = {
+          ...stored, name: name ?? stored.name, base_url: baseUrl ?? stored.base_url,
+          has_api_key: apiKey === undefined ? stored.has_api_key : apiKey !== null, revision: `v${patches.length}`,
+        };
+        return json(stored);
+      },
+    }).fetchMock);
+
+    const edit = await editSpoolman();
+    expect((within(edit).getByLabelText(/API key \(optional\)/) as HTMLInputElement).value).toBe("");
+    expect((within(edit).getByLabelText("Base URL") as HTMLInputElement).value).toBe(`${SPOOLMAN_URL}/`);
+    fill(edit, "Name", "Inventory");
+    saveSpoolman(edit);
+    await screen.findByText("Saved Inventory.");
+    expect(patches[0]).toStrictEqual({ expected_revision: "fixture-revision", name: "Inventory" });
+
+    const move = await editSpoolman("Inventory");
+    const replacement = "http://new-spoolman.test:7912";
+    fill(move, "Base URL", replacement);
+    const key = within(move).getByLabelText("API key") as HTMLInputElement;
+    expect(key.required).toBe(true);
+    saveSpoolman(move);
+    expect(patches).toHaveLength(1);
+    fill(move, "API key", SECRET);
+    saveSpoolman(move);
+    await screen.findByText("Saved Inventory.");
+    expect(patches[1]).toEqual({ expected_revision: "v1", base_url: replacement, api_key: SECRET });
+
+    const clear = await editSpoolman("Inventory");
+    fill(clear, "Base URL", SPOOLMAN_URL);
+    fireEvent.click(within(clear).getByLabelText("Clear saved API key"));
+    saveSpoolman(clear);
+    await screen.findByText("Saved Inventory.");
+    expect(patches[2]).toEqual({ expected_revision: "v2", base_url: SPOOLMAN_URL, api_key: null });
+    expect(within(row("Inventory")).queryByText("API key saved")).toBeNull();
+  });
+
+  it("shows a concurrent edit and requires reopening the form before writing with the new revision", async () => {
+    let stored = spoolman;
+    const patches: unknown[] = [];
+    renderSettings(core({
+      list: () => json({ integrations: [stored] }),
+      other: (path, init) => {
+        if (path !== `${SPOOLMAN_PATH}/s1` || init?.method !== "PATCH") return;
+        patches.push(JSON.parse(String(init.body)));
+        if (patches.length === 1) return problem(409, "The integration changed", "integration_changed");
+        stored = { ...stored, name: "My inventory", revision: "v3" };
+        return json(stored);
+      },
+    }).fetchMock);
+    const edit = await editSpoolman();
+    fill(edit, "Name", "Stale name");
+    fill(edit, /API key \(optional\)/, SECRET);
+    stored = { ...spoolman, name: "Latest inventory", revision: "v2" };
+    saveSpoolman(edit);
+    await screen.findByText(/This integration changed while you were editing it/);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(patches).toEqual([{ expected_revision: "fixture-revision", name: "Stale name", api_key: SECRET }]);
+
+    const latest = await editSpoolman("Latest inventory");
+    expect((within(latest).getByLabelText("Name") as HTMLInputElement).value).toBe("Latest inventory");
+    expect((within(latest).getByLabelText(/API key \(optional\)/) as HTMLInputElement).value).toBe("");
+    fill(latest, "Name", "My inventory");
+    saveSpoolman(latest);
+    await screen.findByText("Saved My inventory.");
+    expect(patches[1]).toEqual({ expected_revision: "v2", name: "My inventory" });
+  });
+
+  it("retries only the list read after an unconfirmed add and a failed refresh", async () => {
+    let writes = 0;
+    let readsAfterWrite = 0;
+    renderSettings(core({
+      list: () => {
+        if (!writes) return json({ integrations: [] });
+        if (++readsAfterWrite === 1) return problem(503, "Unavailable");
+        return json({ integrations: [{ ...spoolman, has_api_key: false }] });
+      },
+      other: (path, init) => {
+        if (path !== SPOOLMAN_PATH || init?.method !== "POST") return;
+        writes++;
+        return json({ unreadable: true });
+      },
+    }).fetchMock);
+    await screen.findByText("No integrations yet.");
+    fireEvent.click(screen.getByRole("button", { name: "Add Spoolman" }));
+    const add = screen.getByRole("dialog", { name: "Add Spoolman" });
+    fill(add, "Name", "Spools");
+    fill(add, "Base URL", SPOOLMAN_URL);
+    saveSpoolman(add);
+    await within(add).findByText(/The current integrations couldn't be loaded/);
+    expect(within(add).queryByRole("button", { name: "Save Spoolman" })).toBeNull();
+    fireEvent.click(within(add).getByRole("button", { name: "Reload integrations" }));
+    await screen.findByText(/Print Partner couldn't confirm the change. The list is up to date/);
+    expect(row("Spools")).toBeTruthy();
+    expect(writes).toBe(1);
+    expect(readsAfterWrite).toBe(2);
+  });
+});
 
 describe("SET-02 integration settings never display secrets", () => {
   it("lists every integration with its kind, address and which credentials are set", async () => {
@@ -311,5 +475,92 @@ describe("SET-05 Integrations section states", () => {
     fireEvent.click(reset);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(fake.resets()).toHaveLength(0);
+  });
+});
+
+describe("missing restored credentials (GRE-2168)", () => {
+  it("surfaces missing-credential cues across all restored kinds, passes axe-core, and shows no secret values", async () => {
+    const restored = [
+      view("m1", "moonraker", "Voron", { base_url: "http://192.168.1.5:7125/" }),
+      view("p1", "prusalink", "MK4", { base_url: "http://192.168.1.6/", username: "maker" }),
+      view("s1", "spoolman", "Spools", { base_url: "http://192.168.1.7:7912/" }),
+      view("b1", "bambu", "X1C"),
+      view("h1", "home_assistant", "Home Assistant"),
+      view("a1", "ai_assistant", "AI assistant"),
+      view("ss1", "slicer_sidecar", "Slicer"),
+    ];
+    renderSettings(core({ list: () => json({ integrations: restored }), pin: () => json({ pinned: false }) }).fetchMock);
+    const region = await section();
+    await within(region).findByText("Voron", { selector: "dt" });
+
+    const note = within(region).getByRole("note");
+    expect(note.className).toContain("pp-banner");
+    expect(note.getAttribute("data-kind")).toBe("attention");
+    expect(note.textContent).toContain("Whole-installation backups exclude saved keys, passwords, and webhooks");
+
+    const cue = (name: string) => row(name).querySelector('[data-credential-status="missing"]');
+    expect(cue("Voron")?.textContent).toBe("No API key saved — edit in Printers to re-enter if required after restore.");
+    expect(within(row("MK4")).getByText("User maker")).toBeTruthy();
+    expect(cue("MK4")?.textContent).toBe("Password not saved — edit in Printers to re-enter if restored from a backup.");
+    expect(cue("Spools")?.textContent).toBe("No API key saved — edit to re-enter if required after restore.");
+    for (const kept of ["X1C", "Home Assistant", "AI assistant", "Slicer"]) {
+      expect(cue(kept)?.textContent).toBe("Credentials not saved on this host — re-enter if restored from a backup.");
+    }
+    expect(document.body.textContent).not.toContain(SECRET);
+    expect(document.body.textContent).not.toContain("secret");
+
+    const results = await axe.run(region, {
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"] },
+      rules: { "color-contrast": { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it("clears the missing-credential cue and banner after saving a Spoolman API key", async () => {
+    let stored = view("s1", "spoolman", "Spools", { base_url: SPOOLMAN_URL });
+    renderSettings(core({
+      list: () => json({ integrations: [stored] }),
+      other: (path, init) => {
+        if (path !== `${SPOOLMAN_PATH}/s1` || init?.method !== "PATCH") return;
+        const patch = JSON.parse(String(init.body)) as { api_key?: string };
+        stored = { ...stored, has_api_key: Boolean(patch.api_key), revision: "v2" };
+        return json(stored);
+      },
+    }).fetchMock);
+
+    const region = await section();
+    await within(region).findByText("Spools", { selector: "dt" });
+    expect(within(region).getByRole("note")).toBeTruthy();
+    expect(row("Spools").querySelector('[data-credential-status="missing"]')?.textContent).toBe(
+      "No API key saved — edit to re-enter if required after restore.",
+    );
+
+    const dialog = await editSpoolman("Spools");
+    const hint = dialog.querySelector('[data-credential-status="missing"]');
+    expect(hint?.textContent).toBe("No API key is saved. Enter one here if required after a backup restore.");
+    fill(dialog, /API key/, SECRET);
+    saveSpoolman(dialog);
+
+    await screen.findByText("Saved Spools.");
+    expect(within(row("Spools")).getByText("API key saved")).toBeTruthy();
+    expect(row("Spools").querySelector('[data-credential-status="missing"]')).toBeNull();
+    expect(within(region).queryByRole("note")).toBeNull();
+    expect(document.body.textContent).not.toContain(SECRET);
+  });
+
+  it("shows no missing-credential cue or notice when integrations have saved credentials", async () => {
+    const saved = [
+      view("m1", "moonraker", "Voron", { base_url: "http://192.168.1.5:7125/", has_api_key: true }),
+      view("p1", "prusalink", "MK4", { base_url: "http://192.168.1.6/", username: "maker", has_password: true }),
+      view("s1", "spoolman", "Spools", { base_url: "http://192.168.1.7:7912/", has_api_key: true }),
+      view("a1", "ai_assistant", "AI assistant", { has_api_key: true }),
+    ];
+    renderSettings(core({ list: () => json({ integrations: saved }) }).fetchMock);
+    const region = await section();
+    await within(region).findByText("Voron", { selector: "dt" });
+    expect(within(region).queryByRole("note")).toBeNull();
+    expect(region.querySelectorAll('[data-credential-status="missing"]')).toHaveLength(0);
+    expect(within(row("Voron")).getByText("API key saved")).toBeTruthy();
+    expect(within(row("MK4")).getByText("User maker, Password saved")).toBeTruthy();
   });
 });

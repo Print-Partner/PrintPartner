@@ -61,3 +61,19 @@ pp-storage = { path = ".", default-features = false, features = ["test-unmarked-
 pp-testkit = { path = "../pp-testkit" }
 rusqlite = { workspace = true, features = ["hooks"] }
 tempfile = "=3.27.0"
+
+[[test]]
+name = "historical_formats"
+required-features = ["desktop_rebuild"]
+
+[[test]]
+name = "secret_store_migration"
+required-features = ["desktop_rebuild"]
+
+[[test]]
+name = "backup_secret_scrubbing_restore"
+required-features = ["desktop_rebuild"]
+
+[[test]]
+name = "required_unit_properties"
+required-features = ["desktop_rebuild"]

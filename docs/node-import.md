@@ -70,7 +70,7 @@ The test `a_folder_over_the_archive_size_cap_is_dry_run_and_its_archive_is_refus
 
 Print Partner v3.3.0 and earlier wrote format 1: `formatVersion` 1 and no `scope`. Its roots are the five that Node's `LEGACY_BACKUP_ROOTS` names: `repos`, `sources`, `exports`, `thumbs` and `covers`. The dry run and the import read it as they read a format 2 `full` archive, with the same validation, and count the same tables. v3.3.0 also wrote its pre-update backups (`backups/print-partner-pre-update-to-*.tar.gz`) as format 1 with only the database. A format 1 archive with no entry under any of the five roots is one of those, and is refused as a database-only archive.
 
-The six roots that format 2 added are not in it: `assistant-domain`, `manifests`, `custom_filaments.json`, `kit-catalog.json`, `kit-catalog.yaml` and `path-hints.yaml`. The report lists no entries for them, the shapes stored there count 0 (for example `file custom_filaments.json`), and the import writes none of them. A format 1 archive written before v3.3.0 can hold a schema below 31, which is refused as [Refusals](#refusals) describes.
+The six roots that format 2 added are not in it: `assistant-domain`, `manifests`, `custom_filaments.json`, `kit-catalog.json`, `kit-catalog.yaml` and `path-hints.yaml`. The report lists no entries for them, the shapes stored there count 0 (for example `file custom_filaments.json`), and the import writes none of them. A format 1 archive written before v3.3.0 can hold a schema below 31, which is refused as [Refusals](#refusals) describes. The `rust/crates/pp-storage/tests/historical_formats.rs` (`RET-05`) suite verifies pre-cutover folders, historical schemas 31–34, format-1 and format-2 archives, and out-of-range refusals directly in Rust without a Node runtime.
 
 ### Report
 
@@ -78,7 +78,7 @@ The report holds keys, names and counts. The only stored values it prints are a 
 
 ```text
 Dry run of a Node data folder. Nothing was written.
-Schema 34, upgraded to 50 on a temporary copy.
+Schema 34, upgraded to 51 on a temporary copy.
 22 Builds, 10 Sources, 2 printers, 18 unmatched prints.
 ```
 
@@ -132,6 +132,7 @@ PP_DESKTOP_REBUILD=1 pp-server import --from <Node data folder or backup archive
 | --- | --- |
 | Destination that holds data, a `.desktop-lease` entry or a Rust installation | The import writes only into a new folder. |
 | Destination given with a `.` or `..` component | Such a path can name one folder before the import creates it and another after. Give the folder's own path. |
+| Destination that is a dangling symbolic link or lies below one | Trailing path separators are stripped before checking links when canonicalization reports `NotFound`, so a dangling link at the destination or any existing parent is refused upfront before writing. |
 | Destination that is the source folder, lies inside it, or holds it | The paths are compared with links resolved, before anything is created. The import never writes into its source. |
 | `TMPDIR` that is the source folder or the destination, or lies inside one | The dry run stages its copy of the database there. The import refuses the same setting, although its startup check copies into `<destination>/.pp-import/.pp-preflight-*`. Set `TMPDIR` to a directory outside both. |
 | Backup roots that hold a symbolic link, a FIFO, a socket or a device | The import copies files and folders and skips nothing. The message gives the number of each kind under each root, never a file name. Find them with `find <folder> ! -type f ! -type d`, then remove or replace them. |
@@ -152,8 +153,8 @@ What it does:
 2. From a folder, copies the database files and every backup root: regular files and directories, no links. The database files (`print-partner.db`, its `-wal` and its `-journal`) are read back like every other file, before anything opens the copy. Each copied file is read back and its SHA-256 compared with the bytes read from the source; modification times are kept. The read-back runs before the flush in step 4 and reads the page cache: it catches a wrong copy, and it is not a check of the disk. A folder has no cap on its size, on the size of one file or on the number of entries: the only size refusal for a folder is too little free space at the destination. From an archive, validates and extracts it with the checks a restore runs, under Node's archive limits (`archive::Limits::node()`: 100,000 entries, 20 GiB expanded, 8 GiB for one entry). A restore of a backup Rust wrote has no such byte limits; see [Storage](storage.md). An installation above those caps is imported from a folder: a filesystem snapshot or a copy of the stopped data folder (owner decision, 2026-11-12).
 3. Checks and upgrades the staged database as the dry run does, and rewrites `printer.fleet` and `integrations` as under [Printers and integrations](#printers-and-integrations). It then rewrites Source paths by the rule under [Source paths](#source-paths). It deletes the rows of `sessions` and `password_reset_tokens`. Last, it compares every table with the row digests it took before the upgrade and stops if a row is missing or different; see [Verification](#verification). Lease files and `backups/` are not copied. Users and password hashes are.
 4. Checkpoints and closes the staged database, so it is one file with no `-wal` or `-shm` beside it. Then it flushes everything it staged to disk in one call: `syncfs` on the destination's filesystem on Linux, which the Docker image runs on. Other platforms have no such call, so there it syncs every staged file and directory. The stage is inside the destination, so one flush covers both. A flush that fails ends the run with `import failed:` and no marker.
-5. Moves the database and the roots into the destination with a rename that fails if the name exists, so it never replaces a file. It saves the report as `import-report.json`, syncs the destination directory, and removes the stage.
-6. Writes `.pp-rust-owned.json` last, into the folder it resolved in step 1 and only while the given path still leads there, and syncs it and its directory.
+5. Checks that none of the names it will move, `import-report.json`, or `.pp-rust-owned.json` exist in the destination, then writes and syncs `import-report.json` (`sync_all()` plus syncing the destination directory) **before** moving the database and the roots into the destination with a rename that fails if the name exists, so it never replaces a file; then syncs the destination directory again.
+6. Verifies the given destination path still resolves to the same folder, writes `.pp-rust-owned.json` last, syncs it and its directory, and only then removes `.pp-import/`.
 
 Disk: the import has no size cap. It is bounded by free disk space. From a folder, the destination needs the size of the source (its database files and its backup roots) plus the size of the database files again, plus 64 MB: one copy of everything, and working space for the schema upgrade, whose write-ahead log can grow as large as the database. That is one times the data size plus one times the database size. A 50 GB installation with a 1 GB database needs about 51.1 GB free at the destination. The import checks this before it copies the roots and refuses with the bytes needed and the bytes available. The startup check then makes one more short-lived copy of the database files in a `.pp-preflight-*` folder inside the stage, on the destination, and refuses with the bytes needed and the bytes available when that copy does not fit. The check before the roots are copied does not include this extra copy. From an archive, the destination needs the archive's expanded size plus the same working space, and the same extra copy during the check.
 
@@ -192,14 +193,14 @@ It leaves out only what the import or the upgrade changes on purpose:
 | --- | --- |
 | Tables `sessions` and `password_reset_tokens` | The import empties them. |
 | Setting `schema_version` | The upgrade writes Rust's schema number. |
-| Every shape an inventory row marks `converted`: `projects.local_path`, `printer.fleet`, `integrations`, `printer.checkoff_links`, `printer.unattributed_prints`, `printer.plan_bindings`, `printer.send_queue`, `projects.metadata_json`, `projects.imported_paths`, `source_categories`, `app_events.payload_json`, `custom_filaments.json`, `feature_toggles`, `feature_toggles:plan:`, `production_setup:`, `role_filaments_`, `plan_variant_selection_`, `kit_manifest_`, `plan_snapshots.payload_json` and `api_keys_v1` | A converter rewrites it, and that converter's own check covers it. For `projects.local_path` see [Source paths](#source-paths). For the printer settings see [Printers and integrations](#printers-and-integrations) and [Checkoff and the send queue](#checkoff-and-the-send-queue). For Sources see [Sources](#sources). For Builds and Plans see [Builds and Plans](#builds-and-plans). A row marked `checked` stays in the digest. |
+| Every shape an inventory row marks `converted`: `projects.local_path`, `printer.fleet`, `integrations`, `printer.checkoff_links`, `printer.unattributed_prints`, `printer.plan_bindings`, `printer.send_queue`, `projects.metadata_json`, `projects.imported_paths`, `source_categories`, `app_events.payload_json`, `custom_filaments.json`, `feature_toggles`, `feature_toggles:plan:`, `production_setup:`, `role_filaments_`, `plan_variant_selection_`, `kit_manifest_`, `plan_snapshots.payload_json`, `api_keys_v1`, `kit-catalog.json`, `kit-catalog.yaml`, `manifests/kit-catalog.json`, `manifests/kit-catalog.yaml`, `kit_catalogs.catalog_json`, `path-hints.yaml` and `path_hints.rules_json` | A converter rewrites it, and that converter's own check covers it. For `projects.local_path` see [Source paths](#source-paths). For the printer settings see [Printers and integrations](#printers-and-integrations) and [Checkoff and the send queue](#checkoff-and-the-send-queue). For Sources see [Sources](#sources). For Builds and Plans see [Builds and Plans](#builds-and-plans). A row marked `checked` stays in the digest. |
 | Rows added to `printer_profiles`, `process_profiles` and `filament_profiles` | The upgrade adds the starter profiles a table lacks, as every start does. The rows the source stored must still all be there, unchanged. |
 
 A column or a table the upgrade adds is not compared, because the source has no row for it.
 
-An import that fails removes its stage and leaves the destination without a marker. A refused import can leave the new destination folder behind, empty. One that is killed leaves `.pp-import/` behind, or the copy and `import-report.json` without a marker. The next import refuses that folder until it is emptied. A Rust-only start (`PP_DESKTOP_REBUILD=1`) of `pp-server --data` on it exits 1 with `This data folder holds an import that did not finish or is still running.` before it locks, marks or writes anything there. It refuses a folder that another import is writing into now for the same reason. It looks through a link at the `--data` path, as the import does. A Node-backed start does not run this check.
+An import that fails removes its stage and leaves the destination without a marker. A refused import can leave the new destination folder behind, empty. One that is killed leaves `.pp-import/` behind, or `import-report.json` and moved files without a marker. The next import refuses that folder until it is emptied. A Rust-only start (`PP_DESKTOP_REBUILD=1`) of `pp-server --data` refuses any unfinished import before it locks, marks, or writes anything there, exiting `78` (`EX_CONFIG`, so restart policies do not loop) with the refusal on stderr and nothing on stdout: `.pp-import/` present, `import-report.json` present without `.pp-rust-owned.json`, or `.pp-rust-owned.json` present with an `import-report.json` that fails to parse as JSON with `"complete": true` within 256 KiB (including `"complete": false`, missing `"complete"`, malformed JSON, non-regular files, oversized files, or unreadable files). It refuses a folder that another import is writing into now for the same reason. It looks through a link at the `--data` path, as the import does. A Node-backed start does not run this check.
 
-An import that fails while moving its copy into place leaves the database, and any roots already moved. It leaves no stage, no report and no marker. First-run setup cannot tell that folder from a stopped Node installation. Only the import that left it can, because it saw the folder empty before it started. A build without the `test-unmarked-writer` feature, which includes every release build, refuses it at the writer's marker check, because it has no `.pp-rust-owned.json`. A test build with that feature, such as a workspace test build, opens it. Only a change inside the importer can make this folder detectable: durable evidence written before the first move.
+Because `publish` writes and syncs `import-report.json` (and syncs the destination directory) before moving `print-partner.db` and the roots, and keeps `.pp-import/` alive until after `.pp-rust-owned.json` is written, a failure or crash mid-publish leaves `import-report.json` on disk without a marker. First-run setup therefore detects it as an unfinished import (`Unfinished::Unmarked`) instead of a stopped Node installation (`UnmarkedDatabase`) and refuses startup with exit `78`. Only if an unmarked database has neither `.pp-import/` nor `import-report.json` does first-run setup classify it as `UnmarkedDatabase`: a build without `test-unmarked-writer` (every release build) refuses it at the writer's marker check, while a test build with that feature opens it.
 
 Every import ends with a last line that says what the destination now holds: on stdout after the report, or on stderr after `import refused:` or `import failed:`. The exit codes stay 0 and 1.
 
@@ -212,7 +213,21 @@ Every import ends with a last line that says what the destination now holds: on 
 | `destination: a database without an ownership marker: a Node installation, or an import that failed while moving its copy into place; not an import destination` | The folder held this database before the import started: a Node installation, or the partial copy of an earlier import. The import did not write to it. |
 | Any other `destination: ... not an import destination` | The folder held a Rust installation, a Node installation that is running or did not shut down, or other data. The import did not write to it. |
 
-The report holds keys, names and counts, plus the printer id and size changes described under [Printers and integrations](#printers-and-integrations). It says `complete: true` when every inventory row is `converted` or `checked` and every Source path leads into the copy. It says `complete: false` while any row is `pending`, or while a Source path is outside the installation or missing in the copy. A copy that says `complete: false` is disposable.
+The report holds keys, names and counts, plus the printer id and size changes described under [Printers and integrations](#printers-and-integrations). It says `complete: true` when every inventory row is `converted` or `checked` and every Source path leads into the copy. It says `complete: false` while any row is `pending`, or while a Source path is outside the installation or missing in the copy. A copy that says `complete: false` is disposable and is refused by Rust-only startup (`pp-server --data` exits `78`).
+
+### First-run status
+
+When `desktop_rebuild` is compiled and `PP_DESKTOP_REBUILD` is `1` or `true`,
+authenticated `GET /api/v2/first-run` inspects `import-report.json` in the data
+folder without following links at that file and without writing, returning
+`FirstRunStatus`: `data_state` (`"fresh"` or `"imported"`), `import_summary`
+(`null` when `"fresh"`, or the 14 path-free report counts and schema versions
+`complete`, `source_schema`, `schema`, `builds`, `sources`, `printers`,
+`unmatched_prints`, `rebased_sources`, `sources_outside`, `sources_missing`,
+`verified_tables`, `verified_rows`, `files`, and `bytes`), `sharing_off`, and
+`explicit_listener`. If `import-report.json` is incomplete (`complete: false`),
+malformed, missing required fields, over 256 KiB, a directory, a symlink, or
+unreadable, the route answers `500` `first_run_unavailable` with no path.
 
 ## Printers and integrations
 
@@ -235,6 +250,23 @@ A Checkoff link Node's reader drops (not an object, a state it does not know, or
 An unmatched print Node's reader drops (not an object, or an id or filename that is not text) is absent. A document that is not a list becomes an empty list, which is what that reader returns. A known field of another type, including a `claimed_profile_id` that is not a positive integer, refuses the import. Unknown keys are dropped and named. Plan bindings are stricter, as Node's reader is: empty text becomes an empty list, and invalid JSON, a non-list, or a row that is not a binding refuses the import. Extra keys are dropped and named.
 
 Each send-queue item Node's reader keeps is inserted in stored order. Its unit list is stored in `printer_send_queue.checkoff_units`. The inventory names that column, so the JSON is not an unknown document. `queued` becomes `error` with the not-started text, and `sending` becomes `error` with the interrupted text, so a copy never prints while Node is live (owner decision, 2026-11-12). Nothing inserts a `printer-upload` job. The setting is deleted after the report has counted it. `FarmTasks::read` then reads the queue through `queue_list`, which uses the table once the setting is gone. A repeated id, an id longer than 128 characters, or an `artifact_path` that sits under the installation and then climbs out refuses the import. A path under the Node folder, with no empty, `.`, `..` or drive part below it, is rewritten to the same path below the destination. A path outside the folder, and every path from an archive, is kept. The report counts rebased paths and kept paths, and does not print them.
+
+### Printer queue launcher rehearsal
+
+GRE-2019 follows a disposable schema 34 folder through the one-time import
+and three Rust launcher starts. The source database and files are unchanged,
+and the copy keeps the staged bytes under its own `exports`. No Rust upload
+job exists for either imported item. A former `sending` item still reserves
+its printer even when its Node upload job is missing. Both items stay out of
+Send ready. The user must reconcile the interrupted send with its recorded
+job ID before Send now can dispatch the formerly queued item to that printer.
+The loopback fake receives one upload-only request and no replay on restart.
+This is a disposable rehearsal, not a production switch.
+
+```sh
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core \
+  --test runtime_m0 -E 'test(send_queue::import_transition::)'
+```
 
 ## Sources
 
@@ -270,6 +302,10 @@ After Sources, the import rewrites feature toggles, each Build's production setu
 
 `api_keys_v1` is stored as the `StoredKey` collection `load` keeps. A legacy `keyHash` is re-hashed once, and the report gives the count, not the key or the hash. A collection `load` rejects refuses the import. A missing row stays missing.
 
+An optional Node kit catalog (`kit-catalog.json`, `kit-catalog.yaml`, `manifests/kit-catalog.json`, or `manifests/kit-catalog.yaml`, checked in that order) is parsed, validated against the `KitCatalog` caps and cross-references, and stored in `kit_catalogs` at `revision = 1`. Unknown keys are dropped and named in the report; malformed documents, over-limit catalogs, and broken cross-references refuse the import. When none of the four files exists, `kit_catalogs` stays empty and Rust uses the shipped default lazily.
+
+An optional Node `path-hints.yaml` is parsed, validated against the `PathHints` v1 schema and caps, and stored in `path_hints` at `revision = 1`. Malformed documents, unknown fields, blank rule fields, and over-limit documents refuse the import. When `path-hints.yaml` is absent, `path_hints` stays empty and Rust uses the shipped default lazily.
+
 The checked rows are `stl_naming_defaults`, `build_planning.v1.{build}`, `build_planning.create.{key}`, `plan_decisions.params_json`, `plan_decisions.result_json`, both reconciliation JSON columns, and `.printpartner-source-snapshot.json` under `repos/`. The naming reader and the decision reader accept the stored text, so those bytes stay. A planning brief the reader rejects refuses the import. A `build_planning.create` value that is not a Build id refuses the import. The report counts those keys and does not print them: the create key ends in free text. A reconciliation the reader rejects refuses the import. A snapshot file is left as stored. `{}` is the stub a synthetic installation writes, and it passes. Any other object must be version 1 and must carry `upstreamRevisionKey`, a 64-character lowercase `manifestDigest`, `files` and `selection.omittedFiles`. A folder dry run reads the files. An archive dry run only lists them, because it does not extract `repos/`; the import checks them after extraction. The report does not print a path.
 
 ## Conversion inventory
@@ -293,6 +329,8 @@ The checked rows are `stl_naming_defaults`, `build_planning.v1.{build}`, `build_
 | 6 | settings `role_filaments_{build}`, `plan_variant_selection_{build}`, `kit_manifest_{build}` | `ps/working_drafts/preparation.rs`, `ps/build_graph/variants.rs`, `ps/manifest_options/model.rs` | one struct each; spool id one type | converted |
 | 6 | `plan_snapshots.payload_json` | `ps/working_drafts/restore.rs`, `ps/catalog.rs` | `SnapshotPayload` | converted |
 | 6 | setting `api_keys_v1` | `ps/auth/keys.rs`, re-hashes a legacy `keyHash` on load | `StoredKey`, re-hashed once | converted |
+| 6 | files `kit-catalog.json`, `kit-catalog.yaml`, `manifests/kit-catalog.json`, `manifests/kit-catalog.yaml`; `kit_catalogs.catalog_json` | `ps/working_drafts/source_reads/mcp_documents.rs` | `KitCatalog` in `kit_catalogs` | converted |
+| 6 | file `path-hints.yaml`; `path_hints.rules_json` | `ps/working_drafts/source_reads.rs`, `ps/manifest_options/observation.rs` | `PathHints` in `path_hints` | converted |
 | 6 | Checked, not rewritten: settings `stl_naming_defaults`, `build_planning.v1.{build}`, `build_planning.create.{key}` (a Build id as text, read by `ps/build_graph/create_with_brief.rs`; its key ends in free text, so the report counts these keys and does not print them); `plan_decisions.params_json`, `plan_decisions.result_json`; `plan_draft_required_unit_reconciliations.selection_basis_json`, `plan_draft_required_unit_reconciliations.result_json`; files `.printpartner-source-snapshot.json` under `repos/` | already typed, or stored without reading | must pass today's typed reader | checked |
 
 ### Copied unchanged
@@ -300,8 +338,9 @@ The checked rows are `stl_naming_defaults`, `build_planning.v1.{build}`, `build_
 The import will copy these byte for byte; step 2 writes the copy and its checks:
 
 - Accepted Plan, Required-unit and Plate rows. Step 2 compares their digests with the source's.
+- Original `board_posts` rows, including hidden posts, covers and recipe snapshots.
 - Settings whose value is not a JSON object or array.
-- Two credentials, by name: the settings `github_pat` and `discord_notify_webhook_url`. They stay plain `app_settings` rows on every platform, with no converter and no keychain (architect's ruling, 2026-11-13, on GRE-412). A later converter that rewrites `app_settings` leaves them alone. The report prints their keys, never their values.
+- Two credentials, by name: the settings `github_pat` and `discord_notify_webhook_url`. The import continues to copy them byte for byte from legacy Node databases while printing only their keys (never their values) until `GRE-1006` Slice 2 moves runtime secrets into `native_secrets`. [ADR 0018](adr/0018-secrets-outside-database-and-backups.md) (`GRE-2165`) supersedes the 2026-11-13 GRE-412 ruling that kept them in plain `app_settings` permanently, and whole-installation backup archives scrub them alongside integration and webhook secrets ([Storage](storage.md#backup-archive-secret-scrubbing)).
 - Slicer profile text, which Rust reads and keeps opaque (`ps/profiles.rs`): `printer_profiles.raw_json`, `printer_profiles.resolved_flat_config`, `process_profiles.resolved_flat_config`, `filament_profiles.raw_json`, `filament_profiles.resolved_flat_config`, `filament_profiles.retraction`.
 
 The import will not carry `sessions`, `password_reset_tokens`, lease files or `backups/`. It will carry users and password hashes.
@@ -310,8 +349,21 @@ The import will not carry `sessions`, `password_reset_tokens`, lease files or `b
 
 No Rust code reads these. The import keeps them byte for byte, also for features the product has cut:
 
-- Tables: `board_posts`, `plan_shares`, `printer_telemetry`, `slicer_instances`.
+- Tables: `board_comments`, `plan_shares`, `printer_telemetry`, `slicer_instances`.
 - Settings: `filename_grouping:{build}`, `manifest_v2_{id}`, `integration_webhooks_v1`, `printer.print_outcomes`, `assistant_feedback`, `assistant_chat_history`, `assistant_daily_usage`. Rust's export job has a `filename_grouping` field of its own and does not read the setting.
+
+Legacy assistant chat and feedback stay in the imported database for private
+archival. Rust installation backup and restore preserve both setting values
+byte for byte. Rust does not expose them through HTTP, MCP or the UI. This does
+not change Build decision history or add the old bulk domain-pack endpoint.
+
+The import copies the single imported owner's non-hidden Board posts into
+the Rust-owned `board_imported_posts` setting on the staged copy. It keys
+each post's caption, title and creation time by the legacy post ID and leaves
+the original rows intact. The private Rust Board shows this copy read-only;
+it never reads Node's tables at runtime. Node did not store the original
+Build ID on the post or in the recipe snapshot, so imported posts have no
+Build link. Hidden posts, comments, covers and recipe snapshots stay undisplayed.
 
 ## Installation value and accounts
 

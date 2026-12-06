@@ -363,7 +363,7 @@ for (const [name, source] of [
   });
 }
 
-const webCI = { jobs: Object.fromEntries(['ui'].map(name => [name, {
+const webCI = { jobs: Object.fromEntries(['ui', 'ui-package'].map(name => [name, {
   steps: [
     { uses: setupNode, with: { 'node-version': '24.21.0' } },
     { run: 'test "$(node --version)" = "v24.21.0"' },
@@ -378,7 +378,7 @@ for (const filename of ['web-ci.yml', 'web-ci.yaml']) {
   });
 }
 
-for (const name of ['ui']) {
+for (const name of ['ui', 'ui-package']) {
   for (const version of ['24', '24.21', '24.x', 'lts/*', '^24.21.0', 'v24.21.0', '24.21.0-rc.1', '024.21.0', '22.23.3', '1.0.0', '${{ inputs.node }}', 24, null]) {
     test(`reject Web CI ${name} Node ${JSON.stringify(version)}`, t => {
       const source = JSON.parse(JSON.stringify(webCI));
@@ -418,7 +418,7 @@ for (const name of ['ui']) {
   }
 }
 
-for (const name of ['ui']) {
+for (const name of ['ui', 'ui-package']) {
   test(`accept Web CI ${name} with exact changes dependency and selection`, t => {
     const source = JSON.parse(JSON.stringify(webCI));
     source.jobs[name].needs = ['changes'];
@@ -441,6 +441,15 @@ for (const name of ['ui']) {
     });
   }
 }
+
+test('reject mismatched Web CI ui and ui-package Node versions', t => {
+  const source = JSON.parse(JSON.stringify(webCI));
+  source.jobs['ui-package'].steps[0].with['node-version'] = '24.21.1';
+  source.jobs['ui-package'].steps[1].run = 'test "$(node --version)" = "v24.21.1"';
+  const result = run(t, JSON.stringify(source), [], 'web-ci.yml');
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /jobs\.ui-package: MISMATCHED_WEB_NODE:/);
+});
 
 test('accept coordinated future Web CI patch bump', t => {
   const result = run(t, JSON.stringify(webCI).replaceAll('24.21.0', '24.21.1'), [], 'web-ci.yml');

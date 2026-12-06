@@ -393,8 +393,8 @@ transaction and matches Node:
   `{ link }`. Nothing is checked off; the operator still verifies the print.
 
 Node's handler has no side effects after the write, so this route owns the
-whole operation. Single-link verify and dismiss stay on Node: they deduct
-Spoolman stock, send webhooks and claim unattributed prints after the write.
+whole operation. Single-link verify and dismiss moved to Rust in GRE-1210; see
+`docs/gre-1210-checkoff-verify-dismiss.md`.
 
 ```sh
 cargo test --locked --manifest-path rust/Cargo.toml -p pp-api --features desktop_rebuild --test checkoff_single_http

@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use tauri::Url;
 
 pub mod autostart;
+#[cfg(feature = "desktop_rebuild")]
+pub mod bambu_connect;
 pub use autostart::LaunchArgs;
 pub mod browser;
 pub mod downloads;
@@ -837,6 +839,12 @@ mod tests {
         let mut context = generated_context();
         crate::origin_change::verify_authority(&mut context);
         crate::native_actions::verify_authority(context);
+    }
+
+    #[cfg(feature = "desktop_rebuild")]
+    #[test]
+    fn bambu_native_capability_is_absent_until_added_to_the_bound_webview() {
+        crate::bambu_connect::proof::verify_authority(&mut generated_context());
     }
 
     #[test]

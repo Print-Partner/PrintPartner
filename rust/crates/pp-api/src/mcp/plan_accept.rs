@@ -1,15 +1,17 @@
 //! `propose_apply_plan_draft` and its `confirm_apply` (GRE-1236). Both run
 //! Node's guards: the Build planning brief must select the draft and its
 //! source choices must resolve. Propose reads the same Accept preview as the
-//! Plan tab, writes nothing, and proposes exactly the revision it read; confirm
+//! Plan tab and stages exactly the revision it read; confirm
 //! accepts that revision through the same Rust Accept, so a draft header saved
 //! in the Plan tab is copied to the Build once. A draft with no Required-unit
 //! selection is proposed without a revision, and confirm selects the automatic
 //! reconciliation first, as Node's `prepareForApply` does, then accepts the
 //! revision it previews.
 
+use super::pending_actions::Decision;
 use super::*;
 use pp_services::mcp_domain::ProposedAction;
+use pp_storage::pending_actions::StagedBy;
 use pp_storage::plan_publication::{
     ApplyRequest, Outcome as AcceptOutcome, PublicationCommand,
     preview::{AcceptPreview, PreviewOutcome},
@@ -19,7 +21,10 @@ use pp_storage::required_units::{Outcome as WorkspaceOutcome, ReconciliationComm
 use pp_storage::working_drafts::{Outcome as DraftOutcome, Request as DraftRequest};
 
 pub(super) const PROPOSE: &str = "propose_apply_plan_draft";
-const SUMMARY: &str = "Apply the confirmed Build planning change.";
+pub(super) const REVIEWED: &str = "apply_reviewed_plan_draft";
+pub(super) const ACCEPTED_ELSEWHERE: &str =
+    "This Draft was already accepted by another request. This proposal did not apply.";
+const SUMMARY: &str = "Publish the reviewed Draft as the Accepted Plan.";
 const NOT_FOUND: &str = "Selected Working Plan not found";
 
 /// Test hook: a confirm signals `entered` once it has taken its proposal,
@@ -60,11 +65,17 @@ impl ConfirmGate {
 enum Previewed {
     /// Accept would run: the preview's revision without `draft_id`, and the
     /// preview.
-    Ready { revision: Value, preview: Value },
+    Ready {
+        revision: Value,
+        preview: Value,
+    },
     /// The draft has no Required-unit selection, and none was made.
-    Unprepared { reason: Value },
+    Unprepared {
+        reason: Value,
+    },
     /// A refusal: its message and the fields that explain it.
     Refused(String, Value),
+    Auth(pp_storage::WriterFailure),
 }
 
 impl ProductMcp {
@@ -75,6 +86,7 @@ impl ProductMcp {
         &self,
         arguments: &Value,
         presented: PresentedCredential,
+        staged_by: StagedBy,
     ) -> ToolResult {
         let (Some(plan), Some(draft)) = (
             positive_id(arguments, "plan_id"),
@@ -82,79 +94,119 @@ impl ProductMcp {
         ) else {
             return ToolResult::error(json!({ "error": "plan_id and draft_id required" }));
         };
-        match self.guard(plan, draft, &presented).await {
-            Ok(()) => {}
-            Err(Refusal::NoBrief) => {
-                return ToolResult::error(json!({ "error": "Build planning brief not found" }));
-            }
-            Err(refusal) => return ToolResult::error(json!({ "error": refusal.detail() })),
-        }
-        let (revision, read) = match self.preview(plan, draft, presented, false).await {
-            Previewed::Ready { revision, preview } => (revision, json!({ "preview": preview })),
-            Previewed::Unprepared { reason } => (
-                Value::Null,
-                json!({ "reconciliation": { "kind": "reconciliation_required", "reason": reason } }),
-            ),
-            Previewed::Refused(message, mut fields) => {
-                fields["error"] = json!(message);
-                return ToolResult::error(fields);
-            }
+        let (action, read) = match self.plan_proposal(plan, draft, &presented, None).await {
+            Ok(proposal) => proposal,
+            Err(error) => return ToolResult::error(error.mcp_body()),
         };
-        let params =
-            json!({ "plan_id": plan.get(), "draft_id": draft.get(), "revision": revision });
-        let (Value::Object(params), Ok(plan_id)) = (params, i64::try_from(plan.get())) else {
-            return ToolResult::error(json!({ "error": "plan_id required" }));
-        };
-        let action =
-            ProposedAction::new(PROPOSE, plan_id, "apply plan draft".into(), SUMMARY, params);
-        self.session.set_pending(action.clone());
         let mut content: Value =
             serde_json::from_str(&action.proposed_content()).unwrap_or_default();
         if let (Some(content), Value::Object(read)) = (content.as_object_mut(), read) {
             content.extend(read);
         }
-        ToolResult::ok(content.to_string())
+        self.stage_proposal(
+            action,
+            presented,
+            staged_by,
+            ToolResult::ok(content.to_string()),
+        )
+        .await
+    }
+
+    pub(super) async fn plan_proposal(
+        &self,
+        plan: PositiveId,
+        draft: PositiveId,
+        presented: &PresentedCredential,
+        reviewed: Option<ApplyRequest>,
+    ) -> Result<(ProposedAction, Value), StageRefusal> {
+        let kind = if reviewed.is_some() {
+            REVIEWED
+        } else {
+            self.guard(plan, draft, presented)
+                .await
+                .map_err(StageRefusal::Guard)?;
+            PROPOSE
+        };
+        let (revision, read) = match self.preview(plan, draft, presented.clone(), false).await {
+            Previewed::Ready { revision, preview } => (revision, json!({ "preview": preview })),
+            Previewed::Unprepared { .. } if reviewed.is_some() => {
+                return Err(StageRefusal::Changed);
+            }
+            Previewed::Unprepared { reason } => (
+                Value::Null,
+                json!({ "reconciliation": { "kind": "reconciliation_required", "reason": reason } }),
+            ),
+            Previewed::Refused(message, fields) => {
+                return Err(StageRefusal::Preview(message, fields));
+            }
+            Previewed::Auth(error) => return Err(StageRefusal::Guard(Refusal::Auth(error))),
+        };
+        if let Some(reviewed) = reviewed {
+            let current = serde_json::from_value::<ApplyRequest>(revision.clone())
+                .map_err(|_| StageRefusal::Changed)?;
+            if json!(current) != json!(reviewed) {
+                return Err(StageRefusal::Changed);
+            }
+        }
+        let params =
+            json!({ "plan_id": plan.get(), "draft_id": draft.get(), "revision": revision });
+        let (Value::Object(params), Ok(plan_id)) = (params, i64::try_from(plan.get())) else {
+            return Err(StageRefusal::Guard(Refusal::MissingBuild));
+        };
+        let action = ProposedAction::new(kind, plan_id, "apply plan draft".into(), SUMMARY, params);
+        Ok((action, read))
     }
 
     /// Accepts the revision `action` proposed, or, for a draft proposed
     /// without one, selects the automatic reconciliation and accepts the
-    /// revision it then previews. The action id is the idempotency key. A
-    /// refusal or failure leaves the action pending, as Node does.
+    /// revision it then previews. The action id is the idempotency key.
     pub(super) async fn confirm_accept(
         &self,
         action: ProposedAction,
         presented: PresentedCredential,
-    ) -> ToolResult {
+    ) -> Decision {
         let params = Value::Object(action.params.clone());
-        let refuse = |action: ProposedAction, detail: &str, result: Value| {
-            self.session.set_pending(action);
+        let refuse = |detail: &str, result: Value, outcome_unknown: bool| {
             let mut body = json!({ "ok": false, "detail": detail });
             if result.as_object().is_some_and(|fields| !fields.is_empty()) {
                 body["result"] = result;
             }
-            ToolResult::error(body)
+            if outcome_unknown {
+                body["code"] = json!("outcome_unknown");
+                body["outcome_unknown"] = json!(true);
+            }
+            Decision::confirmed(body)
         };
         let (Some(plan), Some(draft)) = (
             positive_id(&params, "plan_id"),
             positive_id(&params, "draft_id"),
         ) else {
-            return refuse(action, NOT_FOUND, Value::Null);
+            return refuse(NOT_FOUND, Value::Null, false);
         };
-        if let Err(refusal) = self.guard(plan, draft, &presented).await {
-            return refuse(action, &refusal.detail(), Value::Null);
+        // The browser reviewed this numbered Draft. An assistant proposing
+        // on its own must still prove the planning brief selected it.
+        if action.action_type == PROPOSE
+            && let Err(refusal) = self.guard(plan, draft, &presented).await
+        {
+            return refuse(&refusal.detail(), Value::Null, false);
         }
+        // Selecting an automatic reconciliation can write even if Accept
+        // later refuses. In that case, a retry needs a fresh proposal.
+        let preparing = action.action_type == PROPOSE && params["revision"].is_null();
         let revision = match params["revision"].clone() {
-            Value::Null => match self.preview(plan, draft, presented.clone(), true).await {
-                Previewed::Ready { revision, .. } => revision,
-                Previewed::Refused(message, fields) => return refuse(action, &message, fields),
-                Previewed::Unprepared { .. } => {
-                    return refuse(action, "Working Plan preview is unavailable", Value::Null);
+            Value::Null if preparing => {
+                match self.preview(plan, draft, presented.clone(), true).await {
+                    Previewed::Ready { revision, .. } => revision,
+                    Previewed::Refused(message, fields) => return refuse(&message, fields, true),
+                    Previewed::Unprepared { .. } | Previewed::Auth(_) => {
+                        return refuse("Working Plan preview is unavailable", Value::Null, true);
+                    }
                 }
-            },
+            }
             revision => revision,
         };
         let Ok(request) = serde_json::from_value::<ApplyRequest>(revision) else {
-            return refuse(action, NOT_FOUND, Value::Null);
+            return refuse(NOT_FOUND, Value::Null, preparing);
         };
         #[cfg(test)]
         if let Some(gate) = &self.reads.confirm_gate {
@@ -173,12 +225,8 @@ impl ProductMcp {
         })
         .await;
         match applied {
-            // Node's `applyResult` answers `applied` for a replay too.
-            Ok(Ok(
-                AcceptOutcome::Applied { receipt }
-                | AcceptOutcome::Existing { receipt }
-                | AcceptOutcome::AlreadyApplied { receipt },
-            )) => {
+            // Only a receipt for this action's idempotency key is a replay.
+            Ok(Ok(AcceptOutcome::Applied { receipt } | AcceptOutcome::Existing { receipt })) => {
                 let receipt = camel_case(json!(receipt));
                 let planning_phase = json!({
                     "kind": "applied",
@@ -189,30 +237,33 @@ impl ProductMcp {
                     Some(Outcome::Workspace(workspace)) => json!(workspace),
                     _ => Value::Null,
                 };
-                ToolResult::ok(pretty(&json!({
+                Decision::confirmed(json!({
                     "ok": true,
                     "result": {
                         "apply_result": { "kind": "applied", "receipt": receipt },
                         "build_workflow": build_workflow,
                         "planning_phase": planning_phase,
                     },
-                })))
+                }))
             }
+            Ok(Ok(AcceptOutcome::AlreadyApplied { .. })) => refuse(
+                ACCEPTED_ELSEWHERE,
+                json!({ "apply_result": { "kind": "already_applied" } }),
+                preparing,
+            ),
             Ok(Ok(refused)) => {
                 let kind = json!(refused)["kind"]
                     .as_str()
                     .unwrap_or("refused")
                     .to_owned();
                 refuse(
-                    action,
                     &format!("Working Plan acceptance failed: {kind}"),
                     json!({ "apply_result": refused }),
+                    preparing,
                 )
             }
-            _ => refuse(
-                action,
-                "Working Plan acceptance is unavailable",
-                Value::Null,
+            _ => Decision::unknown(
+                "Working Plan acceptance could not be verified. Check the Plan before proposing again.",
             ),
         }
     }
@@ -278,6 +329,13 @@ impl ProductMcp {
         .await;
         match read {
             Ok(Ok(previewed)) => previewed,
+            Ok(Err(error))
+                if error
+                    .downcast_ref::<pp_storage::auth::AuthFailure>()
+                    .is_some() =>
+            {
+                Previewed::Auth(pp_storage::WriterFailure::from(error))
+            }
             _ => unavailable(),
         }
     }
@@ -313,22 +371,50 @@ impl ProductMcp {
                 Err(Refusal::NotSelected)
             }
             Ok(Ok(planning::Outcome::MissingBuild)) => Err(Refusal::MissingBuild),
+            Ok(Err(error))
+                if error
+                    .downcast_ref::<pp_storage::auth::AuthFailure>()
+                    .is_some() =>
+            {
+                Err(Refusal::Auth(pp_storage::WriterFailure::from(error)))
+            }
             _ => Err(Refusal::Unavailable),
         }
     }
 }
 
-enum Refusal {
+pub(super) enum StageRefusal {
+    Guard(Refusal),
+    Preview(String, Value),
+    Changed,
+}
+
+impl StageRefusal {
+    fn mcp_body(self) -> Value {
+        match self {
+            Self::Guard(Refusal::NoBrief) => json!({ "error": "Build planning brief not found" }),
+            Self::Guard(error) => json!({ "error": error.detail() }),
+            Self::Preview(message, mut fields) => {
+                fields["error"] = json!(message);
+                fields
+            }
+            Self::Changed => json!({ "error": "Working Plan changed after preview" }),
+        }
+    }
+}
+
+pub(super) enum Refusal {
     NoBrief,
     NotSelected,
     SourceChoices(Vec<String>),
     MissingBuild,
+    Auth(pp_storage::WriterFailure),
     Unavailable,
 }
 
 impl Refusal {
     /// Node's `confirm_apply` detail; a missing brief is a missing selection.
-    fn detail(&self) -> String {
+    pub(super) fn detail(&self) -> String {
         match self {
             Self::NoBrief | Self::NotSelected => NOT_FOUND.into(),
             Self::SourceChoices(blockers) => format!(
@@ -336,6 +422,7 @@ impl Refusal {
                 blockers.join("; ")
             ),
             Self::MissingBuild => "Build not found".into(),
+            Self::Auth(_) => "Authentication required".into(),
             Self::Unavailable => "Working Plan preview is unavailable".into(),
         }
     }
@@ -412,8 +499,4 @@ fn camel_case(value: Value) -> Value {
         (camel, value)
     });
     Value::Object(fields.collect())
-}
-
-fn pretty(value: &Value) -> String {
-    serde_json::to_string_pretty(value).unwrap_or_default()
 }

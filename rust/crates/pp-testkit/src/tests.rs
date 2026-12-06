@@ -253,6 +253,9 @@ fn node_schema_34_is_a_real_node_database_without_a_marker() {
 #[test]
 fn schema_34_replay_matches_the_pinned_statement_count() {
     assert_eq!(node_schema::schema_34_statements().unwrap().len(), 180);
+    assert_eq!(node_schema::schema_33_statements().unwrap().len(), 176);
+    assert_eq!(node_schema::schema_32_statements().unwrap().len(), 176);
+    assert_eq!(node_schema::schema_31_statements().unwrap().len(), 175);
 }
 
 #[test]
@@ -260,6 +263,88 @@ fn schema_34_database_refuses_an_existing_path() {
     let installation = Installation::create(Fixture::NodeSchema34).unwrap();
     let error = node_schema::write_schema_34_database(&installation.database_path()).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+}
+
+#[test]
+fn historical_schema_builders_write_expected_versions_and_shapes() {
+    fn project_columns(connection: &Connection) -> Vec<String> {
+        connection
+            .prepare("PRAGMA table_info(projects)")
+            .unwrap()
+            .query_map([], |row| row.get(1))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    type SchemaWriter = fn(&Path) -> io::Result<()>;
+    let cases: [(u64, SchemaWriter); 4] = [
+        (31, node_schema::write_schema_31_database),
+        (32, node_schema::write_schema_32_database),
+        (33, node_schema::write_schema_33_database),
+        (34, node_schema::write_schema_34_database),
+    ];
+    for (version, writer) in cases {
+        let installation = Installation::create(Fixture::Empty).unwrap();
+        let db_path = installation.database_path();
+        writer(&db_path).unwrap();
+        assert_eq!(
+            writer(&db_path).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists,
+            "schema {version} must refuse an existing path"
+        );
+        let connection =
+            Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let stored: String = connection
+            .query_row(
+                "SELECT value FROM app_settings WHERE tenant_id = 'default' AND key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, version.to_string());
+        let journal: String = connection
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal.to_ascii_lowercase(), "wal");
+        let cols = project_columns(&connection);
+        match version {
+            31 => {
+                assert!(
+                    !cols.iter().any(|c| c == "legacy_manifest_cutover"),
+                    "{cols:?}"
+                );
+                assert!(!table_present(&connection, "board_posts"));
+                assert!(!table_present(&connection, "board_comments"));
+            }
+            32 => {
+                assert_eq!(
+                    cols.last().map(String::as_str),
+                    Some("legacy_manifest_cutover")
+                );
+                assert!(!table_present(&connection, "board_posts"));
+                assert!(!table_present(&connection, "board_comments"));
+            }
+            33 => {
+                let legacy = cols
+                    .iter()
+                    .position(|c| c == "legacy_manifest_cutover")
+                    .unwrap();
+                let current = cols
+                    .iter()
+                    .position(|c| c == "current_source_revision_id")
+                    .unwrap();
+                assert!(legacy < current, "{cols:?}");
+                assert!(!table_present(&connection, "board_posts"));
+                assert!(!table_present(&connection, "board_comments"));
+            }
+            34 => {
+                assert!(table_present(&connection, "board_posts"));
+                assert!(table_present(&connection, "board_comments"));
+            }
+            other => unreachable!("unexpected historical version {other}"),
+        }
+    }
 }
 
 /// Creates `fixture`, checks the marker is its only entry, and returns its bytes.

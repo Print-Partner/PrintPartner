@@ -19,7 +19,17 @@ pub(crate) struct CapturedManifestGraph {
     build: i64,
     config_modified_at: Option<String>,
     stored_kit: Option<String>,
+    stored_path_hints: Option<String>,
     sources: Vec<CapturedSource>,
+}
+
+impl CapturedManifestGraph {
+    pub(crate) fn stored_selections(&self) -> KitManifest {
+        self.stored_kit
+            .as_deref()
+            .and_then(|raw| KitManifest::from_stored(raw).ok())
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -63,23 +73,9 @@ pub(crate) fn capture(
     tenant: &str,
     build: i64,
 ) -> rusqlite::Result<Option<CapturedManifestGraph>> {
-    let Some(config_modified_at) = tx
-        .query_row(
-            "SELECT config_modified_at FROM build_profiles WHERE tenant_id=?1 AND id=?2",
-            params![tenant, build],
-            |row| row.get(0),
-        )
-        .optional()?
-    else {
+    let Some(header) = capture_build_header(tx, tenant, build)? else {
         return Ok(None);
     };
-    let stored_kit = tx
-        .query_row(
-            "SELECT value FROM app_settings WHERE tenant_id=?1 AND key=?2",
-            params![tenant, format!("kit_manifest_{build}")],
-            |row| row.get(0),
-        )
-        .optional()?;
     let mut statement = tx.prepare(
         "SELECT layer.id,layer.layer_order,layer.layer_type,source.id,source.name,coalesce(source.role,'unassigned'),coalesce(source.url,''),source.local_path,source.imported_paths,source.manifest_community_slug,source.current_source_revision_id FROM profile_layers layer JOIN projects source ON source.tenant_id=layer.tenant_id AND source.id=layer.project_id WHERE layer.tenant_id=?1 AND layer.profile_id=?2 ORDER BY layer.layer_order,layer.id",
     )?;
@@ -103,9 +99,91 @@ pub(crate) fn capture(
     Ok(Some(CapturedManifestGraph {
         tenant: tenant.into(),
         build,
+        config_modified_at: header.config_modified_at,
+        stored_kit: header.stored_kit,
+        stored_path_hints: header.stored_path_hints,
+        sources,
+    }))
+}
+
+pub(crate) fn capture_projected(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    build: i64,
+    projected: &[(i64, bool)],
+) -> rusqlite::Result<Option<CapturedManifestGraph>> {
+    let Some(header) = capture_build_header(tx, tenant, build)? else {
+        return Ok(None);
+    };
+    let mut statement = tx.prepare(
+        "SELECT id,name,coalesce(role,'unassigned'),coalesce(url,''),local_path,imported_paths,manifest_community_slug,current_source_revision_id FROM projects WHERE tenant_id=?1 AND id=?2",
+    )?;
+    let mut sources = Vec::with_capacity(projected.len());
+    for (order, (source_id, is_base)) in projected.iter().enumerate() {
+        let row = statement
+            .query_row(params![tenant, source_id], |row| {
+                Ok(CapturedSource {
+                    layer_id: 0,
+                    layer_order: order as i64,
+                    layer_type: if *is_base { "base" } else { "addon" }.to_owned(),
+                    source_id: row.get(0)?,
+                    name: row.get(1)?,
+                    role: row.get(2)?,
+                    url: row.get(3)?,
+                    local_path: row.get(4)?,
+                    imported_paths: row.get(5)?,
+                    community_slug: row.get(6)?,
+                    current_revision_id: row.get(7)?,
+                })
+            })
+            .optional()?;
+        if let Some(source) = row {
+            sources.push(source);
+        }
+    }
+    Ok(Some(CapturedManifestGraph {
+        tenant: tenant.into(),
+        build,
+        config_modified_at: header.config_modified_at,
+        stored_kit: header.stored_kit,
+        stored_path_hints: header.stored_path_hints,
+        sources,
+    }))
+}
+
+struct CapturedBuildHeader {
+    config_modified_at: Option<String>,
+    stored_kit: Option<String>,
+    stored_path_hints: Option<String>,
+}
+
+fn capture_build_header(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    build: i64,
+) -> rusqlite::Result<Option<CapturedBuildHeader>> {
+    let Some(config_modified_at) = tx
+        .query_row(
+            "SELECT config_modified_at FROM build_profiles WHERE tenant_id=?1 AND id=?2",
+            params![tenant, build],
+            |row| row.get(0),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let stored_kit = tx
+        .query_row(
+            "SELECT value FROM app_settings WHERE tenant_id=?1 AND key=?2",
+            params![tenant, format!("kit_manifest_{build}")],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let stored_path_hints = crate::path_hints::read_stored_rules_json(tx, tenant)?;
+    Ok(Some(CapturedBuildHeader {
         config_modified_at,
         stored_kit,
-        sources,
+        stored_path_hints,
     }))
 }
 
@@ -136,7 +214,15 @@ pub(crate) fn observe(
             continue;
         };
         let reads = reads.ok_or(ReadFailure::Unavailable)?;
-        let Some(observed) = observe_source(&captured.tenant, source, path, reads, budget)? else {
+        let Some(observed) = observe_source(
+            &captured.tenant,
+            source,
+            path,
+            captured.stored_path_hints.as_deref(),
+            reads,
+            budget,
+        )?
+        else {
             continue;
         };
         for (group, value) in &observed.groups {
@@ -188,6 +274,7 @@ fn observe_source(
     tenant: &str,
     source: &CapturedSource,
     path: &str,
+    stored_path_hints: Option<&str>,
     reads: &dyn DraftReads,
     budget: &mut PreparationBudget<'_>,
 ) -> ReadResult<Option<SourceObservation>> {
@@ -231,7 +318,14 @@ fn observe_source(
         stamp_text(&mut stamp, part);
     }
     let groups = if declared.is_empty() {
-        inferred_groups(&scanned_parts, reads, budget, &mut stamp)?
+        inferred_groups(
+            tenant,
+            &scanned_parts,
+            reads,
+            stored_path_hints,
+            budget,
+            &mut stamp,
+        )?
     } else {
         declared.clone()
     };
@@ -244,6 +338,7 @@ fn observe_source(
         let community = reads.read_catalog_document(
             &OwnedCatalogReadRequest {
                 purpose: CatalogPurpose::Community(slug.clone()),
+                tenant: Some(tenant.to_owned()),
             },
             budget,
         )?;
@@ -301,40 +396,56 @@ fn load_manifest(
 }
 
 fn inferred_groups(
+    tenant: &str,
     paths: &[String],
     reads: &dyn DraftReads,
+    stored_path_hints: Option<&str>,
     budget: &mut PreparationBudget<'_>,
     stamp: &mut Sha256,
 ) -> ReadResult<BuilderGroups> {
     let mut hints = Vec::new();
-    for purpose in [
-        CatalogPurpose::ShippedHintsFirst,
-        CatalogPurpose::ShippedHintsSecond,
-    ] {
-        let read = reads.read_catalog_document(&OwnedCatalogReadRequest { purpose }, budget)?;
-        stamp_document(stamp, &read);
-        if let DocumentRead::Bytes(bytes) = read {
-            match parse_builder_hints(&bytes, budget) {
-                Ok(shipped) => {
-                    hints = shipped;
-                    break;
+    if let Some(raw_json) = stored_path_hints {
+        let bytes = raw_json.as_bytes();
+        budget.document(bytes.len(), bytes.len())?;
+        stamp_document(stamp, &DocumentRead::Bytes(bytes.to_vec()));
+        hints = parse_builder_hints(bytes, budget)?;
+    } else {
+        for purpose in [
+            CatalogPurpose::ShippedHintsFirst,
+            CatalogPurpose::ShippedHintsSecond,
+        ] {
+            let read = reads.read_catalog_document(
+                &OwnedCatalogReadRequest {
+                    purpose,
+                    tenant: Some(tenant.to_owned()),
+                },
+                budget,
+            )?;
+            stamp_document(stamp, &read);
+            if let DocumentRead::Bytes(bytes) = read {
+                match parse_builder_hints(&bytes, budget) {
+                    Ok(shipped) => {
+                        hints = shipped;
+                        break;
+                    }
+                    Err(ReadFailure::InvalidDocument) => {}
+                    Err(error) => return Err(error),
                 }
-                Err(ReadFailure::InvalidDocument) => {}
-                Err(error) => return Err(error),
             }
         }
-    }
-    let custom = reads.read_catalog_document(
-        &OwnedCatalogReadRequest {
-            purpose: CatalogPurpose::CustomHints,
-        },
-        budget,
-    )?;
-    stamp_document(stamp, &custom);
-    match custom {
-        DocumentRead::Missing => {}
-        DocumentRead::Skipped(error) => return Err(ReadFailure::Io(error)),
-        DocumentRead::Bytes(bytes) => hints.extend(parse_builder_hints(&bytes, budget)?),
+        let custom = reads.read_catalog_document(
+            &OwnedCatalogReadRequest {
+                purpose: CatalogPurpose::CustomHints,
+                tenant: Some(tenant.to_owned()),
+            },
+            budget,
+        )?;
+        stamp_document(stamp, &custom);
+        match custom {
+            DocumentRead::Missing => {}
+            DocumentRead::Skipped(error) => return Err(ReadFailure::Io(error)),
+            DocumentRead::Bytes(bytes) => hints.extend(parse_builder_hints(&bytes, budget)?),
+        }
     }
     let mut groups = BuilderGroups::new();
     for (pattern, group, variant, label) in hints {
@@ -520,13 +631,22 @@ pub(crate) fn validate_known_selections(
     kit: &KitManifest,
     groups: &BuilderGroups,
 ) -> Result<(), ManifestInputDetail> {
+    validate_known_selections_at(kit, groups, "kit.selections.")
+}
+
+pub(crate) fn validate_known_selections_at(
+    kit: &KitManifest,
+    groups: &BuilderGroups,
+    path_prefix: &str,
+) -> Result<(), ManifestInputDetail> {
     for (group_id, selection) in kit.selection_projection() {
         let Some((_, group)) = groups.iter().find(|(id, _)| *id == group_id) else {
             continue;
         };
         let pick_one = group.rule == "pick_one";
         if pick_one && selection.is_empty() {
-            return Err(ManifestInputDetail::group(
+            return Err(ManifestInputDetail::keyed(
+                path_prefix,
                 &group_id.0,
                 " must contain at least one variant id",
             ));
@@ -544,7 +664,8 @@ pub(crate) fn validate_known_selections(
             } else {
                 "variant ids"
             };
-            return Err(ManifestInputDetail::group(
+            return Err(ManifestInputDetail::keyed(
+                path_prefix,
                 &group_id.0,
                 &format!(" must contain no more than {maximum} {unit}"),
             ));

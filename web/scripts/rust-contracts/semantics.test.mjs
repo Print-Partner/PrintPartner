@@ -16,8 +16,8 @@ import {
 } from "../../packages/contracts/src/plan-drafts.ts";
 
 const load = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
-const probe = load("../../packages/contracts/test-fixtures/t9/semantics.json").cases;
-const autosave = load("../../packages/contracts/test-fixtures/desktop/autosave-v1.json").normalized.schema_cases;
+const probe = load("../../../fixtures/contracts/t9/semantics.json").cases;
+const autosave = load("../../../fixtures/contracts/desktop/autosave-v1.json").normalized.schema_cases;
 const supplemental = load("./supplemental.json").cases;
 const zeroCases = load("./negative-zero-cases.json").cases;
 const wireCases = load("./wire-cases.json").cases;

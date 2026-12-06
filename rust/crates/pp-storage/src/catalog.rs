@@ -1,5 +1,7 @@
 #[cfg(feature = "desktop_rebuild")]
-mod activity;
+pub(crate) mod activity;
+#[cfg(feature = "desktop_rebuild")]
+pub mod cover;
 #[cfg(feature = "desktop_rebuild")]
 mod location;
 #[cfg(feature = "desktop_rebuild")]
@@ -24,7 +26,7 @@ pub use rebuild::{
     CategorySettings, IMPORT_RULE_BODY_LIMIT, NumericCategoryCommand,
 };
 
-mod categories;
+pub(crate) mod categories;
 mod json;
 pub(crate) mod naming;
 
@@ -37,6 +39,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{
+        Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -184,7 +187,7 @@ pub use naming::{
 };
 #[cfg(feature = "desktop_rebuild")]
 pub use naming::{NamingOverride, NamingPreview, QuantityOverride, RoleOverride, SlugOverride};
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 /// The schema needs `pp_contracts`, which only `desktop_rebuild` brings in.
 #[cfg_attr(
     all(feature = "codegen", feature = "desktop_rebuild"),
@@ -326,6 +329,18 @@ pub(super) struct State {
     issued_high_water: u64,
     active: HashMap<u64, SourceBinding>,
     pub directory: PathBuf,
+    pub(super) secret_store: Arc<crate::secret_store::SecretStore>,
+}
+
+impl std::fmt::Debug for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("State")
+            .field("issued_high_water", &self.issued_high_water)
+            .field("active_count", &self.active.len())
+            .field("directory", &self.directory)
+            .field("secret_store", &self.secret_store)
+            .finish_non_exhaustive()
+    }
 }
 impl Default for State {
     fn default() -> Self {
@@ -357,6 +372,14 @@ pub(crate) enum Retirement {
 }
 impl State {
     pub(super) fn new(directory: PathBuf) -> Self {
+        let secret_store = Arc::new(crate::secret_store::SecretStore::open(&directory));
+        Self::with_secret_store(directory, secret_store)
+    }
+
+    pub(super) fn with_secret_store(
+        directory: PathBuf,
+        secret_store: Arc<crate::secret_store::SecretStore>,
+    ) -> Self {
         Self {
             #[cfg(feature = "desktop_rebuild")]
             incarnation: loop {
@@ -368,12 +391,13 @@ impl State {
             issued_high_water: 0,
             active: HashMap::new(),
             directory,
+            secret_store,
         }
     }
     #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn after_restore(&mut self) {
         let issued = self.issued_high_water;
-        *self = Self::new(self.directory.clone());
+        *self = Self::with_secret_store(self.directory.clone(), Arc::clone(&self.secret_store));
         // Outstanding lease drops still carry a bare token, so never reuse one.
         self.issued_high_water = issued;
     }
@@ -760,12 +784,7 @@ pub(super) fn execute(
         }
     }
 }
-fn js_space(c: char) -> bool {
-    matches!(c,'\u{0009}'..='\u{000d}'|' '|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}')
-}
-fn trim(s: &str) -> &str {
-    s.trim_matches(js_space)
-}
+use crate::read_model::views::js_trim as trim;
 #[cfg(feature = "desktop_rebuild")]
 const CATALOG_METADATA_VERSION: &str = "catalog_metadata_version";
 
@@ -835,6 +854,7 @@ fn stored_catalog_metadata_version(tx: &Transaction<'_>, tenant: &str, id: i64) 
 /// `categories::normalize` over WTF-8. Lone surrogates are not whitespace, so trimming stops at them.
 #[cfg(feature = "desktop_rebuild")]
 pub(crate) fn normalize_category_path(category: &[u8]) -> Vec<u8> {
+    use crate::read_model::views::JS_SPACE as js_space;
     category
         .split(|byte| *byte == b'/')
         .map(|segment| {
@@ -945,7 +965,7 @@ pub(crate) fn validate_capture_create(
 fn require(tx: &Transaction<'_>, tenant: &str, id: i64) -> Result<SourceSummary> {
     get(tx, tenant, id)?.ok_or_else(|| anyhow!("Source not found"))
 }
-fn list(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<SourceSummary>> {
+pub(crate) fn list(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<SourceSummary>> {
     Ok(tx
         .prepare(&format!(
             "{SELECT} WHERE p.tenant_id=?1 ORDER BY p.name ASC"
@@ -969,7 +989,12 @@ fn save_metadata(tx: &Transaction<'_>, tenant: &str, id: i64, m: Map<String, Val
     )?;
     Ok(())
 }
-fn patch(tx: &Transaction<'_>, tenant: &str, id: i64, p: SourcePatch) -> Result<SourceSummary> {
+pub(crate) fn patch(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    id: i64,
+    p: SourcePatch,
+) -> Result<SourceSummary> {
     let mut row = require(tx, tenant, id)?;
     #[cfg(feature = "desktop_rebuild")]
     if metadata_guard_enabled()
@@ -1048,7 +1073,7 @@ fn patch(tx: &Transaction<'_>, tenant: &str, id: i64, p: SourcePatch) -> Result<
     tx.execute("UPDATE projects SET name=?1,url=?2,branch=?3,tag=?4,source_kind=?5,source_type=?6,role=?7,metadata_json=?8 WHERE tenant_id=?9 AND id=?10",params![row.name,row.url,row.branch,row.tag,row.source_kind,row.source_type,row.role,if metadata_changed {row.metadata.map(|m|json::metadata(&m)).transpose()?}else{original_metadata},tenant,id])?;
     require(tx, tenant, id)
 }
-fn rules(raw: Option<String>) -> (Vec<String>, bool) {
+pub(crate) fn rules(raw: Option<String>) -> (Vec<String>, bool) {
     let Some(raw) = raw else {
         return (vec![], true);
     };
@@ -1063,7 +1088,9 @@ fn rules(raw: Option<String>) -> (Vec<String>, bool) {
         false,
     )
 }
-fn normalize_rule(s: &str) -> String {
+/// Shared import-rule normalization: JavaScript trim, forward slashes, no
+/// leading slash, and a trailing slash unless the rule ends in `.stl`.
+pub(crate) fn normalize_rule(s: &str) -> String {
     let s = s.replace('\\', "/");
     let s = trim(&s).trim_start_matches('/');
     if s.is_empty() || s.ends_with('/') || s.to_lowercase().ends_with(".stl") {

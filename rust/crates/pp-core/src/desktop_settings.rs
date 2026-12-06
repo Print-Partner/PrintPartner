@@ -1,5 +1,6 @@
-//! User settings the compatibility child reads from its environment (the
-//! `Owner::DesktopSettings` entries in `pp_compat::settings`). They live in a versioned
+//! Configured desktop path settings (`PP_EXCHANGE_DIR`, `DOCKER_SOCKET`,
+//! `PP_COMPOSE_FILE`, `SLICER_BAMBU_DIR`, `SLICER_ORCA_DIR`, and
+//! `SLICER_PRUSA_DIR`). They live in a versioned
 //! `desktop-settings.json` beside `desktop.toml`, which keeps only the port. Core reads them
 //! once at startup, so a change takes effect the next time Print Partner starts. Only these
 //! six paths can be stored; secrets have no field here and never reach this file.
@@ -54,6 +55,14 @@ impl DesktopSettings {
         .into_iter()
         .filter_map(|(name, value)| value.clone().map(|value| (name, value)))
         .collect()
+    }
+
+    pub fn read(owner: &StorageLease) -> Result<Self> {
+        read(owner)
+    }
+
+    pub fn update(owner: &StorageLease, field: DesktopSetting) -> Result<Self> {
+        update(owner, field)
     }
 
     fn values(&self) -> [&Option<String>; 6] {

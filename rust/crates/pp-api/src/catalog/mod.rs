@@ -6,6 +6,9 @@ pub(crate) mod wire;
 pub use http::upload::{
     SourceUploads, UploadFailure, UploadKind, UploadPart, UploadParts, admit_upload_routes,
 };
-pub use http::{CatalogHttpConfig, admit_catalog_routes};
+pub use http::{
+    CatalogHttpConfig, CoverFetcher, CoverFuture, admit_catalog_routes,
+    admit_catalog_routes_with_covers,
+};
 #[cfg(test)]
 pub(crate) use http::{catalog_error, naming_error};

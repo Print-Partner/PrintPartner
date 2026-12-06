@@ -8,7 +8,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 - Creates a fresh temporary data directory per test (`Installation`) and deletes it on drop, so tests never touch a real data directory.
 - Defines the ownership marker `.pp-rust-owned.json` (`Marker`) and the corrupt forms tests must refuse (`Corruption`).
-- Builds a Node schema 34 database from the pinned `pp-storage/data/historical/schema-34.ts`.
+- Builds Node schema 31–34 databases from the pinned `pp-storage/data/historical/schema-{31,33,34}.ts`.
 - Fills that database and its directory with a small synthetic Node installation (`node_installation`), for tests of the Node import.
 
 ## Not responsible for
@@ -30,7 +30,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `moonraker` | Loopback Moonraker simulators on their own thread: `RecordedPrinter` replays replies in request order; `RoutedPrinter` answers by request target (unlisted targets get 404, `{ORIGIN}` becomes its origin). Both record request lines and never initiate a connection. `RoutedPrinter::request_heads` also exposes request headers (never upload bodies) for no-start assertions. |
 | `moonraker::fault` | `FaultPrinter` consumes a complete request (up to 1 MiB), then waits for an explicit effect/reply decision. `Reply::Accepted` answers 201, `Lost` closes without a reply, and `Hold` accepts the fake effect while withholding its reply. Counts distinguish received requests from accepted effects; `accept` waits for acknowledgement. |
 | `node_installation` | `populate(directory)` fills a `Fixture::NodeSchema34` directory with synthetic Sources, Builds, settings in Node's stored shapes, a Source snapshot under `repos/` and `custom_filaments.json`. `BUILDS`, `SOURCES`, `PRINTERS`, `UNMATCHED_PRINTS` and `INTEGRATION_SECRET` say what it wrote. |
-| `node_schema` | `write_schema_34_database`, `schema_34_statements`, `parse_schema_migrations`, `execute`, `stamp_schema_version`, `SCHEMA_34_COMMIT`, `SCHEMA_34_SHA256`. |
+| `node_schema` | `write_schema_{31,32,33,34}_database`, `schema_{31,32,33,34}_statements`, `parse_schema_migrations`, `execute`, `stamp_schema_version`, `SCHEMA_{31,33,34}_COMMIT`, `SCHEMA_{31,33,34}_SHA256`, `SCHEMA_{31,33,34}_SOURCE`. |
 
 No binaries.
 

@@ -10,6 +10,8 @@ import { CoreError } from "../core/client";
 import { readCore, writeCore } from "../core/rust";
 import { lostSend, newKey, reason, resendable } from "../core/writes";
 import { useConnection } from "../frame/connection";
+import { PointOfUseHelp } from "../frame/PointOfUseHelp";
+import { CHECKOFF_EMPTY_HINT } from "../frame/workflowHelp";
 import { queryScreenState } from "../screen/queryState";
 import { NotFound } from "../screen/screens";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
@@ -306,10 +308,7 @@ function CheckoffBody({ id, data }: { id: number; data: CheckoffUnits }) {
       <div className="pp-burst">
         <div className="pp-burst-preview" aria-live="polite">
           {lines.length === 0 ? (
-            <p className="pp-muted">
-              Nothing picked. On a unit: P marks its Plate, F fills its Part, 0 to 9 set a count,
-              Space ticks it and Shift with Space or a click picks a run.
-            </p>
+            <p className="pp-muted">{CHECKOFF_EMPTY_HINT}</p>
           ) : (
             <>
               <p>Will record one burst:</p>
@@ -375,7 +374,14 @@ export function BuildCheckoff() {
   return (
     <ScreenTemplate
       title="Checkoff"
-      subnav={<BuildTabs id={id} />}
+      subnav={
+        <>
+          <BuildTabs id={id} />
+          <div className="pp-screen-actions">
+            <PointOfUseHelp topic="checkoff" />
+          </div>
+        </>
+      }
       state={queryScreenState(query, connection)}
       renderData={(data) => <CheckoffBody id={id} data={data} />}
       empty={{ message: "" }}

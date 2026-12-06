@@ -37,17 +37,6 @@
       "count": 2
     }
   },
-  "apps/server/src/assistant/operation-resources.test.ts": {
-    "@typescript-eslint/naming-convention": {
-      "count": 76
-    },
-    "complexity": {
-      "count": 1
-    },
-    "max-params": {
-      "count": 2
-    }
-  },
   "apps/server/src/assistant/preferences-digest.ts": {
     "complexity": {
       "count": 1
@@ -590,11 +579,6 @@
     }
   },
   "apps/ui/src/frame/HelpDialog.test.tsx": {
-    "print-partner/ui-boundary": {
-      "count": 1
-    }
-  },
-  "apps/ui/src/frame/HelpDialog.tsx": {
     "print-partner/ui-boundary": {
       "count": 1
     }

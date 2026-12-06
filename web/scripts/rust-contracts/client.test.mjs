@@ -61,7 +61,7 @@ test("routes cover Builds, layers, v2 drafts and health, all generated from pp-a
   const covered = Object.values(routes).map((route) => `${route.method} ${route.path}`);
   for (const required of ["GET /api/v2/plans", "GET /api/v2/plans/{id}", "GET /api/v2/plans/{id}/layers", "GET /api/v2/plans/{id}/drafts", "GET /api/v2/plans/{id}/drafts/{draft_id}", "PATCH /api/v2/plans/{id}/drafts/{draft_id}/parts", "POST /api/v2/plans/{id}/drafts/{draft_id}/abandon", "GET /health"]) assert(covered.includes(required), required);
   // Health and the account routes a signed-out owner needs answer without a credential.
-  const anonymous = ["readHealth", "readAuthStatus", "signIn", "registerOwner", "signOut"];
+  const anonymous = ["readHealth", "readAuthStatus", "signIn", "registerOwner", "signOut", "requestPasswordReset", "redeemPasswordReset", "redeemPairingCode"];
   for (const name of anonymous) assert.equal(routes[name].auth, "none", name);
   assert(Object.entries(routes).filter(([name]) => !anonymous.includes(name)).every(([, route]) => route.auth === "credential"));
   assert.equal(routePath("editDraftParts", { id: 7, draft_id: Number.MAX_SAFE_INTEGER }), "/api/v2/plans/7/drafts/9007199254740991/parts");
@@ -73,9 +73,20 @@ test("routes cover Builds, layers, v2 drafts and health, all generated from pp-a
   assert.throws(() => routePath("readBuild", { id: "1" }), RangeError);
 });
 
+test("password recovery uses the Rust auth paths", () => {
+  assert.equal(routePath("requestPasswordReset", {}), "/auth/forgot-password");
+  assert.equal(routePath("redeemPasswordReset", {}), "/auth/reset-password");
+});
+
 test("every DTO has accepted Rust fixtures", () => {
   assert.deepEqual(Object.keys(dtoSchemas).sort(), Object.keys(document.dtos).sort());
   for (const name of Object.keys(dtoSchemas)) assert(document.fixtures.some((fixture) => fixture.dto === name && fixture.rust_accepts), name);
+});
+
+test("proposal decisions use text IDs and staging uses the reviewed draft route", () => {
+  assert.equal(routePath("applyProposal", { id: "proposal-2" }), "/api/v2/proposals/proposal-2/apply");
+  assert.equal(routePath("dismissProposal", { id: "proposal-2" }), "/api/v2/proposals/proposal-2/dismiss");
+  assert.equal(routePath("stageDraftProposal", { id: 7, draft_id: 11 }), "/api/v2/plans/7/drafts/11/propose");
 });
 
 test("the web UI's workflow contract parses every Rust BuildWorkflow fixture", () => {
@@ -113,10 +124,12 @@ const optionalMembers = {
   TlsPin: new Set(["sha256_prefix", "pinned_at"]),
   Problem: new Set(["code", "detail", "errors"]),
   Health: new Set(["modules", "degraded_detail", "single_user_auth", "single_user_setup_required", "owner_mapping_required", "github_oauth_configured", "discord_oauth_configured"]),
+  AuthStatus: new Set(["recovery_email_available"]),
   VerifyBatchRequest: new Set(["beds.*.decisions.*.reason", "beds.*.decisions.*.note"]),
   ClaimUnattributedRequest: new Set(["selected_stl_basenames"]),
   ManualBurstRequest: new Set(["units.*.printed", "units.*.assembled"]),
   RegisterRequest: new Set(["display_name"]),
+  RedeemPairingCode: new Set(["device_name"]),
   BuildHistoryPage: new Set(["entries.*.undo", "entries.*.undo.reason", "entries.*.undo.detail", "entries.*.undo.scope", "entries.*.restorable"]),
   // Sent only while the desktop rebuild runtime flag is on (skip_serializing_if).
   SourceList: new Set(["sources.*.catalog_metadata_version"]),
@@ -129,7 +142,7 @@ const optionalMembers = {
   CreateBuildRequest: new Set(["base_project_id"]),
   // Source create needs only a name; the core stores defaults for the rest (GRE-1490).
   CreateSourceRequest: new Set(["url", "branch", "tag", "source_kind", "role", "metadata"]),
-  UpdateIntegrationRequest: new Set(["name", "base_url", "enabled", "username", "api_key", "password"]),
+  UpdateIntegrationRequest: new Set(["expected_revision", "name", "base_url", "enabled", "username", "api_key", "password"]),
   // Create defaults the margin and slot count; an edit sends only the fields it changes.
   CreatePrinterRequest: new Set(["margin_mm", "max_filament_slots", "integration_id"]),
   UpdatePrinterRequest: new Set(["name", "model", "bed_width_mm", "bed_depth_mm", "bed_height_mm", "margin_mm", "max_filament_slots", "integration_id"]),

@@ -212,14 +212,17 @@ const REFUSAL_CODES: &str = "unauthorized unavailable outcome_unknown internal b
     module_settings_invalid idempotency_record_invalid arguments_required not_found not_open \
     parts_required invalid_edit part_not_found edit_empty invalid_digest draft_changed \
     base_changed accepted_baseline_required edit_refused invalid_plan_id plan_not_found \
-    no_planning_brief invalid_roles planning_brief_invalid invalid_role_assignment \
+    no_planning_brief stale_plan invalid_roles planning_brief_invalid invalid_role_assignment \
     invalid_source_role evidence_not_found multiple_structural_bases farm_module_off \
     invalid_filament_assignment substitution_unconfirmed catalog_filament_not_found \
     catalog_color_mismatch catalog_name_mismatch catalog_brand_mismatch spoolman_module_off \
     spoolman_unavailable spoolman_filament_not_found spoolman_color_mismatch \
     spoolman_spool_not_found invalid_inputs invalid_input invalid_evidence_kind invalid_url \
     source_not_found derived_evidence_not_found invalid_hours no_structural_base \
-    unresolved_source_choices layer_conflict no_stls would_wipe idempotency_conflict";
+    unresolved_source_choices layer_conflict no_stls would_wipe idempotency_conflict \
+    invalid_proposal build_archived snapshot_not_found snapshot_not_restorable snapshot_restore_refused \
+    printed_units_affected print_remaining build_limit_reached inputs_changed source_not_synced \
+    path_denied binary_file_refused snapshot_unavailable category_not_found";
 
 /// A failed tool call: `isError` and the refusal code, when it is one.
 fn tool_error(result: &CallToolResult) -> CallToolResult {

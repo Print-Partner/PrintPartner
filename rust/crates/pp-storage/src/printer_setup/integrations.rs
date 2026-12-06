@@ -16,9 +16,13 @@
 //! kind does not use; the readers ignore it.
 
 use super::{DocumentFault, Field, InvalidDocument, InvalidField, Reason, SetupDocument, Unread};
-use crate::auth::Secret;
+use crate::{
+    WriterFailure,
+    auth::{Secret, timestamp_at},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
+use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub const MAX_NAME_BYTES: usize = 200;
 pub const MAX_BASE_URL_BYTES: usize = 2048;
@@ -101,7 +105,7 @@ pub(crate) struct HostConfig {
 /// The address a view shows. Rust's create refuses credentials in a URL, but a
 /// row another writer stored can hold a username, password or a query such as
 /// `?api_key=`: those parts are removed. Text that is not a URL is not shown.
-fn shown_url(stored: &str) -> Option<String> {
+pub(crate) fn shown_url(stored: &str) -> Option<String> {
     let mut url = url::Url::parse(stored).ok()?;
     let plain = url.username().is_empty()
         && url.password().is_none()
@@ -150,6 +154,8 @@ pub struct IntegrationSummary {
     pub username: Option<String>,
     pub has_api_key: bool,
     pub has_password: bool,
+    /// Present for editable integrations.
+    pub revision: Option<String>,
 }
 
 /// A new integration, before validation. No `Debug`: an unchecked `base_url`
@@ -168,6 +174,7 @@ pub struct NewIntegration {
 /// credential, `Some(None)` clears it. No `Debug`, as for [`NewIntegration`].
 #[derive(Default)]
 pub struct IntegrationPatch {
+    pub expected_revision: Option<String>,
     pub name: Option<String>,
     pub base_url: Option<String>,
     pub enabled: Option<bool>,
@@ -239,6 +246,7 @@ impl Entry {
             username: None,
             has_api_key: row.config["api_key"].is_string(),
             has_password: row.config["password"].is_string(),
+            revision: None,
         };
         Ok(Self::Kept { summary, raw })
     }
@@ -367,6 +375,7 @@ impl Integration {
             unread: Unread::default(),
         };
         let values = IntegrationPatch {
+            expected_revision: None,
             name: Some(new.name),
             base_url: Some(new.base_url),
             enabled: None,
@@ -378,13 +387,39 @@ impl Integration {
             field: Field::Kind,
             reason: Reason::NotCreatable,
         });
-        match (uncreatable, row.apply(values, now)) {
+        match (uncreatable, row.apply(values, now, false, false)) {
             (None, Ok(())) => Ok(row),
             (kind, checked) => Err(kind
                 .into_iter()
                 .chain(checked.err().unwrap_or_default())
                 .collect()),
         }
+    }
+
+    /// Only expose timestamps in the format written by Rust and Node. An
+    /// older row with a malformed timestamp uses a fixed initial revision.
+    fn revision_time(&self) -> Option<OffsetDateTime> {
+        let stamp = &self.updated_at;
+        let parsed = OffsetDateTime::parse(stamp, &Rfc3339).ok()?;
+        (parsed.offset().is_utc() && timestamp_at(parsed) == *stamp).then_some(parsed)
+    }
+
+    pub(crate) fn revision(&self) -> &str {
+        self.revision_time().map_or("legacy", |_| &self.updated_at)
+    }
+
+    /// An edit always advances the stored timestamp, even if the clock stays
+    /// in the same millisecond or moves backward.
+    pub(crate) fn next_update(&self, now: OffsetDateTime) -> Result<String, WriterFailure> {
+        let Some(previous) = self.revision_time() else {
+            return Ok(timestamp_at(now));
+        };
+        let next = previous
+            .checked_add(Duration::milliseconds(1))
+            .ok_or_else(|| {
+                WriterFailure::Internal(anyhow::anyhow!("integration update time is out of range"))
+            })?;
+        Ok(timestamp_at(now.max(next)))
     }
 
     /// Sets what `patch` sends, at `now`. Only those values are checked, and
@@ -394,6 +429,8 @@ impl Integration {
         &mut self,
         patch: IntegrationPatch,
         now: String,
+        held_api_key: bool,
+        held_password: bool,
     ) -> Result<(), Vec<InvalidField>> {
         let mut checks = Checks {
             kind: self.kind,
@@ -410,9 +447,8 @@ impl Integration {
             .is_some_and(|url| *url != stored.base_url);
         let username = patch.username.as_ref().and_then(Option::as_deref);
         checks.credential(Field::Username, username);
-        let held = |secret: &Option<Secret>| moved && secret.is_some();
-        checks.secret(Field::ApiKey, &patch.api_key, held(&stored.api_key));
-        checks.secret(Field::Password, &patch.password, held(&stored.password));
+        checks.secret(Field::ApiKey, &patch.api_key, moved && held_api_key);
+        checks.secret(Field::Password, &patch.password, moved && held_password);
         if !checks.invalid.is_empty() {
             return Err(checks.invalid);
         }
@@ -437,6 +473,13 @@ impl Integration {
         Ok(())
     }
 
+    pub(crate) fn url_and_secrets_mut(
+        &mut self,
+    ) -> (&mut String, &mut Option<Secret>, &mut Option<Secret>) {
+        let c = &mut self.config;
+        (&mut c.base_url, &mut c.api_key, &mut c.password)
+    }
+
     pub(crate) fn summary(&self) -> IntegrationSummary {
         IntegrationSummary {
             id: self.id.clone(),
@@ -447,6 +490,7 @@ impl Integration {
             username: self.config.username.clone(),
             has_api_key: self.config.api_key.is_some(),
             has_password: self.config.password.is_some(),
+            revision: Some(self.revision().to_owned()),
         }
     }
 }

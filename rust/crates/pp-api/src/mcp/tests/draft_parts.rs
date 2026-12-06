@@ -1,6 +1,7 @@
 //! `propose_edit_plan_draft_parts` as an MCP client sees it. The fixture's
 //! Build 1 has Accepted Plan version 1, consumed draft 1 (Parts 1 to 3) and
 //! open draft 2 (Parts 4 to 6). Tests check codes and data, never messages.
+use super::proposal_validation::INVALID_ARGUMENTS;
 use super::reads::{assert_needs_key, confirm, session, tool};
 use super::*;
 
@@ -198,7 +199,7 @@ async fn mcp_draft_part_edit_refuses_bad_proposals_with_a_code() {
         ),
         (
             json!({"plan_id":1,"draft_id":2,"parts":[{"part_id":4,"quantity_override":-1}]}),
-            "invalid_edit",
+            INVALID_ARGUMENTS,
         ),
         (
             json!({"plan_id":1,"draft_id":2,"expected_snapshot_digest":"x","parts":[{"part_id":4,"included":false}]}),
@@ -206,7 +207,7 @@ async fn mcp_draft_part_edit_refuses_bad_proposals_with_a_code() {
         ),
         (
             json!({"plan_id":1,"parts":[{"part_id":4,"included":false}]}),
-            "arguments_required",
+            INVALID_ARGUMENTS,
         ),
     ] {
         let (refused, failed) = tool(&server, &headers, TOOL, args.clone()).await;
@@ -274,5 +275,11 @@ async fn mcp_draft_part_edit_refused_after_it_committed_is_outcome_unknown() {
     assert_eq!(refused["outcome_unknown"], true);
     let (part, included, _) = parts(&database)[0];
     assert_eq!((part, included), (4, false), "the edit committed");
-    assert!(pending(&server, &headers).await.is_empty());
+    let (listed, failed) = tool(&server, &headers, "list_pending_actions", json!({})).await;
+    assert!(!failed, "{listed}");
+    assert_eq!(listed["actions"][0]["id"], id);
+    assert_eq!(listed["actions"][0]["state"], "unknown");
+    let (refused, failed) = tool(&server, &headers, "confirm_apply", json!({"action_id":id})).await;
+    assert!(failed, "{refused}");
+    assert_eq!(refused["code"], "outcome_unknown");
 }

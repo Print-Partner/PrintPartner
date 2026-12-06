@@ -2,6 +2,7 @@
 //! the MCP router with an API key, on a Build whose planning brief
 //! `propose_create_build` created.
 use super::create_build::{confirm, database, execute, json_call, pending};
+use super::proposal_validation::INVALID_ARGUMENTS;
 use super::source_roles::Seeded;
 use super::*;
 
@@ -110,11 +111,11 @@ async fn mcp_assign_role_filament_refusals_write_nothing() {
             vec![
                 (
                     json!({ "assignment": catalog("#c0afa1") }),
-                    "invalid_plan_id",
+                    INVALID_ARGUMENTS,
                 ),
                 (
                     json!({ "plan_id": seeded.build, "assignment": { "role": "accent" } }),
-                    "invalid_filament_assignment",
+                    INVALID_ARGUMENTS,
                 ),
                 (
                     json!({
@@ -305,6 +306,30 @@ async fn mcp_assign_role_filament_checks_a_spoolman_filament_and_spool_against_s
         brief["role_filaments"][0]
             .get("spoolman_spool_id")
             .is_none()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_spoolman_proposal_applies_with_a_ui_session() {
+    let seeded = spoolman_on().await;
+    let (proposal, error) = json_call(
+        &seeded.server,
+        &seeded.headers,
+        TOOL,
+        json!({
+            "plan_id": seeded.build,
+            "assignment": spoolman("spoolman:sm-1:filament:3", "#112233", Some("spoolman:sm-1:spool:7")),
+        }),
+    )
+    .await;
+    assert!(!error, "{proposal}");
+    let id = proposal["action"]["id"].as_str().unwrap();
+    let (status, result) =
+        super::session_keys::ui(&seeded.server, Method::POST, &format!("/{id}/apply")).await;
+    assert_eq!((status, result), (200, json!("applied")));
+    assert_eq!(
+        role_defaults(&seeded)["accent"]["spoolman_spool_id"],
+        "spoolman:sm-1:spool:7"
     );
 }
 

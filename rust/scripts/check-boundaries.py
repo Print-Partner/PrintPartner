@@ -3,7 +3,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-ALLOWED = {"pp-api": {"pp-storage", "pp-services"}, "pp-source": {"pp-os"}, "pp-storage": {"pp-domain", "pp-contracts", "pp-os"}, "pp-core": {"pp-gateway", "pp-compat", "pp-storage", "pp-source", "pp-net", "pp-api", "pp-services", "pp-perf", "pp-os"}, "pp-gateway": {"pp-compat", "pp-drivers", "pp-net", "pp-os"}, "pp-compat": {"pp-os"}, "pp-server": {"pp-core"}, "pp-contracts": {"pp-api-types"}, "pp-desktop": {"pp-core", "pp-os"}, "pp-domain": set(), "pp-api-types": {"pp-domain"}, "pp-net": set(), "pp-drivers": {"pp-net", "pp-api-types"}, "pp-services": set(), "pp-perf": set(), "pp-testkit": set(), "pp-os": set()}
+ALLOWED = {"pp-api": {"pp-storage", "pp-services"}, "pp-source": {"pp-os"}, "pp-storage": {"pp-domain", "pp-contracts", "pp-os"}, "pp-core": {"pp-gateway", "pp-storage", "pp-source", "pp-net", "pp-api", "pp-services", "pp-perf", "pp-os"}, "pp-gateway": {"pp-drivers", "pp-net", "pp-os"}, "pp-server": {"pp-core"}, "pp-contracts": {"pp-api-types"}, "pp-desktop": {"pp-core", "pp-os"}, "pp-domain": set(), "pp-api-types": {"pp-domain"}, "pp-net": set(), "pp-drivers": {"pp-net", "pp-api-types"}, "pp-services": set(), "pp-perf": set(), "pp-testkit": set(), "pp-os": set()}
 GATED = {"pp-core": {"pp-source", "pp-net", "pp-api", "pp-services"}, "pp-storage": {"pp-domain", "pp-contracts"}, "pp-api": {"pp-services"}}
 assert all(GATED[package] <= ALLOWED[package] for package in GATED), GATED
 # Test-support crates. Any package may use them, but only under [dev-dependencies],
@@ -12,7 +12,7 @@ DEV_ONLY = {"pp-testkit"}
 assert not any(DEV_ONLY & edges for edges in ALLOWED.values()), DEV_ONLY
 # Test-only features. Only a [dev-dependencies] entry may enable one, so release
 # builds never contain it. No feature table, default, or normal edge may.
-TEST_ONLY_FEATURES = {"pp-storage": {"test-unmarked-writer"}}
+TEST_ONLY_FEATURES = {"pp-storage": {"test-unmarked-writer"}, "pp-gateway": {"test-support"}}
 
 
 def rebuild_edge_is_gated(package, dependency):
@@ -97,7 +97,7 @@ assert not violations(metadata["packages"]), violations(metadata["packages"])
 def planted_edges_rejected():
     """Fake graphs only. ALLOWED is not changed to make these pass."""
     cases = (
-        ([{"name": "pp-compat", "dependencies": [{"name": "pp-gateway"}]}], [("pp-compat", "pp-gateway")]),
+        ([{"name": "pp-os", "dependencies": [{"name": "pp-gateway"}]}], [("pp-os", "pp-gateway")]),
         ([{"name": "pp-contracts", "dependencies": [{"name": "pp-gateway"}]}], [("pp-contracts", "pp-gateway")]),
         ([{"name": "pp-domain", "dependencies": [{"name": "pp-net"}]}], [("pp-domain", "pp-net")]),
         ([{"name": "pp-storage", "dependencies": [{"name": "pp-testkit", "kind": "dev"}]}], []),
@@ -113,6 +113,9 @@ def planted_edges_rejected():
         ([{"name": "pp-core", "features": {"desktop_rebuild": ["store?/test-unmarked-writer"]}, "dependencies": [{"name": "pp-storage", "rename": "store", "kind": None, "optional": True}]}], [("pp-core", "desktop_rebuild -> store?/test-unmarked-writer")]),
         ([{"name": "pp-core", "dependencies": [{"name": "pp-storage", "rename": "store", "kind": None, "features": ["test-unmarked-writer"]}]}], [("pp-core", "pp-storage/test-unmarked-writer")]),
         ([{"name": "pp-core", "dependencies": [{"name": "pp-storage", "rename": "store", "kind": "dev", "features": ["test-unmarked-writer"]}]}], []),
+        ([{"name": "pp-core", "dependencies": [{"name": "pp-gateway", "kind": "dev", "features": ["test-support"]}]}], []),
+        ([{"name": "pp-core", "dependencies": [{"name": "pp-gateway", "kind": None, "features": ["test-support"]}]}], [("pp-core", "pp-gateway/test-support")]),
+        ([{"name": "pp-gateway", "features": {"test-support": [], "default": ["test-support"]}, "dependencies": []}], [("pp-gateway", "default -> test-support")]),
     )
     for package, dependencies in GATED.items():
         for dependency in sorted(dependencies):

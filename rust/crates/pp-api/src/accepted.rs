@@ -89,6 +89,14 @@ pub(crate) struct Gate {
 }
 
 impl Gate {
+    pub(crate) fn wait(&self) -> Duration {
+        self.config.wait
+    }
+
+    pub(crate) fn stock(&self) -> Option<Arc<dyn InventoryReader>> {
+        self.config.stock.clone()
+    }
+
     /// `None` unless `PP_DESKTOP_REBUILD` was exactly `1` or `true`.
     pub(crate) fn open(config: AcceptedHttpConfig) -> Option<Self> {
         config.enabled.then(|| Self {
@@ -213,7 +221,7 @@ async fn guard(
 
 /// Sets the flag when the request future is dropped, so a queued storage read
 /// is skipped.
-struct Cancellation(Arc<AtomicBool>);
+pub(crate) struct Cancellation(pub(crate) Arc<AtomicBool>);
 impl Drop for Cancellation {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Release);

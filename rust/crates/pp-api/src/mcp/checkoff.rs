@@ -12,10 +12,7 @@ use crate::loopback::PresentedCredential;
 use pp_services::mcp_domain::{DomainPort, FarmAccess, ProposedAction, ToolInvocation};
 use pp_storage::checkoff_progress::{Body, ProgressClient, Request, Response};
 use serde_json::{Map, Value, json};
-use std::{
-    sync::{Mutex, PoisonError, atomic::AtomicBool},
-    time::Duration,
-};
+use std::{sync::atomic::AtomicBool, time::Duration};
 
 pub(super) const VERIFY: &str = "propose_verify_printer_checkoff";
 /// Prefix of the burst idempotency key a confirmed proposal applies under.
@@ -29,53 +26,25 @@ fn js_trim(s: &str) -> &str {
 
 /// Product tools on storage; every other tool still has no Rust port.
 pub(super) struct CheckoffDomain {
-    progress: ProgressClient,
+    pub(super) progress: ProgressClient,
+    pub(super) sources: pp_storage::source_files::SourceFilesClient,
+    pub(super) accepted: pp_storage::read_model::ReadClient,
     pub(super) wait: Duration,
     pub(super) builds: pp_storage::build_graph::BuildGraphClient,
     pub(super) drafts: pp_storage::working_drafts::WorkingDraftClient,
     pub(super) farm: super::McpFarm,
-    /// The API key of the tool call in progress. `ProductMcp` sets it around
-    /// each call and runs one call per session at a time.
-    caller: Mutex<Option<PresentedCredential>>,
+    pub(super) caller: Option<PresentedCredential>,
 }
 
 impl CheckoffDomain {
-    pub(super) fn new(
-        progress: ProgressClient,
-        builds: pp_storage::build_graph::BuildGraphClient,
-        drafts: pp_storage::working_drafts::WorkingDraftClient,
-        farm: super::McpFarm,
-        wait: Duration,
-    ) -> Self {
-        Self {
-            progress,
-            builds,
-            drafts,
-            farm,
-            wait,
-            caller: Mutex::new(None),
-        }
-    }
-
-    pub(super) fn set_caller(&self, caller: Option<PresentedCredential>) {
-        *self.caller.lock().unwrap_or_else(PoisonError::into_inner) = caller;
-    }
-
     pub(super) fn caller(&self) -> Result<PresentedCredential, String> {
         self.caller
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .ok_or_else(|| "MCP request has no resolved API key".into())
     }
 
-    fn run(&self, request: Request) -> Result<Response, String> {
-        let caller = self
-            .caller
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .ok_or("MCP request has no resolved API key")?;
+    pub(super) fn run(&self, request: Request) -> Result<Response, String> {
+        let caller = self.caller()?;
         self.progress
             .apply(
                 caller.into_credential(),
@@ -149,6 +118,12 @@ impl DomainPort for CheckoffDomain {
         if name == VERIFY {
             return self.propose(args);
         }
+        if name == super::sliced_checkoff::PROPOSE {
+            return self.propose_sliced_checkoff(args);
+        }
+        if super::plan_checkoff::TOOLS.contains(&name) {
+            return self.plan_checkoff(name, args);
+        }
         if name == super::draft_parts::PROPOSE {
             return self.draft_parts_propose(args);
         }
@@ -177,6 +152,12 @@ impl DomainPort for CheckoffDomain {
     }
 
     fn apply_action(&self, action: &ProposedAction) -> Result<Value, String> {
+        if action.action_type == super::sliced_checkoff::PROPOSE {
+            return self.apply_sliced_checkoff(action);
+        }
+        if super::plan_checkoff::is_proposal(&action.action_type) {
+            return self.apply_plan_checkoff(action);
+        }
         if super::planning::TOOLS.contains(&action.action_type.as_str()) {
             return self.planning_apply(action);
         }
@@ -215,7 +196,7 @@ impl DomainPort for CheckoffDomain {
             Response {
                 status,
                 body: Body::Failure { detail, .. },
-            } => json!({ "ok": false, "status": status, "detail": detail }),
+            } if status < 500 => json!({ "ok": false, "status": status, "detail": detail }),
             _ => return Err(UNAVAILABLE.into()),
         })
     }
@@ -235,7 +216,7 @@ impl DomainPort for CheckoffDomain {
             } => burst,
             Response {
                 status: 400 | 404, ..
-            } => return Ok(None),
+            } => return self.reconcile_sliced_checkoff(action_id),
             _ => return Err(UNAVAILABLE.into()),
         };
         let (ok, detail) = match burst["state"].as_str() {

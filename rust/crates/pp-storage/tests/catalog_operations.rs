@@ -2740,3 +2740,201 @@ fn gre601_naming_global_read_failure_is_not_stored_override_corruption() {
     drop(db);
     owner.shutdown().unwrap();
 }
+
+#[cfg(feature = "desktop_rebuild")]
+#[test]
+fn ticket_t_59_catalog_failed_naming_and_metadata_writes_preserve_revisions() {
+    use pp_storage::catalog::{CatalogFailure, NumericCategoryCommand};
+
+    let fixture = Fixture::new();
+    let owner = fixture.open();
+    let local = owner.local_source_catalog();
+    let rev_id = create(&local, "Published Source");
+    let other_id = create(&local, "Other Source");
+
+    fixture.sql().execute_batch(&format!(
+        "PRAGMA foreign_keys=ON;
+         INSERT INTO source_revisions(id, tenant_id, project_id, upstream_revision_key, manifest_digest, snapshot_locator, synced_at)
+         VALUES (77, 'default', {rev_id}, 'rev-1', 'digest-abc', '{rev_id}/revisions/rev-1', '2026-11-28T00:00:00Z');
+         UPDATE projects SET current_source_revision_id = 77, last_commit_sha = 'abc123', last_synced_at = '2026-11-28T00:00:00Z' WHERE id = {rev_id};
+         INSERT INTO build_profiles(id, tenant_id, name) VALUES (1, 'default', 'Primary Build');
+         INSERT INTO profile_layers(tenant_id, profile_id, layer_type, project_id) VALUES ('default', 1, 'base', {rev_id});
+         INSERT INTO parts(tenant_id, profile_id, match_key, filename, source_layer)
+         VALUES ('default', 1, 'p1', 'a.stl', 'base:Published Source');"
+    )).unwrap();
+
+    let before_all = rows(&fixture.0);
+    let before_source = value(&local, Request::Get { id: rev_id });
+
+    let mut bad_label = NamingProfile::default();
+    bad_label.roles[0].label = "   ".into();
+    let naming_err = local
+        .execute(Request::SaveNaming {
+            id: rev_id,
+            settings: NamingCommand::Override { profile: bad_label },
+        })
+        .unwrap_err();
+    assert!(matches!(
+        naming_err.downcast_ref::<CatalogFailure>(),
+        Some(CatalogFailure::Input(_))
+    ));
+    assert_eq!(rows(&fixture.0), before_all);
+
+    for (req, expected_ref, expected_dup, expected_input) in [
+        (
+            Request::UpdateCatalogSource {
+                id: rev_id,
+                patch: SourcePatch {
+                    name: Some("Renamed Source".into()),
+                    ..Default::default()
+                },
+            },
+            true,
+            false,
+            false,
+        ),
+        (
+            Request::UpdateCatalogSource {
+                id: other_id,
+                patch: SourcePatch {
+                    name: Some("Published Source".into()),
+                    ..Default::default()
+                },
+            },
+            false,
+            true,
+            false,
+        ),
+        (
+            Request::UpdateCatalogSource {
+                id: other_id,
+                patch: SourcePatch {
+                    name: Some("   ".into()),
+                    ..Default::default()
+                },
+            },
+            false,
+            false,
+            true,
+        ),
+    ] {
+        let err = local.execute(req).unwrap_err();
+        let failure = err.downcast_ref::<CatalogFailure>().unwrap();
+        assert_eq!(matches!(failure, CatalogFailure::Referenced), expected_ref);
+        assert_eq!(
+            matches!(failure, CatalogFailure::DuplicateName(_)),
+            expected_dup
+        );
+        assert_eq!(matches!(failure, CatalogFailure::Input(_)), expected_input);
+        assert_eq!(rows(&fixture.0), before_all);
+    }
+    assert_eq!(value(&local, Request::Get { id: rev_id }), before_source);
+
+    let bulk = value(
+        &local,
+        Request::ApplyNumericCategory {
+            command: NumericCategoryCommand::from_finite_numbers(
+                [rev_id as f64, 9999.0],
+                Some(" Toolheads / Direct ".into()),
+            )
+            .unwrap(),
+        },
+    );
+    assert_eq!(
+        (bulk["succeeded"].as_u64(), bulk["failed"].as_u64()),
+        (Some(1), Some(1))
+    );
+    assert_eq!(bulk["updated"][0]["category"], "Toolheads/Direct");
+    assert_eq!(
+        value(&local, Request::Get { id: rev_id })["current_source_revision_id"],
+        77
+    );
+    owner.shutdown().unwrap();
+}
+
+#[cfg(feature = "desktop_rebuild")]
+#[test]
+fn ticket_t_59_catalog_covers_lookup_and_cache_reuse() {
+    use pp_storage::{
+        auth::{AuthPolicy, RegistrationPolicy, SessionTenantPolicy},
+        catalog::cover::{SourceCoverError, cover_cache_key},
+        read_model::Credential,
+    };
+
+    let fixture = Fixture::new();
+    let owner = fixture.open();
+    let local_id = create(&owner.local_source_catalog(), "Local Cover Source");
+    let (_, token) = actor(&owner, "cover-tenant@example.com");
+    let tenant_id = create(&session(&owner, &token), "Tenant Cover Source");
+
+    let rev_dir = fixture
+        .0
+        .join("repos")
+        .join(tenant_id.to_string())
+        .join("revisions/rev-a");
+    std::fs::create_dir_all(&rev_dir).unwrap();
+    std::fs::write(rev_dir.join("cover.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    fixture.sql().execute_batch(&format!(
+        "INSERT INTO source_revisions(id, tenant_id, project_id, upstream_revision_key, manifest_digest, snapshot_locator, synced_at)
+         VALUES (88, (SELECT tenant_id FROM projects WHERE id={tenant_id}), {tenant_id}, 'rev-a', 'digest-1', '{tenant_id}/revisions/rev-a', '2026-11-28T01:00:00Z');
+         UPDATE projects SET current_source_revision_id = 88, url = 'https://example.test/kit', last_synced_at = '2026-11-28T01:00:00Z' WHERE id = {tenant_id};"
+    )).unwrap();
+
+    let covers = owner
+        .source_covers(AuthPolicy {
+            registration: RegistrationPolicy::Open,
+            first_user: FirstUserTenant::NewUser,
+            session_tenant: SessionTenantPolicy::AccountTenant,
+        })
+        .unwrap();
+
+    let err = covers
+        .lookup(
+            Credential::Session(Secret::new(token.clone())),
+            local_id,
+            &AtomicBool::new(false),
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+    assert!(matches!(err, SourceCoverError::NotFound));
+
+    let found = covers
+        .lookup(
+            Credential::Session(Secret::new(token)),
+            tenant_id,
+            &AtomicBool::new(false),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    assert_eq!(found.local_path.as_deref(), Some(rev_dir.as_path()));
+    let expected_key = cover_cache_key(
+        &found.url,
+        found.last_synced_at.as_deref(),
+        found.metadata_json.as_deref(),
+    );
+    assert_eq!(found.cache_key, expected_key);
+
+    covers
+        .write_cached(tenant_id, &found.cache_key, "repo_file", b"PNG-CACHED")
+        .unwrap();
+    assert_eq!(
+        covers.read_cached(tenant_id, &found.cache_key).as_deref(),
+        Some(b"PNG-CACHED".as_slice())
+    );
+    assert!(covers.read_cached(tenant_id, "stale-key").is_none());
+
+    #[cfg(unix)]
+    {
+        let covers_dir = fixture.0.join("covers");
+        let secret = fixture.0.join("secret.img");
+        std::fs::write(&secret, b"SECRET").unwrap();
+        let _ = std::os::unix::fs::symlink(&secret, covers_dir.join("source_999.img"));
+        std::fs::write(
+            covers_dir.join("source_999.meta.json"),
+            json!({"cache_key": "k", "resolved_from": "repo_file", "source_id": 999}).to_string(),
+        )
+        .unwrap();
+        assert!(covers.read_cached(999, "k").is_none());
+    }
+    owner.shutdown().unwrap();
+}

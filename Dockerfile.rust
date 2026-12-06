@@ -38,7 +38,7 @@ RUN npm --prefix web run build && \
 # Stage 2: pp-server, built against that manifest.
 FROM rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS rust
 WORKDIR /src
-COPY rust-toolchain.toml ./
+COPY rust-toolchain.toml LICENSE LICENSE-SUMMARY.md ATTRIBUTION.md THIRD_PARTY_NOTICES.md ./
 COPY rust/ rust/
 COPY fixtures/ fixtures/
 # Rust sources include fixtures and web schemas and data at compile time.

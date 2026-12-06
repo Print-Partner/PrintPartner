@@ -14,13 +14,16 @@
 //! writer lock. It removes only real directories with this name pattern,
 //! through the directory handle, and touches nothing else.
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
+
+#[cfg(test)]
+use std::path::PathBuf;
 
 /// The name every working folder starts with; 32 lowercase hex digits follow.
 pub(crate) const PREFIX: &str = ".pp-preflight-";
@@ -61,15 +64,47 @@ pub(super) struct WorkingCopy<'a> {
     root: &'a pp_os::Dir,
     name: String,
     folder: pp_os::Dir,
+    #[cfg(test)]
     path: PathBuf,
 }
 
+#[cfg(all(test, unix))]
+type SpaceHook = Box<dyn FnOnce(&Path) + Send>;
+
+#[cfg(all(test, unix))]
+static BEFORE_AVAILABLE_SPACE: std::sync::Mutex<Vec<(PathBuf, SpaceHook)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(all(test, unix))]
+pub(crate) fn set_before_available_space(prefix: &Path, hook: impl FnOnce(&Path) + Send + 'static) {
+    BEFORE_AVAILABLE_SPACE
+        .lock()
+        .unwrap()
+        .push((prefix.to_owned(), Box::new(hook)));
+}
+
+#[cfg(all(test, unix))]
+fn before_available_space(path: &Path) {
+    let hook = {
+        let mut hooks = BEFORE_AVAILABLE_SPACE.lock().unwrap();
+        hooks
+            .iter()
+            .position(|(prefix, _)| path.starts_with(prefix))
+            .map(|idx| hooks.remove(idx).1)
+    };
+    if let Some(hook) = hook {
+        hook(path);
+    }
+}
+
 impl<'a> WorkingCopy<'a> {
-    /// Checks free space at `root_path` for `needed` bytes, then creates the
-    /// folder in `root` and checks that `root_path` names that same folder,
-    /// so SQLite opens the copy made in the checked directory.
+    /// Checks free space on `root`'s volume for `needed` bytes without resolving
+    /// a pathname, then creates and opens the working folder solely through
+    /// `root`.
     pub(super) fn create(root: &'a pp_os::Dir, root_path: &Path, needed: u64) -> Result<Self> {
-        let available = fs4::available_space(root_path).with_context(|| {
+        #[cfg(all(test, unix))]
+        before_available_space(root_path);
+        let available = root.available_space().with_context(|| {
             format!(
                 "schema::preflight: read free space in {}",
                 root_path.display()
@@ -83,7 +118,6 @@ impl<'a> WorkingCopy<'a> {
         let name = format!("{PREFIX}{}", hex::encode(rand::random::<[u8; 16]>()));
         root.create_dir(&name)
             .with_context(|| format!("schema::preflight: create working folder {name}"))?;
-        let path = root_path.join(&name);
         let folder = match root.open_dir_nofollow(&name) {
             Ok(folder) => folder,
             Err(error) => {
@@ -94,20 +128,15 @@ impl<'a> WorkingCopy<'a> {
             }
         };
         // From here a failure drops the copy, which removes the folder.
-        let copy = Self {
+        #[cfg(test)]
+        let path = root_path.join(&name);
+        Ok(Self {
             root,
             name,
             folder,
+            #[cfg(test)]
             path,
-        };
-        let by_handle = copy.folder.status()?.identity();
-        let by_path = pp_os::status_nofollow(&copy.path)
-            .with_context(|| format!("schema::preflight: inspect {}", copy.path.display()))?;
-        ensure!(
-            by_path.is_dir() && by_path.identity() == by_handle,
-            "Data directory was replaced during the schema preflight"
-        );
-        Ok(copy)
+        })
     }
 
     /// Creates the copy of `name` in the folder.
@@ -116,8 +145,14 @@ impl<'a> WorkingCopy<'a> {
     }
 
     /// The copied database, for SQLite to open.
+    #[cfg(test)]
     pub(super) fn database(&self) -> PathBuf {
         self.path.join("print-partner.db")
+    }
+
+    /// Opened directory handle for handle-anchored SQLite preflight checks.
+    pub(super) fn folder(&self) -> &pp_os::Dir {
+        &self.folder
     }
 }
 

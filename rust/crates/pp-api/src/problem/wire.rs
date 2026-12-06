@@ -123,6 +123,11 @@ problem_codes! {
     IdempotencyConflict = "idempotency_conflict";
     OutcomeUnknown = "outcome_unknown";
     AlreadyApplied = "already_applied";
+    ProposalAlreadyDismissed = "already_dismissed";
+    ProposalApplying = "applying";
+    ProposalExpired = "expired";
+    ProposalDependencyBlocked = "dependency_blocked";
+    ProposalInvalidated = "invalidated_by_restore";
     ReconciliationRequired = "reconciliation_required";
     SnapshotNotRestorable = "snapshot_not_restorable";
     SnapshotNotFound = "snapshot_not_found";
@@ -131,6 +136,14 @@ problem_codes! {
     AcceptedBaselineRequired = "accepted_baseline_required";
     RequiredUnitSetUnavailable = "required_unit_set_unavailable";
     InvalidHeader = "invalid_header";
+    RequiredUnitAssignmentLimitExceeded = "required_unit_assignment_limit_exceeded";
+    DraftNotAuthor = "draft_not_author";
+    CompetingDraft = "competing_draft";
+    UnsupportedDraftDecisions = "unsupported_draft_decisions";
+    InputsUnchanged = "inputs_unchanged";
+    UntrackedInputs = "untracked_inputs";
+    WouldWipe = "would_wipe";
+    MergeConflicts = "merge_conflicts";
     // Every write through the write seam, with `OutcomeUnknown`.
     TransactionUnavailable = "transaction_unavailable";
     // The integration and printer routes.
@@ -138,6 +151,7 @@ problem_codes! {
     IntegrationNotFound = "integration_not_found";
     IntegrationLimit = "integration_limit";
     IntegrationNotEditable = "integration_not_editable";
+    IntegrationChanged = "integration_changed";
     IntegrationsUnreadable = "integrations_unreadable";
     InvalidPrinter = "invalid_printer";
     PrinterNotFound = "printer_not_found";
@@ -161,6 +175,52 @@ problem_codes! {
     // `POST /api/v2/printer-send-queue` with `link_checkoff`: the preview's
     // units are no longer the units the file links. Preview again.
     SendUnitsChanged = "send_units_changed";
+    // The managed Plate 3MF download.
+    PlateRevisionRequired = "plate_revision_required";
+    PlatesNotPublished = "plates_not_published";
+    StaleAcceptedPlan = "stale_accepted_plan";
+    PlateRevisionChanged = "plate_revision_changed";
+    InvalidPlateLayout = "invalid_plate_layout";
+    UnplacedUnits = "unplaced_units";
+    ThreeMfTooLarge = "three_mf_too_large";
+    InvalidDirectSelection = "invalid_direct_selection";
+    BoardBuildNotFound = "board_build_not_found";
+    InvalidBoardNote = "invalid_board_note";
+    BoardNoteLimit = "board_note_limit";
+    DirectPackingConflict = "direct_packing_conflict";
+    ArtifactGeometryMismatch = "artifact_geometry_mismatch";
+    SourceFilesUnavailable = "source_files_unavailable";
+    InvalidNotification = "invalid_notification";
+    NotificationWebhookNotFound = "notification_webhook_not_found";
+    NotificationWebhookLimit = "notification_webhook_limit";
+    NotificationDeliveryNotFound = "notification_delivery_not_found";
+    NotificationDeliveryState = "notification_delivery_state";
+    NotificationUnreadable = "notification_unreadable";
+    // Writable kit catalog (`/api/v2/kit-catalog*`).
+    InvalidKitCatalog = "invalid_kit_catalog";
+    KitCatalogChanged = "kit_catalog_changed";
+    KitCatalogTooLarge = "kit_catalog_too_large";
+    KitCatalogUnreadable = "kit_catalog_unreadable";
+    // Stack preset application (`POST /api/v2/plans/{id}/apply-stack-preset`).
+    InvalidStackPreset = "invalid_stack_preset";
+    StackPresetNotFound = "stack_preset_not_found";
+    BuildNotFound = "build_not_found";
+    StackPresetBaseSourceMissing = "stack_preset_base_source_missing";
+    StackPresetDuplicateAttachment = "stack_preset_duplicate_attachment";
+    StaleObservation = "stale_observation";
+    SourceObservationFailed = "source_observation_failed";
+    // Writable path hints (`/api/v2/path-hints*`).
+    InvalidPathHints = "invalid_path_hints";
+    PathHintsChanged = "path_hints_changed";
+    PathHintsTooLarge = "path_hints_too_large";
+    PathHintsUnreadable = "path_hints_unreadable";
+    // Editable kit recipe (`GET /api/v2/plans/{id}/recipe`).
+    KitRecipeTooManyParts = "kit_recipe_too_many_parts";
+    KitRecipeTooManyLayers = "kit_recipe_too_many_layers";
+    KitRecipeUnavailable = "kit_recipe_unavailable";
+    KitRecipeUnreadable = "kit_recipe_unreadable";
+    // Diagnostics and feature toggles (`/metrics`).
+    FeatureTogglesInvalid = "FEATURE_TOGGLES_INVALID";
 }
 
 impl ProblemType {

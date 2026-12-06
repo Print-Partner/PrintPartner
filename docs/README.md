@@ -17,7 +17,6 @@ When two pages disagree, the authority below wins. Goals and decisions in flight
 | Target runtime, crates, allowed edges, operation owners, cutover | [Architecture](architecture.md) |
 | Accepted decisions and what replaced them | [ADR index](adr/README.md) |
 | One crate's or package's interface, effects, flags and tests | Its README, linked from [Architecture](architecture.md#crates-and-allowed-edges) |
-| Which operations run in Node and which have a Rust owner | [Operation inventory](development/operation-inventory.md) and [the generated report](parity/operation-inventory.md) |
 | `desktop_rebuild` feature and `PP_DESKTOP_REBUILD` switch | [Desktop rebuild flag and slice plan](desktop-rebuild.md) |
 | Data directory, single-writer lock, migrations | [Storage](storage.md) |
 | Visual tokens and components | [UI and UX target](product/ui-ux-target.md) and [Replacement UI tokens](product/ui-tokens.md) for the replacement UI; [Design system](design-system.md) for the existing UI |
@@ -61,7 +60,6 @@ When two pages disagree, the authority below wins. Goals and decisions in flight
 | [Building](development/building.md) | You are setting up the local toolchain. |
 | [Rust and React development container](development/devcontainer.md) | You want the pinned toolchains in a container. |
 | [Change a CI workflow](development/ci-controls.md) | You are editing a workflow or required check. |
-| [Run the stress-runner self-tests](development/stress-runner-self-tests.md) | You changed the stress runner. |
 | [Golden kit export](examples/golden-ldo-voron-2.4-export.md) | You need the regression and release smoke-test kit bundle. |
 | [Golden tests for old-screen behaviour](development/golden-tests.md) | You change the STL pack, checklist, Checkoff matching, Plate packing or 3MF classification. |
 | [Gate evidence](contributing/gate-evidence.md) | You are filling in a PR's Evidence section. |
@@ -116,7 +114,6 @@ will autosave into a draft and require an explicit Accept.
 - [Accepted Plate 3MF validation](3MF_EXPORT_VALIDATION.md)
 - [Replacement UI tokens](product/ui-tokens.md): tokens, themes and the contrast gate for the replacement UI
 - [Design system](design-system.md): tokens and components for the existing UI
-- [Operation inventory](development/operation-inventory.md): what still runs in Node, what has a Rust owner, and [the generated report](parity/operation-inventory.md)
 - [API-key HTTP parity](parity/auth-key.md) and [password-reset request parity](parity/auth-reset.md)
 - [Plan publication client parity cases](parity/plan-publication-clients.md)
 - [TypeScript outbound calls and offline behavior](parity/outbound-calls.md)
@@ -138,7 +135,6 @@ will autosave into a draft and require an explicit Accept.
 - [References-only sharing](reference-sharing.md): why Builds and Library collections share recipes and references, never model files, and the v1 format.
 - [Cargo cache trust for same-repository PRs](development/cargo-cache-trust.md)
 - [PR Evidence workflow trust](development/pr-evidence-trust.md)
-- [Subreaper proof contract](development/subreaper-proof-contract.md)
 
 ## Node server
 
@@ -154,8 +150,9 @@ These pages describe the Node server that the Rust core replaces. Its multi-user
 These pages record an investigation, audit, or ticket's evidence at one point in time. They are not authority; check the pages above for current rules.
 
 - Audits in [`audits/`](audits/) and triage notes in [`triage/`](triage/)
+- [Historical archives](history/README.md): pre-cutover records preserved under `GRE-1115`, including [Reviewed operation resource sets](history/reviewed-operation-resources.md)
 - Ticket evidence pages named `gre-*.md` in this folder and in [`development/`](development/)
-- [Desktop parity checklist](parity/checklist.md): the parity-first list of UI pages and MCP tools. [ADR 0008](adr/0008-replace-the-old-screens.md) replaced old-screen parity with new screens.
+- [Rust parity evidence](parity/checklist.md): a commit-pinned comparison of HTTP, MCP, screens and stored formats.
 - [D9 coverage audit](desktop-rebuild-d9-audit.md)
 - [Linear PR sync concurrency investigation](architecture/linear-pr-sync-concurrency.md)
 - [Accepted STL export timeout diagnosis](development/accepted-stl-export-diagnosis.md)

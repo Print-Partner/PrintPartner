@@ -78,6 +78,11 @@ fn run(value: &str, root: &Path) {
         .args(["--commit", &bundle.commit])
         .args(["--test-credential-file".as_ref(), credentials.as_os_str()])
         .env("PP_DESKTOP_REBUILD", value)
+        // A pinned latest version answers the update check with no outbound
+        // request; the repository shows the server read its environment.
+        .env_remove("PRINT_PARTNER_UPDATE_CHECK")
+        .env("GITHUB_REPO", "example/update-fake")
+        .env("PRINT_PARTNER_LATEST_VERSION", "v999.0.0")
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -100,6 +105,12 @@ fn run(value: &str, root: &Path) {
     assert!(response.starts_with("HTTP/1.1 303"), "{response}");
     let desktop = cookie(&response);
     let cookies = rust_routes(&origin, &desktop);
+    let checked = std::panic::catch_unwind(|| update_checks_on(&origin, &cookies));
+    if let Err(panic) = checked {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(panic);
+    }
     check_children(child.id());
 
     // With Rust routes, logout revokes the Rust session and the headless
@@ -174,6 +185,28 @@ fn signed_out_keeps_serving(
     let response = exchange(origin, "GET", "/api/v1/plans", &again, "");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(running(child), "pp-server stopped after signing in again");
+}
+
+/// `pp-server` turns update checks on and configures them from its
+/// environment (GRE-1419); the desktop launcher keeps them off.
+fn update_checks_on(origin: &str, cookies: &str) {
+    for path in [
+        "/settings/update-check?refresh=1",
+        "/api/v1/settings/update-check",
+    ] {
+        let response = exchange(origin, "GET", path, cookies, "");
+        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+        let (_, body) = response.split_once("\r\n\r\n").unwrap();
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["enabled"], true, "{path}: {body}");
+        assert_eq!(body["latest_version"], "v999.0.0", "{path}: {body}");
+        assert_eq!(body["update_available"], true, "{path}: {body}");
+        assert_eq!(
+            body["release_url"], "https://github.com/example/update-fake/releases",
+            "{path}: {body}"
+        );
+        assert!(body["checked_at"].is_string(), "{path}: {body}");
+    }
 }
 
 /// Desktop admission alone is not a session; Rust auth answers until a user

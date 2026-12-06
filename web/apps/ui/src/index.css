@@ -588,6 +588,11 @@ a.pp-header-button {
   color: var(--text-muted);
 }
 
+.pp-fact-detail[data-credential-status="missing"],
+p[data-credential-status="missing"] {
+  color: var(--status-attention);
+}
+
 /* A SHA-256 or file name has no spaces; let it wrap on a phone. */
 .pp-digest {
   overflow-wrap: anywhere;

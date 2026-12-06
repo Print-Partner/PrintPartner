@@ -16,6 +16,7 @@ use std::{
 use tar::{EntryType, Header, HeaderMode};
 
 mod metadata_reader;
+mod scrub;
 use metadata_reader::MetadataReader;
 
 pub const FORMAT_VERSION: u64 = 2;
@@ -523,6 +524,7 @@ pub(crate) fn write(connection: &Connection, job: &Job) -> Result<()> {
             &snapshot,
             rusqlite::backup::NO_PROGRESS,
         )?;
+        scrub::scrub_snapshot(&snapshot)?;
         let metadata = job.metadata.to_json()?;
         let output = std::fs::OpenOptions::new()
             .write(true)

@@ -409,3 +409,152 @@ What this run says:
 
 - All four Rust medians are below the Node medians, passing the existing request-sequence median gate for this capture. This is not an end-to-end thumbnail-rendering or user-facing speed result.
 - Both runtimes measured 20 Parts per Build, with 10 cold Build, 200 cold Part, 30 warm Build, and 600 warm Part samples. `http_retries` was zero on both sides.
+
+## Task feed read, 2026-12-06
+
+GRE-1367 cut more of the Rust read behind `GET /api/v2/tasks`. The 120 ms median target is not met in the harness: the median went from 172 ms to 165 ms. In a sequential A/B on the same post-workload data, the median went from 132 ms to 100 ms. The two binaries return byte-identical task feeds.
+
+### What changed
+
+- In the task feed, the read budget sets `scan_tables` and scans `required_units` and `plan_revision_required_units` once per feed instead of once per Build. No index leads with `profile_id`, `created_in_revision_id` or `required_unit_token`, so each per-Build query was a full scan anyway. Each Build still selects its rows in rowid order and charges the budget per selected row. Integrity checks (text size, UTF-8, blobs) still run only on the rows a Build selects. A one-Build read keeps the per-Build queries.
+- `graph::Row` keeps one shared list of column names per query and a `Vec` of values, not a `BTreeMap<String, Value>` per row.
+- No schema change. Indexes were not added, because a previous trial of single-column indexes slowed the task feed and Accept.
+
+### How it was measured
+
+The Node compatibility runtime is retired on `main`, and Rust has no route that creates printers, so `baseline.py` cannot seed its dataset unmodified. A local wrapper ran the Rust runtime only. It imported `baseline.py` and `scenarios.py` unchanged and replaced their seeding step: it generates seed 388 and writes the five Moonraker simulators straight into the `integrations` app setting. Both runs used these flags:
+
+```
+--runs 10 --settle-secs 5 --idle-secs 30 --plan-iterations 6 --list-repeats 10 --export-repeats 2 --max-load 8 --quiet-timeout 300
+```
+
+- Host: Xeon E5-2650 v3, 18 logical CPUs, 128 GiB, Linux 7.3.6.
+- Both binaries were built with `cargo build --locked --release -p pp-server --features desktop_rebuild` against the same `rust/bundle-manifest.json`.
+- Before: `main` at `2ae54a5d`, `pp-server` sha256 `8d998d0e…f550`.
+- After: the GRE-1367 tree, sha256 `d7b00ec3…65d9`.
+- The machine was shared. The after run started under more load: 1-minute load median 6.9 (max 17.0), against 2.0 (max 7.7) for the before run. The `--max-load 8` wait timed out on some rounds.
+
+| Rust measure | Before median | Before p95 | After median | After p95 | n |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Today read `GET /api/v2/tasks`, within the refresh | 172 ms | 237 ms | 165 ms | 207 ms | 50 |
+| Today refresh reads | 172 ms | 238 ms | 166 ms | 208 ms | 50 |
+| Builds list, warm (GRE-1289) | 105 ms | 150 ms | 88.1 ms | 116 ms | 100 |
+| First Builds list | 136 ms | 155 ms (max) | 103 ms | 155 ms (max) | 10 |
+
+The harness fires `/api/v2/tasks`, `/api/v2/printer-checkoff` and `/api/v2/printers` together, right after a simulated printer finishes. Reads go through one storage worker queue, so the task feed's time includes waiting behind the other two reads.
+
+The A/B isolates the read itself. It ran on a copy of one after-workload data directory, read with each binary in turn, 3 rounds of 20 timed reads each (n=60), at a 1-minute load near 19:
+
+| Read | Before median | Before p95 | After median | After p95 |
+| --- | ---: | ---: | ---: | ---: |
+| `GET /api/v2/tasks` | 132 ms | 239 ms | 99.8 ms | 184 ms |
+| `GET /api/v2/plans` | 78.4 ms | 142 ms | 56.6 ms | 102 ms |
+
+The response bodies matched by sha256: tasks 9,493 bytes and plans 8,511 bytes.
+
+### Where the remaining time goes
+
+An in-process profile of the same feed, with the dev profile at `opt-level=3`, took about 84 ms in all:
+
+| Part of the feed | Time |
+| --- | ---: |
+| `graph::read`, all Builds | 42 ms |
+| — of which `verified_revision_parts` | 14 ms |
+| — of which canonical JSON for each Part | 9 ms |
+| `context::capture`, all Builds | 29 ms |
+| — of which `validate_current_plates` digests | 7.8 ms |
+| — of which freshness | 6 ms |
+| Farm task read | 11.5 ms |
+
+What would cut it further:
+
+- writing Part canonical JSON without building a `serde_json::Map` per Part (`manifest_text::DraftPart::json_fields`);
+- building the Plate and mapping digests as strings, not through `json!`;
+- letting the task feed's three reads run without queueing behind one another.
+
+Every one of these must keep the digests and the task feed bytes unchanged.
+
+### Tests
+
+`read_model::context::tests::read_parity` pins sha256 digests that were captured on `main`. It checks them under both budget modes. Each digest covers `accepted_read` and `context::capture` output plus the budget spent, for nine fixtures, including foreign-tenant and corrupt rows.
+
+`tests/build_workflow.rs::task_feed_golden` pins the whole `TaskFeed` JSON, captured on `main`, for:
+
+- a healthy feed with saved Plan versions, an empty Build, an archived Build and a Build on an older version;
+- a feed with an unreadable Plan history.
+
+## Task feed read, GRE-2174, 2026-12-06
+
+GRE-2174 cut more per-Build work from the Rust read behind `GET /api/v2/tasks`. In the harness, the task feed's median within the Today refresh went from 172 ms to 134 ms, and its p95 from 195 ms to 155 ms. The task feed and Builds list bodies are byte-identical, and no pinned digest or golden JSON changed.
+
+### What changed
+
+- `graph::Scan` indexes a scanned table by the column a lookup selects on, built at the first lookup. Before, each Build's lookup walked every row of the scan.
+- The task feed now scans `plan_revision_parts` (by `revision_id`) and `parts` (by `profile_id`) once per feed, as GRE-1367 did for `required_units` and `plan_revision_required_units`. No index leads with either column. A one-Build read keeps its per-Build queries.
+- `graph::rows` and table scans no longer have SQLite cast every column to a blob to count text bytes. Rust adds the byte length of each text value it already reads. SQLite still measures `requirement` and `option_group_id`, because manifest text may be stored as a PPJS blob. The text limit and the budget charge the same bytes as before.
+- Canonical Part JSON is written straight into one buffer (`manifest_text::write_part_fields`), without building a `serde_json::Map` and a `DraftPart` for every Part.
+- `context::validate_current_plates` writes both layout digest documents straight into byte buffers, without `json!` values and `format!`.
+- No schema change and no new index.
+
+Moving the workflow read from the writer queue to the read-only pool (`SettingsClient::read`) was tried and left out. On this host it made the task feed slower in both measures:
+
+| Build tried | Harness `GET /api/v2/tasks` median | p95 | Sequential A/B median, n=60 |
+| --- | ---: | ---: | ---: |
+| `main` | 172 ms | 195 ms | 97.7 ms |
+| This change | 134 ms | 155 ms | 72.1 ms |
+| This change plus the reader pool | 141 ms | 153 ms | 133 ms |
+
+With the server pinned to one vCPU (`taskset -c 0`), the reader-pool build answered in 65.7 ms median, against 83.8 ms for `main`. The work costs no more CPU on a reader. Unpinned, the read runs on whichever Tokio blocking thread is free, and user CPU per request doubled (about 97 ms to 180 ms, from `/proc/<pid>/stat`), with no change in syscalls or page faults. The writer runs every read on one long-lived thread. The cause looks like the read moving between vCPUs on this KVM guest. Measure it on desktop hardware before moving the read.
+
+### How it was measured
+
+The harness is the same Rust-only wrapper as GRE-1367, with the same flags:
+
+```
+--runs 10 --settle-secs 5 --idle-secs 30 --plan-iterations 6 --list-repeats 10 --export-repeats 2 --max-load 8 --quiet-timeout 300
+```
+
+- Host: Xeon E5-2650 v3 KVM guest, 18 vCPUs, 125 GiB, Linux 7.3.6.
+- Both binaries were built with `cargo build --locked --release --manifest-path rust/Cargo.toml -p pp-server` against the same `rust/bundle-manifest.json`.
+- Before: `main` at `432ee2dd`, `pp-server` sha256 `2f778560f3378091ca74e62356292305d329bd50046fcaa052df9beaaa5f7feb`.
+- After: the GRE-2174 tree, sha256 `38bb2fc348b65ef66407ad317d45554a1a802864dbcff0881c756594f1c2cc00`.
+- 1-minute load at run start: median 0.4 (max 4.6) before, median 0.5 (max 5.0) after.
+
+| Rust measure | Before median | Before p95 | After median | After p95 | n |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Today read `GET /api/v2/tasks`, within the refresh | 172 ms | 195 ms | 134 ms | 155 ms | 50 |
+| Today refresh reads | 173 ms | 197 ms | 135 ms | 156 ms | 50 |
+| Builds list, warm | 98.1 ms | 107 ms | 72.3 ms | 80.1 ms | 100 |
+| First Builds list | 109 ms | 129 ms (max) | 77.6 ms | 79.9 ms (max) | 10 |
+| Checkoff burst, write + screen refresh | 32.3 ms | 43.8 ms | 26.2 ms | 33.5 ms | 150 |
+| Plan change: open + edit + Accept | 115 ms | 133 ms | 106 ms | 118 ms | 60 |
+
+The sequential A/B ran as in GRE-1367: one after-workload data directory, each binary in turn, 3 rounds of 20 timed reads (n=60), 1-minute load 0.3 to 0.6. It ran once unpinned and once with the whole run on one vCPU:
+
+| Read | Before median | Before p95 | After median | After p95 |
+| --- | ---: | ---: | ---: | ---: |
+| `GET /api/v2/tasks` | 97.7 ms | 148 ms | 72.1 ms | 133 ms |
+| `GET /api/v2/plans` | 54.2 ms | 57.3 ms | 39.6 ms | 76.7 ms |
+| `GET /api/v2/tasks`, one vCPU | 95.5 ms | 187 ms | 67.4 ms | 127 ms |
+| `GET /api/v2/plans`, one vCPU | 50.8 ms | 61.0 ms | 37.2 ms | 40.2 ms |
+
+Every response matched by sha256 in all runs of both binaries:
+
+- tasks: 9,493 bytes, `47666f5b1d0ff27feceb790ae6d58ed48f06fc00def65c8dcb99d6e73af1f7dc`
+- plans: 8,511 bytes, `e68745277dc6791c2412f0f84034b547ce7f9e3391553107e7f973816cae221b`
+
+### Where the remaining time goes
+
+An in-process profile of the after-workload feed (22 Builds, dev profile at `opt-level=3`, writer connection) dropped from about 96 ms to about 60 ms. Mapping capture fell from 13.6 ms to 3.3 ms, and table loads from 12.8 ms to 6.9 ms. What is left:
+
+| Part of the feed | Time |
+| --- | ---: |
+| Farm task read | 13 ms |
+| — of which match suggestions (`pp_domain::match_objects_to_index`) | 9 ms |
+| `verified_revision_parts` | 8.7 ms |
+| Mapping reads | 5.6 ms |
+| Plate digests | 5 ms |
+| Source provenance (filesystem `canonicalize`) | 4 ms |
+| Freshness | 3.4 ms |
+
+The farm suggestions are fuzzy file-name matching in `pp-domain`, outside this read model.

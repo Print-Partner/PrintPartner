@@ -12,6 +12,10 @@ use pp_api::{
     events::{StreamLimits, events_router},
     exports::{bambu_connect::bambu_connect_router, exports_router_with_slicer},
     file_assignments::file_assignments_router,
+    first_run::{
+        FirstRunDataState, FirstRunImportSummary, FirstRunPort, FirstRunReadError, FirstRunStatus,
+        first_run_router,
+    },
     history::history_router,
     integrations::integrations_router,
     jobs::{JobsHttpConfig, jobs_router_with_kit_wake},
@@ -61,6 +65,7 @@ pub fn is_bambu_connect_staged_file(data: &std::path::Path, path: &std::path::Pa
     bambu_connect::is_staged_file(data, path)
 }
 mod slicer_inbox;
+pub use slicer_inbox::LocalInbox;
 mod web_discovery;
 
 pub struct AuthRoutes {
@@ -200,7 +205,11 @@ fn checkoff_routes(
     settings: SettingsClient,
 ) -> Result<Router> {
     let snapshots = settings.print_file_snapshots();
-    let hosts = crate::printer_host::StoredPrinterHosts::new(settings, HostReads::new()?);
+    let hosts = crate::printer_host::StoredPrinterHosts::new(
+        settings,
+        HostReads::new()?,
+        crate::printer_host::home_assistant::CheckedHaTransport::new()?,
+    );
     let files = file_assignments_router(config.clone(), client.clone(), snapshots, Arc::new(hosts));
     Ok(checkoff_router(config, client).merge(files))
 }
@@ -261,11 +270,13 @@ pub(crate) struct ServerOptions {
 }
 
 /// MCP's config for the rebuild listener `origin`, or the explicit listener.
-fn mcp_config(origin: &str, api_key_tenant: &str, server: ServerOptions) -> Result<McpHttpConfig> {
-    Ok(
-        McpHttpConfig::from_startup(origin, api_key_tenant, Some("1"))?
-            .explicit_listener(server.explicit_listener),
-    )
+/// MCP's guard checks Host and Origin against the loopback listener, or
+/// against the validated `NetworkAdmission` authority on the explicit
+/// listener and the desktop LAN listener (GRE-375). rmcp's fixed loopback
+/// allowlists are off in every runtime, so a LAN peer with a valid key is
+/// answered too.
+fn mcp_config(origin: &str, api_key_tenant: &str) -> Result<McpHttpConfig> {
+    Ok(McpHttpConfig::from_startup(origin, api_key_tenant, Some("1"))?.explicit_listener(true))
 }
 
 /// What only a running runtime gives the product routes: the server
@@ -279,16 +290,20 @@ pub(crate) struct RuntimeInputs {
     pub(crate) kit_wake: Option<Arc<tokio::sync::Notify>>,
     pub(crate) source_uploads: Option<Arc<dyn pp_api::catalog::SourceUploads>>,
     pub(crate) http_metrics: pp_api::diagnostics::HttpMetrics,
+    pub(crate) migrate_secrets: bool,
+    /// Shared with `/ws/printers`, so a revoked session's socket closes at once.
+    pub(crate) revocations: pp_api::printer_stream::SessionRevocations,
 }
 
 impl RuntimeInputs {
-    /// A running runtime's inputs: its server options, and the watchers'
-    /// slot the gateway binds when it starts them.
+    /// A running runtime's inputs: the server options `selection` turns on,
+    /// and the watchers' slot the gateway binds when it starts them.
     pub(crate) fn running(
-        update_checks: bool,
-        explicit_listener: bool,
+        selection: crate::Selection,
         farm: &crate::printer_status::LateFarm,
     ) -> Result<Self> {
+        let (update_checks, explicit_listener) =
+            (selection.server_updates(), selection.listen().is_some());
         Ok(Self {
             server: ServerOptions {
                 update_checks,
@@ -300,7 +315,17 @@ impl RuntimeInputs {
             kit_wake: None,
             source_uploads: None,
             http_metrics: pp_api::diagnostics::HttpMetrics::default(),
+            migrate_secrets: true,
+            revocations: Default::default(),
         })
+    }
+
+    pub(crate) fn with_revocations(
+        mut self,
+        revocations: pp_api::printer_stream::SessionRevocations,
+    ) -> Self {
+        self.revocations = revocations;
+        self
     }
 
     pub(crate) fn with_kit_wake(mut self, wake: Arc<tokio::sync::Notify>) -> Self {
@@ -327,6 +352,8 @@ impl RuntimeInputs {
             kit_wake: None,
             source_uploads: None,
             http_metrics: pp_api::diagnostics::HttpMetrics::default(),
+            migrate_secrets: false,
+            revocations: Default::default(),
         }
     }
 }
@@ -351,8 +378,49 @@ fn mcp_farm(
     })
 }
 
-/// The admin routes: admin files, the printer probe, filaments and
-/// `/settings`, whose update checks run only when `server_updates`.
+struct LocalFirstRun {
+    data_dir: std::path::PathBuf,
+    explicit_listener: bool,
+}
+
+impl FirstRunPort for LocalFirstRun {
+    fn status(&self) -> std::result::Result<FirstRunStatus, FirstRunReadError> {
+        let summary = crate::first_run::read_import_summary(&self.data_dir)
+            .map_err(|_| FirstRunReadError::Unavailable)?;
+        let (data_state, import_summary) = match summary {
+            None => (FirstRunDataState::Fresh, None),
+            Some(s) => (
+                FirstRunDataState::Imported,
+                Some(FirstRunImportSummary {
+                    complete: s.complete,
+                    source_schema: s.source_schema,
+                    schema: s.schema,
+                    builds: s.builds,
+                    sources: s.sources,
+                    printers: s.printers,
+                    unmatched_prints: s.unmatched_prints,
+                    rebased_sources: s.rebased_sources,
+                    sources_outside: s.sources_outside,
+                    sources_missing: s.sources_missing,
+                    verified_tables: s.verified_tables,
+                    verified_rows: s.verified_rows,
+                    files: s.files,
+                    bytes: s.bytes,
+                }),
+            ),
+        };
+        Ok(FirstRunStatus {
+            data_state,
+            import_summary,
+            sharing_off: true,
+            explicit_listener: self.explicit_listener,
+        })
+    }
+}
+
+/// The admin routes: admin files, first-run status, the printer probe,
+/// filaments and `/settings`, whose update checks run only when
+/// `server.update_checks`.
 fn admin_routes(
     config: AdminHttpConfig,
     reads: &pp_storage::read_model::ReadClient,
@@ -361,14 +429,27 @@ fn admin_routes(
         pp_storage::filaments::FilamentClient,
         pp_storage::app_settings::AppSettingsClient,
     ),
-    server_updates: bool,
+    server: ServerOptions,
 ) -> Result<Router> {
+    let data_dir = files.data_directory().into();
     let admin = admin_router(config.clone(), reads.clone(), files);
     let probe = crate::printer_host::probe::router(config.clone(), reads.clone())?;
     let filaments = filaments(config.clone(), reads, filament_client)?;
-    let config = config.with_server_update_checks(server_updates);
+    let first_run = first_run_router(
+        config.clone(),
+        reads.clone(),
+        Arc::new(LocalFirstRun {
+            data_dir,
+            explicit_listener: server.explicit_listener,
+        }),
+    );
+    let config = config.with_server_update_checks(server.update_checks);
     let settings = settings_routes(config, reads.clone(), app_settings)?;
-    Ok(admin.merge(probe).merge(filaments).merge(settings))
+    Ok(admin
+        .merge(probe)
+        .merge(filaments)
+        .merge(first_run)
+        .merge(settings))
 }
 
 /// The settings routes and the GitHub branch and tag listings, which read
@@ -472,8 +553,10 @@ fn read_router_with_updates(
             guard.accepted_reads_with_policy(policy)?,
             guard.build_history(policy)?,
             guard.build_planning(policy, source_reads(&guard, policy, None)?)?,
-            // No due-date field or Spoolman shortfall exists yet (slice 7,
-            // GRE-1100/GRE-1095; shortfall PR #1479), so their inputs are pending.
+            // HTTP and MCP workflow reads pass `SpoolmanInventory` via
+            // `with_stock` / `McpFarm.inventory` through `WorkflowClient::read_prepared`
+            // and `finish_prepared`; `PendingInputs` stays here for standalone
+            // unit callers of `WorkflowClient::read`.
             guard.build_workflow(policy, Arc::new(PendingInputs))?,
             (
                 guard.admin_files()?,
@@ -507,7 +590,7 @@ fn read_router_with_updates(
         &accepted_client,
         admin_files.clone(),
         (filament_client.clone(), app_settings),
-        runtime.server.update_checks,
+        runtime.server,
     )?;
     let modules = setup_routes(&owner, policy, config.clone(), features)?;
     let handoff = if runtime.local_desktop {
@@ -529,7 +612,12 @@ fn read_router_with_updates(
     let accepted = accepted_routes(config.clone(), accepted_client.clone(), slicer)?;
     let board = pp_api::builds::board::board_router(config.clone(), accepted_client.board());
     let planning = planning_router(config.clone(), planning_client.clone());
-    let workflow = workflow_router(config.clone(), workflow_client.clone());
+    let workflow = workflow_router(
+        config
+            .clone()
+            .with_stock(Arc::new(crate::spoolman::SpoolmanInventory::new()?)),
+        workflow_client.clone(),
+    );
     let events = events_router(config.clone(), events_client, StreamLimits::default());
     let checkoff = checkoff_routes(config.clone(), checkoff_client.clone(), settings.clone())?;
     let plates = plates_router(config.clone(), plates_client).merge(source_file_routes(
@@ -605,7 +693,7 @@ fn read_router_with_updates(
                 .merge(kit_import)
                 .merge(product_proposal_routes(
                     config,
-                    mcp_config(origin, api_key_tenant, runtime.server)?,
+                    mcp_config(origin, api_key_tenant)?,
                     auth_client,
                     proposal_clients,
                 )),
@@ -752,14 +840,23 @@ pub(crate) fn product_router_with_updates(
     }
     let policy = desktop_policy();
     let lifetimes = AuthLifetimes::default();
-    let settings = owner
-        .lock()
-        .map_err(|_| anyhow!("rebuild owner lock poisoned"))?
-        .client();
+    let settings = {
+        let guard = owner
+            .lock()
+            .map_err(|_| anyhow!("rebuild owner lock poisoned"))?;
+        if runtime.migrate_secrets {
+            guard.migrate_stored_secrets()?;
+        }
+        guard.client()
+    };
     let auth = AuthRoutes {
         http: AuthHttpConfig::new(origin, CookieTransport::LoopbackHttp, false, None, false)?
             .with_tenant_feature_toggles()
-            .with_modules(settings, DESKTOP_TENANT),
+            .with_modules(settings, DESKTOP_TENANT)
+            .with_revocation_notice({
+                let revocations = runtime.revocations.clone();
+                move || revocations.notify()
+            }),
         policy,
         lifetimes,
         providers: ProviderClient::new(None, None)?,
@@ -801,7 +898,18 @@ pub(crate) fn product_router_with_updates(
         runtime,
     )?;
     Ok(reads.zip(drafts).zip(jobs).map(|((reads, drafts), jobs)| {
-        http_metrics.observe(reads.merge(drafts).merge(jobs).merge(backups))
+        // The one product-wide fallback (GRE-1419). It sits outside every
+        // family's gate, so an unmatched path answers 404 without taking an
+        // admission permit or checking Origin or credentials. Setting it
+        // here also replaces whichever gated default fallback the merges
+        // above happened to keep.
+        http_metrics.observe(
+            reads
+                .merge(drafts)
+                .merge(jobs)
+                .merge(backups)
+                .fallback(|| async { axum::http::StatusCode::NOT_FOUND }),
+        )
     }))
 }
 
@@ -1174,6 +1282,7 @@ mod tests {
         let hosts = crate::printer_host::StoredPrinterHosts::new(
             settings.clone(),
             HostReads::new().unwrap(),
+            crate::printer_host::home_assistant::CheckedHaTransport::new().unwrap(),
         );
         let snapshots = settings.print_file_snapshots();
         let sends = pp_api::send_queue::send_queue_router(
@@ -1203,6 +1312,7 @@ mod tests {
                 status == 200
                     || owner_exists(route, status, body)
                     || invalid_reset(route, status, body)
+                    || refused_pairing(route, status, body)
             }
         }
     }
@@ -1274,6 +1384,19 @@ mod tests {
             || restore
             || owner_exists(route, status, body)
             || invalid_reset(route, status, body)
+            || refused_pairing(route, status, body)
+            || (route.name == "createPairingCode" && status == 201)
+    }
+
+    /// The sample pairing code is malformed, so redemption is refused.
+    fn refused_pairing(
+        route: &pp_api::client_contract::ClientRoute,
+        status: u16,
+        body: &Value,
+    ) -> bool {
+        route.name == "redeemPairingCode"
+            && status == 401
+            && body["detail"] == "Invalid or expired pairing code"
     }
 
     fn invalid_reset(
@@ -1299,8 +1422,9 @@ mod tests {
             "deduction_not_found",
             "stack_preset_not_found",
         ];
-        const DETAILS: [&str; 8] = [
+        const DETAILS: [&str; 9] = [
             "beds[0]: Checkoff link not found",
+            "Device not found",
             "Project not found",
             "Checkoff burst not found",
             "History entry not found",
@@ -1649,6 +1773,449 @@ mod tests {
             after_error.contains("http_error_rate 0.2500\n"),
             "{after_error}"
         );
+
+        server.stop().await.unwrap();
+        let owner = Arc::into_inner(owner).expect("server dropped");
+        owner.into_inner().unwrap().shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn ticket_t_35_first_run_http_returns_fresh_for_new_folder() {
+        let (owner, directory, listener, origin) = bound().await;
+        let owner = Arc::new(Mutex::new(owner));
+        let router = product_router_with_updates(
+            DesktopRebuild::from_value(Some("1")),
+            Arc::clone(&owner),
+            &origin,
+            None,
+            RuntimeInputs::detached(),
+        )
+        .unwrap()
+        .unwrap();
+        let mut server = serve(listener, router);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let unauthenticated = client
+            .get(format!("{origin}/api/v2/first-run"))
+            .header("Origin", &origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauthenticated.status(), 401);
+
+        let cookie = session(&client, &origin, "first-run-fresh@example.com").await;
+        let response = client
+            .get(format!("{origin}/api/v2/first-run"))
+            .header("Origin", &origin)
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response
+                .headers()
+                .get(reqwest::header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("private, no-store")
+        );
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "data_state": "fresh",
+                "import_summary": null,
+                "sharing_off": true,
+                "explicit_listener": false,
+            })
+        );
+
+        server.stop().await.unwrap();
+        let owner = Arc::into_inner(owner).expect("server dropped");
+        owner.into_inner().unwrap().shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn ticket_t_35_first_run_http_returns_imported_summary_with_explicit_listener() {
+        let node = pp_testkit::Installation::create(pp_testkit::Fixture::NodeSchema34).unwrap();
+        pp_testkit::node_installation::populate(node.path()).unwrap();
+        rusqlite::Connection::open(node.database_path())
+            .unwrap()
+            .execute("DELETE FROM users", [])
+            .unwrap();
+        let parent = pp_testkit::Installation::create(pp_testkit::Fixture::Empty).unwrap();
+        let destination = parent.path().join("imported");
+        let attempt = crate::first_run::import_node(node.path(), &destination);
+        let crate::first_run::AttemptResult::Imported(report) = attempt.result else {
+            panic!("import failed: {}", attempt.result);
+        };
+
+        let owner = Arc::new(Mutex::new(
+            WriterOwner::open(&destination, Limits::default())
+                .unwrap()
+                .0,
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router = product_router_with_updates(
+            DesktopRebuild::from_value(Some("1")),
+            Arc::clone(&owner),
+            &origin,
+            None,
+            RuntimeInputs {
+                server: ServerOptions {
+                    update_checks: false,
+                    explicit_listener: true,
+                },
+                ..RuntimeInputs::detached()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let mut server = serve(listener, router);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let cookie = session(&client, &origin, "first-run-imported@example.com").await;
+        let response = client
+            .get(format!("{origin}/api/v2/first-run"))
+            .header("Origin", &origin)
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response
+                .headers()
+                .get(reqwest::header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("private, no-store")
+        );
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "data_state": "imported",
+                "import_summary": {
+                    "complete": report.complete,
+                    "source_schema": report.source_schema,
+                    "schema": report.schema,
+                    "builds": report.builds,
+                    "sources": report.sources,
+                    "printers": report.printers,
+                    "unmatched_prints": report.unmatched_prints,
+                    "rebased_sources": report.rebased_sources,
+                    "sources_outside": report.sources_outside,
+                    "sources_missing": report.sources_missing,
+                    "verified_tables": report.verified_tables,
+                    "verified_rows": report.verified_rows,
+                    "files": report.files,
+                    "bytes": report.bytes,
+                },
+                "sharing_off": true,
+                "explicit_listener": true,
+            })
+        );
+
+        server.stop().await.unwrap();
+        let owner = Arc::into_inner(owner).expect("server dropped");
+        owner.into_inner().unwrap().shutdown().unwrap();
+    }
+
+    #[tokio::test]
+    async fn ticket_t_35_first_run_http_returns_500_for_corrupted_or_symlinked_report() {
+        let (owner, directory, listener, origin) = bound().await;
+        let owner = Arc::new(Mutex::new(owner));
+        let router = product_router_with_updates(
+            DesktopRebuild::from_value(Some("1")),
+            Arc::clone(&owner),
+            &origin,
+            None,
+            RuntimeInputs::detached(),
+        )
+        .unwrap()
+        .unwrap();
+        let mut server = serve(listener, router);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let cookie = session(&client, &origin, "first-run-corrupt@example.com").await;
+
+        let report_path = directory.join(crate::node_import::REPORT_FILE);
+        std::fs::write(&report_path, b"{not json").unwrap();
+        let response = client
+            .get(format!("{origin}/api/v2/first-run"))
+            .header("Origin", &origin)
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 500);
+        assert_eq!(
+            response
+                .headers()
+                .get(reqwest::header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("private, no-store")
+        );
+        let text = response.text().await.unwrap();
+        assert!(!text.contains('/') && !text.contains('\\'), "{text}");
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(body["code"], "first_run_unavailable");
+        assert_eq!(body["detail"], "Could not inspect first-run status");
+
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&report_path).unwrap();
+            let target_dir = pp_testkit::Installation::create(pp_testkit::Fixture::Empty).unwrap();
+            let target = target_dir.path().join("real-report.json");
+            std::fs::write(
+                &target,
+                json!({
+                    "complete": true,
+                    "source_schema": 34,
+                    "schema": 51,
+                    "builds": 1,
+                    "sources": 1,
+                    "printers": 0,
+                    "unmatched_prints": 0,
+                    "rebased_sources": 1,
+                    "sources_outside": 0,
+                    "sources_missing": 0,
+                    "verified_tables": 1,
+                    "verified_rows": 1,
+                    "files": 1,
+                    "bytes": 1,
+                })
+                .to_string(),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(&target, &report_path).unwrap();
+            let response = client
+                .get(format!("{origin}/api/v2/first-run"))
+                .header("Origin", &origin)
+                .header("Cookie", &cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 500);
+            let text = response.text().await.unwrap();
+            assert!(!text.contains('/') && !text.contains('\\'), "{text}");
+            let body: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(body["code"], "first_run_unavailable");
+        }
+
+        server.stop().await.unwrap();
+        let owner = Arc::into_inner(owner).expect("server dropped");
+        owner.into_inner().unwrap().shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn selection_launcher_keeps_update_checks_off_and_server_turns_them_on() {
+        let farm = crate::printer_status::LateFarm::default();
+        let launcher = RuntimeInputs::running(crate::Selection::Launcher, &farm).unwrap();
+        assert!(!launcher.server.update_checks);
+        assert!(!launcher.server.explicit_listener);
+        assert!(launcher.local_desktop);
+        for listen in [None, Some("0.0.0.0:4173".parse().unwrap())] {
+            let server = RuntimeInputs::running(crate::Selection::Server(listen), &farm).unwrap();
+            assert!(server.server.update_checks, "{listen:?}");
+            assert_eq!(server.server.explicit_listener, listen.is_some());
+            assert!(!server.local_desktop, "{listen:?}");
+        }
+    }
+
+    /// The launcher's product routes answer update checks as off, with no
+    /// outbound request, whatever the process environment says.
+    #[tokio::test]
+    async fn selection_launcher_product_router_answers_update_check_off() {
+        let (owner, directory, listener, origin) = bound().await;
+        let owner = Arc::new(Mutex::new(owner));
+        let farm = crate::printer_status::LateFarm::default();
+        let router = product_router_with_updates(
+            DesktopRebuild::from_value(Some("1")),
+            Arc::clone(&owner),
+            &origin,
+            None,
+            RuntimeInputs::running(crate::Selection::Launcher, &farm).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        let mut server = serve(listener, router);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let cookie = session(&client, &origin, "launcher-updates@example.com").await;
+        for path in [
+            "/settings/update-check?refresh=1",
+            "/api/v1/settings/update-check?refresh=1",
+        ] {
+            let response = client
+                .get(format!("{origin}{path}"))
+                .header("Origin", &origin)
+                .header("Cookie", &cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200, "{path}");
+            let body: Value = response.json().await.unwrap();
+            assert_eq!(body["enabled"], false, "{path}");
+            assert!(body["checked_at"].is_null(), "{path}");
+            assert!(body["latest_version"].is_null(), "{path}");
+        }
+        server.stop().await.unwrap();
+        let owner = Arc::into_inner(owner).expect("server dropped");
+        owner.into_inner().unwrap().shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// GRE-1419: the composed product router has one fallback, outside every
+    /// gate. Unmatched paths answer a bare 404 with no credential, without
+    /// Origin on an unsafe method, or with a foreign Origin; registered
+    /// routes keep their own credential, Origin and problem contracts.
+    #[tokio::test]
+    async fn product_router_fallback_answers_unmatched_paths_outside_every_gate() {
+        let (owner, directory, listener, origin) = bound().await;
+        let owner = Arc::new(Mutex::new(owner));
+        let router = product_router_with_updates(
+            DesktopRebuild::from_value(Some("1")),
+            Arc::clone(&owner),
+            &origin,
+            None,
+            RuntimeInputs::detached(),
+        )
+        .unwrap()
+        .unwrap();
+        let mut server = serve(listener, router);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let foreign = "http://attacker.example";
+        let send = |method: reqwest::Method, path: &str, origin_header: Option<&str>| {
+            let request = client.request(method, format!("{origin}{path}"));
+            match origin_header {
+                Some(value) => request.header("Origin", value),
+                None => request,
+            }
+        };
+        let unmatched = [
+            (reqwest::Method::GET, "/no-such-route", None),
+            (
+                reqwest::Method::GET,
+                "/api/v1/no-such-route",
+                Some(origin.as_str()),
+            ),
+            (reqwest::Method::POST, "/settings/no-such-route", None),
+            (
+                reqwest::Method::POST,
+                "/api/v2/no-such-route",
+                Some(foreign),
+            ),
+            (
+                reqwest::Method::DELETE,
+                "/help/workflow/extra",
+                Some(foreign),
+            ),
+            (
+                reqwest::Method::PUT,
+                "/api/v1/settings/update-check/extra",
+                None,
+            ),
+        ];
+        for (method, path, origin_header) in unmatched.clone() {
+            let response = send(method.clone(), path, origin_header)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 404, "{method} {path}");
+            assert!(
+                response.headers().get("content-type").is_none(),
+                "{method} {path}"
+            );
+            assert!(
+                response.bytes().await.unwrap().is_empty(),
+                "{method} {path}"
+            );
+        }
+
+        let registered = [
+            (
+                reqwest::Method::GET,
+                "/help/workflow",
+                Some(origin.as_str()),
+                401,
+            ),
+            (
+                reqwest::Method::GET,
+                "/settings/update-check",
+                Some(origin.as_str()),
+                401,
+            ),
+            (
+                reqwest::Method::GET,
+                "/settings/printer-plan-bindings",
+                Some(foreign),
+                403,
+            ),
+            (
+                reqwest::Method::GET,
+                "/filaments/custom",
+                Some(origin.as_str()),
+                401,
+            ),
+            (
+                reqwest::Method::GET,
+                "/api/v2/plans",
+                Some(origin.as_str()),
+                401,
+            ),
+        ];
+        for (method, path, origin_header, expected) in registered {
+            let response = send(method.clone(), path, origin_header)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{method} {path}");
+            assert_eq!(
+                response.headers()["content-type"],
+                "application/problem+json",
+                "{method} {path}"
+            );
+        }
+
+        let cookie = session(&client, &origin, "fallback@example.com").await;
+        for (method, path, origin_header) in unmatched {
+            let response = send(method.clone(), path, origin_header)
+                .header("Cookie", &cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 404, "{method} {path}");
+        }
+        for (method, path, origin_header, expected) in [
+            (
+                reqwest::Method::PUT,
+                "/settings/printer-plan-bindings",
+                None,
+                403,
+            ),
+            (
+                reqwest::Method::GET,
+                "/help/workflow",
+                Some(origin.as_str()),
+                200,
+            ),
+            (
+                reqwest::Method::GET,
+                "/settings/update-check",
+                Some(origin.as_str()),
+                200,
+            ),
+        ] {
+            let response = send(method.clone(), path, origin_header)
+                .header("Cookie", &cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{method} {path}");
+        }
 
         server.stop().await.unwrap();
         let owner = Arc::into_inner(owner).expect("server dropped");

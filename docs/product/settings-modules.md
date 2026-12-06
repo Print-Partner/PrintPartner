@@ -23,11 +23,10 @@ screen states use the existing screen template. Native buttons and the shared
 Radix dialog provide keyboard activation, focus trapping, Escape and focus return.
 Controls reuse the existing phone-sized button styles and wrapping facts grid.
 
-The Sharing and devices section is read-only availability guidance. Main has
-no generated sharing/device/pairing route or health state for them, so the screen
-reports that boundary rather than inventing device rows or a current sharing
-state. Sharing remains off by default in the product contract. Actual read-only
-views, pairing and revocation wait for their Rust contract.
+The Sharing and devices section pairs a device with a six-digit code and lists
+and revokes signed-in devices (GRE-2172, [Pairing and devices](../pairing-and-devices.md)).
+It shows no sharing state: sharing stays off by default and is set where Print
+Partner runs.
 
 GRE-1412 quotes remaining SET-02, SET-03, SET-04 and deferred SET-05 items.
 Secret settings, integrations, filaments and installation backup/restore are

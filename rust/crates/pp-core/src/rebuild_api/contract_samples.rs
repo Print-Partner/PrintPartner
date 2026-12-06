@@ -15,6 +15,7 @@ pub(super) fn contract_routes() -> impl Iterator<Item = &'static ClientRoute> {
     pp_api::client_contract::CLIENT_ROUTES
         .iter()
         .chain(std::iter::once(&pp_api::printer_host::probe::CLIENT_ROUTE))
+        .chain(std::iter::once(&pp_api::first_run::CLIENT_ROUTE))
         .chain(&pp_api::catalog::contract::CLIENT_ROUTES)
         .chain(&pp_api::send_queue::CLIENT_ROUTES)
         .chain(&pp_api::kit_catalog::CLIENT_ROUTES)
@@ -104,6 +105,8 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
                 "plan_revision_digest": "0".repeat(64), "required_unit_mapping_digest": "0".repeat(64)},
             "units": [{"token": format!("ppu_{}", "0".repeat(32)), "printed": true}]})
     }),
+    // A malformed code is refused with 401 before any code matches.
+    ("redeemPairingCode", || json!({"code": "not-a-code"})),
     (
         "redeemPasswordReset",
         || json!({"token": "unknown", "password": "fixture-password"}),

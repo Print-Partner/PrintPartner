@@ -94,7 +94,11 @@ fn assert_start_refuses_a_stopped_import(through_a_link: bool) {
     let output = run_startup_until_exit_or_timeout(&data);
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(output.status.code(), Some(78), "{stderr}");
+    assert!(
+        stderr.contains("unfinished_import: reason=stage_present"),
+        "{stderr}"
+    );
     assert!(
         stderr.contains(
             "This data folder holds an import that did not finish or is still running. Print \
@@ -234,5 +238,80 @@ fn ticket_t_35_cli_does_not_call_a_failed_publish_a_node_installation() {
         snapshot(&destination).unwrap(),
         before,
         "the refused retry changed the folder"
+    );
+}
+
+#[test]
+fn ticket_t_35_server_refuses_an_incomplete_import_report_with_exit_78() {
+    for (case, bytes) in [
+        ("complete false", &br#"{"complete":false}"#[..]),
+        ("malformed json", &b"{not json"[..]),
+    ] {
+        let incomplete = Installation::create(Fixture::RustMarked).unwrap();
+        std::fs::write(incomplete.path().join("import-report.json"), bytes).unwrap();
+        let before = snapshot(incomplete.path()).unwrap();
+
+        let output = run_startup_until_exit_or_timeout(incomplete.path());
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(78), "{case}: {stderr}");
+        assert!(
+            stderr.contains("unfinished_import: reason=incomplete_report"),
+            "{case}: {stderr}"
+        );
+        assert!(
+            stderr.contains(
+                "This data folder holds an incomplete Node import (its import report is \
+                 incomplete, malformed, or unreadable). Print Partner does not open it, and the \
+                 Node folder it came from is unchanged. Import again into a new, empty folder."
+            ),
+            "{case}: {stderr}"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "{case}: a refused start announced an origin"
+        );
+        assert_eq!(
+            snapshot(incomplete.path()).unwrap(),
+            before,
+            "{case}: the incomplete import changed"
+        );
+    }
+}
+
+#[test]
+fn ticket_t_35_server_refuses_an_unmarked_import_report_with_exit_78() {
+    let unmarked = Installation::create(Fixture::NodeSchema34).unwrap();
+    std::fs::write(
+        unmarked.path().join("import-report.json"),
+        br#"{"complete":true}"#,
+    )
+    .unwrap();
+    let before = snapshot(unmarked.path()).unwrap();
+
+    let output = run_startup_until_exit_or_timeout(unmarked.path());
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(78), "{stderr}");
+    assert!(
+        stderr.contains("unfinished_import: reason=unmarked"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "This data folder holds an import that did not finish or is still running. Print \
+             Partner does not open it, and the Node folder it came from is unchanged. Import again \
+             into a new, empty folder."
+        ),
+        "{stderr}"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "a refused start announced an origin"
+    );
+    assert_eq!(
+        snapshot(unmarked.path()).unwrap(),
+        before,
+        "the unmarked import changed"
     );
 }

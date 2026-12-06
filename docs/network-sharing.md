@@ -1,6 +1,6 @@
 # Network sharing
 
-The desktop app's "Share on network" setting serves the web UI to phones, tablets and other computers on the local network. This page will describe how to turn it on and how access is protected. The feature does not exist yet. Desktop startup keeps the Rust gateway on loopback. The Docker launcher can set an explicit listener; see [Docker image](docker.md#run).
+The desktop app's "Share on network" setting serves the web UI to phones, tablets and other computers on the local network. This page will describe how to turn it on and how access is protected. The setting does not exist yet. Desktop startup keeps the Rust gateway on loopback; the runtime LAN listener below starts off. The Docker launcher can set an explicit listener; see [Docker image](docker.md#run).
 
 ## Rules
 
@@ -12,12 +12,118 @@ The desktop app's "Share on network" setting serves the web UI to phones, tablet
 The API milestone fills in these sections:
 
 - Sign-in and sessions for a single user.
-- Device pairing with a code or a QR code.
+- Device pairing with a code or a QR code. The backend is in place: see [Pairing and devices](pairing-and-devices.md).
 - Optional TLS and mDNS discovery.
-- The firewall self-test.
-- How the gateway checks the `Host` and `Origin` headers.
+- A setting or UI that runs the firewall self-test. The backend is in place: see [LAN self-test and macOS firewall guidance](#lan-self-test-and-macos-firewall-guidance-gre-379).
 
 The Docker image does not use this setting. It requires sign-in. See [Docker image](docker.md).
+
+## Runtime LAN listener toggle and port fallback (GRE-374)
+
+The desktop gateway can open a second listener for the local network while it runs. The backend is in place; no setting or UI turns it on yet. Code: [`pp-gateway/src/lan.rs`](../rust/crates/pp-gateway/src/lan.rs), [`pp-core/src/network.rs`](../rust/crates/pp-core/src/network.rs).
+
+- **Off by default.** `Gateway::start_rust_only` and desktop `CoreRuntime` start with the LAN listener off: `enabled: false`, `address`, `requested_port` and `actual_port` `null`, `fallback_used: false`. `GET /__runtime` adds a `lan` object only while the listener runs.
+- **Control.** `Gateway::lan_control()` and `CoreRuntime::lan_control()` return a `LanListenerControl` with `enable(config)`, `disable()` and `status()`. Calls run on the gateway's runtime, one at a time.
+  - `enable` with `LanListenerConfig { bind_ip, preferred_port }`. The default is `0.0.0.0:8080` (`DEFAULT_LAN_PORT`). Tests bind `127.0.0.1`.
+  - `enable` while the listener runs with the same config returns its status. With another config it fails with `LanError::Reconfigure` and the running listener stays. Disable first.
+  - `enable` while the gateway drains or after it stopped fails with `LanError::Stopping`.
+  - `disable` is idempotent. It stops only the LAN accept task, closes only LAN connections, and drops the LAN socket. The loopback listener, desktop sessions and cookies, printer watchers, shutdown state and runtime workers keep running.
+  - `Gateway::stop` closes a running LAN listener before the loopback listener.
+- **Port fallback.** `preferred_port` is tried first. On `AddrInUse`, the next `LAN_FALLBACK_SCAN_COUNT` (10) ports are tried in order, stopping at 65535. If they are all in use, the OS picks a port (`bind_ip:0`). `preferred_port: 0` asks the OS directly.
+  - On success, status reports `enabled: true`, the bound `address`, `requested_port`, `actual_port`, and `fallback_used: true` when `preferred_port` is not 0 and the bound port differs from it.
+  - Any other bind error, or `AddrInUse` on every port including the OS port, returns `LanError::Bind`. The listener stays off and no task starts.
+- **Admission.** The gateway marks each request the LAN listener accepted with `pp_gateway::LanRequest`. Those requests get the explicit-listener checks below: a literal IP `Host`, matching `Origin`, no forwarded headers, no `Sec-Fetch-Site: cross-site`. On desktop, `pp-core` adds `pp_api::NetworkAdmission` only to marked requests, so loopback requests keep the desktop authority. LAN peers sign in or pair; see [LAN requires auth](#lan-requires-auth-gre-375).
+
+## LAN requires auth (GRE-375)
+
+The LAN listener never serves a runtime nobody on the network can sign in to, and a LAN socket earns no trust from its address. Code: [`pp-gateway/src/lan.rs`](../rust/crates/pp-gateway/src/lan.rs), `lan_peer` in [`pp-gateway/src/lib.rs`](../rust/crates/pp-gateway/src/lib.rs), `StoredLanAuthReady` in [`pp-core/src/network.rs`](../rust/crates/pp-core/src/network.rs).
+
+- **Enable fails closed.** Each `enable` that would bind asks a `LanAuthReady` gate first, before any socket exists. A gateway with no gate (`Gateway::set_lan_auth_ready` never called) refuses with `LanError::AuthRequired`. The desktop runtime attaches `StoredLanAuthReady`, which reads storage in one deferred transaction (`auth::Request::CheckLanAuthReady`) and reports ready when any of these holds:
+  - a user has a non-blank `password_hash`;
+  - a pairing code is unconsumed and unexpired;
+  - a paired device session (`paired_at` set) is unexpired.
+
+  OAuth-only users, blank hashes, spent or expired codes and expired device sessions do not count: `enable` returns `LanError::AuthRequired` and the listener stays off. A failed check returns `LanError::AuthCheckUnavailable`, also off. A listener already running keeps running.
+- **No trust from the socket.** A peer at `127.0.0.1` on the LAN socket is a LAN peer. `/__desktop/bootstrap` answers `403` on the LAN socket and leaves the token unspent. A desktop session cookie still admits a request, as in GRE-374.
+- **Without a desktop session**, the gateway counts a LAN request for the drain and grants nothing; the product routes verify any account session or API key against storage:
+  - `GET /__runtime` answers `401`.
+  - `GET /login` and static UI (`/assets/*`, `/icons/*`, `/favicon.ico`, `/logo.png`, `/manifest.json`) are served.
+  - Other page navigations answer `303 See Other` to `/login` (`cache-control: no-store`, `referrer-policy: no-referrer`) unless the request carries a non-empty `pp_session` cookie.
+  - `POST /auth/login`, `POST /auth/pairing-codes/redeem`, `GET /auth/me`, `GET /auth/status` and `GET /health` (and their `/api/v1` forms) go to the product routes, which refuse what needs a session.
+  - MCP goes to its key guard, as before.
+  - Every other path, WebSocket upgrades included (`/ws/printers`, `/ws/jobs/*`, `/ws/profile-sync`), needs a non-empty `pp_session` cookie, an `Authorization` header or an `X-Print-Partner-API-Key` header. Without one the gateway answers `401` before dispatch or upgrade.
+- **Sign-out over LAN** (`POST /auth/logout`) revokes only the caller's account session. It never ends the desktop runtime or clears desktop sessions, unlike a loopback desktop sign-out.
+- **Prompt revocation.** `pp_api::printer_stream::SessionRevocations` is one notifier shared by the auth routes and `/ws/printers`. Sign-out, a password change or reset, a device revocation (`DELETE /settings/devices/{id}`) and an API key revocation or rotation bump it; each open printer socket then checks its own credential against storage and closes with `1008 Authentication required` if it no longer reads. Sockets of other sessions stay open. Without a notice, sockets still recheck at each heartbeat.
+- **MCP over LAN.** Every runtime turns off rmcp's fixed loopback Host and Origin allowlists. The key guard's `admit` checks the loopback authority, or the validated `NetworkAdmission` authority on the explicit and LAN listeners, so a LAN peer with a valid key gets `200`. Missing and invalid keys and account cookies alone are refused.
+
+Checks:
+
+- `cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(ticket_t_39)'` runs [`pp-gateway/tests/ticket_t_39.rs`](../rust/crates/pp-gateway/tests/ticket_t_39.rs) (gate, admission matrix, LAN sign-out) and `pp-core`'s `network::ticket_t_39_tests` (stored readiness, sign-in and pairing over LAN, HTTP and `/ws/printers`, revocation within 2 seconds, MCP keys).
+
+## LAN WebSocket and rebinding (GRE-376)
+
+Code: [`pp-gateway/src/ws_limit.rs`](../rust/crates/pp-gateway/src/ws_limit.rs), `handle` and `serve_connection` in [`pp-gateway/src/lib.rs`](../rust/crates/pp-gateway/src/lib.rs).
+
+- **Per-IP WebSocket cap.** A network peer, on the runtime LAN listener or an explicit `PP_LISTEN_ADDR` listener, holds at most `DEFAULT_MAX_WS_PER_IP` (8) upgraded WebSockets at once. The key is the TCP peer address the gateway accepted (`ConnectInfo`), with IPv4-mapped IPv6 folded into IPv4. `Forwarded` and `X-Forwarded-*` never change it; they are refused anyway. The next upgrade gets `429 Too Many Requests` before any product route runs, so `/ws/jobs/{id}` never calls `subscribe` for it. Desktop loopback upgrades are counted but never refused, because the loopback peer is the desktop itself.
+- **Order.** Host, Origin, forwarded headers, `Sec-Fetch-Site` and the LAN credential check run first, so a rebinding (`Host: attacker.example:<port>` or `localhost:<port>`), foreign or missing `Origin`, spoofed or cross-site upgrade fails `400`, `401` or `403` without taking a place. The cap check runs last, just before dispatch.
+- **Place lifetime.** A `101` response's permit moves into the connection's transport, which hyper hands to the WebSocket handler. The place comes back when that handler drops the socket: a close frame, a dropped TCP connection, a server close such as `1008` after revocation, or `1000` after a terminal job snapshot. Any other answer to an upgrade (`401`, `403`, `404`, `503`) frees the place at once. `Gateway::respond` callers own the transport, so the permit lives as long as they keep the `101` response. `respond` is a test seam: only `pp-gateway`'s unit tests and the default-off `test-support` feature, which only `[dev-dependencies]` entries enable, compile it (GRE-1414).
+- **`/__runtime`.** `gateway.active_upgrades` reports live permits, loopback included: `0` when idle.
+- **Tuning.** `Gateway::set_max_ws_per_ip(cap)` accepts 1 through 8; tests lower the cap with it. Nothing raises it.
+- **`/ws/jobs/{id}` over LAN.** A signed-in or paired tablet gets the job's current public snapshot on each connect. A tablet that disconnects while the job moves gets the fresh state when it reconnects. A job that ended (`done`, `error`, `cancelled`) is retained: each reconnect sends that terminal snapshot, then closes `1000`.
+- **Revocation.** `POST /auth/logout` over LAN and `DELETE /settings/devices/{id}` close that session's job sockets with `1008` and free their places. The revoked cookie then gets `401` before upgrade, and `subscribe` is never called.
+
+Checks:
+
+- `cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(ticket_t_40)'` runs [`pp-gateway/src/tests/ticket_t_40.rs`](../rust/crates/pp-gateway/src/tests/ticket_t_40.rs) (cap, per-address budgets, place release, refused upgrades, rebinding and spoofing matrix on the explicit and LAN listeners, loopback counting; gate-free), the `ws_limit` unit tests, and `pp-core`'s `network::ticket_t_40_tests` (LAN `/ws/jobs/{id}` reconnect and terminal retention, the cap, rebinding fixtures, and sign-out and device revocation over real storage).
+
+## LAN self-test and macOS firewall guidance (GRE-379)
+
+The LAN self-test tells the user whether another device on the network could reach the running LAN listener, and if not, which stage failed. No setting or UI runs it yet. Code: [`pp-gateway/src/lan_self_test.rs`](../rust/crates/pp-gateway/src/lan_self_test.rs), `self_test` in [`pp-gateway/src/lan.rs`](../rust/crates/pp-gateway/src/lan.rs).
+
+- **Entry points.** `LanListenerControl::self_test(hostname)` uses `SystemLanProbe`. `self_test_with(probe, hostname)` takes any `LanSelfTestProbe` (`route`, `resolve_host`, `get_health`, `timeout`), so tests script each network call. Both run on the gateway's runtime against the listener's current status and return a `LanSelfTestReport`. Neither changes the listener.
+- **Stages.** `Bind`, `Route`, `Dns`, `Reachability` run in that order. The first failure ends the test; later stages report `skipped`. `Dns` also reports `skipped` when no hostname is given.
+  - `Bind` fails with `listener_off` when the listener is off or the gateway is gone, and with `loopback_bind` when it is bound to `127.0.0.1`, `::1` or an IPv4-mapped loopback address.
+  - `Route` turns a wildcard bind (`0.0.0.0`, `::`) into the address the OS would send from, and checks an explicit bind's own address. It fails with `no_route` on a route lookup error, `not_routable` for a loopback, unspecified, multicast or broadcast address, and `link_local_only` for `169.254.0.0/16` or `fe80::/10`. The LAN address is that address with the listener's actual bound port.
+  - `Dns` resolves the hostname with `resolve_host`. It fails with `dns_failed` on an error or timeout, `dns_empty` with no addresses, `dns_loopback_only` when every address is loopback or unspecified (`localhost` always is), and `dns_mismatch` when the LAN address is not among them.
+  - `Reachability` sends `GET /health` to `<LAN address>:<actual port>` with that literal address as `Host`. `200` passes. A timeout, refusal, reset or early close, non-HTTP answer, other socket error, or any other status fails with `timeout`, `refused`, `reset`, `invalid_response`, `io` or `http_status`.
+- **Loopback is never evidence.** The self-test never probes a loopback or unspecified target (`loopback_target`) and never falls back to `127.0.0.1` or `localhost`. A listener whose `127.0.0.1:<port>/health` answers `200` still fails at `Bind`, `Route`, `Dns` or `Reachability` as above.
+- **`SystemLanProbe`.** `route` connects an unbound UDP socket toward a documentation address (`192.0.2.1` or `2001:db8::1`) and reads the local address the OS picked; a UDP connect sends no packet. A host with no default route fails at `Route`. `resolve_host` uses the system resolver. `get_health` reads only the status line. Each call has 3 seconds (`LAN_SELF_TEST_TIMEOUT`).
+- **Report.** `outcome` is `{"status": "reachable", "url"}` or `{"status": "failed", "stage", "failure"}`. `steps` lists all four stages with `passed`, `failed` or `skipped`. `listener` is the `LanListenerStatus`, and `lan_address` is the LAN address once `Route` passed.
+- **macOS firewall guidance.** Once `Route` passes, `guidance` names the listener's actual address and port: `lan_address`, `actual_port`, `requested_port`, `fallback_used` and `url` (`http://<LAN address>:<actual port>`), never the preferred port after a fallback and never loopback. Its `steps` tell the user to:
+  1. Open System Settings -> Network -> Firewall, choose Options…, and set Print Partner to Allow incoming connections.
+  2. Turn on Print Partner in System Settings -> Privacy & Security -> Local Network.
+  3. Join the other device to the same network, avoid guest networks, AP or client isolation and VPNs, and allow TCP `<actual port>` through any other firewall.
+  4. Open the URL on the other device and sign in or pair. After a fallback, this step says which port was in use and which one the listener chose.
+  5. Run the self-test again after each change.
+
+  The report holds no token, cookie, password or key.
+
+Checks:
+
+- `cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(ticket_t_43)'` runs [`pp-gateway/tests/ticket_t_43.rs`](../rust/crates/pp-gateway/tests/ticket_t_43.rs) (each stage's failures while localhost `/health` answers `200`, a healthy probe, and the guidance after a port fallback; gate-free) and `pp-core`'s `network::ticket_t_43_tests` (the desktop gateway over real storage: fallback address and port in the report and guidance, and no `Reachable` from localhost `/health`). These tests bind `0.0.0.0` with an OS port and stand in for the LAN path with a scripted `route` of `192.0.2.x`.
+
+## Inbound guard contract (GRE-454)
+
+All Rust-only HTTP, WebSocket, and MCP endpoints are admitted by [`pp-gateway`](../rust/crates/pp-gateway/src/lib.rs) (with [`rust_only`](../rust/crates/pp-gateway/src/rust_only.rs) and [`pp_net::inbound`](../rust/crates/pp-net/src/inbound.rs)) in front of [`pp-api`](../rust/crates/pp-api/src/loopback.rs) guards:
+
+- **Exact `Host` and URI authority.** Desktop loopback (`Gateway::start_rust_only`) requires a single `Host` equal to the bound loopback `127.0.0.1:<port>` or `[::1]:<port>` and an origin-form request target (`pp_net::target::CanonicalTarget`). Explicit network listeners (`Gateway::start_rust_only_with_network` with `mode.network = true`) require a single literal IPv4 or IPv6 `Host` (no DNS names such as `localhost` or `attacker.example`, no `0.0.0.0` or `[::]` unspecified/multicast addresses, no `@` userinfo, valid port, and matching URI authority if present). Invalid `Host` or authority mismatches fail (`400` or `403`) before reaching product handlers.
+- **`Forwarded` and `X-Forwarded-*` rejection.** `Forwarded`, `X-Forwarded-Host`, `X-Forwarded-Proto`, and `X-Forwarded-For` never spoof admitted `Host`, `Origin`, or CSP WebSocket origins on loopback, and `pp-net::inbound` plus `pp-api` route guards ([`loopback::admit`](../rust/crates/pp-api/src/loopback.rs), [`auth::http`](../rust/crates/pp-api/src/auth/http.rs)) actively refuse them with `403`.
+- **Exact `Origin` on unsafe methods and WebSocket upgrades.** Any presented `Origin` must be single-valued and equal `http://{Host}` (exact scheme and port). Unsafe HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`, except API-key-authenticated MCP endpoints) and all `Upgrade` requests (including WebSocket handshakes on `/ws/printers` and `/ws/jobs/1`) require `Origin` and fail `403` when missing, foreign, wrong-scheme, wrong-port, or duplicated, even with a valid desktop session cookie.
+- **`Sec-Fetch-Site: cross-site` refusal.** Explicit network listener admission (`pp-net::inbound`) and `pp-api` HTTP/WS/MCP guards refuse `Sec-Fetch-Site: cross-site` with `403` (preserving only GET/HEAD OAuth callbacks in `auth::http`).
+- **No arbitrary CORS reflection.** Neither `pp-gateway` nor `pp-api` emits `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials`, or `Access-Control-Allow-Methods` on foreign `Origin` requests, `OPTIONS` preflights, or accepted same-origin responses.
+- **Bootstrap, session isolation, and retired direct-3MF.** `/__desktop/bootstrap` redeems one-time tokens only on `GET` requests with valid `Host` and `Origin` (and non-`cross-site` on explicit listeners), leaving the token unconsumed on refusal and issuing `HttpOnly; SameSite=Strict` cookies on success. Unauthenticated `/__runtime`, `/auth/logout`, and `/api/v1/*` fail `401`. Authenticated `POST /jobs/export-direct-3mf` and `POST /api/v1/jobs/export-direct-3mf` return `410` (`direct_3mf_job_retired`) at the gateway.
+- **MCP API-key guard.** `/mcp` and `/api/v1/mcp` bypass the desktop session cookie at the gateway so [`pp-api::mcp`](../rust/crates/pp-api/src/mcp.rs) enforces API-key authentication (`Authorization: Bearer ppk_...` or `X-Print-Partner-API-Key: ppk_...`) on both loopback and explicit listeners; look-alike paths (`/mcp/`, `/api/v1/mcp/`, `/MCP`) remain gated by the desktop cookie (`401`). Keyless `POST` (same-origin) and `GET` requests fail `401`, and desktop/account session cookies alone never authorize MCP (`401`). A valid API key with foreign/mismatched `Origin`, `Forwarded`/`X-Forwarded-*`, `Sec-Fetch-Site: cross-site`, or invalid `Host` fails `403`, while a valid API key with same-origin or omitted `Origin` (non-browser client) succeeds.
+
+### Cleared GRE-454 decisions (2026-12-05)
+
+- Keep the explicit literal-IP listener admission rule in [`rust/crates/pp-net/src/inbound.rs`](../rust/crates/pp-net/src/inbound.rs) (literal IPv4/IPv6 + port, no DNS names, no `Forwarded`/`X-Forwarded-*`, exact `Origin == http://{Host}`, `Sec-Fetch-Site: cross-site` refused); do not add a configured-origin allowlist.
+- Keep `web/apps/server` (direct Node deployment) frozen and out of scope per [AGENTS.md](../AGENTS.md).
+- Native macOS process isolation proof (`GRE-347`) was canceled; GRE-454 covers HTTP, WebSocket, CSP, iframe/capability isolation, and MCP guard fixtures.
+
+Checks:
+
+- `cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(ticket_t_15_guards)' --status-level=pass` covers [`pp-gateway/src/tests/ticket_t_15_guards.rs`](../rust/crates/pp-gateway/src/tests/ticket_t_15_guards.rs), [`pp-api/tests/ticket_t_15_guards.rs`](../rust/crates/pp-api/tests/ticket_t_15_guards.rs), [`pp-api/src/mcp/tests/ticket_t_15_guards.rs`](../rust/crates/pp-api/src/mcp/tests/ticket_t_15_guards.rs), and `pp-core`'s [`network/tests/product_admission.rs`](../rust/crates/pp-core/src/network/tests/product_admission.rs) under default features (`desktop_rebuild`). The `pp-core` test drives the composed product router with no gateway in front: a non-loopback peer without the `NetworkAdmission` marker gets `403`, and with it the product still refuses a missing session (`401`) and a Host or Origin other than the admitted authority (`403`) (GRE-1414).
+- `cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-gateway -p pp-api --no-default-features --no-tests=fail -E 'test(ticket_t_15_guards)' --status-level=pass` covers the gate-free `pp-gateway` and `pp-api` auth guard suites without `desktop_rebuild`.
 
 ## Content security policy
 

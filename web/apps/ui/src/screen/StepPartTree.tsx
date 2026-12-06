@@ -8,14 +8,14 @@ type StepPart = PartTree["parts"][number];
 type Failure = NonNullable<PartTree["failure"]>;
 
 /** How often an open STEP file is asked about while it waits or converts. */
-export const STEP_POLL_MS = 1000;
+const STEP_POLL_MS = 1000;
 
 /** True for a path the Rust route opens as a STEP file. */
 export function isStepPath(path: string): boolean {
   return /\.(step|stp)$/i.test(path);
 }
 
-export function stepPartTreeQuery(sourceId: number, path: string) {
+function stepPartTreeQuery(sourceId: number, path: string) {
   return {
     queryKey: ["core", "sources", sourceId, "step", path] as const,
     queryFn: ({ signal }: { signal: AbortSignal }) =>

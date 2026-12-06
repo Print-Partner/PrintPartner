@@ -12,7 +12,7 @@ pub use working_copy::InsufficientSpace;
 pub(crate) use working_copy::sweep as sweep_preflight_leftovers;
 
 #[cfg(feature = "desktop_rebuild")]
-pub(crate) const CURRENT_VERSION: u64 = 55;
+pub(crate) const CURRENT_VERSION: u64 = 56;
 /// The newest step that writes its own `pre-schema{N}.db` copy. Every step
 /// from 38 does.
 ///
@@ -23,7 +23,7 @@ pub(crate) const CURRENT_VERSION: u64 = 55;
 /// whose run left `pre-schema38.db` to `pre-schema41.db` and no marker, so an
 /// open from 41 without a marker skips retention.
 #[cfg(feature = "desktop_rebuild")]
-pub(crate) const LAST_COPIED_STEP: u64 = 55;
+pub(crate) const LAST_COPIED_STEP: u64 = 56;
 #[cfg(feature = "desktop_rebuild")]
 const _: () = assert!(CURRENT_VERSION == LAST_COPIED_STEP);
 /// The last step a release without the run marker installs. Its interrupted
@@ -616,6 +616,19 @@ fn install_steps(
         |connection| Ok(connection.execute_batch(include_str!("kit_catalog/schema.sql"))?);
     let install_path_hints: fn(&Connection) -> Result<()> =
         |connection| Ok(connection.execute_batch(include_str!("path_hints/schema.sql"))?);
+    // Step 56 (T-18 pairing): nullable device columns keep every existing
+    // session row, and the trigger stamps `created_at` on new ones.
+    let install_pairing: fn(&Connection) -> Result<()> = |connection| {
+        let (columns, trigger): (Vec<&str>, Vec<&str>) = include_str!("auth/sessions56.sql")
+            .lines()
+            .partition(|line| line.starts_with("ALTER TABLE "));
+        for statement in columns {
+            let column = statement.split_whitespace().nth(5).unwrap_or_default();
+            add_column(connection, "sessions", column, statement)?;
+        }
+        connection.execute_batch(&trigger.join("\n"))?;
+        Ok(connection.execute_batch(include_str!("auth/pairing_schema.sql"))?)
+    };
     for (step, install) in crate::uploads::SCHEMA_STEPS.into_iter().chain([
         (40, install_scan),
         (41, install_sync),
@@ -636,6 +649,7 @@ fn install_steps(
         (crate::notifications::SCHEMA_STEP, install_notifications),
         (crate::kit_catalog::SCHEMA_STEP, install_kit_catalogs),
         (crate::path_hints::SCHEMA_STEP, install_path_hints),
+        (56, install_pairing),
     ]) {
         if version < step {
             let target = (populated && step <= LAST_COPIED_STEP)
@@ -666,7 +680,7 @@ fn install_steps(
 /// Rust-only side tables: each step's objects must match its reference SQL
 /// from that step on and be absent before it.
 #[cfg(feature = "desktop_rebuild")]
-const SIDE_SCHEMAS: [(u64, &str, &str, &str, &str); 13] = [
+const SIDE_SCHEMAS: [(u64, &str, &str, &str, &str); 14] = [
     (
         crate::domain_events::SCHEMA_STEP,
         "name LIKE 'domain_event%'",
@@ -757,6 +771,13 @@ const SIDE_SCHEMAS: [(u64, &str, &str, &str, &str); 13] = [
         include_str!("path_hints/schema.sql"),
         "Unexpected path hints schema",
         "Path hints schema mismatch",
+    ),
+    (
+        56,
+        "tbl_name IN ('pairing_codes', 'pairing_attempts')",
+        include_str!("auth/pairing_schema.sql"),
+        "Unexpected pairing schema",
+        "Pairing schema mismatch",
     ),
 ];
 

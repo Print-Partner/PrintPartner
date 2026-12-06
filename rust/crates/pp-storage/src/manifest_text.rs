@@ -62,18 +62,7 @@ impl JsText {
         output.push(b'"');
         for decoded in char::decode_utf16(self.0.iter().copied()) {
             match decoded {
-                Ok('"') => output.extend_from_slice(br#"\""#),
-                Ok('\\') => output.extend_from_slice(br#"\\"#),
-                Ok('\u{0008}') => output.extend_from_slice(br#"\b"#),
-                Ok('\t') => output.extend_from_slice(br#"\t"#),
-                Ok('\n') => output.extend_from_slice(br#"\n"#),
-                Ok('\u{000c}') => output.extend_from_slice(br#"\f"#),
-                Ok('\r') => output.extend_from_slice(br#"\r"#),
-                Ok(control @ '\u{0000}'..='\u{001f}') => write_escape(control as u16, output),
-                Ok(value) => {
-                    let mut bytes = [0; 4];
-                    output.extend_from_slice(value.encode_utf8(&mut bytes).as_bytes());
-                }
+                Ok(c) => write_json_char(c, output),
                 Err(error) => write_escape(error.unpaired_surrogate(), output),
             }
         }
@@ -205,62 +194,14 @@ impl DraftPart {
     }
 
     pub fn json_fields(&self, fields: &[&str], snake: bool) -> Vec<u8> {
-        let names = fields
-            .iter()
-            .map(|field| {
-                let name = if snake {
-                    let mut name = String::new();
-                    for c in field.chars() {
-                        if c.is_ascii_uppercase() {
-                            name.push('_');
-                            name.push(c.to_ascii_lowercase());
-                        } else {
-                            name.push(c);
-                        }
-                    }
-                    name
-                } else {
-                    (*field).to_owned()
-                };
-                (name, *field)
-            })
-            .collect::<Vec<_>>();
-
-        let mut output = vec![b'{'];
-        for (index, (name, field)) in names.iter().enumerate() {
-            if index > 0 {
-                output.push(b',');
-            }
-            JsText::scalar(name).write_json(&mut output);
-            output.push(b':');
-            match *field {
-                "requirement" => write_nullable(
-                    self.manifest.requirement.as_ref().map(|v| &v.0),
-                    &mut output,
-                ),
-                "optionGroupId" | "option_group_id" => write_nullable(
-                    self.manifest.option_group_id.as_ref().map(|v| &v.0),
-                    &mut output,
-                ),
-                "manifestSource" | "manifest_source" => output.extend_from_slice(
-                    serde_json::Value::from(self.manifest.manifest_source.clone())
-                        .to_string()
-                        .as_bytes(),
-                ),
-                "quantityInferred" | "quantityOverride" | "quantityEffective"
-                | "quantity_inferred" | "quantity_override" | "quantity_effective" => {
-                    match self.scalar[*field].as_f64() {
-                        Some(quantity) => output
-                            .extend_from_slice(ryu_js::Buffer::new().format(quantity).as_bytes()),
-                        None => {
-                            output.extend_from_slice(self.scalar[*field].to_string().as_bytes())
-                        }
-                    }
-                }
-                _ => output.extend_from_slice(self.scalar[*field].to_string().as_bytes()),
-            }
-        }
-        output.push(b'}');
+        let mut output = Vec::with_capacity(64 * fields.len() + 2);
+        write_part_fields(
+            fields,
+            snake,
+            &self.manifest,
+            |field| &self.scalar[field],
+            &mut output,
+        );
         output
     }
 
@@ -305,6 +246,96 @@ impl DraftPart {
                 ))
             })
             .collect()
+    }
+}
+
+/// Writes `fields` of one Part as a canonical JSON object into `output`, in
+/// the order given: the manifest fields from `manifest`, every other field
+/// from `scalar`. `snake` names each field in snake case. Quantities use
+/// ECMAScript number text. The bytes are the ones Part digests hash.
+pub(crate) fn write_part_fields<'v>(
+    fields: &[&str],
+    snake: bool,
+    manifest: &PartManifestMetadata,
+    mut scalar: impl FnMut(&str) -> &'v serde_json::Value,
+    output: &mut Vec<u8>,
+) {
+    let mut name = String::new();
+    output.push(b'{');
+    for (index, field) in fields.iter().enumerate() {
+        if index > 0 {
+            output.push(b',');
+        }
+        let name = if snake {
+            name.clear();
+            for c in field.chars() {
+                if c.is_ascii_uppercase() {
+                    name.push('_');
+                    name.push(c.to_ascii_lowercase());
+                } else {
+                    name.push(c);
+                }
+            }
+            name.as_str()
+        } else {
+            field
+        };
+        write_json_str(name, output);
+        output.push(b':');
+        match *field {
+            "requirement" => write_nullable(manifest.requirement.as_ref().map(|v| &v.0), output),
+            "optionGroupId" | "option_group_id" => {
+                write_nullable(manifest.option_group_id.as_ref().map(|v| &v.0), output)
+            }
+            "manifestSource" | "manifest_source" => match &manifest.manifest_source {
+                Some(source) => write_value(source, output),
+                None => output.extend_from_slice(b"null"),
+            },
+            "quantityInferred" | "quantityOverride" | "quantityEffective" | "quantity_inferred"
+            | "quantity_override" | "quantity_effective" => {
+                let value = scalar(field);
+                match value.as_f64() {
+                    Some(quantity) => {
+                        output.extend_from_slice(ryu_js::Buffer::new().format(quantity).as_bytes())
+                    }
+                    None => write_value(value, output),
+                }
+            }
+            _ => write_value(scalar(field), output),
+        }
+    }
+    output.push(b'}');
+}
+
+/// Compact JSON for `value`, the bytes `serde_json::to_string` gives.
+fn write_value(value: &(impl serde::Serialize + ?Sized), output: &mut Vec<u8>) {
+    // Serializing a JSON value or a string into a `Vec` cannot fail.
+    let _ = serde_json::to_writer(output, value);
+}
+
+/// `value` as a JSON string, escaped as [`JsText::write_json`] escapes it.
+fn write_json_str(value: &str, output: &mut Vec<u8>) {
+    output.push(b'"');
+    for c in value.chars() {
+        write_json_char(c, output);
+    }
+    output.push(b'"');
+}
+
+fn write_json_char(c: char, output: &mut Vec<u8>) {
+    match c {
+        '"' => output.extend_from_slice(br#"\""#),
+        '\\' => output.extend_from_slice(br#"\\"#),
+        '\u{0008}' => output.extend_from_slice(br#"\b"#),
+        '\t' => output.extend_from_slice(br#"\t"#),
+        '\n' => output.extend_from_slice(br#"\n"#),
+        '\u{000c}' => output.extend_from_slice(br#"\f"#),
+        '\r' => output.extend_from_slice(br#"\r"#),
+        control @ '\u{0000}'..='\u{001f}' => write_escape(control as u16, output),
+        value => {
+            let mut bytes = [0; 4];
+            output.extend_from_slice(value.encode_utf8(&mut bytes).as_bytes());
+        }
     }
 }
 

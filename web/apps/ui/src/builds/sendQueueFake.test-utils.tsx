@@ -100,7 +100,7 @@ export const NO_UNITS: SendUnitsPreview = {
   binding: "0".repeat(64),
 };
 
-export const PREVIEW_PATH = "/api/v2/printer-send-queue/checkoff-preview";
+const PREVIEW_PATH = "/api/v2/printer-send-queue/checkoff-preview";
 
 type Answer = Response | Promise<Response>;
 type Route = (path: string, init: RequestInit | undefined) => Answer | undefined;

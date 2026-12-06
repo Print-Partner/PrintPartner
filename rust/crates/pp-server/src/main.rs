@@ -44,22 +44,47 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?
         .block_on(serve(args.collect()));
-    // An unsupported schema stays unsupported until someone acts, so exit
-    // with a code a restart policy can tell apart from a crash.
-    if let Some(refusal) = result.as_ref().err().and_then(|error| {
-        error
+    // An unsupported schema or unfinished import stays refused until someone
+    // acts, so exit with a code a restart policy can tell apart from a crash.
+    if let Err(ref error) = result {
+        if let Some(refusal) = error
             .chain()
             .find_map(|cause| cause.downcast_ref::<IncompatibleSchema>())
-    }) {
-        eprintln!("{}", refusal.diagnostic());
-        eprintln!("{refusal}");
-        std::process::exit(INCOMPATIBLE_STORAGE_EXIT);
+        {
+            eprintln!("{}", refusal.diagnostic());
+            eprintln!("{refusal}");
+            std::process::exit(INCOMPATIBLE_STORAGE_EXIT);
+        }
+        if let Some((reason, refusal)) = unfinished_import_refusal(error) {
+            eprintln!("unfinished_import: reason={reason}");
+            eprintln!("{refusal}");
+            std::process::exit(INCOMPATIBLE_STORAGE_EXIT);
+        }
     }
     result
 }
 
 /// `EX_CONFIG` from sysexits.h: the data folder needs a person to act.
 const INCOMPATIBLE_STORAGE_EXIT: i32 = 78;
+
+#[cfg(feature = "desktop_rebuild")]
+fn unfinished_import_refusal(error: &anyhow::Error) -> Option<(&'static str, String)> {
+    use pp_core::first_run::{StartRefusal, Unfinished};
+    let refusal = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<StartRefusal>())?;
+    let reason = match refusal.0 {
+        Unfinished::StagePresent => "stage_present",
+        Unfinished::Unmarked => "unmarked",
+        Unfinished::IncompleteReport => "incomplete_report",
+    };
+    Some((reason, refusal.to_string()))
+}
+
+#[cfg(not(feature = "desktop_rebuild"))]
+fn unfinished_import_refusal(_: &anyhow::Error) -> Option<(&'static str, String)> {
+    None
+}
 
 /// `pp-server healthcheck`: exits 0 when the probe passes, 1 when it fails.
 fn healthcheck(args: impl Iterator<Item = String>) -> Result<()> {
@@ -106,8 +131,16 @@ fn listen_address() -> Result<Option<std::net::SocketAddr>> {
 
 fn take_bootstrap_url(runtime: &mut CoreRuntime, server_origin: &str) -> Result<String> {
     let url = runtime.take_launch_target()?.into_url();
+    bootstrap_url_for(&url, runtime.origin(), server_origin)
+}
+
+/// `url`, minted for the runtime's loopback `origin`, moved onto
+/// `server_origin`, the address and port clients reach. The error names
+/// neither URL, so a token never reaches the server's output.
+fn bootstrap_url_for(url: &str, origin: &str, server_origin: &str) -> Result<String> {
     let path_and_query = url
-        .strip_prefix(runtime.origin())
+        .strip_prefix(origin)
+        .filter(|rest| rest.starts_with('/'))
         .context("Bootstrap URL does not match runtime origin")?;
     Ok(format!("{server_origin}{path_and_query}"))
 }
@@ -268,7 +301,7 @@ async fn serve(args: Vec<String>) -> Result<()> {
     }
     // `pp-server bootstrap-url` reaches a Rust-only runtime through this socket.
     #[cfg(unix)]
-    let bootstrap = bootstrap::start(&runtime, &data);
+    let bootstrap = bootstrap::start(&runtime, &data, &server_origin);
     // Register signal streams before announcing the origin: a signal sent right after
     // the origin line is queued here instead of taking the default action.
     let stop_signal = platform::stop_signal()?;
@@ -302,4 +335,23 @@ async fn serve(args: Vec<String>) -> Result<()> {
     println!("{}", serde_json::to_string(&receipt)?);
     anyhow::ensure!(receipt.complete(), "Desktop shutdown incomplete");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bootstrap_url_moves_onto_the_server_origin() {
+        let url = "http://127.0.0.1:8080/__desktop/bootstrap?token=t";
+        assert_eq!(
+            bootstrap_url_for(url, "http://127.0.0.1:8080", "http://192.0.2.20:8080").unwrap(),
+            "http://192.0.2.20:8080/__desktop/bootstrap?token=t"
+        );
+        // A port that merely starts with the origin's port is another origin.
+        for origin in ["http://127.0.0.1:80", "http://127.0.0.2:8080"] {
+            let error = bootstrap_url_for(url, origin, "http://192.0.2.20:80").unwrap_err();
+            assert!(!error.to_string().contains("token"), "{error}");
+        }
+    }
 }

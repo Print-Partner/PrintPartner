@@ -1,8 +1,8 @@
 //! `GET`/`HEAD /api/v1/integrations/{id}/status` for the Rust-only runtime,
 //! answered from the Moonraker and PrusaLink status watchers through [`PrinterStatusPort`].
 //! Node registers this route under `/api/v1` only. The route reads cached
-//! observations: it never polls a printer on demand, sends, retries, or
-//! touches Checkoff. Admission and the credential proof are the admin
+//! observations; only a Home Assistant integration, which no watcher takes,
+//! is read on demand (GRE-435). It never sends, retries, or touches Checkoff. Admission and the credential proof are the admin
 //! routes' (`AdminHttpConfig`).
 
 use crate::accepted::failure;

@@ -136,15 +136,49 @@ pub enum Outcome {
     SourceUpdateCheck(SourceUpdateCheck),
 }
 
-// Secret-bearing commands and outcomes must never reveal their payload in errors.
+// Secret-bearing commands and outcomes must never reveal their payload in
+// errors. Only the PAT and the Discord webhook URL are redacted.
 impl std::fmt::Debug for Write {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Write([REDACTED])")
+        match self {
+            Self::DateFormat(value) => f.debug_tuple("DateFormat").field(value).finish(),
+            Self::BuildTracking(value) => f.debug_tuple("BuildTracking").field(value).finish(),
+            Self::SpoolmanDefault(value) => f.debug_tuple("SpoolmanDefault").field(value).finish(),
+            Self::GithubPat(_) => f.write_str("GithubPat([REDACTED])"),
+            Self::DiscordNotify([_, flags @ ..]) => f
+                .debug_tuple("DiscordNotify")
+                .field(&"[REDACTED]")
+                .field(flags)
+                .finish(),
+            Self::ImportReserve(value) => f.debug_tuple("ImportReserve").field(value).finish(),
+            Self::SourceUpdateCheck {
+                interval_hours,
+                auto_sync_updates,
+            } => f
+                .debug_struct("SourceUpdateCheck")
+                .field("interval_hours", interval_hours)
+                .field("auto_sync_updates", auto_sync_updates)
+                .finish(),
+        }
     }
 }
 impl std::fmt::Debug for Outcome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Outcome([REDACTED])")
+        match self {
+            // A `GithubPat` read answers `Value`, so every value is redacted.
+            Self::Value(_) => f.write_str("Value([REDACTED])"),
+            Self::Written => f.write_str("Written"),
+            Self::DiscordNotify([_, flags @ ..]) => f
+                .debug_tuple("DiscordNotify")
+                .field(&"[REDACTED]")
+                .field(flags)
+                .finish(),
+            Self::NotSpoolman => f.write_str("NotSpoolman"),
+            Self::Json(value) => f.debug_tuple("Json").field(value).finish(),
+            Self::SourceUpdateCheck(state) => {
+                f.debug_tuple("SourceUpdateCheck").field(state).finish()
+            }
+        }
     }
 }
 const DISCORD_KEYS: [&str; 4] = [
@@ -154,12 +188,43 @@ const DISCORD_KEYS: [&str; 4] = [
     DISCORD_AUTO_SYNC_UPDATES_KEY,
 ];
 
-fn discord(tx: &Transaction<'_>, tenant: &str) -> Result<Outcome> {
+fn discord(
+    tx: &Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
+    tenant: &str,
+) -> Result<Outcome> {
     let mut values = [None, None, None, None];
-    for (value, key) in values.iter_mut().zip(DISCORD_KEYS) {
+    values[0] = read_secret_or_legacy(tx, secret_store, tenant, DISCORD_KEYS[0])?;
+    for (value, key) in values[1..].iter_mut().zip(&DISCORD_KEYS[1..]) {
         *value = read(tx, tenant, key)?;
     }
     Ok(Outcome::DiscordNotify(values))
+}
+
+fn read_secret_or_legacy(
+    tx: &Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<String>> {
+    if let Some(value) = secret_store.get(tenant, key)? {
+        return Ok(Some(value));
+    }
+    read(tx, tenant, key)
+}
+
+fn write_secret(
+    tx: &Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
+    tenant: &str,
+    key: &str,
+    value: &str,
+) -> Result<()> {
+    tx.execute(
+        "DELETE FROM app_settings WHERE tenant_id=?1 AND key=?2",
+        params![tenant, key],
+    )?;
+    secret_store.set(tenant, key, value)
 }
 
 #[derive(Clone)]
@@ -261,6 +326,7 @@ impl AppSettingsClient {
 
 pub(super) fn execute(
     connection: &mut Connection,
+    secret_store: &Arc<crate::secret_store::SecretStore>,
     command: Command,
     admission: crate::writer_admission::Deadline,
 ) -> Result<Outcome> {
@@ -274,18 +340,30 @@ pub(super) fn execute(
     };
     let tenant = crate::read_model::read_tenant(&tx, &command.credential, command.policy)?;
     let outcome = match command.request {
-        Request::Read(Key::DiscordNotify) => discord(&tx, &tenant)?,
+        Request::Read(Key::GithubPat) => Outcome::Value(read_secret_or_legacy(
+            &tx,
+            secret_store,
+            &tenant,
+            Key::GithubPat.name(),
+        )?),
+        Request::Read(Key::DiscordNotify) => discord(&tx, secret_store, &tenant)?,
         Request::Read(Key::SourceUpdateCheck) => read_source_update_check(&tx, &tenant)?,
         Request::Read(key) => Outcome::Value(read(&tx, &tenant, key.name())?),
         Request::Bindings(change) => bindings(&tx, &tenant, change)?,
-        Request::Write(Write::GithubPat(token)) => store(&tx, &tenant, Key::GithubPat, &token)?,
+        Request::Write(Write::GithubPat(token)) => {
+            write_secret(&tx, secret_store, &tenant, Key::GithubPat.name(), &token)?;
+            Outcome::Written
+        }
         Request::Write(Write::DiscordNotify(values)) => {
-            for (value, key) in values.iter().zip(DISCORD_KEYS) {
+            if let Some(url) = &values[0] {
+                write_secret(&tx, secret_store, &tenant, DISCORD_KEYS[0], url)?;
+            }
+            for (value, key) in values[1..].iter().zip(&DISCORD_KEYS[1..]) {
                 if let Some(value) = value {
                     store_named(&tx, &tenant, key, value)?;
                 }
             }
-            discord(&tx, &tenant)?
+            discord(&tx, secret_store, &tenant)?
         }
         Request::Write(Write::DateFormat(format)) => store(&tx, &tenant, Key::DateFormat, &format)?,
         Request::Write(Write::BuildTracking(on)) => {
@@ -434,7 +512,7 @@ fn bindings(tx: &Transaction<'_>, tenant: &str, change: Bindings) -> Result<Outc
         Bindings::Get => unreachable!(),
     }
     let stored = serde_json::to_string(&list)?;
-    tx.execute("INSERT INTO app_settings(tenant_id,key,value) VALUES(?1,?2,?3) ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value", params![tenant, KEY, stored])?;
+    store_named(tx, tenant, KEY, &stored)?;
     Ok(Outcome::Json(if deleting {
         serde_json::json!({"ok":true})
     } else {
@@ -487,10 +565,54 @@ fn number_from_f64(float: f64) -> Value {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_IMPORT_RESERVE_BYTES, DEFAULT_SOURCE_UPDATE_INTERVAL_HOURS, binding_profile_id,
-        import_reserve_bytes, is_spoolman, source_update_interval_hours,
+        DEFAULT_IMPORT_RESERVE_BYTES, DEFAULT_SOURCE_UPDATE_INTERVAL_HOURS, Outcome, Write,
+        binding_profile_id, import_reserve_bytes, is_spoolman, source_update_interval_hours,
     };
     use serde_json::json;
+
+    #[test]
+    fn app_settings_debug_redacts_only_secret_payloads() {
+        assert_eq!(format!("{:?}", Outcome::Written), "Written");
+        assert_eq!(format!("{:?}", Outcome::NotSpoolman), "NotSpoolman");
+        assert_eq!(
+            format!("{:?}", Write::BuildTracking(true)),
+            "BuildTracking(true)"
+        );
+        assert_eq!(format!("{:?}", Write::ImportReserve(7)), "ImportReserve(7)");
+        let flags = Some("1".to_owned());
+        for text in [
+            format!("{:?}", Write::GithubPat("obviously-fake-pat".into())),
+            format!(
+                "{:?}",
+                Write::DiscordNotify([
+                    Some("obviously-fake-hook".into()),
+                    flags.clone(),
+                    None,
+                    None
+                ])
+            ),
+            format!("{:?}", Outcome::Value(Some("obviously-fake-pat".into()))),
+            format!(
+                "{:?}",
+                Outcome::DiscordNotify([Some("obviously-fake-hook".into()), flags, None, None])
+            ),
+        ] {
+            assert!(text.contains("[REDACTED]"), "{text}");
+            assert!(!text.contains("obviously-fake"), "{text}");
+        }
+        assert_eq!(
+            format!(
+                "{:?}",
+                Write::DiscordNotify([
+                    Some("obviously-fake-hook".into()),
+                    Some("1".into()),
+                    None,
+                    None
+                ])
+            ),
+            r#"DiscordNotify("[REDACTED]", [Some("1"), None, None])"#
+        );
+    }
 
     #[test]
     fn spoolman_lookup_takes_the_first_row_with_a_string_id() {

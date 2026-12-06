@@ -61,13 +61,17 @@ function SpoolmanFields({ integration, busy }: { integration: IntegrationView | 
       <div className="pp-field">
         <label htmlFor={`${id}-key`}>API key{needsKey ? "" : " (optional)"}</label>
         <input id={`${id}-key`} name="api_key" type="password" autoComplete="off" maxLength={4096}
-          disabled={clearKey || busy} required={needsKey} aria-describedby={integration?.has_api_key ? `${id}-key-hint` : undefined} />
-        {integration?.has_api_key && (
+          disabled={clearKey || busy} required={needsKey} aria-describedby={integration ? `${id}-key-hint` : undefined} />
+        {integration?.has_api_key ? (
           <span id={`${id}-key-hint`} className="pp-fact-detail">
             {clearKey ? "Saving will clear the API key." : moved ? "Enter the API key for the new URL or clear the saved key."
               : "An API key is saved. Leave this blank to keep it."}
           </span>
-        )}
+        ) : integration ? (
+          <span id={`${id}-key-hint`} className="pp-fact-detail" data-credential-status="missing">
+            No API key is saved. Enter one here if required after a backup restore.
+          </span>
+        ) : null}
       </div>
       {integration?.has_api_key && (
         <label>

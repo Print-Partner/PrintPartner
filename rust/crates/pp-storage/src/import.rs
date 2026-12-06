@@ -19,7 +19,7 @@ pub(crate) mod path_hints;
 mod sources;
 mod verify;
 
-pub use copy::{ImportReport, REPORT_FILE, import};
+pub use copy::{ImportReport, REPORT_FILE, STAGE, import};
 pub use verify::SourcePaths;
 
 use crate::{archive, ownership_marker, schema, versions};
@@ -560,7 +560,8 @@ impl fmt::Display for Destination {
 
 /// `path` with its links and `..` resolved. A path that does not exist yet
 /// has its nearest existing ancestor resolved and the rest appended: a name
-/// that does not exist cannot be a link.
+/// that does not exist cannot be a link. A dangling link at the path or at
+/// any ancestor returns [`ErrorKind::NotFound`].
 fn resolved(path: &Path) -> std::io::Result<PathBuf> {
     let path = std::path::absolute(path)?;
     let mut existing = path.as_path();
@@ -574,6 +575,13 @@ fn resolved(path: &Path) -> std::io::Result<PathBuf> {
         let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
             return Err(ErrorKind::NotFound.into());
         };
+        // Strip trailing separators before `symlink_metadata` so a dangling
+        // link such as `/tmp/.../dangling/` is not followed to `NotFound`.
+        match parent.join(name).symlink_metadata() {
+            Ok(_) => return Err(ErrorKind::NotFound.into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         rest.push(name);
         existing = parent;
     };
@@ -610,6 +618,9 @@ pub fn place_destination(source: &Path, destination: &Path) -> Destination {
 /// Inspects the folder an import would write to. Nothing is created.
 pub fn inspect_destination(destination: &Path) -> Destination {
     use ownership_marker::{MarkerRefusal, MarkerState};
+    if let Err(error) = resolved(destination) {
+        return Destination::Unreadable(error.kind());
+    }
     match ownership_marker::inspect(destination) {
         MarkerState::Absent => {}
         // The folder cannot be opened, for example because it is a file, or

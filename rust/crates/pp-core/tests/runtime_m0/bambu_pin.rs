@@ -208,8 +208,9 @@ fn only_status_traffic(log: &[String]) {
 async fn ticket_t_23_rust_only_runtime_pins_in_child() {
     let data = proof_data();
     let (broker, printer) = seeded_printer(&data).await;
-    let settings = settings_rows(&data);
     let (runtime, origin, desktop) = start_rust_only(&data).await;
+    // Startup migrates `access_code` to SecretStore; pinning leaves settings untouched.
+    let settings = settings_rows(&data);
 
     for (method, path) in [("GET", PIN), ("POST", RESET), ("POST", TEST)] {
         let (code, body) = call(&origin, &desktop, method, path).await;

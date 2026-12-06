@@ -601,20 +601,19 @@ async fn roles_set_and_clear_the_selected_draft(gateway: &Gateway, seeded: &Seed
     assert_eq!(gateway.untouched(build).await, seeded.invariant);
 }
 
-/// Confirm refuses an unknown evidence id, a role outside the four and a
-/// second structural base with a code, and the brief stays as it is. These
-/// proposals and confirms run on `/mcp`.
+/// The input schema refuses a role outside the four at propose (GRE-476).
+/// Confirm refuses an unknown evidence id and a second structural base with
+/// a code, and the brief stays as it is. These calls run on `/mcp`.
 async fn roles_refused_at_confirm(gateway: &Gateway, seeded: &Seeded) {
     let (build, e2) = (seeded.build, &seeded.evidence[1]);
     let mut mcp = gateway.mcp("/mcp").await;
+    let base = json!({ "plan_id": build, "roles": [{ "evidence_id": e2, "role": "base" }] });
+    mcp.refused_at_propose(build, ROLES, base, "invalid_proposal_arguments")
+        .await;
     for (roles, code) in [
         (
             json!([{ "evidence_id": "E9", "role": "addon" }]),
             "evidence_not_found",
-        ),
-        (
-            json!([{ "evidence_id": e2, "role": "base" }]),
-            "invalid_source_role",
         ),
         (
             json!([{ "evidence_id": e2, "role": "structural_base" }]),
@@ -628,7 +627,7 @@ async fn roles_refused_at_confirm(gateway: &Gateway, seeded: &Seeded) {
     }
     assert_eq!(
         mcp.pending().await.len(),
-        3,
+        2,
         "refused proposals stay pending"
     );
     assert_eq!(gateway.untouched(build).await, seeded.invariant);
@@ -662,7 +661,7 @@ async fn import_refused_without_a_key_or_at_propose(gateway: &Gateway, seeded: &
         (json!([{ "source_id": 999_999 }]), "source_not_found"),
         (
             json!([{ "source_id": s3, "kind": "part" }]),
-            "invalid_evidence_kind",
+            "invalid_proposal_arguments",
         ),
         (
             json!([{ "source_id": s3, "derived_from_evidence_id": "E9" }]),

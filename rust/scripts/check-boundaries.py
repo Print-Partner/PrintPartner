@@ -14,7 +14,7 @@ DEV_ONLY = {"pp-testkit"}
 assert not any(DEV_ONLY & edges for edges in ALLOWED.values()), DEV_ONLY
 # Test-only features. Only a [dev-dependencies] entry may enable one, so release
 # builds never contain it. No feature table, default, or normal edge may.
-TEST_ONLY_FEATURES = {"pp-storage": {"test-unmarked-writer"}}
+TEST_ONLY_FEATURES = {"pp-storage": {"test-unmarked-writer"}, "pp-gateway": {"test-support"}}
 # SQLite stays isolated to storage and testkit. No other crate may depend on
 # SQLite outside [dev-dependencies] or name it in production source files.
 SQLITE_CRATES = {"rusqlite", "libsqlite3-sys"}
@@ -457,6 +457,9 @@ def planted_edges_rejected():
         ([{"name": "pp-api", "dependencies": [{"name": "rusqlite", "kind": "dev"}]}], []),
         ([{"name": "pp-storage", "dependencies": [{"name": "rusqlite", "kind": None}]}], []),
         ([{"name": "pp-testkit", "dependencies": [{"name": "rusqlite", "kind": None}]}], []),
+        ([{"name": "pp-core", "dependencies": [{"name": "pp-gateway", "kind": "dev", "features": ["test-support"]}]}], []),
+        ([{"name": "pp-core", "dependencies": [{"name": "pp-gateway", "kind": None, "features": ["test-support"]}]}], [("pp-core", "pp-gateway/test-support")]),
+        ([{"name": "pp-gateway", "features": {"test-support": [], "default": ["test-support"]}, "dependencies": []}], [("pp-gateway", "default -> test-support")]),
     )
     for package, dependencies in GATED.items():
         for dependency in sorted(dependencies):

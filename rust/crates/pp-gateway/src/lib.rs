@@ -28,10 +28,23 @@ use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 mod assets;
+mod lan;
+mod lan_self_test;
 pub use assets::{AssetSnapshot, MAX_REPLACEMENT_DOCUMENT_BYTES, REPLACEMENT_DOCUMENT};
+pub use lan::{
+    DEFAULT_LAN_PORT, LAN_FALLBACK_SCAN_COUNT, LanAuthCheckError, LanAuthReady, LanError,
+    LanListenerConfig, LanListenerControl, LanListenerStatus, LanRequest, bind_lan_using,
+};
+pub use lan_self_test::{
+    FirewallGuidance, LAN_SELF_TEST_TIMEOUT, LanProbeFuture, LanSelfTestFailure,
+    LanSelfTestOutcome, LanSelfTestProbe, LanSelfTestReport, LanSelfTestStage, LanSelfTestStatus,
+    LanSelfTestStep, SystemLanProbe,
+};
 pub mod printer_host;
 mod rust_only;
 mod stall;
+mod ws_limit;
+pub use ws_limit::DEFAULT_MAX_WS_PER_IP;
 
 /// The web UI build the gateway serves, and the Content-Security-Policy every
 /// asset response carries. Only a Rust-only runtime serves the replacement UI
@@ -285,6 +298,74 @@ struct GatewayState {
     product: Mutex<Option<axum::Router>>,
     /// Reported on `/__runtime` with `compat.state = "not_used"`.
     rust_status: tokio::sync::watch::Receiver<RustStatus>,
+    /// The runtime LAN listener, off until the user enables it.
+    lan: lan::LanManager,
+    /// Upgraded WebSockets per network peer address (GRE-376).
+    ws: ws_limit::WsLimiter,
+    /// The runtime the gateway's tasks run on.
+    runtime: tokio::runtime::Handle,
+}
+
+impl GatewayState {
+    /// Draining, stopped, or asked to end: no new listener may start.
+    fn stopping(&self) -> bool {
+        self.cancelled.is_cancelled()
+            || self.shutdown_requested.is_cancelled()
+            || self
+                .access
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .draining
+    }
+}
+
+/// Serve one accepted connection until it ends or `cancelled` fires. A
+/// connection from the LAN listener carries [`LanRequest`] on each request.
+/// A `101` response's WebSocket permit moves into the transport, so it lives
+/// until the upgrade handler drops the socket.
+fn serve_connection(
+    connections: &TaskTracker,
+    state: Arc<GatewayState>,
+    (stream, peer): (tokio::net::TcpStream, std::net::SocketAddr),
+    cancelled: CancellationToken,
+    lan: bool,
+) {
+    connections.spawn(async move {
+        let slot = ws_limit::PermitSlot::default();
+        let held = slot.clone();
+        let service = hyper::service::service_fn(move |request| {
+            let state = state.clone();
+            let held = held.clone();
+            let mut request = request.map(Body::new);
+            request.extensions_mut().insert(ConnectInfo(peer));
+            if lan {
+                request.extensions_mut().insert(LanRequest);
+            }
+            async move {
+                let mut response = handle(State(state), request).await;
+                if let Some(permit) = response
+                    .extensions_mut()
+                    .remove::<ws_limit::UpgradePermit>()
+                {
+                    *held
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(permit);
+                }
+                Ok::<_, std::convert::Infallible>(response)
+            }
+        });
+        let mut http = hyper::server::conn::http1::Builder::new();
+        http.max_buf_size(32 * 1024);
+        // Lingers after the last response so an early 413 is not
+        // lost to a reset; cancellation still closes at once.
+        let transport = ws_limit::TrackedStream::new(stall::StallGuard::new(stream), slot);
+        let connection = pp_net::http1::serve(&http, transport, service);
+        tokio::select! {
+            biased;
+            _ = cancelled.cancelled() => {},
+            _ = connection => {},
+        }
+    });
 }
 
 /// Native power adapters call suspend before sleep and resume after wake.
@@ -371,6 +452,9 @@ impl Gateway {
             sign_out,
             product: Mutex::new(None),
             rust_status: status,
+            lan: lan::LanManager::new(),
+            ws: ws_limit::WsLimiter::new(),
+            runtime: tokio::runtime::Handle::current(),
         });
         let routes = product(MoonrakerStatus(Arc::downgrade(&state)));
         *state
@@ -414,29 +498,13 @@ impl Gateway {
                     _ = stopping.cancelled() => break,
                     next = Listener::accept(&mut listener) => next,
                 };
-                let state = gateway.clone();
-                let cancelled = stopping.clone();
-                accepted.spawn(async move {
-                    let service = hyper::service::service_fn(move |request| {
-                        let state = state.clone();
-                        let mut request = request.map(Body::new);
-                        request.extensions_mut().insert(ConnectInfo(peer));
-                        async move {
-                            Ok::<_, std::convert::Infallible>(handle(State(state), request).await)
-                        }
-                    });
-                    let mut http = hyper::server::conn::http1::Builder::new();
-                    http.max_buf_size(32 * 1024);
-                    // Lingers after the last response so an early 413 is not
-                    // lost to a reset; cancellation still closes at once.
-                    let connection =
-                        pp_net::http1::serve(&http, stall::StallGuard::new(stream), service);
-                    tokio::select! {
-                        biased;
-                        _ = cancelled.cancelled() => {},
-                        _ = connection => {},
-                    }
-                });
+                serve_connection(
+                    &accepted,
+                    gateway.clone(),
+                    (stream, peer),
+                    stopping.clone(),
+                    false,
+                );
             }
             Ok(())
         });
@@ -455,6 +523,21 @@ impl Gateway {
         self.launch
             .take()
             .context("Launch target already transferred")
+    }
+    /// Turns the runtime LAN listener on and off. It starts off.
+    pub fn lan_control(&self) -> LanListenerControl {
+        LanListenerControl::new(&self.state)
+    }
+    /// Attach the check each LAN enable asks first. Without one, every
+    /// enable fails with `LanError::AuthRequired`.
+    pub fn set_lan_auth_ready(&self, gate: Arc<dyn LanAuthReady>) {
+        self.state.lan.set_auth_ready(gate);
+    }
+    /// Lower the per-IP WebSocket cap for network peers, from
+    /// [`DEFAULT_MAX_WS_PER_IP`] to at least 1. Tests use a small cap; a
+    /// higher one is refused.
+    pub fn set_max_ws_per_ip(&self, cap: usize) -> Result<()> {
+        self.state.ws.set_cap(cap)
     }
     pub fn monitoring_control(&self) -> MonitoringControl {
         MonitoringControl(self.state.clone())
@@ -521,6 +604,9 @@ impl Gateway {
             .active
     }
     pub async fn stop(self) -> Result<()> {
+        // The LAN listener closes before the loopback listener and refuses
+        // later enables.
+        self.state.lan.close().await;
         self.state.watcher_cancelled.cancel();
         self.state.watcher_tasks.close();
         self.state.watcher_tasks.wait().await;
@@ -756,6 +842,76 @@ fn is_mcp(path: &str) -> bool {
     matches!(path, "/mcp" | "/api/v1/mcp")
 }
 
+fn is_static_asset(path: &str) -> bool {
+    path.starts_with("/assets/")
+        || path.starts_with("/icons/")
+        || matches!(path, "/favicon.ico" | "/logo.png" | "/manifest.json")
+}
+
+/// The paths a LAN peer may reach before it holds any credential: sign-in,
+/// pairing, the current-user and status probes, and health. The product
+/// routes answer them and refuse what needs a session.
+fn is_lan_entry(method: &str, path: &str) -> bool {
+    match method {
+        "POST" => matches!(
+            path,
+            "/auth/login"
+                | "/api/v1/auth/login"
+                | "/auth/pairing-codes/redeem"
+                | "/api/v1/auth/pairing-codes/redeem"
+        ),
+        "GET" | "HEAD" => matches!(
+            path,
+            "/auth/me" | "/api/v1/auth/me" | "/auth/status" | "/health" | "/api/v1/health"
+        ),
+        _ => false,
+    }
+}
+
+/// Admission for a LAN request without a desktop session (GRE-375). The
+/// gateway only counts it for the drain: it grants nothing, and the product
+/// routes verify the account session or API key against storage. Without
+/// either, only the sign-in page, static assets and the entry paths pass;
+/// other pages redirect to sign-in, and everything else, WebSocket upgrades
+/// included, is refused here before dispatch.
+fn lan_peer(
+    state: &GatewayState,
+    request: &Request<Body>,
+    path: &str,
+    navigation: bool,
+) -> Result<Admission, Box<Response<Body>>> {
+    let account = desktop_cookie(request, "pp_session").is_some_and(|value| !value.is_empty());
+    let keyed = request.headers().contains_key("authorization")
+        || request.headers().contains_key("x-print-partner-api-key");
+    let refuse = |status, detail| Err(Box::new(error(status, detail)));
+    if path == "/__runtime" {
+        return refuse(StatusCode::UNAUTHORIZED, "Desktop session required");
+    }
+    if navigation && path != "/login" && !account {
+        return Err(Box::new(
+            (
+                StatusCode::SEE_OTHER,
+                [
+                    ("location", "/login"),
+                    ("cache-control", "no-store"),
+                    ("referrer-policy", "no-referrer"),
+                ],
+            )
+                .into_response(),
+        ));
+    }
+    let admitted = navigation
+        || is_static_asset(path)
+        || is_lan_entry(request.method().as_str(), path)
+        || account
+        || keyed;
+    if !admitted {
+        return refuse(StatusCode::UNAUTHORIZED, "Authentication required");
+    }
+    Admission::keyed(&state.access)
+        .or_else(|_| refuse(StatusCode::SERVICE_UNAVAILABLE, "Runtime is stopping"))
+}
+
 async fn handle(
     State(state): State<Arc<GatewayState>>,
     mut request: Request<Body>,
@@ -812,6 +968,12 @@ async fn handle(
         };
         return product_response(&state, product, request, admission, streams).await;
     }
+    // A LAN socket earns no trust from its address or bind host: it never
+    // redeems a desktop bootstrap, whatever the peer's IP (GRE-375).
+    let lan = request.extensions().get::<LanRequest>().is_some();
+    if lan && path == "/__desktop/bootstrap" {
+        return error(StatusCode::FORBIDDEN, "Desktop bootstrap is loopback-only");
+    }
     if path == "/__desktop/bootstrap" && request.method() == "GET" {
         let token = request
             .uri()
@@ -842,25 +1004,49 @@ async fn handle(
             .body(Body::empty())
             .expect("Static response");
     }
+    let document = matches!(request.method().as_str(), "GET" | "HEAD")
+        && (header(&request, "sec-fetch-mode") == Some("navigate")
+            || header(&request, "accept").is_some_and(|v| v.contains("text/html")));
+    let spa = state.served_ui.is_spa_client_path(&path);
     let cookie = desktop_cookie(&request, &state.cookie_name);
     let admission = match Admission::acquire(&state.access, cookie) {
         Ok(admission) => admission,
         Err(StatusCode::SERVICE_UNAVAILABLE) => {
             return error(StatusCode::SERVICE_UNAVAILABLE, "Runtime is stopping");
         }
+        Err(_) if lan => match lan_peer(&state, &request, &path, document && spa) {
+            Ok(admission) => admission,
+            Err(refused) => return *refused,
+        },
         Err(_) => return error(StatusCode::UNAUTHORIZED, "Desktop session required"),
     };
     if path == "/__runtime" && request.method() == "GET" {
         let gateway = serde_json::json!({
             "active_requests": state.access.lock().expect("Session mutex poisoned").active.saturating_sub(1),
-            "active_upgrades": 0,
+            "active_upgrades": state.ws.active(),
         });
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "proof_class": "headless_unsigned",
             "rust": *state.rust_status.borrow(),
             "compat": {"state": "not_used"},
             "gateway": gateway,
         });
+        // Reported only while the LAN listener runs; absent means off.
+        let lan = state.lan.status();
+        if lan.enabled
+            && let Some(body) = body.as_object_mut()
+        {
+            body.insert(
+                "lan".into(),
+                serde_json::json!({
+                    "enabled": lan.enabled,
+                    "address": lan.address.map(|address| address.to_string()),
+                    "requested_port": lan.requested_port,
+                    "actual_port": lan.actual_port,
+                    "fallback_used": lan.fallback_used,
+                }),
+            );
+        }
         return axum::Json(body).into_response();
     }
     if path == "/auth/logout" && request.method() == "POST" {
@@ -875,7 +1061,9 @@ async fn handle(
             ),
             None => None,
         };
-        if state.sign_out == SignOut::KeepsServing {
+        // A LAN sign-out ends only the caller's account session: the desktop
+        // runtime and its sessions keep running.
+        if state.sign_out == SignOut::KeepsServing || lan {
             return revoked
                 .unwrap_or_else(|| axum::Json(serde_json::json!({"ok":true})).into_response());
         }
@@ -891,18 +1079,7 @@ async fn handle(
         return revoked
             .unwrap_or_else(|| axum::Json(serde_json::json!({"ok":true})).into_response());
     }
-    let document = matches!(request.method().as_str(), "GET" | "HEAD")
-        && (header(&request, "sec-fetch-mode") == Some("navigate")
-            || header(&request, "accept").is_some_and(|v| v.contains("text/html")));
-    let spa = state.served_ui.is_spa_client_path(&path);
-    if (document && spa)
-        || path.starts_with("/assets/")
-        || path.starts_with("/icons/")
-        || matches!(
-            path.as_str(),
-            "/favicon.ico" | "/logo.png" | "/manifest.json"
-        )
-    {
+    if (document && spa) || is_static_asset(&path) {
         let relative = if document && spa {
             "index.html"
         } else {
@@ -930,7 +1107,40 @@ async fn handle(
     {
         return retired_direct_3mf_job();
     }
-    product_response(&state, product, request, admission, Streams::Release).await
+    // Host, Origin, forwarded headers and credentials passed above. A network
+    // peer at its WebSocket cap gets 429 before any product route runs; the
+    // key is the accepted TCP peer, never a header (GRE-376).
+    let permit = if upgrade {
+        let peer = request
+            .extensions()
+            .get::<ConnectInfo<std::net::SocketAddr>>()
+            .map_or(
+                std::net::Ipv4Addr::UNSPECIFIED.into(),
+                |ConnectInfo(peer)| peer.ip(),
+            );
+        match state.ws.acquire(peer, state.network || lan) {
+            Some(permit) => Some(permit),
+            None => {
+                return error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many WebSocket connections",
+                );
+            }
+        }
+    } else {
+        None
+    };
+    let mut response =
+        product_response(&state, product, request, admission, Streams::Release).await;
+    // Any other answer drops the permit here.
+    if let Some(permit) = permit
+        && response.status() == StatusCode::SWITCHING_PROTOCOLS
+    {
+        response
+            .extensions_mut()
+            .insert(ws_limit::UpgradePermit::new(permit));
+    }
+    response
 }
 
 fn route_needs_snapshot(route: &Route) -> bool {
@@ -1794,6 +2004,14 @@ mod tests {
 
 #[cfg(test)]
 mod ticket_t_11;
+
+#[cfg(test)]
+#[path = "tests/ticket_t_15_guards.rs"]
+mod ticket_t_15_guards;
+
+#[cfg(test)]
+#[path = "tests/ticket_t_40.rs"]
+mod ticket_t_40;
 
 #[cfg(test)]
 #[path = "../../pp-storage/tests/common/cleanup.rs"]

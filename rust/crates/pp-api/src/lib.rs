@@ -80,6 +80,8 @@ pub mod filaments;
 #[cfg(feature = "desktop_rebuild")]
 pub mod file_assignments;
 #[cfg(feature = "desktop_rebuild")]
+pub mod first_run;
+#[cfg(feature = "desktop_rebuild")]
 pub mod fixtures;
 #[cfg(feature = "desktop_rebuild")]
 pub mod history;
@@ -113,6 +115,8 @@ pub mod printer_status;
 pub mod printer_stream;
 #[cfg(feature = "desktop_rebuild")]
 pub mod printers;
+#[cfg(feature = "desktop_rebuild")]
+pub mod profile_sync;
 #[cfg(feature = "desktop_rebuild")]
 pub mod restore;
 #[cfg(feature = "desktop_rebuild")]

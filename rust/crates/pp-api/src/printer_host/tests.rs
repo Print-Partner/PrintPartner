@@ -159,6 +159,10 @@ impl PrinterHostPort for Fake {
         });
         Box::pin(async move { answer })
     }
+    fn devices(&self, integration: String) -> Answer<Value> {
+        let answer = answer_with(&integration, || json!({"devices": []}));
+        Box::pin(async move { answer })
+    }
     fn reset_tls_pin(&self, integration: String) -> Answer<TlsPinReset> {
         self.calls
             .lock()
@@ -776,4 +780,23 @@ async fn ticket_t_23_connection_test_answers_bambu_feature_admission_like_node()
         (status, &problem["code"]),
         (500, &json!("FEATURE_TOGGLES_INVALID"))
     );
+}
+
+#[tokio::test]
+async fn ticket_t_60_home_assistant_devices_route_answers_like_node() {
+    let (app, _) = app();
+    let list = |id: &str| devices(State(app.clone()), Path(id.into()));
+    let unsupported = "Device listing is not available for this integration type";
+    let expect = [
+        ("moon", 200, None),
+        ("gone", 404, Some("Integration not found")),
+        ("spool", 501, Some(unsupported)),
+        ("busy", 503, Some("Printer settings are unavailable")),
+    ];
+    for (id, code, detail) in expect {
+        let (status, body) = body(list(id).await).await;
+        let answer = (status, body["detail"].as_str(), body.get("devices"));
+        let listed = (code == 200).then(|| json!([]));
+        assert_eq!(answer, (code, detail, listed.as_ref()), "{id}");
+    }
 }

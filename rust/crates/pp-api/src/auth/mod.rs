@@ -2,10 +2,13 @@
 pub(crate) mod contract;
 mod http;
 mod mail;
+mod pairing;
 mod provider;
 mod wire;
 pub use http::{AuthBackend, AuthHttpConfig, CookieTransport, auth_router};
 pub use mail::{Delivery, ResetMailer, SmtpConfig, SmtpSecurity};
+#[cfg(feature = "codegen")]
+pub(crate) use pairing::{DeviceList, DeviceRevoked, PairedDevice, PairingCode, RedeemPairingCode};
 pub use provider::{OAuthCredentials, ProviderClient};
 #[cfg(feature = "codegen")]
 pub(crate) use wire::{

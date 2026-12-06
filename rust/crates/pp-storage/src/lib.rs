@@ -54,6 +54,7 @@ pub mod pending_actions;
 pub mod plan_publication;
 #[cfg(feature = "desktop_rebuild")]
 pub mod plates;
+#[cfg(feature = "desktop_rebuild")]
 pub mod source_notes;
 #[cfg(feature = "desktop_rebuild")]
 pub use pp_domain::printer_display_state;
@@ -82,6 +83,7 @@ pub mod restore;
 mod storage_control;
 use storage_control::execute as control;
 mod schema;
+pub mod secret_store;
 #[cfg(feature = "desktop_rebuild")]
 pub mod send_queue;
 #[cfg(feature = "desktop_rebuild")]
@@ -353,6 +355,7 @@ struct Shared {
     /// use storage: the writer is still in this turn.
     deduction_wake: DeductionWake,
     notification_wake: DeductionWake,
+    secret_store: Arc<secret_store::SecretStore>,
 }
 #[cfg(feature = "desktop_rebuild")]
 type DeductionWake = Mutex<Option<Arc<dyn Fn() + Send + Sync>>>;
@@ -372,16 +375,16 @@ struct WriterState {
 }
 impl WriterState {
     #[cfg(feature = "desktop_rebuild")]
-    fn new(directory: &Path) -> Self {
+    fn new(directory: &Path, secret_store: Arc<secret_store::SecretStore>) -> Self {
         Self {
-            catalog: catalog::State::new(directory.to_owned()),
+            catalog: catalog::State::with_secret_store(directory.to_owned(), secret_store),
             tokens: plan_publication::random_tokens(),
         }
     }
     #[cfg(not(feature = "desktop_rebuild"))]
-    fn new(directory: &Path) -> Self {
+    fn new(directory: &Path, secret_store: Arc<secret_store::SecretStore>) -> Self {
         Self {
-            catalog: catalog::State::new(directory.to_owned()),
+            catalog: catalog::State::with_secret_store(directory.to_owned(), secret_store),
         }
     }
 }
@@ -616,6 +619,14 @@ impl Shared {
     }
 }
 impl SettingsClient {
+    pub(crate) fn secret_store(&self) -> &secret_store::SecretStore {
+        &self.shared.secret_store
+    }
+
+    pub(crate) fn shared_secret_store(&self) -> Arc<secret_store::SecretStore> {
+        Arc::clone(&self.shared.secret_store)
+    }
+
     #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn enqueue_auth(&self, work: auth::rebuild::WriterWork) {
         let mut queue = self.shared.queue.lock().unwrap_or_else(stop_poisoned_queue);
@@ -933,9 +944,10 @@ impl WriterOwner {
             import_epoch: std::sync::atomic::AtomicU64::new(0),
             #[cfg(feature = "desktop_rebuild")]
             import_quota: Mutex::new(None),
+            secret_store: Arc::new(secret_store::SecretStore::open(lease.data_dir())),
         });
         let worker = shared.clone();
-        let mut state = WriterState::new(lease.data_dir());
+        let mut state = WriterState::new(lease.data_dir(), Arc::clone(&shared.secret_store));
         let join = thread::spawn(move || {
             loop {
                 #[cfg(not(feature = "desktop_rebuild"))]
@@ -1033,12 +1045,20 @@ impl WriterOwner {
                     Envelope::Features { command, reply } => {
                         let _ = reply.send(features::execute(&mut connection, command, admission));
                     }
-                    Envelope::Filaments(message) => {
-                        filaments::dispatch(&mut connection, message, admission)
-                    }
+                    Envelope::Filaments(message) => filaments::dispatch(
+                        &mut connection,
+                        &worker.secret_store,
+                        message,
+                        admission,
+                    ),
                     #[cfg(feature = "desktop_rebuild")]
                     Envelope::AppSettings { command, reply } => {
-                        reply.send(app_settings::execute(&mut connection, command, admission));
+                        reply.send(app_settings::execute(
+                            &mut connection,
+                            &worker.secret_store,
+                            command,
+                            admission,
+                        ));
                     }
                     #[cfg(feature = "desktop_rebuild")]
                     Envelope::BuildGraph { command, reply } => {
@@ -1073,18 +1093,25 @@ impl WriterOwner {
                     }
                     #[cfg(feature = "desktop_rebuild")]
                     Envelope::Checkoff { command, reply } => {
-                        let verify = command.is_verify_batch();
-                        let response =
-                            checkoff_progress::execute(&mut connection, command, admission);
-                        let wake = verify
-                            && response
-                                .as_ref()
-                                .is_ok_and(|response| response.status == 200);
+                        let (batch, single) =
+                            (command.is_verify_batch(), command.is_single_verify());
+                        let response = checkoff_progress::execute(
+                            &mut connection,
+                            command,
+                            admission,
+                            &worker.secret_store,
+                        );
+                        let committed = response
+                            .as_ref()
+                            .is_ok_and(|response| response.status == 200);
                         // Wake before the reply. The callback must not use
                         // storage. A caller that waits for this reply has
                         // already seen the wake.
-                        if wake {
+                        if committed && (batch || single) {
                             worker.notify_deduction_wake();
+                        }
+                        if committed && single {
+                            worker.notify_notification_wake();
                         }
                         let _ = reply.send(response);
                     }
@@ -1109,6 +1136,7 @@ impl WriterOwner {
                     Envelope::Workflow { command, reply } => {
                         let _ = reply.send(read_model::build_workflow::execute(
                             &mut connection,
+                            &worker.secret_store,
                             command,
                         ));
                     }
@@ -1147,7 +1175,11 @@ impl WriterOwner {
                         let _ = reply.send(read_model::planning::execute(&mut connection, command));
                     }
                     Envelope::Read { command, reply } => {
-                        let _ = reply.send(read_model::execute(&mut connection, command));
+                        let _ = reply.send(read_model::execute(
+                            &mut connection,
+                            &worker.secret_store,
+                            command,
+                        ));
                     }
                     Envelope::Catalog { command, reply } => {
                         let _ = reply.send(catalog::execute(
@@ -1242,6 +1274,32 @@ impl WriterOwner {
     }
     pub fn client(&self) -> SettingsClient {
         self.client.clone()
+    }
+
+    pub fn secret_store(&self) -> Arc<secret_store::SecretStore> {
+        self.client.shared.secret_store.clone()
+    }
+
+    /// Migrates legacy plaintext `github_pat` and `discord_notify_webhook_url`
+    /// rows out of SQLite `app_settings` into [`secret_store::SecretStore`].
+    pub fn migrate_stored_secrets(&self) -> Result<secret_store::SecretMigrationReport> {
+        let secret_store = self.client.shared.secret_store.clone();
+        let (reply, receiver) = mpsc::channel();
+        let job: WriteJob = Box::new(move |connection, admission| {
+            let _ = reply.send(secret_store::migrate_from_sqlite(
+                connection,
+                &secret_store,
+                admission,
+            ));
+        });
+        self.client.shared.admit(
+            Envelope::Write(job),
+            &AtomicBool::new(false),
+            Duration::from_secs(5),
+        )?;
+        receiver
+            .recv()
+            .map_err(|_| anyhow!("Writer stopped without secret migration result"))?
     }
 
     pub fn database_pages(&self) -> Result<u32> {

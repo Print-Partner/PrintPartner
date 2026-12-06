@@ -15,3 +15,4 @@ rules:
       - desktop-linux.yml:56
       - desktop-webkit.yml:30
       - rust-cross-os.yml:172
+      - web-ci.yml:107

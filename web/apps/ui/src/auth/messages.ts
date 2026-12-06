@@ -73,6 +73,20 @@ export function recoveryProblem(error: unknown, redeeming: boolean): string {
   return "Print Partner could not request a reset link. Try again.";
 }
 
+export const PAIRING_INVALID = "Invalid or expired pairing code";
+export const PAIRING_LIMITED = "Too many pairing attempts; try again later";
+export const PAIRING_FORMAT = "Enter the six-digit code from Print Partner.";
+
+/** What sign-in says about a refused pairing code. It never repeats the code. */
+export function pairingProblem(error: unknown): string {
+  if (error instanceof CoreError && error.status === 401) return PAIRING_INVALID;
+  if (error instanceof CoreError && error.status === 429) return PAIRING_LIMITED;
+  if (error instanceof CoreError && error.status === 403) return REFUSED;
+  if (busy(error)) return BUSY;
+  if (unreachable(error)) return UNREACHABLE;
+  return "Print Partner could not pair this device. Try again.";
+}
+
 /** What either screen says when it cannot read whether setup is needed. */
 export function statusProblem(error: unknown): string {
   if (error instanceof CoreError && error.status === 401) return LINK_ENDED;

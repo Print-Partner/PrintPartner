@@ -3,6 +3,7 @@
 //! GRE-1526) and git repository `url` inputs (part 3b, GRE-1533), through the
 //! MCP router with an API key, on the Build the Source-roles tests seed.
 use super::create_build::{confirm, database, execute, pending};
+use super::proposal_validation::INVALID_ARGUMENTS;
 use super::source_roles::Seeded;
 use super::*;
 use pp_storage::{catalog::Request as CatalogRequest, read_model::planning::EvidenceKind};
@@ -166,14 +167,14 @@ async fn mcp_import_inputs_propose_refuses_with_a_code() {
     let before = (seeded.state(), library(&seeded));
     let s3 = json!([{ "source_id": S3 }]);
     let cases = vec![
-        (json!({ "inputs": s3 }), "invalid_plan_id"),
-        (json!({ "plan_id": seeded.build }), "invalid_inputs"),
+        (json!({ "inputs": s3 }), INVALID_ARGUMENTS),
+        (json!({ "plan_id": seeded.build }), INVALID_ARGUMENTS),
         (args(&seeded, json!([])), "invalid_inputs"),
-        (args(&seeded, json!({ "source_id": S3 })), "invalid_inputs"),
-        (args(&seeded, json!([S3])), "invalid_input"),
+        (args(&seeded, json!({ "source_id": S3 })), INVALID_ARGUMENTS),
+        (args(&seeded, json!([S3])), INVALID_ARGUMENTS),
         (
             args(&seeded, json!([{ "source_id": "30" }])),
-            "invalid_input",
+            INVALID_ARGUMENTS,
         ),
         (
             args(
@@ -186,7 +187,7 @@ async fn mcp_import_inputs_propose_refuses_with_a_code() {
             args(&seeded, json!([{ "url": "ftp://example.com/kit.zip" }])),
             "invalid_url",
         ),
-        (args(&seeded, json!([{ "url": 7 }])), "invalid_url"),
+        (args(&seeded, json!([{ "url": 7 }])), INVALID_ARGUMENTS),
         (
             args(&seeded, json!([{ "source_id": S3, "url": PRINTABLES }])),
             "invalid_input",
@@ -194,7 +195,7 @@ async fn mcp_import_inputs_propose_refuses_with_a_code() {
         (args(&seeded, json!([{ "kind": "mod" }])), "invalid_input"),
         (
             args(&seeded, json!([{ "source_id": S3, "kind": "part" }])),
-            "invalid_evidence_kind",
+            INVALID_ARGUMENTS,
         ),
         (
             args(&seeded, json!([{ "source_id": 999 }])),

@@ -49,6 +49,8 @@ windows-sys = { version = "=0.61.2", features = [
 [dev-dependencies]
 # Test-only opt-in: lets tests open unmarked directories in desktop_rebuild builds.
 pp-storage = { path = "../pp-storage", default-features = false, features = ["test-unmarked-writer"] }
+# Test-only opt-in: `Gateway::respond` dispatches requests without a socket.
+pp-gateway = { path = "../pp-gateway", features = ["test-support"] }
 pp-testkit = { path = "../pp-testkit" }
 tempfile = "=3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
@@ -67,3 +69,15 @@ tar = { version = "=0.4.46", default-features = false }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
+
+[[test]]
+name = "ticket_t_62_backup_api"
+required-features = ["desktop_rebuild"]
+
+[[test]]
+name = "ticket_t_17_sessions"
+required-features = ["desktop_rebuild"]
+
+[[test]]
+name = "ticket_t_46_directories"
+required-features = ["desktop_rebuild"]

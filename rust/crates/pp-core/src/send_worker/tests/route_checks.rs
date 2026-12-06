@@ -362,3 +362,37 @@ async fn gre_1267_send_checks_take_only_a_sliced_file_staged_in_printer_uploads(
     );
     gateway.stop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gre_1250_bambu_dispatch_check_refuses_before_artifact_read() {
+    let (broker, _) = pp_testkit::bambu::idle_printer("synthetic-code", "FIXTURE01")
+        .await
+        .unwrap();
+    let farm = Farm::open(&[host(
+        "bambu",
+        "bambu",
+        json!({
+            "host": "127.0.0.1",
+            "port": broker.addr.port(),
+            "serial": "FIXTURE01",
+            "access_code": "synthetic-code",
+        }),
+    )]);
+    let (gateway, targets) = watched(&farm).await;
+    let missing = farm
+        .exports()
+        .join("printer-uploads")
+        .join("missing")
+        .join("plate.gcode");
+    assert!(!missing.exists());
+    let item = item("p-bambu", "plate.gcode", &missing);
+    for idle in [false, true] {
+        assert_eq!(
+            prepare(&targets, &item, idle).await,
+            refused(StatusCode::BAD_REQUEST, "Upload is not supported for bambu"),
+            "idle={idle}"
+        );
+    }
+    gateway.stop().await.unwrap();
+    assert!(broker.log().is_empty(), "{:?}", broker.log());
+}

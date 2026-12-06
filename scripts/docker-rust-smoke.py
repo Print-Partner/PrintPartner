@@ -139,16 +139,67 @@ def check_mcp(name, origin, cookies):
         "no key or a wrong key gets 401 (403 without Origin) and no session")
 
 
-def require_non_loopback_peer(name):
-    # The HTTP connection stays open while we inspect its container-side peer.
-    table = docker("exec", name, "cat", "/proc/net/tcp").stdout
-    for row in table.splitlines()[1:]:
-        fields = row.split()
-        if fields[1].endswith(":1F90") and fields[3] == "01":  # port 8080, ESTABLISHED
-            peer = ipaddress.IPv4Address(bytes.fromhex(fields[2].split(":")[0])[::-1])
+# /proc/net/tcp states of a connection that reached the server, from
+# include/net/tcp_states.h. The server may already be closing it by the time
+# the table is read, so every state up to the end of TIME_WAIT counts; LISTEN
+# (0A) and the opening states do not.
+CONNECTED_STATES = {
+    "01": "ESTABLISHED",
+    "04": "FIN_WAIT1",
+    "05": "FIN_WAIT2",
+    "06": "TIME_WAIT",
+    "08": "CLOSE_WAIT",
+    "09": "LAST_ACK",
+    "0B": "CLOSING",
+}
+PEER_POLLS = 10
+PEER_POLL_INTERVAL = 0.2
+
+
+def proc_net_address(field):
+    """The IP of a /proc/net/tcp or tcp6 `address:port` field. The kernel prints
+    each 32-bit word in host byte order, little-endian on every supported runner.
+    An IPv4-mapped IPv6 address comes back as its IPv4 address."""
+    hex_ip = field.split(":")[0]
+    raw = b"".join(bytes.fromhex(hex_ip[i:i + 8])[::-1] for i in range(0, len(hex_ip), 8))
+    if len(raw) == 4:
+        return ipaddress.IPv4Address(raw)
+    ip = ipaddress.IPv6Address(raw)
+    return ip.ipv4_mapped or ip
+
+
+def non_loopback_peer(tables, port=8080):
+    """The first connected peer of local `port` in the /proc/net/tcp and tcp6
+    `tables` that is neither loopback nor unspecified, with its state name, or None."""
+    suffix = f":{port:04X}"
+    for table in tables:
+        for row in table.splitlines()[1:]:
+            fields = row.split()
+            if len(fields) < 4 or not fields[1].upper().endswith(suffix):
+                continue
+            state = CONNECTED_STATES.get(fields[3].upper())
+            if state is None:
+                continue
+            peer = proc_net_address(fields[2])
             if not peer.is_loopback and not peer.is_unspecified:
-                log("container TCP table confirms a non-loopback peer on port 8080")
-                return
+                return peer, state
+    return None
+
+
+def require_non_loopback_peer(name):
+    """The container saw the published-port request arrive from a non-loopback
+    peer. The connection may close as the response ends, so the check accepts
+    the closing states and polls briefly before it fails."""
+    for attempt in range(PEER_POLLS):
+        tables = [docker("exec", name, "cat", "/proc/net/tcp").stdout]
+        # A kernel without IPv6 has no tcp6 table; IPv4 rows are enough then.
+        tables.append(docker("exec", name, "cat", "/proc/net/tcp6", check=False).stdout)
+        found = non_loopback_peer(tables)
+        if found is not None:
+            log(f"container TCP table confirms a non-loopback peer on port 8080 ({found[1]})")
+            return
+        if attempt + 1 < PEER_POLLS:
+            time.sleep(PEER_POLL_INTERVAL)
     raise SystemExit("published-port request did not arrive from a non-loopback peer")
 
 

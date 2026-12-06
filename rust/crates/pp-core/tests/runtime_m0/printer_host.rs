@@ -169,8 +169,9 @@ async fn ticket_t_21_ticket_t_22_rust_only_runtime_host_reads_in_child() {
         )
         .unwrap();
     let rows = production_rows(&data);
-    let settings = settings_rows(&data);
     let (runtime, origin, desktop) = start_rust_only(&data).await;
+    // Startup migrates integration credentials to SecretStore; host reads leave settings untouched.
+    let settings = settings_rows(&data);
 
     for (method, path) in [
         ("GET", "/api/v1/printers/p-moon/capabilities"),

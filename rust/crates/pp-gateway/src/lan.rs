@@ -1,0 +1,407 @@
+//! The runtime LAN listener (GRE-374). Desktop startup keeps it off. When the
+//! user turns it on, it accepts connections on a second socket and hands them
+//! to the same admission as the loopback listener, marked with [`LanRequest`]
+//! so Host and Origin are checked as on an explicit network listener. Turning
+//! it off closes only that socket and its connections. See
+//! docs/network-sharing.md#runtime-lan-listener-toggle-and-port-fallback-gre-374.
+//! It never binds until a [`LanAuthReady`] gate reports that a LAN peer could
+//! sign in or pair (GRE-375); with no gate it stays off.
+use super::GatewayState;
+use super::lan_self_test::{LanSelfTestProbe, LanSelfTestReport, SystemLanProbe};
+use serde::Serialize;
+use std::{
+    future::Future,
+    io,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    pin::Pin,
+    sync::{Arc, Weak, atomic::Ordering},
+    time::Duration,
+};
+use tokio::{net::TcpListener, task::JoinHandle};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+
+/// The port the LAN listener asks for first.
+pub const DEFAULT_LAN_PORT: u16 = 8080;
+/// How many ports after the preferred one are tried before the OS picks one.
+pub const LAN_FALLBACK_SCAN_COUNT: u16 = 10;
+const JOIN_BOUND: Duration = Duration::from_secs(1);
+
+/// Where the LAN listener binds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LanListenerConfig {
+    pub bind_ip: IpAddr,
+    /// `0` lets the OS choose a port and is never reported as a fallback.
+    pub preferred_port: u16,
+}
+
+impl Default for LanListenerConfig {
+    fn default() -> Self {
+        Self {
+            bind_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            preferred_port: DEFAULT_LAN_PORT,
+        }
+    }
+}
+
+/// What `/__runtime` and the desktop report about the LAN listener.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct LanListenerStatus {
+    pub enabled: bool,
+    pub address: Option<SocketAddr>,
+    pub requested_port: Option<u16>,
+    pub actual_port: Option<u16>,
+    pub fallback_used: bool,
+}
+
+impl LanListenerStatus {
+    /// The listener is off: no socket, no task.
+    pub const OFF: Self = Self {
+        enabled: false,
+        address: None,
+        requested_port: None,
+        actual_port: None,
+        fallback_used: false,
+    };
+
+    fn bound(config: LanListenerConfig, address: SocketAddr) -> Self {
+        Self {
+            enabled: true,
+            address: Some(address),
+            requested_port: Some(config.preferred_port),
+            actual_port: Some(address.port()),
+            fallback_used: config.preferred_port != 0 && address.port() != config.preferred_port,
+        }
+    }
+}
+
+/// Request extension the gateway inserts on every request the LAN listener
+/// accepted. Composition layers read it to apply network admission; it is
+/// never derived from anything the client sends.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LanRequest;
+
+/// Why the LAN auth readiness check gave no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanAuthCheckError {
+    /// Storage was busy, stopping or failed.
+    Unavailable,
+}
+
+/// Answers whether a LAN peer could authenticate right now: a configured
+/// password, a live pairing code, or a live paired device session. The
+/// gateway asks before each enable that would bind a socket. `pp-core`
+/// implements it over storage, so the gateway never depends on `pp-storage`.
+pub trait LanAuthReady: Send + Sync + 'static {
+    fn ready(&self) -> Pin<Box<dyn Future<Output = Result<bool, LanAuthCheckError>> + Send>>;
+}
+
+/// Why the LAN listener could not be changed. The listener stays as it was.
+#[derive(Debug)]
+pub enum LanError {
+    /// No readiness gate, or nobody could sign in or pair from the network yet.
+    AuthRequired,
+    /// The readiness check failed; the LAN listener stays off.
+    AuthCheckUnavailable,
+    /// The gateway is draining or stopped; the LAN listener stays off.
+    Stopping,
+    /// The listener already runs with another configuration. Disable it first.
+    Reconfigure { current: LanListenerStatus },
+    /// No port could be bound; the LAN listener stays off.
+    Bind(io::Error),
+    /// The gateway's runtime is gone.
+    Unavailable,
+}
+
+impl std::fmt::Display for LanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AuthRequired => {
+                f.write_str("LAN access needs a password, a pairing code or a paired device first")
+            }
+            Self::AuthCheckUnavailable => f.write_str("LAN auth readiness check unavailable"),
+            Self::Stopping => f.write_str("Runtime is stopping"),
+            Self::Reconfigure { .. } => f.write_str(
+                "LAN listener already enabled with another configuration; disable it first",
+            ),
+            Self::Bind(error) => write!(f, "LAN listener bind failed: {error}"),
+            Self::Unavailable => f.write_str("Gateway unavailable"),
+        }
+    }
+}
+
+impl std::error::Error for LanError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Bind(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// Bind the preferred port, then on `AddrInUse` each of the next
+/// [`LAN_FALLBACK_SCAN_COUNT`] ports (stopping at `u16::MAX`), then an OS
+/// port. Any other error ends the search. `bind` is the socket call, so tests
+/// can script each attempt.
+pub fn bind_lan_using<L>(
+    config: LanListenerConfig,
+    mut bind: impl FnMut(SocketAddr) -> io::Result<L>,
+) -> io::Result<L> {
+    let at = |port| SocketAddr::new(config.bind_ip, port);
+    let preferred = config.preferred_port;
+    if preferred == 0 {
+        return bind(at(0));
+    }
+    let candidates = std::iter::once(Some(preferred))
+        .chain((1..=LAN_FALLBACK_SCAN_COUNT).map(|offset| preferred.checked_add(offset)))
+        .map_while(|port| port);
+    for port in candidates {
+        match bind(at(port)) {
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
+            other => return other,
+        }
+    }
+    bind(at(0))
+}
+
+struct RunningLan {
+    config: LanListenerConfig,
+    stop: CancellationToken,
+    accept_task: JoinHandle<anyhow::Result<()>>,
+    connections: TaskTracker,
+}
+
+impl RunningLan {
+    /// Stop accepting, close this listener's connections, and drop its socket.
+    async fn stop(self) {
+        self.stop.cancel();
+        self.connections.close();
+        let mut accept = self.accept_task;
+        if tokio::time::timeout(JOIN_BOUND, &mut accept).await.is_err() {
+            accept.abort();
+            let _ = accept.await;
+        }
+        if tokio::time::timeout(JOIN_BOUND, self.connections.wait())
+            .await
+            .is_err()
+        {
+            eprintln!("LAN connections did not close within {JOIN_BOUND:?}");
+        }
+    }
+}
+
+/// Owned by `GatewayState`. Enable and disable are serialized by `running`;
+/// `status` answers synchronous reads.
+pub(super) struct LanManager {
+    running: tokio::sync::Mutex<Option<RunningLan>>,
+    status: std::sync::Mutex<LanListenerStatus>,
+    closed: std::sync::atomic::AtomicBool,
+    /// `None` refuses every enable: the listener fails closed.
+    auth: std::sync::Mutex<Option<Arc<dyn LanAuthReady>>>,
+}
+
+impl LanManager {
+    pub(super) fn new() -> Self {
+        Self {
+            running: tokio::sync::Mutex::new(None),
+            status: std::sync::Mutex::new(LanListenerStatus::OFF),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            auth: std::sync::Mutex::new(None),
+        }
+    }
+
+    pub(super) fn set_auth_ready(&self, gate: Arc<dyn LanAuthReady>) {
+        *self
+            .auth
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(gate);
+    }
+
+    /// `Ok` only when the gate answers that a LAN peer can authenticate.
+    async fn require_auth(&self) -> Result<(), LanError> {
+        let gate = self
+            .auth
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .ok_or(LanError::AuthRequired)?;
+        match gate.ready().await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(LanError::AuthRequired),
+            Err(LanAuthCheckError::Unavailable) => Err(LanError::AuthCheckUnavailable),
+        }
+    }
+
+    pub(super) fn status(&self) -> LanListenerStatus {
+        *self
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn set_status(&self, status: LanListenerStatus) {
+        *self
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
+    }
+
+    /// Refuse later enables and stop the listener. `Gateway::stop` calls this
+    /// before it closes the loopback listener.
+    pub(super) async fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.disable().await;
+    }
+
+    async fn disable(&self) {
+        let mut running = self.running.lock().await;
+        if let Some(lan) = running.take() {
+            lan.stop().await;
+        }
+        self.set_status(LanListenerStatus::OFF);
+    }
+}
+
+async fn enable(
+    state: Arc<GatewayState>,
+    config: LanListenerConfig,
+    bind: impl FnMut(SocketAddr) -> io::Result<std::net::TcpListener>,
+) -> Result<LanListenerStatus, LanError> {
+    let manager = &state.lan;
+    let mut running = manager.running.lock().await;
+    if manager.closed.load(Ordering::SeqCst) || state.stopping() {
+        return Err(LanError::Stopping);
+    }
+    if let Some(current) = running.as_ref() {
+        let status = manager.status();
+        return if current.config == config {
+            Ok(status)
+        } else {
+            Err(LanError::Reconfigure { current: status })
+        };
+    }
+    // Fail closed before any socket exists.
+    manager.require_auth().await?;
+    let listener = bind_lan_using(config, bind)
+        .and_then(|listener| {
+            listener.set_nonblocking(true)?;
+            TcpListener::from_std(listener)
+        })
+        .map_err(LanError::Bind)?;
+    let address = listener.local_addr().map_err(LanError::Bind)?;
+    let stop = CancellationToken::new();
+    let connections = TaskTracker::new();
+    let accept_task = {
+        let (stop, connections, state) =
+            (stop.clone(), connections.clone(), Arc::downgrade(&state));
+        tokio::spawn(accept(listener, state, stop, connections))
+    };
+    let status = LanListenerStatus::bound(config, address);
+    *running = Some(RunningLan {
+        config,
+        stop,
+        accept_task,
+        connections,
+    });
+    manager.set_status(status);
+    eprintln!("LAN listener on {address}");
+    Ok(status)
+}
+
+async fn accept(
+    mut listener: TcpListener,
+    state: Weak<GatewayState>,
+    stop: CancellationToken,
+    connections: TaskTracker,
+) -> anyhow::Result<()> {
+    loop {
+        let (stream, peer) = tokio::select! {
+            biased;
+            _ = stop.cancelled() => break,
+            next = axum::serve::Listener::accept(&mut listener) => next,
+        };
+        let Some(state) = state.upgrade() else { break };
+        super::serve_connection(&connections, state, (stream, peer), stop.clone(), true);
+    }
+    Ok(())
+}
+
+/// Turns the LAN listener on and off while the gateway runs. Each call runs on
+/// the gateway's own runtime, so a desktop shell may call it from any runtime.
+#[derive(Clone)]
+pub struct LanListenerControl {
+    state: Weak<GatewayState>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl LanListenerControl {
+    pub(super) fn new(state: &Arc<GatewayState>) -> Self {
+        Self {
+            state: Arc::downgrade(state),
+            runtime: state.runtime.clone(),
+        }
+    }
+
+    /// Bind and start the LAN listener. Enabling again with the same
+    /// configuration returns the current status.
+    pub async fn enable(&self, config: LanListenerConfig) -> Result<LanListenerStatus, LanError> {
+        self.enable_using(config, std::net::TcpListener::bind).await
+    }
+
+    /// `enable` with a scripted socket call, for tests of the port fallback.
+    pub async fn enable_using(
+        &self,
+        config: LanListenerConfig,
+        bind: impl FnMut(SocketAddr) -> io::Result<std::net::TcpListener> + Send + 'static,
+    ) -> Result<LanListenerStatus, LanError> {
+        let state = self.state.upgrade().ok_or(LanError::Unavailable)?;
+        self.runtime
+            .spawn(enable(state, config, bind))
+            .await
+            .map_err(|_| LanError::Unavailable)?
+    }
+
+    /// Stop the LAN listener and its connections. The loopback listener,
+    /// desktop sessions, printer watchers and runtime workers keep running.
+    /// Disabling a listener that is off does nothing.
+    pub async fn disable(&self) -> Result<(), LanError> {
+        let Some(state) = self.state.upgrade() else {
+            return Ok(());
+        };
+        self.runtime
+            .spawn(async move { state.lan.disable().await })
+            .await
+            .map_err(|_| LanError::Unavailable)
+    }
+
+    pub fn status(&self) -> LanListenerStatus {
+        self.state
+            .upgrade()
+            .map_or(LanListenerStatus::OFF, |state| state.lan.status())
+    }
+
+    /// Check that another device on the LAN could reach the listener, with
+    /// the real network calls and optionally `hostname` (GRE-379).
+    pub async fn self_test(&self, hostname: Option<&str>) -> LanSelfTestReport {
+        self.self_test_with(SystemLanProbe, hostname).await
+    }
+
+    /// `self_test` with scripted network calls. Runs on the gateway's runtime
+    /// against the listener's current status; a gone gateway fails at `Bind`.
+    pub async fn self_test_with(
+        &self,
+        probe: impl LanSelfTestProbe,
+        hostname: Option<&str>,
+    ) -> LanSelfTestReport {
+        let status = self.status();
+        let hostname = hostname.map(str::to_owned);
+        let checked = self.runtime.spawn(async move {
+            super::lan_self_test::run(status, &probe, hostname.as_deref()).await
+        });
+        match checked.await {
+            Ok(report) => report,
+            Err(_) => {
+                super::lan_self_test::run(LanListenerStatus::OFF, &SystemLanProbe, None).await
+            }
+        }
+    }
+}

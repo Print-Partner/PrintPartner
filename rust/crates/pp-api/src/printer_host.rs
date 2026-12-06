@@ -10,6 +10,8 @@
 //!   pulls into the [`SnapshotStore`] the print-file assignment route redeems
 //!   from (GRE-1214)
 //! - `POST /api/v1/integrations/{id}/test`, under `/api/v1` only, as in Node
+//! - `GET /api/v1/integrations/{id}/devices` (GRE-435), under `/api/v1`
+//!   only: Home Assistant's configured entity; other types answer 501
 //! - `GET /api/v1/integrations/{id}/tls-pin` and
 //!   `POST /api/v1/integrations/{id}/tls-pin/reset` (GRE-1245, Rust-only): the
 //!   certificate pin a Bambu Test connection took, and its deliberate reset.
@@ -150,6 +152,11 @@ pub trait PrinterHostPort: Send + Sync + 'static {
     fn camera_view(&self, printer: String, camera: String) -> Answer<Option<HostStream>>;
     /// `Ok` holds Node's `{ok, message}` test result.
     fn test(&self, integration: String) -> Answer<Value>;
+    /// `Ok` holds Node's `{devices}` list. Only Home Assistant lists
+    /// devices in this runtime (GRE-435).
+    fn devices(&self, _integration: String) -> Answer<Value> {
+        Box::pin(async { HostAnswer::Unsupported })
+    }
     /// The integration's stored pin, if any.
     fn tls_pin(&self, integration: String) -> Answer<TlsPin>;
     /// Deletes the integration's pin; `Ok` says whether one was stored.
@@ -230,6 +237,7 @@ fn routes(port: Arc<dyn PrinterHostPort>, snapshots: Arc<SnapshotStore>) -> Rout
     let v1 = printers
         .clone()
         .route("/integrations/{id}/test", post(test))
+        .route("/integrations/{id}/devices", get(devices))
         .route("/integrations/{id}/tls-pin", get(tls_pin))
         .route("/integrations/{id}/tls-pin/reset", post(reset_tls_pin));
     Router::new()
@@ -639,6 +647,16 @@ async fn test(State(app): State<App>, Path(id): Path<String>) -> Response {
         return throttled(after);
     }
     integration_answer(app.port.test(id).await)
+}
+
+async fn devices(State(app): State<App>, Path(id): Path<String>) -> Response {
+    match app.port.devices(id).await {
+        HostAnswer::Unsupported => failure(
+            StatusCode::NOT_IMPLEMENTED,
+            "Device listing is not available for this integration type",
+        ),
+        other => integration_answer(other),
+    }
 }
 
 /// An integration's answer, or a 404 for an unknown integration with the

@@ -230,7 +230,7 @@ async fn get_source_update_check(
 ) -> Response {
     match read_outcome(&app, presented, Key::SourceUpdateCheck).await {
         Ok(Outcome::SourceUpdateCheck(state)) => ok(&source_update_check_body(&state)),
-        Ok(_) => unreadable(),
+        Ok(_) => unexpected_outcome(),
         Err(refused) => *refused,
     }
 }
@@ -282,7 +282,7 @@ async fn put_source_update_check(
     .await
     {
         Ok(Outcome::SourceUpdateCheck(state)) => ok(&source_update_check_body(&state)),
-        Ok(_) => unreadable(),
+        Ok(_) => unexpected_outcome(),
         Err(refused) => *refused,
     }
 }
@@ -374,7 +374,7 @@ async fn read(
 ) -> Result<Option<String>, Box<Response>> {
     match read_outcome(app, presented, key).await? {
         Outcome::Value(value) => Ok(value),
-        _ => Err(Box::new(unreadable())),
+        _ => Err(Box::new(unexpected_outcome())),
     }
 }
 
@@ -449,6 +449,12 @@ pub(crate) fn settled(
             "Internal Server Error",
         ))),
     }
+}
+
+/// Storage answered a command with an outcome its route never asks for: a
+/// server fault, not a bad request.
+fn unexpected_outcome() -> Response {
+    failure(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
 }
 
 fn ok(body: &Value) -> Response {

@@ -312,6 +312,23 @@ fn assert_prepared_session_frame_revoked(revoke: impl FnOnce(&WriterOwner, &str)
 }
 
 #[test]
+fn ticket_t_18_device_revocation_closes_the_revoked_job_stream() {
+    assert_prepared_session_frame_revoked(|owner, token| {
+        let session = || Secret::new(token.to_owned());
+        let request = auth::Request::ListDevices { session: session() };
+        let auth::Outcome::Devices(devices) = auth_call(owner, policy(), request) else {
+            panic!("devices expected")
+        };
+        let request = auth::Request::RevokeDevice {
+            session: session(),
+            device_id: devices[0].id.clone(),
+        };
+        let revoked = auth_call(owner, policy(), request);
+        assert!(matches!(revoked, auth::Outcome::Changed(true)));
+    });
+}
+
+#[test]
 fn logout_all_password_change_and_reset_revoke_prepared_frames() {
     assert_prepared_session_frame_revoked(|owner, token| {
         assert!(matches!(

@@ -394,7 +394,9 @@ Discord flags use `"1"` and `"0"` in `discord_notify_on_update`,
 `discord_notify_on_sync`, and `discord_auto_sync_updates`; missing defaults are
 true, false, true. A Discord partial update and its readback share one writer
 transaction. PAT replies expose only `configured` and `masked`, matching Node.
-Native secret storage and migration remain later work under GRE-1330.
+Since GRE-1006, writes of the PAT and webhook URL go to `secret_store` and delete
+the legacy `app_settings` row; reads fall back to that row. GRE-1330 owns
+retiring the legacy bytes.
 
 Differences by design:
 
@@ -403,6 +405,18 @@ Differences by design:
   Invalid legacy text returns `[REDACTED]`. Node returns the complete URL.
   A masked response is not a valid replacement URL; omit `webhook_url` to keep
   the stored value. These settings routes never return the stored secret.
+- `PUT /settings/github-pat` with the displayed mask `****` (after trimming)
+  answers 400 `Enter a replacement token, not its mask` and writes nothing.
+  `PUT /settings/discord-notify` with a redacted URL such as
+  `https://discord.com/[REDACTED]` or `[REDACTED]` fails webhook validation:
+  400, nothing written (GRE-1418).
+- A storage outcome a route never asks for answers 500 `Internal Server Error`,
+  not 400. Request validation and storage errors keep their mappings (GRE-1418).
+- The old web Settings page shows a saved webhook as read-only text
+  (`Saved webhook URL`) with Replace and Remove buttons. Replace opens an empty
+  input; Save stays disabled while it is blank and never sends
+  `webhook_url: null`. Cancel leaves Replace without writing. Only Remove sends
+  `{ "webhook_url": null }` to clear the webhook (GRE-1418).
 - Errors use the Rust problem envelope, with Node validation detail where applicable.
 - Null Discord JSON bodies and non-string webhook values answer 400 rather than
   Node's TypeError. PAT null or absent bodies use the Rust malformed-request
@@ -493,6 +507,15 @@ at `/` and `/api/v1`.
   version override and cache environment variables, matching Node desktop.
   Only `pp-server`/Docker opts into Node server environment settings. Disabled
   desktop checks have no HTTP client and make no outbound request.
+  `CoreRuntime::start_for_launcher` selects `Selection::Launcher` and
+  `start_for_server` selects `Selection::Server`; `RuntimeInputs::running`
+  derives update checks, the explicit listener and the local-desktop routes
+  from that one value. `pp-core`'s
+  `selection_launcher_keeps_update_checks_off_and_server_turns_them_on` and
+  `selection_launcher_product_router_answers_update_check_off` cover the
+  mapping, and `pp-server`'s `slice0_mount_server_binary_serves_rust_routes`
+  shows the started binary answers `enabled: true` from its environment. That
+  test pins `PRINT_PARTNER_LATEST_VERSION`, so it sends no outbound request.
 - `GET /settings/update-check` on the server follows Node's enabled flag, version override,
   release response cap (1 MiB), version comparison, cache interval and
   `refresh=1`. Upstream failures return no latest release and expose no
@@ -500,8 +523,12 @@ at `/` and `/api/v1`.
   Redirects are deliberately disabled by coordinator decision, unlike Node's
   default fetch behavior. A renamed or transferred `GITHUB_REPO` can therefore
   yield no latest release; configure its current canonical name. Fetches run
-  outside the cache lock and auth admission permit. Tests use a loopback fake,
-  never GitHub.
+  outside the cache lock and the auth admission permit: the route's
+  authentication-only gate drops its permit before the handler runs. Tests use
+  a loopback fake, never GitHub.
+  `settings_support_update_check_fetch_holds_no_admission_permit` holds a fetch
+  open at the fake while 64 other requests take all 64 of the gate's slots;
+  the 65th answers `503`.
 - `GET`/`PUT /settings/printer-plan-bindings` and
   `DELETE /settings/printer-plan-bindings/{integration_id}` read or update
   `printer.plan_bindings`. Credential proof and each read-modify-write run
@@ -513,6 +540,18 @@ at `/` and `/api/v1`.
   That document and `/api/v2/openapi.json` stay public without session or
   API-key authentication. Help and settings remain authenticated. Sharing
   defaults and MCP authentication stay unchanged.
+- Unmatched paths do not reach this gate. The one product-wide `404` fallback
+  lives on `pp-core`'s composed product router in
+  `rebuild_api::product_router_with_updates`, outside every family's gate
+  (GRE-1419). An unmatched path answers a bare `404` without taking an
+  admission permit and without Origin or credential checks, even when all 64
+  slots are held or the request is an unsafe method with a foreign or missing
+  `Origin`. Registered routes keep their own `401`, `403` and `503` problem
+  responses. `pp-api`'s
+  `settings_support_unmatched_paths_skip_the_full_gate_and_origin_check` and
+  `pp-core`'s `product_router_fallback_answers_unmatched_paths_outside_every_gate`
+  cover this. Before GRE-1419 the fallback sat inside the settings gate, so an
+  unmatched path anywhere in the product answered `401` or `503`.
 
 The OpenAPI document contains route and schema shapes only: no credentials,
 user data, data-directory paths or hostnames. A test checks string values for

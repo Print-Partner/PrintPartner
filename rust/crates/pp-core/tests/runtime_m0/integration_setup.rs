@@ -367,9 +367,10 @@ async fn spoolman_revision_in_child() {
     let current = spoolman_read(&origin, &second).await;
     assert_eq!(current, moved);
     let stored = super::farm_reads::settings_rows(&data).unwrap();
-    assert!(stored.contains(&format!(
-        r#""base_url":"{NEW_URL}","enabled":false,"api_key":"{SECRET}""#
-    )));
+    assert!(stored.contains(&format!(r#""base_url":"{NEW_URL}","enabled":false}}"#)));
+    assert!(!stored.contains(SECRET));
+    let secret_file = std::fs::read_to_string(data.join(".pp-secrets/secrets.json")).unwrap();
+    assert!(secret_file.contains(SECRET));
 
     let stranger = format!("{desktop}; pp_session=not-a-session");
     for (path, revision) in [
@@ -412,7 +413,10 @@ async fn spoolman_revision_in_child() {
     let persisted = spoolman_read(&origin, &first).await;
     assert_eq!(persisted, renamed);
     let stored = super::farm_reads::settings_rows(&data).unwrap();
-    assert!(stored.contains(r#""api_key":"rotated-key-canary""#));
+    assert!(!stored.contains("rotated-key-canary"));
+    assert!(!stored.contains(r#""api_key""#));
+    let secret_file = std::fs::read_to_string(data.join(".pp-secrets/secrets.json")).unwrap();
+    assert!(secret_file.contains("rotated-key-canary"));
     shut_down(runtime).await;
 }
 
@@ -506,17 +510,19 @@ async fn unread_keys_in_child() {
     edited[0]["name"] = json!("Renamed");
     assert!(stored.contains(&edited.to_string()), "{stored}");
     for kept in [
-        format!(r#""enabled":false,"poll_seconds":5,"legacy":{{"token":"{UNREAD}"}}}}"#),
+        r#""enabled":false,"poll_seconds":5,"legacy":{}}"#.to_owned(),
         format!(r#"","capabilities":{{"note":"{UNREAD}"}}}}]"#),
         r#""name":"Renamed","config":{"base_url":"http://127.0.0.1:9""#.to_owned(),
     ] {
         assert!(stored.contains(&kept), "{kept} is not in {stored}");
     }
+    let secret_file = std::fs::read_to_string(data.join(".pp-secrets/secrets.json")).unwrap();
+    assert!(secret_file.contains(UNREAD));
     key_is_in_no_file_but_the_database(&data);
 }
 
-/// The submitted API key is in no log or other file the runtime wrote. The
-/// database is where it is stored, so its files are left out.
+/// The submitted API key is in no log or other non-secret file the runtime wrote.
+/// SQLite and `.pp-secrets` hold state and credentials respectively, so those are skipped.
 fn key_is_in_no_file_but_the_database(data: &Path) {
     let mut pending = vec![data.to_owned()];
     let mut read = 0;
@@ -525,7 +531,9 @@ fn key_is_in_no_file_but_the_database(data: &Path) {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             if path.is_dir() {
-                pending.push(path);
+                if name != ".pp-secrets" {
+                    pending.push(path);
+                }
             } else if !name.starts_with("print-partner.db") {
                 let text = std::fs::read(&path).unwrap();
                 let text = String::from_utf8_lossy(&text);

@@ -852,3 +852,5 @@ fn poisoned_writer_queue_stops_auth_without_panicking_or_hanging() {
     owner.shutdown().unwrap();
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+mod pairing;

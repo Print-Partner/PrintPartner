@@ -200,3 +200,119 @@ fn detect_build_decisions_heuristic_combines_guide_curated_variants_and_constrai
         empty.decisions.is_empty(), empty.notes[0].contains("No decision points detected")
     }
 }
+
+fn family_docs() -> Value {
+    json!({
+        "catalog": {
+            "bases": {
+                "printer_a": { "source_name": "Printer-A", "printer_family": "family_a" },
+                "printer_a_kit": { "source_name": "Printer-A-Kit", "printer_family": " FAMILY_A " },
+                "printer_b": { "source_name": "Printer-B", "printer_family": "family_b" },
+                "printer_c": { "source_name": "Printer-C", "printer_family": "family_c" },
+                "bare": { "source_name": "Bare-Printer" },
+                "blank": { "source_name": "Blank-Printer", "printer_family": "  " }
+            },
+            "addon_categories": {
+                "controller": { "rule": "pick_one", "sources": [
+                    { "name": "B-Board", "compatible_bases": ["printer_b"] },
+                    { "name": "Partial-Board", "compatible_bases": ["printer_b", "bare"] },
+                    { "name": "Ghost-Board", "compatible_bases": ["printer_b", "missing"] }
+                ] },
+                "probe": { "rule": "pick_one", "sources": [
+                    { "name": "Multi-Probe", "compatible_bases": ["printer_a", "printer_b"] },
+                    { "name": "Open-Probe" }
+                ] }
+            }
+        },
+        "sources": [
+            { "source_name": "C-Mount", "attaches_to_bases": ["Printer-C"] },
+            { "source_name": "Loose-Mount", "attaches_to_bases": ["Printer-C", "Unknown-Printer"] }
+        ]
+    })
+}
+
+fn mixed(ws: &[InteractionWarning]) -> Vec<&InteractionWarning> {
+    ws.iter()
+        .filter(|w| w.code == "compat_mixed_family")
+        .collect()
+}
+
+fn mixed_conflicts(cf: &[StackConflict]) -> Vec<(&str, &str)> {
+    cf.iter()
+        .filter(|c| c.reason == "mixed_printer_family")
+        .map(|c| (c.a.as_str(), c.b.as_str()))
+        .collect()
+}
+
+#[test]
+fn mixed_family_bases_warn_once_in_stack_and_when_adding() {
+    let docs = family_docs();
+    let stack = conflicts_for_stack(&strs(&["Printer-A", "Printer-B", "printer-b"]), &docs);
+    let warns = mixed(&stack.warnings);
+    eqs! {
+        warns.len() => 1,
+        warns[0].message => r#""Printer-A" (printer family "family_a") and "Printer-B" (printer family "family_b") mix different printer families."#,
+        warns[0].sources.as_deref() => Some(&strs(&["Printer-A", "Printer-B"])[..]),
+        warns[0].severity => "warning",
+        mixed_conflicts(&stack.conflicts) => [("Printer-A", "Printer-B")]
+    }
+    // `Printer-B` has no interaction data, yet adding it still warns.
+    ok! { explain_source("Printer-B", &docs).is_none() }
+    let add = replacements_when_adding(" Printer-B ", &strs(&["Printer-A"]), &docs);
+    eqs! {
+        mixed(&add.warnings).len() => 1,
+        mixed_conflicts(&add.conflicts) => [("Printer-A", "Printer-B")],
+        addon::check("Printer-B", &strs(&["Printer-A"]), &docs) => serde_json::to_value(replacements_when_adding("Printer-B", &strs(&["Printer-A"]), &docs)).expect("json")
+    }
+    // Adding only reports pairs that include the added layer.
+    let only = replacements_when_adding("Printer-A-Kit", &strs(&["Printer-B", "Printer-C"]), &docs);
+    eqs! { mixed_conflicts(&only.conflicts) => [("Printer-B", "Printer-A-Kit"), ("Printer-C", "Printer-A-Kit")] }
+    // Same family (trimmed, case-insensitive) and bases without a family never warn.
+    for layers in [
+        strs(&["Printer-A", "Printer-A-Kit", "Multi-Probe"]),
+        strs(&["Printer-A", "Bare-Printer", "Blank-Printer"]),
+        strs(&["printer_a", "Printer-A"]),
+    ] {
+        let res = conflicts_for_stack(&layers, &docs);
+        ok! { mixed(&res.warnings).is_empty(), mixed_conflicts(&res.conflicts).is_empty() }
+    }
+}
+
+#[test]
+fn mixed_family_addons_warn_only_when_every_target_is_known() {
+    let docs = family_docs();
+    let stack = conflicts_for_stack(&strs(&["Printer-A", "B-Board", "C-Mount"]), &docs);
+    let msgs: Vec<_> = mixed(&stack.warnings)
+        .iter()
+        .map(|w| w.message.as_str())
+        .collect();
+    eqs! {
+        msgs => [
+            r#""B-Board" only targets printer family "family_b" (plan has "Printer-A" in "family_a")."#,
+            r#""C-Mount" only targets printer family "family_c" (plan has "Printer-A" in "family_a")."#,
+        ],
+        mixed_conflicts(&stack.conflicts) => [("B-Board", "Printer-A"), ("C-Mount", "Printer-A")]
+    }
+    // Base added onto an addon that targets another family.
+    let add = replacements_when_adding("Printer-A", &strs(&["B-Board"]), &docs);
+    eqs! { mixed_conflicts(&add.conflicts) => [("B-Board", "Printer-A")] }
+    // Addon added onto a base of another family.
+    let add = replacements_when_adding("C-Mount", &strs(&["Printer-B"]), &docs);
+    eqs! { mixed_conflicts(&add.conflicts) => [("C-Mount", "Printer-B")] }
+    // Multi-family, empty, partial, and unknown targets never warn.
+    for addon in [
+        "Multi-Probe",
+        "Open-Probe",
+        "Partial-Board",
+        "Ghost-Board",
+        "Loose-Mount",
+    ] {
+        let res = conflicts_for_stack(&strs(&["Printer-A", addon]), &docs);
+        ok! { mixed(&res.warnings).is_empty(), mixed_conflicts(&res.conflicts).is_empty() }
+        let add = replacements_when_adding(addon, &strs(&["Printer-A"]), &docs);
+        ok! { mixed(&add.warnings).is_empty(), mixed_conflicts(&add.conflicts).is_empty() }
+    }
+    // A catalog without families stays silent.
+    let bare = json!({"catalog":{"bases":{"x":{"source_name":"X"},"y":{"source_name":"Y"}}}});
+    ok! { mixed(&conflicts_for_stack(&strs(&["X", "Y"]), &bare).warnings).is_empty() }
+}

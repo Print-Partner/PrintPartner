@@ -156,6 +156,7 @@ impl FilamentClient {
 }
 pub(super) fn execute(
     connection: &mut Connection,
+    secret_store: &crate::secret_store::SecretStore,
     command: Command,
     deadline: crate::writer_admission::Deadline,
 ) -> Result<Outcome> {
@@ -165,7 +166,7 @@ pub(super) fn execute(
     } else {
         let tenant = crate::read_model::read_tenant(&tx, &command.credential, command.policy)?;
         if let Request::Catalog(query) = command.request {
-            return catalog_inputs(&tx, &tenant, &command.directory, query);
+            return catalog_inputs(&tx, secret_store, &tenant, &command.directory, query);
         }
     }
     let path = command.directory.join(STORE_FILE);
@@ -292,6 +293,7 @@ fn new_entry(name: &str, hex: &str, line: &str) -> Value {
 }
 fn catalog_inputs(
     tx: &rusqlite::Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
     tenant: &str,
     directory: &std::path::Path,
     query: std::collections::HashMap<String, String>,
@@ -355,11 +357,24 @@ fn catalog_inputs(
                 let items: Value = setting("integrations")?
                     .and_then(|s| serde_json::from_str(&s).ok())
                     .unwrap_or(Value::Null);
-                Ok(items
+                let mut found = items
                     .as_array()
                     .and_then(|items| items.iter().find(|item| item["id"].as_str() == Some(&id)))
                     .cloned()
-                    .unwrap_or_else(|| json!({"id":id})))
+                    .unwrap_or_else(|| json!({"id": id}));
+                if let Some(api_key) =
+                    secret_store.read_integration_secret(tenant, &id, "api_key")?
+                    && let Some(obj) = found.as_object_mut()
+                {
+                    let config = obj.entry("config").or_insert_with(|| json!({}));
+                    if !config.is_object() {
+                        *config = json!({});
+                    }
+                    if let Some(cfg) = config.as_object_mut() {
+                        cfg.insert("api_key".to_owned(), json!(api_key));
+                    }
+                }
+                Ok(found)
             })
             .transpose()?
     } else {

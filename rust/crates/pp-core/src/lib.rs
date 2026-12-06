@@ -50,6 +50,9 @@ pub mod printer_status;
 pub mod profile_interpreter;
 
 #[cfg(feature = "desktop_rebuild")]
+mod profile_sync;
+
+#[cfg(feature = "desktop_rebuild")]
 pub mod review_observations;
 
 #[cfg(feature = "desktop_rebuild")]
@@ -244,6 +247,7 @@ pub struct CoreRuntime {
     handle: CoreHandle,
     launch: Option<LaunchTarget>,
     shutdown_requested: pp_gateway::ShutdownRequested,
+    lan: pp_gateway::LanListenerControl,
 }
 #[cfg(feature = "desktop_rebuild")]
 struct Resources {
@@ -258,16 +262,42 @@ struct Resources {
         tokio::task::JoinHandle<()>,
     ); 5],
     imports: Arc<source_acquisition::SourceAcquisitions>,
+    profile_sync: profile_sync::ProfileSync,
 }
 
 /// Which runtimes a start may choose between.
 #[derive(Clone, Copy)]
 enum Selection {
-    /// The shipped launchers: Rust only with both rebuild gates on.
+    /// The shipped launchers: Rust only with both rebuild gates on. Update
+    /// checks stay off and never read the update-check environment, the
+    /// runtime binds no explicit listener, and the local-desktop routes
+    /// (Bambu Connect handoff, slicer inbox) are mounted.
     Launcher,
-    /// `pp-server`: the launcher gates plus environment update checks and an
-    /// optional explicit listener.
+    /// The standalone `pp-server`, selected only by
+    /// [`CoreRuntime::start_for_server`]: the launcher gates, plus
+    /// `/settings/update-check` turned on. Its process environment then
+    /// configures the check: `PRINT_PARTNER_UPDATE_CHECK=0` turns it off,
+    /// `GITHUB_REPO`, `PRINT_PARTNER_LATEST_VERSION` and
+    /// `PRINT_PARTNER_UPDATE_CHECK_CACHE_HOURS` shape it. `Some` is the
+    /// explicit `PP_LISTEN_ADDR` listener; `None` keeps the loopback one.
+    /// Either way the server mounts no local-desktop routes, and sign-out
+    /// keeps it serving.
     Server(Option<std::net::SocketAddr>),
+}
+
+impl Selection {
+    /// The explicit listener; only the standalone server has one.
+    fn listen(self) -> Option<std::net::SocketAddr> {
+        match self {
+            Self::Launcher => None,
+            Self::Server(listen) => listen,
+        }
+    }
+
+    /// Only the standalone server checks for updates.
+    fn server_updates(self) -> bool {
+        matches!(self, Self::Server(_))
+    }
 }
 
 #[derive(Serialize, Debug)]
@@ -314,16 +344,16 @@ impl ShutdownReceipt {
 /// touches the folder (`first_run::admit_folder`). The marker decision runs
 /// next; release verification runs only on an accepted directory
 /// (`rust_startup::admit`).
-/// `server_updates` is set only for the headless `pp-server`: it checks for
-/// server updates, and sign-out keeps it serving. The desktop launcher does
+/// Only [`Selection::Server`], the headless `pp-server`, checks for server
+/// updates and keeps serving after sign-out. The desktop launcher does
 /// neither.
 #[cfg(feature = "desktop_rebuild")]
 async fn start_rust_resources(
     input: DesktopLaunch,
     desktop_rebuild: DesktopRebuild,
-    listen: Option<std::net::SocketAddr>,
-    server_updates: bool,
+    selection: Selection,
 ) -> Result<Resources> {
+    let (listen, server_updates) = (selection.listen(), selection.server_updates());
     fn prepare_data_dir(data_dir: &Path) -> Result<PathBuf> {
         let data_dir = pp_storage::lease::prepare_directory(data_dir)?;
         if let Some(released) =
@@ -405,7 +435,11 @@ async fn start_rust_resources(
         rebuild_api::desktop_policy(),
     )?
     .context("Rust kit bundle worker needs the rebuild setting")?;
-    let status_routes = printer_status::StatusRoutes::new(&writer, &origin, send_worker.waker())?;
+    let revocations = pp_api::printer_stream::SessionRevocations::default();
+    let status_routes = printer_status::StatusRoutes::new(&writer, &origin, send_worker.waker())?
+        .with_revocations(revocations.clone());
+    let lan_auth = network::StoredLanAuthReady::new(&writer)?;
+    let (profile_sync, profile_routes) = profile_sync::ProfileSync::start(&writer, &origin)?;
     let writer = Arc::new(std::sync::Mutex::new(writer));
     let (imports, upload_service, uploads) = start_imports(&writer, &origin).await?;
     // MCP is composed before the gateway starts the watchers; it reads them
@@ -416,12 +450,14 @@ async fn start_rust_resources(
         Arc::clone(&writer),
         &origin,
         community_manifests.as_deref(),
-        rebuild_api::RuntimeInputs::running(server_updates, listen.is_some(), &farm)?
+        rebuild_api::RuntimeInputs::running(selection, &farm)?
             .with_kit_wake(kit_bundle_worker.waker())
-            .with_source_uploads(upload_service),
+            .with_source_uploads(upload_service)
+            .with_revocations(revocations),
     )?
     .context("Rust product routes need the rebuild setting")?
-    .merge(uploads);
+    .merge(uploads)
+    .merge(profile_routes);
     let (status, receiver) = tokio::sync::watch::channel(RustStatus::Starting);
     let product = move |status: pp_gateway::MoonrakerStatus| {
         farm.bind(status.clone());
@@ -443,6 +479,8 @@ async fn start_rust_resources(
     let gateway = pp_gateway::Gateway::start_rust_only_with_network(
         listener, mode, served, product, receiver, hosts,
     )?;
+    // The LAN listener binds only once someone could sign in or pair.
+    gateway.set_lan_auth_ready(Arc::new(lan_auth));
     // The writer opened above and the gateway is serving.
     status.send_replace(RustStatus::Ready);
     let stop_sends = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -483,6 +521,7 @@ async fn start_rust_resources(
         status: Arc::new(status),
         workers: [sends, syncs, deductions, notification_handle, kit_bundles],
         imports,
+        profile_sync,
     })
 }
 
@@ -556,7 +595,7 @@ impl CoreRuntime {
         );
         #[cfg(not(feature = "desktop_rebuild"))]
         {
-            let _ = (input, selection);
+            let _ = (input, selection.listen(), selection.server_updates());
             unreachable!("DesktopRebuild::enabled requires the desktop_rebuild feature")
         }
         #[cfg(feature = "desktop_rebuild")]
@@ -572,11 +611,6 @@ impl CoreRuntime {
                     .map(use_lease)
             }
 
-            let listen = match selection {
-                Selection::Launcher => None,
-                Selection::Server(listen) => listen,
-            };
-            let server_updates = matches!(selection, Selection::Server(_));
             let (started, startup) = tokio::sync::oneshot::channel();
             let (stop, mut stopped) = tokio::sync::oneshot::channel();
             let (completed, completion) = tokio::sync::oneshot::channel();
@@ -594,20 +628,14 @@ impl CoreRuntime {
                         }
                     };
                     runtime.block_on(async move {
-                        let mut resources = match start_rust_resources(
-                            input,
-                            desktop_rebuild,
-                            listen,
-                            server_updates,
-                        )
-                        .await
-                        {
-                            Ok(resources) => resources,
-                            Err(error) => {
-                                let _ = started.send(Err(error));
-                                return;
-                            }
-                        };
+                        let mut resources =
+                            match start_rust_resources(input, desktop_rebuild, selection).await {
+                                Ok(resources) => resources,
+                                Err(error) => {
+                                    let _ = started.send(Err(error));
+                                    return;
+                                }
+                            };
                         let requested_by_gateway = resources.gateway.shutdown_requested();
                         let requested_by_adapter = requested_by_gateway.clone();
                         let (preferences, mut commands) = preferences::Client::channel();
@@ -628,6 +656,7 @@ impl CoreRuntime {
                                 requested_by_adapter,
                                 resources.origin_change.clone(),
                                 runtime_dir,
+                                resources.gateway.lan_control(),
                             ))
                         });
                         if started.send(public).is_ok() {
@@ -664,7 +693,7 @@ impl CoreRuntime {
                     });
                 })
                 .context("Core owner thread unavailable")?;
-            let (origin, handle, launch, shutdown_requested, origin_change, runtime_dir) =
+            let (origin, handle, launch, shutdown_requested, origin_change, runtime_dir, lan) =
                 startup.await.context("Core owner startup failed")??;
             Ok(Self {
                 desktop_rebuild,
@@ -678,6 +707,7 @@ impl CoreRuntime {
                 handle,
                 launch: Some(launch),
                 shutdown_requested,
+                lan,
             })
         }
     }
@@ -707,6 +737,11 @@ impl CoreRuntime {
         self.launch
             .take()
             .context("Launch target already transferred")
+    }
+    /// The runtime LAN listener. Desktop startup leaves it off; enabling and
+    /// disabling it never touches the loopback listener, sessions or workers.
+    pub fn lan_control(&self) -> pp_gateway::LanListenerControl {
+        self.lan.clone()
     }
     pub fn shutdown_requested(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
         let requested = self.shutdown_requested.clone();
@@ -746,8 +781,11 @@ async fn stop_rust(resources: Resources) -> ShutdownReceipt {
         writer,
         workers,
         imports,
+        profile_sync,
         ..
     } = resources;
+    // Profile sockets close and every profile watcher joins before the drain.
+    profile_sync.stop().await;
     // No new upload, sync, deduction, notification or kit-bundle job starts
     // from here; one in flight may finish below.
     let mut handles = Vec::with_capacity(5);

@@ -35,13 +35,22 @@ pub fn support_router(
     reads: ReadClient,
     settings: AppSettingsClient,
 ) -> Router {
-    let wait = config.wait;
-    let updates = Arc::new(crate::update_check::UpdateCheck::from_startup(
-        config.server_updates,
-    ));
-    let Some(gate) = Gate::new(config, reads) else {
+    let updates = crate::update_check::UpdateCheck::from_startup(config.server_updates);
+    let Some((gate, wait)) = Gate::with_wait(config, reads) else {
         return Router::new();
     };
+    gated_routes(gate, wait, settings, Arc::new(updates))
+}
+
+/// The support routes behind `gate`. Unmatched paths are not routed here:
+/// the product-wide `404` fallback lives on `pp-core`'s composed product
+/// router, outside this gate's admission, Origin and credential checks.
+fn gated_routes(
+    gate: Gate,
+    wait: Duration,
+    settings: AppSettingsClient,
+    updates: Arc<crate::update_check::UpdateCheck>,
+) -> Router {
     let routes = Router::new()
         .route("/settings/printer-plan-bindings", get(list).put(put))
         .route(
@@ -74,7 +83,6 @@ pub fn support_router(
         Router::new()
             .merge(routes.clone())
             .nest("/api/v1", routes)
-            .fallback(|| async { StatusCode::NOT_FOUND })
             .layer(DefaultBodyLimit::max(1024 * 1024)),
     )
     .merge(update_routes)
@@ -201,3 +209,6 @@ fn ok(body: Value) -> Response {
 fn internal() -> Response {
     failure(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
 }
+
+#[cfg(test)]
+mod tests;

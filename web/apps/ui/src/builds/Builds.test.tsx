@@ -1,4 +1,5 @@
 import type { Health, ProfileSummary } from "@print-partner/rust-client";
+import type { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -146,10 +147,130 @@ const workflow = (id: number) => ({
 
 type Handler = (path: string) => Response | Promise<Response>;
 
+type FetchMock = ReturnType<typeof vi.fn<(path: string) => Promise<Response>>> & {
+  settled: () => Promise<void>;
+};
+
 /** A fake core: /health with the Orders module as given, plus `handler` for the rest. */
-function core(handler: Handler, orders: "on" | "off" = "on") {
-  return vi.fn((path: string) =>
-    Promise.resolve(path === "/health" ? json(health(orders)) : handler(path)),
+function core(handler: Handler, orders: "on" | "off" = "on"): FetchMock {
+  const pending = new Set<Promise<unknown>>();
+  const fn = vi.fn((path: string) => {
+    const request = Promise.resolve(path === "/health" ? json(health(orders)) : handler(path));
+    const tracked = request.then(
+      () => undefined,
+      () => undefined,
+    );
+    pending.add(tracked);
+    void tracked.finally(() => pending.delete(tracked));
+    return request;
+  });
+  return Object.assign(fn, {
+    async settled() {
+      while (pending.size > 0) {
+        await Promise.all([...pending]);
+      }
+    },
+  });
+}
+
+const BUILDS_QUERIES = [
+  ["core", "health"],
+  ["core", "modules"],
+  ["core", "builds"],
+  ["core", "tasks"],
+] as const;
+
+function isQuerySettled(
+  queryClient: QueryClient,
+  key: readonly unknown[],
+  allowError: boolean,
+): boolean {
+  const state = queryClient.getQueryState(key);
+  if (!state || state.fetchStatus !== "idle") return false;
+  return state.status === "success" || (allowError && state.status === "error");
+}
+
+function findSettledQueryError(
+  queryClient: QueryClient,
+  keys: readonly (readonly unknown[])[],
+): Error | undefined {
+  for (const key of keys) {
+    const state = queryClient.getQueryState(key);
+    if (state?.status === "error" && state.fetchStatus === "idle") {
+      return state.error instanceof Error
+        ? state.error
+        : new Error(`Query ${JSON.stringify(key)} failed`);
+    }
+  }
+  return undefined;
+}
+
+async function waitForQueries(
+  queryClient: QueryClient,
+  keys: readonly (readonly unknown[])[],
+  fetchMock?: Partial<FetchMock>,
+  allowError = false,
+) {
+  const ready = () =>
+    queryClient.isFetching() === 0 &&
+    keys.every((key) => isQuerySettled(queryClient, key, allowError));
+
+  if (!ready()) {
+    await new Promise<void>((resolve, reject) => {
+      let unsubscribe = () => {};
+      const check = () => {
+        const error = allowError ? undefined : findSettledQueryError(queryClient, keys);
+        if (error) {
+          unsubscribe();
+          reject(error);
+          return;
+        }
+        if (ready()) {
+          unsubscribe();
+          resolve();
+        }
+      };
+      unsubscribe = queryClient.getQueryCache().subscribe(check);
+      check();
+    });
+  }
+  await fetchMock?.settled?.();
+}
+
+async function waitForBuildsLoaded(
+  queryClient: QueryClient,
+  fetchMock?: Partial<FetchMock>,
+  empty = false,
+) {
+  await waitForQueries(
+    queryClient,
+    empty ? [["core", "health"], ["core", "modules"], ["core", "builds"]] : BUILDS_QUERIES,
+    fetchMock,
+  );
+  await act(async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
+  const modules = queryClient.getQueryData<Health>(["core", "modules"]);
+  const ordersOn =
+    modules?.modules?.some((m) => m.module === "orders" && m.state === "on") ?? false;
+  await waitFor(
+    () => {
+      expect(document.querySelector('[data-status="online"]')).not.toBeNull();
+      if (empty) {
+        expect(
+          screen.getByText("No Builds yet. Press Create Build to start one from a Library Source."),
+        ).toBeTruthy();
+        return;
+      }
+      expect(screen.queryByText("Loading next actions.")).toBeNull();
+      const buildsTable = screen.getByRole("table", { name: "Builds" });
+      if (ordersOn) {
+        expect(within(buildsTable).getByRole("columnheader", { name: "Order" })).toBeTruthy();
+      } else {
+        expect(screen.getByText("The Orders module is off.")).toBeTruthy();
+      }
+    },
+    { timeout: 8_000 },
   );
 }
 
@@ -245,7 +366,9 @@ describe("UI7-03 and UI7-04 due dates and duplicate orders", () => {
 
   it("sorts by due date, earliest first and none last, and filters overdue and undated Builds", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 10, 15, 12) });
-    renderAt("/builds", core(dated));
+    const fetchMock = core(dated);
+    const { queryClient } = renderAt("/builds", fetchMock);
+    await waitForBuildsLoaded(queryClient, fetchMock);
     await screen.findByRole("link", { name: "Late" });
     expect(names()).toEqual([
       "Late but printed",
@@ -271,7 +394,9 @@ describe("UI7-03 and UI7-04 due dates and duplicate orders", () => {
       toFake: ["Date", "setInterval", "clearInterval"],
       now: new Date(2026, 10, 20, 23, 59),
     });
-    renderAt("/builds", core(dated));
+    const fetchMock = core(dated);
+    const { queryClient } = renderAt("/builds", fetchMock);
+    await waitForBuildsLoaded(queryClient, fetchMock);
     await screen.findByRole("link", { name: "Late" });
     const show = screen.getByRole("radiogroup", { name: "Show Builds" });
     expect(within(show).getByRole("radio", { name: "Overdue (1)" })).toBeTruthy();
@@ -280,7 +405,9 @@ describe("UI7-03 and UI7-04 due dates and duplicate orders", () => {
   });
 
   it("lists Builds that share an order number each on its own row, marked, not merged", async () => {
-    renderAt("/builds", core(dated));
+    const fetchMock = core(dated);
+    const { queryClient } = renderAt("/builds", fetchMock);
+    await waitForBuildsLoaded(queryClient, fetchMock);
     await screen.findByRole("link", { name: "Late" });
     const row = (name: string) => screen.getByRole("link", { name }).closest("tr")!;
     expect(within(row("Undated")).getByText("Duplicate order")).toBeTruthy();
@@ -298,7 +425,8 @@ describe("UI7-03 and UI7-04 due dates and duplicate orders", () => {
   it("resets an empty overdue filter without changing stored Builds", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date(2000, 0, 1, 12) });
     const fetchMock = core(dated);
-    renderAt("/builds", fetchMock);
+    const { queryClient } = renderAt("/builds", fetchMock);
+    await waitForBuildsLoaded(queryClient, fetchMock);
     await screen.findByRole("link", { name: "Late" });
     fireEvent.click(screen.getByRole("radio", { name: "Overdue (0)" }));
     expect(screen.getByText("No Builds match this filter.")).toBeTruthy();
@@ -322,7 +450,8 @@ describe("UI7-03 and UI7-04 due dates and duplicate orders", () => {
 describe("UI2-01 Builds list", () => {
   it("shows name, order, progress and next action from the Rust API, in the list's order", async () => {
     const fetchMock = core(plans);
-    renderAt("/builds", fetchMock);
+    const { queryClient } = renderAt("/builds", fetchMock);
+    await waitForBuildsLoaded(queryClient, fetchMock);
     await screen.findByRole("link", { name: "Synthetic Build 01" });
     await screen.findByRole("columnheader", { name: "Order" });
     await screen.findByText("Attach Sources");
@@ -352,10 +481,11 @@ describe("UI2-01 Builds list", () => {
   });
 
   it("says a Build missing from the feed has nothing open", async () => {
-    renderAt(
-      "/builds",
-      core((p) => (p === "/api/v2/tasks" ? json({ ...TASKS, unavailable: [] }) : plans(p))),
+    const fetchMock = core((p) =>
+      p === "/api/v2/tasks" ? json({ ...TASKS, unavailable: [] }) : plans(p),
     );
+    const { queryClient } = renderAt("/builds", fetchMock);
+    await waitForBuildsLoaded(queryClient, fetchMock);
     await screen.findByText("Attach Sources");
     const row = screen.getByRole("link", { name: "Synthetic Build 08" }).closest("tr")!;
     expect(row.lastElementChild?.textContent).toBe("Nothing open");
@@ -363,22 +493,24 @@ describe("UI2-01 Builds list", () => {
 
   it("keeps the Builds readable when next actions fail, and retries them", async () => {
     let tasksUp = false;
-    renderAt(
-      "/builds",
-      core((p) => (p === "/api/v2/tasks" && !tasksUp ? json({}, 503) : plans(p))),
-    );
+    const fetchMock = core((p) => (p === "/api/v2/tasks" && !tasksUp ? json({}, 503) : plans(p)));
+    const { queryClient } = renderAt("/builds", fetchMock);
+    await waitForQueries(queryClient, BUILDS_QUERIES, fetchMock, true);
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Could not load next actions.");
     expect(screen.getAllByText("Not loaded")).toHaveLength(3);
     expect(screen.getByRole("link", { name: "Synthetic Build 01" })).toBeTruthy();
     tasksUp = true;
     fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitForBuildsLoaded(queryClient, fetchMock);
     expect(await screen.findByText("Attach Sources")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("moves focus between Builds with Up, Down, Home and End", async () => {
-    renderAt("/builds", core(plans));
+    const fetchMock = core(plans);
+    const { queryClient } = renderAt("/builds", fetchMock);
+    await waitForBuildsLoaded(queryClient, fetchMock);
     const first = await screen.findByRole("link", { name: "Synthetic Build 01" });
     first.focus();
     const key = (k: string) => fireEvent.keyDown(document.activeElement!, { key: k });
@@ -395,7 +527,9 @@ describe("UI2-01 Builds list", () => {
   });
 
   it("keeps the focused Build focused when the list refreshes", async () => {
-    const { queryClient } = renderAt("/builds", core(plans));
+    const fetchMock = core(plans);
+    const { queryClient } = renderAt("/builds", fetchMock);
+    await waitForBuildsLoaded(queryClient, fetchMock);
     const link = await screen.findByRole("link", { name: "Synthetic Build 04" });
     link.focus();
     await act(() => queryClient.refetchQueries({ queryKey: ["core", "builds"] }));
@@ -404,10 +538,9 @@ describe("UI2-01 Builds list", () => {
 
   it("keeps the focused Build focused when a refresh fails", async () => {
     let fail = false;
-    const { queryClient } = renderAt(
-      "/builds",
-      core((p) => (fail ? json({}, 500) : plans(p))),
-    );
+    const fetchMock = core((p) => (fail ? json({}, 500) : plans(p)));
+    const { queryClient } = renderAt("/builds", fetchMock);
+    await waitForBuildsLoaded(queryClient, fetchMock);
     const link = await screen.findByRole("link", { name: "Synthetic Build 04" });
     link.focus();
     fail = true;
@@ -430,10 +563,9 @@ describe("UI2-03 Builds list states", () => {
   });
 
   it("empty says so and names Create Build", async () => {
-    renderAt(
-      "/builds",
-      core(() => json({ profiles: [] })),
-    );
+    const fetchMock = core(() => json({ profiles: [] }));
+    const { queryClient } = renderAt("/builds", fetchMock);
+    await waitForBuildsLoaded(queryClient, fetchMock, true);
     expect(
       await screen.findByText(
         "No Builds yet. Press Create Build to start one from a Library Source.",
@@ -459,10 +591,9 @@ describe("UI2-03 Builds list states", () => {
 
   it("error keeps the last-known Builds with their time", async () => {
     let fail = false;
-    const { queryClient } = renderAt(
-      "/builds",
-      core((p) => (fail ? json({}, 500) : plans(p))),
-    );
+    const fetchMock = core((p) => (fail ? json({}, 500) : plans(p)));
+    const { queryClient } = renderAt("/builds", fetchMock);
+    await waitForBuildsLoaded(queryClient, fetchMock);
     await screen.findByRole("link", { name: "Synthetic Build 01" });
     fail = true;
     await act(() => queryClient.refetchQueries({ queryKey: ["core", "builds"] }).catch(() => {}));
@@ -483,7 +614,9 @@ describe("UI2-03 Builds list states", () => {
   });
 
   it("Orders module off hides order numbers and says how to show them", async () => {
-    renderAt("/builds", core(plans, "off"));
+    const fetchMock = core(plans, "off");
+    const { queryClient } = renderAt("/builds", fetchMock);
+    await waitForBuildsLoaded(queryClient, fetchMock);
     await screen.findByText("The Orders module is off.");
     expect(
       screen.getByText(

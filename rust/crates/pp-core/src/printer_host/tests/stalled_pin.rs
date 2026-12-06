@@ -35,7 +35,11 @@ async fn ticket_t_23_a_stalled_pin_write_keeps_later_tests_off_first_use() {
             "host": "127.0.0.1", "port": port, "serial": SERIAL, "access_code": CODE,
         }}]),
     );
-    let hosts = StoredPrinterHosts::new(settings.clone(), HostReads::new().unwrap());
+    let hosts = StoredPrinterHosts::new(
+        settings.clone(),
+        HostReads::new().unwrap(),
+        CheckedHaTransport::new().unwrap(),
+    );
 
     // Test A read no pin, saw certificate X and queued its pin; the writer has
     // not answered, and A's request is gone.

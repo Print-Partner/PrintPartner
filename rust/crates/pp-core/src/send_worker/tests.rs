@@ -797,6 +797,83 @@ async fn ticket_t_26_a_host_that_is_not_read_is_refused_without_contacting_the_p
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn gre_1250_printer_upload_worker_refuses_bambu_before_artifact_read_or_broker_io() {
+    let (broker, _) = pp_testkit::bambu::idle_printer("synthetic-code", "FIXTURE01")
+        .await
+        .unwrap();
+    let farm = Farm::open("http://127.0.0.1:9", &[]);
+    let missing = farm
+        .exports()
+        .join("printer-uploads")
+        .join("missing")
+        .join("plate.gcode");
+    assert!(!missing.exists());
+    let database = farm.database();
+    for (key, value) in [
+        ("feature_toggles", json!({"farm": true, "bambu": true})),
+        (
+            "printer.fleet",
+            json!([{"id": "p-bambu", "name": "X1C", "integration_id": "bambu-1"}]),
+        ),
+        (
+            "integrations",
+            json!([{
+                "id": "bambu-1",
+                "name": "X1C host",
+                "type": "bambu",
+                "config": {
+                    "host": "127.0.0.1",
+                    "port": broker.addr.port(),
+                    "serial": "FIXTURE01",
+                    "access_code": "synthetic-code",
+                }
+            }]),
+        ),
+    ] {
+        database
+            .execute(
+                "INSERT OR REPLACE INTO app_settings(tenant_id,key,value) VALUES('default',?1,?2)",
+                rusqlite::params![key, value.to_string()],
+            )
+            .unwrap();
+    }
+    database
+        .execute(
+            "INSERT INTO printer_send_queue(tenant_id,position,id,filename,artifact_path,printer_id,profile_id,match,wait_for_idle,start,state,checkoff_units,upload_job_id,error,host_name,created_at,updated_at)
+             VALUES('default',0,'q-bambu','plate.gcode',?1,'p-bambu',7,'pinned',1,0,'queued',NULL,NULL,NULL,NULL,'2026-11-06T00:00:00.000Z','2026-11-06T00:00:00.000Z')",
+            rusqlite::params![missing.to_string_lossy()],
+        )
+        .unwrap();
+    assert!(matches!(farm.send("q-bambu"), Reply::Dispatched { .. }));
+    assert_eq!(
+        farm.worker().run_next().await.unwrap(),
+        Some(Sent::Failed("Upload is not supported for bambu".into()))
+    );
+    let (state, error, job, _) = farm.outcome("q-bambu");
+    assert_eq!(
+        (state.as_str(), error.as_deref(), job.as_str()),
+        ("error", Some("Upload is not supported for bambu"), "failed")
+    );
+    let effects: i64 = database
+        .query_row(
+            "SELECT coalesce(sum(json_array_length(document, '$.effects')), 0) FROM durable_jobs",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(effects, 0);
+    let reconciliations: i64 = database
+        .query_row(
+            "SELECT count(*) FROM durable_job_reconciliations",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(reconciliations, 0);
+    assert!(broker.log().is_empty(), "{:?}", broker.log());
+}
+
 #[test]
 fn ticket_t_26_receipt_ids_fit_128_bytes_on_a_character_boundary() {
     let name = format!("{}.gcode", "日".repeat(50));

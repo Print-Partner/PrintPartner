@@ -424,6 +424,23 @@ impl RebuildAuthClient {
         Ok(receiver)
     }
 
+    /// Whether a LAN peer could sign in or pair now; see
+    /// `Request::CheckLanAuthReady`. Blocks until storage answers.
+    pub fn lan_auth_ready(&self, wait: Duration) -> Result<bool> {
+        let reply = self.submit(
+            Request::CheckLanAuthReady,
+            Arc::new(AtomicBool::new(false)),
+            wait,
+        )?;
+        match reply
+            .recv()
+            .map_err(|_| anyhow!(AuthFailure::CommitUnknown))??
+        {
+            Outcome::LanAuthReady(ready) => Ok(ready),
+            _ => bail!("Unexpected authentication reply"),
+        }
+    }
+
     #[cfg(test)]
     fn submit_verified_login(
         &self,
@@ -637,13 +654,20 @@ fn prepare(
                 },
             ))
         }
-        Request::ResolveSession { token } => execute_outcome(
-            connection,
-            Command::ResolveSession(crypto::digest(token.expose())),
-            policy,
-            lifetimes,
-            admission,
-        ),
+        Request::ResolveSession { token } => {
+            let session = crypto::digest(token.expose());
+            let resolved = execute_outcome(
+                connection,
+                Command::ResolveSession(session.clone()),
+                policy,
+                lifetimes,
+                admission,
+            )?;
+            if matches!(resolved, Prepared::Complete(Outcome::User(Some(_)))) {
+                touch(connection, &session, admission)?;
+            }
+            Ok(resolved)
+        }
         Request::Logout { token } => execute_outcome(
             connection,
             Command::Logout(crypto::digest(token.expose())),
@@ -795,7 +819,40 @@ fn prepare(
             lifetimes,
             admission,
         ),
+        Request::CheckLanAuthReady => execute_outcome(
+            connection,
+            Command::LanAuthReady,
+            policy,
+            lifetimes,
+            admission,
+        ),
+        request @ (Request::CreatePairingCode { .. }
+        | Request::RedeemPairingCode { .. }
+        | Request::ListDevices { .. }
+        | Request::RevokeDevice { .. }) => execute_outcome(
+            connection,
+            Command::pairing(request)?,
+            policy,
+            lifetimes,
+            admission,
+        ),
     }
+}
+
+/// Records that a session was used, at most once a minute, for Settings ->
+/// Devices. Only the rebuild schema (56) has the column.
+fn touch(
+    connection: &mut Connection,
+    session: &str,
+    admission: crate::writer_admission::Deadline,
+) -> Result<()> {
+    let tx = crate::writer_admission::begin_immediate(connection, admission)?;
+    tx.execute(
+        "UPDATE sessions SET last_seen_at=?1 WHERE id=?2 AND (last_seen_at IS NULL OR last_seen_at<=?3)",
+        params![timestamp(0), session, timestamp(-60)],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn execute_outcome(

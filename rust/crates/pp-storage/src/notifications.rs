@@ -32,6 +32,7 @@ use crate::{
     auth::{AuthPolicy, Secret},
     printer_setup::integrations::shown_url,
     read_model::Credential,
+    secret_store::SecretStore,
     write::{authorize, runtime_installation},
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -227,6 +228,7 @@ impl From<rusqlite::Error> for NotificationStorageError {
 pub struct NotificationsClient {
     shared: Arc<Shared>,
     readers: SettingsClient,
+    secret_store: Arc<crate::secret_store::SecretStore>,
     policy: AuthPolicy,
 }
 
@@ -236,6 +238,7 @@ impl WriterOwner {
         Ok(NotificationsClient {
             shared: self.client.shared.clone(),
             readers: self.client(),
+            secret_store: self.client.shared.secret_store.clone(),
             policy,
         })
     }
@@ -296,9 +299,10 @@ impl NotificationsClient {
         w: Duration,
     ) -> Result<Vec<WebhookSummary>, NotificationStorageError> {
         let policy = self.policy;
+        let ss = Arc::clone(&self.secret_store);
         self.readers
             .read("notifications.list_webhooks", c, w, move |tx| {
-                load_webhooks(tx, authorize(tx, &cred, policy)?.id())
+                load_webhooks(tx, &ss, authorize(tx, &cred, policy)?.id())
             })?
     }
 
@@ -310,9 +314,10 @@ impl NotificationsClient {
         w: Duration,
     ) -> Result<WebhookSummary, NotificationStorageError> {
         let policy = self.policy;
+        let ss = Arc::clone(&self.secret_store);
         self.shared
             .write("notifications.create_webhook", c, w, move |tx, _| {
-                insert_webhook(tx, authorize(tx, &cred, policy)?.id(), new)
+                insert_webhook(tx, &ss, authorize(tx, &cred, policy)?.id(), new)
             })?
     }
 
@@ -324,6 +329,7 @@ impl NotificationsClient {
         w: Duration,
     ) -> Result<(), NotificationStorageError> {
         let policy = self.policy;
+        let ss = Arc::clone(&self.secret_store);
         self.shared
             .write("notifications.delete_webhook", c, w, move |tx, _| {
                 let tenant = authorize(tx, &cred, policy)?.id().to_owned();
@@ -334,6 +340,8 @@ impl NotificationsClient {
                 {
                     return Err(NotificationStorageError::WebhookNotFound);
                 }
+                ss.delete_webhook_secret(&tenant, &id)
+                    .map_err(WriterFailure::from)?;
                 Ok(())
             })?
     }
@@ -345,13 +353,10 @@ impl NotificationsClient {
         w: Duration,
     ) -> Result<Option<String>, NotificationStorageError> {
         let policy = self.policy;
+        let secret_store = self.secret_store.clone();
         self.readers
             .read("notifications.discord_url", c, w, move |tx| {
-                Ok(read_setting(
-                    tx,
-                    authorize(tx, &cred, policy)?.id(),
-                    DISCORD_URL_KEY,
-                )?)
+                read_discord_url(tx, &secret_store, authorize(tx, &cred, policy)?.id())
             })?
     }
 
@@ -376,11 +381,12 @@ impl NotificationsClient {
             ));
         }
         let policy = self.policy;
+        let ss = self.secret_store.clone();
         let res = self
             .shared
             .write("notifications.enqueue_event", c, w, move |tx, _| {
-                let tenant = authorize(tx, &cred, policy)?.id().to_owned();
-                enqueue_for_tenant(tx, &tenant, &event_key, &event_type, &payload_json)
+                let t = authorize(tx, &cred, policy)?.id().to_owned();
+                enqueue_in_tx(tx, &ss, &t, &event_key, &event_type, &payload_json)
             })?;
         if matches!(res, Ok(EnqueueResult::Enqueued { created }) if created > 0) {
             self.shared.notify_notification_wake();
@@ -433,9 +439,10 @@ impl NotificationsClient {
         w: Duration,
     ) -> Result<Option<ClaimedDelivery>, NotificationStorageError> {
         let policy = self.policy;
+        let secret_store = self.secret_store.clone();
         self.shared
             .write("notifications.claim_next", c, w, move |tx, _| {
-                claim_next_for_tenant(tx, runtime_installation(tx, policy)?.id())
+                claim_next_for_tenant(tx, &secret_store, runtime_installation(tx, policy)?.id())
             })?
     }
 
@@ -478,8 +485,23 @@ fn read_setting(tx: &Transaction<'_>, tenant: &str, key: &str) -> rusqlite::Resu
         .filter(|v| !v.is_empty()))
 }
 
+fn read_discord_url(
+    tx: &Transaction<'_>,
+    ss: &SecretStore,
+    tenant: &str,
+) -> Result<Option<String>, NotificationStorageError> {
+    if let Some(url) = ss
+        .get(tenant, DISCORD_URL_KEY)
+        .map_err(WriterFailure::from)?
+    {
+        return Ok(Some(url));
+    }
+    Ok(read_setting(tx, tenant, DISCORD_URL_KEY)?)
+}
+
 fn load_webhooks(
     tx: &Transaction<'_>,
+    ss: &SecretStore,
     tenant: &str,
 ) -> Result<Vec<WebhookSummary>, NotificationStorageError> {
     let mut stmt = tx.prepare("SELECT id,url,events_json,secret,enabled,created_at,updated_at FROM notification_webhooks WHERE tenant_id=?1 ORDER BY created_at ASC,id ASC")?;
@@ -490,12 +512,15 @@ fn load_webhooks(
         let raw_url: String = row.get("url")?;
         let events: Vec<String> = serde_json::from_str(&row.get::<_, String>("events_json")?)
             .map_err(|_| NotificationStorageError::StoredRowInvalid { id: id.clone() })?;
-        let secret: Option<String> = row.get("secret")?;
+        let leg: Option<String> = row.get("secret")?;
+        let resolved = ss
+            .read_webhook_secret(tenant, &id, leg.as_deref())
+            .map_err(WriterFailure::from)?;
         out.push(WebhookSummary {
             id,
             url: shown_url(&raw_url).unwrap_or_else(|| "[REDACTED]".to_owned()),
             events,
-            has_secret: secret.as_deref().is_some_and(|s| !s.is_empty()),
+            has_secret: resolved.as_deref().is_some_and(|s| !s.is_empty()),
             enabled: row.get::<_, i64>("enabled")? != 0,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
@@ -506,6 +531,7 @@ fn load_webhooks(
 
 fn insert_webhook(
     tx: &Transaction<'_>,
+    ss: &SecretStore,
     tenant: &str,
     new: NewWebhook,
 ) -> Result<WebhookSummary, NotificationStorageError> {
@@ -536,7 +562,11 @@ fn insert_webhook(
         .map(|s| s.expose().trim().to_owned())
         .filter(|s| !s.is_empty());
     tx.execute("INSERT INTO notification_webhooks(id,tenant_id,url,events_json,secret,enabled,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,1,?6,?6)",
-        params![id, tenant, url, events_json, secret, stamp])?;
+        params![id, tenant, url, events_json, None::<&str>, stamp])?;
+    if let Some(s) = secret.as_deref() {
+        ss.write_webhook_secret(tenant, &id, Some(s))
+            .map_err(WriterFailure::from)?;
+    }
     Ok(WebhookSummary {
         id,
         url: shown_url(&url).unwrap_or_else(|| "[REDACTED]".to_owned()),
@@ -548,8 +578,12 @@ fn insert_webhook(
     })
 }
 
-fn enqueue_for_tenant(
+/// Records one event's delivery intents inside the caller's transaction, with
+/// no network I/O. `enqueue_event` and a Checkoff verify both call it; the
+/// caller wakes the notification worker after its commit.
+pub(crate) fn enqueue_in_tx(
     tx: &Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
     tenant: &str,
     event_key: &str,
     event_type: &str,
@@ -560,7 +594,7 @@ fn enqueue_for_tenant(
     }
     let stamp = now(tx)?;
     let mut created = 0usize;
-    for (kind, target_id) in matching_targets(tx, tenant, event_type)? {
+    for (kind, target_id) in matching_targets(tx, secret_store, tenant, event_type)? {
         created += tx.execute(
             "INSERT OR IGNORE INTO notification_deliveries(tenant_id,event_key,event_type,target_kind,target_id,payload_json,state,attempts,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,'pending',0,?7,?7)",
             params![tenant, event_key, event_type, kind.as_str(), target_id, payload_json, stamp],
@@ -571,6 +605,7 @@ fn enqueue_for_tenant(
 
 fn matching_targets(
     tx: &Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
     tenant: &str,
     event_type: &str,
 ) -> Result<Vec<(TargetKind, String)>, NotificationStorageError> {
@@ -590,7 +625,7 @@ fn matching_targets(
             targets.push((TargetKind::Webhook, id));
         }
     }
-    if discord_matches(tx, tenant, event_type)? {
+    if discord_matches(tx, secret_store, tenant, event_type)? {
         targets.push((TargetKind::Discord, "default".to_owned()));
     }
     for (id, _) in ha_integrations(tx, tenant)? {
@@ -599,8 +634,13 @@ fn matching_targets(
     Ok(targets)
 }
 
-fn discord_matches(tx: &Transaction<'_>, tenant: &str, event_type: &str) -> rusqlite::Result<bool> {
-    if read_setting(tx, tenant, DISCORD_URL_KEY)?.is_none() {
+fn discord_matches(
+    tx: &Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
+    tenant: &str,
+    event_type: &str,
+) -> Result<bool, NotificationStorageError> {
+    if read_discord_url(tx, secret_store, tenant)?.is_none() {
         return Ok(false);
     }
     let on_update = read_setting(tx, tenant, DISCORD_ON_UPDATE_KEY)?.as_deref() != Some("0");
@@ -672,6 +712,7 @@ fn ha_integrations(
 
 fn claim_next_for_tenant(
     tx: &Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
     tenant: &str,
 ) -> Result<Option<ClaimedDelivery>, NotificationStorageError> {
     let settings = read_settings(tx, tenant)?;
@@ -692,7 +733,7 @@ fn claim_next_for_tenant(
         let kind = TargetKind::parse(&kind_raw)
             .ok_or_else(|| NotificationStorageError::StoredRowInvalid { id: id.to_string() })?;
         let stamp = now(tx)?;
-        let Some(target) = resolve_target(tx, tenant, kind, &target_id)? else {
+        let Some(target) = resolve_target(tx, secret_store, tenant, kind, &target_id)? else {
             tx.execute(
                 "UPDATE notification_deliveries SET state='failed', last_error='Target configuration missing or disabled', updated_at=?1 WHERE tenant_id=?2 AND id=?3 AND state='pending'",
                 params![stamp, tenant, id],
@@ -716,6 +757,7 @@ fn claim_next_for_tenant(
 
 fn resolve_target(
     tx: &Transaction<'_>,
+    ss: &SecretStore,
     tenant: &str,
     kind: TargetKind,
     target_id: &str,
@@ -726,16 +768,22 @@ fn resolve_target(
                 "SELECT url,secret,enabled FROM notification_webhooks WHERE tenant_id=?1 AND id=?2", params![tenant, target_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             ).optional()?;
-            Ok(row.and_then(|(url, secret, enabled)| {
-                (enabled != 0).then(|| ClaimedTarget::Webhook {
-                    url,
-                    secret: secret.filter(|s| !s.is_empty()).map(Secret::new),
-                })
-            }))
+            match row {
+                Some((url, leg, enabled)) if enabled != 0 => {
+                    let resolved = ss
+                        .read_webhook_secret(tenant, target_id, leg.as_deref())
+                        .map_err(WriterFailure::from)?;
+                    Ok(Some(ClaimedTarget::Webhook {
+                        url,
+                        secret: resolved.filter(|s| !s.is_empty()).map(Secret::new),
+                    }))
+                }
+                _ => Ok(None),
+            }
         }
-        TargetKind::Discord => Ok(
-            read_setting(tx, tenant, DISCORD_URL_KEY)?.map(|url| ClaimedTarget::Discord { url })
-        ),
+        TargetKind::Discord => {
+            Ok(read_discord_url(tx, ss, tenant)?.map(|url| ClaimedTarget::Discord { url }))
+        }
         TargetKind::HomeAssistant => Ok(ha_integrations(tx, tenant)?
             .into_iter()
             .find(|(id, _)| id == target_id)

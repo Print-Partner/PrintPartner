@@ -812,3 +812,266 @@ fn build_workflow_orders_clear_beds_confirm_and_match() {
     // A bed count above the awaiting results is not a valid fact.
     assert!(workflow::resolve(&facts(0, 1, 2, 0, 0)).is_err());
 }
+
+/// GRE-1367: the task feed's JSON bytes are pinned across open Builds with
+/// several accepted revisions, an empty Build, a foreign tenant's Build, a
+/// due date, an open draft and an unreadable Build. The golden strings were
+/// captured on main at 2ae54a5d, before the read path was reworked.
+mod task_feed_golden {
+    use pp_storage::{
+        Limits, WriterOwner,
+        auth::{self, Secret},
+        read_model::{
+            Credential,
+            build_workflow::{Outcome, PendingInputs, Request},
+        },
+        working_drafts::{
+            PositiveId,
+            observation::{
+                ArtifactRead, CheckoutManifestUse, DocumentRead, DraftReads, InventoryPath,
+                OwnedCatalogReadRequest, OwnedCheckoutReadRequest, OwnedStlReadRequest,
+                PreparationBudget, PreparationLimits, ReadResult, StlInventory, StlRootRead,
+            },
+            save::SaveCommand,
+        },
+    };
+    use rusqlite::Connection;
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+    use std::{
+        sync::{Arc, atomic::AtomicBool},
+        time::Duration,
+    };
+
+    use super::scratch;
+
+    const FILES: [&str; 4] = ["bracket.stl", "excluded.stl", "gear.stl", "new.stl"];
+
+    fn session() -> Credential {
+        Credential::Session(Secret::new("required-unit-fixture-secret".into()))
+    }
+
+    fn policy() -> auth::AuthPolicy {
+        auth::AuthPolicy {
+            registration: auth::RegistrationPolicy::Open,
+            session_tenant: auth::SessionTenantPolicy::AccountTenant,
+            first_user: auth::FirstUserTenant::NewUser,
+        }
+    }
+
+    struct Reads;
+    struct Root;
+    struct Inventory(Vec<InventoryPath>);
+
+    impl DraftReads for Reads {
+        fn resolve_stl_root(
+            &self,
+            _: &OwnedStlReadRequest,
+            budget: &mut PreparationBudget<'_>,
+        ) -> ReadResult<Box<dyn StlRootRead>> {
+            budget.check()?;
+            Ok(Box::new(Root))
+        }
+        fn read_checkout_manifest(
+            &self,
+            _: &OwnedCheckoutReadRequest,
+            _: CheckoutManifestUse,
+            budget: &mut PreparationBudget<'_>,
+        ) -> ReadResult<DocumentRead> {
+            budget.check()?;
+            Ok(DocumentRead::Missing)
+        }
+        fn read_catalog_document(
+            &self,
+            _: &OwnedCatalogReadRequest,
+            budget: &mut PreparationBudget<'_>,
+        ) -> ReadResult<DocumentRead> {
+            budget.check()?;
+            Ok(DocumentRead::Missing)
+        }
+    }
+
+    impl StlRootRead for Root {
+        fn logical_resolved_path(&self) -> Option<&str> {
+            Some("/logical/root")
+        }
+        fn scan_stls(
+            &mut self,
+            budget: &mut PreparationBudget<'_>,
+        ) -> ReadResult<Box<dyn StlInventory>> {
+            budget.check()?;
+            let entries = FILES
+                .iter()
+                .enumerate()
+                .map(|(traversal_ordinal, path)| {
+                    budget.entry(0, path.len())?;
+                    Ok(InventoryPath {
+                        physical_relative_path: (*path).into(),
+                        traversal_ordinal,
+                    })
+                })
+                .collect::<ReadResult<_>>()?;
+            Ok(Box::new(Inventory(entries)))
+        }
+    }
+
+    impl StlInventory for Inventory {
+        fn entries(&self) -> &[InventoryPath] {
+            &self.0
+        }
+        fn hash_tracked_winner(
+            &mut self,
+            index: usize,
+            budget: &mut PreparationBudget<'_>,
+        ) -> ReadResult<ArtifactRead> {
+            let bytes = self.0[index].physical_relative_path.as_bytes();
+            budget.artifact(bytes.len() as u64, bytes.len())?;
+            Ok(ArtifactRead {
+                byte_count: bytes.len() as u64,
+                byte_sha256: hex::encode(Sha256::digest(bytes)),
+            })
+        }
+    }
+
+    /// The required-units fixture after two Saves: Build 1 holds three accepted
+    /// revisions. Build 2 belongs to another tenant.
+    struct Fixture {
+        owner: Option<WriterOwner>,
+        root: scratch::Scratch,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let root = scratch::Scratch::new("pp-task-feed-golden-");
+            let repo = root.join("repos/1/revisions/fixture");
+            std::fs::create_dir_all(&repo).unwrap();
+            std::fs::write(
+                root.join("print-partner.db"),
+                include_bytes!("fixtures/required-units/unchanged.db"),
+            )
+            .unwrap();
+            for file in FILES {
+                std::fs::write(repo.join(file), file).unwrap();
+            }
+            let f = Self {
+                owner: Some(WriterOwner::open(&root, Limits::default()).unwrap().0),
+                root,
+            };
+            f.sql("UPDATE plan_drafts SET state='abandoned',lifecycle_version=lifecycle_version+1 WHERE id=2");
+            let mut base = json!({"revision_id":1,"plan_version":1});
+            for (version, quantity) in [(2, 4), (3, 2)] {
+                let request = json!({"expected_base":base,"expected_draft":null,"remap_checkoff_links":true,
+                    "decisions":[{"kind":"set_quantity_override","target":{"part_key":"bracket.stl",
+                    "relative_path":"bracket.stl","source_layer":"base:Fixture Source"},"value":quantity}]});
+                let outcome = f
+                    .owner()
+                    .working_drafts_with_observations(
+                        policy(),
+                        Arc::new(Reads),
+                        PreparationLimits::default(),
+                    )
+                    .unwrap()
+                    .save(
+                        SaveCommand::new(
+                            session(),
+                            PositiveId::new(1).unwrap(),
+                            serde_json::from_value(request).unwrap(),
+                            format!("save-{version}"),
+                        )
+                        .unwrap(),
+                        Arc::new(AtomicBool::new(false)),
+                        Duration::from_secs(5),
+                    )
+                    .unwrap();
+                let body: Value =
+                    serde_json::from_slice(&outcome.into_json_body().unwrap().into_bytes())
+                        .unwrap();
+                assert_eq!(body["kind"], "saved", "{body}");
+                assert_eq!(body["receipt"]["plan_version"], version);
+                base = json!({"revision_id":body["receipt"]["revision_id"],"plan_version":version});
+            }
+            f.sql(
+                "INSERT INTO build_profiles (id,tenant_id,name) VALUES (3,'default','Empty order');
+                 INSERT INTO build_profiles (id,tenant_id,name,archived_at) VALUES (4,'default','Archived order','2026-11-01T00:00:00.000Z');
+                 INSERT INTO build_profiles (id,tenant_id,name,accepted_plan_version) VALUES (5,'default','Dirty order',2);
+                 INSERT INTO build_profile_details (profile_id,tenant_id,customer,due_date,updated_at) VALUES
+                   (1,'default',NULL,'2026-12-31','2026-11-07T00:00:00.000Z'),(3,'default',NULL,'2026-12-24','2026-11-07T00:00:00.000Z');",
+            );
+            f
+        }
+
+        fn owner(&self) -> &WriterOwner {
+            self.owner.as_ref().unwrap()
+        }
+
+        fn sql(&self, sql: &str) {
+            let db = Connection::open(self.root.join("print-partner.db")).unwrap();
+            db.busy_timeout(Duration::from_secs(3)).unwrap();
+            db.execute_batch(sql)
+                .unwrap_or_else(|error| panic!("{sql}: {error}"));
+        }
+
+        /// The feed's JSON bytes, without the disk notice, which depends on the
+        /// host's free space.
+        fn feed(&self) -> String {
+            let outcome = self
+                .owner()
+                .build_workflow(policy(), Arc::new(PendingInputs))
+                .unwrap()
+                .read(
+                    session(),
+                    Request::Tasks,
+                    Arc::new(AtomicBool::new(false)),
+                    Duration::from_secs(5),
+                )
+                .unwrap();
+            let Outcome::Tasks(mut feed) = outcome else {
+                panic!("{outcome:?}")
+            };
+            feed.disk_notice = None;
+            serde_json::to_string(&feed).unwrap()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            self.owner
+                .take()
+                .map(WriterOwner::shutdown)
+                .transpose()
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn task_feed_golden_bytes_over_several_revisions() {
+        let f = Fixture::new();
+        let feed = f.feed();
+        assert_eq!(feed, HEALTHY);
+    }
+
+    #[test]
+    fn task_feed_golden_bytes_with_an_unreadable_build() {
+        let f = Fixture::new();
+        // Corrupt Build 1's history past its immutability triggers, as
+        // build_workflow_task_feed_reports_an_unreadable_build does.
+        let db = Connection::open(f.root.join("print-partner.db")).unwrap();
+        let drops: String = db
+            .query_row(
+                "SELECT group_concat('DROP TRIGGER \"' || name || '\";', '') FROM sqlite_master WHERE type='trigger' AND tbl_name='plan_revisions'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        drop(db);
+        f.sql(&drops);
+        f.sql(
+            "UPDATE plan_revisions SET parent_revision_id=id WHERE profile_id=1 AND revision_number=1",
+        );
+        let feed = f.feed();
+        assert_eq!(feed, UNREADABLE);
+    }
+
+    const HEALTHY: &str = r#"{"tasks":[{"plan_id":5,"build_name":"Dirty order","due_date":null,"attention":true,"rank_reason":"Needs attention now.","next_action":{"kind":"review_plan_status","stage_id":"plan","label":"Review Plan status","reason":"This Build's Accepted Plan cannot be read. Restart PrintPartner so it can repair the Plan data.","target":{"plan_id":5,"tab":"plan","draft_id":null},"item_count":null,"draft_id":null,"issue_count":null,"unit_count":null}},{"plan_id":3,"build_name":"Empty order","due_date":"2026-12-24","attention":false,"rank_reason":"Due 2026-12-24.","next_action":{"kind":"attach_sources","stage_id":"sources","label":"Attach Sources","reason":"This Build has no Sources yet.","target":{"plan_id":3,"tab":"sources","draft_id":null},"item_count":null,"draft_id":null,"issue_count":null,"unit_count":null}},{"plan_id":1,"build_name":"Fixture Build","due_date":"2026-12-31","attention":false,"rank_reason":"Due 2026-12-31.","next_action":{"kind":"check_off_manually","stage_id":"checkoff","label":"Check off printed units","reason":"No printer is linked to this Build. Check off the 4 remaining required units by hand as they finish.","target":{"plan_id":1,"tab":"checkoff","draft_id":null},"item_count":null,"draft_id":null,"issue_count":null,"unit_count":4}}],"unavailable":[]}"#;
+    const UNREADABLE: &str = r#"{"tasks":[{"plan_id":5,"build_name":"Dirty order","due_date":null,"attention":true,"rank_reason":"Needs attention now.","next_action":{"kind":"review_plan_status","stage_id":"plan","label":"Review Plan status","reason":"This Build's Accepted Plan cannot be read. Restart PrintPartner so it can repair the Plan data.","target":{"plan_id":5,"tab":"plan","draft_id":null},"item_count":null,"draft_id":null,"issue_count":null,"unit_count":null}},{"plan_id":3,"build_name":"Empty order","due_date":"2026-12-24","attention":false,"rank_reason":"Due 2026-12-24.","next_action":{"kind":"attach_sources","stage_id":"sources","label":"Attach Sources","reason":"This Build has no Sources yet.","target":{"plan_id":3,"tab":"sources","draft_id":null},"item_count":null,"draft_id":null,"issue_count":null,"unit_count":null}}],"unavailable":[{"plan_id":1,"build_name":"Fixture Build","reason":"Accepted Plan history header is corrupt"}]}"#;
+}

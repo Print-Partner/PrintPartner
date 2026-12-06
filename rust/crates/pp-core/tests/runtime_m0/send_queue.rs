@@ -34,6 +34,9 @@ mod transition;
 #[path = "send_import_transition.rs"]
 mod import_transition;
 
+#[path = "send_bambu_refusal.rs"]
+mod bambu_refusal;
+
 #[tokio::test]
 async fn send_queue_rust_only_runtime_sends_once_and_never_resends_an_unknown_outcome() {
     let data = super::temporary("send-queue");

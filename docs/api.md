@@ -423,13 +423,25 @@ cargo nextest run --locked --manifest-path rust/Cargo.toml \
 
 ```text
 GET  /api/v2/slicer-instances
+GET  /api/v2/slicer-instances/discovery
 POST /api/v2/plans/:id/exports/slicer-handoff
 ```
 
 These routes require a signed-in session on the Rust-only loopback desktop.
 They are not mounted in Node, on the headless server, or on a shared listener.
+Unauthenticated callers receive `401`, while API-key callers and requests
+carrying shared-listener network admission receive `403`.
 The picker returns `instances` (each with `id`, `name` and `available`) and
 `default_instance_id` (null when the configured default is unavailable).
+
+`GET /api/v2/slicer-instances/discovery` answers with `Cache-Control: no-store`
+and `{"slicers": [...]}` for the allowlisted `orca` and `bambu` kinds without
+executing any slicer binary or exposing raw executable command lines. Each entry
+carries `kind` and `state` (`"installed"`, `"absent"`, `"unsupported"`, or
+`"invalid_bundle"`), optional `version` and `config_dir` when `"installed"`, and
+optional `problem` (`"metadata"`, `"executable"`, or `"version"`) when
+`"invalid_bundle"`. On non-macOS hosts, live desktop discovery reports
+`"unsupported"` without guessing paths.
 Configure them locally in `<data>/slicer-handoff/instances.json`, for example:
 
 ```json
@@ -533,6 +545,26 @@ bounds the size. The routes are absent when the flag is off. See
 request body and answers a `restore_id` and the confirmation text.
 `POST /api/v2/installation/restore` with that id and the exact text replaces
 the database and files. See [Stage and restore routes](storage.md#stage-and-restore-routes).
+
+### First-run status (Rust-only)
+
+```text
+GET /api/v2/first-run
+```
+
+Served only by the Rust core when `desktop_rebuild` is compiled and
+`PP_DESKTOP_REBUILD` is `1` or `true`, behind a session cookie or API key
+(`401` without a valid credential, `403` on an invalid Host or Origin,
+`Cache-Control: private, no-store`).
+
+Returns `FirstRunStatus`: `data_state` (`"fresh"` when `import-report.json` is
+absent, `"imported"` when a valid completed `import-report.json` is present),
+`import_summary` (`null` when `"fresh"`, or the 14 path-free counts and schema
+fields from [Node import](node-import.md#first-run-status) when `"imported"`),
+`sharing_off`, and `explicit_listener`. An incomplete, malformed, oversized
+(over 256 KiB), non-regular (directory or symlink), or unreadable
+`import-report.json` answers `500` with code `first_run_unavailable` and leaks
+no filesystem path.
 
 ## Background jobs
 

@@ -87,13 +87,14 @@ cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-desktop \
   --features desktop_rebuild -E 'test(bambu_) | test(bambu_connect::)'
 ```
 
-## Profile sync compatibility (GRE-2037)
+## Profile sync (GRE-437)
 
-Under `GRE-1115`, the legacy Node profile-sync worker and `/ws/profile-sync`
-stream are being retired. With a disposable Orca configuration root, the
-`profile_sync_transition` test verifies that the Rust-only launcher refuses
-`/ws/profile-sync` and `/profile-library` with `404` and neither imports
-synthetic profiles nor modifies the input files, including across restart.
+Rust-only mode serves `/profile-library` and `/ws/profile-sync` and runs the
+profile sync manager ([GRE-437 profile sync](gre-437-profile-sync.md)). With
+a disposable Orca configuration root, the `profile_sync_transition` test
+checks the library shape, live stream events, reconnect, refusals,
+slicer-instance reconfiguration and synced and starter profiles across a
+restart.
 
 With the measured desktop release assets built:
 
@@ -167,8 +168,10 @@ Only the server entry point allows environment-driven update checks. By coordina
   with an id a Moonraker row already has, is not watched.
   `GET`/`HEAD /api/v1/integrations/{id}/status` is the `pp-api`
   `printer_status` route. It authenticates like every Rust route, then answers
-  the cached `PrinterHostStatus`; it never polls a printer on demand. An
-  id that is not a watched Moonraker or PrusaLink host answers 404
+  the cached `PrinterHostStatus`; it never polls a printer on demand, except
+  a Home Assistant integration, which no watcher takes and which is read once
+  per request ([Home Assistant](printer-host-reads.md#home-assistant-gre-435)).
+  Any other id that is not a watched Moonraker or PrusaLink host answers 404
   `Integration not found`; nothing goes to Node.
   An HTTPS host reports `offline` with `HTTPS printer monitoring is not
   available yet` until GRE-359, and a Moonraker host that redirects reports
@@ -534,6 +537,29 @@ Supplementary Unicode wildcard parity and lone surrogate patterns remain in
 [GRE-641](https://linear.app/greetz/issue/GRE-641/align-builder-path-globs-with-node-utf-16-wildcard-semantics).
 The current regex API matches UTF-8 input. That follow-up enables the maintained
 UTF-16 matcher through Cargo configuration outside this helper slice.
+
+#### Known difference: Unicode 18 glob case mappings
+
+Under [parity scope](development/definition-of-done.md#parity-scope),
+`BuilderGlob` keeps Rust `std` Unicode case folding (`str::to_lowercase` and
+`char::to_uppercase`) with no runtime override table, while Node's pinned case
+fixture (`rust/crates/pp-storage/tests/fixtures/manifest-case-node.jsonl`)
+reflects ICU 78.3 (Unicode 17.0). Once Rust updates `std` to Unicode 18.0
+(`char::UNICODE_VERSION >= (18, 0, 0)`), the 22 scalar ranges newly assigned in
+Unicode 18.0 (`U+0558`, `U+058B..=U+058C`, `U+05C8..=U+05C9`, `U+0B53..=U+0B54`,
+`U+1ADE..=U+1ADF`, `U+1AEC..=U+1AF0`, `U+208F`, `U+209D..=U+209F`, `U+A7DD`,
+`U+A7E2`, `U+AB6C..=U+AB6D`, `U+107BB..=U+107BF`, `U+10EC9..=U+10ECF`,
+`U+10EF0..=U+10EF9`, `U+11DF0`, `U+1D127..=U+1D128`, `U+1D25B..=U+1D25C`,
+`U+1D6A6`, `U+1DF1F..=U+1DF24`, `U+1DF2B..=U+1DF7F`, `U+1DF90..=U+1DF96`, and
+`U+1DFCD..=U+1DFFF`, 199 scalars total; GRE-1936) are unassigned in Node's
+Unicode 17.0 tables — notably `U+A7DD`, `U+A7E2`, `U+AB6C`, and `U+AB6D` for `/i`
+and `toLowerCase`. In
+`rust/crates/pp-storage/src/working_drafts/manifest_glob_tests.rs`,
+`builder_glob_case_mappings_match_node_tables` sweeps all `u16` `/i` units and
+`char` `toLowerCase` scalars against the Node fixture, asserts those 22 ranges
+have no entry in Node's table, and permits mismatches only for scalars in those
+ranges when `char::UNICODE_VERSION >= (18, 0, 0)` and Node leaves the scalar
+absent (zero exemptions on Rust 1.99 / Unicode 17.0).
 
 Run the helper tests through the same imports D10b uses:
 

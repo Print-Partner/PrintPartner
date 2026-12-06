@@ -1,5 +1,6 @@
 import type { Health } from "@print-partner/rust-client";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
@@ -75,6 +76,7 @@ function core({
     if (path === "/health") return json(HEALTH);
     if (path === "/api/v2/printers") return json({ printers: [] });
     if (path === "/api/v2/integrations") return list();
+    if (path === "/settings/devices") return json({ total: 0, devices: [] });
     if (path === "/api/v1/integrations/b1/tls-pin") return pin();
     if (path === "/api/v1/integrations/b1/tls-pin/reset" && init?.method === "POST") return reset();
     return problem(404, `unexpected ${path}`);
@@ -473,5 +475,92 @@ describe("SET-05 Integrations section states", () => {
     fireEvent.click(reset);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(fake.resets()).toHaveLength(0);
+  });
+});
+
+describe("missing restored credentials (GRE-2168)", () => {
+  it("surfaces missing-credential cues across all restored kinds, passes axe-core, and shows no secret values", async () => {
+    const restored = [
+      view("m1", "moonraker", "Voron", { base_url: "http://192.168.1.5:7125/" }),
+      view("p1", "prusalink", "MK4", { base_url: "http://192.168.1.6/", username: "maker" }),
+      view("s1", "spoolman", "Spools", { base_url: "http://192.168.1.7:7912/" }),
+      view("b1", "bambu", "X1C"),
+      view("h1", "home_assistant", "Home Assistant"),
+      view("a1", "ai_assistant", "AI assistant"),
+      view("ss1", "slicer_sidecar", "Slicer"),
+    ];
+    renderSettings(core({ list: () => json({ integrations: restored }), pin: () => json({ pinned: false }) }).fetchMock);
+    const region = await section();
+    await within(region).findByText("Voron", { selector: "dt" });
+
+    const note = within(region).getByRole("note");
+    expect(note.className).toContain("pp-banner");
+    expect(note.getAttribute("data-kind")).toBe("attention");
+    expect(note.textContent).toContain("Whole-installation backups exclude saved keys, passwords, and webhooks");
+
+    const cue = (name: string) => row(name).querySelector('[data-credential-status="missing"]');
+    expect(cue("Voron")?.textContent).toBe("No API key saved — edit in Printers to re-enter if required after restore.");
+    expect(within(row("MK4")).getByText("User maker")).toBeTruthy();
+    expect(cue("MK4")?.textContent).toBe("Password not saved — edit in Printers to re-enter if restored from a backup.");
+    expect(cue("Spools")?.textContent).toBe("No API key saved — edit to re-enter if required after restore.");
+    for (const kept of ["X1C", "Home Assistant", "AI assistant", "Slicer"]) {
+      expect(cue(kept)?.textContent).toBe("Credentials not saved on this host — re-enter if restored from a backup.");
+    }
+    expect(document.body.textContent).not.toContain(SECRET);
+    expect(document.body.textContent).not.toContain("secret");
+
+    const results = await axe.run(region, {
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"] },
+      rules: { "color-contrast": { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it("clears the missing-credential cue and banner after saving a Spoolman API key", async () => {
+    let stored = view("s1", "spoolman", "Spools", { base_url: SPOOLMAN_URL });
+    renderSettings(core({
+      list: () => json({ integrations: [stored] }),
+      other: (path, init) => {
+        if (path !== `${SPOOLMAN_PATH}/s1` || init?.method !== "PATCH") return;
+        const patch = JSON.parse(String(init.body)) as { api_key?: string };
+        stored = { ...stored, has_api_key: Boolean(patch.api_key), revision: "v2" };
+        return json(stored);
+      },
+    }).fetchMock);
+
+    const region = await section();
+    await within(region).findByText("Spools", { selector: "dt" });
+    expect(within(region).getByRole("note")).toBeTruthy();
+    expect(row("Spools").querySelector('[data-credential-status="missing"]')?.textContent).toBe(
+      "No API key saved — edit to re-enter if required after restore.",
+    );
+
+    const dialog = await editSpoolman("Spools");
+    const hint = dialog.querySelector('[data-credential-status="missing"]');
+    expect(hint?.textContent).toBe("No API key is saved. Enter one here if required after a backup restore.");
+    fill(dialog, /API key/, SECRET);
+    saveSpoolman(dialog);
+
+    await screen.findByText("Saved Spools.");
+    expect(within(row("Spools")).getByText("API key saved")).toBeTruthy();
+    expect(row("Spools").querySelector('[data-credential-status="missing"]')).toBeNull();
+    expect(within(region).queryByRole("note")).toBeNull();
+    expect(document.body.textContent).not.toContain(SECRET);
+  });
+
+  it("shows no missing-credential cue or notice when integrations have saved credentials", async () => {
+    const saved = [
+      view("m1", "moonraker", "Voron", { base_url: "http://192.168.1.5:7125/", has_api_key: true }),
+      view("p1", "prusalink", "MK4", { base_url: "http://192.168.1.6/", username: "maker", has_password: true }),
+      view("s1", "spoolman", "Spools", { base_url: "http://192.168.1.7:7912/", has_api_key: true }),
+      view("a1", "ai_assistant", "AI assistant", { has_api_key: true }),
+    ];
+    renderSettings(core({ list: () => json({ integrations: saved }) }).fetchMock);
+    const region = await section();
+    await within(region).findByText("Voron", { selector: "dt" });
+    expect(within(region).queryByRole("note")).toBeNull();
+    expect(region.querySelectorAll('[data-credential-status="missing"]')).toHaveLength(0);
+    expect(within(row("Voron")).getByText("API key saved")).toBeTruthy();
+    expect(within(row("MK4")).getByText("User maker, Password saved")).toBeTruthy();
   });
 });

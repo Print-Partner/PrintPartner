@@ -2514,7 +2514,20 @@ fn build_historical_database(
 
 fn upload_columns() -> Vec<(&'static str, &'static str, &'static str)> {
     #[cfg(feature = "desktop_rebuild")]
-    return crate::uploads::added_columns().unwrap();
+    return crate::uploads::added_columns()
+        .unwrap()
+        .into_iter()
+        .chain(
+            include_str!("auth/sessions56.sql")
+                .lines()
+                .filter_map(|line| line.strip_prefix("ALTER TABLE sessions ADD COLUMN "))
+                .map(|definition| {
+                    let definition = definition.trim_end_matches(';');
+                    let column = definition.split_whitespace().next().unwrap();
+                    ("sessions", column, definition)
+                }),
+        )
+        .collect();
     #[cfg(not(feature = "desktop_rebuild"))]
     Vec::new()
 }
@@ -3153,6 +3166,9 @@ fn omit_source_schema(graph: &mut SchemaGraph) {
                     || name == "sqlite_autoindex_kit_catalogs_1"
                     || name == "path_hints"
                     || name == "sqlite_autoindex_path_hints_1"
+                    || name.starts_with("pairing_")
+                    || name == "sqlite_autoindex_pairing_codes_1"
+                    || name == "sessions_device_created"
                     || name == "spoolman_deductions"
                     || name == "spoolman_deductions_burst"
                     || name == "spoolman_deductions_link"

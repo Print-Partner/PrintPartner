@@ -87,13 +87,14 @@ cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-desktop \
   --features desktop_rebuild -E 'test(bambu_) | test(bambu_connect::)'
 ```
 
-## Profile sync compatibility (GRE-2037)
+## Profile sync (GRE-437)
 
-Under `GRE-1115`, the legacy Node profile-sync worker and `/ws/profile-sync`
-stream are being retired. With a disposable Orca configuration root, the
-`profile_sync_transition` test verifies that the Rust-only launcher refuses
-`/ws/profile-sync` and `/profile-library` with `404` and neither imports
-synthetic profiles nor modifies the input files, including across restart.
+Rust-only mode serves `/profile-library` and `/ws/profile-sync` and runs the
+profile sync manager ([GRE-437 profile sync](gre-437-profile-sync.md)). With
+a disposable Orca configuration root, the `profile_sync_transition` test
+checks the library shape, live stream events, reconnect, refusals,
+slicer-instance reconfiguration and synced and starter profiles across a
+restart.
 
 With the measured desktop release assets built:
 

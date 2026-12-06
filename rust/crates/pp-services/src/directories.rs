@@ -552,7 +552,7 @@ impl DirectoryEvent {
 
 type SnapshotKey = (u64, Option<SystemTime>, Vec<u8>, bool);
 type SnapshotMap = BTreeMap<PathBuf, (ProfileSlicer, ProfileKind, SnapshotKey)>;
-type StopSignal = Arc<(Mutex<bool>, Condvar)>;
+pub(crate) type StopSignal = Arc<(Mutex<bool>, Condvar)>;
 
 struct WatcherState {
     generation: u64,
@@ -663,11 +663,25 @@ impl Drop for ProfileDirectoryWatcher {
 }
 
 fn stop_and_join(state: &mut WatcherState) {
-    *lock_unpoison(&state.stop_signal.0) = true;
-    state.stop_signal.1.notify_all();
     if let Some(handle) = state.worker.take() {
-        let _ = handle.join();
+        stop_generation(&state.stop_signal, handle);
     }
+}
+
+/// Stops one polling generation and waits for its thread.
+pub(crate) fn stop_generation(signal: &StopSignal, worker: JoinHandle<()>) {
+    *lock_unpoison(&signal.0) = true;
+    signal.1.notify_all();
+    let _ = worker.join();
+}
+
+/// Every profile under `roots` now, as the events a first scan emits
+/// (generation 0).
+pub(crate) fn rescan(roots: &[WatchRoot]) -> Vec<DirectoryEvent> {
+    let (tx, rx) = mpsc::channel();
+    diff_and_emit(0, roots, &SnapshotMap::new(), &scan_snapshot(roots), &tx);
+    drop(tx);
+    rx.into_iter().collect()
 }
 
 fn wait_poll(stop: &StopSignal, poll: Duration) -> bool {
@@ -679,7 +693,7 @@ fn wait_poll(stop: &StopSignal, poll: Duration) -> bool {
         }
 }
 
-fn start_generation(
+pub(crate) fn start_generation(
     gid: u64,
     roots: &[WatchRoot],
     cfg: &DirectoryWatcherConfig,

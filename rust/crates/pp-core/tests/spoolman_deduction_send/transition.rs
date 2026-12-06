@@ -296,8 +296,12 @@ impl Launcher {
             let (status, reply) = self.call(Method::POST, &path, Some(single.clone())).await;
             assert_eq!(
                 status,
-                StatusCode::CONFLICT,
-                "{path}: expected mounted route conflict on verified link, got {status}: {reply}"
+                StatusCode::BAD_REQUEST,
+                "{path}: expected mounted route validation on confirmed unit, got {status}: {reply}"
+            );
+            assert_eq!(
+                reply["detail"],
+                "All decisions must target pending units on this link"
             );
         }
         self.unmounted(&format!("/api/v1{BATCH}"), burst("transition-legacy"))

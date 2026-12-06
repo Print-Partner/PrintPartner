@@ -48,6 +48,7 @@ type FetchMock = ReturnType<
 const EMPTY_SECTIONS: Record<string, unknown> = {
   "/api/v2/printers": { printers: [] },
   "/api/v2/integrations": { integrations: [] },
+  "/settings/devices": { total: 0, devices: [] },
 };
 function core(
   answer: (path: string, init?: RequestInit) => Response | Promise<Response>,
@@ -80,6 +81,7 @@ const SETTINGS_QUERIES = [
   ["core", "modules"],
   ["core", "printers"],
   ["core", "integrations"],
+  ["core", "devices"],
 ] as const;
 
 function isQuerySettled(
@@ -196,9 +198,9 @@ describe("SET-01 Module state and off reasons come from Rust", () => {
     ).toBeTruthy();
     expect(within(modules).getAllByRole("button")).toHaveLength(5);
     expect(screen.getByRole("button", { name: "Turn Bambu on" }).getAttribute("aria-disabled")).toBe("true");
-    // Only the core's /health and the Printers and Integrations sections' lists are read.
+    // Only the core's /health and the Printers, Integrations and devices lists are read.
     expect(new Set(fetchMock.mock.calls.map(([path]) => path))).toEqual(
-      new Set(["/health", "/api/v2/printers", "/api/v2/integrations"]),
+      new Set(["/health", "/api/v2/printers", "/api/v2/integrations", "/settings/devices"]),
     );
   });
 
@@ -216,8 +218,7 @@ describe("SET-01 Module state and off reasons come from Rust", () => {
       ["Backups", "#backups"],
     ]);
     const sharing = screen.getByRole("region", { name: "Sharing and devices" });
-    expect(within(sharing).getByText("This screen cannot show sharing status or paired devices yet.")).toBeTruthy();
-    expect(within(sharing).queryByRole("button")).toBeNull();
+    expect(within(sharing).getByRole("button", { name: "Pair a device" })).toBeTruthy();
     const backups = screen.getByRole("region", { name: "Backups" });
     expect(within(backups).queryByText("Not available yet.")).toBeNull();
     expect(within(backups).getByRole("button", { name: "Create backup" })).toBeTruthy();
@@ -541,6 +542,7 @@ describe("missing restored credentials on /settings (GRE-2168)", () => {
           revision: "rev-1",
         }],
       },
+      "/settings/devices": { total: 0, devices: [] },
     });
 
     const { queryClient } = renderSettings(fetchMock);

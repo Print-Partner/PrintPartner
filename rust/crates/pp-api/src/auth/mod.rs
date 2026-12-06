@@ -2,6 +2,7 @@
 pub(crate) mod contract;
 mod http;
 mod mail;
+mod pairing;
 mod provider;
 mod wire;
 pub use http::{AuthBackend, AuthHttpConfig, CookieTransport, auth_router};

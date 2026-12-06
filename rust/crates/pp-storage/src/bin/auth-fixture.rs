@@ -111,6 +111,10 @@ fn output(outcome: Outcome) -> Value {
         Outcome::KeyResolved { principal, commit } => {
             json!({"principal":principal,"commit":commit})
         }
+        // The Node parity fixture never issues pairing requests.
+        Outcome::PairingCode { .. } | Outcome::Redeemed(_) | Outcome::Devices(_) => {
+            json!({"unsupported":true})
+        }
     }
 }
 fn main() -> Result<()> {

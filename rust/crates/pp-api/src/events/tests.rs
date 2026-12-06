@@ -34,7 +34,7 @@ impl Fixture {
         let db = Connection::open(root.join("print-partner.db")).unwrap();
         let session = hex::encode(Sha256::digest(SECRET));
         db.execute_batch(&format!(
-            "INSERT INTO users(id,display_name,is_admin,created_at) VALUES('default','Events',1,'0'); INSERT INTO sessions VALUES('{session}','default','2099-01-01T00:00:00.000Z','email')"
+            "INSERT INTO users(id,display_name,is_admin,created_at) VALUES('default','Events',1,'0'); INSERT INTO sessions(id,user_id,expires_at,provider) VALUES('{session}','default','2099-01-01T00:00:00.000Z','email')"
         ))
         .unwrap();
         // Accepted sockets inherit this fixed send buffer. An explicit size
@@ -478,3 +478,5 @@ fn rand_id() -> u128 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     u128::from(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
+
+mod ticket_t_18;

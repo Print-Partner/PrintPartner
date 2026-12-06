@@ -67,5 +67,9 @@ name = "historical_formats"
 required-features = ["desktop_rebuild"]
 
 [[test]]
+name = "secret_store_migration"
+required-features = ["desktop_rebuild"]
+
+[[test]]
 name = "backup_secret_scrubbing_restore"
 required-features = ["desktop_rebuild"]

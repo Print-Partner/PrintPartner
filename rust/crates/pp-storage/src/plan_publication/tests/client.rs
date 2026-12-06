@@ -34,6 +34,9 @@ fn client(capacity: usize) -> PublicationClient {
             restoration: crate::restore::activation::Context::for_test(),
             deduction_wake: Mutex::new(None),
             notification_wake: Mutex::new(None),
+            secret_store: Arc::new(crate::secret_store::SecretStore::open(
+                std::path::Path::new(""),
+            )),
         }),
         policy: policy(),
     }

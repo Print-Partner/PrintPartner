@@ -154,12 +154,43 @@ const DISCORD_KEYS: [&str; 4] = [
     DISCORD_AUTO_SYNC_UPDATES_KEY,
 ];
 
-fn discord(tx: &Transaction<'_>, tenant: &str) -> Result<Outcome> {
+fn discord(
+    tx: &Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
+    tenant: &str,
+) -> Result<Outcome> {
     let mut values = [None, None, None, None];
-    for (value, key) in values.iter_mut().zip(DISCORD_KEYS) {
+    values[0] = read_secret_or_legacy(tx, secret_store, tenant, DISCORD_KEYS[0])?;
+    for (value, key) in values[1..].iter_mut().zip(&DISCORD_KEYS[1..]) {
         *value = read(tx, tenant, key)?;
     }
     Ok(Outcome::DiscordNotify(values))
+}
+
+fn read_secret_or_legacy(
+    tx: &Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<String>> {
+    if let Some(value) = secret_store.get(tenant, key)? {
+        return Ok(Some(value));
+    }
+    read(tx, tenant, key)
+}
+
+fn write_secret(
+    tx: &Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
+    tenant: &str,
+    key: &str,
+    value: &str,
+) -> Result<()> {
+    tx.execute(
+        "DELETE FROM app_settings WHERE tenant_id=?1 AND key=?2",
+        params![tenant, key],
+    )?;
+    secret_store.set(tenant, key, value)
 }
 
 #[derive(Clone)]
@@ -261,6 +292,7 @@ impl AppSettingsClient {
 
 pub(super) fn execute(
     connection: &mut Connection,
+    secret_store: &Arc<crate::secret_store::SecretStore>,
     command: Command,
     admission: crate::writer_admission::Deadline,
 ) -> Result<Outcome> {
@@ -274,18 +306,30 @@ pub(super) fn execute(
     };
     let tenant = crate::read_model::read_tenant(&tx, &command.credential, command.policy)?;
     let outcome = match command.request {
-        Request::Read(Key::DiscordNotify) => discord(&tx, &tenant)?,
+        Request::Read(Key::GithubPat) => Outcome::Value(read_secret_or_legacy(
+            &tx,
+            secret_store,
+            &tenant,
+            Key::GithubPat.name(),
+        )?),
+        Request::Read(Key::DiscordNotify) => discord(&tx, secret_store, &tenant)?,
         Request::Read(Key::SourceUpdateCheck) => read_source_update_check(&tx, &tenant)?,
         Request::Read(key) => Outcome::Value(read(&tx, &tenant, key.name())?),
         Request::Bindings(change) => bindings(&tx, &tenant, change)?,
-        Request::Write(Write::GithubPat(token)) => store(&tx, &tenant, Key::GithubPat, &token)?,
+        Request::Write(Write::GithubPat(token)) => {
+            write_secret(&tx, secret_store, &tenant, Key::GithubPat.name(), &token)?;
+            Outcome::Written
+        }
         Request::Write(Write::DiscordNotify(values)) => {
-            for (value, key) in values.iter().zip(DISCORD_KEYS) {
+            if let Some(url) = &values[0] {
+                write_secret(&tx, secret_store, &tenant, DISCORD_KEYS[0], url)?;
+            }
+            for (value, key) in values[1..].iter().zip(&DISCORD_KEYS[1..]) {
                 if let Some(value) = value {
                     store_named(&tx, &tenant, key, value)?;
                 }
             }
-            discord(&tx, &tenant)?
+            discord(&tx, secret_store, &tenant)?
         }
         Request::Write(Write::DateFormat(format)) => store(&tx, &tenant, Key::DateFormat, &format)?,
         Request::Write(Write::BuildTracking(on)) => {

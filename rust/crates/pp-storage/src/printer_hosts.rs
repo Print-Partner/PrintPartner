@@ -380,6 +380,46 @@ pub fn integration_config(
         .map(|item| item["config"].clone()))
 }
 
+/// An integration row with its token hydrated (GRE-435). Not `Debug`: its
+/// config holds the token and the webhook id.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HomeAssistantIntegration {
+    pub id: String,
+    pub kind: String,
+    pub name: Option<String>,
+    /// False only when `config.enabled` is exactly `false`.
+    pub enabled: bool,
+    pub config: Value,
+}
+
+/// The default tenant's integration `id` as the Home Assistant adapter reads
+/// it, or `None` when no stored row has that id.
+pub fn home_assistant(
+    client: &SettingsClient,
+    wait: Duration,
+    id: &str,
+) -> Result<Option<HomeAssistantIntegration>> {
+    let mut items = setting(client, wait, INTEGRATIONS_KEY)?;
+    client
+        .secret_store()
+        .hydrate_integration_item(TENANT, id, &mut items)?;
+    let Some(item) = items.as_array().and_then(|items| {
+        items
+            .iter()
+            .find(|item| item.is_object() && item["id"].as_str() == Some(id))
+    }) else {
+        return Ok(None);
+    };
+    let config = item["config"].clone();
+    Ok(Some(HomeAssistantIntegration {
+        id: id.to_owned(),
+        kind: item["type"].as_str().unwrap_or_default().to_owned(),
+        name: item["name"].as_str().map(str::to_owned),
+        enabled: config.get("enabled") != Some(&Value::Bool(false)),
+        config,
+    }))
+}
+
 /// How Node's printer upload labels a send: the fleet printer's `name` and
 /// its linked integration's `name`, each `None` when missing or not a string.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

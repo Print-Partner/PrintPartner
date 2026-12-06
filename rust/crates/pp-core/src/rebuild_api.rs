@@ -205,7 +205,11 @@ fn checkoff_routes(
     settings: SettingsClient,
 ) -> Result<Router> {
     let snapshots = settings.print_file_snapshots();
-    let hosts = crate::printer_host::StoredPrinterHosts::new(settings, HostReads::new()?);
+    let hosts = crate::printer_host::StoredPrinterHosts::new(
+        settings,
+        HostReads::new()?,
+        crate::printer_host::home_assistant::CheckedHaTransport::new()?,
+    );
     let files = file_assignments_router(config.clone(), client.clone(), snapshots, Arc::new(hosts));
     Ok(checkoff_router(config, client).merge(files))
 }
@@ -1248,6 +1252,7 @@ mod tests {
         let hosts = crate::printer_host::StoredPrinterHosts::new(
             settings.clone(),
             HostReads::new().unwrap(),
+            crate::printer_host::home_assistant::CheckedHaTransport::new().unwrap(),
         );
         let snapshots = settings.print_file_snapshots();
         let sends = pp_api::send_queue::send_queue_router(

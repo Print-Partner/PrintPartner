@@ -5,7 +5,10 @@
 //! observers write: `measured_grams` records the filament a finished print
 //! measured, and `checkoff_reconcile` moves a send's `watching` Checkoff link
 //! on when its print finishes, fails or is cancelled.
-use crate::{printer_host::StoredPrinterHosts, send_worker::QueueTargets};
+use crate::{
+    printer_host::{StoredPrinterHosts, home_assistant},
+    send_worker::QueueTargets,
+};
 use anyhow::{Context, Result};
 use axum::Router;
 use pp_api::{
@@ -130,16 +133,24 @@ fn watched_hosts(hosts: printer_hosts::WatchedHosts) -> Vec<MoonrakerHost> {
     watched
 }
 
-struct WatchedStatus(MoonrakerStatus);
+/// Watched statuses, and Home Assistant rows read on demand (GRE-435).
+#[derive(Clone)]
+pub(crate) struct WatchedStatus {
+    pub(crate) watchers: MoonrakerStatus,
+    pub(crate) settings: SettingsClient,
+    pub(crate) ha: home_assistant::CheckedHaTransport,
+}
 
 impl PrinterStatusPort for WatchedStatus {
     fn lookup(&self, id: String) -> Pin<Box<dyn Future<Output = StatusLookup> + Send>> {
-        let status = self.0.clone();
+        let this = self.clone();
         Box::pin(async move {
-            match status.lookup(&id).await {
+            match this.watchers.lookup(&id).await {
                 pp_gateway::StatusLookup::Status(status) => serde_json::to_value(status)
                     .map_or(StatusLookup::Unavailable, StatusLookup::Status),
-                pp_gateway::StatusLookup::NotWatched => StatusLookup::NotWatched,
+                pp_gateway::StatusLookup::NotWatched => {
+                    home_assistant::lookup(&this.settings, &this.ha, id).await
+                }
                 pp_gateway::StatusLookup::Unavailable => StatusLookup::Unavailable,
             }
         })
@@ -324,6 +335,7 @@ pub struct StatusRoutes {
     stream_config: AcceptedHttpConfig,
     settings: SettingsClient,
     reads: HostReads,
+    ha: home_assistant::CheckedHaTransport,
     send_config: AcceptedHttpConfig,
     send_queue: SendQueueClient,
     grams: pp_storage::print_grams::PrintGramsClient,
@@ -345,6 +357,7 @@ impl StatusRoutes {
             stream_config: AcceptedHttpConfig::from_startup(origin, tenant, Some("1"))?,
             settings: owner.client(),
             reads: HostReads::new()?,
+            ha: home_assistant::CheckedHaTransport::new()?,
             send_config: AcceptedHttpConfig::from_startup(origin, tenant, Some("1"))?,
             send_queue: owner.send_queue(policy)?,
             grams: owner.print_grams(tenant),
@@ -370,7 +383,7 @@ impl StatusRoutes {
         status.spawn_observer(move |observations, cancelled| {
             crate::checkoff_reconcile::run(checkoff, observations, cancelled)
         });
-        let hosts = StoredPrinterHosts::new(settings.clone(), self.reads);
+        let hosts = StoredPrinterHosts::new(settings.clone(), self.reads, self.ha.clone());
         let snapshots = settings.print_file_snapshots();
         let targets = QueueTargets {
             settings: settings.clone(),
@@ -378,13 +391,18 @@ impl StatusRoutes {
             status: status.clone(),
             wake: self.wake,
         };
+        let on_demand = WatchedStatus {
+            watchers: status.clone(),
+            settings: settings.clone(),
+            ha: self.ha,
+        };
         status.spawn_observer(move |observations, cancelled| {
             produce(settings, producer, observations, cancelled)
         });
         printer_status_router(
             self.config.clone(),
             self.client.clone(),
-            Arc::new(WatchedStatus(status.clone())),
+            Arc::new(on_demand),
         )
         .merge(printer_host_router(
             self.config,

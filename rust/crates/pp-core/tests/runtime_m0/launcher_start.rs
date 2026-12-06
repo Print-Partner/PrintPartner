@@ -280,8 +280,9 @@ async fn assert_legacy_navigation(origin: &str, desktop: &str) {
         .send()
         .await
         .unwrap();
-    // This is not a legacy SPA path: the unchanged API admission rejects it.
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    // This is not a legacy SPA path, and no product route serves it: the
+    // product-wide fallback answers 404 outside every gate (GRE-1419).
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 /// A measured replacement `index.html` over 1 MiB refuses the Rust-only

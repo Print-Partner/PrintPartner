@@ -296,13 +296,14 @@ pub(crate) struct RuntimeInputs {
 }
 
 impl RuntimeInputs {
-    /// A running runtime's inputs: its server options, and the watchers'
-    /// slot the gateway binds when it starts them.
+    /// A running runtime's inputs: the server options `selection` turns on,
+    /// and the watchers' slot the gateway binds when it starts them.
     pub(crate) fn running(
-        update_checks: bool,
-        explicit_listener: bool,
+        selection: crate::Selection,
         farm: &crate::printer_status::LateFarm,
     ) -> Result<Self> {
+        let (update_checks, explicit_listener) =
+            (selection.server_updates(), selection.listen().is_some());
         Ok(Self {
             server: ServerOptions {
                 update_checks,
@@ -897,7 +898,18 @@ pub(crate) fn product_router_with_updates(
         runtime,
     )?;
     Ok(reads.zip(drafts).zip(jobs).map(|((reads, drafts), jobs)| {
-        http_metrics.observe(reads.merge(drafts).merge(jobs).merge(backups))
+        // The one product-wide fallback (GRE-1419). It sits outside every
+        // family's gate, so an unmatched path answers 404 without taking an
+        // admission permit or checking Origin or credentials. Setting it
+        // here also replaces whichever gated default fallback the merges
+        // above happened to keep.
+        http_metrics.observe(
+            reads
+                .merge(drafts)
+                .merge(jobs)
+                .merge(backups)
+                .fallback(|| async { axum::http::StatusCode::NOT_FOUND }),
+        )
     }))
 }
 
@@ -1991,6 +2003,218 @@ mod tests {
             assert!(!text.contains('/') && !text.contains('\\'), "{text}");
             let body: Value = serde_json::from_str(&text).unwrap();
             assert_eq!(body["code"], "first_run_unavailable");
+        }
+
+        server.stop().await.unwrap();
+        let owner = Arc::into_inner(owner).expect("server dropped");
+        owner.into_inner().unwrap().shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn selection_launcher_keeps_update_checks_off_and_server_turns_them_on() {
+        let farm = crate::printer_status::LateFarm::default();
+        let launcher = RuntimeInputs::running(crate::Selection::Launcher, &farm).unwrap();
+        assert!(!launcher.server.update_checks);
+        assert!(!launcher.server.explicit_listener);
+        assert!(launcher.local_desktop);
+        for listen in [None, Some("0.0.0.0:4173".parse().unwrap())] {
+            let server = RuntimeInputs::running(crate::Selection::Server(listen), &farm).unwrap();
+            assert!(server.server.update_checks, "{listen:?}");
+            assert_eq!(server.server.explicit_listener, listen.is_some());
+            assert!(!server.local_desktop, "{listen:?}");
+        }
+    }
+
+    /// The launcher's product routes answer update checks as off, with no
+    /// outbound request, whatever the process environment says.
+    #[tokio::test]
+    async fn selection_launcher_product_router_answers_update_check_off() {
+        let (owner, directory, listener, origin) = bound().await;
+        let owner = Arc::new(Mutex::new(owner));
+        let farm = crate::printer_status::LateFarm::default();
+        let router = product_router_with_updates(
+            DesktopRebuild::from_value(Some("1")),
+            Arc::clone(&owner),
+            &origin,
+            None,
+            RuntimeInputs::running(crate::Selection::Launcher, &farm).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        let mut server = serve(listener, router);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let cookie = session(&client, &origin, "launcher-updates@example.com").await;
+        for path in [
+            "/settings/update-check?refresh=1",
+            "/api/v1/settings/update-check?refresh=1",
+        ] {
+            let response = client
+                .get(format!("{origin}{path}"))
+                .header("Origin", &origin)
+                .header("Cookie", &cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200, "{path}");
+            let body: Value = response.json().await.unwrap();
+            assert_eq!(body["enabled"], false, "{path}");
+            assert!(body["checked_at"].is_null(), "{path}");
+            assert!(body["latest_version"].is_null(), "{path}");
+        }
+        server.stop().await.unwrap();
+        let owner = Arc::into_inner(owner).expect("server dropped");
+        owner.into_inner().unwrap().shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// GRE-1419: the composed product router has one fallback, outside every
+    /// gate. Unmatched paths answer a bare 404 with no credential, without
+    /// Origin on an unsafe method, or with a foreign Origin; registered
+    /// routes keep their own credential, Origin and problem contracts.
+    #[tokio::test]
+    async fn product_router_fallback_answers_unmatched_paths_outside_every_gate() {
+        let (owner, directory, listener, origin) = bound().await;
+        let owner = Arc::new(Mutex::new(owner));
+        let router = product_router_with_updates(
+            DesktopRebuild::from_value(Some("1")),
+            Arc::clone(&owner),
+            &origin,
+            None,
+            RuntimeInputs::detached(),
+        )
+        .unwrap()
+        .unwrap();
+        let mut server = serve(listener, router);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let foreign = "http://attacker.example";
+        let send = |method: reqwest::Method, path: &str, origin_header: Option<&str>| {
+            let request = client.request(method, format!("{origin}{path}"));
+            match origin_header {
+                Some(value) => request.header("Origin", value),
+                None => request,
+            }
+        };
+        let unmatched = [
+            (reqwest::Method::GET, "/no-such-route", None),
+            (
+                reqwest::Method::GET,
+                "/api/v1/no-such-route",
+                Some(origin.as_str()),
+            ),
+            (reqwest::Method::POST, "/settings/no-such-route", None),
+            (
+                reqwest::Method::POST,
+                "/api/v2/no-such-route",
+                Some(foreign),
+            ),
+            (
+                reqwest::Method::DELETE,
+                "/help/workflow/extra",
+                Some(foreign),
+            ),
+            (
+                reqwest::Method::PUT,
+                "/api/v1/settings/update-check/extra",
+                None,
+            ),
+        ];
+        for (method, path, origin_header) in unmatched.clone() {
+            let response = send(method.clone(), path, origin_header)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 404, "{method} {path}");
+            assert!(
+                response.headers().get("content-type").is_none(),
+                "{method} {path}"
+            );
+            assert!(
+                response.bytes().await.unwrap().is_empty(),
+                "{method} {path}"
+            );
+        }
+
+        let registered = [
+            (
+                reqwest::Method::GET,
+                "/help/workflow",
+                Some(origin.as_str()),
+                401,
+            ),
+            (
+                reqwest::Method::GET,
+                "/settings/update-check",
+                Some(origin.as_str()),
+                401,
+            ),
+            (
+                reqwest::Method::GET,
+                "/settings/printer-plan-bindings",
+                Some(foreign),
+                403,
+            ),
+            (
+                reqwest::Method::GET,
+                "/filaments/custom",
+                Some(origin.as_str()),
+                401,
+            ),
+            (
+                reqwest::Method::GET,
+                "/api/v2/plans",
+                Some(origin.as_str()),
+                401,
+            ),
+        ];
+        for (method, path, origin_header, expected) in registered {
+            let response = send(method.clone(), path, origin_header)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{method} {path}");
+            assert_eq!(
+                response.headers()["content-type"],
+                "application/problem+json",
+                "{method} {path}"
+            );
+        }
+
+        let cookie = session(&client, &origin, "fallback@example.com").await;
+        for (method, path, origin_header) in unmatched {
+            let response = send(method.clone(), path, origin_header)
+                .header("Cookie", &cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 404, "{method} {path}");
+        }
+        for (method, path, origin_header, expected) in [
+            (
+                reqwest::Method::PUT,
+                "/settings/printer-plan-bindings",
+                None,
+                403,
+            ),
+            (
+                reqwest::Method::GET,
+                "/help/workflow",
+                Some(origin.as_str()),
+                200,
+            ),
+            (
+                reqwest::Method::GET,
+                "/settings/update-check",
+                Some(origin.as_str()),
+                200,
+            ),
+        ] {
+            let response = send(method.clone(), path, origin_header)
+                .header("Cookie", &cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{method} {path}");
         }
 
         server.stop().await.unwrap();

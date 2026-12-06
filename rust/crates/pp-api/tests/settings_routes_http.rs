@@ -349,6 +349,14 @@ async fn settings_support_bindings_and_documents_survive_restart() {
         "/api/v1/help/workflow",
         "/settings/update-check",
         "/settings/printer-plan-bindings",
+    ] {
+        let anonymous = server
+            .send(&json!({"method":"GET", "path":path}), &[])
+            .await;
+        assert_eq!(anonymous.status, 401, "{path}");
+    }
+    // GRE-1419: unmatched paths no longer pass through the settings gate.
+    for path in [
         "/api/v1/plans.json",
         "/api/v1/openapi.json/x",
         "/api/x.json",
@@ -356,7 +364,8 @@ async fn settings_support_bindings_and_documents_survive_restart() {
         let anonymous = server
             .send(&json!({"method":"GET", "path":path}), &[])
             .await;
-        assert_eq!(anonymous.status, 401, "{path}");
+        assert_eq!(anonymous.status, 404, "{path}");
+        assert!(anonymous.body.is_empty(), "{path}");
     }
     for method in ["PUT", "DELETE"] {
         let path = if method == "PUT" {

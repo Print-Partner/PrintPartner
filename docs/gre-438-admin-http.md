@@ -507,6 +507,15 @@ at `/` and `/api/v1`.
   version override and cache environment variables, matching Node desktop.
   Only `pp-server`/Docker opts into Node server environment settings. Disabled
   desktop checks have no HTTP client and make no outbound request.
+  `CoreRuntime::start_for_launcher` selects `Selection::Launcher` and
+  `start_for_server` selects `Selection::Server`; `RuntimeInputs::running`
+  derives update checks, the explicit listener and the local-desktop routes
+  from that one value. `pp-core`'s
+  `selection_launcher_keeps_update_checks_off_and_server_turns_them_on` and
+  `selection_launcher_product_router_answers_update_check_off` cover the
+  mapping, and `pp-server`'s `slice0_mount_server_binary_serves_rust_routes`
+  shows the started binary answers `enabled: true` from its environment. That
+  test pins `PRINT_PARTNER_LATEST_VERSION`, so it sends no outbound request.
 - `GET /settings/update-check` on the server follows Node's enabled flag, version override,
   release response cap (1 MiB), version comparison, cache interval and
   `refresh=1`. Upstream failures return no latest release and expose no
@@ -514,8 +523,12 @@ at `/` and `/api/v1`.
   Redirects are deliberately disabled by coordinator decision, unlike Node's
   default fetch behavior. A renamed or transferred `GITHUB_REPO` can therefore
   yield no latest release; configure its current canonical name. Fetches run
-  outside the cache lock and auth admission permit. Tests use a loopback fake,
-  never GitHub.
+  outside the cache lock and the auth admission permit: the route's
+  authentication-only gate drops its permit before the handler runs. Tests use
+  a loopback fake, never GitHub.
+  `settings_support_update_check_fetch_holds_no_admission_permit` holds a fetch
+  open at the fake while 64 other requests take all 64 of the gate's slots;
+  the 65th answers `503`.
 - `GET`/`PUT /settings/printer-plan-bindings` and
   `DELETE /settings/printer-plan-bindings/{integration_id}` read or update
   `printer.plan_bindings`. Credential proof and each read-modify-write run
@@ -527,6 +540,18 @@ at `/` and `/api/v1`.
   That document and `/api/v2/openapi.json` stay public without session or
   API-key authentication. Help and settings remain authenticated. Sharing
   defaults and MCP authentication stay unchanged.
+- Unmatched paths do not reach this gate. The one product-wide `404` fallback
+  lives on `pp-core`'s composed product router in
+  `rebuild_api::product_router_with_updates`, outside every family's gate
+  (GRE-1419). An unmatched path answers a bare `404` without taking an
+  admission permit and without Origin or credential checks, even when all 64
+  slots are held or the request is an unsafe method with a foreign or missing
+  `Origin`. Registered routes keep their own `401`, `403` and `503` problem
+  responses. `pp-api`'s
+  `settings_support_unmatched_paths_skip_the_full_gate_and_origin_check` and
+  `pp-core`'s `product_router_fallback_answers_unmatched_paths_outside_every_gate`
+  cover this. Before GRE-1419 the fallback sat inside the settings gate, so an
+  unmatched path anywhere in the product answered `401` or `503`.
 
 The OpenAPI document contains route and schema shapes only: no credentials,
 user data, data-directory paths or hostnames. A test checks string values for

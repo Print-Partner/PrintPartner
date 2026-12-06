@@ -229,23 +229,52 @@ fn source_repo_key(raw: &str) -> Option<String> {
             .unwrap_or_else(|| t.trim_end_matches('/').to_lowercase()),
     )
 }
+/// The repository a Source names and, for GitHub, the ref it syncs. Two
+/// Sources may share a repository when they pin different refs (GRE-480).
+struct GitPin {
+    repo: String,
+    git_ref: Option<String>,
+}
+impl GitPin {
+    fn of(url: &str, branch: Option<&str>, tag: Option<&str>) -> Option<Self> {
+        Some(Self {
+            repo: source_repo_key(url)?,
+            git_ref: effective_git_ref(url, branch, tag),
+        })
+    }
+}
+/// The ref `plan_github_sync` reads: a non-blank tag wins, then the branch
+/// (or a `/tree/<ref>` URL), then `main`. `None` for a non-GitHub URL.
+fn effective_git_ref(url: &str, branch: Option<&str>, tag: Option<&str>) -> Option<String> {
+    pp_services::sync::parse_github_url(url)?;
+    let tag = tag.map(js_trim).filter(|t| !t.is_empty());
+    tag.map(str::to_owned)
+        .or_else(|| pp_services::sync::github_ref_name(url, branch).filter(|r| !r.is_empty()))
+}
 fn existing_source_for<'a>(
     sources: &'a [SourceSummary],
     name: Option<&str>,
-    url: Option<&str>,
+    pin: Option<&GitPin>,
     exclude: Option<i64>,
 ) -> Option<&'a SourceSummary> {
     let wn = name
         .filter(|n| !js_trim(n).is_empty())
         .map(|n| fold_sep(n, false));
-    let wr = url.and_then(source_repo_key);
     sources.iter().find(|s| {
         Some(s.id) != exclude
             && (wn.as_ref().is_some_and(|w| fold_sep(&s.name, false) == *w)
-                || wr
-                    .as_ref()
-                    .is_some_and(|w| source_repo_key(&s.url).as_deref() == Some(w.as_str())))
+                || pin.is_some_and(|w| {
+                    GitPin::of(&s.url, Some(&s.branch), s.tag.as_deref())
+                        .is_some_and(|x| x.repo == w.repo && x.git_ref == w.git_ref)
+                }))
     })
+}
+fn new_source_pin(src: &CreateSource) -> Option<GitPin> {
+    GitPin::of(
+        src.url.as_deref()?,
+        src.branch.as_deref(),
+        src.tag.as_deref(),
+    )
 }
 fn segs(path: &str) -> Vec<&str> {
     path.split('/')
@@ -1165,12 +1194,19 @@ impl ProductMcp {
             parse_opt_plan_id(args)?,
         );
         let (_, sources) = self.read_sources(&p).await?;
-        if let Some(ex) = existing_source_for(&sources, Some(&src.name), src.url.as_deref(), None) {
+        if let Some(ex) = existing_source_for(
+            &sources,
+            Some(&src.name),
+            new_source_pin(&src).as_ref(),
+            None,
+        ) {
             return Err(fail_kv(
                 Code::NameTaken,
                 format!("Source already exists: {}", ex.name),
                 "hint",
-                json!("Use set_base / add_addon / set_source_git_ref instead."),
+                json!(
+                    "Use set_base / add_addon / set_source_git_ref instead, or pass a distinct name with a different tag or branch to pin a separate copy of the repository."
+                ),
             ));
         }
         if let Some(b) = plan {
@@ -1684,14 +1720,14 @@ fn apply_mutation(
             if existing_source_for(
                 &catalog_sources(client)?,
                 Some(&src.name),
-                src.url.as_deref(),
+                new_source_pin(&src).as_ref(),
                 None,
             )
             .is_some()
             {
                 return Err(Refusal::new(
                     Code::NameTaken,
-                    "A Source with that name or URL already exists.",
+                    "A Source with that name, or that repository at that ref, already exists.",
                 ));
             }
             let created = catalog_src(client, CatalogRequest::CreateCatalogSource { source: src })?;

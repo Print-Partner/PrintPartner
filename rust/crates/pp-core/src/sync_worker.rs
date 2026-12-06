@@ -606,6 +606,7 @@ impl Drop for RemoveOnDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod per_plan_git_ref;
     use axum::{
         Json, Router,
         extract::{Path, State},

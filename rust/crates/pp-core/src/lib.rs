@@ -410,7 +410,10 @@ async fn start_rust_resources(
         rebuild_api::desktop_policy(),
     )?
     .context("Rust kit bundle worker needs the rebuild setting")?;
-    let status_routes = printer_status::StatusRoutes::new(&writer, &origin, send_worker.waker())?;
+    let revocations = pp_api::printer_stream::SessionRevocations::default();
+    let status_routes = printer_status::StatusRoutes::new(&writer, &origin, send_worker.waker())?
+        .with_revocations(revocations.clone());
+    let lan_auth = network::StoredLanAuthReady::new(&writer)?;
     let (profile_sync, profile_routes) = profile_sync::ProfileSync::start(&writer, &origin)?;
     let writer = Arc::new(std::sync::Mutex::new(writer));
     let (imports, upload_service, uploads) = start_imports(&writer, &origin).await?;
@@ -424,7 +427,8 @@ async fn start_rust_resources(
         community_manifests.as_deref(),
         rebuild_api::RuntimeInputs::running(server_updates, listen.is_some(), &farm)?
             .with_kit_wake(kit_bundle_worker.waker())
-            .with_source_uploads(upload_service),
+            .with_source_uploads(upload_service)
+            .with_revocations(revocations),
     )?
     .context("Rust product routes need the rebuild setting")?
     .merge(uploads)
@@ -450,6 +454,8 @@ async fn start_rust_resources(
     let gateway = pp_gateway::Gateway::start_rust_only_with_network(
         listener, mode, served, product, receiver, hosts,
     )?;
+    // The LAN listener binds only once someone could sign in or pair.
+    gateway.set_lan_auth_ready(Arc::new(lan_auth));
     // The writer opened above and the gateway is serving.
     status.send_replace(RustStatus::Ready);
     let stop_sends = Arc::new(std::sync::atomic::AtomicBool::new(false));

@@ -342,9 +342,19 @@ pub struct StatusRoutes {
     checkoff: pp_storage::checkoff_progress::reconcile::ReconcileClient,
     exports: std::path::PathBuf,
     wake: Arc<tokio::sync::Notify>,
+    revocations: pp_api::printer_stream::SessionRevocations,
 }
 
 impl StatusRoutes {
+    /// Close `/ws/printers` sockets as soon as their session is revoked.
+    pub fn with_revocations(
+        mut self,
+        revocations: pp_api::printer_stream::SessionRevocations,
+    ) -> Self {
+        self.revocations = revocations;
+        self
+    }
+
     /// `wake` is the send worker's: each dispatch wakes it.
     pub fn new(owner: &WriterOwner, origin: &str, wake: Arc<tokio::sync::Notify>) -> Result<Self> {
         let tenant = crate::rebuild_api::DESKTOP_TENANT;
@@ -368,11 +378,12 @@ impl StatusRoutes {
                 .data_dir()
                 .join("exports"),
             wake,
+            revocations: Default::default(),
         })
     }
 
     pub fn mount(self, status: MoonrakerStatus) -> Router {
-        let stream = PrinterStream::new(HEARTBEAT);
+        let stream = PrinterStream::new(HEARTBEAT).with_revocations(self.revocations.subscribe());
         let producer = stream.clone();
         let settings = self.settings;
         let (measuring, reads, grams) = (settings.clone(), self.reads.clone(), self.grams);

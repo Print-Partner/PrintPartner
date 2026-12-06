@@ -32,8 +32,33 @@ The desktop gateway can open a second listener for the local network while it ru
 - **Port fallback.** `preferred_port` is tried first. On `AddrInUse`, the next `LAN_FALLBACK_SCAN_COUNT` (10) ports are tried in order, stopping at 65535. If they are all in use, the OS picks a port (`bind_ip:0`). `preferred_port: 0` asks the OS directly.
   - On success, status reports `enabled: true`, the bound `address`, `requested_port`, `actual_port`, and `fallback_used: true` when `preferred_port` is not 0 and the bound port differs from it.
   - Any other bind error, or `AddrInUse` on every port including the OS port, returns `LanError::Bind`. The listener stays off and no task starts.
-- **Admission.** The gateway marks each request the LAN listener accepted with `pp_gateway::LanRequest`. Those requests get the explicit-listener checks below: a literal IP `Host`, matching `Origin`, no forwarded headers, no `Sec-Fetch-Site: cross-site`. On desktop, `pp-core` adds `pp_api::NetworkAdmission` only to marked requests, so loopback requests keep the desktop authority. Non-MCP requests still need a desktop session cookie, and MCP still needs an API key.
-- **Known gap.** The desktop MCP router keeps rmcp's Host and Origin allowlists set to the loopback authority. Over the LAN listener, the key guard refuses missing and invalid keys, but rmcp answers a valid key with `403` because the LAN `Host` is not on its allowlist. Opening MCP to LAN peers needs that router to follow `NetworkAdmission`, as on the explicit listener.
+- **Admission.** The gateway marks each request the LAN listener accepted with `pp_gateway::LanRequest`. Those requests get the explicit-listener checks below: a literal IP `Host`, matching `Origin`, no forwarded headers, no `Sec-Fetch-Site: cross-site`. On desktop, `pp-core` adds `pp_api::NetworkAdmission` only to marked requests, so loopback requests keep the desktop authority. LAN peers sign in or pair; see [LAN requires auth](#lan-requires-auth-gre-375).
+
+## LAN requires auth (GRE-375)
+
+The LAN listener never serves a runtime nobody on the network can sign in to, and a LAN socket earns no trust from its address. Code: [`pp-gateway/src/lan.rs`](../rust/crates/pp-gateway/src/lan.rs), `lan_peer` in [`pp-gateway/src/lib.rs`](../rust/crates/pp-gateway/src/lib.rs), `StoredLanAuthReady` in [`pp-core/src/network.rs`](../rust/crates/pp-core/src/network.rs).
+
+- **Enable fails closed.** Each `enable` that would bind asks a `LanAuthReady` gate first, before any socket exists. A gateway with no gate (`Gateway::set_lan_auth_ready` never called) refuses with `LanError::AuthRequired`. The desktop runtime attaches `StoredLanAuthReady`, which reads storage in one deferred transaction (`auth::Request::CheckLanAuthReady`) and reports ready when any of these holds:
+  - a user has a non-blank `password_hash`;
+  - a pairing code is unconsumed and unexpired;
+  - a paired device session (`paired_at` set) is unexpired.
+
+  OAuth-only users, blank hashes, spent or expired codes and expired device sessions do not count: `enable` returns `LanError::AuthRequired` and the listener stays off. A failed check returns `LanError::AuthCheckUnavailable`, also off. A listener already running keeps running.
+- **No trust from the socket.** A peer at `127.0.0.1` on the LAN socket is a LAN peer. `/__desktop/bootstrap` answers `403` on the LAN socket and leaves the token unspent. A desktop session cookie still admits a request, as in GRE-374.
+- **Without a desktop session**, the gateway counts a LAN request for the drain and grants nothing; the product routes verify any account session or API key against storage:
+  - `GET /__runtime` answers `401`.
+  - `GET /login` and static UI (`/assets/*`, `/icons/*`, `/favicon.ico`, `/logo.png`, `/manifest.json`) are served.
+  - Other page navigations answer `303 See Other` to `/login` (`cache-control: no-store`, `referrer-policy: no-referrer`) unless the request carries a non-empty `pp_session` cookie.
+  - `POST /auth/login`, `POST /auth/pairing-codes/redeem`, `GET /auth/me`, `GET /auth/status` and `GET /health` (and their `/api/v1` forms) go to the product routes, which refuse what needs a session.
+  - MCP goes to its key guard, as before.
+  - Every other path, WebSocket upgrades included (`/ws/printers`, `/ws/jobs/*`, `/ws/profile-sync`), needs a non-empty `pp_session` cookie, an `Authorization` header or an `X-Print-Partner-API-Key` header. Without one the gateway answers `401` before dispatch or upgrade.
+- **Sign-out over LAN** (`POST /auth/logout`) revokes only the caller's account session. It never ends the desktop runtime or clears desktop sessions, unlike a loopback desktop sign-out.
+- **Prompt revocation.** `pp_api::printer_stream::SessionRevocations` is one notifier shared by the auth routes and `/ws/printers`. Sign-out, a password change or reset, a device revocation (`DELETE /settings/devices/{id}`) and an API key revocation or rotation bump it; each open printer socket then checks its own credential against storage and closes with `1008 Authentication required` if it no longer reads. Sockets of other sessions stay open. Without a notice, sockets still recheck at each heartbeat.
+- **MCP over LAN.** Every runtime turns off rmcp's fixed loopback Host and Origin allowlists. The key guard's `admit` checks the loopback authority, or the validated `NetworkAdmission` authority on the explicit and LAN listeners, so a LAN peer with a valid key gets `200`. Missing and invalid keys and account cookies alone are refused.
+
+Checks:
+
+- `cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(ticket_t_39)'` runs [`pp-gateway/tests/ticket_t_39.rs`](../rust/crates/pp-gateway/tests/ticket_t_39.rs) (gate, admission matrix, LAN sign-out) and `pp-core`'s `network::ticket_t_39_tests` (stored readiness, sign-in and pairing over LAN, HTTP and `/ws/printers`, revocation within 2 seconds, MCP keys).
 
 ## Inbound guard contract (GRE-454)
 

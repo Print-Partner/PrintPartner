@@ -31,8 +31,8 @@ mod assets;
 mod lan;
 pub use assets::{AssetSnapshot, MAX_REPLACEMENT_DOCUMENT_BYTES, REPLACEMENT_DOCUMENT};
 pub use lan::{
-    DEFAULT_LAN_PORT, LAN_FALLBACK_SCAN_COUNT, LanError, LanListenerConfig, LanListenerControl,
-    LanListenerStatus, LanRequest, bind_lan_using,
+    DEFAULT_LAN_PORT, LAN_FALLBACK_SCAN_COUNT, LanAuthCheckError, LanAuthReady, LanError,
+    LanListenerConfig, LanListenerControl, LanListenerStatus, LanRequest, bind_lan_using,
 };
 pub mod printer_host;
 mod rust_only;
@@ -500,6 +500,11 @@ impl Gateway {
     pub fn lan_control(&self) -> LanListenerControl {
         LanListenerControl::new(&self.state)
     }
+    /// Attach the check each LAN enable asks first. Without one, every
+    /// enable fails with `LanError::AuthRequired`.
+    pub fn set_lan_auth_ready(&self, gate: Arc<dyn LanAuthReady>) {
+        self.state.lan.set_auth_ready(gate);
+    }
     pub fn monitoring_control(&self) -> MonitoringControl {
         MonitoringControl(self.state.clone())
     }
@@ -803,6 +808,76 @@ fn is_mcp(path: &str) -> bool {
     matches!(path, "/mcp" | "/api/v1/mcp")
 }
 
+fn is_static_asset(path: &str) -> bool {
+    path.starts_with("/assets/")
+        || path.starts_with("/icons/")
+        || matches!(path, "/favicon.ico" | "/logo.png" | "/manifest.json")
+}
+
+/// The paths a LAN peer may reach before it holds any credential: sign-in,
+/// pairing, the current-user and status probes, and health. The product
+/// routes answer them and refuse what needs a session.
+fn is_lan_entry(method: &str, path: &str) -> bool {
+    match method {
+        "POST" => matches!(
+            path,
+            "/auth/login"
+                | "/api/v1/auth/login"
+                | "/auth/pairing-codes/redeem"
+                | "/api/v1/auth/pairing-codes/redeem"
+        ),
+        "GET" | "HEAD" => matches!(
+            path,
+            "/auth/me" | "/api/v1/auth/me" | "/auth/status" | "/health" | "/api/v1/health"
+        ),
+        _ => false,
+    }
+}
+
+/// Admission for a LAN request without a desktop session (GRE-375). The
+/// gateway only counts it for the drain: it grants nothing, and the product
+/// routes verify the account session or API key against storage. Without
+/// either, only the sign-in page, static assets and the entry paths pass;
+/// other pages redirect to sign-in, and everything else, WebSocket upgrades
+/// included, is refused here before dispatch.
+fn lan_peer(
+    state: &GatewayState,
+    request: &Request<Body>,
+    path: &str,
+    navigation: bool,
+) -> Result<Admission, Box<Response<Body>>> {
+    let account = desktop_cookie(request, "pp_session").is_some_and(|value| !value.is_empty());
+    let keyed = request.headers().contains_key("authorization")
+        || request.headers().contains_key("x-print-partner-api-key");
+    let refuse = |status, detail| Err(Box::new(error(status, detail)));
+    if path == "/__runtime" {
+        return refuse(StatusCode::UNAUTHORIZED, "Desktop session required");
+    }
+    if navigation && path != "/login" && !account {
+        return Err(Box::new(
+            (
+                StatusCode::SEE_OTHER,
+                [
+                    ("location", "/login"),
+                    ("cache-control", "no-store"),
+                    ("referrer-policy", "no-referrer"),
+                ],
+            )
+                .into_response(),
+        ));
+    }
+    let admitted = navigation
+        || is_static_asset(path)
+        || is_lan_entry(request.method().as_str(), path)
+        || account
+        || keyed;
+    if !admitted {
+        return refuse(StatusCode::UNAUTHORIZED, "Authentication required");
+    }
+    Admission::keyed(&state.access)
+        .or_else(|_| refuse(StatusCode::SERVICE_UNAVAILABLE, "Runtime is stopping"))
+}
+
 async fn handle(
     State(state): State<Arc<GatewayState>>,
     mut request: Request<Body>,
@@ -859,6 +934,12 @@ async fn handle(
         };
         return product_response(&state, product, request, admission, streams).await;
     }
+    // A LAN socket earns no trust from its address or bind host: it never
+    // redeems a desktop bootstrap, whatever the peer's IP (GRE-375).
+    let lan = request.extensions().get::<LanRequest>().is_some();
+    if lan && path == "/__desktop/bootstrap" {
+        return error(StatusCode::FORBIDDEN, "Desktop bootstrap is loopback-only");
+    }
     if path == "/__desktop/bootstrap" && request.method() == "GET" {
         let token = request
             .uri()
@@ -889,12 +970,20 @@ async fn handle(
             .body(Body::empty())
             .expect("Static response");
     }
+    let document = matches!(request.method().as_str(), "GET" | "HEAD")
+        && (header(&request, "sec-fetch-mode") == Some("navigate")
+            || header(&request, "accept").is_some_and(|v| v.contains("text/html")));
+    let spa = state.served_ui.is_spa_client_path(&path);
     let cookie = desktop_cookie(&request, &state.cookie_name);
     let admission = match Admission::acquire(&state.access, cookie) {
         Ok(admission) => admission,
         Err(StatusCode::SERVICE_UNAVAILABLE) => {
             return error(StatusCode::SERVICE_UNAVAILABLE, "Runtime is stopping");
         }
+        Err(_) if lan => match lan_peer(&state, &request, &path, document && spa) {
+            Ok(admission) => admission,
+            Err(refused) => return *refused,
+        },
         Err(_) => return error(StatusCode::UNAUTHORIZED, "Desktop session required"),
     };
     if path == "/__runtime" && request.method() == "GET" {
@@ -938,7 +1027,9 @@ async fn handle(
             ),
             None => None,
         };
-        if state.sign_out == SignOut::KeepsServing {
+        // A LAN sign-out ends only the caller's account session: the desktop
+        // runtime and its sessions keep running.
+        if state.sign_out == SignOut::KeepsServing || lan {
             return revoked
                 .unwrap_or_else(|| axum::Json(serde_json::json!({"ok":true})).into_response());
         }
@@ -954,18 +1045,7 @@ async fn handle(
         return revoked
             .unwrap_or_else(|| axum::Json(serde_json::json!({"ok":true})).into_response());
     }
-    let document = matches!(request.method().as_str(), "GET" | "HEAD")
-        && (header(&request, "sec-fetch-mode") == Some("navigate")
-            || header(&request, "accept").is_some_and(|v| v.contains("text/html")));
-    let spa = state.served_ui.is_spa_client_path(&path);
-    if (document && spa)
-        || path.starts_with("/assets/")
-        || path.starts_with("/icons/")
-        || matches!(
-            path.as_str(),
-            "/favicon.ico" | "/logo.png" | "/manifest.json"
-        )
-    {
+    if (document && spa) || is_static_asset(&path) {
         let relative = if document && spa {
             "index.html"
         } else {

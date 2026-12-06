@@ -424,6 +424,23 @@ impl RebuildAuthClient {
         Ok(receiver)
     }
 
+    /// Whether a LAN peer could sign in or pair now; see
+    /// `Request::CheckLanAuthReady`. Blocks until storage answers.
+    pub fn lan_auth_ready(&self, wait: Duration) -> Result<bool> {
+        let reply = self.submit(
+            Request::CheckLanAuthReady,
+            Arc::new(AtomicBool::new(false)),
+            wait,
+        )?;
+        match reply
+            .recv()
+            .map_err(|_| anyhow!(AuthFailure::CommitUnknown))??
+        {
+            Outcome::LanAuthReady(ready) => Ok(ready),
+            _ => bail!("Unexpected authentication reply"),
+        }
+    }
+
     #[cfg(test)]
     fn submit_verified_login(
         &self,
@@ -798,6 +815,13 @@ fn prepare(
         Request::ResolveKey { tenant_id, key } => execute_outcome(
             connection,
             Command::ResolveKey { tenant_id, key },
+            policy,
+            lifetimes,
+            admission,
+        ),
+        Request::CheckLanAuthReady => execute_outcome(
+            connection,
+            Command::LanAuthReady,
             policy,
             lifetimes,
             admission,

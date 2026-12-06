@@ -270,11 +270,13 @@ pub(crate) struct ServerOptions {
 }
 
 /// MCP's config for the rebuild listener `origin`, or the explicit listener.
-fn mcp_config(origin: &str, api_key_tenant: &str, server: ServerOptions) -> Result<McpHttpConfig> {
-    Ok(
-        McpHttpConfig::from_startup(origin, api_key_tenant, Some("1"))?
-            .explicit_listener(server.explicit_listener),
-    )
+/// MCP's guard checks Host and Origin against the loopback listener, or
+/// against the validated `NetworkAdmission` authority on the explicit
+/// listener and the desktop LAN listener (GRE-375). rmcp's fixed loopback
+/// allowlists are off in every runtime, so a LAN peer with a valid key is
+/// answered too.
+fn mcp_config(origin: &str, api_key_tenant: &str) -> Result<McpHttpConfig> {
+    Ok(McpHttpConfig::from_startup(origin, api_key_tenant, Some("1"))?.explicit_listener(true))
 }
 
 /// What only a running runtime gives the product routes: the server
@@ -289,6 +291,8 @@ pub(crate) struct RuntimeInputs {
     pub(crate) source_uploads: Option<Arc<dyn pp_api::catalog::SourceUploads>>,
     pub(crate) http_metrics: pp_api::diagnostics::HttpMetrics,
     pub(crate) migrate_secrets: bool,
+    /// Shared with `/ws/printers`, so a revoked session's socket closes at once.
+    pub(crate) revocations: pp_api::printer_stream::SessionRevocations,
 }
 
 impl RuntimeInputs {
@@ -311,7 +315,16 @@ impl RuntimeInputs {
             source_uploads: None,
             http_metrics: pp_api::diagnostics::HttpMetrics::default(),
             migrate_secrets: true,
+            revocations: Default::default(),
         })
+    }
+
+    pub(crate) fn with_revocations(
+        mut self,
+        revocations: pp_api::printer_stream::SessionRevocations,
+    ) -> Self {
+        self.revocations = revocations;
+        self
     }
 
     pub(crate) fn with_kit_wake(mut self, wake: Arc<tokio::sync::Notify>) -> Self {
@@ -339,6 +352,7 @@ impl RuntimeInputs {
             source_uploads: None,
             http_metrics: pp_api::diagnostics::HttpMetrics::default(),
             migrate_secrets: false,
+            revocations: Default::default(),
         }
     }
 }
@@ -678,7 +692,7 @@ fn read_router_with_updates(
                 .merge(kit_import)
                 .merge(product_proposal_routes(
                     config,
-                    mcp_config(origin, api_key_tenant, runtime.server)?,
+                    mcp_config(origin, api_key_tenant)?,
                     auth_client,
                     proposal_clients,
                 )),
@@ -837,7 +851,11 @@ pub(crate) fn product_router_with_updates(
     let auth = AuthRoutes {
         http: AuthHttpConfig::new(origin, CookieTransport::LoopbackHttp, false, None, false)?
             .with_tenant_feature_toggles()
-            .with_modules(settings, DESKTOP_TENANT),
+            .with_modules(settings, DESKTOP_TENANT)
+            .with_revocation_notice({
+                let revocations = runtime.revocations.clone();
+                move || revocations.notify()
+            }),
         policy,
         lifetimes,
         providers: ProviderClient::new(None, None)?,

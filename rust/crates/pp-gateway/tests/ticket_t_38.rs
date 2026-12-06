@@ -9,9 +9,9 @@ use axum::{
 use http_body_util::BodyExt;
 use hyper_util::rt::TokioIo;
 use pp_gateway::{
-    Gateway, HostReadError, LAN_FALLBACK_SCAN_COUNT, LanError, LanListenerConfig,
-    LanListenerStatus, MoonrakerHost, MoonrakerHosts, RustStatus, ServedUi, SignOut,
-    bind_lan_using,
+    Gateway, HostReadError, LAN_FALLBACK_SCAN_COUNT, LanAuthCheckError, LanAuthReady, LanError,
+    LanListenerConfig, LanListenerStatus, MoonrakerHost, MoonrakerHosts, RustStatus, ServedUi,
+    SignOut, bind_lan_using,
 };
 use std::{
     io,
@@ -40,6 +40,18 @@ impl MoonrakerHosts for NoHosts {
     }
 }
 
+/// A LAN auth gate that always reports a way to sign in, so these tests
+/// exercise the toggle; GRE-375's `ticket_t_39` covers the gate itself.
+struct AlwaysReady;
+impl LanAuthReady for AlwaysReady {
+    fn ready(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, LanAuthCheckError>> + Send>>
+    {
+        Box::pin(async { Ok(true) })
+    }
+}
+
 async fn gateway() -> Gateway {
     gateway_with(Arc::default()).await
 }
@@ -47,7 +59,7 @@ async fn gateway() -> Gateway {
 async fn gateway_with(hosts: Arc<NoHosts>) -> Gateway {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (_status, receiver) = tokio::sync::watch::channel(RustStatus::Ready);
-    Gateway::start_rust_only(
+    let gateway = Gateway::start_rust_only(
         listener,
         ServedUi::Legacy(PathBuf::new()),
         |_| {
@@ -60,7 +72,9 @@ async fn gateway_with(hosts: Arc<NoHosts>) -> Gateway {
         hosts,
         SignOut::EndsRuntime,
     )
-    .unwrap()
+    .unwrap();
+    gateway.set_lan_auth_ready(Arc::new(AlwaysReady));
+    gateway
 }
 
 /// One request on a fresh connection to `address`, with `Host` set to it.

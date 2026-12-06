@@ -394,7 +394,9 @@ Discord flags use `"1"` and `"0"` in `discord_notify_on_update`,
 `discord_notify_on_sync`, and `discord_auto_sync_updates`; missing defaults are
 true, false, true. A Discord partial update and its readback share one writer
 transaction. PAT replies expose only `configured` and `masked`, matching Node.
-Native secret storage and migration remain later work under GRE-1330.
+Since GRE-1006, writes of the PAT and webhook URL go to `secret_store` and delete
+the legacy `app_settings` row; reads fall back to that row. GRE-1330 owns
+retiring the legacy bytes.
 
 Differences by design:
 
@@ -403,6 +405,18 @@ Differences by design:
   Invalid legacy text returns `[REDACTED]`. Node returns the complete URL.
   A masked response is not a valid replacement URL; omit `webhook_url` to keep
   the stored value. These settings routes never return the stored secret.
+- `PUT /settings/github-pat` with the displayed mask `****` (after trimming)
+  answers 400 `Enter a replacement token, not its mask` and writes nothing.
+  `PUT /settings/discord-notify` with a redacted URL such as
+  `https://discord.com/[REDACTED]` or `[REDACTED]` fails webhook validation:
+  400, nothing written (GRE-1418).
+- A storage outcome a route never asks for answers 500 `Internal Server Error`,
+  not 400. Request validation and storage errors keep their mappings (GRE-1418).
+- The old web Settings page shows a saved webhook as read-only text
+  (`Saved webhook URL`) with Replace and Remove buttons. Replace opens an empty
+  input; Save stays disabled while it is blank and never sends
+  `webhook_url: null`. Cancel leaves Replace without writing. Only Remove sends
+  `{ "webhook_url": null }` to clear the webhook (GRE-1418).
 - Errors use the Rust problem envelope, with Node validation detail where applicable.
 - Null Discord JSON bodies and non-string webhook values answer 400 rather than
   Node's TypeError. PAT null or absent bodies use the Rust malformed-request

@@ -83,11 +83,12 @@ Print Partner includes the union of the selected variants' `parts`. A selected v
 
 See `docs/kit-catalog.yaml` → `stack_presets` for reference preset ids.
 
-## Validation and embedded copies
+## Validation and runtime staging
 
-Files under `manifests/community/` and `manifests/registry/` are authoritative.
-The server copies under `web/apps/server/src/data/manifests/` are generated
-runtime assets; CI rejects drift.
+Files under `manifests/community/` and `manifests/registry/` are the single authoritative source.
+
+- Rust, Docker (`Dockerfile.rust`), desktop manifest builds, and Rust CI stage shipped manifests directly from `manifests/` into `web/dist/manifests/` via `rust/scripts/build-desktop-manifest.py` (never reading `web/apps/server`).
+- Legacy compatibility copies under `web/apps/server/src/data/manifests/` remain generated from `manifests/` only until `web/apps/server` is retired; CI rejects drift.
 The validator rejects registry slugs that break the grammar or use either reserved stem before syncing any embedded copies.
 
 ```bash

@@ -387,6 +387,59 @@ fn farm_names_result_parts_from_the_tenants_rows_only() {
 }
 
 #[test]
+fn farm_names_settled_result_parts_from_plan_revision_parts_when_replaced() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE parts (id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, filename TEXT NOT NULL);
+             CREATE TABLE plan_revision_parts (
+                 id INTEGER PRIMARY KEY,
+                 tenant_id TEXT NOT NULL,
+                 projection_part_id INTEGER,
+                 filename TEXT NOT NULL
+             );
+             INSERT INTO parts VALUES (10, 'default', 'current-gear.stl');
+             INSERT INTO plan_revision_parts VALUES
+                 (1, 'default', 3, 'gear.stl'),
+                 (2, 'default', 10, 'old-gear.stl'),
+                 (3, 'other', 4, 'foreign.stl'),
+                 (4, 'default', 5, ''),
+                 (5, 'default', 6, 'older.stl'),
+                 (6, 'default', 6, 'newer.stl');",
+        )
+        .unwrap();
+    let mut stored = link("verified", None, None);
+    stored["units"] = json!([
+        {"part_id": 3, "unit_index": 1},
+        {"part_id": 10, "unit_index": 0},
+        {"part_id": 4, "unit_index": 0},
+        {"part_id": 5, "unit_index": 0},
+        {"part_id": 6, "unit_index": 0},
+        {"part_id": 99, "unit_index": 0}
+    ]);
+    let mut read = farm(json!([stored]), json!([]));
+    let tx = connection.transaction().unwrap();
+    read.name_parts(&tx, "default").unwrap();
+    let names: Vec<_> = read.checkoff().results[0]
+        .units
+        .iter()
+        .map(|unit| unit.part_filename.clone())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            Some("gear.stl".into()),
+            Some("current-gear.stl".into()),
+            None,
+            None,
+            Some("newer.stl".into()),
+            None
+        ],
+        "verified link falls back to tenant's plan_revision_parts while preserving live parts precedence and tenant isolation"
+    );
+}
+
+#[test]
 fn ticket_t_22_unpolled_prusalink_hosts_never_wait_on_a_status() {
     // A PrusaLink host past the watchers' cap, or without an address, is
     // never polled, so it reads as not supported instead of awaiting status.

@@ -364,6 +364,26 @@ pub(crate) fn record_burst(
     Ok(())
 }
 
+/// Records the deduction intent of one verified link, inside the verify's own
+/// transaction. `units` are the link's confirmed units; ones an earlier row
+/// already claims are skipped, so a repeat never deducts twice. A single
+/// verify has no undo, so its rows carry their own `ppv_` token.
+pub(crate) fn record_link(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    link_id: &str,
+    profile_id: i64,
+    units: Vec<(i64, i64)>,
+) -> Result<(), DeductionError> {
+    let token = format!("ppv_{}", hex::encode(rand::random::<[u8; 16]>()));
+    let bed = ConfirmedBed {
+        link_id: link_id.to_owned(),
+        profile_id,
+        units,
+    };
+    record_burst(tx, tenant, &token, &[bed])
+}
+
 /// The grams `count` of the link's `link_units` use: multiplied before
 /// dividing, so whole grams stay whole. `None` when the result is not a
 /// positive finite number, which then skips as `no_grams`.

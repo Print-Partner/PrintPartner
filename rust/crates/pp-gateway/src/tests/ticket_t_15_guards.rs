@@ -2,20 +2,17 @@
 //! Sec-Fetch-Site, CORS, CSP/iframe, bootstrap, capability-scope, and MCP guards
 //! across `Gateway::start_rust_only` and `Gateway::start_rust_only_with_network`.
 
-#[path = "../../pp-storage/tests/common/scratch.rs"]
-mod scratch;
-
+use crate::scratch::Scratch;
+use crate::{
+    Gateway, HostReadError, MoonrakerHost, MoonrakerHosts, RustOnlyMode, RustStatus, ServedUi,
+    SignOut,
+};
 use axum::body::{Body, to_bytes};
 use axum::extract::ws::{Message, WebSocketUpgrade, rejection::WebSocketUpgradeRejection};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
 use axum::response::IntoResponse as _;
 use axum::routing::{any, get, post};
-use pp_gateway::{
-    Gateway, HostReadError, MoonrakerHost, MoonrakerHosts, RustOnlyMode, RustStatus, ServedUi,
-    SignOut,
-};
-use scratch::Scratch;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::SocketAddr;

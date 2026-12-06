@@ -5,6 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# Exposes `Gateway::respond`, the in-process dispatch seam tests use instead of
+# a socket. Off by default; only `[dev-dependencies]` entries enable it
+# (rust/scripts/check-boundaries.py refuses any other).
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true

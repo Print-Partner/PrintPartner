@@ -49,6 +49,8 @@ windows-sys = { version = "=0.61.2", features = [
 [dev-dependencies]
 # Test-only opt-in: lets tests open unmarked directories in desktop_rebuild builds.
 pp-storage = { path = "../pp-storage", default-features = false, features = ["test-unmarked-writer"] }
+# Test-only opt-in: `Gateway::respond` dispatches requests without a socket.
+pp-gateway = { path = "../pp-gateway", features = ["test-support"] }
 pp-testkit = { path = "../pp-testkit" }
 tempfile = "=3.27.0"
 tokio = { workspace = true, features = ["test-util"] }

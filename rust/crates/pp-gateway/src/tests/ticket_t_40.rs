@@ -4,6 +4,10 @@
 //! place. Rebinding, spoofed and cross-site upgrades fail before the cap and
 //! the product route. `pp-core`'s `network::ticket_t_40_tests` run
 //! `/ws/jobs/{id}` over real storage.
+use crate::{
+    DEFAULT_MAX_WS_PER_IP, Gateway, HostReadError, LanAuthCheckError, LanAuthReady,
+    LanListenerConfig, MoonrakerHost, MoonrakerHosts, RustOnlyMode, RustStatus, ServedUi, SignOut,
+};
 use axum::{
     body::Body,
     extract::{
@@ -15,10 +19,6 @@ use axum::{
     routing::get,
 };
 use http_body_util::BodyExt;
-use pp_gateway::{
-    DEFAULT_MAX_WS_PER_IP, Gateway, HostReadError, LanAuthCheckError, LanAuthReady,
-    LanListenerConfig, MoonrakerHost, MoonrakerHosts, RustOnlyMode, RustStatus, ServedUi, SignOut,
-};
 use std::{
     future::Future,
     net::{IpAddr, Ipv4Addr, SocketAddr},

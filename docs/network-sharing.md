@@ -1,6 +1,6 @@
 # Network sharing
 
-The desktop app's "Share on network" setting serves the web UI to phones, tablets and other computers on the local network. This page will describe how to turn it on and how access is protected. The feature does not exist yet. Desktop startup keeps the Rust gateway on loopback. The Docker launcher can set an explicit listener; see [Docker image](docker.md#run).
+The desktop app's "Share on network" setting serves the web UI to phones, tablets and other computers on the local network. This page will describe how to turn it on and how access is protected. The setting does not exist yet. Desktop startup keeps the Rust gateway on loopback; the runtime LAN listener below starts off. The Docker launcher can set an explicit listener; see [Docker image](docker.md#run).
 
 ## Rules
 
@@ -17,6 +17,23 @@ The API milestone fills in these sections:
 - The firewall self-test.
 
 The Docker image does not use this setting. It requires sign-in. See [Docker image](docker.md).
+
+## Runtime LAN listener toggle and port fallback (GRE-374)
+
+The desktop gateway can open a second listener for the local network while it runs. The backend is in place; no setting or UI turns it on yet. Code: [`pp-gateway/src/lan.rs`](../rust/crates/pp-gateway/src/lan.rs), [`pp-core/src/network.rs`](../rust/crates/pp-core/src/network.rs).
+
+- **Off by default.** `Gateway::start_rust_only` and desktop `CoreRuntime` start with the LAN listener off: `enabled: false`, `address`, `requested_port` and `actual_port` `null`, `fallback_used: false`. `GET /__runtime` adds a `lan` object only while the listener runs.
+- **Control.** `Gateway::lan_control()` and `CoreRuntime::lan_control()` return a `LanListenerControl` with `enable(config)`, `disable()` and `status()`. Calls run on the gateway's runtime, one at a time.
+  - `enable` with `LanListenerConfig { bind_ip, preferred_port }`. The default is `0.0.0.0:8080` (`DEFAULT_LAN_PORT`). Tests bind `127.0.0.1`.
+  - `enable` while the listener runs with the same config returns its status. With another config it fails with `LanError::Reconfigure` and the running listener stays. Disable first.
+  - `enable` while the gateway drains or after it stopped fails with `LanError::Stopping`.
+  - `disable` is idempotent. It stops only the LAN accept task, closes only LAN connections, and drops the LAN socket. The loopback listener, desktop sessions and cookies, printer watchers, shutdown state and runtime workers keep running.
+  - `Gateway::stop` closes a running LAN listener before the loopback listener.
+- **Port fallback.** `preferred_port` is tried first. On `AddrInUse`, the next `LAN_FALLBACK_SCAN_COUNT` (10) ports are tried in order, stopping at 65535. If they are all in use, the OS picks a port (`bind_ip:0`). `preferred_port: 0` asks the OS directly.
+  - On success, status reports `enabled: true`, the bound `address`, `requested_port`, `actual_port`, and `fallback_used: true` when `preferred_port` is not 0 and the bound port differs from it.
+  - Any other bind error, or `AddrInUse` on every port including the OS port, returns `LanError::Bind`. The listener stays off and no task starts.
+- **Admission.** The gateway marks each request the LAN listener accepted with `pp_gateway::LanRequest`. Those requests get the explicit-listener checks below: a literal IP `Host`, matching `Origin`, no forwarded headers, no `Sec-Fetch-Site: cross-site`. On desktop, `pp-core` adds `pp_api::NetworkAdmission` only to marked requests, so loopback requests keep the desktop authority. Non-MCP requests still need a desktop session cookie, and MCP still needs an API key.
+- **Known gap.** The desktop MCP router keeps rmcp's Host and Origin allowlists set to the loopback authority. Over the LAN listener, the key guard refuses missing and invalid keys, but rmcp answers a valid key with `403` because the LAN `Host` is not on its allowlist. Opening MCP to LAN peers needs that router to follow `NetworkAdmission`, as on the explicit listener.
 
 ## Inbound guard contract (GRE-454)
 

@@ -37,7 +37,25 @@ pub(super) fn for_listener(routes: Router, listen: Option<std::net::SocketAddr>)
     if listen.is_some() {
         routes.layer(axum::middleware::from_fn(network_admission))
     } else {
-        routes
+        for_desktop_lan(routes)
+    }
+}
+
+/// Desktop routes: requests the runtime LAN listener accepted get the same
+/// admission as an explicit listener; loopback requests pass unchanged.
+pub(super) fn for_desktop_lan(routes: Router) -> Router {
+    routes.layer(axum::middleware::from_fn(desktop_lan_admission))
+}
+
+async fn desktop_lan_admission(request: Request, next: Next) -> Response {
+    if request
+        .extensions()
+        .get::<pp_gateway::LanRequest>()
+        .is_some()
+    {
+        network_admission(request, next).await
+    } else {
+        next.run(request).await
     }
 }
 
@@ -437,6 +455,134 @@ mod tests {
         login.headers_mut().remove("origin");
         assert_eq!(exchange(&gateway, login).await.0, StatusCode::FORBIDDEN);
         shutdown(gateway, owner).await;
+    }
+
+    /// GRE-374: on desktop, requests the runtime LAN listener accepted get
+    /// explicit-listener admission and the MCP key guard; loopback requests
+    /// keep the desktop authority, and turning LAN off leaves them serving.
+    #[tokio::test]
+    async fn ticket_t_38_desktop_lan_listener_admission_and_mcp_key_guard() {
+        let (mut gateway, owner, _root) = gateway(None).await;
+        let origin = gateway.origin().to_owned();
+        let host = origin.trim_start_matches("http://").to_owned();
+        let cookie = desktop_cookie(&mut gateway, &host, &origin).await;
+        let lan = gateway.lan_control();
+        assert!(!lan.status().enabled, "LAN starts off");
+        let config = pp_gateway::LanListenerConfig {
+            bind_ip: std::net::Ipv4Addr::LOCALHOST.into(),
+            preferred_port: 0,
+        };
+        let address = lan.enable(config).await.unwrap().address.unwrap();
+        let remote = format!("http://{address}");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let send = |method: reqwest::Method, path: &str, headers: &[(&str, &str)]| {
+            let mut request = client.request(method, format!("{remote}{path}"));
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
+            request.send()
+        };
+        // The LAN Host reaches the product routes, which check it against the
+        // LAN authority: account login is still required.
+        let plans = send(
+            reqwest::Method::GET,
+            "/api/v1/plans",
+            &[("cookie", &cookie)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(plans.status(), StatusCode::UNAUTHORIZED);
+        let foreign = [
+            ("cookie", cookie.as_str()),
+            ("origin", "http://192.0.2.21:8080"),
+        ];
+        let login = send(reqwest::Method::POST, "/auth/login", &foreign)
+            .await
+            .unwrap();
+        assert_eq!(login.status(), StatusCode::FORBIDDEN);
+        let forwarded = [
+            ("cookie", cookie.as_str()),
+            ("x-forwarded-host", "evil.example"),
+        ];
+        let plans = send(reqwest::Method::GET, "/api/v1/plans", &forwarded)
+            .await
+            .unwrap();
+        assert_eq!(plans.status(), StatusCode::FORBIDDEN);
+        // MCP on the LAN socket answers only to the key guard.
+        let mcp_headers = [
+            ("content-type", "application/json"),
+            ("accept", "application/json, text/event-stream"),
+        ];
+        for path in ["/mcp", "/api/v1/mcp"] {
+            for (extra, expected) in [
+                (vec![], StatusCode::FORBIDDEN),
+                (vec![("origin", remote.as_str())], StatusCode::UNAUTHORIZED),
+                (
+                    vec![("authorization", "Bearer ppk_not_a_real_key")],
+                    StatusCode::UNAUTHORIZED,
+                ),
+                (vec![("cookie", cookie.as_str())], StatusCode::FORBIDDEN),
+            ] {
+                let headers: Vec<_> = mcp_headers.iter().copied().chain(extra).collect();
+                let response = client
+                    .post(format!("{remote}{path}"))
+                    .headers(
+                        headers
+                            .iter()
+                            .map(|(name, value)| {
+                                (
+                                    reqwest::header::HeaderName::from_static(name),
+                                    value.parse().unwrap(),
+                                )
+                            })
+                            .collect(),
+                    )
+                    .body(initialize().to_string())
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), expected, "{path} {headers:?}");
+                assert!(response.headers().get("mcp-session-id").is_none());
+                let body = response.text().await.unwrap();
+                if expected == StatusCode::UNAUTHORIZED {
+                    assert!(body.contains("Valid API key required"), "{path}: {body}");
+                }
+                assert!(
+                    !body.contains("Loopback transport required"),
+                    "{path}: {body}"
+                );
+            }
+        }
+        lan.disable().await.unwrap();
+        assert!(!lan.status().enabled);
+        assert!(tokio::net::TcpStream::connect(address).await.is_err());
+        // Loopback keeps the desktop authority and session.
+        let (status, body) = exchange(
+            &gateway,
+            request_from(
+                "127.0.0.1:40000",
+                ("GET", "/__runtime", &host),
+                &origin,
+                Some(&cookie),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _) = exchange(
+            &gateway,
+            request_from(
+                "127.0.0.1:40000",
+                ("GET", "/api/v1/plans", &host),
+                &origin,
+                Some(&cookie),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // Re-enable so shutdown proves `stop` closes a running LAN listener.
+        let again = lan.enable(config).await.unwrap().address.unwrap();
+        shutdown(gateway, owner).await;
+        assert!(tokio::net::TcpStream::connect(again).await.is_err());
     }
 
     #[tokio::test]

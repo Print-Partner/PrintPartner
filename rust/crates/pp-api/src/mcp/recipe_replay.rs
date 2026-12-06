@@ -673,9 +673,8 @@ impl ProductMcp {
                     Value::Object(sparams),
                     Some(sub_action.to_json()),
                 );
-                match self.exec_build(&presented, BuildCommand::Mcp(req)).await {
-                    Ok(BuildOutcome::Mcp(v)) => Decision::confirmed(v),
-                    Ok(_) => confirm_err(Code::Internal, "Unexpected build planning response."),
+                match self.exec_mcp(&presented, req).await {
+                    Ok(v) => Decision::confirmed(v),
                     Err(r) => to_decision(r, UNKNOWN_BUILD),
                 }
             }

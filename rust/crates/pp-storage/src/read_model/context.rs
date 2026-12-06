@@ -1216,7 +1216,12 @@ fn validate_current_plates(
         .collect::<HashSet<_>>();
     let mut seen = HashSet::new();
     let mut plate_ids = HashSet::new();
-    let mut digests = [Vec::new(), Vec::new()];
+    // The two layout digest inputs, format 1 (legacy) and format 2, written
+    // as one JSON document each while the Plates are checked.
+    let mut digests = [
+        br#"{"format":1,"plates":["#.to_vec(),
+        br#"{"format":2,"plates":["#.to_vec(),
+    ];
     let mut overlaps = false;
     let mut clearance = false;
     let mut pair_checks = 0usize;
@@ -1264,7 +1269,7 @@ fn validate_current_plates(
                 .unwrap_or_default()
                 .cmp(b.s("required_unit_token").unwrap_or_default())
         });
-        let mut serialized = [Vec::new(), Vec::new()];
+        let mut serialized: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
         let mut footprints = Vec::new();
         for u in selected {
             owned(u, tenant, None, "artifact_linkage")?;
@@ -1314,19 +1319,30 @@ fn validate_current_plates(
                 )?;
                 footprints.push((x, y, uw, ud));
             }
-            let fields = vec![
-                ("token", json!(token)),
-                ("xUm", json!(x)),
-                ("yUm", json!(y)),
-                ("widthUm", json!(uw)),
-                ("depthUm", json!(ud)),
-                ("heightUm", json!(uh)),
-            ];
-            serialized[0].push(super::graph::object(fields.clone()));
-            let mut current = fields;
-            current.push(("placement", json!(placement)));
-            current.push(("pinned", json!(pinned)));
-            serialized[1].push(super::graph::object(current));
+            for (version, out) in serialized.iter_mut().enumerate() {
+                if !out.is_empty() {
+                    out.push(b',');
+                }
+                out.extend_from_slice(br#"{"token":"#);
+                json_into(out, token);
+                for (key, value) in [
+                    (&br#","xUm":"#[..], x),
+                    (br#","yUm":"#, y),
+                    (br#","widthUm":"#, uw),
+                    (br#","depthUm":"#, ud),
+                    (br#","heightUm":"#, uh),
+                ] {
+                    out.extend_from_slice(key);
+                    json_into(out, &value);
+                }
+                if version == 1 {
+                    out.extend_from_slice(br#","placement":"#);
+                    json_into(out, placement);
+                    out.extend_from_slice(br#","pinned":"#);
+                    json_into(out, &pinned);
+                }
+                out.push(b'}');
+            }
         }
         pair_checks += footprints
             .len()
@@ -1355,23 +1371,35 @@ fn validate_current_plates(
                 clearance |= hit(m);
             }
         }
-        let base = super::graph::object(vec![
-            ("ordinal", json!(i + 1)),
-            ("plateId", json!(id)),
-            ("printerId", json!(trim(p.s("printer_id")?))),
-            ("printerName", json!(trim(p.s("printer_name")?))),
-            ("printerModel", json!(trim(p.s("printer_model")?))),
-            ("bedWidthUm", json!(w)),
-            ("bedDepthUm", json!(d)),
-            ("bedHeightUm", json!(h)),
-            ("marginUm", json!(m)),
-        ]);
-        for version in 0..2 {
-            digests[version].push(format!(
-                "{},\"units\":[{}]}}",
-                &base[..base.len() - 1],
-                serialized[version].join(",")
-            ));
+        let (printer_id, printer_name) = (trim(p.s("printer_id")?), trim(p.s("printer_name")?));
+        let printer_model = trim(p.s("printer_model")?);
+        for (out, units) in digests.iter_mut().zip(&serialized) {
+            if i > 0 {
+                out.push(b',');
+            }
+            out.extend_from_slice(br#"{"ordinal":"#);
+            json_into(out, &(i + 1));
+            for (key, text) in [
+                (&br#","plateId":"#[..], id),
+                (br#","printerId":"#, printer_id),
+                (br#","printerName":"#, printer_name),
+                (br#","printerModel":"#, printer_model),
+            ] {
+                out.extend_from_slice(key);
+                json_into(out, text);
+            }
+            for (key, value) in [
+                (&br#","bedWidthUm":"#[..], w),
+                (br#","bedDepthUm":"#, d),
+                (br#","bedHeightUm":"#, h),
+                (br#","marginUm":"#, m),
+            ] {
+                out.extend_from_slice(key);
+                json_into(out, &value);
+            }
+            out.extend_from_slice(br#","units":["#);
+            out.extend_from_slice(units);
+            out.extend_from_slice(b"]}");
         }
     }
     check(
@@ -1379,20 +1407,23 @@ fn validate_current_plates(
         "artifact_linkage",
         "Accepted Plate layout is corrupt",
     )?;
-    let legacy = sha(&format!(
-        "{{\"format\":1,\"plates\":[{}]}}",
-        digests[0].join(",")
-    ));
-    let current = sha(&format!(
-        "{{\"format\":2,\"plates\":[{}]}}",
-        digests[1].join(",")
-    ));
+    let [legacy, current] = digests.map(|mut document| {
+        document.extend_from_slice(b"]}");
+        super::graph::sha_bytes(&document)
+    });
     check(
         legacy == r.s("layout_digest")? || (!clearance && current == r.s("layout_digest")?),
         "artifact_linkage",
         "Accepted Plate layout digest is corrupt",
     )?;
     Ok(())
+}
+
+/// Appends `value` as compact JSON, the bytes `json!(value).to_string()`
+/// gives.
+fn json_into(out: &mut Vec<u8>, value: &(impl serde::Serialize + ?Sized)) {
+    // Serializing a string, an integer or a bool into a `Vec` cannot fail.
+    let _ = serde_json::to_writer(out, value);
 }
 
 #[cfg(all(test, feature = "desktop_rebuild"))]

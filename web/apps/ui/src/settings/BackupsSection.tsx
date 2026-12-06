@@ -206,7 +206,8 @@ export function BackupsSection() {
     <>
       <p>
         A backup holds the database and the files of this whole installation: Builds, Sources,
-        Plans and history.
+        Plans and history. Whole-installation backups exclude saved credentials (integration keys
+        and passwords, GitHub PAT, Discord and outbound webhooks, API keys, and active sessions).
       </p>
       {offline && <p id={reasonId}>{OFFLINE_REASON}</p>}
       <button
@@ -331,6 +332,11 @@ function CheckBackup({ offline, reasonId, restore }: { offline: boolean; reasonI
         Choose a backup file and check it. Checking reads the file and changes nothing here. A
         restore then replaces this whole installation and cannot be undone here; to bring back an
         earlier Plan of one Build, use that Build's History instead.
+      </p>
+      <p>
+        Restoring keeps saved credentials already on this host and does not fail if any are
+        missing; after signing back in, re-enter any missing integration, GitHub, Discord, or API
+        key credentials.
       </p>
       <p>The core keeps a checked backup only until it restarts. If it restarts before you confirm, choose the file again and check it.</p>
       <div className="pp-field">
@@ -465,7 +471,11 @@ function RestoreNote({ restore }: { restore: Restore }) {
   return (
     <>
       {restore.kind === "done" ? (
-        <p role="status">Restore complete. Reload to open the restored installation; it may ask you to sign in.</p>
+        <p role="status">
+          Restore complete. Reload to open the restored installation and sign in. Any integration,
+          GitHub, Discord, or API key credentials without matching local entries on this host will
+          need to be re-entered; restore does not fail when saved credentials are absent.
+        </p>
       ) : (
         <p role="alert" className="pp-field-error">{restore.text}</p>
       )}

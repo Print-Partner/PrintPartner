@@ -984,3 +984,433 @@ async fn source_update_check_settings_match_node_share_discord_flag_and_restart(
     }
     server.stop().await;
 }
+
+fn single_user_policy() -> AuthPolicy {
+    AuthPolicy {
+        registration: RegistrationPolicy::FirstAccountOnly,
+        session_tenant: SessionTenantPolicy::SingleAccountDefault,
+        first_user: FirstUserTenant::NewUser,
+    }
+}
+
+async fn start_combined_settings_server(directory: &Path) -> Server {
+    use pp_api::{
+        accepted::AcceptedHttpConfig,
+        admin::AdminHttpConfig,
+        auth::{AuthHttpConfig, CookieTransport, ProviderClient, ResetMailer, auth_router},
+        integrations::integrations_router,
+    };
+    use pp_storage::{Limits, ownership_marker::WriterGate};
+
+    let policy = single_user_policy();
+    let owner = WriterOwner::open_with_gate(directory, Limits::default(), WriterGate::SwitchOn)
+        .unwrap()
+        .0;
+    let (listener, origin) = pp_testkit::http_listener().await.unwrap();
+    let admin_cfg = AdminHttpConfig::from_startup(&origin, "default", Some("1")).unwrap();
+    let accepted_cfg = AcceptedHttpConfig::from_startup(&origin, "default", Some("1")).unwrap();
+    let auth_cfg =
+        AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false).unwrap();
+    let router = settings_router(
+        admin_cfg,
+        owner.accepted_reads_with_policy(policy).unwrap(),
+        owner.app_settings_with_policy(policy).unwrap(),
+    )
+    .merge(integrations_router(
+        accepted_cfg,
+        owner.printer_setup(policy).unwrap(),
+    ))
+    .merge(auth_router(
+        auth_cfg,
+        owner
+            .rebuild_auth_with_policy(policy, AuthLifetimes::default())
+            .unwrap(),
+        ProviderClient::new(None, None).unwrap(),
+        ResetMailer::disabled(),
+    ));
+    Server {
+        owner,
+        origin,
+        client: Client::builder().no_proxy().build().unwrap(),
+        serving: Serving::start(listener, router),
+        keys: Value::Null,
+    }
+}
+
+fn single_user_auth(owner: &WriterOwner, register: bool) -> String {
+    use std::sync::atomic::AtomicBool;
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let auth = owner
+        .rebuild_auth_with_policy(single_user_policy(), AuthLifetimes::default())
+        .unwrap();
+    let req = if register {
+        auth::Request::Register {
+            email: "owner@example.test".into(),
+            display_name: "Owner".into(),
+            password: Secret::new("SecretOwnerPassword!123".into()),
+        }
+    } else {
+        auth::Request::Login {
+            email: "owner@example.test".into(),
+            password: Secret::new("SecretOwnerPassword!123".into()),
+        }
+    };
+    let auth::Outcome::Session { token, .. } = auth
+        .submit(req, cancel, WAIT)
+        .unwrap()
+        .recv()
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected auth session");
+    };
+    format!("pp_session={}", token.expose())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn post_migration_and_scrubbed_restore_settings_and_integrations_http() {
+    use pp_storage::{
+        Limits, ownership_marker::WriterGate, restore::CONFIRMATION, secret_store::SECRETS_DIR,
+    };
+    use pp_testkit::{Installation, MarkerState, Spec};
+
+    let sentinels = [
+        "HTTP_MIGRATE_GITHUB_PAT",
+        "HTTP_MIGRATE_DISCORD_HOOK",
+        "HTTP_MIGRATE_MOON_KEY",
+        "HTTP_MIGRATE_PRUSA_PW",
+        "HTTP_MIGRATE_SPOOL_KEY",
+        "HTTP_MIGRATE_BAMBU_CODE",
+        "HTTP_REENTERED_GITHUB_PAT",
+        "HTTP_REENTERED_DISCORD_HOOK",
+        "HTTP_REENTERED_PRUSA_PW",
+        "HTTP_REENTERED_MOON_KEY",
+        "HTTP_REENTERED_SPOOL_KEY",
+    ];
+    let assert_no_sentinels = |reply: &Reply, label: &str| {
+        let text = String::from_utf8_lossy(&reply.body);
+        for needle in sentinels {
+            assert!(!text.contains(needle), "{label} leaked {needle}");
+        }
+    };
+    let find_row = |rows: &[Value], id: &str| rows.iter().find(|v| v["id"] == id).unwrap().clone();
+
+    let source = Installation::create(Spec {
+        marker: MarkerState::Valid,
+        ..Spec::default()
+    })
+    .unwrap();
+    let source_root = source.path().canonicalize().unwrap();
+    let source_owner =
+        WriterOwner::open_with_gate(&source_root, Limits::default(), WriterGate::SwitchOn)
+            .unwrap()
+            .0;
+    let _ = single_user_auth(&source_owner, true);
+    source_owner.shutdown().unwrap();
+
+    let ts = "2026-10-02T00:00:00.000Z";
+    let integrations = json!([
+        {"id": "moon-1", "type": "moonraker", "name": "Voron", "created_at": ts, "updated_at": ts,
+         "config": {"base_url": "http://moon.invalid:7125", "enabled": true, "api_key": "HTTP_MIGRATE_MOON_KEY"}},
+        {"id": "prusa-1", "type": "prusalink", "name": "MK4", "created_at": ts, "updated_at": ts,
+         "config": {"base_url": "http://prusa.invalid", "enabled": true, "username": "maker", "password": "HTTP_MIGRATE_PRUSA_PW"}},
+        {"id": "spool-1", "type": "spoolman", "name": "Spools", "created_at": ts, "updated_at": ts,
+         "config": {"base_url": "http://spool.invalid:7912", "enabled": true, "api_key": "HTTP_MIGRATE_SPOOL_KEY"}},
+        {"id": "bambu-1", "type": "bambu", "name": "X1C",
+         "config": {"host": "10.0.0.9", "serial": "FX01", "access_code": "HTTP_MIGRATE_BAMBU_CODE", "enabled": true}}
+    ]);
+    let db = rusqlite::Connection::open(source_root.join("print-partner.db")).unwrap();
+    for (key, value) in [
+        ("github_pat", "HTTP_MIGRATE_GITHUB_PAT"),
+        (
+            "discord_notify_webhook_url",
+            "https://discord.com/api/webhooks/42/HTTP_MIGRATE_DISCORD_HOOK",
+        ),
+        ("discord_notify_on_sync", "1"),
+        ("integrations", &integrations.to_string()),
+    ] {
+        db.execute(
+            "INSERT INTO app_settings(tenant_id,key,value) VALUES('default',?1,?2) \
+             ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value",
+            [key, value],
+        )
+        .unwrap();
+    }
+    drop(db);
+
+    let source_server = start_combined_settings_server(&source_root).await;
+    let report = source_server.owner.migrate_stored_secrets().unwrap();
+    assert_eq!(report.migrated, 6);
+    let source_cookie = single_user_auth(&source_server.owner, false);
+    let source_hdr = [("cookie", source_cookie.as_str())];
+
+    let r = source_server
+        .send(
+            &json!({"method": "GET", "path": "/settings/github-pat"}),
+            &source_hdr,
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.json()),
+        (200, json!({"configured": true, "masked": null}))
+    );
+    assert_no_sentinels(&r, "source github-pat");
+
+    let r = source_server
+        .send(
+            &json!({"method": "GET", "path": "/settings/discord-notify"}),
+            &source_hdr,
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.json()),
+        (
+            200,
+            json!({
+                "webhook_url": "https://discord.com/[REDACTED]",
+                "notify_on_update": true,
+                "notify_on_sync": true,
+                "auto_sync_updates": true,
+            })
+        )
+    );
+    assert_no_sentinels(&r, "source discord-notify");
+
+    let r = source_server
+        .send(
+            &json!({"method": "POST", "path": "/settings/api-keys"}),
+            &source_hdr,
+        )
+        .await;
+    assert_eq!(r.status, 201);
+    let r = source_server
+        .send(
+            &json!({"method": "GET", "path": "/settings/api-keys"}),
+            &source_hdr,
+        )
+        .await;
+    assert_eq!((r.status, r.json()["total"].clone()), (200, json!(1)));
+
+    let r = source_server
+        .send(
+            &json!({"method": "GET", "path": "/api/v2/integrations"}),
+            &source_hdr,
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    assert_no_sentinels(&r, "source integrations");
+    let listed = r.json()["integrations"].as_array().unwrap().clone();
+    assert_eq!(find_row(&listed, "moon-1")["has_api_key"], json!(true));
+    assert_eq!(find_row(&listed, "prusa-1")["has_password"], json!(true));
+    assert_eq!(find_row(&listed, "prusa-1")["username"], json!("maker"));
+    assert_eq!(find_row(&listed, "spool-1")["has_api_key"], json!(true));
+
+    let backup = source_server
+        .owner
+        .installation()
+        .unwrap()
+        .export_backup("3.9.0")
+        .unwrap();
+    let backup_bytes = std::fs::read(&backup.path).unwrap();
+    drop(backup);
+    source_server.stop().await;
+
+    let fresh = Installation::create(Spec {
+        marker: MarkerState::Valid,
+        ..Spec::default()
+    })
+    .unwrap();
+    let fresh_root = fresh.path().canonicalize().unwrap();
+    let fresh_owner =
+        WriterOwner::open_with_gate(&fresh_root, Limits::default(), WriterGate::SwitchOn)
+            .unwrap()
+            .0;
+    let inst = fresh_owner.installation().unwrap();
+    let mut upload = inst.begin_upload(backup_bytes.len() as u64).unwrap();
+    upload.write(&backup_bytes).unwrap();
+    let staged = inst.stage(upload).unwrap();
+    inst.activate(&staged.restore_id, CONFIRMATION).unwrap();
+    fresh_owner.shutdown().unwrap();
+    assert!(!fresh_root.join(SECRETS_DIR).exists());
+
+    let fresh_server = start_combined_settings_server(&fresh_root).await;
+    let fresh_cookie = single_user_auth(&fresh_server.owner, false);
+    let fresh_hdr = [("cookie", fresh_cookie.as_str())];
+
+    let r = fresh_server
+        .send(
+            &json!({"method": "GET", "path": "/settings/github-pat"}),
+            &fresh_hdr,
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.json()),
+        (200, json!({"configured": false, "masked": null}))
+    );
+
+    let r = fresh_server
+        .send(
+            &json!({"method": "GET", "path": "/settings/discord-notify"}),
+            &fresh_hdr,
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.json()),
+        (
+            200,
+            json!({
+                "webhook_url": null,
+                "notify_on_update": true,
+                "notify_on_sync": true,
+                "auto_sync_updates": true,
+            })
+        )
+    );
+
+    let r = fresh_server
+        .send(
+            &json!({"method": "GET", "path": "/settings/api-keys"}),
+            &fresh_hdr,
+        )
+        .await;
+    assert_eq!((r.status, r.json()), (200, json!({"total": 0, "keys": []})));
+
+    let r = fresh_server
+        .send(
+            &json!({"method": "GET", "path": "/api/v2/integrations"}),
+            &fresh_hdr,
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    let restored = r.json()["integrations"].as_array().unwrap().clone();
+    assert_eq!(restored.len(), 4);
+    assert_eq!(find_row(&restored, "prusa-1")["username"], json!("maker"));
+    for id in ["moon-1", "prusa-1", "spool-1", "bambu-1"] {
+        let row = find_row(&restored, id);
+        assert_eq!(
+            (row["has_api_key"].clone(), row["has_password"].clone()),
+            (json!(false), json!(false)),
+            "{id}"
+        );
+    }
+
+    let r = fresh_server
+        .send(
+            &json!({
+                "method": "PUT",
+                "path": "/settings/github-pat",
+                "content_type": "application/json",
+                "body": json!({"token": "HTTP_REENTERED_GITHUB_PAT"}).to_string(),
+            }),
+            &fresh_hdr,
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.json()["configured"].clone()),
+        (200, json!(true))
+    );
+    assert_no_sentinels(&r, "put github-pat");
+    assert_eq!(
+        fresh_server
+            .send(
+                &json!({"method": "GET", "path": "/settings/github-pat"}),
+                &fresh_hdr,
+            )
+            .await
+            .json(),
+        json!({"configured": true, "masked": null})
+    );
+
+    let r = fresh_server
+        .send(
+            &json!({
+                "method": "PUT",
+                "path": "/settings/discord-notify",
+                "content_type": "application/json",
+                "body": json!({"webhook_url": "https://discord.com/api/webhooks/43/HTTP_REENTERED_DISCORD_HOOK"}).to_string(),
+            }),
+            &fresh_hdr,
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.json()["webhook_url"].clone()),
+        (200, json!("https://discord.com/[REDACTED]"))
+    );
+    assert_no_sentinels(&r, "put discord-notify");
+
+    let r = fresh_server
+        .send(
+            &json!({"method": "POST", "path": "/settings/api-keys"}),
+            &fresh_hdr,
+        )
+        .await;
+    assert_eq!(r.status, 201);
+    let r = fresh_server
+        .send(
+            &json!({"method": "GET", "path": "/settings/api-keys"}),
+            &fresh_hdr,
+        )
+        .await;
+    assert_eq!((r.status, r.json()["total"].clone()), (200, json!(1)));
+
+    for (id, body) in [
+        ("prusa-1", json!({"password": "HTTP_REENTERED_PRUSA_PW"})),
+        ("moon-1", json!({"api_key": "HTTP_REENTERED_MOON_KEY"})),
+        ("spool-1", json!({"api_key": "HTTP_REENTERED_SPOOL_KEY"})),
+    ] {
+        let r = fresh_server
+            .send(
+                &json!({
+                    "method": "PATCH",
+                    "path": format!("/api/v2/integrations/{id}"),
+                    "content_type": "application/json",
+                    "body": body.to_string(),
+                }),
+                &fresh_hdr,
+            )
+            .await;
+        assert_eq!(r.status, 200, "{id}");
+        assert_no_sentinels(&r, &format!("patch {id}"));
+    }
+
+    let r = fresh_server
+        .send(
+            &json!({"method": "GET", "path": "/api/v2/integrations"}),
+            &fresh_hdr,
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    assert_no_sentinels(&r, "restored integrations after re-entry");
+    let after = r.json()["integrations"].as_array().unwrap().clone();
+    assert_eq!(
+        (
+            find_row(&after, "prusa-1")["has_password"].clone(),
+            find_row(&after, "prusa-1")["has_api_key"].clone(),
+        ),
+        (json!(true), json!(false))
+    );
+    assert_eq!(
+        (
+            find_row(&after, "moon-1")["has_api_key"].clone(),
+            find_row(&after, "moon-1")["has_password"].clone(),
+        ),
+        (json!(true), json!(false))
+    );
+    assert_eq!(
+        (
+            find_row(&after, "spool-1")["has_api_key"].clone(),
+            find_row(&after, "spool-1")["has_password"].clone(),
+        ),
+        (json!(true), json!(false))
+    );
+    assert_eq!(
+        (
+            find_row(&after, "bambu-1")["has_api_key"].clone(),
+            find_row(&after, "bambu-1")["has_password"].clone(),
+        ),
+        (json!(false), json!(false))
+    );
+
+    fresh_server.stop().await;
+}

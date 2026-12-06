@@ -1,7 +1,7 @@
 # Farm-filament slot-state TS goldens (GRE-575)
 
 These fixtures record the current, frozen TypeScript behavior in
-[`farm-filament.ts`](../../../web/apps/server/src/services/farm-filament.ts),
+`web/apps/server/src/services/farm-filament.ts`,
 specifically `slotFilamentStatus` and the empty-slot branch in
 `printerFilamentStatus`. They are characterization fixtures, not the desired
 Rust behavior. [GRE-488](https://linear.app/greetz/issue/GRE-488) requires an

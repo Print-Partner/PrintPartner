@@ -29,8 +29,8 @@ leaving versions intact) gives 19 exact matches for its 66 routes among the
 
 ## MCP
 
-The Node [tool specs](../../web/apps/server/src/assistant/tool-specs.ts) and
-[`tools/list` handler](../../web/apps/server/src/mcp/product-mcp.ts) expose
+The Node tool specs (`web/apps/server/src/assistant/tool-specs.ts`) and
+`tools/list` handler (`web/apps/server/src/mcp/product-mcp.ts`) expose
 83 product tools (excluding six `ui_*` tools) plus three session tools.
 The [Node golden](../../fixtures/mcp/tools-inventory.json)
 and [Rust catalog](../../rust/crates/pp-services/src/mcp_domain/catalog.json)
@@ -50,8 +50,8 @@ sliced 3MF attribution and confirms a verify-first Checkoff link without recordi
 
 ## UI
 
-Compare the Node [sign-in routes](../../web/apps/web/src/App.tsx) and
-[authenticated routes](../../web/apps/web/src/AuthenticatedApp.tsx) with the
+Compare the Node sign-in routes (`web/apps/web/src/App.tsx`) and
+authenticated routes (`web/apps/web/src/AuthenticatedApp.tsx`) with the
 [replacement router](../../web/apps/ui/src/routes.tsx).
 
 | Status | Evidence | Decision or ticket |
@@ -63,7 +63,7 @@ Compare the Node [sign-in routes](../../web/apps/web/src/App.tsx) and
 
 ## Stored formats
 
-Compare the [Node SQLite version](../../web/apps/server/src/db/schema.ts),
+Compare the Node SQLite version (`web/apps/server/src/db/schema.ts`),
 the [Rust schema versions](../../rust/crates/pp-storage/src/schema.rs), and
 the [Node import inventory](../../rust/crates/pp-storage/src/import/inventory.rs).
 For the historical `live_formats` fields and reviewed operation resource sets, see [Reviewed operation resource sets](../history/reviewed-operation-resources.md).

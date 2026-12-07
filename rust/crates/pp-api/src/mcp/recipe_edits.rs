@@ -15,7 +15,7 @@ use pp_storage::{
         AppliedPresetDecision, ApplyStackPresetRequest, BuildCommand, BuildGraphClient,
         BuildOutcome, DecisionOutcome, PositiveId, StackPresetError,
         mcp::{
-            Request as McpRequest, decision_fingerprint,
+            McpError, Request as McpRequest, decision_fingerprint,
             planning_ops::MAX_CHECKLIST_ITEMS_PER_REQUEST,
         },
         resolve_stack_preset_id, stack_preset_base_ref, wire,
@@ -173,6 +173,13 @@ pub(super) fn log_decision(
         Ok(BuildOutcome::Decision(DecisionOutcome::Created(_)))
     ) {
         log::warn!("MCP action {} applied; decision log failed", action.id);
+    }
+}
+
+fn mcp_refusal(error: &McpError) -> Refusal {
+    match error {
+        McpError::Writer(failure) => writer_failure(failure),
+        McpError::TooManyLayers => Refusal::new(Code::Unavailable, "Build storage is unavailable."),
     }
 }
 
@@ -359,6 +366,24 @@ impl ProductMcp {
             .map_err(|_| Refusal::new(Code::Unavailable, "Build storage is unavailable."))?
     }
 
+    pub(super) async fn exec_mcp(
+        &self,
+        p: &PresentedCredential,
+        req: McpRequest,
+    ) -> Result<Value, Refusal> {
+        let (builds, cred, wait) = (
+            self.reads.builds.clone(),
+            p.clone().into_credential(),
+            self.reads.wait,
+        );
+        tokio::task::spawn_blocking(move || {
+            builds.execute_mcp(cred, req, &AtomicBool::new(false), wait)
+        })
+        .await
+        .map_err(|_| Refusal::new(Code::Unavailable, "Build storage is unavailable."))?
+        .map_err(|e| mcp_refusal(&e))
+    }
+
     pub(super) async fn ensure_plan_owned(
         &self,
         p: &PresentedCredential,
@@ -434,10 +459,9 @@ impl ProductMcp {
             Err(e) => return e,
         };
         let req = McpRequest::new(plan_id, tool.to_owned(), args.clone(), None);
-        match self.exec_build(&presented, BuildCommand::Mcp(req)).await {
-            Ok(BuildOutcome::Mcp(v)) if v.get("error").is_some() => return ToolResult::error(v),
-            Ok(BuildOutcome::Mcp(_)) => {}
-            Ok(_) => return err_code(Code::Internal, "Unexpected build planning response."),
+        match self.exec_mcp(&presented, req).await {
+            Ok(v) if v.get("error").is_some() => return ToolResult::error(v),
+            Ok(_) => {}
             Err(r) => return refusal_tool(r),
         }
         let action = if tool == "propose_add_build_checklist_items" {
@@ -485,9 +509,8 @@ impl ProductMcp {
             Value::Object(action.params.clone()),
             Some(action.to_json()),
         );
-        match self.exec_build(&presented, BuildCommand::Mcp(req)).await {
-            Ok(BuildOutcome::Mcp(val)) => Decision::confirmed(val),
-            Ok(_) => confirm_err(Code::Internal, "Unexpected build planning response."),
+        match self.exec_mcp(&presented, req).await {
+            Ok(val) => Decision::confirmed(val),
             Err(r) => to_decision(r, UNKNOWN_BUILD),
         }
     }

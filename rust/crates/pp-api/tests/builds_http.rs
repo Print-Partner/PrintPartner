@@ -436,7 +436,7 @@ async fn build_reads_are_authenticated_and_tenant_scoped() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -496,7 +496,7 @@ async fn build_reads_are_authenticated_and_tenant_scoped() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         )),
     )
@@ -699,7 +699,7 @@ async fn spawn_builds_with_auth(
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -727,7 +727,7 @@ async fn spawn_builds_with_auth(
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         )),
     )

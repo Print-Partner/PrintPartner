@@ -35,7 +35,10 @@ pub fn support_router(
     reads: ReadClient,
     settings: AppSettingsClient,
 ) -> Router {
-    let updates = crate::update_check::UpdateCheck::from_startup(config.server_updates);
+    let updates = crate::update_check::UpdateCheck::from_startup(
+        config.server_updates,
+        config.update_client.clone(),
+    );
     let Some((gate, wait)) = Gate::with_wait(config, reads) else {
         return Router::new();
     };

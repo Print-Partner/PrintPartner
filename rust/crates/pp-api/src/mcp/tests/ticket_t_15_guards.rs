@@ -269,7 +269,7 @@ impl Fx {
             auth_router(
                 auth_cfg,
                 ac.clone(),
-                ProviderClient::new(None, None).unwrap(),
+                ProviderClient::disabled(),
                 ResetMailer::disabled(),
             )
             .merge(build_router(

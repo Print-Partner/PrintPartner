@@ -377,7 +377,7 @@ async fn replay(fixture: &Fixture) -> (Vec<Observation>, RawObservation, Registr
     let router = auth_router(
         AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false).unwrap(),
         auth,
-        ProviderClient::new(None, None).unwrap(),
+        ProviderClient::disabled(),
         ResetMailer::disabled(),
     );
     let (shutdown, rx) = tokio::sync::oneshot::channel();

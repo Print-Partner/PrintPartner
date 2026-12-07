@@ -418,6 +418,8 @@ impl FirstRunPort for LocalFirstRun {
     }
 }
 
+pub mod auth_network;
+
 /// The admin routes: admin files, first-run status, the printer probe,
 /// filaments and `/settings`, whose update checks run only when
 /// `server.update_checks`.
@@ -443,7 +445,10 @@ fn admin_routes(
             explicit_listener: server.explicit_listener,
         }),
     );
-    let config = config.with_server_update_checks(server.update_checks);
+    let mut config = config.with_server_update_checks(server.update_checks);
+    if server.update_checks {
+        config = config.with_update_client(auth_network::checked_update_client()?);
+    }
     let settings = settings_routes(config, reads.clone(), app_settings)?;
     Ok(admin
         .merge(probe)
@@ -859,7 +864,7 @@ pub(crate) fn product_router_with_updates(
             }),
         policy,
         lifetimes,
-        providers: ProviderClient::new(None, None)?,
+        providers: ProviderClient::disabled(),
         mail: ResetMailer::disabled(),
     };
     let (drafts, jobs) = {
@@ -968,7 +973,7 @@ mod tests {
                 .unwrap(),
             policy: desktop_policy(),
             lifetimes: lifetimes(),
-            providers: ProviderClient::new(None, None).unwrap(),
+            providers: ProviderClient::disabled(),
             mail: ResetMailer::disabled(),
         }
     }

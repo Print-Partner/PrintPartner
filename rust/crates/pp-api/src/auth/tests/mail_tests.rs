@@ -124,10 +124,7 @@ impl SmtpFake {
     }
     fn mailer(&self) -> ResetMailer {
         ResetMailer::new(Some((
-            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous("127.0.0.1")
-                .port(self.port)
-                .timeout(Some(Duration::from_secs(5)))
-                .build(),
+            MailerBackend::LoopbackCleartext(self.port),
             "Print Partner <fixture@example.com>".parse().unwrap(),
         )))
     }
@@ -234,7 +231,7 @@ async fn accepted_reset_delivery_drains_after_http_shutdown() {
         )
         .unwrap(),
         auth,
-        ProviderClient::new(None, None).unwrap(),
+        ProviderClient::disabled(),
         mail.clone(),
     );
     let (stop, rx) = tokio::sync::oneshot::channel();
@@ -365,7 +362,7 @@ async fn smtp_http_failure_keeps_committed_token_without_enumeration_or_retry() 
             )
             .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             mail.clone(),
         );
         let (stop, rx) = tokio::sync::oneshot::channel();
@@ -540,7 +537,7 @@ async fn smtp_without_canonical_origin_does_not_mint_or_send_even_in_dev() {
     let router = auth_router(
         AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, true, None, true).unwrap(),
         auth,
-        ProviderClient::new(None, None).unwrap(),
+        ProviderClient::disabled(),
         fake.mailer(),
     );
     let (stop, rx) = tokio::sync::oneshot::channel();
@@ -591,136 +588,170 @@ async fn smtp_without_canonical_origin_does_not_mint_or_send_even_in_dev() {
 }
 
 #[tokio::test]
-async fn smtp_rustls_encrypts_data_and_rejects_untrusted_certificate() {
-    use lettre::transport::smtp::client::{Certificate, Tls, TlsParameters};
-    for security in [SmtpSecurity::Tls, SmtpSecurity::StartTls] {
-        let cert = include_bytes!("../../../tests/fixtures/loopback-cert.der").to_vec();
-        let key = include_bytes!("../../../tests/fixtures/loopback-key.der").to_vec();
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![cert.clone().into()],
-            rustls::pki_types::PrivateKeyDer::Pkcs8(key.into()),
-        )
-        .unwrap();
-        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let task = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut stream =
-                BufReader::new(accept_smtp_tls(stream, &acceptor, security).await.unwrap());
-            if matches!(security, SmtpSecurity::Tls) {
-                stream
-                    .get_mut()
-                    .write_all(b"220 fixture SMTP\r\n")
-                    .await
-                    .unwrap();
-            }
-            let mut message = String::new();
-            loop {
-                let mut line = String::new();
-                if stream.read_line(&mut line).await.unwrap() == 0 {
-                    break;
-                }
-                if line.starts_with("DATA") {
-                    stream
-                        .get_mut()
-                        .write_all(b"354 send data\r\n")
-                        .await
-                        .unwrap();
-                    loop {
-                        let mut line = String::new();
-                        stream.read_line(&mut line).await.unwrap();
-                        if line == ".\r\n" {
-                            break;
-                        }
-                        message.push_str(&line);
-                    }
-                }
-                if line.starts_with("QUIT") {
-                    stream.get_mut().write_all(b"221 bye\r\n").await.unwrap();
-                    break;
-                }
-                stream.get_mut().write_all(b"250 OK\r\n").await.unwrap();
-            }
-            let (stream, _) = listener.accept().await.unwrap();
-            assert!(accept_smtp_tls(stream, &acceptor, security).await.is_err());
-            message
-        });
-        let tls = TlsParameters::builder("localhost".into())
-            .add_root_certificate(Certificate::from_der(cert).unwrap())
-            .build_rustls()
-            .unwrap();
-        let mailer = ResetMailer::new(Some((
-            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous("127.0.0.1")
-                .port(port)
-                .tls(match security {
-                    SmtpSecurity::Tls => Tls::Wrapper(tls),
-                    SmtpSecurity::StartTls => Tls::Required(tls),
-                })
-                .build(),
-            "fixture@example.com".parse().unwrap(),
-        )));
-        assert_eq!(
-            mailer
-                .deliver(
-                    "recipient@example.com",
-                    "https://canonical.example/reset-password?token=tls-fixture"
-                )
-                .await,
-            Delivery::Sent
-        );
-        let production = ResetMailer::smtp(SmtpConfig {
-            security,
-            host: "127.0.0.1".into(),
-            port,
-            from: "fixture@example.com".into(),
-            credentials: None,
-        })
-        .unwrap();
-        assert_eq!(
-            production
-                .deliver(
-                    "recipient@example.com",
-                    "https://canonical.example/reset-password?token=untrusted"
-                )
-                .await,
-            Delivery::FailedOrUnknown
-        );
-        let message = task.await.unwrap();
-        assert!(message.contains("Subject: Reset your Print Partner password"));
-        assert!(message.contains("tls-fixture"));
-        assert!(!message.contains("untrusted"));
+async fn smtp_ignores_crippled_process_default() {
+    if std::env::var_os("PP_API_SMTP_CRIPPLED_TLS_CHILD").is_some() {
+        crate::auth::install_crippled_tls();
+        run_smtp_rustls_checks().await;
     }
 }
 
-async fn accept_smtp_tls(
-    stream: tokio::net::TcpStream,
-    acceptor: &tokio_rustls::TlsAcceptor,
-    security: SmtpSecurity,
-) -> std::io::Result<tokio_rustls::server::TlsStream<tokio::net::TcpStream>> {
-    let stream = if matches!(security, SmtpSecurity::StartTls) {
-        let mut stream = BufReader::new(stream);
-        stream.get_mut().write_all(b"220 fixture SMTP\r\n").await?;
-        let mut line = String::new();
-        stream.read_line(&mut line).await?;
-        assert!(line.starts_with("EHLO"));
-        stream
-            .get_mut()
-            .write_all(b"250-fixture\r\n250 STARTTLS\r\n")
-            .await?;
-        line.clear();
-        stream.read_line(&mut line).await?;
-        assert_eq!(line, "STARTTLS\r\n");
-        stream.get_mut().write_all(b"220 Ready for TLS\r\n").await?;
-        stream.into_inner()
-    } else {
-        stream
+#[tokio::test]
+async fn smtp_rustls_encrypts_data_and_rejects_untrusted_certificate() {
+    run_smtp_rustls_checks().await;
+    let t = "auth::mail::tests::smtp_ignores_crippled_process_default";
+    crate::auth::run_crippled_tls_child(t, "PP_API_SMTP_CRIPPLED_TLS_CHILD").await;
+}
+
+async fn run_smtp_rustls_checks() {
+    use SmtpSecurity::{StartTls, Tls};
+    use tokio::net::TcpListener;
+
+    struct TestConn(Option<u16>, Arc<SmtpTlsConfig>);
+    impl SmtpConnector for TestConn {
+        fn connect<'a>(&'a self, _h: &'a str, _p: u16) -> super::ConnectFuture<'a> {
+            let p = self.0;
+            Box::pin(async move {
+                let port = p.ok_or_else(|| anyhow::anyhow!("refused"))?;
+                Ok(TcpStream::connect(("127.0.0.1", port)).await?)
+            })
+        }
+        fn tls_config(&self) -> Arc<SmtpTlsConfig> {
+            Arc::clone(&self.1)
+        }
+    }
+    async fn tx<S: AsyncRead + AsyncWrite + Unpin>(s: &mut BufReader<S>, msg: &[u8]) {
+        s.get_mut().write_all(msg).await.unwrap();
+    }
+    async fn send(m: ResetMailer, u: &str) -> Delivery {
+        m.deliver("r@e.com", u).await
+    }
+    let mk = |sec, host: &str, port: Option<u16>, tls: &Arc<SmtpTlsConfig>| {
+        let credentials = (host == "localhost" && port.is_some()).then(|| ("u".into(), "p".into()));
+        let cfg = SmtpConfig {
+            security: sec,
+            host: host.into(),
+            port: port.unwrap_or(1),
+            from: "a@b.c".into(),
+            credentials,
+        };
+        ResetMailer::with_connector(cfg, Arc::new(TestConn(port, tls.clone()))).unwrap()
     };
-    acceptor.accept(stream).await
+
+    let (acceptor, cert) = crate::auth::loopback_acceptor();
+    let mk_tls = |r| Arc::new(crate::auth::loopback_tls_config_for_tests(r).unwrap());
+    let (trusted, untrusted) = (mk_tls(vec![cert.into()]), mk_tls(Vec::new()));
+    let (fail, url) = (Delivery::FailedOrUnknown, "https://c.test/r?t=leak");
+
+    for sec in [Tls, StartTls] {
+        let acc = acceptor.clone();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            let s = accept_smtp(l.accept().await.unwrap().0, &acc, sec).await;
+            let mut s = BufReader::new(s.unwrap());
+            if matches!(sec, Tls) {
+                tx(&mut s, b"220 fixture\r\n").await;
+            }
+            let (mut auth, mut data, mut msg, mut b) = (false, false, String::new(), String::new());
+            while s.read_line(&mut b).await.unwrap() > 0 {
+                let line = std::mem::take(&mut b);
+                if data && line != ".\r\n" {
+                    msg.push_str(&line);
+                    continue;
+                }
+                let cmd = line.split_whitespace().next().unwrap_or("");
+                data = cmd == "DATA";
+                auth |= cmd == "AUTH";
+                let r: &[u8] = match cmd {
+                    "QUIT" => {
+                        tx(&mut s, b"221 bye\r\n").await;
+                        break;
+                    }
+                    "EHLO" => b"250-fixture\r\n250 AUTH PLAIN\r\n",
+                    "AUTH" => b"235 OK\r\n",
+                    "DATA" => b"354 send\r\n",
+                    _ => b"250 OK\r\n",
+                };
+                tx(&mut s, r).await;
+            }
+            for _ in 0..2 {
+                let bad = accept_smtp(l.accept().await.unwrap().0, &acc, sec).await;
+                assert!(bad.is_err());
+            }
+            (auth, msg)
+        });
+
+        let ok = mk(sec, "localhost", Some(port), &trusted);
+        assert_eq!(send(ok, "https://c.test/r?t=ok").await, Delivery::Sent);
+        let bad_tls = mk(sec, "localhost", Some(port), &untrusted);
+        assert_eq!(send(bad_tls, "https://c.test/r?t=bad").await, fail);
+        let bad_san = mk(sec, "smtp.example.test", Some(port), &trusted);
+        assert_eq!(send(bad_san, "https://c.test/r?t=san").await, fail);
+        let (auth, msg) = task.await.unwrap();
+        assert!(auth && msg.contains("Subject: Reset your Print Partner password"));
+        assert!(msg.contains("t=ok") && !msg.contains("t=bad") && !msg.contains("t=san"));
+    }
+
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    for (ehlo, st_reply) in [
+        ("250-x\r\n250 AUTH PLAIN\r\n", None),
+        ("250-x\r\n250 STARTTLS\r\n", Some("500 nope\r\n")),
+        (
+            "250-x\r\n250 STARTTLS\r\n",
+            Some("220 Ready\r\n250 Injected\r\n"),
+        ),
+    ] {
+        let m = mk(StartTls, "localhost", Some(port), &trusted);
+        let (got, (cmd0, eof)) = tokio::join!(send(m, url), async {
+            let mut line = String::new();
+            let mut s = BufReader::new(l.accept().await.unwrap().0);
+            tx(&mut s, b"220 downgrade\r\n").await;
+            s.read_line(&mut line).await.unwrap();
+            tx(&mut s, ehlo.as_bytes()).await;
+            if let Some(reply) = st_reply {
+                let mut cmd1 = String::new();
+                s.read_line(&mut cmd1).await.unwrap();
+                assert!(cmd1.starts_with("STARTTLS"));
+                tx(&mut s, reply.as_bytes()).await;
+            }
+            let eof = s.fill_buf().await.unwrap().is_empty();
+            (line, eof)
+        });
+        assert!(got == fail && eof && cmd0.starts_with("EHLO"));
+    }
+
+    let r_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let m = mk(Tls, "smtp.example.test", None, &trusted);
+    assert_eq!(send(m, url).await, fail);
+    let t = tokio::time::timeout(Duration::from_millis(100), r_l.accept());
+    assert!(t.await.is_err());
+
+    let sp = r_l.local_addr().unwrap().port();
+    let m = mk(StartTls, "localhost", Some(sp), &trusted);
+    let t0 = tokio::time::Instant::now();
+    let dl = t0 + Duration::from_millis(150);
+    let got = m.deliver_until("r@e.com", url, dl).await;
+    assert!(got == fail && t0.elapsed() < Duration::from_secs(2));
+}
+
+async fn accept_smtp(
+    s: tokio::net::TcpStream,
+    acc: &tokio_rustls::TlsAcceptor,
+    sec: SmtpSecurity,
+) -> std::io::Result<tokio_rustls::server::TlsStream<tokio::net::TcpStream>> {
+    if matches!(sec, SmtpSecurity::Tls) {
+        return acc.accept(s).await;
+    }
+    let (mut s, mut line) = (BufReader::new(s), String::new());
+    for (out, exp) in [
+        ("220 f\r\n", "EHLO"),
+        ("250-x\r\n250 STARTTLS\r\n", "STARTTLS"),
+    ] {
+        s.get_mut().write_all(out.as_bytes()).await?;
+        line.clear();
+        assert!(s.read_line(&mut line).await.is_ok() && line.starts_with(exp));
+    }
+    s.get_mut().write_all(b"220 Ready\r\n").await?;
+    acc.accept(s.into_inner()).await
 }

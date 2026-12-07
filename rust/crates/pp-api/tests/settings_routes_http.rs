@@ -1107,7 +1107,7 @@ async fn start_combined_settings_server(directory: &Path) -> Server {
         owner
             .rebuild_auth_with_policy(policy, AuthLifetimes::default())
             .unwrap(),
-        ProviderClient::new(None, None).unwrap(),
+        ProviderClient::disabled(),
         ResetMailer::disabled(),
     ));
     Server {

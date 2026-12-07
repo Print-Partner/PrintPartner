@@ -699,7 +699,7 @@ fn with_key<'a>(
     all
 }
 
-async fn connect_addresses<T, F>(
+pub(crate) async fn connect_addresses<T, F>(
     addresses: Vec<SocketAddr>,
     connect: impl Fn(SocketAddr) -> F,
 ) -> Result<T>

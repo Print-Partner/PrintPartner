@@ -68,7 +68,7 @@ impl Server {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, !single, public, dev)
                 .unwrap(),
             auth.clone(),
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         );
         let (shutdown, rx) = tokio::sync::oneshot::channel();

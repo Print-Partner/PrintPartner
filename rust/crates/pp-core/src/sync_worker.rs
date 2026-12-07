@@ -849,7 +849,7 @@ mod tests {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ));
         let serving = pp_api::serving::Serving::start(listener, router);
@@ -1172,7 +1172,7 @@ mod tests {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ))
         .merge(pp_api::settings::settings_router(admin, reads, settings));

@@ -181,6 +181,23 @@ pub(super) struct App {
     admission: Arc<tokio::sync::Semaphore>,
     reset_delivery: Arc<tokio::sync::Semaphore>,
 }
+#[cfg(test)]
+impl App {
+    pub(super) fn for_tests(auth: AuthBackend, providers: ProviderClient) -> Self {
+        let tr = CookieTransport::LoopbackHttp;
+        let config = AuthHttpConfig::new("http://127.0.0.1", tr, true, None, false).unwrap();
+        let sem = || Arc::new(tokio::sync::Semaphore::new(16));
+        Self {
+            config,
+            auth,
+            providers,
+            mail: ResetMailer::disabled(),
+            rates: Arc::default(),
+            admission: sem(),
+            reset_delivery: sem(),
+        }
+    }
+}
 pub fn auth_router(
     config: AuthHttpConfig,
     auth: impl Into<AuthBackend>,

@@ -52,7 +52,7 @@ This page covers what the jobs run and how to reproduce them. [Change a CI workf
 
 ## Linux desktop check
 
-Desktop CI on pull requests is the `desktop (linux)` job in `desktop-linux.yml` (GRE-1677). Windows and macOS desktop builds stay in the nightly workspace job and its manual dispatch until M7.
+Desktop CI on pull requests is the `desktop (linux)` job in `desktop-linux.yml` (GRE-1677) and the `desktop (windows)` job in `desktop-windows.yml` (GRE-1681); see [Windows desktop build](#windows-desktop-build). The macOS desktop build stays in the nightly workspace job and its manual dispatch.
 
 On each ready PR, `scripts/ci-path-filter.py desktop-linux` checks the full PR diff. It selects Rust workspace crates, including `pp-desktop` and its dependencies, plus `desktop/`, desktop workflows, bundle staging and assembly tools, the replacement UI and Rust client, staged package manifests, and shared Cargo, Web package and Linux dependency inputs. A draft or an unrelated diff skips it. An unknown diff runs it. The check is advisory under the current ruleset and runs only on pull requests.
 
@@ -73,6 +73,24 @@ To run the build and tests locally with the Linux Tauri libraries, the repositor
 ```
 
 For the hosted result, check that `changes` logged `desktop-linux inputs changed: true` and that both the build and test steps in `desktop (linux)` passed at the PR head.
+
+### Windows desktop build
+
+`desktop (windows)` in `desktop-windows.yml` builds the Rust desktop binary on `windows-latest` with `cargo build --locked -p pp-desktop --features desktop_rebuild` (GRE-1681). It generates the same compile-only manifest as the Linux job with Python. It has no `setup-node`, `npm` or UI build step, runs no tests, and does not start Node, the old UI or the desktop app. It runs only on ready pull requests. It is not a required check, so a red run does not block a merge; only Chad adds `desktop (windows)` to the ruleset. The nightly `rust (windows)` workspace build and `rust (windows tests)` are separate jobs.
+
+`scripts/ci-path-filter.py desktop-windows` selects the job from the full PR diff. A draft or an unrelated diff skips it. An unknown diff runs it. It selects the same paths as `desktop-linux` except `.github/actions/linux-gui-deps/action.yml` and `rust/.config/nextest.toml`, which only the Linux job uses. It also selects `fixtures/**`, `web/apps/server/src/data/**` and `web/scripts/desktop-contracts/schemas/**`, which crates in the `pp-desktop` dependency tree embed at compile time.
+
+To reproduce the compile on Windows with the repository Rust toolchain, Python and the MSVC build tools, run from the repository root in PowerShell:
+
+```powershell
+$env:PP_DESKTOP_RELEASE_MANIFEST = Join-Path $env:TEMP "desktop-compile-$([guid]::NewGuid()).json"
+python rust/scripts/build-desktop-manifest.py --compile-only --output "$env:PP_DESKTOP_RELEASE_MANIFEST"
+cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop --features desktop_rebuild
+Remove-Item $env:PP_DESKTOP_RELEASE_MANIFEST
+Remove-Item Env:PP_DESKTOP_RELEASE_MANIFEST
+```
+
+For the hosted result, check that `changes` logged `desktop-windows inputs changed: true` and that the build step in `desktop (windows)` passed at the PR head. There is no local equivalent on Linux, and `just ci` does not run it.
 
 ## Web job selection
 
@@ -356,6 +374,7 @@ The Linux job and the nightly matrix use the toolchain pinned in `rust-toolchain
 | `rust (windows)` | nightly schedule or manual dispatch | `windows-latest` | `cargo build --locked --workspace` |
 | `rust (windows tests)` | pull request that changes its inputs, or manual dispatch | `windows-latest` | The named Windows tests in [Windows tests on pull requests](#windows-tests-on-pull-requests) |
 | `rust (macos)` | nightly schedule or manual dispatch | `macos-26` | `cargo build --locked --workspace` |
+| `desktop (windows)` | pull request that changes its inputs | `windows-latest` | `cargo build --locked -p pp-desktop --features desktop_rebuild`; see [Windows desktop build](#windows-desktop-build) |
 
 The Linux parts do not run on the nightly schedule or on a manual dispatch. See [Linux Rust runner](#linux-rust-runner). There is no `desktop_rebuild` rebuild partition and no `CARGO_SCOPE`. Hosted nextest uses `hash` partitions instead.
 
@@ -383,7 +402,7 @@ The nightly job installs the toolchain and Node 24.21.0, writes the same manifes
 
 The macOS volume exists because the default macOS `TMPDIR` breaks three kinds of test. Its paths are too long for Unix socket names, it is under the `/var` symbolic link that no-follow opens refuse, and it treats `Straße.stl` and `STRASSE.stl` as one name.
 
-`rust (linux)` is a required check on `main`. `rust (windows)` and `rust (macos)` are nightly builds. `rust (windows tests)` is an optional PR check. [CI controls](ci-controls.md#settings-for-chad) lists the ruleset.
+`rust (linux)` is a required check on `main`. `rust (windows)` and `rust (macos)` are nightly builds. `rust (windows tests)` and `desktop (windows)` are optional PR checks. [CI controls](ci-controls.md#settings-for-chad) lists the ruleset.
 
 ## Run the required checks with one command
 

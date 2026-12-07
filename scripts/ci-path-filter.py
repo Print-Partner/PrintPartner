@@ -78,9 +78,14 @@ def rust_image_relevant(path):
     return not path.startswith(".github/") or path in RUST_IMAGE_GITHUB_INPUTS
 
 
-DESKTOP_LINUX_INPUTS = {
-    ".github/actions/linux-gui-deps/action.yml",
-    "rust-toolchain.toml", "rust/Cargo.toml", "rust/Cargo.lock", "rust/.config/nextest.toml",
+# `desktop (linux)` installs the GUI packages and runs nextest; `desktop (windows)` only compiles.
+DESKTOP_LINUX_ONLY_INPUTS = {".github/actions/linux-gui-deps/action.yml", "rust/.config/nextest.toml"}
+# Files outside rust/crates that the pp-desktop dependency tree embeds at compile time.
+DESKTOP_WINDOWS_ONLY_PREFIXES = (
+    "fixtures/", "web/apps/server/src/data/", "web/scripts/desktop-contracts/schemas/",
+)
+DESKTOP_INPUTS = {
+    "rust-toolchain.toml", "rust/Cargo.toml", "rust/Cargo.lock",
     *ROOT_LEGAL_INPUTS,
     "rust/scripts/assemble-linux-deb.py", "rust/scripts/assemble-macos-resources.py",
     "rust/scripts/build-desktop-manifest.py", "rust/scripts/check-macos-bundle.py",
@@ -103,9 +108,13 @@ def relevant(path, kind):
         return windows_tests_relevant(path)
     if kind == "rust-image":
         return rust_image_relevant(path)
-    if kind == "desktop-linux":
+    if kind in {"desktop-linux", "desktop-windows"}:
+        if kind == "desktop-linux" and path in DESKTOP_LINUX_ONLY_INPUTS:
+            return True
+        if kind == "desktop-windows" and path.startswith(DESKTOP_WINDOWS_ONLY_PREFIXES):
+            return True
         # Include workspace crates so transitive Rust dependencies trigger the build.
-        return path in DESKTOP_LINUX_INPUTS or path.startswith((
+        return path in DESKTOP_INPUTS or path.startswith((
             ".github/workflows/desktop-", "desktop/", "rust/crates/",
             "rust/scripts/desktop-", "web/apps/ui/", "web/packages/rust-client/",
             ".cargo/", "rust/.cargo/",
@@ -188,9 +197,10 @@ def select(event, base, head, kind, labels=()):
 
 if __name__ == "__main__":
     kind = sys.argv[1]
-    if kind not in {"rust", "rust-image", "actions", "desktop-linux", "windows", "windows-tests",
-                    "macos", "ui", "web"}:
-        raise SystemExit("Expected rust, rust-image, actions, desktop-linux, windows, windows-tests, macos, ui or web")
+    if kind not in {"rust", "rust-image", "actions", "desktop-linux", "desktop-windows", "windows",
+                    "windows-tests", "macos", "ui", "web"}:
+        raise SystemExit("Expected rust, rust-image, actions, desktop-linux, desktop-windows, windows, "
+                         "windows-tests, macos, ui or web")
     labels = json.loads(os.environ.get("PR_LABELS") or "[]")
     value = str(select(os.environ["EVENT_NAME"], os.environ.get("BASE_SHA"),
                        os.environ.get("HEAD_SHA"), kind, labels)).lower()

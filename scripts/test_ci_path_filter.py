@@ -312,6 +312,34 @@ class CiPathFilterTests(unittest.TestCase):
             self.assertFalse(ci_filter.relevant(path, "desktop-linux"), path)
         self.assertFalse(ci_filter.select("merge_group", "", "", "desktop-linux"))
 
+    def test_desktop_windows_inputs(self):
+        for path in (
+                "rust/crates/pp-desktop/src/main.rs", "rust/crates/pp-desktop/tauri.conf.json",
+                "rust/crates/pp-core/src/lib.rs", "rust/crates/pp-os/src/windows.rs",
+                "rust/scripts/desktop-bundle.sh", "rust/scripts/stage-desktop.py",
+                "rust/scripts/build-desktop-manifest.py", "desktop/packaged-smoke/smoke.py",
+                "web/apps/ui/src/App.tsx", "web/packages/rust-client/src/client.ts",
+                "web/package.json", "web/package-lock.json", "rust/Cargo.toml", "rust/Cargo.lock",
+                "rust-toolchain.toml", "rust/.cargo/config.toml",
+                "LICENSE", "LICENSE-SUMMARY.md", "ATTRIBUTION.md", "THIRD_PARTY_NOTICES.md",
+                # Embedded by the pp-desktop dependency tree from outside rust/crates.
+                "fixtures/drivers/moonraker/moonraker-success.json",
+                "fixtures/contracts/desktop/autosave-v1.json",
+                "web/apps/server/src/data/legal/LICENSE",
+                "web/scripts/desktop-contracts/schemas/autosave.schema.json",
+                ".github/workflows/desktop-windows.yml", ".github/workflows/desktop-linux.yml",
+                "scripts/ci-path-filter.py"):
+            self.assertTrue(ci_filter.relevant(path, "desktop-windows"), path)
+        for path in ("docs/development/ci.md", "web/apps/web/src/App.tsx",
+                     ".github/workflows/web-ci.yml", ".github/workflows/rust-cross-os.yml",
+                     # Linux-only: the GUI packages and the nextest profile.
+                     ".github/actions/linux-gui-deps/action.yml", "rust/.config/nextest.toml"):
+            self.assertFalse(ci_filter.relevant(path, "desktop-windows"), path)
+        for path in ("fixtures/drivers/moonraker/moonraker-success.json",
+                     "web/scripts/desktop-contracts/schemas/autosave.schema.json"):
+            self.assertFalse(ci_filter.relevant(path, "desktop-linux"), path)
+        self.assertFalse(ci_filter.select("merge_group", "", "", "desktop-windows"))
+
     def test_actions_inputs(self):
         for path in [".github/workflows/a.yml", ".github/actions/a/action.yml",
                      "scripts/test_ci_path_filter.py", ".github/zizmor.yml",
@@ -321,7 +349,7 @@ class CiPathFilterTests(unittest.TestCase):
             self.assertFalse(ci_filter.relevant(path, "actions"))
 
     def test_unknown_base_and_non_pr_events_run(self):
-        for kind in ["rust", "rust-image", "actions", "desktop-linux", "ui", "web"]:
+        for kind in ["rust", "rust-image", "actions", "desktop-linux", "desktop-windows", "ui", "web"]:
             self.assertTrue(ci_filter.select("pull_request", "", "", kind))
             self.assertTrue(ci_filter.select("pull_request", "0" * 40, "1" * 40, kind))
             self.assertTrue(ci_filter.select("push", "", "", kind))
@@ -355,14 +383,16 @@ class CiPathFilterTests(unittest.TestCase):
             git("config", "user.name", "Proof")
             base = commit("README.md")
             docs = commit("docs/space and\nnewline.md")
-            for kind in ["rust", "actions", "desktop-linux", "ui", "web"]:
+            for kind in ["rust", "actions", "desktop-linux", "desktop-windows", "ui", "web"]:
                 self.assertEqual(select(base, docs, kind)[0], "relevant=false\n")
             for path, kind in (("web/apps/ui/src/App.tsx", "ui"),
                                ("web/packages/rust-client/src/client.ts", "ui"),
                                ("web/apps/server/src/app.ts", "web"),
                                ("web/DEPLOY.md", "web"),
                                ("rust/crates/pp-desktop/src/main.rs", "desktop-linux"),
-                               ("rust/scripts/stage-desktop.py", "desktop-linux")):
+                               ("rust/scripts/stage-desktop.py", "desktop-linux"),
+                               ("rust/crates/pp-desktop/src/main.rs", "desktop-windows"),
+                               ("fixtures/drivers/moonraker/moonraker-success.json", "desktop-windows")):
                 git("checkout", "-q", "--detach", base)
                 changed = commit(path)
                 self.assertEqual(select(base, changed, kind)[0], "relevant=true\n")

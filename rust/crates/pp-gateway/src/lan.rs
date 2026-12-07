@@ -637,10 +637,10 @@ impl LanListenerControl {
                 .map_or((LanListenerStatus::OFF, None, g0.wrapping_add(1)), |s| {
                     s.lan.snapshot_for_self_test()
                 });
-            if g1 != g0 && (!s1.enabled || (require_https && !s1.https)) {
-                return stale(s1, require_https).await;
-            }
             if g1 != g0 || s1 != s0 || fp1 != fp0 {
+                if super::lan_self_test::bind_fails(s1, require_https) {
+                    return stale(s1, require_https).await;
+                }
                 r.invalidate_changed(s1, s1 == s0);
             }
             r

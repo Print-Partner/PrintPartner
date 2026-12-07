@@ -354,11 +354,20 @@ impl LanSelfTestProbe for SystemLanProbe {
         let host_header = format_https_authority(target, authority_host.as_deref());
         Box::pin(async move {
             let tcp = tokio::net::TcpStream::connect(target).await?;
-            let (mut tls, peer_fp) = match ca.as_deref() {
-                Some(pem) => {
-                    pp_net::lan_tls::connect_tls_explicit_root(tcp, Some(pem), &sni).await?
+            let map_tls = |err: io::Error| {
+                if err.kind() == io::ErrorKind::InvalidData {
+                    io::Error::other(err)
+                } else {
+                    err
                 }
-                None => pp_net::lan_tls::connect_tls_platform_root(tcp, &sni).await?,
+            };
+            let (mut tls, peer_fp) = match ca.as_deref() {
+                Some(pem) => pp_net::lan_tls::connect_tls_explicit_root(tcp, Some(pem), &sni)
+                    .await
+                    .map_err(map_tls)?,
+                None => pp_net::lan_tls::connect_tls_platform_root(tcp, &sni)
+                    .await
+                    .map_err(map_tls)?,
             };
             if expected_leaf
                 .as_deref()
@@ -454,6 +463,10 @@ fn bind(
     }
 }
 
+pub(super) fn bind_fails(listener: LanListenerStatus, require_https: bool) -> bool {
+    bind(listener, require_https).is_err()
+}
+
 /// The non-loopback address and the actual bound port.
 fn route(
     probe: &impl LanSelfTestProbe,
@@ -533,10 +546,10 @@ async fn reachability(
         return Err(F::LoopbackTarget { target });
     }
     let deadline = tokio::time::Instant::now().checked_add(probe.timeout());
-    for &target in targets {
+    for (idx, &target) in targets.iter().enumerate() {
         let answered = if let Some(dl) = deadline {
             let left = dl.saturating_duration_since(tokio::time::Instant::now());
-            if left.is_zero() {
+            if idx > 0 && left.is_zero() {
                 return Err(F::Timeout { target });
             }
             if https {
@@ -686,6 +699,9 @@ impl LanSelfTestReport {
     pub(super) fn invalidate_changed(&mut self, listener: LanListenerStatus, same_endpoint: bool) {
         self.listener = listener;
         let target = if same_endpoint {
+            self.guidance = self
+                .lan_address
+                .map(|lan| FirewallGuidance::macos(listener, lan, None));
             self.lan_address
         } else {
             self.lan_address = None;
@@ -778,6 +794,17 @@ impl LanSelfTestReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_listener(https: bool, port: u16) -> LanListenerStatus {
+        LanListenerStatus {
+            enabled: true,
+            https,
+            address: Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port)),
+            requested_port: Some(port),
+            actual_port: Some(port),
+            fallback_used: false,
+        }
+    }
 
     #[tokio::test]
     async fn read_health_status_flushes_buffered_request_before_reading() {
@@ -880,14 +907,7 @@ mod tests {
                 Box::pin(async { Ok(200) })
             }
         }
-        let status = LanListenerStatus {
-            enabled: true,
-            https: false,
-            address: Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080)),
-            requested_port: Some(8080),
-            actual_port: Some(8080),
-            fallback_used: false,
-        };
+        let status = test_listener(false, 8080);
         let probe = HttpProbe(std::sync::Mutex::default());
         let report = super::run(status, &probe, Some("  0xc000020a  "), None, None, false).await;
         assert_eq!(probe.0.lock().unwrap().as_slice(), ["0xc000020a"]);
@@ -919,71 +939,34 @@ mod tests {
                 Box::pin(async { Ok(200) })
             }
         }
-        let s0 = LanListenerStatus {
-            enabled: true,
-            https: true,
-            address: Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8443)),
-            requested_port: Some(8443),
-            actual_port: Some(8443),
-            fallback_used: false,
-        };
-        let switched = LanListenerStatus {
-            enabled: true,
-            https: true,
-            address: Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8444)),
-            requested_port: Some(8444),
-            actual_port: Some(8444),
-            fallback_used: false,
-        };
-
-        let mut route_rep = super::run(
-            s0,
-            &FailProbe { route_err: true },
-            Some("bench.local"),
-            None,
-            None,
-            true,
-        )
-        .await;
-        route_rep.invalidate_changed(switched, false);
-        let failed_route: Vec<_> = route_rep
-            .steps
-            .iter()
-            .filter(|s| s.status == LanSelfTestStatus::Failed)
-            .map(|s| s.stage)
-            .collect();
-        assert_eq!(failed_route, [LanSelfTestStage::Route]);
-        assert!(route_rep.lan_address.is_none() && route_rep.guidance.is_none());
-        assert_eq!(
-            route_rep
-                .step(LanSelfTestStage::Reachability)
-                .unwrap()
-                .status,
-            LanSelfTestStatus::Skipped
-        );
-
-        let mut dns_rep = super::run(
-            s0,
-            &FailProbe { route_err: false },
-            Some("bench.local"),
-            None,
-            None,
-            true,
-        )
-        .await;
-        dns_rep.invalidate_changed(switched, false);
-        let failed_dns: Vec<_> = dns_rep
-            .steps
-            .iter()
-            .filter(|s| s.status == LanSelfTestStatus::Failed)
-            .map(|s| s.stage)
-            .collect();
-        assert_eq!(failed_dns, [LanSelfTestStage::Dns]);
-        assert!(dns_rep.lan_address.is_none() && dns_rep.guidance.is_none());
-        assert_eq!(
-            dns_rep.step(LanSelfTestStage::Reachability).unwrap().status,
-            LanSelfTestStatus::Skipped
-        );
+        let (s0, switched) = (test_listener(true, 8443), test_listener(true, 8444));
+        for (route_err, want_stage) in [
+            (true, LanSelfTestStage::Route),
+            (false, LanSelfTestStage::Dns),
+        ] {
+            let mut rep = super::run(
+                s0,
+                &FailProbe { route_err },
+                Some("bench.local"),
+                None,
+                None,
+                true,
+            )
+            .await;
+            rep.invalidate_changed(switched, false);
+            let failed: Vec<_> = rep
+                .steps
+                .iter()
+                .filter(|s| s.status == LanSelfTestStatus::Failed)
+                .map(|s| s.stage)
+                .collect();
+            assert_eq!(failed, [want_stage]);
+            assert!(rep.lan_address.is_none() && rep.guidance.is_none());
+            assert_eq!(
+                rep.step(LanSelfTestStage::Reachability).unwrap().status,
+                LanSelfTestStatus::Skipped
+            );
+        }
     }
 
     #[tokio::test]
@@ -1012,14 +995,7 @@ mod tests {
                 Duration::MAX
             }
         }
-        let status = LanListenerStatus {
-            enabled: true,
-            https: true,
-            address: Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8443)),
-            requested_port: Some(8443),
-            actual_port: Some(8443),
-            fallback_used: false,
-        };
+        let status = test_listener(true, 8443);
         let report = super::run(
             status,
             &MaxTimeoutProbe,
@@ -1034,6 +1010,68 @@ mod tests {
             LanSelfTestOutcome::Reachable {
                 url: "https://bench.local:8443".into()
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn zero_timeout_polls_immediately_ready_http_probe() {
+        struct ZeroTimeoutProbe {
+            ready: bool,
+        }
+        impl LanSelfTestProbe for ZeroTimeoutProbe {
+            fn route(&self, _: IpAddr) -> io::Result<IpAddr> {
+                Ok(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)))
+            }
+            fn resolve_host<'a>(&'a self, _: &'a str) -> LanProbeFuture<'a, Vec<IpAddr>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn get_health(&self, _: SocketAddr) -> LanProbeFuture<'_, u16> {
+                if self.ready {
+                    Box::pin(async { Ok(200) })
+                } else {
+                    Box::pin(std::future::pending())
+                }
+            }
+            fn timeout(&self) -> Duration {
+                Duration::ZERO
+            }
+        }
+        let (lan, status) = (
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)),
+            test_listener(false, 8080),
+        );
+        let ok = super::run(
+            status,
+            &ZeroTimeoutProbe { ready: true },
+            None,
+            None,
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(
+            ok.outcome,
+            LanSelfTestOutcome::Reachable {
+                url: "http://192.0.2.10:8080".into()
+            }
+        );
+        let timed = super::run(
+            status,
+            &ZeroTimeoutProbe { ready: false },
+            None,
+            None,
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(
+            timed.failure(),
+            Some((
+                LanSelfTestStage::Reachability,
+                &LanSelfTestFailure::Timeout {
+                    target: SocketAddr::new(lan, 8080)
+                }
+            ))
         );
     }
 }

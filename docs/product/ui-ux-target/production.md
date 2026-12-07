@@ -62,9 +62,16 @@ Each send row offers actions for its state. Only Send now on an Upload and start
 ## Managed Plates and local slicer handoff (GRE-1990)
 
 In `/builds/:id/production`, the **Managed Plates** section reads `GET /api/v2/plans/{id}/plates`
-and shows empty-plan, setup, unplaced-unit, loading, error, and ready states. For a ready
-Plate revision, **Download managed 3MF** (`GET /api/v2/plans/{id}/exports/managed-3mf?plate_revision_id=`)
-stays available regardless of local slicer availability.
+and shows empty-plan, setup, unplaced-unit, loading, error, and ready states. Each ready Plate
+renders an inline SVG bed preview (`PlatePreview.tsx`, GRE-1112) showing the bed grid, printable
+margin, and placed unit footprints with a structured text equivalent (bed size in mm, each unit's
+name, dimensions, coordinates, and pinned or printed state). The preview uses no `<canvas>` or
+WebGL and renders cleanly with WebGL forced off; `web/apps/ui/test/bundle.test.ts` checks that
+Three.js is absent from `@print-partner/ui`'s initial import graph, and
+`web/apps/ui/test/browser/plate-preview.browser.mjs` verifies the preview in Chromium and
+WebKitGTK with WebGL disabled. For a ready Plate revision, **Download managed 3MF** (`GET
+/api/v2/plans/{id}/exports/managed-3mf?plate_revision_id=`) stays available regardless of local
+slicer availability.
 
 When `GET /api/v2/slicer-instances` is mounted (local Rust desktop), the section shows the
 local slicer picker and an explicit **Send Plate N to slicer** button per Plate (`POST

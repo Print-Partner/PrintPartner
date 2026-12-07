@@ -32,6 +32,7 @@ pub use windows as platform;
 #[cfg(feature = "desktop_rebuild")]
 pub mod origin_change;
 pub mod tray;
+pub mod webkitgtk_env;
 
 pub fn desktop_data_dir(
     explicit_data: Option<PathBuf>,

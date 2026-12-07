@@ -55,6 +55,16 @@ pub fn reopen_requested(_event: &tauri::RunEvent) -> bool {
     false
 }
 
+/// Non-Linux platforms do not use WebKitGTK.
+///
+/// # Safety
+/// Call only during single-threaded process startup.
+pub unsafe fn configure_webview_env(
+    _rebuild: pp_core::DesktopRebuild,
+) -> crate::webkitgtk_env::WebKitGtkEnvOutcome {
+    crate::webkitgtk_env::WebKitGtkEnvOutcome::SkippedNonLinux
+}
+
 /// Resolves on Ctrl+Break or console close, or never when neither handler
 /// can be installed. Ctrl+C is handled by the caller on every platform.
 pub async fn terminate() {

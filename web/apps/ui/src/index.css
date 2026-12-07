@@ -262,6 +262,7 @@ a.pp-header-button {
 
 .pp-managed-plates {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   margin: 16px 0;
   padding: 16px;
@@ -277,6 +278,7 @@ a.pp-header-button {
 
 .pp-managed-plates-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin: 0;
   padding: 0;
@@ -284,18 +286,103 @@ a.pp-header-button {
 }
 
 .pp-managed-plate-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.pp-managed-plate-header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px 16px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
+  min-width: 0;
 }
 
 .pp-managed-plate-info {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.pp-plate-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 0;
+  min-width: 0;
+}
+
+.pp-plate-preview-caption {
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.pp-plate-preview-svg {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: min(24rem, 100%);
+  height: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--surface-sunken);
+}
+
+.pp-plate-preview-bed {
+  fill: var(--surface-sunken);
+}
+
+.pp-plate-preview-grid-line {
+  stroke: var(--line);
+}
+
+.pp-plate-preview-margin {
+  stroke: var(--line-strong);
+}
+
+.pp-plate-preview-unit {
+  fill: var(--surface-overlay);
+  stroke: var(--line-strong);
+}
+
+.pp-plate-preview-swatch {
+  stroke: var(--filament-swatch-border);
+}
+
+.pp-plate-preview-label {
+  fill: var(--text);
+  font-family: var(--font-sans);
+  font-weight: var(--font-weight-medium);
+  user-select: none;
+}
+
+.pp-plate-preview-text {
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.pp-plate-preview-text > p {
+  margin: 0;
+}
+
+.pp-plate-preview-units {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.pp-plate-preview-unit-row {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pp-plate-preview-unit-name {
+  font-weight: var(--font-weight-medium);
 }
 
 /* A send row's actions: separate buttons, none styled as the default. */

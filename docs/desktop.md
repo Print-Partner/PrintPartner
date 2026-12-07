@@ -17,6 +17,14 @@ macOS ships first. Windows and Linux ship before 1.0. CI will build and test the
 
 [pp-desktop/README.md](../rust/crates/pp-desktop/README.md) describes how to run the development app. [ADR 0005](adr/0005-desktop-product-identity.md) records the product identity.
 
+## Linux WebKitGTK
+
+On Linux, WebKitGTK's DMABUF renderer fails or blanks on several GPU driver and compositor combinations. In a `desktop_rebuild` build with `PP_DESKTOP_REBUILD` set to `1` or `true`, `pp-desktop` sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` during single-threaded startup before Tokio or GTK/WebKitGTK starts, only when the user has not already set `WEBKIT_DISABLE_DMABUF_RENDERER` (GRE-1112). Any user-supplied value, including `0` or an empty string, is kept untouched and never logged. When the shell applies the default, it writes a redacted `webkitgtk_env_applied` event to `core.log`. Builds without `desktop_rebuild` and runs without `PP_DESKTOP_REBUILD=1` or `true` do not touch the variable.
+
+The replacement UI renders managed Plate previews as inline SVG with a text equivalent rather than WebGL, and keeps Three.js out of its initial import graph; see [Managed Plates and local slicer handoff](product/ui-ux-target/production.md#managed-plates-and-local-slicer-handoff-gre-1990).
+
+CI runs Linux WebKitGTK checks under `xvfb-run` with software rendering (`libgl1-mesa-dri` / `LIBGL_ALWAYS_SOFTWARE=1`), which stays enabled in CI for deterministic headless runs. Software rendering in CI does not certify hardware GPUs; hardware-GPU Linux verification is recorded on a real Linux GPU host.
+
 ## Linux package
 
 `rust/scripts/desktop-deb.sh` builds the Linux `.deb` from a completed stage, the way `desktop-bundle.sh` builds the macOS app. Both take `PP_TAURI` for the Tauri CLI command and pass extra arguments such as `--features desktop_rebuild` to `tauri build`:

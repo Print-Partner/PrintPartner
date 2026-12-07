@@ -1,32 +1,27 @@
-//! T-10 (GRE-1056): the bundle names the community manifests directory Node reads.
-//! Node's `manifest-apply.js` joins `../data/manifests` from `services/`, and
-//! the server build copies `src/data` to `data` beside `desktop.js`.
+//! T-10 (GRE-1056 / GRE-2140): the bundle names the relocated shipped
+//! community manifests directory under `web_root/dist/manifests`, staged from
+//! canonical `manifests/` rather than `web/apps/server`.
 use pp_core::VerifiedBundle;
 use std::path::Path;
 
 #[test]
-fn ticket_t_10_draftreads_bundle_names_node_community_manifests() {
-    let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../web");
-    let server = web.join("apps/server");
+fn ticket_t_10_draftreads_bundle_names_community_manifests() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let web = root.join("web");
     let bundle = VerifiedBundle {
         node: "/runtime/node".into(),
-        entry: server.join("dist/current/desktop.js"),
+        entry: "/absent/apps/server/dist/current/desktop.js".into(),
         web_root: web.clone(),
         runtime_version: "test".into(),
         commit: "test".into(),
     };
     assert_eq!(
         bundle.community_manifests_dir(),
-        Some(server.join("dist/current/data/manifests"))
+        Some(web.join("dist").join("manifests"))
     );
 
-    // The layout the path relies on, checked against the Node sources.
-    let src = server.join("src");
-    assert!(src.join("desktop.ts").is_file());
-    let apply = std::fs::read_to_string(src.join("services/manifest-apply.ts")).unwrap();
-    assert!(apply.contains(r#""../data/manifests""#));
-    assert!(src.join("data/manifests/registry-index.yaml").is_file());
-    let package = std::fs::read_to_string(server.join("package.json")).unwrap();
-    assert!(package.contains("--copy src/data data"));
-    assert!(package.contains("--require-file data/manifests/registry-index.yaml"));
+    // Canonical community manifests and registry live in `manifests/`, outside `web/apps/server`.
+    let canonical = root.join("manifests");
+    assert!(canonical.join("registry/index.yaml").is_file());
+    assert!(canonical.join("community").is_dir());
 }

@@ -27,11 +27,11 @@ pub struct Bundle {
 }
 
 impl Bundle {
-    /// The shipped community manifests: `manifest-apply.js` sat in
-    /// `services/` next to `entry` and joined `../data/manifests`.
+    /// The shipped community manifests, staged under `web_root/dist/manifests`
+    /// from canonical `manifests/` rather than `apps/server`.
     pub fn community_manifests_dir(&self) -> Option<PathBuf> {
-        // ast-grep-ignore: no-writer-family-literal -- Node's shipped community manifests, read only; Rust never writes them.
-        self.entry.parent().map(|dist| dist.join("data/manifests"))
+        // ast-grep-ignore: no-writer-family-literal -- Shipped community manifests, read only; Rust never writes them.
+        Some(self.web_root.join("dist").join("manifests"))
     }
 }
 
@@ -43,7 +43,8 @@ struct RustReleaseManifest {
     frontend: BTreeMap<String, String>,
     #[serde(default)]
     replacement_frontend: BTreeMap<String, String>,
-    backend: BTreeMap<String, String>,
+    #[serde(default)]
+    community_manifests: BTreeMap<String, String>,
 }
 
 fn manifest() -> Result<RustReleaseManifest> {
@@ -161,16 +162,18 @@ fn verify_chunk(
     Ok(())
 }
 
-/// The backend inventory's key prefix for `Bundle::community_manifests_dir`,
-/// for example `data/manifests/`.
-fn community_manifests_prefix(bundle: &Bundle) -> Result<(PathBuf, String)> {
-    let directory = bundle
-        .community_manifests_dir()
-        .context("Missing backend root")?;
-    let backend = bundle.entry.parent().context("Missing backend root")?;
-    let mut prefix = inventory_key(&directory, backend)?;
-    prefix.push('/');
-    Ok((directory, prefix))
+/// Ensure every inventory key is a normalized relative path that cannot escape its root.
+fn ensure_relative_inventory_keys(entries: &BTreeMap<String, String>) -> Result<()> {
+    for key in entries.keys() {
+        ensure!(
+            !key.is_empty()
+                && Path::new(key)
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_))),
+            "Release artifact escaped root"
+        );
+    }
+    Ok(())
 }
 
 /// The release check for a Rust-only start, which runs no Node child. It checks
@@ -219,15 +222,7 @@ fn snapshot_rust_only_with(
             .is_symlink(),
         "Release inventory contains a symlink"
     );
-    for key in release.replacement_frontend.keys() {
-        ensure!(
-            !key.is_empty()
-                && Path::new(key)
-                    .components()
-                    .all(|part| matches!(part, Component::Normal(_))),
-            "Release artifact escaped root"
-        );
-    }
+    ensure_relative_inventory_keys(&release.replacement_frontend)?;
     let root = file_inventory_root(assets, &release.replacement_frontend, true, stop)?;
     ensure!(
         release
@@ -294,23 +289,26 @@ fn verify_community_files(
     bundle: &Bundle,
     stop: &CancellationToken,
 ) -> Result<()> {
-    let (directory, prefix) = community_manifests_prefix(bundle)?;
-    let manifests: BTreeMap<String, String> = release
-        .backend
-        .iter()
-        .filter_map(|(key, digest)| {
-            key.strip_prefix(prefix.as_str())
-                .map(|name| (name.to_owned(), digest.clone()))
-        })
-        .collect();
-    if manifests.is_empty() {
+    let directory = bundle
+        .community_manifests_dir()
+        .context("Missing community manifests root")?;
+    match std::fs::symlink_metadata(&directory) {
+        Ok(metadata) => ensure!(
+            !metadata.is_symlink(),
+            "Release inventory contains a symlink"
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    if release.community_manifests.is_empty() {
         // Rust reads this directory when it exists, so an unmeasured one must be empty.
         ensure!(
             !directory.try_exists()? || std::fs::read_dir(&directory)?.next().is_none(),
             "Release file inventory mismatch"
         );
     } else {
-        verify_files(&directory, &manifests, true, stop)?;
+        ensure_relative_inventory_keys(&release.community_manifests)?;
+        verify_files(&directory, &release.community_manifests, true, stop)?;
     }
     Ok(())
 }
@@ -368,10 +366,7 @@ mod tests {
                 "index.html": measure(&assets.join("index.html")).unwrap(),
                 "assets/app.js": measure(&assets.join("assets/app.js")).unwrap(),
             },
-            "backend": {
-                "desktop.js": "0".repeat(64),
-                "desktop-resolution.js": "0".repeat(64),
-            },
+            "community_manifests": {},
             "contracts": {"index.js": "0".repeat(64)},
             "domain": {"index.js": "0".repeat(64)},
             "metadata": {"package.json": "0".repeat(64)},
@@ -383,11 +378,8 @@ mod tests {
             },
         }))
         .unwrap();
-        release.backend.insert(
-            format!(
-                "{}registry-index.yaml",
-                community_manifests_prefix(&bundle).unwrap().1
-            ),
+        release.community_manifests.insert(
+            "registry-index.yaml".into(),
             measure(&manifests.join("registry-index.yaml")).unwrap(),
         );
         (root, bundle, release)
@@ -533,14 +525,26 @@ mod tests {
         // A release with no community manifests accepts no directory or an
         // empty one, and refuses unmeasured files there.
         let mut bare = release;
-        bare.backend
-            .retain(|key, _| !key.ends_with("registry-index.yaml"));
+        bare.community_manifests.clear();
         verify_rust_only_with(&bare, &bundle, &assets, &stop).unwrap();
         std::fs::create_dir_all(&manifests).unwrap();
         verify_rust_only_with(&bare, &bundle, &assets, &stop).unwrap();
         std::fs::write(manifests.join("planted.yaml"), b"entries: []\n").unwrap();
         let error = verify_rust_only_with(&bare, &bundle, &assets, &stop).unwrap_err();
         assert_eq!(error.to_string(), "Release file inventory mismatch");
+        std::fs::remove_dir_all(&manifests).unwrap();
+
+        let target = root.join("outside-manifests");
+        std::fs::create_dir_all(&target).unwrap();
+        symlink_dir(&target, &manifests);
+        let error = verify_rust_only_with(&bare, &bundle, &assets, &stop).unwrap_err();
+        assert_eq!(error.to_string(), "Release inventory contains a symlink");
+        std::fs::remove_dir_all(&manifests).unwrap();
+
+        bare.community_manifests
+            .insert("../outside.yaml".into(), "0".repeat(64));
+        let error = verify_rust_only_with(&bare, &bundle, &assets, &stop).unwrap_err();
+        assert_eq!(error.to_string(), "Release artifact escaped root");
         std::fs::remove_dir_all(root).unwrap();
     }
 

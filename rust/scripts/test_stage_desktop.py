@@ -257,6 +257,67 @@ class StageWorkspaceLinkTests(unittest.TestCase):
         after = measured["dependencies"]
         self.assertEqual(after, before)
 
+    def test_community_manifests_stage_from_canonical_manifests_only(self):
+        stage_locked_dependencies(self.source, self.web, self.lock)
+        # Stale Node server copy must not be measured in community_manifests.
+        write(self.web / "apps/server/dist/current/data/manifests/stale.yaml", "entries: []\n")
+        index_text = (
+            "# Comment\n"
+            "entries:\n"
+            "  - slug: example-kit\n"
+            "    target_repo: Example-Printer\n"
+            "    title: \"Example: Kit\"\n"
+            "    manifest_file: 'example-kit/manifest.yaml'\n"
+            "    status: approved\n"
+        )
+        manifest_text = "format: print-partner-manifest\nversion: 1\n"
+        write(self.stage / "manifests/registry/index.yaml", index_text)
+        write(self.stage / "manifests/community/example-kit/manifest.yaml", manifest_text)
+        write(self.web / "dist/manifests/removed-old.yaml", "stale\n")
+
+        result = self.build_manifest()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        measured = json.loads((self.root / "manifest.json").read_text())
+        self.assertEqual(measured["community_manifests"], {
+            "registry-index.yaml": hashlib.sha256(index_text.encode()).hexdigest(),
+            "example-kit.yaml": hashlib.sha256(manifest_text.encode()).hexdigest(),
+        })
+        self.assertFalse((self.web / "dist/manifests/removed-old.yaml").exists())
+        self.assertFalse((self.web / "dist/manifests/stale.yaml").exists())
+
+        # Empty shipped registry cleans up previously staged slug files.
+        write(self.stage / "manifests/registry/index.yaml", "entries: []\n")
+        result = self.build_manifest()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        measured = json.loads((self.root / "manifest.json").read_text())
+        self.assertEqual(measured["community_manifests"], {
+            "registry-index.yaml": hashlib.sha256(b"entries: []\n").hexdigest(),
+        })
+        self.assertFalse((self.web / "dist/manifests/example-kit.yaml").exists())
+
+    def test_community_manifests_reject_invalid_slugs_escapes_and_symlinks(self):
+        stage_locked_dependencies(self.source, self.web, self.lock)
+        write(self.stage / "manifests/community/example/manifest.yaml", "version: 1\n")
+        write(self.root / "outside.yaml", "secret\n")
+
+        for bad_index in (
+            "entries:\n  - slug: registry-index\n    manifest_file: example/manifest.yaml\n",
+            "entries:\n  - slug: kit-catalog\n    manifest_file: example/manifest.yaml\n",
+            "entries:\n  - slug: example\n    manifest_file: ../../outside.yaml\n",
+        ):
+            write(self.stage / "manifests/registry/index.yaml", bad_index)
+            result = self.build_manifest()
+            self.assertNotEqual(result.returncode, 0, bad_index)
+
+        write(self.stage / "manifests/registry/index.yaml",
+              "entries:\n  - slug: linked\n    manifest_file: linked/manifest.yaml\n")
+        linked_dir = self.stage / "manifests/community/linked"
+        linked_dir.mkdir(parents=True)
+        (linked_dir / "manifest.yaml").symlink_to(self.root / "outside.yaml")
+        result = self.build_manifest()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("link", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

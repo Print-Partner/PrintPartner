@@ -548,9 +548,9 @@ async fn assert_legacy_routes_404(
 
 #[tokio::test]
 async fn ticket_t_62_backup_api_flag_off_routes_absent_and_no_dirs_created() {
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let data = root.path().join("data");
-    std::fs::create_dir_all(&data).unwrap();
+    pp_testkit::create_private_dir_all(&data).unwrap();
     let owner = open_marked_owner(&data);
     let owner = Arc::new(Mutex::new(owner));
 
@@ -1298,12 +1298,12 @@ async fn ticket_t_62_backup_api_legacy_node_routes_retired_404() {
     server.stop().await;
 
     // 2) Against the full Rust-only Gateway wrapping product_router (no SPA fallback or Node proxy).
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let assets = root.path().join("assets");
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(assets.join("index.html"), "<html><body>ui</body></html>").unwrap();
     let data = root.path().join("data");
-    std::fs::create_dir_all(&data).unwrap();
+    pp_testkit::create_private_dir_all(&data).unwrap();
     let owner = Arc::new(Mutex::new(open_marked_owner(&data)));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());

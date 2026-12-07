@@ -33,7 +33,7 @@ mod with_feature {
     }
 
     fn open() -> (WriterOwner, std::path::PathBuf) {
-        let directory = tempfile::tempdir().unwrap().keep();
+        let directory = pp_testkit::private_temp_dir(None).unwrap().keep();
         (
             WriterOwner::open(&directory, Limits::default()).unwrap().0,
             directory,

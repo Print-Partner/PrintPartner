@@ -38,7 +38,7 @@ impl Fixture {
             "pp-source-import-files-{}",
             hex::encode(rand::random::<[u8; 8]>())
         ));
-        std::fs::create_dir_all(&root).unwrap();
+        pp_testkit::create_private_dir_all(&root).unwrap();
         let root = std::fs::canonicalize(root).unwrap();
         let (owner, _) = WriterOwner::open(&root.join("data"), Limits::default()).unwrap();
         let policy = AuthPolicy {
@@ -243,7 +243,7 @@ fn source_import_never_overwrites_destination() {
         .repos()
         .join(".pp-imports")
         .join(&staged.operation.job_id);
-    std::fs::create_dir_all(&dest).unwrap();
+    pp_testkit::create_private_dir_all(&dest).unwrap();
     let sentinel = dest.join("sentinel");
     std::fs::write(&sentinel, b"preserve").unwrap();
     let before_rows = fixture.rows();
@@ -272,9 +272,9 @@ fn source_import_rejects_symlink_and_case_collision() {
     let fixture = Fixture::open();
     let staged = stage_frozen(&fixture, "owned-symlink");
     let imports = fixture.repos().join(".pp-imports");
-    std::fs::create_dir_all(&imports).unwrap();
+    pp_testkit::create_private_dir_all(&imports).unwrap();
     let evil = fixture.root.join("evil-target");
-    std::fs::create_dir_all(&evil).unwrap();
+    pp_testkit::create_private_dir_all(&evil).unwrap();
     std::fs::write(evil.join("planted"), b"untouched").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&evil, imports.join(&staged.operation.job_id)).unwrap();

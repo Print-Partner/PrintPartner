@@ -823,7 +823,7 @@ mod tests {
             Duration::from_secs(5),
         );
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let owner = Arc::new(std::sync::Mutex::new(
             WriterOwner::open(directory.path(), Limits::default())
                 .unwrap()
@@ -1322,7 +1322,7 @@ mod tests {
             reqwest::Url::parse(&format!("http://{address}/raw/")).unwrap(),
             Duration::from_secs(5),
         );
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let (mut live, _) = live(directory.path(), transport, None).await;
         let id = source(&live.app, "Many", "github").await;
         let job_id = enqueue(&live.app, &[id]).await;
@@ -1370,7 +1370,7 @@ mod tests {
             reqwest::Url::parse(&format!("http://{address}/raw/")).unwrap(),
             Duration::from_secs(5),
         );
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let (mut live, _) = live(directory.path(), transport, None).await;
         let id = source(&live.app, "Keep", "github").await;
         let job_id = enqueue(&live.app, &[id]).await;
@@ -1467,7 +1467,7 @@ mod tests {
             reqwest::Url::parse(&format!("http://{address}/raw/")).unwrap(),
             Duration::from_secs(5),
         );
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let (mut live, _) = live(directory.path(), transport, None).await;
         let github = source(&live.app, "Remote", "github").await;
         let local = source(&live.app, "Shelf", "local").await;
@@ -1522,7 +1522,7 @@ mod tests {
             reqwest::Url::parse(&format!("http://{address}/raw/")).unwrap(),
             Duration::from_secs(5),
         );
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let (mut first, cookie) = live(directory.path(), transport.clone(), None).await;
         let id = source(&first.app, "Resume", "github").await;
         let job_id = enqueue(&first.app, &[id]).await;

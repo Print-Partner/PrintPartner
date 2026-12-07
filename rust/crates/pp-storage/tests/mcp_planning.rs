@@ -83,7 +83,7 @@ fn assert_manifest_refusals(owner: &WriterOwner, db: &rusqlite::Connection, kit:
 }
 #[test]
 fn mcp_planning_confirmations_preserve_manifest_and_accepted_history() {
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let database = root.path().join("print-partner.db");
     std::fs::write(
         &database,
@@ -164,7 +164,7 @@ fn mcp_planning_confirmations_preserve_manifest_and_accepted_history() {
 }
 /// Copies the fixture database and seeds Sources 2 (`Addon`) and 3 (foreign).
 fn seeded() -> (tempfile::TempDir, std::path::PathBuf) {
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let database = root.path().join("print-partner.db");
     std::fs::write(
         &database,

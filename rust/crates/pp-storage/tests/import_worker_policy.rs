@@ -47,7 +47,7 @@ impl Fixture {
             "pp-import-worker-policy-{}",
             hex::encode(rand::random::<[u8; 16]>())
         ));
-        std::fs::create_dir(&root).unwrap();
+        pp_testkit::create_private_dir(&root).unwrap();
         let directory = TemporaryDirectory(root);
         let (owner, _) = WriterOwner::open(&directory.0, Limits::default()).unwrap();
         let admission = WorkerAdmission {

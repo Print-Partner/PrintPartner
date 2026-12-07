@@ -28,7 +28,7 @@ impl Fixture {
     }
 
     fn with(database: &[u8], secret: &'static str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = pp_testkit::private_temp_dir(None).unwrap();
         // accepted-plate-node.db pins its Source revision under `accepted`,
         // required-units/unchanged.db under `fixture`.
         for revision in ["accepted", "fixture"] {

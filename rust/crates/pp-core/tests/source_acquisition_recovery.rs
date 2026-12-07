@@ -62,7 +62,7 @@ impl Fixture {
             "pp-source-acquisition-recovery-{}",
             hex::encode(rand::random::<[u8; 8]>())
         ));
-        std::fs::create_dir_all(&root).unwrap();
+        pp_testkit::create_private_dir_all(&root).unwrap();
         Self::open_at(root)
     }
 

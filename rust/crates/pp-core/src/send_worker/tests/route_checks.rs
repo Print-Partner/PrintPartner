@@ -21,7 +21,7 @@ struct Farm {
 
 impl Farm {
     fn open(hosts: &[Value]) -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         // The checks only read settings, so plain storage is enough.
         let owner = WriterOwner::open(root.path(), Limits::default()).unwrap().0;
         let printers: Vec<Value> = hosts

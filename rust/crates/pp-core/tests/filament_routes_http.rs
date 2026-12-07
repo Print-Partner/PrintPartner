@@ -24,7 +24,7 @@ fn policy() -> AuthPolicy {
     }
 }
 fn seeded_directory() -> tempfile::TempDir {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = pp_testkit::private_temp_dir(None).unwrap();
     std::fs::write(
         directory.path().join("print-partner.db"),
         include_bytes!("../../pp-storage/tests/fixtures/accepted-plan-node.db"),

@@ -67,11 +67,11 @@ mod with_feature {
 
     impl Fixture {
         async fn start(value: &str) -> Self {
-            let root = tempfile::tempdir().unwrap().keep();
+            let root = pp_testkit::private_temp_dir(None).unwrap().keep();
             let assets = root.join("assets");
-            std::fs::create_dir_all(&assets).unwrap();
+            pp_testkit::create_private_dir_all(&assets).unwrap();
             let data = root.join("data");
-            std::fs::create_dir_all(&data).unwrap();
+            pp_testkit::create_private_dir_all(&data).unwrap();
             let owner = open(&data);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -364,7 +364,7 @@ mod with_feature {
 
     #[test]
     fn slice0_mount_runtime_setting_off_mounts_nothing() {
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let owner = open(root.path());
         for value in [None, Some(""), Some("0"), Some("false"), Some("TRUE")] {
             assert!(
@@ -501,7 +501,7 @@ mod with_feature {
     #[tokio::test]
     async fn slice0_mount_refuses_a_non_loopback_peer() {
         use tower::ServiceExt;
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let owner = open(root.path());
         let product = product_router(
             DesktopRebuild::from_value(Some("1")),
@@ -831,7 +831,7 @@ mod with_feature {
     /// writes a Module and Node keeps `PATCH /settings/features`.
     #[tokio::test]
     async fn module_route_is_absent_with_the_flag_off() {
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let owner = open(root.path());
         let product = product_router(
             DesktopRebuild::from_value(Some("0")),

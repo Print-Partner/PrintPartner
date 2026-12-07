@@ -20,7 +20,7 @@ const DIFFERENT: &[u8] = b"; conflicting bytes\n";
 
 #[tokio::test]
 async fn ticket_t_28_recovery_bambu_handoff_uses_only_the_local_rust_owner() {
-    let data = tempfile::tempdir().unwrap();
+    let data = pp_testkit::private_temp_dir(None).unwrap();
     run_in_child("bambu_handoff_transition::handoff_in_child", data.path()).await;
 }
 

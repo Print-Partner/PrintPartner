@@ -41,7 +41,7 @@ mod with_feature {
     };
 
     fn open() -> (Arc<Mutex<WriterOwner>>, PathBuf) {
-        let directory = tempfile::tempdir().unwrap().keep();
+        let directory = pp_testkit::private_temp_dir(None).unwrap().keep();
         (
             Arc::new(Mutex::new(
                 WriterOwner::open(&directory, Limits::default()).unwrap().0,
@@ -458,8 +458,8 @@ mod with_feature {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rebuild_workflow_routes_and_mcp_agree() {
         const SESSION: &str = "read-fixture-secret";
-        let directory = tempfile::tempdir().unwrap().keep();
-        std::fs::create_dir_all(directory.join("repos/1/revisions/accepted")).unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap().keep();
+        pp_testkit::create_private_dir_all(&directory.join("repos/1/revisions/accepted")).unwrap();
         std::fs::write(
             directory.join("print-partner.db"),
             include_bytes!("../../pp-storage/tests/fixtures/accepted-plan-node.db"),

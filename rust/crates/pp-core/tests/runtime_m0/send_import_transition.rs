@@ -20,7 +20,7 @@ const INTERRUPTED_BYTES: &[u8] = b"; disposable interrupted file\n";
 
 #[tokio::test]
 async fn imported_queue_preserves_intent_without_replaying_a_send() {
-    let sandbox = tempfile::tempdir().unwrap();
+    let sandbox = pp_testkit::private_temp_dir(None).unwrap();
     run_in_child(
         "send_queue::import_transition::proof_in_child",
         sandbox.path(),

@@ -18,7 +18,7 @@ const UNKNOWN: &str = "reconciliation_required";
 
 #[tokio::test]
 async fn ticket_t_28_recovery_launcher_never_replays_an_unanswered_print_start() {
-    let data = tempfile::tempdir().unwrap();
+    let data = pp_testkit::private_temp_dir(None).unwrap();
     run_in_child(
         "send_queue::transition::send_start_recovery::lost_start_in_child",
         data.path(),

@@ -38,7 +38,7 @@ fn empty_parts_digest() -> String {
 }
 
 fn open_plan_fixture() -> (tempfile::TempDir, WriterOwner, Credential) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = pp_testkit::private_temp_dir(None).unwrap();
     std::fs::create_dir_all(dir.path().join("repos/1/revisions/accepted")).unwrap();
     std::fs::write(
         dir.path().join(crate::archive::DATABASE_FILE),

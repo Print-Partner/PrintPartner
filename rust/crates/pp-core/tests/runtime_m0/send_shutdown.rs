@@ -29,7 +29,7 @@ mod send_before_effect;
 
 #[tokio::test]
 async fn ticket_t_28_recovery_launcher_shutdown_does_not_replay_an_admitted_upload() {
-    let data = tempfile::tempdir().unwrap();
+    let data = pp_testkit::private_temp_dir(None).unwrap();
     run_in_child(
         "send_queue::transition::send_shutdown::shutdown_in_child",
         data.path(),

@@ -12,7 +12,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 #[tokio::test]
 async fn ticket_t_28_recovery_source_sync_aliases_keep_one_rust_owner() {
-    let data = tempfile::tempdir().unwrap();
+    let data = pp_testkit::private_temp_dir(None).unwrap();
     run_in_child(
         "source_sync_transition::source_sync_boundary_in_child",
         data.path(),

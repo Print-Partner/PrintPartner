@@ -39,7 +39,7 @@ impl Fixture {
             "pp-checkoff-{}",
             hex::encode(rand::random::<[u8; 16]>())
         ));
-        std::fs::create_dir_all(root.join("repos/1/revisions/fixture")).unwrap();
+        pp_testkit::create_private_dir_all(&root.join("repos/1/revisions/fixture")).unwrap();
         std::fs::write(
             root.join("print-partner.db"),
             include_bytes!("fixtures/required-units/unchanged.db"),

@@ -167,13 +167,17 @@ fn gre_636_lock_subprocess() {
             assert!(owner.release().lock_released);
         }
         "advisory" => {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let lock_path = data.join("printpartner.lock");
             let lock = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
                 .truncate(false)
-                .open(data.join("printpartner.lock"))
+                .mode(0o600)
+                .open(&lock_path)
                 .unwrap();
+            std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600)).unwrap();
             fs4::FileExt::try_lock(&lock).unwrap();
             report("owned");
             instruction("stop");

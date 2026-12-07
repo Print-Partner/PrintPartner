@@ -14,7 +14,7 @@ const UNKNOWN: &str = "reconciliation_required";
 
 #[tokio::test]
 async fn runtime_preserves_observed_upload_after_dispatch_session_is_revoked() {
-    let data = tempfile::tempdir().unwrap();
+    let data = pp_testkit::private_temp_dir(None).unwrap();
     run_in_child(
         "send_queue::transition::send_authority::revoked_session_in_child",
         data.path(),

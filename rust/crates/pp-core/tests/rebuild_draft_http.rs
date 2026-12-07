@@ -45,7 +45,7 @@ mod with_feature {
     }
 
     fn open() -> (WriterOwner, PathBuf) {
-        let directory = tempfile::tempdir().unwrap().keep();
+        let directory = pp_testkit::private_temp_dir(None).unwrap().keep();
         std::fs::write(directory.join("print-partner.db"), FIXTURE_DB).unwrap();
         (
             WriterOwner::open(&directory, Limits::default()).unwrap().0,

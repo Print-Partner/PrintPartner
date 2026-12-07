@@ -43,7 +43,7 @@ async fn ticket_t_28_recovery_supplied_import_uses_one_launcher_owner() {
 #[tokio::test]
 #[ignore = "runs in an isolated subprocess with the rebuild gate on"]
 async fn supplied_import_in_child() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = pp_testkit::private_temp_dir(None).unwrap();
     let data = directory.path().canonicalize().unwrap().join("data");
     let (runtime, http) = Launcher::open(&data, "/auth/register").await;
     let source = http.create_source().await;
@@ -121,7 +121,7 @@ async fn supplied_import_in_child() {
 
     // Leave owned input at the same durable checkpoint as an interrupted worker.
     // Removing the original input makes any attempt to recopy it fail.
-    let supplied = tempfile::tempdir_in(directory.path()).unwrap();
+    let supplied = pp_testkit::private_temp_dir(Some(directory.path())).unwrap();
     let supplied_path = supplied.path().canonicalize().unwrap();
     let resume_bytes = stl("launcher-startup-resume");
     std::fs::write(supplied_path.join(RESUME_FILE), &resume_bytes).unwrap();

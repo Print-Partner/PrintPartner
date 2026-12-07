@@ -1685,7 +1685,7 @@ mod capture_tests {
             files
         };
         if database == 0 {
-            std::fs::write(path.join("printpartner.lock"), b"").unwrap();
+            pp_testkit::write_private_file(&path.join("printpartner.lock"), b"").unwrap();
         }
         let before = snapshot(&path);
         PREFLIGHT_COPIES.set(0);

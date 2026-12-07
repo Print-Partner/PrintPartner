@@ -162,7 +162,7 @@ impl Fixture {
             hex::encode(rand::random::<[u8; 16]>())
         ));
         let revision = path.join("repos/1/revisions/fixture");
-        std::fs::create_dir_all(&revision).unwrap();
+        pp_testkit::create_private_dir_all(&revision).unwrap();
         std::fs::write(
             path.join("print-partner.db"),
             include_bytes!("fixtures/required-units/unchanged.db"),

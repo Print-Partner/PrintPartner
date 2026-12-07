@@ -54,7 +54,7 @@ impl Fixture {
             "pp-source-import-recovery-{}",
             hex::encode(rand::random::<[u8; 8]>())
         ));
-        std::fs::create_dir_all(&root).unwrap();
+        pp_testkit::create_private_dir_all(&root).unwrap();
         Self::open_at(root)
     }
 
@@ -605,7 +605,7 @@ fn source_import_refusal_keeps_existing_owned_state() {
         .unwrap();
     // State an earlier interrupted attempt could have left behind.
     let owned = fixture.repos().join(".pp-imports").join(&admitted.job_id);
-    std::fs::create_dir_all(&owned).unwrap();
+    pp_testkit::create_private_dir_all(&owned).unwrap();
     std::fs::write(owned.join("evidence.stl"), b"retained").unwrap();
     let files = fixture.repo_files();
 

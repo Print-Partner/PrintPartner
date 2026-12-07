@@ -283,7 +283,7 @@ async fn legacy_assistant_chat_and_feedback_round_trip_without_http_routes() {
             .unwrap();
         }
     }
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let data = root.path().canonicalize().unwrap().join("imported");
     pp_storage::import::import(node.path(), &data).unwrap();
     let database = data.join(pp_testkit::DATABASE_FILE);

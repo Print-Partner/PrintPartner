@@ -2121,7 +2121,7 @@ mod tests {
         fn new() -> (Self, Connection) {
             let directory =
                 std::env::temp_dir().join(format!("pp-recompute-{}", rand::random::<u64>()));
-            std::fs::create_dir_all(&directory).unwrap();
+            pp_testkit::create_private_dir_all(&directory).unwrap();
             let path = directory.join("print-partner.db");
             std::fs::write(
                 &path,

@@ -76,7 +76,7 @@ fn directory() -> PathBuf {
         "pp-job-transport-{}",
         hex::encode(rand::random::<[u8; 12]>())
     ));
-    std::fs::create_dir_all(&path).unwrap();
+    pp_testkit::create_private_dir_all(&path).unwrap();
     path
 }
 

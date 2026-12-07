@@ -17,7 +17,7 @@ fn session(secret: &str) -> Credential {
 
 #[test]
 fn read_plan_reads_on_the_reader_pool_with_typed_refusals() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = pp_testkit::private_temp_dir(None).unwrap();
     // The accepted Plan's pinned Source revision.
     std::fs::create_dir_all(directory.path().join("repos/1/revisions/fixture")).unwrap();
     std::fs::write(

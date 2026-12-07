@@ -32,9 +32,9 @@ const FIL: &str = ".config/OrcaSlicer/user/default/filament";
 
 #[tokio::test]
 async fn profile_sync_transition_serves_rust_profile_sync() {
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let sandbox = root.path().join("rust");
-    fs::create_dir(&sandbox).unwrap();
+    pp_testkit::create_private_dir(&sandbox).unwrap();
     let child = tokio::process::Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "profile_sync_transition_in_child"])
         .env("PP_PROFILE_SYNC_PROOF", &sandbox)

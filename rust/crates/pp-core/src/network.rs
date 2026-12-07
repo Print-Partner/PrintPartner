@@ -131,7 +131,7 @@ mod tests {
     pub(super) async fn gateway(
         listen: Option<SocketAddr>,
     ) -> (Gateway, Arc<Mutex<WriterOwner>>, tempfile::TempDir) {
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let owner = Arc::new(Mutex::new(
             WriterOwner::open(&root.path().join("data"), Limits::default())
                 .unwrap()
@@ -775,7 +775,7 @@ mod ticket_t_39_tests {
     /// status routes sharing one revocation notifier, the desktop LAN
     /// admission, and the stored LAN auth gate.
     pub(super) async fn desktop() -> (Gateway, Arc<Mutex<WriterOwner>>, tempfile::TempDir) {
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let writer = WriterOwner::open(&root.path().join("data"), Limits::default())
             .unwrap()
             .0;

@@ -873,13 +873,26 @@ pub fn explicit_root_client_config(ca_pem: Option<&str>) -> io::Result<Arc<Clien
     Ok(Arc::new(cfg))
 }
 
+fn parse_server_name(server_name: &str) -> io::Result<ServerName<'static>> {
+    let bad = || io::Error::new(io::ErrorKind::InvalidInput, "bad server name");
+    if let Some(inner) = server_name
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+    {
+        return inner
+            .parse::<Ipv6Addr>()
+            .map(|v6| ServerName::from(IpAddr::V6(v6)))
+            .map_err(|_| bad());
+    }
+    ServerName::try_from(server_name.to_owned()).map_err(|_| bad())
+}
+
 pub async fn connect_tls_with_config(
     stream: TcpStream,
     config: Arc<ClientConfig>,
     server_name: &str,
 ) -> io::Result<(tokio_rustls::client::TlsStream<TcpStream>, Option<String>)> {
-    let sn = ServerName::try_from(server_name.to_owned())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "bad server name"))?;
+    let sn = parse_server_name(server_name)?;
     let tls = TlsConnector::from(config).connect(sn, stream).await?;
     let fp = tls
         .get_ref()

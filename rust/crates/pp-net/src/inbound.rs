@@ -52,6 +52,40 @@ pub fn authority<B>(request: &Request<B>) -> Result<(String, String)> {
     validate_authority(request, "http", None)
 }
 
+fn whatwg_ipv6(v6: std::net::Ipv6Addr) -> String {
+    use std::fmt::Write as _;
+    let segs = v6.segments();
+    let (mut best_start, mut best_len, mut i) = (None, 1usize, 0usize);
+    while i < 8 {
+        if segs[i] == 0 {
+            let start = i;
+            while i < 8 && segs[i] == 0 {
+                i += 1;
+            }
+            if i - start > best_len {
+                (best_start, best_len) = (Some(start), i - start);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    let (mut out, mut ignore0) = (String::from("["), false);
+    for (idx, &seg) in segs.iter().enumerate() {
+        if ignore0 && seg == 0 {
+            continue;
+        }
+        ignore0 = false;
+        if best_start == Some(idx) {
+            out.push_str(if idx == 0 { "::" } else { ":" });
+            ignore0 = true;
+            continue;
+        }
+        let _ = write!(out, "{seg:x}{}", if idx == 7 { "" } else { ":" });
+    }
+    out.push(']');
+    out
+}
+
 fn parsed_host_tuple(
     raw: &str,
     auth: &axum::http::uri::Authority,
@@ -79,7 +113,7 @@ fn parsed_host_tuple(
         );
         let canon_ip = match ip {
             IpAddr::V4(v4) => v4.to_string(),
-            IpAddr::V6(v6) => format!("[{v6}]"),
+            IpAddr::V6(v6) => whatwg_ipv6(v6),
         };
         return Ok((canon_ip, auth.port_u16().unwrap_or(default_port)));
     }

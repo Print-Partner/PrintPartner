@@ -276,9 +276,11 @@ fn ticket_t_42_validation_pem_bounds_and_chain_policy() {
     assert!(is_bad_cert(&ca_v(&cp, &ck, Some(&rp), &ip1, now)));
     let ip6 = SanType::IpAddress("::ffff:127.0.0.1".parse().unwrap());
     let ip4d = SanType::DnsName("127.0.0.1".try_into().unwrap());
-    let (mp, mk) = sign_leaf(&r_iss, Eku::ServerAuth, vec![ip6, ip4d], None);
+    let hex_d = SanType::DnsName("0x7f000001".try_into().unwrap());
+    let (mp, mk) = sign_leaf(&r_iss, Eku::ServerAuth, vec![ip6, ip4d, hex_d], None);
     assert!(is_bad_san(&ca_v(&mp, &mk, Some(&rp), &ip1, now)));
-    assert!(ca_v(&mp, &mk, Some(&rp), &addrs(&["[::ffff:127.0.0.1]"]), now).is_ok());
+    let mv = ca_v(&mp, &mk, Some(&rp), &addrs(&["[::ffff:127.0.0.1]"]), now).unwrap();
+    assert_eq!(mv.info().sans, vec!["::ffff:127.0.0.1"]);
     let mut td = vec![0x30, 14, 0x82, 12];
     td.extend_from_slice(b"bench.local.");
     let (tp, tk) = sign_leaf(&r_iss, Eku::ServerAuth, vec![], Some(td));
@@ -294,7 +296,12 @@ async fn ticket_t_42_tls_handshake_resumption_swap_and_concurrency() {
     let ca = generate_ca(now, DEFAULT_CA_VALIDITY_DAYS).unwrap();
     let (a1, a2) = (
         addrs(&["127.0.0.1", "bench.local"]),
-        addrs(&["127.0.0.1", "bench.local", "tablet.local"]),
+        addrs(&[
+            "127.0.0.1",
+            "[::ffff:127.0.0.1]",
+            "bench.local",
+            "tablet.local",
+        ]),
     );
     let cap = &ca.cert_pem;
     let l1 = issue_leaf(cap, ca.key_pem.expose(), &a1, now, 30).unwrap();
@@ -339,12 +346,22 @@ async fn ticket_t_42_tls_handshake_resumption_swap_and_concurrency() {
     for _ in 0..2 {
         assert_tls(addr, &shared, "bench.local", l1p, "bench.local").await;
     }
-    let s2 = timed(TcpStream::connect(addr)).await.unwrap();
-    let e2 = timed(connect_tls_with_config(s2, shared.clone(), "wrong.local")).await;
-    assert!(e2.is_err());
+    for bad in ["wrong.local", "[127.0.0.1]", "[[::1]]"] {
+        let s = timed(TcpStream::connect(addr)).await.unwrap();
+        assert!(
+            timed(connect_tls_with_config(s, shared.clone(), bad))
+                .await
+                .is_err()
+        );
+    }
 
     handle.swap(mk_v(&l2, &a2)).unwrap();
-    for sni in ["bench.local", "tablet.local"] {
+    for sni in [
+        "bench.local",
+        "tablet.local",
+        "[::ffff:127.0.0.1]",
+        "::ffff:127.0.0.1",
+    ] {
         assert_tls(addr, &shared, sni, l2p, "bench.local,tablet.local").await;
     }
 
@@ -387,14 +404,30 @@ fn ticket_t_42_https_inbound_guard_matrix() {
     let bl = ["bench.local".into()];
     let (bh, iph) = ("bench.local:8443", "192.168.1.5:8443");
     let m6h = "[::ffff:192.168.1.5]:8443";
-    for host in [iph, "[fd00::1]:8443", bh, "bench.local.:8443"] {
+    for host in [iph, "[::1]:8443", "[fd00::1]:8443", bh, "bench.local.:8443"] {
         let ok = format!("https://{host}");
         let (o, h) = ho("POST", host, Some(&ok)).unwrap();
         assert!(o == ok && h == host && ho("GET", host, None).is_ok());
     }
     let def = ho("POST", "Bench.Local:443", Some("https://bench.local"));
     assert_eq!(def.unwrap().0, "https://bench.local");
-    assert!(ho("POST", m6h, Some("https://[::ffff:c0a8:105]:8443")).is_ok());
+    let m6o = "https://[::ffff:c0a8:105]:8443";
+    assert_eq!(
+        ho("POST", m6h, Some(m6o)).unwrap(),
+        (m6o.into(), m6h.into())
+    );
+    assert_eq!(
+        ho("GET", "[::ffff:192.168.1.5]:443", None).unwrap().0,
+        "https://[::ffff:c0a8:105]"
+    );
+    assert_eq!(
+        ho("GET", "[2001:db8:0:0:1:0:0:1]:8443", None).unwrap().0,
+        "https://[2001:db8::1:0:0:1]:8443"
+    );
+    assert_eq!(
+        ho("GET", "[fd00:0:0:0:0:0:0:0]:8443", None).unwrap().0,
+        "https://[fd00::]:8443"
+    );
     assert!(origin(&req("POST", "/a", iph, Some("https://192.168.1.5:8443"))).is_err());
     let mut abs = req("GET", "http://bench.local:8443/a", bh, None);
     *abs.uri_mut() = "http://bench.local:8443/a".parse().unwrap();
@@ -406,6 +439,10 @@ fn ticket_t_42_https_inbound_guard_matrix() {
         ("POST", "[192.168.1.5]", Some("https://192.168.1.5")),
         ("POST", "192.168.1.5", Some("https://[192.168.1.5]")),
         ("GET", "[127.0.0.1]", None),
+        ("GET", "[[::1]]", None),
+        ("POST", "[[::1]]:8443", Some("https://[[::1]]:8443")),
+        ("GET", "::1", None),
+        ("GET", "fd00::1", None),
         ("POST", iph, Some("http://192.168.1.5:8443")),
         ("GET", "evil.local:8443", None),
         ("POST", bh, None),

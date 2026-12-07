@@ -9,6 +9,28 @@ pub struct NetworkAdmission {
 }
 
 impl NetworkAdmission {
+    pub(crate) fn origin_matches(presented: Option<&str>, expected: &str) -> bool {
+        let Some(presented) = presented else {
+            return false;
+        };
+        if presented == expected {
+            return true;
+        }
+        match (
+            presented.strip_prefix("https://"),
+            expected.strip_prefix("https://"),
+        ) {
+            (Some(actual), Some(expected)) => matches!(
+                (
+                    canonical_https_authority(actual),
+                    canonical_https_authority(expected),
+                ),
+                (Some(a), Some(b)) if a == b
+            ),
+            _ => false,
+        }
+    }
+
     pub(crate) fn authority<'a, B>(
         request: &'a axum::http::Request<B>,
         origin: &'a str,
@@ -37,6 +59,35 @@ impl NetworkAdmission {
         }
         Ok(*peer)
     }
+}
+
+fn canonical_https_authority(raw: &str) -> Option<(String, u16)> {
+    if raw.is_empty() || raw.contains(['@', '/', '?', '#']) || raw.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    let auth: axum::http::uri::Authority = raw.parse().ok()?;
+    let raw_host = auth.host();
+    let port = auth.port_u16().unwrap_or(443);
+    if raw != raw_host
+        && !auth
+            .port_u16()
+            .is_some_and(|p| raw == format!("{raw_host}:{p}"))
+    {
+        return None;
+    }
+    let bracket = raw_host.strip_prefix('[').and_then(|s| s.strip_suffix(']'));
+    if let Ok(ip) = bracket.unwrap_or(raw_host).parse::<std::net::IpAddr>() {
+        if bracket.is_some() != ip.is_ipv6() {
+            return None;
+        }
+        let canon = match ip {
+            std::net::IpAddr::V4(v4) => v4.to_string(),
+            std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+        };
+        return Some((canon, port));
+    }
+    Some((raw_host.to_ascii_lowercase(), port))
 }
 
 #[cfg(feature = "desktop_rebuild")]

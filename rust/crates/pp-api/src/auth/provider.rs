@@ -411,18 +411,17 @@ fn callback_url(app: &App, provider: Provider) -> String {
         }
     )
 }
-fn start(app: App, provider: Provider) -> Result<Response, Failure> {
+fn start(
+    app: App,
+    provider: Provider,
+    admission: Option<&crate::NetworkAdmission>,
+) -> Result<Response, Failure> {
     let (url, browser) = app
         .providers
         .start(provider, &callback_url(&app, provider))?;
     let mut response = wire::redirect(&url);
-    wire::set_cookie(
-        &mut response,
-        "oauth_state",
-        &browser,
-        600,
-        app.config.transport,
-    );
+    let transport = super::http::cookie_transport(app.config.transport, admission);
+    wire::set_cookie(&mut response, "oauth_state", &browser, 600, transport);
     Ok(response)
 }
 #[derive(Deserialize)]
@@ -433,6 +432,7 @@ pub(super) struct Callback {
 async fn callback(
     app: App,
     provider: Provider,
+    admission: Option<&crate::NetworkAdmission>,
     headers: HeaderMap,
     query: Callback,
 ) -> Result<Response, Failure> {
@@ -457,35 +457,44 @@ async fn callback(
         unreachable!()
     };
     let mut response = wire::redirect("/");
+    let transport = super::http::cookie_transport(app.config.transport, admission);
     wire::set_cookie(
         &mut response,
         "pp_session",
         token.expose(),
         1209600,
-        app.config.transport,
+        transport,
     );
-    wire::set_cookie(&mut response, "oauth_state", "", 0, app.config.transport);
+    wire::set_cookie(&mut response, "oauth_state", "", 0, transport);
     Ok(response)
 }
-pub(super) async fn github_start(State(app): State<App>) -> Result<Response, Failure> {
-    start(app, Provider::Github)
+pub(super) async fn github_start(
+    State(app): State<App>,
+    admission: Option<axum::Extension<crate::NetworkAdmission>>,
+) -> Result<Response, Failure> {
+    start(app, Provider::Github, admission.as_deref())
 }
-pub(super) async fn discord_start(State(app): State<App>) -> Result<Response, Failure> {
-    start(app, Provider::Discord)
+pub(super) async fn discord_start(
+    State(app): State<App>,
+    admission: Option<axum::Extension<crate::NetworkAdmission>>,
+) -> Result<Response, Failure> {
+    start(app, Provider::Discord, admission.as_deref())
 }
 pub(super) async fn github_callback(
     State(app): State<App>,
+    admission: Option<axum::Extension<crate::NetworkAdmission>>,
     headers: HeaderMap,
     Query(query): Query<Callback>,
 ) -> Result<Response, Failure> {
-    callback(app, Provider::Github, headers, query).await
+    callback(app, Provider::Github, admission.as_deref(), headers, query).await
 }
 pub(super) async fn discord_callback(
     State(app): State<App>,
+    admission: Option<axum::Extension<crate::NetworkAdmission>>,
     headers: HeaderMap,
     Query(query): Query<Callback>,
 ) -> Result<Response, Failure> {
-    callback(app, Provider::Discord, headers, query).await
+    callback(app, Provider::Discord, admission.as_deref(), headers, query).await
 }
 
 #[cfg(test)]

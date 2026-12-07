@@ -139,12 +139,13 @@ pub fn admit(
         return Err((StatusCode::FORBIDDEN, "Invalid request host"));
     }
     let request_origin = headers.get("origin").and_then(|value| value.to_str().ok());
+    let origin_valid = crate::NetworkAdmission::origin_matches(request_origin, origin);
     if headers.get_all("origin").iter().count() > 1
-        || (headers.contains_key("origin") && request_origin != Some(origin))
+        || (headers.contains_key("origin") && !origin_valid)
         || (!matches!(
             *request.method(),
             Method::GET | Method::HEAD | Method::OPTIONS
-        ) && request_origin != Some(origin)
+        ) && !origin_valid
             && !matches!(
                 principal(headers, api_key_tenant),
                 Some(PresentedCredential::ApiKey { .. })

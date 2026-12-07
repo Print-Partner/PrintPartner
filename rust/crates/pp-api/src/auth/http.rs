@@ -279,13 +279,14 @@ async fn guard(State(app): State<App>, request: axum::extract::Request, next: Ne
         "/auth/callback" | "/auth/discord/callback"
     ) && matches!(*request.method(), Method::GET | Method::HEAD);
     let origin = headers.get("origin").and_then(|v| v.to_str().ok());
+    let origin_valid = crate::NetworkAdmission::origin_matches(origin, expected_origin);
     let unsafe_method = !matches!(
         *request.method(),
         Method::GET | Method::HEAD | Method::OPTIONS
     );
     if headers.get_all("origin").iter().count() > 1
-        || (headers.contains_key("origin") && origin != Some(expected_origin))
-        || (unsafe_method && origin != Some(expected_origin))
+        || (headers.contains_key("origin") && !origin_valid)
+        || (unsafe_method && !origin_valid)
         || (!callback
             && headers
                 .get("sec-fetch-site")
@@ -383,9 +384,20 @@ fn valid_email(value: &str) -> Result<(), Failure> {
     }
     Ok(())
 }
+pub(super) fn cookie_transport(
+    configured: CookieTransport,
+    admission: Option<&crate::NetworkAdmission>,
+) -> CookieTransport {
+    if admission.is_some_and(|value| value.origin.starts_with("https://")) {
+        CookieTransport::Secure
+    } else {
+        configured
+    }
+}
 pub(super) fn session_response(
     app: &App,
     outcome: Outcome,
+    admission: Option<&crate::NetworkAdmission>,
     include_ok: bool,
     only_ok: bool,
 ) -> Result<Response, Failure> {
@@ -411,7 +423,7 @@ pub(super) fn session_response(
         "pp_session",
         token.expose(),
         1209600,
-        app.config.transport,
+        cookie_transport(app.config.transport, admission),
     );
     Ok(response)
 }
@@ -439,6 +451,7 @@ async fn status(State(app): State<App>) -> Result<Response, Failure> {
 }
 async fn register(
     State(app): State<App>,
+    admission: Option<axum::Extension<crate::NetworkAdmission>>,
     input: Result<Json<Value>, JsonRejection>,
 ) -> Result<Response, Failure> {
     let value = body(input)?;
@@ -459,10 +472,11 @@ async fn register(
         },
     )
     .await?;
-    session_response(&app, outcome, false, false)
+    session_response(&app, outcome, admission.as_deref(), false, false)
 }
 async fn login(
     State(app): State<App>,
+    admission: Option<axum::Extension<crate::NetworkAdmission>>,
     input: Result<Json<Value>, JsonRejection>,
 ) -> Result<Response, Failure> {
     let value = body(input)?;
@@ -482,9 +496,13 @@ async fn login(
         },
     )
     .await?;
-    session_response(&app, outcome, false, false)
+    session_response(&app, outcome, admission.as_deref(), false, false)
 }
-async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response, Failure> {
+async fn logout(
+    State(app): State<App>,
+    admission: Option<axum::Extension<crate::NetworkAdmission>>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
     if let Some(token) = wire::cookie(&headers, "pp_session") {
         invoke(
             &app.auth,
@@ -496,7 +514,13 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response, 
         app.config.revoked();
     }
     let mut response = wire::json_response(json!(wire::SignedOut { ok: true }));
-    wire::set_cookie(&mut response, "pp_session", "", 0, app.config.transport);
+    wire::set_cookie(
+        &mut response,
+        "pp_session",
+        "",
+        0,
+        cookie_transport(app.config.transport, admission.as_deref()),
+    );
     Ok(response)
 }
 async fn forgot(
@@ -558,6 +582,7 @@ async fn forgot(
 }
 async fn reset(
     State(app): State<App>,
+    admission: Option<axum::Extension<crate::NetworkAdmission>>,
     input: Result<Json<Value>, JsonRejection>,
 ) -> Result<Response, Failure> {
     let value = body(input)?;
@@ -574,10 +599,11 @@ async fn reset(
     )
     .await?;
     app.config.revoked();
-    session_response(&app, outcome, true, false)
+    session_response(&app, outcome, admission.as_deref(), true, false)
 }
 async fn change(
     State(app): State<App>,
+    admission: Option<axum::Extension<crate::NetworkAdmission>>,
     headers: HeaderMap,
     input: Result<Json<Value>, JsonRejection>,
 ) -> Result<Response, Failure> {
@@ -618,7 +644,7 @@ async fn change(
     )
     .await?;
     app.config.revoked();
-    session_response(&app, outcome, true, true)
+    session_response(&app, outcome, admission.as_deref(), true, true)
 }
 fn health_auth(outcome: Result<Outcome, Failure>) -> Result<(bool, Option<&'static str>), Failure> {
     match outcome {

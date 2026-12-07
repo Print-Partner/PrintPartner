@@ -112,6 +112,7 @@ fn clipped(value: Option<&str>, limit: usize) -> Option<String> {
 
 pub(super) async fn create(
     State(app): State<App>,
+    admission: Option<axum::Extension<crate::NetworkAdmission>>,
     headers: HeaderMap,
 ) -> Result<Response, Failure> {
     let session = wire::session(&headers)?;
@@ -120,10 +121,15 @@ pub(super) async fn create(
     else {
         return Err(UNEXPECTED);
     };
-    // The guard admits an unsafe request only with the exact expected Origin.
-    let origin = headers
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
+    // The guard admits an unsafe request only with the expected Origin.
+    let origin = admission
+        .as_deref()
+        .map(|value| value.origin.as_str())
+        .or_else(|| {
+            headers
+                .get(header::ORIGIN)
+                .and_then(|value| value.to_str().ok())
+        })
         .unwrap_or(app.config.origin.as_str());
     let qr_url = format!("{origin}/login#pairing-code={}", code.expose());
     Ok(private(
@@ -142,6 +148,7 @@ pub(super) async fn create(
 
 pub(super) async fn redeem(
     State(app): State<App>,
+    admission: Option<axum::Extension<crate::NetworkAdmission>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     input: Result<Json<Value>, JsonRejection>,
@@ -187,7 +194,7 @@ pub(super) async fn redeem(
                 "pp_session",
                 token.expose(),
                 1209600,
-                app.config.transport,
+                super::http::cookie_transport(app.config.transport, admission.as_deref()),
             );
             Ok(private(response))
         }

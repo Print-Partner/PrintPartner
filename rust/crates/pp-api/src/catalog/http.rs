@@ -205,13 +205,14 @@ fn admit(
         return Err((StatusCode::FORBIDDEN, "Invalid request host"));
     }
     let origin = headers.get("origin").and_then(|value| value.to_str().ok());
+    let origin_valid = crate::NetworkAdmission::origin_matches(origin, expected_origin);
     let reading = matches!(
         *request.method(),
         Method::GET | Method::HEAD | Method::OPTIONS
     );
     if headers.get_all("origin").iter().count() > 1
-        || (headers.contains_key("origin") && origin != Some(expected_origin))
-        || (!reading && origin != Some(expected_origin) && !has_api_key(headers))
+        || (headers.contains_key("origin") && !origin_valid)
+        || (!reading && !origin_valid && !has_api_key(headers))
         || headers
             .get_all("sec-fetch-site")
             .iter()

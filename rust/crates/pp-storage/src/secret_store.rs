@@ -336,11 +336,15 @@ impl FileSecretStore {
     }
 
     fn write_document(&self, doc: &SecretsDocument) -> Result<()> {
-        self.ensure_dir()?;
-        let _ = Self::inspect_entry(&self.file_path, false)?;
         let encoded = serde_json::to_vec(doc).map_err(|_| SecretStoreError::CorruptStore)?;
         let mut bytes = ZeroizingBytes(encoded);
         bytes.0.push(b'\n');
+        ensure!(
+            bytes.0.len() as u64 <= MAX_SECRETS_BYTES,
+            SecretStoreError::TooLarge
+        );
+        self.ensure_dir()?;
+        let _ = Self::inspect_entry(&self.file_path, false)?;
 
         let suffix = hex::encode(rand::random::<[u8; 8]>());
         let temp_path = self.dir_path.join(format!("{SECRETS_TEMP_PREFIX}{suffix}"));
@@ -551,6 +555,49 @@ impl SecretStore {
         Ok(self.get(tenant, key)?.is_some())
     }
 
+    /// Reads `(tenant, key)` as a zeroizing [`SecretValue`].
+    pub fn get_secret(&self, tenant: &str, key: &str) -> Result<Option<SecretValue>> {
+        validate_identifier(tenant, key)?;
+        Ok(self
+            .lock_backend()?
+            .get(tenant, key)?
+            .filter(|v| !v.is_empty()))
+    }
+
+    /// Stores a [`SecretValue`] for `(tenant, key)`; empty values delete without creating `.pp-secrets`.
+    pub fn set_secret(&self, tenant: &str, key: &str, value: &SecretValue) -> Result<()> {
+        validate_identifier(tenant, key)?;
+        if value.is_empty() {
+            self.delete(tenant, key)?;
+            return Ok(());
+        }
+        self.lock_backend()?.set(tenant, key, value)
+    }
+
+    /// Atomically reads, transforms, and conditionally persists `(tenant, key)` under the store lock.
+    pub fn update_secret<T, E>(
+        &self,
+        tenant: &str,
+        key: &str,
+        update: impl FnOnce(Option<SecretValue>) -> std::result::Result<(Option<SecretValue>, T), E>,
+    ) -> Result<std::result::Result<T, E>> {
+        validate_identifier(tenant, key)?;
+        let backend = self.lock_backend()?;
+        let current = backend.get(tenant, key)?.filter(|v| !v.is_empty());
+        match update(current) {
+            Ok((Some(next), out)) => {
+                if next.is_empty() {
+                    backend.delete(tenant, key)?;
+                } else {
+                    backend.set(tenant, key, &next)?;
+                }
+                Ok(Ok(out))
+            }
+            Ok((None, out)) => Ok(Ok(out)),
+            Err(err) => Ok(Err(err)),
+        }
+    }
+
     pub(super) fn lock_backend(
         &self,
     ) -> Result<std::sync::MutexGuard<'_, Box<dyn SecretStoreBackend>>> {
@@ -755,5 +802,25 @@ mod tests {
         assert_err(unavail.get("default", "github_pat"), |e| {
             matches!(e, SecretStoreError::KeychainUnavailable)
         });
+    }
+
+    #[test]
+    fn oversized_write_is_rejected_without_corrupting_existing_secrets() {
+        let dir = pp_testkit::private_temp_dir(None).unwrap();
+        let store = SecretStore::open_with_kind(dir.path(), BackendKind::File);
+        store.set("default", "github_pat", "KEEP_ME").unwrap();
+        let huge = "x".repeat(MAX_SECRETS_BYTES as usize + 1);
+        assert_err(store.set("default", "huge", &huge), |e| {
+            matches!(e, SecretStoreError::TooLarge)
+        });
+        assert_eq!(
+            store.get("default", "github_pat").unwrap().as_deref(),
+            Some("KEEP_ME")
+        );
+        let reopened = SecretStore::open_with_kind(dir.path(), BackendKind::File);
+        assert_eq!(
+            reopened.get("default", "github_pat").unwrap().as_deref(),
+            Some("KEEP_ME")
+        );
     }
 }

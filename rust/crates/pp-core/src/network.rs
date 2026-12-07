@@ -47,8 +47,21 @@ pub(super) fn for_desktop_lan(routes: Router) -> Router {
     routes.layer(axum::middleware::from_fn(desktop_lan_admission))
 }
 
-async fn desktop_lan_admission(request: Request, next: Next) -> Response {
-    if request
+async fn desktop_lan_admission(mut request: Request, next: Next) -> Response {
+    if let Some(https) = request.extensions().get::<pp_gateway::LanHttps>().cloned() {
+        let admitted = if matches!(request.uri().path(), "/mcp" | "/api/v1/mcp") {
+            pp_net::inbound::https_authority(&request, https.allowed_dns_names())
+        } else {
+            pp_net::inbound::https_origin(&request, https.allowed_dns_names())
+        };
+        let Ok((origin, host)) = admitted else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        request
+            .extensions_mut()
+            .insert(pp_api::NetworkAdmission { origin, host });
+        next.run(request).await
+    } else if request
         .extensions()
         .get::<pp_gateway::LanRequest>()
         .is_some()
@@ -116,6 +129,10 @@ mod trust_classes_tests;
 #[cfg(test)]
 #[path = "network/tests/product_admission.rs"]
 mod product_admission_tests;
+
+#[cfg(test)]
+#[path = "network/tests/ticket_t_42.rs"]
+mod ticket_t_42_tests;
 
 #[cfg(test)]
 mod tests {

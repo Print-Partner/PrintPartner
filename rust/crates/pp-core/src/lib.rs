@@ -13,6 +13,7 @@ use std::{
 mod backup;
 mod desktop_settings;
 mod drain;
+pub mod lan_tls;
 mod logs;
 #[cfg(feature = "desktop_rebuild")]
 mod network;
@@ -257,6 +258,7 @@ pub struct CoreRuntime {
     launch: Option<LaunchTarget>,
     shutdown_requested: pp_gateway::ShutdownRequested,
     lan: pp_gateway::LanListenerControl,
+    lan_tls: lan_tls::LanTlsManager,
 }
 #[cfg(feature = "desktop_rebuild")]
 struct Resources {
@@ -653,6 +655,12 @@ impl CoreRuntime {
                         let (preferences, mut commands) = preferences::Client::channel();
                         let runtime_dir =
                             with_lease(&resources.writer, |lease| lease.runtime_dir().to_owned());
+                        let secret_store = resources
+                            .writer
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .secret_store();
+                        let lan_tls = lan_tls::LanTlsManager::new(secret_store);
                         let public = resources.gateway.take_launch_target().and_then(|launch| {
                             let runtime_dir = runtime_dir.context("Storage lease unavailable")?;
                             Ok((
@@ -670,6 +678,7 @@ impl CoreRuntime {
                                 resources.origin_change.clone(),
                                 runtime_dir,
                                 resources.gateway.lan_control(),
+                                lan_tls,
                             ))
                         });
                         if started.send(public).is_ok() {
@@ -706,8 +715,16 @@ impl CoreRuntime {
                     });
                 })
                 .context("Core owner thread unavailable")?;
-            let (origin, handle, launch, shutdown_requested, origin_change, runtime_dir, lan) =
-                startup.await.context("Core owner startup failed")??;
+            let (
+                origin,
+                handle,
+                launch,
+                shutdown_requested,
+                origin_change,
+                runtime_dir,
+                lan,
+                lan_tls,
+            ) = startup.await.context("Core owner startup failed")??;
             Ok(Self {
                 desktop_rebuild,
                 rust_only: true,
@@ -721,6 +738,7 @@ impl CoreRuntime {
                 launch: Some(launch),
                 shutdown_requested,
                 lan,
+                lan_tls,
             })
         }
     }
@@ -755,6 +773,10 @@ impl CoreRuntime {
     /// disabling it never touches the loopback listener, sessions or workers.
     pub fn lan_control(&self) -> pp_gateway::LanListenerControl {
         self.lan.clone()
+    }
+    /// Credential-store-backed manager for Optional LAN HTTPS (`GRE-378`).
+    pub fn lan_tls(&self) -> lan_tls::LanTlsManager {
+        self.lan_tls.clone()
     }
     pub fn shutdown_requested(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
         let requested = self.shutdown_requested.clone();

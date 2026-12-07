@@ -391,3 +391,317 @@ async fn ticket_t_42_https_enable_runtime_csp_and_guards() {
     drop(lb_ws);
     gw.stop().await.unwrap();
 }
+
+const WILDCARD: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+const LAN_IP: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 55));
+
+struct HttpOnlyProbe(SocketAddr);
+impl LanSelfTestProbe for HttpOnlyProbe {
+    fn route(&self, _: IpAddr) -> io::Result<IpAddr> {
+        Ok(LAN_IP)
+    }
+    fn resolve_host<'a>(&'a self, _: &'a str) -> LanProbeFuture<'a, Vec<IpAddr>> {
+        Box::pin(async { Ok(vec![LAN_IP]) })
+    }
+    fn get_health(&self, _: SocketAddr) -> LanProbeFuture<'_, u16> {
+        let to = self.0;
+        Box::pin(async move { SystemLanProbe.get_health(to).await })
+    }
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(2)
+    }
+}
+
+struct TestProbe {
+    addr: SocketAddr,
+    names: Vec<IpAddr>,
+    resolved: Arc<std::sync::Mutex<Vec<String>>>,
+    asked: Arc<std::sync::Mutex<Vec<SocketAddr>>>,
+    gate: Option<(Arc<Notify>, Arc<Notify>)>,
+    post_gate: Option<(Arc<Notify>, Arc<Notify>)>,
+}
+impl TestProbe {
+    fn new(addr: SocketAddr) -> Self {
+        Self {
+            addr,
+            names: vec![LAN_IP],
+            resolved: Arc::default(),
+            asked: Arc::default(),
+            gate: None,
+            post_gate: None,
+        }
+    }
+    fn fwd(&self, target: SocketAddr) -> io::Result<SocketAddr> {
+        (target.ip() == LAN_IP)
+            .then_some(self.addr)
+            .ok_or(io::ErrorKind::ConnectionRefused.into())
+    }
+}
+impl LanSelfTestProbe for TestProbe {
+    fn route(&self, _: IpAddr) -> io::Result<IpAddr> {
+        Ok(LAN_IP)
+    }
+    fn resolve_host<'a>(&'a self, host: &'a str) -> LanProbeFuture<'a, Vec<IpAddr>> {
+        self.resolved.lock().unwrap().push(host.to_owned());
+        let (names, gate) = (self.names.clone(), self.gate.clone());
+        Box::pin(async move {
+            if let Some((e, g)) = gate {
+                e.notify_one();
+                g.notified().await;
+            }
+            Ok(names)
+        })
+    }
+    fn get_health(&self, target: SocketAddr) -> LanProbeFuture<'_, u16> {
+        let to = self.fwd(target);
+        Box::pin(async move { SystemLanProbe.get_health(to?).await })
+    }
+    fn get_health_https<'a>(
+        &'a self,
+        target: SocketAddr,
+        sni: Option<&'a str>,
+        ca: Option<&'a str>,
+    ) -> LanProbeFuture<'a, (u16, Option<String>)> {
+        self.asked.lock().unwrap().push(target);
+        let to = self.fwd(target);
+        let verify = sni
+            .map(str::to_owned)
+            .unwrap_or_else(|| target.ip().to_string());
+        let ca = ca.map(str::to_owned);
+        let post_gate = self.post_gate.clone();
+        Box::pin(async move {
+            let res = SystemLanProbe
+                .get_health_https(to?, Some(&verify), ca.as_deref())
+                .await;
+            if let Some((e, g)) = post_gate {
+                e.notify_one();
+                g.notified().await;
+            }
+            res
+        })
+    }
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(2)
+    }
+}
+
+fn issue_signed(ca: &GeneratedCert, sans: &[&str]) -> LanTlsHandle {
+    let now = SystemTime::now();
+    let addrs: Vec<_> = sans.iter().map(|s| LanAddress::parse(s).unwrap()).collect();
+    let lf = issue_leaf(&ca.cert_pem, ca.key_pem.expose(), &addrs, now, LEAF_D).unwrap();
+    let v = validate_material(
+        LanTlsMode::PerInstallCa,
+        &lf.cert_pem,
+        lf.key_pem.expose(),
+        Some(&ca.cert_pem),
+        &addrs,
+        now,
+    )
+    .unwrap();
+    LanTlsHandle::new(v).unwrap()
+}
+
+fn cfg_port(bind_ip: IpAddr, preferred_port: u16) -> LanListenerConfig {
+    LanListenerConfig {
+        bind_ip,
+        preferred_port,
+    }
+}
+
+async fn bind_https(l: &LanListenerControl, b: IpAddr, p: u16, tls: LanTlsHandle) -> SocketAddr {
+    SocketAddr::new(
+        LOOPBACK,
+        l.enable_https(cfg_port(b, p), tls)
+            .await
+            .unwrap()
+            .actual_port
+            .unwrap(),
+    )
+}
+
+async fn st(l: &LanListenerControl, p: TestProbe, h: Option<&str>, ca: &str) -> LanSelfTestReport {
+    l.self_test_with_ca(p, h, Some(ca)).await
+}
+
+#[tokio::test]
+async fn ticket_t_42_https_self_test_explicit_and_platform_roots() {
+    use LanSelfTestFailure as F;
+    use LanSelfTestStage as St;
+    let gw = start_gw(Arc::default()).await;
+    gw.set_lan_auth_ready(Arc::new(AlwaysReady));
+    // SAN lists only LAN_IP (no 127.0.0.1) so TestProbe must verify 192.0.2.55.
+    let (ca, tls) = issue_tls(&["192.0.2.55"]);
+    let (wrong_ca, _) = issue_tls(&["192.0.2.55"]);
+    let (lo_ca, lo_tls) = issue_tls(&["127.0.0.1"]);
+
+    let (lan, mk) = (gw.lan_control(), TestProbe::new);
+    let fwd = bind_https(&lan, WILDCARD, 0, tls.clone()).await;
+    let url = format!("https://{LAN_IP}:{}", fwd.port());
+    let ok = st(&lan, mk(fwd), None, &ca.cert_pem).await;
+    assert_eq!(
+        ok.outcome,
+        LanSelfTestOutcome::Reachable { url: url.clone() }
+    );
+    assert_eq!(
+        plat_fp(fwd, &ca.cert_pem, "192.0.2.55").await,
+        tls.info().leaf_fingerprint_sha256
+    );
+
+    let fail_reach = |r: &LanSelfTestReport| {
+        assert_eq!(r.failure().map(|(s, _)| s), Some(St::Reachability), "{r:?}")
+    };
+    for ca_opt in [Some(wrong_ca.cert_pem.as_str()), None] {
+        let bad = lan.self_test_with_ca(mk(fwd), None, ca_opt).await;
+        fail_reach(&bad);
+        assert_eq!(
+            bad.guidance.as_ref().map(|g| g.url.as_str()),
+            Some(url.as_str())
+        );
+    }
+    for rep in [
+        lan.self_test_with(HttpOnlyProbe(fwd), None).await,
+        lan.self_test_with_ca(HttpOnlyProbe(fwd), None, Some(&ca.cert_pem))
+            .await,
+    ] {
+        assert!(
+            matches!(
+                rep.failure(),
+                Some((St::Reachability, F::Io { error, .. })) if error.contains("HTTPS")
+            ),
+            "{rep:?}"
+        );
+    }
+
+    lan.disable().await.unwrap();
+    let fwd_lo = bind_https(&lan, WILDCARD, 0, lo_tls).await;
+    fail_reach(&st(&lan, mk(fwd_lo), None, &lo_ca.cert_pem).await);
+
+    lan.disable().await.unwrap();
+    let (dns_ca, dns_tls) = issue_tls(&["bench.local"]);
+    let d_ca = dns_ca.cert_pem.as_str();
+    let fwd = bind_https(&lan, WILDCARD, 0, dns_tls).await;
+    let dns_url = format!("https://bench.local:{}", fwd.port());
+    let probe = mk(fwd);
+    let resolved = Arc::clone(&probe.resolved);
+    let ok_dns = st(&lan, probe, Some("Bench.Local."), d_ca).await;
+    assert_eq!(resolved.lock().unwrap().as_slice(), ["bench.local."]);
+    assert_eq!(
+        ok_dns.outcome,
+        LanSelfTestOutcome::Reachable {
+            url: dns_url.clone()
+        }
+    );
+    assert_eq!(
+        ok_dns.guidance.as_ref().map(|g| g.url.as_str()),
+        Some(dns_url.as_str())
+    );
+    let _ = plat_fp(fwd, d_ca, "bench.local").await;
+    for bad_host in [".", "bench.local:8443", "bench.local\r\nEvil: 1"] {
+        let p = mk(fwd);
+        let asked_names = Arc::clone(&p.resolved);
+        let rep = st(&lan, p, Some(bad_host), d_ca).await;
+        assert!(
+            matches!(rep.failure(), Some((St::Dns, F::DnsFailed { host, .. })) if host == bad_host),
+            "{bad_host:?}: {rep:?}"
+        );
+        assert!(asked_names.lock().unwrap().is_empty(), "{bad_host:?}");
+    }
+    for host in [None, Some("other.local")] {
+        fail_reach(&st(&lan, mk(fwd), host, d_ca).await);
+    }
+
+    let mut multi = mk(fwd);
+    multi.names = vec![LAN_IP, "2001:db8::99".parse().unwrap()];
+    fail_reach(&st(&lan, multi, Some("bench.local"), d_ca).await);
+    let lb_tgt = SocketAddr::new(LOOPBACK, fwd.port());
+    for pair in [vec![LAN_IP, LOOPBACK], vec![LOOPBACK, LAN_IP]] {
+        let mut with_lb = mk(fwd);
+        with_lb.names = pair.clone();
+        let asked = Arc::clone(&with_lb.asked);
+        let lb_rep = st(&lan, with_lb, Some("bench.local"), d_ca).await;
+        assert_eq!(
+            lb_rep.failure(),
+            Some((St::Reachability, &F::LoopbackTarget { target: lb_tgt })),
+            "{pair:?}"
+        );
+        assert!(asked.lock().unwrap().is_empty(), "{pair:?}");
+    }
+
+    // Same-CA different leaf fails fingerprint check; disabling mid-probe fails Bind/ListenerOff.
+    let gw2 = start_gw(Arc::default()).await;
+    gw2.set_lan_auth_ready(Arc::new(AlwaysReady));
+    let other_leaf = issue_signed(&dns_ca, &["bench.local"]);
+    let other_fwd = bind_https(&gw2.lan_control(), LOOPBACK, 0, other_leaf.clone()).await;
+    fail_reach(&st(&lan, mk(other_fwd), Some("bench.local"), d_ca).await);
+    gw2.lan_control().disable().await.unwrap();
+
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let mut gated = mk(fwd);
+    gated.gate = Some((Arc::clone(&entered), Arc::clone(&release)));
+    let (ca_clone, lan_task) = (dns_ca.cert_pem.clone(), lan.clone());
+    let fut =
+        tokio::spawn(async move { st(&lan_task, gated, Some("bench.local"), &ca_clone).await });
+    entered.notified().await;
+    lan.disable().await.unwrap();
+    let rebound = bind_https(&gw2.lan_control(), WILDCARD, fwd.port(), other_leaf.clone()).await;
+    assert_eq!(rebound.port(), fwd.port());
+    release.notify_one();
+    let stale = fut.await.unwrap();
+    assert_eq!(stale.failure(), Some((St::Bind, &F::ListenerOff)));
+    assert!(!stale.listener.enabled);
+
+    // Mid-probe disable + re-enable HTTPS on a new port fails Reachability and drops stale guidance.
+    let new_fwd = bind_https(&lan, WILDCARD, 0, dns_tls_reissue(&dns_ca)).await;
+    assert_ne!(new_fwd.port(), rebound.port());
+    gw2.lan_control().disable().await.unwrap();
+    let (entered2, release2) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let mut gated2 = mk(new_fwd);
+    gated2.post_gate = Some((Arc::clone(&entered2), Arc::clone(&release2)));
+    let (ca_clone2, lan_task2) = (dns_ca.cert_pem.clone(), lan.clone());
+    let fut2 =
+        tokio::spawn(async move { st(&lan_task2, gated2, Some("bench.local"), &ca_clone2).await });
+    entered2.notified().await;
+    lan.disable().await.unwrap();
+    let hold = std::net::TcpListener::bind((WILDCARD, new_fwd.port())).unwrap();
+    let switched = lan
+        .enable_https(cfg_port(WILDCARD, 0), other_leaf)
+        .await
+        .unwrap();
+    drop(hold);
+    assert_ne!(switched.actual_port, Some(new_fwd.port()));
+    release2.notify_one();
+    let changed = fut2.await.unwrap();
+    assert!(
+        matches!(
+            changed.failure(),
+            Some((St::Reachability, F::Io { error, .. }))
+                if error.contains("changed during self-test")
+        ),
+        "{changed:?}"
+    );
+    assert_eq!(changed.listener, switched);
+    assert!(changed.guidance.is_none(), "{changed:?}");
+    gw2.stop().await.unwrap();
+
+    for bind_ip in [WILDCARD, LOOPBACK] {
+        lan.disable().await.unwrap();
+        let port = lan
+            .enable(cfg_port(bind_ip, 0))
+            .await
+            .unwrap()
+            .actual_port
+            .unwrap();
+        let http_fwd = SocketAddr::new(LOOPBACK, port);
+        for rep in [
+            lan.self_test_https(None, None).await,
+            lan.self_test_with_ca(mk(http_fwd), None, None).await,
+        ] {
+            assert_eq!(rep.failure(), Some((St::Bind, &F::HttpsNotEnabled)));
+        }
+    }
+    gw.stop().await.unwrap();
+}
+
+fn dns_tls_reissue(ca: &GeneratedCert) -> LanTlsHandle {
+    issue_signed(ca, &["bench.local"])
+}

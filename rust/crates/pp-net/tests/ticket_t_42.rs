@@ -530,4 +530,27 @@ fn ticket_t_42_pem_size_bound_and_canonicalization() {
         issue_leaf(&ca.cert_pem, ca.key_pem.expose(), &oversized_sans, now, 90),
         Err(LanTlsError::LeafGeneration(_))
     ));
+    let ipv6_sans: Vec<_> = (0x1000u16..(0x1000 + 1600))
+        .map(|i| LanAddress::parse(&format!("fd00:1111:2222:3333:4444:5555:6666:{i:04x}")).unwrap())
+        .collect();
+    let ipv6_leaf = issue_leaf(&ca.cert_pem, ca.key_pem.expose(), &ipv6_sans, now, 90).unwrap();
+    assert!(ipv6_leaf.cert_pem.len() <= MAX_PEM_BYTES);
+    assert!(
+        validate_material(
+            LanTlsMode::PerInstallCa,
+            &ipv6_leaf.cert_pem,
+            ipv6_leaf.key_pem.expose(),
+            Some(&ca.cert_pem),
+            &ipv6_sans,
+            now
+        )
+        .is_ok()
+    );
+    let borderline_sans: Vec<_> = (0..245)
+        .map(|i| LanAddress::parse(&format!("h{i:04}.{seg}.{seg}.{seg}.local")).unwrap())
+        .collect();
+    assert!(matches!(
+        issue_leaf(&ca.cert_pem, ca.key_pem.expose(), &borderline_sans, now, 90),
+        Err(LanTlsError::LeafGeneration(_))
+    ));
 }

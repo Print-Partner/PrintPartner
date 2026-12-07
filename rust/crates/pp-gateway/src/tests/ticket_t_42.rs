@@ -201,6 +201,7 @@ async fn platform_root_child() {
             .await
             .is_err()
     );
+    println!("PP_T42_PLATFORM_ROOT_CHILD_OK");
 }
 
 #[tokio::test]
@@ -261,16 +262,26 @@ async fn ticket_t_42_https_enable_runtime_csp_and_guards() {
         let mut ca_file = tempfile::NamedTempFile::new().unwrap();
         io::Write::write_all(&mut ca_file, ca.cert_pem.as_bytes()).unwrap();
         io::Write::flush(&mut ca_file).unwrap();
-        let status = tokio::process::Command::new(std::env::current_exe().unwrap())
+        let out = tokio::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "ticket_t_42::platform_root_child", "--nocapture"])
             .env("SSL_CERT_FILE", ca_file.path())
             .env_remove("SSL_CERT_DIR")
             .env("PP_T42_PLATFORM_ADDR", addr.to_string())
             .env("PP_T42_PLATFORM_FP", tls.info().leaf_fingerprint_sha256)
-            .status()
+            .output()
             .await
             .unwrap();
-        assert!(status.success());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "stdout={stdout}\nstderr={stderr}");
+        assert!(
+            stdout.contains("1 passed; 0 failed"),
+            "stdout={stdout}\nstderr={stderr}"
+        );
+        assert!(
+            stdout.contains("PP_T42_PLATFORM_ROOT_CHILD_OK"),
+            "stdout={stdout}\nstderr={stderr}"
+        );
     }
 
     for (sni, h, canon) in [

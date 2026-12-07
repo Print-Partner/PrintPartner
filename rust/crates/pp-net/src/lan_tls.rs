@@ -574,12 +574,15 @@ pub fn issue_leaf(
     validity_days: u32,
 ) -> Result<GeneratedCert, LanTlsError> {
     let deduped = dedupe_addresses(addresses)?;
-    if deduped
+    let min_san_der_bytes: usize = deduped
         .iter()
-        .map(|a| a.canonical_label().len() + 2)
-        .sum::<usize>()
-        > MAX_PEM_BYTES
-    {
+        .map(|a| match &a.0 {
+            LanAddressInner::Ip(IpAddr::V4(_)) => 6usize,
+            LanAddressInner::Ip(IpAddr::V6(_)) => 18usize,
+            LanAddressInner::Dns(d) => d.len().saturating_add(2),
+        })
+        .fold(0usize, usize::saturating_add);
+    if min_san_der_bytes > (MAX_PEM_BYTES / 4) * 3 {
         return Err(leaf_err("SAN list exceeds 64 KiB PEM limit"));
     }
     let (now_unix, req_nb, req_na) = validity_window(now, validity_days).map_err(leaf_err)?;

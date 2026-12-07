@@ -217,6 +217,7 @@ impl RunningLan {
 struct LanSnapshot {
     status: LanListenerStatus,
     tls: Option<LanTlsHandle>,
+    generation: u64,
 }
 
 /// Owned by `GatewayState`. Enable and disable are serialized by `running`;
@@ -239,6 +240,7 @@ impl LanManager {
             snapshot: std::sync::Mutex::new(LanSnapshot {
                 status: LanListenerStatus::OFF,
                 tls: None,
+                generation: 0,
             }),
             closed: std::sync::atomic::AtomicBool::new(false),
             max_pending_tls: std::sync::atomic::AtomicUsize::new(
@@ -310,11 +312,29 @@ impl LanManager {
             .map(LanTlsHandle::info)
     }
 
-    fn set_snapshot(&self, status: LanListenerStatus, tls: Option<LanTlsHandle>) {
-        *self
+    fn snapshot_for_self_test(&self) -> (LanListenerStatus, Option<(String, u64)>, u64) {
+        let guard = self
             .snapshot
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = LanSnapshot { status, tls };
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tls = guard.tls.as_ref().map(|t| {
+            let (info, rev) = t.info_with_revision();
+            (info.leaf_fingerprint_sha256, rev)
+        });
+        (guard.status, tls, guard.generation)
+    }
+
+    fn set_snapshot(&self, status: LanListenerStatus, tls: Option<LanTlsHandle>) {
+        let mut guard = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let generation = guard.generation.wrapping_add(1);
+        *guard = LanSnapshot {
+            status,
+            tls,
+            generation,
+        };
     }
 
     /// Refuse later enables and stop the listener. `Gateway::stop` calls this
@@ -327,7 +347,7 @@ impl LanManager {
     async fn disable(&self) {
         let mut running = self.running.lock().await;
         let lan = running.take();
-        // Publish OFF before freeing the bound socket.
+        // Publish OFF and bump generation before freeing the socket.
         self.set_snapshot(LanListenerStatus::OFF, None);
         if let Some(lan) = lan {
             lan.stop().await;
@@ -553,7 +573,18 @@ impl LanListenerControl {
     /// Check that another device on the LAN could reach the listener, with
     /// the real network calls and optionally `hostname` (GRE-379).
     pub async fn self_test(&self, hostname: Option<&str>) -> LanSelfTestReport {
-        self.self_test_with(SystemLanProbe, hostname).await
+        self.run_self_test(SystemLanProbe, hostname, None, false)
+            .await
+    }
+
+    /// `self_test` for an HTTPS LAN listener using optional explicit CA PEM.
+    pub async fn self_test_https(
+        &self,
+        hostname: Option<&str>,
+        ca_cert_pem: Option<&str>,
+    ) -> LanSelfTestReport {
+        self.run_self_test(SystemLanProbe, hostname, ca_cert_pem, true)
+            .await
     }
 
     /// `self_test` with scripted network calls. Runs on the gateway's runtime
@@ -563,16 +594,61 @@ impl LanListenerControl {
         probe: impl LanSelfTestProbe,
         hostname: Option<&str>,
     ) -> LanSelfTestReport {
-        let status = self.status();
-        let hostname = hostname.map(str::to_owned);
+        self.run_self_test(probe, hostname, None, false).await
+    }
+
+    /// `self_test_with` passing an optional CA PEM for HTTPS reachability probes.
+    pub async fn self_test_with_ca(
+        &self,
+        probe: impl LanSelfTestProbe,
+        hostname: Option<&str>,
+        ca_cert_pem: Option<&str>,
+    ) -> LanSelfTestReport {
+        self.run_self_test(probe, hostname, ca_cert_pem, true).await
+    }
+
+    async fn run_self_test(
+        &self,
+        probe: impl LanSelfTestProbe,
+        hostname: Option<&str>,
+        ca_cert_pem: Option<&str>,
+        require_https: bool,
+    ) -> LanSelfTestReport {
+        async fn stale(s: LanListenerStatus, https: bool) -> LanSelfTestReport {
+            super::lan_self_test::run(s, &SystemLanProbe, None, None, None, https).await
+        }
+        let weak = self.state.clone();
+        let (h, ca) = (hostname.map(str::to_owned), ca_cert_pem.map(str::to_owned));
         let checked = self.runtime.spawn(async move {
-            super::lan_self_test::run(status, &probe, hostname.as_deref()).await
+            let Some((s0, tls0, g0)) = weak.upgrade().map(|s| s.lan.snapshot_for_self_test())
+            else {
+                return stale(LanListenerStatus::OFF, require_https).await;
+            };
+            let mut r = super::lan_self_test::run(
+                s0,
+                &probe,
+                h.as_deref(),
+                ca.as_deref(),
+                tls0.as_ref().map(|(fp, _)| fp.as_str()),
+                require_https,
+            )
+            .await;
+            let (s1, tls1, g1) = weak
+                .upgrade()
+                .map_or((LanListenerStatus::OFF, None, g0.wrapping_add(1)), |s| {
+                    s.lan.snapshot_for_self_test()
+                });
+            if g1 != g0 || s1 != s0 || tls1 != tls0 {
+                if super::lan_self_test::bind_fails(s1, require_https) {
+                    return stale(s1, require_https).await;
+                }
+                r.invalidate_changed(s1, s1 == s0);
+            }
+            r
         });
         match checked.await {
-            Ok(report) => report,
-            Err(_) => {
-                super::lan_self_test::run(LanListenerStatus::OFF, &SystemLanProbe, None).await
-            }
+            Ok(r) => r,
+            Err(_) => stale(LanListenerStatus::OFF, require_https).await,
         }
     }
 }

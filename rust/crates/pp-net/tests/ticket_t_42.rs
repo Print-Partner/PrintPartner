@@ -478,4 +478,47 @@ fn ticket_t_42_pem_size_bound_and_canonicalization() {
     assert_eq!(val.canonical_ca_cert_pem(), Some(ca.cert_pem.as_str()));
     assert!(platform_root_client_config(Some(&ca.cert_pem)).is_ok());
     assert!(platform_root_client_config(None).is_ok());
+
+    let (ca2_pem, ca2_iss, _) = sign_ca(None, &[Ku::KeyCertSign], None);
+    let unwrap_pem = |pem: &str| -> String {
+        let mut lines = pem.lines();
+        let begin = lines.next().unwrap();
+        let rest: Vec<_> = lines.collect();
+        let (end, body) = rest.split_last().unwrap();
+        format!("{begin}\n{}\n{end}\n", body.concat())
+    };
+    let mk_sized = |n: usize| -> (String, String) {
+        let mut p = mk_p(&[Ku::DigitalSignature], None);
+        p.custom_extensions.push(CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 55555, 1],
+            vec![0xaa; n],
+        ));
+        p.subject_alt_names = vec![SanType::IpAddress("127.0.0.1".parse().unwrap())];
+        p.extended_key_usages = vec![Eku::ServerAuth];
+        let (c, k, _) = finish_cert(p, Some(&ca2_iss));
+        (c, k)
+    };
+    let (over_canon, over_key) = mk_sized(48_000);
+    let over_unwrapped = unwrap_pem(&over_canon);
+    assert!(over_unwrapped.len() <= MAX_PEM_BYTES && over_canon.len() > MAX_PEM_BYTES);
+    assert!(matches!(
+        byo_v(&over_unwrapped, &over_key, Some(&ca2_pem), &sans, now),
+        Err(LanTlsError::InvalidPem("certificate chain"))
+    ));
+
+    let (ok_canon, ok_key) = mk_sized(47_600);
+    let ok_unwrapped = unwrap_pem(&ok_canon);
+    assert!(ok_canon.len() <= MAX_PEM_BYTES && ok_canon.len() > MAX_PEM_BYTES - 2048);
+    let ok_val = byo_v(&ok_unwrapped, &ok_key, Some(&ca2_pem), &sans, now).unwrap();
+    assert_eq!(ok_val.canonical_cert_chain_pem(), ok_canon);
+    assert!(
+        byo_v(
+            ok_val.canonical_cert_chain_pem(),
+            &ok_key,
+            Some(&ca2_pem),
+            &sans,
+            now
+        )
+        .is_ok()
+    );
 }

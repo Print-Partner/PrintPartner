@@ -367,9 +367,7 @@ pub(crate) fn serve_connection<I>(
                     .extensions_mut()
                     .remove::<ws_limit::UpgradePermit>()
                 {
-                    *held
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(permit);
+                    held.store(permit);
                 }
                 Ok::<_, std::convert::Infallible>(response)
             }

@@ -707,6 +707,18 @@ pub fn validate_material(
         ZeroizingKeyDer::Pkcs1(der) => encode_pem_zeroizing("RSA PRIVATE KEY", der),
         ZeroizingKeyDer::Sec1(der) => encode_pem_zeroizing("EC PRIVATE KEY", der),
     });
+    if canonical_cert_chain_pem.len() > MAX_PEM_BYTES {
+        return Err(LanTlsError::InvalidPem("certificate chain"));
+    }
+    if canonical_private_key_pem.expose().len() > MAX_PEM_BYTES {
+        return Err(LanTlsError::InvalidPem("private key"));
+    }
+    if canonical_ca_cert_pem
+        .as_deref()
+        .is_some_and(|pem| pem.len() > MAX_PEM_BYTES)
+    {
+        return Err(LanTlsError::InvalidPem("CA certificate"));
+    }
     let ck = load_matched_certified_key(chain, &key_der, ce("unsupported key/cert"))?;
     let dns: Vec<_> = required
         .iter()

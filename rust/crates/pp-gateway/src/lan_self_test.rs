@@ -126,28 +126,29 @@ pub struct FirewallGuidance {
     pub steps: Vec<String>,
 }
 
+fn normalize_hostname(raw: &str) -> Option<String> {
+    let normalized = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    (!normalized.is_empty()).then_some(normalized)
+}
+
 fn format_https_authority(target: SocketAddr, server_name: Option<&str>) -> String {
-    let normalized = server_name
-        .map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase())
-        .filter(|s| !s.is_empty());
-    if let Some(host) = normalized {
-        let host = if host.parse::<Ipv6Addr>().is_ok() {
-            format!("[{host}]")
-        } else {
-            host
-        };
-        if target.port() == 443 {
-            host
-        } else {
-            format!("{host}:{}", target.port())
-        }
-    } else if target.port() == 443 {
-        match target.ip() {
+    let host = server_name.and_then(normalize_hostname).map_or_else(
+        || match target.ip() {
             IpAddr::V4(ip) => ip.to_string(),
             IpAddr::V6(ip) => format!("[{ip}]"),
-        }
+        },
+        |h| {
+            if h.parse::<Ipv6Addr>().is_ok() {
+                format!("[{h}]")
+            } else {
+                h
+            }
+        },
+    );
+    if target.port() == 443 {
+        host
     } else {
-        target.to_string()
+        format!("{host}:{}", target.port())
     }
 }
 
@@ -306,8 +307,7 @@ impl LanSelfTestProbe for SystemLanProbe {
     ) -> LanProbeFuture<'a, u16> {
         let ca = ca_cert_pem.map(str::to_owned);
         let sni = server_name
-            .map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
+            .and_then(normalize_hostname)
             .unwrap_or_else(|| target.ip().to_string());
         let host_header = format_https_authority(target, Some(&sni));
         Box::pin(async move {
@@ -335,6 +335,7 @@ where
          Connection: close\r\n\r\n"
     );
     stream.write_all(request.as_bytes()).await?;
+    stream.flush().await?;
     let mut head = Vec::new();
     let mut chunk = [0; 256];
     while !head.windows(2).any(|pair| pair == b"\r\n") {
@@ -391,11 +392,10 @@ fn bind(
 ) -> Result<SocketAddr, LanSelfTestFailure> {
     match listener.address {
         Some(address) if listener.enabled => {
-            let ip = address.ip().to_canonical();
-            if ip.is_loopback() {
-                Err(LanSelfTestFailure::LoopbackBind { address })
-            } else if require_https && !listener.https {
+            if require_https && !listener.https {
                 Err(LanSelfTestFailure::HttpsNotEnabled)
+            } else if address.ip().to_canonical().is_loopback() {
+                Err(LanSelfTestFailure::LoopbackBind { address })
             } else {
                 Ok(address)
             }
@@ -526,19 +526,33 @@ pub(super) async fn run(
         let lan = report.record(Route, route(probe, bound))?;
         report.lan_address = Some(lan);
         report.guidance = Some(FirewallGuidance::macos(listener, lan, None));
-        let mut verified_host = None;
-        if let Some(host) = hostname.map(str::trim).filter(|host| !host.is_empty()) {
-            let resolved = dns(probe, host, lan.ip()).await;
+        let mut verified_host: Option<String> = None;
+        if let Some(host) = hostname.and_then(normalize_hostname) {
+            let resolved = dns(probe, &host, lan.ip()).await;
             report.record(Dns, resolved)?;
             verified_host = Some(host);
             if listener.https {
-                report.guidance = Some(FirewallGuidance::macos(listener, lan, verified_host));
+                report.guidance = Some(FirewallGuidance::macos(
+                    listener,
+                    lan,
+                    verified_host.as_deref(),
+                ));
             }
         }
-        let reached = reachability(probe, lan, listener.https, verified_host, ca_cert_pem).await;
+        let reached = reachability(
+            probe,
+            lan,
+            listener.https,
+            verified_host.as_deref(),
+            ca_cert_pem,
+        )
+        .await;
         report.record(Reachability, reached)?;
         let url = if listener.https {
-            format!("https://{}", format_https_authority(lan, verified_host))
+            format!(
+                "https://{}",
+                format_https_authority(lan, verified_host.as_deref())
+            )
         } else {
             format!("http://{lan}")
         };
@@ -568,5 +582,67 @@ impl LanSelfTestReport {
             step.failure = failure;
         }
         result.map_err(|failure| (stage, failure))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_health_status;
+    use std::{
+        io,
+        pin::Pin,
+        task::{Context, Poll},
+    };
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+    #[derive(Default)]
+    struct FlushGate {
+        written: bool,
+        flushed: bool,
+        pos: usize,
+    }
+    impl AsyncRead for FlushGate {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            if !self.flushed {
+                return Poll::Ready(Err(io::Error::new(io::ErrorKind::WouldBlock, "unflushed")));
+            }
+            let reply = b"HTTP/1.1 200 OK\r\n\r\n";
+            let n = (reply.len() - self.pos).min(buf.remaining());
+            buf.put_slice(&reply[self.pos..self.pos + n]);
+            self.pos += n;
+            Poll::Ready(Ok(()))
+        }
+    }
+    impl AsyncWrite for FlushGate {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.written = true;
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.flushed |= self.written;
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn read_health_status_flushes_buffered_request_before_reading() {
+        let mut s = FlushGate::default();
+        assert_eq!(
+            read_health_status(&mut s, "bench.local:8443")
+                .await
+                .unwrap(),
+            200
+        );
     }
 }

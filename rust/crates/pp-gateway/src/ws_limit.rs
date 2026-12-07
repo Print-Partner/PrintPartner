@@ -130,34 +130,87 @@ impl UpgradePermit {
 }
 
 /// Where a connection's transport keeps the permit of its upgrade.
-pub(crate) type PermitSlot = Arc<Mutex<Option<UpgradePermit>>>;
+#[derive(Clone, Default)]
+pub(crate) struct PermitSlot(Arc<Mutex<(bool, Option<UpgradePermit>)>>);
 
-/// The connection transport. It holds the upgrade permit `serve_connection`
-/// stores in its slot, cancellation for the owning listener, and a tracker
-/// token so listener shutdown waits until the upgraded socket drops.
+impl PermitSlot {
+    pub(crate) fn store(&self, permit: UpgradePermit) {
+        let mut cell = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !cell.0 {
+            cell.1 = Some(permit);
+        }
+    }
+
+    fn close_and_take(&self) -> Option<UpgradePermit> {
+        let mut cell = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        cell.0 = true;
+        cell.1.take()
+    }
+}
+
+struct TrackedState<T> {
+    inner: Option<T>,
+    tracked: Option<TaskTrackerToken>,
+}
+
+fn detach_shared<T>(shared: &Mutex<TrackedState<T>>, slot: &PermitSlot) {
+    let detached = {
+        let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        (state.inner.take(), state.tracked.take())
+    };
+    drop((detached, slot.close_and_take()));
+}
+
+/// Connection transport carrying the upgrade permit, listener cancellation,
+/// and tracker token; listener cancellation detaches them even while blocked.
 pub(crate) struct TrackedStream<T> {
-    inner: T,
+    shared: Arc<Mutex<TrackedState<T>>>,
     slot: PermitSlot,
     cancelled: CancellationToken,
     read_cancel: Option<Pin<Box<WaitForCancellationFutureOwned>>>,
     write_cancel: Option<Pin<Box<WaitForCancellationFutureOwned>>>,
-    _tracked: TaskTrackerToken,
+    _close_watcher: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
-impl<T> TrackedStream<T> {
+impl<T: Send + 'static> TrackedStream<T> {
     pub(crate) fn new(
         inner: T,
         slot: PermitSlot,
         cancelled: CancellationToken,
         tracked: TaskTrackerToken,
     ) -> Self {
+        let cancelled_now = cancelled.is_cancelled();
+        let shared = Arc::new(Mutex::new(if cancelled_now {
+            drop((inner, slot.close_and_take(), tracked));
+            TrackedState {
+                inner: None,
+                tracked: None,
+            }
+        } else {
+            TrackedState {
+                inner: Some(inner),
+                tracked: Some(tracked),
+            }
+        }));
+        let _close_watcher = (!cancelled_now).then(|| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let (ws, wl, wc) = (Arc::clone(&shared), slot.clone(), cancelled.clone());
+            tokio::spawn(async move {
+                tokio::select! {
+                    biased;
+                    _ = wc.cancelled() => detach_shared(&ws, &wl),
+                    _ = rx => {}
+                }
+            });
+            tx
+        });
         Self {
-            inner,
+            shared,
             slot,
             cancelled,
             read_cancel: None,
             write_cancel: None,
-            _tracked: tracked,
+            _close_watcher,
         }
     }
 }
@@ -185,77 +238,97 @@ fn poll_cancel(
 
 impl<T> Drop for TrackedStream<T> {
     fn drop(&mut self) {
-        // The service may outlive the transport; free the permit now.
-        drop(
-            self.slot
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
-        );
+        let _ = self._close_watcher.take();
+        // The service may outlive the transport; free the socket, permit, and tracker now.
+        detach_shared(&self.shared, &self.slot);
     }
 }
 
-impl<T: AsyncRead + Unpin> AsyncRead for TrackedStream<T> {
+fn poll_io<T: Send + 'static, R>(
+    shared: &Arc<Mutex<TrackedState<T>>>,
+    slot: &PermitSlot,
+    cancelled: &CancellationToken,
+    cancel_slot: &mut Option<Pin<Box<WaitForCancellationFutureOwned>>>,
+    cx: &mut Context<'_>,
+    op: impl FnOnce(&mut T, &mut Context<'_>) -> Poll<io::Result<R>>,
+) -> Poll<io::Result<R>> {
+    if cancelled.is_cancelled() {
+        detach_shared(shared, slot);
+        return Poll::Ready(Err(aborted()));
+    }
+    let poll = {
+        let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(inner) = state.inner.as_mut() else {
+            return Poll::Ready(Err(aborted()));
+        };
+        op(inner, cx)
+    };
+    match poll {
+        Poll::Pending if poll_cancel(cancelled, cancel_slot, cx) => {
+            detach_shared(shared, slot);
+            Poll::Ready(Err(aborted()))
+        }
+        other => other,
+    }
+}
+
+impl<T: AsyncRead + Unpin + Send + 'static> AsyncRead for TrackedStream<T> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        if self.cancelled.is_cancelled() {
-            return Poll::Ready(Err(aborted()));
-        }
         let this = &mut *self;
-        match Pin::new(&mut this.inner).poll_read(cx, buf) {
-            Poll::Pending if poll_cancel(&this.cancelled, &mut this.read_cancel, cx) => {
-                Poll::Ready(Err(aborted()))
-            }
-            other => other,
-        }
+        poll_io(
+            &this.shared,
+            &this.slot,
+            &this.cancelled,
+            &mut this.read_cancel,
+            cx,
+            |s, cx| Pin::new(s).poll_read(cx, buf),
+        )
     }
 }
 
-impl<T: AsyncWrite + Unpin> AsyncWrite for TrackedStream<T> {
+impl<T: AsyncWrite + Unpin + Send + 'static> AsyncWrite for TrackedStream<T> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        if self.cancelled.is_cancelled() {
-            return Poll::Ready(Err(aborted()));
-        }
         let this = &mut *self;
-        match Pin::new(&mut this.inner).poll_write(cx, buf) {
-            Poll::Pending if poll_cancel(&this.cancelled, &mut this.write_cancel, cx) => {
-                Poll::Ready(Err(aborted()))
-            }
-            other => other,
-        }
+        poll_io(
+            &this.shared,
+            &this.slot,
+            &this.cancelled,
+            &mut this.write_cancel,
+            cx,
+            |s, cx| Pin::new(s).poll_write(cx, buf),
+        )
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.cancelled.is_cancelled() {
-            return Poll::Ready(Err(aborted()));
-        }
         let this = &mut *self;
-        match Pin::new(&mut this.inner).poll_flush(cx) {
-            Poll::Pending if poll_cancel(&this.cancelled, &mut this.write_cancel, cx) => {
-                Poll::Ready(Err(aborted()))
-            }
-            other => other,
-        }
+        poll_io(
+            &this.shared,
+            &this.slot,
+            &this.cancelled,
+            &mut this.write_cancel,
+            cx,
+            |s, cx| Pin::new(s).poll_flush(cx),
+        )
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.cancelled.is_cancelled() {
-            return Poll::Ready(Err(aborted()));
-        }
         let this = &mut *self;
-        match Pin::new(&mut this.inner).poll_shutdown(cx) {
-            Poll::Pending if poll_cancel(&this.cancelled, &mut this.write_cancel, cx) => {
-                Poll::Ready(Err(aborted()))
-            }
-            other => other,
-        }
+        poll_io(
+            &this.shared,
+            &this.slot,
+            &this.cancelled,
+            &mut this.write_cancel,
+            cx,
+            |s, cx| Pin::new(s).poll_shutdown(cx),
+        )
     }
 }
 
@@ -301,17 +374,22 @@ mod tests {
         let slot = PermitSlot::default();
         let tracker = tokio_util::task::TaskTracker::new();
         let cancel = CancellationToken::new();
-        let (near, _far) = tokio::io::duplex(64);
+        let (near, mut far) = tokio::io::duplex(64);
         let mut stream = TrackedStream::new(near, slot.clone(), cancel.clone(), tracker.token());
         let permit = limiter.acquire("10.0.0.2".parse().unwrap(), true).unwrap();
-        *slot.lock().unwrap() = Some(UpgradePermit::new(permit));
+        slot.store(UpgradePermit::new(permit));
         assert_eq!(limiter.active(), 1);
         cancel.cancel();
+        tracker.close();
+        tracker.wait().await;
+        assert_eq!(
+            limiter.active(),
+            0,
+            "cancellation drops permit even before polling"
+        );
+        assert_eq!(far.read(&mut [0u8; 8]).await.unwrap(), 0);
         let err = stream.read(&mut [0u8; 8]).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::ConnectionAborted);
         drop(stream);
-        assert_eq!(limiter.active(), 0, "slot still referenced by the service");
-        tracker.close();
-        tracker.wait().await;
     }
 }

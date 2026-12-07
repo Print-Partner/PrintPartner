@@ -156,9 +156,16 @@ struct TrackedState<T> {
 fn detach_shared<T>(shared: &Mutex<TrackedState<T>>, slot: &PermitSlot) {
     let detached = {
         let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
-        (state.inner.take(), state.tracked.take())
+        if state.inner.is_none() && state.tracked.is_none() {
+            return;
+        }
+        (
+            state.inner.take(),
+            slot.close_and_take(),
+            state.tracked.take(),
+        )
     };
-    drop((detached, slot.close_and_take()));
+    drop(detached);
 }
 
 /// Connection transport carrying the upgrade permit, listener cancellation,

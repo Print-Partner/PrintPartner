@@ -117,8 +117,9 @@ async fn start_gw(block: Arc<tokio::sync::Notify>) -> Gateway {
     let blocked = route_get(move |ws: WebSocketUpgrade| {
         let block = Arc::clone(&block);
         async move {
-            ws.on_upgrade(move |_s| async move {
+            ws.on_upgrade(move |s| async move {
                 block.notified().await;
+                drop(s);
             })
         }
     });
@@ -360,7 +361,7 @@ async fn ticket_t_42_https_enable_runtime_csp_and_guards() {
         .unwrap()
         .unwrap();
     assert_eq!(pong, [0x8a, 0x00]);
-    block.notify_waiters();
+    block.notify_one();
     drop(lb_ws);
     gw.stop().await.unwrap();
 }

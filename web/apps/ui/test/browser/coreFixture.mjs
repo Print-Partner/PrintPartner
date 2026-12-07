@@ -19,12 +19,44 @@ const printer = (id, name, kind, state, extra = {}) => ({
   ...extra,
 });
 const PRINTERS = [
-  printer("voron", "Voron 2.4", "moonraker", { execution: "printing", bed_clear: "needs_clearing", display: "printing" }, { progress_percent: 42 }),
-  printer("trident", "Trident", "moonraker", { execution: "idle", bed_clear: "needs_clearing", display: "bed_to_clear" }),
-  printer("micron", "Micron", "moonraker", { execution: "idle", bed_clear: "clear", display: "ready" }),
-  printer("annex", "Annex K3", "moonraker", { execution: "unreachable", bed_clear: "unknown", display: "unreachable" }, { reason: "unreachable" }),
-  printer("h2d", "Bambu H2D", "bambu", { execution: "manual", bed_clear: "unknown", display: "manual" }, { reason: "monitoring_not_supported", last_heard_at: null }),
-  printer("h2d-spare", "Bambu H2D (spare)", null, { execution: "not_set_up", bed_clear: "unknown", display: "not_set_up" }, { reason: "not_set_up", last_heard_at: null }),
+  printer(
+    "voron",
+    "Voron 2.4",
+    "moonraker",
+    { execution: "printing", bed_clear: "needs_clearing", display: "printing" },
+    { progress_percent: 42 },
+  ),
+  printer("trident", "Trident", "moonraker", {
+    execution: "idle",
+    bed_clear: "needs_clearing",
+    display: "bed_to_clear",
+  }),
+  printer("micron", "Micron", "moonraker", {
+    execution: "idle",
+    bed_clear: "clear",
+    display: "ready",
+  }),
+  printer(
+    "annex",
+    "Annex K3",
+    "moonraker",
+    { execution: "unreachable", bed_clear: "unknown", display: "unreachable" },
+    { reason: "unreachable" },
+  ),
+  printer(
+    "h2d",
+    "Bambu H2D",
+    "bambu",
+    { execution: "manual", bed_clear: "unknown", display: "manual" },
+    { reason: "monitoring_not_supported", last_heard_at: null },
+  ),
+  printer(
+    "h2d-spare",
+    "Bambu H2D (spare)",
+    null,
+    { execution: "not_set_up", bed_clear: "unknown", display: "not_set_up" },
+    { reason: "not_set_up", last_heard_at: null },
+  ),
 ];
 
 // Build 3's sends in every listed state, and one removed send the tab hides.
@@ -87,7 +119,9 @@ const farmEntry = (kind, id, minute, summary, extra) => ({
 });
 const FARM_LOG = [
   farmEntry("checkoff_burst", "4", 25, "Verified 1 bed on Voron 2.4", { undo: FARM_UNDO }),
-  farmEntry("send", "q-2", 20, "Sent plate 2 to Voron 2.4", { undo: farmRefused("printer_command") }),
+  farmEntry("send", "q-2", 20, "Sent plate 2 to Voron 2.4", {
+    undo: farmRefused("printer_command"),
+  }),
   farmEntry("checkoff_burst_undo", "3", 15, "Undid the burst on Trident", {
     undo: farmRefused("undo_entry"),
     printer_ids: ["trident"],
@@ -98,7 +132,10 @@ const FARM_LOG = [
     printer_ids: ["trident"],
   }),
   farmEntry("checkoff_burst", "1", 5, "Verified 1 bed on Micron", {
-    undo: farmRefused("state_changed", "Checkoff changed since this burst: a later change on its Parts depends on it"),
+    undo: farmRefused(
+      "state_changed",
+      "Checkoff changed since this burst: a later change on its Parts depends on it",
+    ),
     printer_ids: ["micron"],
   }),
 ];
@@ -117,11 +154,19 @@ function history(b) {
     plan_id: b.id,
     entries: [
       entry("decision", "3", 30, "Print the brackets in PETG", { actor: "assistant" }),
-      entry("checkoff_burst", "manual-5a1f", 27, "Checked off 2 units, assembled 1", { undo: { undoable: true } }),
-      entry("checkoff_burst", "7", 25, "4 units checked off", {
-        undo: { undoable: false, reason: "no_undo_token", detail: "No undo is recorded for this Checkoff burst" },
+      entry("checkoff_burst", "manual-5a1f", 27, "Checked off 2 units, assembled 1", {
+        undo: { undoable: true },
       }),
-      entry("send", "q-2", 20, "Sent plate 2 to Voron 2.4", { undo: { undoable: false, reason: "printer_command" } }),
+      entry("checkoff_burst", "7", 25, "4 units checked off", {
+        undo: {
+          undoable: false,
+          reason: "no_undo_token",
+          detail: "No undo is recorded for this Checkoff burst",
+        },
+      }),
+      entry("send", "q-2", 20, "Sent plate 2 to Voron 2.4", {
+        undo: { undoable: false, reason: "printer_command" },
+      }),
       entry("snapshot", "2", 12, "Before accepting revision 2"),
       entry("revision", "2", 10, "Accepted revision 2"),
       entry("revision", "1", 1, "Accepted revision 1"),
@@ -140,7 +185,11 @@ function build(id) {
     part_count: 3 + (id % 12),
     accepted_progress: { kind: "ready", total_units: total, remaining_units: total - (id % total) },
     build_stale: false,
-    freshness: { status: "current", accepted_input_set_id: id, accepted_at: "2026-10-02T00:05:00Z" },
+    freshness: {
+      status: "current",
+      accepted_input_set_id: id,
+      accepted_at: "2026-10-02T00:05:00Z",
+    },
     archived_at: null,
     last_used_at: "2026-10-03T12:00:00Z",
     customer: null,
@@ -171,12 +220,18 @@ const CHECKOFF = [
     { part_id: 1, unit_index: 1, part_filename: "fixture_bracket.stl" },
     { part_id: 2, unit_index: 0, part_filename: null },
   ]),
-  checkoffResult("fixture-plate-b", "fixture-trident", [{ part_id: 3, unit_index: 4, part_filename: "fixture_gear.stl" }]),
+  checkoffResult("fixture-plate-b", "fixture-trident", [
+    { part_id: 3, unit_index: 4, part_filename: "fixture_gear.stl" },
+  ]),
 ];
 
 // The Checkoff tab's units: two Parts across two Plates, one unit on no Plate.
 const fixtureToken = (n) => `ppu_${String(n).padStart(32, "0")}`;
-const fixturePlate = (ordinal, printer) => ({ plate_id: `plate_${String(ordinal).padStart(32, "0")}`, ordinal, printer_name: printer });
+const fixturePlate = (ordinal, printer) => ({
+  plate_id: `plate_${String(ordinal).padStart(32, "0")}`,
+  ordinal,
+  printer_name: printer,
+});
 const checkoffUnit = (n, index, printed, plate) => ({
   token: fixtureToken(n),
   unit_index: index,
@@ -236,7 +291,12 @@ function workflow(found) {
     id,
     group,
     label: id,
-    status: { kind: taskCount ? "needs_attention" : "ready", summary: "", task_count: taskCount ?? null, active_count: null },
+    status: {
+      kind: taskCount ? "needs_attention" : "ready",
+      summary: "",
+      task_count: taskCount ?? null,
+      active_count: null,
+    },
   });
   const { total_units, remaining_units } = found.accepted_progress;
   return {
@@ -267,7 +327,13 @@ function workflow(found) {
 
 const DIGEST = "a".repeat(64);
 const BASE = { revision_id: 1, plan_version: 1 };
-const DRAFT = { draft_id: 9, state: "open", lifecycle_version: 2, snapshot_digest: DIGEST, base: BASE };
+const DRAFT = {
+  draft_id: 9,
+  state: "open",
+  lifecycle_version: 2,
+  snapshot_digest: DIGEST,
+  base: BASE,
+};
 const draftPart = (id, filename, included, override) => ({
   draft_part_id: id,
   base_revision_part_id: id,
@@ -281,7 +347,12 @@ const draftPart = (id, filename, included, override) => ({
   quantity_effective: override ?? 2,
   included,
 });
-const header = (found) => ({ name: found.name, order_number: found.order_number, customer: null, due_date: null });
+const header = (found) => ({
+  name: found.name,
+  order_number: found.order_number,
+  customer: null,
+  due_date: null,
+});
 
 /** The Plan tab's reads for Build `found`: one open draft that renames it and changes a Part. */
 function planRead(found, rest) {
@@ -291,7 +362,10 @@ function planRead(found, rest) {
     return {
       profile_id: found.id,
       draft: DRAFT,
-      parts: [draftPart(11, "fixture_bracket.stl", true, null), draftPart(12, "fixture_gear.stl", false, 4)],
+      parts: [
+        draftPart(11, "fixture_bracket.stl", true, null),
+        draftPart(12, "fixture_gear.stl", false, 4),
+      ],
       diff: { base_is_current: true, added: [], removed: [], changed: [] },
       reconciliation: { kind: "ready", reused_units: 5, new_units: 0, surplus_units: 0 },
     };
@@ -301,7 +375,12 @@ function planRead(found, rest) {
       draft_id: 9,
       build: header(found),
       draft: {
-        header: { ...header(found), name: `${found.name} v2`, customer: "Fixture customer", due_date: "2026-12-01" },
+        header: {
+          ...header(found),
+          name: `${found.name} v2`,
+          customer: "Fixture customer",
+          due_date: "2026-12-01",
+        },
         header_version: 1,
         updated_at: "2026-11-07T00:00:00.000Z",
       },
@@ -310,13 +389,27 @@ function planRead(found, rest) {
   if (rest !== "/drafts/9/accept-preview") return undefined;
   return {
     kind: "changed",
-    revision: { draft_id: 9, expected_snapshot_digest: DIGEST, expected_lifecycle_version: 2, expected_base: BASE, expected_header_version: 1 },
+    revision: {
+      draft_id: 9,
+      expected_snapshot_digest: DIGEST,
+      expected_lifecycle_version: 2,
+      expected_base: BASE,
+      expected_header_version: 1,
+    },
     snapshot: {
       saved_before_accept: true,
       detail: "Print Partner saves a snapshot of the accepted Plan before it accepts this draft.",
     },
     changes: {
-      fields: [{ draft_part_id: 12, filename: "fixture_gear.stl", field: "quantity_override", old: null, new: { kind: "integer", value: 4 } }],
+      fields: [
+        {
+          draft_part_id: 12,
+          filename: "fixture_gear.stl",
+          field: "quantity_override",
+          old: null,
+          new: { kind: "integer", value: 4 },
+        },
+      ],
       header: [
         { field: "name", old: found.name, new: `${found.name} v2` },
         { field: "customer", old: null, new: "Fixture customer" },
@@ -328,9 +421,21 @@ function planRead(found, rest) {
       required_units: {
         added: [],
         removed: [],
-        printed_affected: [{ token: `ppu_${"0".repeat(31)}1`, filename: "fixture_gear.stl", unit_index: 0, printed: true, assembled: false }],
+        printed_affected: [
+          {
+            token: `ppu_${"0".repeat(31)}1`,
+            filename: "fixture_gear.stl",
+            unit_index: 0,
+            printed: true,
+            assembled: false,
+          },
+        ],
       },
-      plates: { cleared: [{ plate_id: "fixture-plate-a", ordinal: 1, printer_name: "Voron 2.4", unit_count: 3 }] },
+      plates: {
+        cleared: [
+          { plate_id: "fixture-plate-a", ordinal: 1, printer_name: "Voron 2.4", unit_count: 3 },
+        ],
+      },
       stock: { kind: "off" },
       duplicate_orders: [{ profile_id: 2, name: "Synthetic Build 00002", order_number: "PO-0002" }],
       production: null,
@@ -356,8 +461,45 @@ function managedPlates(id) {
       {
         plate_id: "plate_00000000000000000000000000000001",
         ordinal: 1,
-        printer: { id: "micron", name: "Micron", model: "Voron Micron" },
-        units: [{ token: fixtureToken(1) }, { token: fixtureToken(2) }],
+        printer: {
+          id: "micron",
+          name: "Micron",
+          model: "Voron Micron",
+          bed_width_um: 180000,
+          bed_depth_um: 180000,
+          bed_height_um: 180000,
+          margin_um: 5000,
+        },
+        units: [
+          {
+            token: fixtureToken(1),
+            object_name: "fixture_bracket-1",
+            filename: "fixture_bracket.stl",
+            x_um: 12000,
+            y_um: 14000,
+            width_um: 64000,
+            depth_um: 48000,
+            height_um: 18000,
+            filament_hex: "#d97706",
+            placement: "auto",
+            pinned: true,
+            completed: false,
+          },
+          {
+            token: fixtureToken(2),
+            object_name: "fixture_gear-1",
+            filename: "fixture_gear.stl",
+            x_um: 92000,
+            y_um: 28000,
+            width_um: 56000,
+            depth_um: 56000,
+            height_um: 12000,
+            filament_hex: "#2563eb",
+            placement: "auto",
+            pinned: false,
+            completed: true,
+          },
+        ],
       },
     ],
     unplaced: [],
@@ -368,9 +510,13 @@ function managedPlates(id) {
 
 function planEndpoint(pathname, builds) {
   const plan = /^\/api\/v2\/plans\/(\d+)(\/drafts.*)$/.exec(pathname);
-  const planned = plan && builds[Number(plan[1]) - 1] && planRead(builds[Number(plan[1]) - 1], plan[2]);
+  const planned =
+    plan && builds[Number(plan[1]) - 1] && planRead(builds[Number(plan[1]) - 1], plan[2]);
   if (planned) return { status: 200, body: planned };
-  const match = /^\/api\/v2\/plans\/(\d+)(\/layers|\/workflow|\/checkoff\/units|\/history|\/plates)?$/.exec(pathname);
+  const match =
+    /^\/api\/v2\/plans\/(\d+)(\/layers|\/workflow|\/checkoff\/units|\/history|\/plates)?$/.exec(
+      pathname,
+    );
   const found = match && builds[Number(match[1]) - 1];
   if (!found) return undefined;
   if (!match[2]) return { status: 200, body: found };
@@ -383,8 +529,20 @@ function planEndpoint(pathname, builds) {
     body: {
       profile_id: found.id,
       layers: [
-        { id: 1, layer_order: 0, layer_type: "base", project_id: 1, project_name: "Fixture Source 01" },
-        { id: 2, layer_order: 1, layer_type: "addon", project_id: 2, project_name: "Fixture Source 02" },
+        {
+          id: 1,
+          layer_order: 0,
+          layer_type: "base",
+          project_id: 1,
+          project_name: "Fixture Source 01",
+        },
+        {
+          id: 2,
+          layer_order: 1,
+          layer_type: "addon",
+          project_id: 2,
+          project_name: "Fixture Source 02",
+        },
       ],
     },
   };
@@ -425,17 +583,24 @@ export function fakeCore(count, { orders = "on" } = {}) {
   };
   return (pathname, request) => {
     if (pathname === "/health") {
-      return (request.headers.referer ?? "").includes("core=down") ? { status: 503, body: {} } : { status: 200, body: health };
+      return (request.headers.referer ?? "").includes("core=down")
+        ? { status: 503, body: {} }
+        : { status: 200, body: health };
     }
     // The setup screen asks from /setup; every other page sees an existing owner.
     if (pathname === "/auth/status") {
-      return { status: 200, body: { setup_required: (request.headers.referer ?? "").includes("/setup") } };
+      return {
+        status: 200,
+        body: { setup_required: (request.headers.referer ?? "").includes("/setup") },
+      };
     }
     if (pathname === "/api/v2/plans") return { status: 200, body: { profiles: builds } };
     if (pathname === "/api/v2/tasks") return { status: 200, body: { tasks, unavailable: [] } };
-    if (pathname === "/api/v2/printer-checkoff") return { status: 200, body: { results: CHECKOFF } };
+    if (pathname === "/api/v2/printer-checkoff")
+      return { status: 200, body: { results: CHECKOFF } };
     if (SETUP_LISTS[pathname]) return { status: 200, body: SETUP_LISTS[pathname] };
-    if (pathname === "/api/v2/farm-log") return { status: 200, body: { entries: FARM_LOG, next_cursor: null } };
+    if (pathname === "/api/v2/farm-log")
+      return { status: 200, body: { entries: FARM_LOG, next_cursor: null } };
     if (pathname === "/api/v2/slicer-instances") return { status: 200, body: SLICER_PICKER };
     return planEndpoint(pathname, builds);
   };

@@ -9,12 +9,21 @@ macOS ships first. Windows and Linux ship before 1.0. CI will build and test the
 ## Behavior today
 
 - Closing the window hides it to the tray. The core keeps running.
-- The tray has Show, the service status, Restart service and Quit.
+- The tray has Show Print Partner, Open in browser, the service status, View logs, Reveal log folder, Restart service, Open data folder and Quit. On macOS, Open at login sits just before Quit.
+- In the Rust-only runtime (a `desktop_rebuild` build with `PP_DESKTOP_REBUILD` set to `1` or `true`), the tray also has **Back up now** after Open data folder. It makes a full backup with the native archive writer and saves it in your Downloads folder as `print-partner-backup.tar.gz`, or `print-partner-backup (1).tar.gz` and so on when that name is taken. It never replaces a file. While it runs, the item reads *Backing up…* and is disabled. A dialog then shows the saved path, or "Backup failed" with a fixed reason. Without a Downloads folder it reports a failure. Quit chosen during a backup does not quit: it asks you to choose Quit again after the backup finishes. The Node compatibility runtime is retired; **Back up now** is shown when `CoreHandle::offline_backup()` returns `Some` in the Rust-only runtime. See [Tray backup](storage.md#tray-backup).
 - Quit waits for the core to shut down before the process exits.
 - The default data directory is `~/.print-partner`. See [Storage](storage.md).
 - The web view gets no native commands. Navigation stays on the core's loopback origin, and popups are denied.
 
 [pp-desktop/README.md](../rust/crates/pp-desktop/README.md) describes how to run the development app. [ADR 0005](adr/0005-desktop-product-identity.md) records the product identity.
+
+## Linux WebKitGTK
+
+On Linux, WebKitGTK's DMABUF renderer fails or blanks on several GPU driver and compositor combinations. In a `desktop_rebuild` build with `PP_DESKTOP_REBUILD` set to `1` or `true`, `pp-desktop` sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` during single-threaded startup before Tokio or GTK/WebKitGTK starts, only when the user has not already set `WEBKIT_DISABLE_DMABUF_RENDERER` (GRE-1112). Any user-supplied value, including `0` or an empty string, is kept untouched and never logged. When the shell applies the default, it writes a redacted `webkitgtk_env_applied` event to `core.log`. Builds without `desktop_rebuild` and runs without `PP_DESKTOP_REBUILD=1` or `true` do not touch the variable.
+
+The replacement UI renders managed Plate previews as inline SVG with a text equivalent rather than WebGL, and keeps Three.js out of its initial import graph; see [Managed Plates and local slicer handoff](product/ui-ux-target/production.md#managed-plates-and-local-slicer-handoff-gre-1990).
+
+CI runs Linux WebKitGTK checks under `xvfb-run` with software rendering (`libgl1-mesa-dri` / `LIBGL_ALWAYS_SOFTWARE=1`), which stays enabled in CI for deterministic headless runs. Software rendering in CI does not certify hardware GPUs; hardware-GPU Linux verification is recorded on a real Linux GPU host.
 
 ## Linux package
 

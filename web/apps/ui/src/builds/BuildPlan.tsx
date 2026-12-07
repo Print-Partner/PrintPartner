@@ -23,11 +23,11 @@ import {
   type RefObject,
 } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { CoreError } from "../core/client";
+import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
 import { useModule } from "../core/modules";
 import { proposalsQuery } from "../core/proposals";
 import { readCore, writeCore } from "../core/rust";
-import { newKey, resendable } from "../core/writes";
+import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
@@ -91,21 +91,29 @@ export const planQuery = (id: number, selected?: RefObject<number | null>) => ({
   queryKey: planKey(id),
   queryFn: async ({ signal }: { signal: AbortSignal }): Promise<PlanData> => {
     const [drafts, { build, base }] = await Promise.all([
-      readCore("listDrafts", { id }, signal),
-      readCore("readBuildHeader", { id }, signal),
+      readCore("listDrafts", { id }, signal, undefined, { rejectRedirect: true }),
+      readCore("readBuildHeader", { id }, signal, undefined, { rejectRedirect: true }),
     ]);
     const open = drafts.drafts.find(
       (d) => d.state === "open" && (selected?.current == null || d.draft_id === selected.current),
     );
     if (!open) return { build, base, draft: null };
-    const loaded = await readPlanDraft(id, open.draft_id, signal);
+    const loaded = await readPlanDraft(id, open.draft_id, signal, { rejectRedirect: true });
     return loaded.draft.workspace.draft.state === "open"
       ? { ...loaded, base }
       : { build, base, draft: null };
   },
   retry: (failures: number, error: Error) =>
-    !(error instanceof CoreError && error.status === 404) && failures < 3,
+    !(error instanceof RedirectedRead) &&
+    !(error instanceof CoreError && error.status === 404) &&
+    failures < 3,
 });
+
+export const shouldRetryDraftWrite = (failures: number, error: Error) =>
+  !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);
+
+export const shouldRetryAcceptDraft = (failures: number, error: Error) =>
+  !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);
 
 /** Draft writes run one at a time, each against the draft the last one left. */
 function useDraftWrites(
@@ -137,7 +145,9 @@ function useDraftWrites(
     }
   };
   const retry = (failures: number, error: Error) =>
-    !recovery.current && failures < 2 && resendable(error);
+    !(error instanceof RedirectedWrite) &&
+    !recovery.current &&
+    shouldRetryDraftWrite(failures, error);
   const scope = { id: `plan-draft-${id}` };
   const mutationKey = draftWriteKey(id);
   const header = useMutation({
@@ -832,7 +842,10 @@ function AcceptGate({
   const reasonId = useId();
   const preview = useQuery({
     queryKey: ["core", "accept-preview", id, draftId],
-    queryFn: ({ signal }) => readCore("previewDraftAccept", { id, draft_id: draftId }, signal),
+    queryFn: ({ signal }) =>
+      readCore("previewDraftAccept", { id, draft_id: draftId }, signal, undefined, {
+        rejectRedirect: true,
+      }),
     staleTime: 0,
     gcTime: 0,
     retry: false,
@@ -840,7 +853,7 @@ function AcceptGate({
   const accept = useMutation({
     mutationFn: (previewed: DraftAcceptPreview) =>
       writeCore("acceptDraft", { id, draft_id: draftId }, acceptBody(previewed), key),
-    retry: (failures: number, error: Error) => failures < 2 && resendable(error),
+    retry: shouldRetryAcceptDraft,
     onSuccess: onAccepted,
     onError: (error) => {
       // A refusal ends this key; the next Accept is a new request against a new preview. An

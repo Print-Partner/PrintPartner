@@ -38,6 +38,9 @@ fn ticket_t_59_catalog_private_full_queue_retains_unreleased_work() {
         restoration: crate::restore::activation::Context::for_test(),
         deduction_wake: Default::default(),
         notification_wake: Default::default(),
+        secret_store: Arc::new(crate::secret_store::SecretStore::open(
+            std::path::Path::new(""),
+        )),
     });
     let readers = Arc::new(ReaderPool {
         state: Mutex::new(ReaderState {

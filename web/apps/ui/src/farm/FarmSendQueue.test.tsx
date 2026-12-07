@@ -102,7 +102,9 @@ function renderFarm({
     return json({}, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, retryDelay: 0 } },
+  });
   const router = createMemoryRouter(routes, { initialEntries: ["/farm"] });
   render(<App router={router} queryClient={queryClient} />);
   return {
@@ -159,15 +161,20 @@ it("shows an empty queue independently of printer status", async () => {
 });
 
 it("keeps printer status visible when the queue GET fails and can retry it", async () => {
-  const queue = vi.fn(() => json({ items: [] }));
-  queue.mockImplementationOnce(() => json({ title: "Send queue is unavailable." }, 503));
+  let fail = true;
+  const queue = vi.fn(() =>
+    fail ? json({ title: "Send queue is unavailable." }, 503) : json({ items: [] }),
+  );
   const { paths, expectReadOnly } = renderFarm({ queue });
   const section = within(await screen.findByRole("region", { name: "Send queue" }));
   expect((await section.findByRole("alert")).textContent).toContain("Could not load Send queue.");
   expect(within(printerTable()).getAllByText("Ready")).toHaveLength(2);
+  const before = paths().filter((path) => path === QUEUE).length;
+  expect(before).toBe(4);
+  fail = false;
   fireEvent.click(section.getByRole("button", { name: "Retry" }));
   expect(await section.findByText("No sends in the queue.")).toBeTruthy();
-  expect(paths().filter((path) => path === QUEUE)).toHaveLength(2);
+  expect(paths().filter((path) => path === QUEUE)).toHaveLength(before + 1);
   expectReadOnly();
 });
 

@@ -473,7 +473,7 @@ async fn catalog_reads_match_existing_source_metadata() {
     .merge(auth_router(
         AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false).unwrap(),
         auth,
-        ProviderClient::new(None, None).unwrap(),
+        ProviderClient::disabled(),
         ResetMailer::disabled(),
     ));
     let mut server = Server::spawn(bound, router).await;
@@ -669,7 +669,7 @@ async fn serve_with(
     let router = catalog.merge(auth_router(
         AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false).unwrap(),
         auth,
-        ProviderClient::new(None, None).unwrap(),
+        ProviderClient::disabled(),
         ResetMailer::disabled(),
     ));
     let server = Server::spawn(bound, router).await;
@@ -789,7 +789,7 @@ async fn catalog_patch_wrong_owner_is_refused() {
     .merge(auth_router(
         AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false).unwrap(),
         auth,
-        ProviderClient::new(None, None).unwrap(),
+        ProviderClient::disabled(),
         ResetMailer::disabled(),
     ));
     let mut server = Server::spawn(bound, router).await;
@@ -859,7 +859,7 @@ async fn catalog_delete_wrong_owner_is_refused() {
     .merge(auth_router(
         AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false).unwrap(),
         auth,
-        ProviderClient::new(None, None).unwrap(),
+        ProviderClient::disabled(),
         ResetMailer::disabled(),
     ));
     let mut server = Server::spawn(bound, router).await;
@@ -1760,7 +1760,7 @@ async fn catalog_categories_are_tenant_scoped() {
     .merge(auth_router(
         AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false).unwrap(),
         auth,
-        ProviderClient::new(None, None).unwrap(),
+        ProviderClient::disabled(),
         ResetMailer::disabled(),
     ));
     let mut server = Server::spawn(bound, router).await;

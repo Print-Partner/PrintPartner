@@ -15,8 +15,8 @@ This page covers review, linters, action pins and required checks for every work
    Use `zizmor --offline` for a local run without GitHub authentication.
    CI also runs the online audits with its read-only GitHub token.
 4. Fix findings or document a narrow exception and its reason in `.github/zizmor.yml`.
-5. Wait for the PR checks and the independent review on the final commit.
-   The applied ruleset and the pending review requirements are described below.
+5. Wait for the PR checks on the final commit.
+   The applied ruleset is described below.
 
 ## Ownership and checks
 
@@ -34,7 +34,7 @@ CODEOWNERS assigns these paths to `@poitee`:
 - `rust/ast-grep-baseline.json`, `rust/clippy-limits-baseline.json`,
   `scripts/workaround-baseline.json`, and Rust snapshot directories under `rust/crates/`.
 
-Who merges is decided by [Who merges](definition-of-done.md#who-merges). Chad merges the CI controls and the release path: the `.github/` paths, the CI selectors and the checks on the workflows themselves (the path filter, the Rust runner, the PR evidence checker, and the action-pin, CI tool-pin, desktop-workflow-state and CI event-tree checks), `scripts/linear/`, the release and image files, `rust/deny.toml` and `rust/scripts/check-macos-bundle.py`, plus things CODEOWNERS does not list: the Rust-only image `Dockerfile.rust` (GRE-1458), the release signing key `cosign.pub` and the Git hooks under `.githooks/` (owner decision, 2026-11-11), the safety guard, its classifier and its hook adapters (`scripts/agent-guard.py`, `scripts/merge_class.py` and `scripts/merge-classes.json` (owner decision, 2026-11-11), `.claude/`, and `.factory/` if a runner config is added there again), `docs/development/main-ci-controls.ruleset.json` and `scripts/test_merge_group_workflows.py`. Chad also merges the lint, boundary and size checkers and baselines (`check-ast-grep.py` with `rust/rules/` and the ast-grep baseline, `check-boundaries.py`, `check-clippy-limits.py` with its baseline, `check-domain-deps.py` and `check-react-routes.mjs` under `rust/scripts/`, the workaround and duplication baselines with their checkers, and the Rust snapshot directories) and the rules documents (`AGENTS.md`, `docs/development/definition-of-done.md` and this page; owner decision, 2026-11-11). A change that weakens a security boundary stays with Chad too: raising the `runtime-process-command` count or editing its rule, widening `ALLOWED`, or shrinking `DEV_ONLY` or `TEST_ONLY_FEATURES` in `check-boundaries.py`. CODEOWNERS requests Chad's review on those paths, and the merge does not wait for it (decided 2026-11-09). `rust/rules/` is not in CODEOWNERS today; adding it is a `.github/` change for Chad.
+Who merges is decided by [Who merges](definition-of-done.md#who-merges). Chad merges the CI controls and the release path: the `.github/` paths, the CI selectors and the checks on the workflows themselves (the path filter, the Rust runner, the PR evidence checker, and the action-pin, CI tool-pin, desktop-workflow-state and CI event-tree checks), `scripts/linear/`, the release and image files, `rust/deny.toml` and `rust/scripts/check-macos-bundle.py`, plus things CODEOWNERS does not list: the Rust-only image `Dockerfile.rust` (GRE-1458), the release signing key `cosign.pub` and the Git hooks under `.githooks/` (owner decision, 2026-11-11), the safety guard, its classifier and its hook adapters (`scripts/agent-guard.py`, `scripts/merge_class.py` and `scripts/merge-classes.json` (owner decision, 2026-11-11), `.claude/`, and `.factory/` if a runner config is added there again), `docs/development/main-ci-controls.ruleset.json` and `scripts/test_merge_group_workflows.py`. Chad also merges the lint, boundary and size checkers and baselines (`check-ast-grep.py` with `rust/rules/` and the ast-grep baseline, `check-boundaries.py`, `check-clippy-limits.py` with its baseline, `check-domain-deps.py` under `rust/scripts/`, the workaround and duplication baselines with their checkers, and the Rust snapshot directories) and the rules documents (`AGENTS.md`, `docs/development/definition-of-done.md` and this page; owner decision, 2026-11-11). A change that weakens a security boundary stays with Chad too: raising the `runtime-process-command` count or editing its rule, widening `ALLOWED`, or shrinking `DEV_ONLY` or `TEST_ONLY_FEATURES` in `check-boundaries.py`. CODEOWNERS requests Chad's review on those paths, and the merge does not wait for it (decided 2026-11-09). `rust/rules/` is not in CODEOWNERS today; adding it is a `.github/` change for Chad.
 
 The workflow `.github/workflows/actionlint.yml` starts on every `pull_request`, on pushes to `main` and `master`, on merge groups and on manual dispatch.
 Its `changes` job selects the `actionlint` and `zizmor` jobs.
@@ -71,7 +71,7 @@ assertion, read-only permissions and unconditional audit command are checked by
 `test_merge_group_workflows.py`.
 
 `checkNodeLanes` permits only the exact `needs: [changes]` and `ui` output
-condition for the `ui` job. `job_runs()` understands that condition, including
+condition for the `ui` and `ui-package` jobs. `job_runs()` understands that condition, including
 the Linux event clause. Merge groups select `ui` without reading the diff.
 Chad reviews and merges CI-control changes.
 
@@ -173,14 +173,26 @@ The ruleset has these protections:
 - Require a pull request and allow only squash merges.
 - Require six checks from GitHub Actions (integration `15368`). They are
   `actionlint`, `zizmor`, `rust (linux)`, `ui`, `release-audit` and `rust image`.
-- Require one independent GitHub approval, dismiss stale approvals, and require
-  every review thread to be resolved. CODEOWNERS routes review requests to Chad
-  for protected paths. GitHub cannot count an author's own approval, so another
-  maintainer with repository write access must approve Chad's PRs.
+- Require every review thread to be resolved. Required approvals are zero
+  (owner decision, 2026-12-04, GRE-2138): the repository has one maintainer, and
+  GitHub cannot count an author's own approval. CODEOWNERS still routes review
+  requests to Chad for protected paths.
 - Validate the combined branch in the squash merge queue and keep the bypass list empty.
 
 Devin Review posts bug and security findings on ready PRs. Its check is advisory.
-The ruleset relies on GitHub approvals and CI, and Chad merges.
+The ruleset relies on CI and resolved review threads, and Chad merges.
+
+### Auto-merge
+
+`.github/workflows/auto-merge.yml` runs `gh pr merge <number> --auto --squash --match-head-commit <sha>` when a PR is opened, reopened or marked ready.
+It acts only on a non-draft PR that the `poitee` account opened against the default branch from a branch in this repository. Fork and Dependabot PRs are skipped.
+GitHub then merges the PR when the ruleset is satisfied: the six checks and resolved review threads. The workflow changes neither requirement.
+
+- The job uses the repository secret `PP_AUTOMERGE_TOKEN`, a fine-grained token for this repository with read and write access to contents and pull requests. Without the secret the job prints a skip line and exits 0.
+  `GITHUB_TOKEN` cannot replace it: a merge that `GITHUB_TOKEN` enables starts no `push` runs on `main`, so the main CI runs, the image publish and Pages would not start.
+- The workflow runs on `pull_request_target` so a PR cannot edit the job that reads the secret. It checks out nothing and passes the PR number and head SHA through `env`.
+- To hold one PR, open it as a draft, or run `gh pr merge <number> --disable-auto`. Marking a draft ready enables auto-merge again.
+- To turn it off for the repository, delete the secret or disable the workflow under Actions.
 
 ### Apply the GitHub review cutover
 

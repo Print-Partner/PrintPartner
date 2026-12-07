@@ -14,7 +14,7 @@ const UNKNOWN: &str = "reconciliation_required";
 
 #[tokio::test]
 async fn runtime_preserves_observed_upload_after_dispatch_session_is_revoked() {
-    let data = tempfile::tempdir().unwrap();
+    let data = pp_testkit::private_temp_dir(None).unwrap();
     run_in_child(
         "send_queue::transition::send_authority::revoked_session_in_child",
         data.path(),
@@ -128,11 +128,6 @@ async fn revoked_session_in_child() {
     assert!(waiting_item["upload_job_id"].is_null());
     shut_down(runtime).await;
     assert_reconciled(&data, &job, &saved);
-    assert!(
-        !data
-            .join(pp_gateway::ownership::cutover::CUTOVER_FILE)
-            .exists()
-    );
     assert_eq!(printer.received(), 1, "never replay or start a print");
     assert_eq!(printer.accepted(), 1);
 }

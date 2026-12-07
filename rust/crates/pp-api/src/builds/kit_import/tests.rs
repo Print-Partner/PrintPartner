@@ -68,7 +68,7 @@ impl Fixture {
                 )
                 .unwrap(),
                 auth,
-                ProviderClient::new(None, None).unwrap(),
+                ProviderClient::disabled(),
                 ResetMailer::disabled(),
             ),
         );

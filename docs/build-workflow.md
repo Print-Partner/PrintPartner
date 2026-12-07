@@ -27,9 +27,18 @@ including `1.0`.
    progress, the newest open draft, plate state, the send queue and printer
    Checkoff links. The same transaction reads the farm settings once and adds
    each Build's beds to clear and suggested unmatched prints (GRE-1166, see
-   [Clear beds and match](#clear-beds-and-match)).
-2. `WorkflowClient::read` adds the inputs other owners compute
-   (`WorkflowInputs`), then resolves each Build with `workflow::resolve`.
+   [Clear beds and match](#clear-beds-and-match)). For each Build with a ready
+   Accepted Plan and remaining units, it also reads `stock::read_inputs`
+   (Spoolman Module state, configured integrations, and recorded grams per Part).
+2. Outside storage, HTTP (`/plans/{id}/workflow`, `/tasks`) and MCP
+   (`get_build_workflow`, `plan_accept`) share `pp_api::workflow::resolve_workflow`:
+   it calls `WorkflowClient::read_prepared`, fetches each referenced enabled
+   Spoolman integration once per request (`PreparedRead::integrations_to_read`,
+   deduplicated by integration ID and skipped when the Spoolman Module is off
+   or no grams are recorded), and calls `WorkflowClient::finish_prepared` to
+   compute `stock::shortfalls`, map `stock::workflow_stock`, and resolve each
+   Build with `workflow::resolve`. Standalone `WorkflowClient::read` callers
+   still supply stock through `WorkflowInputs`.
 3. The task feed is `rank` over those resolved workflows. It never picks a next
    action of its own; each task's `next_action` is the Build workflow's.
 
@@ -146,19 +155,24 @@ every Rust `BuildWorkflow` fixture with it.
 
 ## Adapter inputs
 
-`WorkflowInputs::inputs(tenant, build)` returns `BuildInputs { stock }` after
-the storage transaction, outside the writer thread.
+Standalone `WorkflowClient::read` callers still pass `WorkflowInputs::inputs(tenant, build)`
+for `BuildInputs { stock }` outside the writer thread.
 
 - **Due date.** Storage owns it: the read takes each Build's `due_date` from
   `build_profile_details`, which Accept writes from the draft header
   ([Draft headers](draft-headers.md)), in the same transaction as the Build's
   facts (GRE-1100). A Build without a row there has no due date.
-- **Stock.** The Spoolman shortfall computation owns stock. This read does not
-  call or depend on it.
-
-The Rust-only startup (`rebuild_api::read_router`) passes `PendingInputs`:
-`stock: not_ready`. Consumers wait for the integrated shortfall
-result rather than a second local stock authority.
+- **Stock.** The Spoolman shortfall computation (`read_model::stock`) owns
+  stock. `rebuild_api::read_router` passes `SpoolmanInventory` via
+  `AcceptedHttpConfig::with_stock` to the HTTP workflow/task routes and via
+  `McpFarm.inventory` to MCP (`get_build_workflow` and `plan_accept`), while
+  `guard.build_workflow` keeps `PendingInputs` for standalone unit callers of
+  `WorkflowClient::read`. Each workflow/task request deduplicates Spoolman reads
+  by integration ID across all Builds in the batch, skips Spoolman completely
+  when the Spoolman Module is off or no grams are recorded
+  (`grams_not_recorded`), and maps `stock::shortfalls` through
+  `stock::workflow_stock`, which returns `not_ready` whenever any filament's
+  sufficiency is `unknown` rather than claiming zero shortfalls.
 
 ## Tests
 
@@ -222,7 +236,14 @@ before arranging Plates. Role filament defaults remain available when recompute
 finds new Parts.
 The parent's immutable IDs, Accepted history and open drafts stay unchanged.
 An experiment can Accept its choices, but preview and Accept refuse an order
-number with `experiment_order_requires_promotion` until promotion is implemented.
+number with `experiment_order_requires_promotion` until it is promoted.
+
+`POST /api/v2/plans/{id}/promote` (generated client key `promoteBuild`, also mounted at `/plans/{id}/promote`; `/api/v1` refuses it with `409 Conflict`) promotes an experiment and retires its parent in one `BEGIN IMMEDIATE` transaction (ORD-03, GRE-1389):
+
+- Request body: `{}` (or empty body) or `{"order_number": "...", "expected_parent_version": n}` (both fields optional; `expected_parent_version` checks the parent's `accepted_plan_version`).
+- Clears `order_number` on the parent and sets `archived_at` on the parent, preserving the parent row and its `build_experiments` lineage link.
+- Assigns the parent's order number (or the validated replacement `order_number`, checked for uniqueness across unarchived Builds other than the parent and child) to the experiment, and stamps `build_experiments.promoted_at` (Schema 57). Order-free parents promote cleanly with `order_number: null`.
+- Answers `200 OK` with `{profile, parent}` (`ProfileSummary` for both the promoted experiment and retired parent). Unblocks Accept and preview order publication on the promoted experiment while unpromoted siblings stay blocked (`experiment_order_requires_promotion`) and fail promotion once the parent is archived (`parent_already_archived`).
 
 The generated client calls this route `duplicateBuild` (GRE-1258). The
 replacement UI's Accept gate offers it beside a held order: under **Duplicate
@@ -249,7 +270,7 @@ remove the parent. Delete also removes the Build's kit manifest and other
 per-Build settings. Archive keeps its existing rules and does not affect ancestry.
 This follows the coordinator call on GRE-1284 (2026-11-10).
 
-Promotion and its injected-failure rollback verification are tracked in
+Promotion and its injected-failure rollback verification are implemented in
 [GRE-1389](https://linear.app/greetz/issue/GRE-1389/promote-an-experiment-and-retire-its-parent-atomically),
-which carries ORD-03 verbatim. It must transfer authority and retire the parent
-in one transaction, keeping the parent row and ancestry link.
+which carries ORD-03 verbatim: it transfers order authority and retires the parent
+in one transaction, keeping the parent row and `build_experiments` ancestry link.

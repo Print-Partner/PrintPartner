@@ -11,7 +11,7 @@ export async function readPlanDraft(
   id: number,
   draftId: number,
   signal?: AbortSignal,
-  options?: { notifyUnauthorized: boolean },
+  options?: { notifyUnauthorized?: boolean; rejectRedirect?: boolean },
 ) {
   const params = { id, draft_id: draftId };
   const [workspace, header] = await Promise.all([
@@ -42,7 +42,7 @@ interface Attempt {
 }
 
 // The old workspace holds unsaved values even when a recovery read fails with 401.
-const RECOVERY_READ = { notifyUnauthorized: false };
+const RECOVERY_READ = { notifyUnauthorized: false, rejectRedirect: true };
 
 const REFUSALS: Record<string, string> = {
   base_changed: "The Accepted Plan changed. Keep any unsaved values before opening another draft.",
@@ -93,7 +93,6 @@ export function usePlanRefresh(
           const { status, data } = await writeCoreAnswer(
             "refreshDraft",
             { id, draft_id: current.body.expected_draft.draft_id },
-            { redirect: "error" },
             current.body,
             current.key,
           );
@@ -110,7 +109,6 @@ export function usePlanRefresh(
             error instanceof RequestContractError ||
             (error instanceof CoreError &&
               error.problem &&
-              !error.redirected &&
               error.status < 500 &&
               error.code !== "outcome_unknown" &&
               // Authorization can fail before replaying a committed attempt.

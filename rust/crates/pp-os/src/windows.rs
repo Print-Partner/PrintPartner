@@ -22,28 +22,31 @@ use windows_sys::{
             FILE_INFORMATION_CLASS, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
             FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS,
             FILE_RENAME_REPLACE_IF_EXISTS, FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH,
-            FileDispositionInformation, FileDispositionInformationEx, FileRenameInformation,
-            FileRenameInformationEx, NTCREATEFILE_CREATE_DISPOSITION, NTCREATEFILE_CREATE_OPTIONS,
-            NtCreateFile, NtSetInformationFile,
+            FileDispositionInformation, FileDispositionInformationEx, FileFsFullSizeInformation,
+            FileRenameInformation, FileRenameInformationEx, NTCREATEFILE_CREATE_DISPOSITION,
+            NTCREATEFILE_CREATE_OPTIONS, NtCreateFile, NtQueryVolumeInformationFile,
+            NtSetInformationFile,
         },
     },
     Win32::{
         Foundation::{
             ERROR_LOCK_VIOLATION, ERROR_NO_MORE_FILES, ERROR_NOT_LOCKED, HANDLE, NTSTATUS,
-            OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_INVALID_INFO_CLASS,
-            STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED, UNICODE_STRING,
+            OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_CANNOT_DELETE,
+            STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED,
+            UNICODE_STRING,
         },
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ACCESS_RIGHTS, FILE_APPEND_DATA,
-            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO,
-            FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-            FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-            FileFullDirectoryInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-            GetVolumeInformationByHandleW, LOCK_FILE_FLAGS, LOCKFILE_EXCLUSIVE_LOCK,
-            LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING,
-            MOVEFILE_WRITE_THROUGH, MoveFileExW, READ_CONTROL, SYNCHRONIZE, UnlockFileEx,
-            WRITE_DAC,
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_GENERIC_READ,
+            FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+            FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+            FileBasicInfo, FileFullDirectoryInfo, GetFileInformationByHandle,
+            GetFileInformationByHandleEx, GetVolumeInformationByHandleW, LOCK_FILE_FLAGS,
+            LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, MOVE_FILE_FLAGS,
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, READ_CONTROL,
+            SYNCHRONIZE, SetFileInformationByHandle, UnlockFileEx, WRITE_DAC,
         },
         System::IO::{IO_STATUS_BLOCK, OVERLAPPED},
     },
@@ -321,12 +324,78 @@ pub(crate) fn with_fallback(
 /// Delete the object `file` is open on. POSIX semantics remove the name at
 /// once, even while other handles stay open, as `unlink` does. Without them
 /// the name stays until the last handle closes and cannot be opened again.
-/// The read-only attribute does not block the delete, as it does not block
-/// `unlink`; `std::fs::remove_file` uses the same flags. File systems without
-/// the extended class get the classic delete, which a read-only entry refuses,
-/// as `DeleteFileW` does there.
-fn delete_open(file: &File) -> io::Result<()> {
-    with_fallback(|| delete_posix(file), || delete_classic(file))
+/// The read-only attribute does not block the extended delete; when a file
+/// system falls back to classic delete and refuses with `STATUS_CANNOT_DELETE`,
+/// callers using `delete_classic_with_readonly_retry` clear `FILE_ATTRIBUTE_READONLY`
+/// on the entry handle and retry classic delete.
+fn clear_readonly_attribute(file: &File) -> io::Result<bool> {
+    let mut basic = FILE_BASIC_INFO::default();
+    let info_size = u32::try_from(size_of::<FILE_BASIC_INFO>()).unwrap_or(u32::MAX);
+    // SAFETY: `file` is open for `FILE_READ_ATTRIBUTES` and `basic` is sized for `FileBasicInfo`.
+    let got = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as HANDLE,
+            FileBasicInfo,
+            (&raw mut basic).cast(),
+            info_size,
+        )
+    };
+    if got == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if (basic.FileAttributes & FILE_ATTRIBUTE_READONLY) == 0 {
+        return Ok(false);
+    }
+    // Zero timestamps instruct Windows to leave every file timestamp unchanged.
+    let updated = FILE_BASIC_INFO {
+        CreationTime: 0,
+        LastAccessTime: 0,
+        LastWriteTime: 0,
+        ChangeTime: 0,
+        FileAttributes: match basic.FileAttributes & !FILE_ATTRIBUTE_READONLY {
+            0 => FILE_ATTRIBUTE_NORMAL,
+            other => other,
+        },
+    };
+    // SAFETY: `file` is open for `FILE_WRITE_ATTRIBUTES` and `updated` holds valid basic info.
+    let set = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle() as HANDLE,
+            FileBasicInfo,
+            (&raw const updated).cast(),
+            info_size,
+        )
+    };
+    if set == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
+}
+
+pub(crate) fn delete_classic_with_readonly_retry<F>(
+    file: &File,
+    reopen_writable_attributes: F,
+) -> io::Result<NTSTATUS>
+where
+    F: FnOnce() -> io::Result<File>,
+{
+    let status = delete_classic(file)?;
+    if status != STATUS_CANNOT_DELETE {
+        return Ok(status);
+    }
+    // Clearing FILE_ATTRIBUTE_READONLY changes attributes shared across every hard link;
+    // refuse when another link exists so recovery cleanup never strips read-only elsewhere.
+    if status_of(file)?.links > 1 {
+        return Ok(status);
+    }
+    let writable = reopen_writable_attributes()?;
+    if status_of(&writable)?.links > 1 {
+        return Ok(status);
+    }
+    if !clear_readonly_attribute(&writable)? {
+        return Ok(status);
+    }
+    delete_classic(&writable)
 }
 
 fn delete_posix(file: &File) -> io::Result<NTSTATUS> {
@@ -463,6 +532,41 @@ impl Dir {
         status_of(&self.directory)
     }
 
+    pub(crate) fn available_space(&self) -> io::Result<u64> {
+        #[repr(C)]
+        struct FsFullSizeInfo {
+            total_allocation_units: i64,
+            caller_available_allocation_units: i64,
+            actual_available_allocation_units: i64,
+            sectors_per_allocation_unit: u32,
+            bytes_per_sector: u32,
+        }
+        let mut iosb = IO_STATUS_BLOCK::default();
+        let mut info = FsFullSizeInfo {
+            total_allocation_units: 0,
+            caller_available_allocation_units: 0,
+            actual_available_allocation_units: 0,
+            sectors_per_allocation_unit: 0,
+            bytes_per_sector: 0,
+        };
+        // SAFETY: `self.directory` is a valid open handle, and `info` is aligned
+        // output storage of exact size `size_of::<FsFullSizeInfo>()`.
+        let status = unsafe {
+            NtQueryVolumeInformationFile(
+                self.directory.as_raw_handle() as HANDLE,
+                &mut iosb,
+                (&raw mut info).cast(),
+                size_of::<FsFullSizeInfo>() as u32,
+                FileFsFullSizeInformation,
+            )
+        };
+        nt_result(status)?;
+        let units = u64::try_from(info.caller_available_allocation_units).unwrap_or(0);
+        Ok(units
+            .saturating_mul(u64::from(info.sectors_per_allocation_unit))
+            .saturating_mul(u64::from(info.bytes_per_sector)))
+    }
+
     /// Open the entry `name` with `NtCreateFile`, using this handle as the
     /// root directory: the Windows counterpart of `openat`. The name is
     /// matched without case, as Win32 paths are. Handles are synchronous and
@@ -504,9 +608,24 @@ impl Dir {
         options: NTCREATEFILE_CREATE_OPTIONS,
         share: FILE_SHARE_MODE,
     ) -> io::Result<File> {
-        let mut wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
-        let bytes = u16::try_from(wide.len() * 2)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "entry name is too long"))?;
+        let wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
+        self.open_entry_exact_wide(&wide, access, disposition, options, share)
+    }
+
+    fn open_entry_exact_wide(
+        &self,
+        wide: &[u16],
+        access: FILE_ACCESS_RIGHTS,
+        disposition: NTCREATEFILE_CREATE_DISPOSITION,
+        options: NTCREATEFILE_CREATE_OPTIONS,
+        share: FILE_SHARE_MODE,
+    ) -> io::Result<File> {
+        let mut wide = wide.to_vec();
+        let bytes = wide
+            .len()
+            .checked_mul(2)
+            .and_then(|n| u16::try_from(n).ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "entry name is too long"))?;
         let object_name = UNICODE_STRING {
             Length: bytes,
             MaximumLength: bytes,
@@ -543,6 +662,22 @@ impl Dir {
         // SAFETY: the call succeeded, so `handle` is a new handle this
         // process owns and nothing else will close.
         Ok(unsafe { File::from_raw_handle(handle) })
+    }
+
+    pub(crate) fn open_entry_wide(
+        &self,
+        wide: &[u16],
+        access: FILE_ACCESS_RIGHTS,
+        disposition: NTCREATEFILE_CREATE_DISPOSITION,
+        options: NTCREATEFILE_CREATE_OPTIONS,
+    ) -> io::Result<File> {
+        self.open_entry_exact_wide(
+            wide,
+            access | SYNCHRONIZE,
+            disposition,
+            options | FILE_SYNCHRONOUS_IO_NONALERT,
+            SHARE_ALL,
+        )
     }
 
     /// Attribute-only access takes no part in sharing checks, so this works
@@ -599,12 +734,56 @@ impl Dir {
     /// directory link is refused, as `unlinkat` without `AT_REMOVEDIR` refuses
     /// a directory.
     pub(crate) fn remove_file(&self, name: &str) -> io::Result<()> {
-        delete_open(&self.open_entry(
-            name,
-            DELETE | FILE_READ_ATTRIBUTES,
-            FILE_OPEN,
+        let wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
+        self.delete_relative(
+            &wide,
             FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
-        )?)
+            false,
+        )
+    }
+
+    pub(crate) fn reopen_for_readonly_clear(
+        &self,
+        wide: &[u16],
+        options: NTCREATEFILE_CREATE_OPTIONS,
+        expected_directory: bool,
+        initial: Status,
+    ) -> io::Result<File> {
+        let reopened = self.open_entry_wide(
+            wide,
+            DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+            FILE_OPEN,
+            options,
+        )?;
+        let current = status_of(&reopened)?;
+        if current.identity != initial.identity {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
+        }
+        if expected_directory && current.kind != Kind::Directory {
+            return Err(io::Error::from(io::ErrorKind::NotADirectory));
+        }
+        Ok(reopened)
+    }
+
+    fn delete_relative(
+        &self,
+        wide: &[u16],
+        options: NTCREATEFILE_CREATE_OPTIONS,
+        expected_directory: bool,
+    ) -> io::Result<()> {
+        let file = self.open_entry_wide(wide, DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, options)?;
+        let initial = status_of(&file)?;
+        if expected_directory && initial.kind != Kind::Directory {
+            return Err(io::Error::from(io::ErrorKind::NotADirectory));
+        }
+        with_fallback(
+            || delete_posix(&file),
+            || {
+                delete_classic_with_readonly_retry(&file, || {
+                    self.reopen_for_readonly_clear(wide, options, expected_directory, initial)
+                })
+            },
+        )
     }
 }
 
@@ -659,6 +838,9 @@ impl Dir {
         match how {
             FileOpen::Read => self.open_read_nofollow(name),
             FileOpen::ReadWrite => self.open_write_nofollow(name),
+            FileOpen::CreateReadWrite => {
+                self.create_new(name, FILE_GENERIC_READ | FILE_GENERIC_WRITE)
+            }
             // Attribute reads let callers check the type of what they created.
             FileOpen::CreateWriteOnly => {
                 self.create_new(name, FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES)
@@ -728,27 +910,38 @@ impl Dir {
         )
     }
 
-    /// A name that is not valid Unicode is refused, as every other entry
-    /// operation refuses it.
+    /// Encode entry names as wide UTF-16/WTF-16 units directly so cleanup
+    /// removes non-Unicode names under an interrupted recovery tree too.
     pub(crate) fn remove_all(&self, name: &OsStr) -> io::Result<()> {
-        let name = name.to_str().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "entry name is not Unicode")
-        })?;
-        if self.status_nofollow(name)?.kind == Kind::Directory {
-            let child = self.open_directory_entry(name)?;
+        let wide: Vec<u16> = name.encode_wide().collect();
+        check_wide_entry_name(&wide)?;
+        let inspected = self.open_entry_wide(
+            &wide,
+            FILE_READ_ATTRIBUTES,
+            FILE_OPEN,
+            FILE_OPEN_REPARSE_POINT,
+        )?;
+        let kind = status_of(&inspected)?.kind;
+        drop(inspected);
+        if kind == Kind::Directory {
+            let child = Self::from_file(refuse_link(self.open_entry_wide(
+                &wide,
+                FILE_GENERIC_READ,
+                FILE_OPEN,
+                FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
+            )?)?);
             for entry in child.entries()? {
                 child.remove_all(&entry?)?;
             }
             drop(child);
-            return self.remove_dir(name);
+            return self.delete_relative(
+                &wide,
+                FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
+                true,
+            );
         }
         // A file, or a link or junction itself, never its target.
-        delete_open(&self.open_entry(
-            name,
-            DELETE | FILE_READ_ATTRIBUTES,
-            FILE_OPEN,
-            FILE_OPEN_REPARSE_POINT,
-        )?)
+        self.delete_relative(&wide, FILE_OPEN_REPARSE_POINT, false)
     }
 
     pub(crate) fn rename_source(&self, from: &str) -> io::Result<File> {
@@ -763,16 +956,8 @@ impl Dir {
     /// Remove the empty directory `name`. A junction or directory symbolic
     /// link is refused, as `unlinkat` with `AT_REMOVEDIR` refuses a link.
     pub(crate) fn remove_dir(&self, name: &str) -> io::Result<()> {
-        let directory = self.open_entry(
-            name,
-            DELETE | FILE_READ_ATTRIBUTES,
-            FILE_OPEN,
-            FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
-        )?;
-        if status_of(&directory)?.kind != Kind::Directory {
-            return Err(io::Error::from(io::ErrorKind::NotADirectory));
-        }
-        delete_open(&directory)
+        let wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
+        self.delete_relative(&wide, FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT, true)
     }
 
     /// True only on NTFS, whose file IDs carry a reuse sequence number.
@@ -850,6 +1035,26 @@ impl Dir {
             unlocked => unlocked,
         }
     }
+}
+
+/// Refuses empty names, `.`, `..`, separators, drive prefixes, and NUL in UTF-16
+/// code units, matching `checked_name` without requiring valid UTF-8/Unicode.
+fn check_wide_entry_name(wide: &[u16]) -> io::Result<()> {
+    let dot = [b'.' as u16];
+    let dotdot = [b'.' as u16, b'.' as u16];
+    if wide.is_empty()
+        || wide == dot
+        || wide == dotdot
+        || wide
+            .iter()
+            .any(|&unit| matches!(unit, 0 | 0x2F | 0x5C | 0x3A))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a single directory entry name",
+        ));
+    }
+    Ok(())
 }
 
 /// Room for many entries per call; one entry needs at most about 600 bytes.

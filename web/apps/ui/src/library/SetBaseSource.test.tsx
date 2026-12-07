@@ -7,8 +7,9 @@ import type {
 } from "@print-partner/rust-client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { redirectServers } from "../core/redirectServers.test-utils";
 import { routes } from "../routes";
 import { refusalText } from "../screen/SourceSelect";
 
@@ -293,7 +294,7 @@ describe("UI13-03: a Build with no layers names Set base Source", () => {
     expect(within(table).getByRole("rowheader", { name: "Kit B" })).toBeTruthy();
     expect(core.basePuts).toEqual([{ project_id: 2, expected_base_project_id: null }]);
     const [, init] = core.fetchMock.mock.calls.find(([, i]) => i?.method === "PUT")!;
-    expect(init?.redirect).toBe("error");
+    expect(init?.redirect).toBe("manual");
   });
 
   it("Overview with no layers links to the Sources tab's form", async () => {
@@ -486,6 +487,49 @@ describe("Set base Source after leaving the Sources tab and coming back", () => 
 
 const putCount = (core: ReturnType<typeof scriptedCore>) =>
   core.fetchMock.mock.calls.filter(([, init]) => init?.method === "PUT").length;
+
+describe("Set base Source with real loopback redirect servers", () => {
+  let servers: Awaited<ReturnType<typeof redirectServers>>;
+  beforeAll(async () => {
+    servers = await redirectServers({
+      profile_id: 1000,
+      layers: [{ id: 10000, layer_order: 0, layer_type: "base", project_id: 1, project_name: "Kit A" }],
+    });
+  });
+  afterAll(() => servers.close());
+
+  it.each([307, 308] as const)(
+    "a %i on Set base and on the follow-up layers read fails closed and never trusts the redirected base",
+    async (status) => {
+      servers.redirectWith(status);
+      const core = scriptedCore({ sources: ["Kit A", "Kit B"] });
+      let redirectReads = false;
+      const page = vi.fn((path: string, init?: RequestInit) => {
+        if (path === "/api/v2/plans/1000/layers/base" && init?.method === "PUT") {
+          redirectReads = true;
+          return servers.forward(path, init);
+        }
+        if (redirectReads && path === "/api/v2/plans/1000/layers") return servers.forward(path, init);
+        return core.fetchMock(path, init);
+      });
+      renderAt("/builds/1000/sources", page);
+      const form = await readyForm();
+      fireEvent.change(within(form).getByLabelText("Base Source"), { target: { value: "1" } });
+      fireEvent.click(within(form).getByRole("button", { name: "Set base Source" }));
+      const region = await screen.findByRole("region", { name: "Base Source" });
+      expect(
+        await within(region).findByText(
+          "Could not read the Build again. Press Read again to see whether the base Source was set.",
+        ),
+      ).toBeTruthy();
+      expect(within(region).getByRole("button", { name: "Read again" })).toBeTruthy();
+      expect(screen.queryByRole("table", { name: "Build Sources" })).toBeNull();
+      expect(screen.queryByRole("form", { name: "Set base Source" })).toBeNull();
+      expect(servers.first).toEqual(["PUT /api/v2/plans/1000/layers/base", "GET /api/v2/plans/1000/layers"]);
+      expect(servers.destination).toEqual([]);
+    },
+  );
+});
 
 describe("Set base Source with a failed Source list", () => {
   it("offers Try again, sends nothing, and sends one PUT after the list loads", async () => {

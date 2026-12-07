@@ -67,11 +67,11 @@ mod with_feature {
 
     impl Fixture {
         async fn start(value: &str) -> Self {
-            let root = tempfile::tempdir().unwrap().keep();
+            let root = pp_testkit::private_temp_dir(None).unwrap().keep();
             let assets = root.join("assets");
-            std::fs::create_dir_all(&assets).unwrap();
+            pp_testkit::create_private_dir_all(&assets).unwrap();
             let data = root.join("data");
-            std::fs::create_dir_all(&data).unwrap();
+            pp_testkit::create_private_dir_all(&data).unwrap();
             let owner = open(&data);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -86,12 +86,17 @@ mod with_feature {
             )
             .unwrap()
             .expect("both gates on mount the product routes");
-            let mut gateway = pp_gateway::Gateway::start_with_product(
+            let (_status, receiver) = tokio::sync::watch::channel(pp_gateway::RustStatus::Ready);
+            let hosts = Arc::new(pp_core::printer_status::StoredMoonrakerHosts::new(
+                owner.lock().unwrap().client(),
+            ));
+            let mut gateway = pp_gateway::Gateway::start_rust_only(
                 listener,
-                assets,
-                pp_compat::CompatHandle::unpublished(),
-                &pp_gateway::ownership::cutover::OperationOwners::node_only(),
-                Some(product),
+                pp_gateway::ServedUi::Legacy(assets),
+                move |_| product,
+                receiver,
+                hosts,
+                pp_gateway::SignOut::EndsRuntime,
             )
             .unwrap();
             let client = reqwest::Client::builder()
@@ -293,9 +298,8 @@ mod with_feature {
         }
     }
 
-    /// Sends two requests no Rust route serves, which get a Rust 404, and
-    /// returns the proxy attempts the gateway counted at its route-miss path.
-    async fn route_misses(fixture: &Fixture, session: &str) -> u64 {
+    /// Sends two requests no Rust route serves and verifies both return Rust 404.
+    async fn assert_unrouted_paths_return_404(fixture: &Fixture, session: &str) {
         let (status, body) = fixture.get("/api/v1/printers", Some(session)).await;
         assert_eq!(status, 404, "{body}");
         let response = fixture
@@ -308,31 +312,6 @@ mod with_feature {
             .await
             .unwrap();
         assert_eq!(response.status(), 404);
-        fixture.gateway.compat_forwards()
-    }
-
-    /// The generated report the operation inventory quotes. Never edit it by
-    /// hand: rerun this test with `PP_JOURNEY_REPORT=1`.
-    const JOURNEY_REPORT: &str = "docs/parity/journey-route-misses.json";
-
-    fn write_journey_report(runs: Vec<Value>) {
-        if std::env::var_os("PP_JOURNEY_REPORT").is_none_or(|value| value != "1") {
-            return;
-        }
-        let report = json!({
-            "generated_by": "PP_JOURNEY_REPORT=1 cargo nextest run (slice0_mount_routes_answer_through_the_gateway)",
-            "journey": "pp-core product routes in the gateway, desktop_rebuild feature on: register, Plan, draft and job reads, job WebSocket, manifest reads, two unrouted paths",
-            "counted_at": "gateway route-miss path (Gateway::compat_forwards)",
-            "runs": runs,
-        });
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../..")
-            .join(JOURNEY_REPORT);
-        std::fs::write(
-            path,
-            format!("{}\n", serde_json::to_string_pretty(&report).unwrap()),
-        )
-        .unwrap();
     }
 
     /// Accounts registered with the test email.
@@ -385,7 +364,7 @@ mod with_feature {
 
     #[test]
     fn slice0_mount_runtime_setting_off_mounts_nothing() {
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let owner = open(root.path());
         for value in [None, Some(""), Some("0"), Some("false"), Some("TRUE")] {
             assert!(
@@ -419,7 +398,6 @@ mod with_feature {
 
     #[tokio::test]
     async fn slice0_mount_routes_answer_through_the_gateway() {
-        let mut runs = Vec::new();
         for value in ["1", "true"] {
             let fixture = Fixture::start(value).await;
             let routes = [
@@ -499,9 +477,7 @@ mod with_feature {
             assert_ne!(missing, present, "community manifest read as missing");
             assert!(present.to_string().contains("custom"), "{present}");
 
-            let proxy_attempts = route_misses(&fixture, &session).await;
-            assert_eq!(proxy_attempts, 0, "{value}");
-            runs.push(json!({"PP_DESKTOP_REBUILD": value, "proxy_attempts": proxy_attempts}));
+            assert_unrouted_paths_return_404(&fixture, &session).await;
 
             // Logout revokes the Rust session as well as the desktop one.
             assert!(session_valid(&fixture.owner, &token));
@@ -518,7 +494,6 @@ mod with_feature {
             assert!(!session_valid(&fixture.owner, &token), "{value}");
             fixture.stop().await;
         }
-        write_journey_report(runs);
     }
 
     /// The mounted routes refuse a non-loopback peer themselves, not only
@@ -526,7 +501,7 @@ mod with_feature {
     #[tokio::test]
     async fn slice0_mount_refuses_a_non_loopback_peer() {
         use tower::ServiceExt;
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let owner = open(root.path());
         let product = product_router(
             DesktopRebuild::from_value(Some("1")),
@@ -856,7 +831,7 @@ mod with_feature {
     /// writes a Module and Node keeps `PATCH /settings/features`.
     #[tokio::test]
     async fn module_route_is_absent_with_the_flag_off() {
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let owner = open(root.path());
         let product = product_router(
             DesktopRebuild::from_value(Some("0")),

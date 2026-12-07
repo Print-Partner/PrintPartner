@@ -5,6 +5,7 @@ import { FORGOT_PASSWORD, RESET_PASSWORD, SETUP, SIGN_IN } from "./auth/next";
 import { BoardScreen } from "./board/BoardScreen";
 import { BuildCheckoff } from "./builds/BuildCheckoff";
 import { BuildHistory } from "./builds/BuildHistory";
+import { BuildMachine } from "./builds/BuildMachine";
 import { BuildPlan } from "./builds/BuildPlan";
 import { BuildProduction } from "./builds/BuildProduction";
 import {
@@ -16,6 +17,8 @@ import {
 import { BuildsList } from "./builds/BuildsList";
 import { FarmLog } from "./farm/FarmLog";
 import { FarmScreen } from "./farm/FarmScreen";
+import { FirstRunPrompt } from "./first-run/FirstRunPrompt";
+import { FirstRunScreen } from "./first-run/FirstRunScreen";
 import { BuildSources } from "./library/BuildSources";
 import { LibraryScreen } from "./library/LibraryScreen";
 import { LibraryJobsProvider } from "./library/libraryJobs";
@@ -50,6 +53,7 @@ const BUILD_TAB_SCREENS: Record<BuildTabPath, ReactNode> = {
   plan: <></>, // BuildWorkspace keeps Plan mounted after the first visit.
   production: <BuildProduction />,
   checkoff: <BuildCheckoff />,
+  machine: <BuildMachine />,
   history: <BuildHistory />,
 };
 
@@ -69,13 +73,14 @@ export const routes: RouteObject[] = [
     children: [
       { index: true, element: <Navigate to="/today" replace /> },
       { path: "apply", element: <ApplyPanel /> },
+      { path: "first-run", element: <FirstRunScreen /> },
       ...DESTINATIONS.map((d) => ({
         path: d.path.slice(1),
         element:
           d.path === "/builds" ? (
             <BuildsList />
           ) : d.path === "/today" ? (
-            <TodayScreen />
+            <TodayScreen firstRunPrompt={<FirstRunPrompt />} />
           ) : d.path === "/farm" ? (
             <FarmScreen />
           ) : d.path === "/library" ? (

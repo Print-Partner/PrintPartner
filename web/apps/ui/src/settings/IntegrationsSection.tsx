@@ -7,10 +7,16 @@ import { readCore, RequestContractError, writeCore } from "../core/rust";
 import { reason } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
-import { HIDDEN_NOTE, integrationsQuery, shownAddress, UNSHOWN_ADDRESS } from "./connections";
+import {
+  HIDDEN_NOTE,
+  type Integration,
+  integrationsQuery,
+  missingIntegrationCredentialText,
+  needsCredentialReentry,
+  shownAddress,
+  UNSHOWN_ADDRESS,
+} from "./connections";
 import { SpoolmanDialog, type SpoolmanAction } from "./SpoolmanDialog";
-
-type Integration = RouteResponse<"listIntegrations">["integrations"][number];
 
 const KIND_NAMES: Record<Integration["kind"], string> = {
   moonraker: "Moonraker",
@@ -25,7 +31,8 @@ const KIND_NAMES: Record<Integration["kind"], string> = {
 const pinQuery = (id: string) =>
   ({
     queryKey: ["core", "integrations", id, "tls-pin"],
-    queryFn: ({ signal }: { signal: AbortSignal }) => readCore("readTlsPin", { id }, signal),
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      readCore("readTlsPin", { id }, signal, undefined, { rejectRedirect: true }),
   }) as const;
 
 const why = (failure: unknown) => reason(failure instanceof Error ? failure : new Error(String(failure)));
@@ -189,6 +196,7 @@ function Row({ integration, offline, onMessage, onSpoolmanAction, writesBlocked 
   writesBlocked: boolean;
 }) {
   const credentials = credentialText(integration);
+  const missingCredentials = missingIntegrationCredentialText(integration);
   const address = shownAddress(integration.base_url);
   return (
     <div className="pp-fact" data-integration={integration.id} data-kind={integration.kind}>
@@ -198,6 +206,11 @@ function Row({ integration, offline, onMessage, onSpoolmanAction, writesBlocked 
         {address && <span className="pp-fact-detail">{address.text ?? UNSHOWN_ADDRESS}</span>}
         {address?.hidden && <span className="pp-fact-detail">{HIDDEN_NOTE}</span>}
         {credentials && <span className="pp-fact-detail">{credentials}</span>}
+        {missingCredentials && (
+          <span className="pp-fact-detail" data-credential-status="missing">
+            {missingCredentials}
+          </span>
+        )}
         {integration.kind === "spoolman" && (
           <>
             <span className="pp-fact-detail">
@@ -225,6 +238,7 @@ export function IntegrationsSection() {
   const [action, setAction] = useState<SpoolmanAction | null>(null);
   const [message, setMessage] = useState("");
   const list = integrations.data?.integrations;
+  const anyMissingCredentials = (list ?? []).some(needsCredentialReentry);
   const writesBlocked = offline || integrations.isError || !list;
   const open = (next: SpoolmanAction) => {
     setMessage("");
@@ -283,6 +297,12 @@ export function IntegrationsSection() {
             Reload integrations
           </button>
         </div>
+      )}
+      {anyMissingCredentials && (
+        <p className="pp-banner" data-kind="attention" role="note">
+          Whole-installation backups exclude saved keys, passwords, and webhooks. Restored
+          integrations without matching credentials saved on this host need credential re-entry.
+        </p>
       )}
       {body}
       {action && <SpoolmanDialog action={action} offline={offline} onClose={() => setAction(null)}

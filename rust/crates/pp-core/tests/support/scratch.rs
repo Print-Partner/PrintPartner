@@ -12,10 +12,7 @@ fn assert_empty(root: &Path) {
 }
 
 pub fn assert_test_run_clean(arguments: &[&str]) {
-    let scratch = tempfile::Builder::new()
-        .prefix("pp-scratch-check-")
-        .tempdir()
-        .unwrap();
+    let scratch = pp_testkit::private_temp_dir(None).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(arguments)
         .arg("--nocapture")

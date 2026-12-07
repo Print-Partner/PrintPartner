@@ -160,10 +160,8 @@ fn fixture() -> Fixture {
 }
 
 fn read_raw(db: &Connection) -> RawRows {
-    let rows = |table| {
-        let mut statement = db
-            .prepare(&format!("SELECT * FROM {table} ORDER BY id"))
-            .unwrap();
+    let rows = |query: &str| {
+        let mut statement = db.prepare(query).unwrap();
         let columns: Vec<String> = statement.column_names().map(|s| (*s).into()).collect();
         statement
             .query_map([], |row| {
@@ -185,9 +183,10 @@ fn read_raw(db: &Connection) -> RawRows {
             .unwrap()
     };
     RawRows {
-        users: rows("users"),
-        sessions: rows("sessions"),
-        auth_identities: rows("auth_identities"),
+        users: rows("SELECT * FROM users ORDER BY id"),
+        // Schema 56 adds nullable device columns on sessions that the Node fixture predates.
+        sessions: rows("SELECT id, user_id, expires_at, provider FROM sessions ORDER BY id"),
+        auth_identities: rows("SELECT * FROM auth_identities ORDER BY id"),
     }
 }
 
@@ -378,7 +377,7 @@ async fn replay(fixture: &Fixture) -> (Vec<Observation>, RawObservation, Registr
     let router = auth_router(
         AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false).unwrap(),
         auth,
-        ProviderClient::new(None, None).unwrap(),
+        ProviderClient::disabled(),
         ResetMailer::disabled(),
     );
     let (shutdown, rx) = tokio::sync::oneshot::channel();

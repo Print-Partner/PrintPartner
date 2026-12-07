@@ -26,7 +26,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 #[tokio::test]
 async fn launcher_recovers_printer_jobs_that_never_admitted_an_effect() {
-    let data = tempfile::tempdir().unwrap();
+    let data = pp_testkit::private_temp_dir(None).unwrap();
     run_in_child(
         "send_queue::transition::send_shutdown::send_before_effect::recovery_in_child",
         data.path(),

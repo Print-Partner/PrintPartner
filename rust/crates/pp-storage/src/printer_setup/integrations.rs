@@ -387,7 +387,7 @@ impl Integration {
             field: Field::Kind,
             reason: Reason::NotCreatable,
         });
-        match (uncreatable, row.apply(values, now)) {
+        match (uncreatable, row.apply(values, now, false, false)) {
             (None, Ok(())) => Ok(row),
             (kind, checked) => Err(kind
                 .into_iter()
@@ -429,6 +429,8 @@ impl Integration {
         &mut self,
         patch: IntegrationPatch,
         now: String,
+        held_api_key: bool,
+        held_password: bool,
     ) -> Result<(), Vec<InvalidField>> {
         let mut checks = Checks {
             kind: self.kind,
@@ -445,9 +447,8 @@ impl Integration {
             .is_some_and(|url| *url != stored.base_url);
         let username = patch.username.as_ref().and_then(Option::as_deref);
         checks.credential(Field::Username, username);
-        let held = |secret: &Option<Secret>| moved && secret.is_some();
-        checks.secret(Field::ApiKey, &patch.api_key, held(&stored.api_key));
-        checks.secret(Field::Password, &patch.password, held(&stored.password));
+        checks.secret(Field::ApiKey, &patch.api_key, moved && held_api_key);
+        checks.secret(Field::Password, &patch.password, moved && held_password);
         if !checks.invalid.is_empty() {
             return Err(checks.invalid);
         }
@@ -470,6 +471,13 @@ impl Integration {
         }
         self.updated_at = now;
         Ok(())
+    }
+
+    pub(crate) fn url_and_secrets_mut(
+        &mut self,
+    ) -> (&mut String, &mut Option<Secret>, &mut Option<Secret>) {
+        let c = &mut self.config;
+        (&mut c.base_url, &mut c.api_key, &mut c.password)
     }
 
     pub(crate) fn summary(&self) -> IntegrationSummary {

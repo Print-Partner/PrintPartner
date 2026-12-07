@@ -229,7 +229,7 @@ impl Server {
             )
             .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             mail.clone(),
         );
         let (shutdown, rx) = tokio::sync::oneshot::channel();

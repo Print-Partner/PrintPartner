@@ -39,6 +39,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{
+        Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -328,6 +329,18 @@ pub(super) struct State {
     issued_high_water: u64,
     active: HashMap<u64, SourceBinding>,
     pub directory: PathBuf,
+    pub(super) secret_store: Arc<crate::secret_store::SecretStore>,
+}
+
+impl std::fmt::Debug for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("State")
+            .field("issued_high_water", &self.issued_high_water)
+            .field("active_count", &self.active.len())
+            .field("directory", &self.directory)
+            .field("secret_store", &self.secret_store)
+            .finish_non_exhaustive()
+    }
 }
 impl Default for State {
     fn default() -> Self {
@@ -359,6 +372,14 @@ pub(crate) enum Retirement {
 }
 impl State {
     pub(super) fn new(directory: PathBuf) -> Self {
+        let secret_store = Arc::new(crate::secret_store::SecretStore::open(&directory));
+        Self::with_secret_store(directory, secret_store)
+    }
+
+    pub(super) fn with_secret_store(
+        directory: PathBuf,
+        secret_store: Arc<crate::secret_store::SecretStore>,
+    ) -> Self {
         Self {
             #[cfg(feature = "desktop_rebuild")]
             incarnation: loop {
@@ -370,12 +391,13 @@ impl State {
             issued_high_water: 0,
             active: HashMap::new(),
             directory,
+            secret_store,
         }
     }
     #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn after_restore(&mut self) {
         let issued = self.issued_high_water;
-        *self = Self::new(self.directory.clone());
+        *self = Self::with_secret_store(self.directory.clone(), Arc::clone(&self.secret_store));
         // Outstanding lease drops still carry a bare token, so never reuse one.
         self.issued_high_water = issued;
     }

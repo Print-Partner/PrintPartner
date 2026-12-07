@@ -8,3 +8,9 @@ web/** text=auto eol=lf
 # Pinned historical schema sources are hashed byte for byte (pp-testkit, pp-storage
 # tests). Keep them exactly as committed on every OS, with no line-ending conversion.
 rust/crates/pp-storage/data/historical/** -text
+# Root legal texts are embedded with include_str!/include_bytes! in pp-api and pp-gateway,
+# so Windows checkouts keep LF endings too.
+/LICENSE text=auto eol=lf
+/LICENSE-SUMMARY.md text=auto eol=lf
+/ATTRIBUTION.md text=auto eol=lf
+/THIRD_PARTY_NOTICES.md text=auto eol=lf

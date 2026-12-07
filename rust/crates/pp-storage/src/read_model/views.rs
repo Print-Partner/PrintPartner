@@ -31,7 +31,7 @@ pub fn catalog_color(id: &str) -> Option<&'static Color> {
     }
     COLORS
         .get_or_init(|| {
-            serde_json::from_str::<Catalog>(include_str!("../../data/filament-catalog.json"))
+            serde_json::from_str::<Catalog>(crate::BUNDLED_FILAMENT_CATALOG_JSON)
                 .map(|catalog| catalog.colors)
                 .unwrap_or_default()
         })

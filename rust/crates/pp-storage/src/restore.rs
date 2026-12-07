@@ -57,6 +57,8 @@ pub enum Refusal {
     LargerThanDeclared(u64),
     InvalidArchive(String),
     UnsupportedSchema(String),
+    /// `.pp-restore` already exists as a symbolic link or non-directory.
+    WorkDirInvalid(String),
     /// Too little free disk on the data volume for the schema check's
     /// working copy of the staged database. From staging, staging tried to
     /// remove the stage (if that failed, the next open tries again); from
@@ -81,6 +83,7 @@ impl fmt::Display for Refusal {
             ),
             Self::InvalidArchive(detail) => write!(f, "Invalid backup archive: {detail}"),
             Self::UnsupportedSchema(detail) => write!(f, "Unsupported backup schema: {detail}"),
+            Self::WorkDirInvalid(detail) => write!(f, "{detail}"),
             Self::InsufficientSpace(space) => space.fmt(f),
             Self::Confirmation => f.write_str("Restore confirmation does not match"),
             Self::UnknownRestore => {
@@ -506,12 +509,9 @@ fn require_marker(data_dir: &Path) -> Result<()> {
 
 /// `<data>/.pp-restore`, opened once relative to a handle on the data
 /// directory without following a link: `openat` with `O_NOFOLLOW |
-/// O_DIRECTORY` on Unix. That open is the check. Staging, activation and
-/// [`recover`] then create, open, list, rename and remove its entries only
-/// through `dir`, and move live entries only through `data`, so swapping
-/// `.pp-restore` for a link afterwards redirects nothing. `path` names it in
-/// messages and for SQLite, which needs a pathname and gets one only after
-/// [`archive::same_directory`] confirms it still names the handle.
+/// O_DIRECTORY` on Unix. That open is the check. Staging, activation, `recover`,
+/// preflight working-copy free-space checks, and SQLite `integrity_check` /
+/// preflight opens then operate solely through the held directory handles.
 pub(crate) struct Work {
     data: pp_os::Dir,
     data_dir: PathBuf,
@@ -534,11 +534,15 @@ impl Work {
             Ok(dir) => dir,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => {
-                ensure!(
-                    !(data.status_nofollow(WORK_DIR)).is_ok_and(|status| !status.is_dir()),
-                    "Restore work directory {} is not a directory",
-                    path.display()
-                );
+                if data
+                    .status_nofollow(WORK_DIR)
+                    .is_ok_and(|status| !status.is_dir())
+                {
+                    return Err(anyhow::Error::from(Refusal::WorkDirInvalid(format!(
+                        "Restore work directory {} is not a directory",
+                        path.display()
+                    ))));
+                }
                 return Err(anyhow::Error::from(error).context(format!("Open {}", path.display())));
             }
         };
@@ -651,9 +655,9 @@ pub(crate) fn admit_schema(directory: &Path) -> Result<u64> {
 }
 
 /// [`admit_schema`] for `stage`, a directory under `.pp-restore` named
-/// `path`. Its files are read through the handle, and every step of the
-/// preflight, including the one before SQLite opens the working copy by
-/// pathname, first checks that `path` still names `stage`.
+/// `path`. Its files are read through the handle, its working copy is created
+/// and opened by SQLite through the working-copy handle, and every capture
+/// step still verifies that `path` names `stage`.
 fn admit_staged(stage: &pp_os::Dir, path: &Path) -> Result<u64> {
     preflight(
         stage,

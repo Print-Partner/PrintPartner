@@ -24,24 +24,20 @@ use std::{
     time::Duration,
 };
 
-/// The files the Node build copies to `dist/data/legal`; `legal.ts` reads that
-/// copy first, so it always serves these bytes.
+/// Legal documents embedded directly from the repository root.
 const LEGAL: [(&str, &str); 4] = [
     (
         "/legal/summary",
-        include_str!("../../../../web/apps/server/src/data/legal/LICENSE-SUMMARY.md"),
+        include_str!("../../../../LICENSE-SUMMARY.md"),
     ),
-    (
-        "/legal/license",
-        include_str!("../../../../web/apps/server/src/data/legal/LICENSE"),
-    ),
+    ("/legal/license", include_str!("../../../../LICENSE")),
     (
         "/legal/attribution",
-        include_str!("../../../../web/apps/server/src/data/legal/ATTRIBUTION.md"),
+        include_str!("../../../../ATTRIBUTION.md"),
     ),
     (
         "/legal/third-party",
-        include_str!("../../../../web/apps/server/src/data/legal/THIRD_PARTY_NOTICES.md"),
+        include_str!("../../../../THIRD_PARTY_NOTICES.md"),
     ),
 ];
 
@@ -53,12 +49,20 @@ pub struct AdminHttpConfig {
     enabled: bool,
     pub(crate) wait: Duration,
     pub(crate) server_updates: bool,
+    pub(crate) update_client: Option<reqwest::Client>,
 }
 
 impl AdminHttpConfig {
     /// Only the standalone server opts into process-environment update checks.
     pub fn with_server_update_checks(mut self, enabled: bool) -> Self {
         self.server_updates = enabled;
+        self
+    }
+
+    /// Supply the checked `reqwest::Client` used by `/settings/update-check`.
+    #[must_use]
+    pub fn with_update_client(mut self, client: reqwest::Client) -> Self {
+        self.update_client = Some(client);
         self
     }
 
@@ -73,6 +77,7 @@ impl AdminHttpConfig {
             enabled: rebuild_flag_enabled(flag),
             wait: Duration::from_millis(100),
             server_updates: false,
+            update_client: None,
         })
     }
 }

@@ -115,14 +115,14 @@ impl Fixture {
             hex::encode(rand::random::<[u8; 16]>())
         )))
         .unwrap();
-        std::fs::create_dir(&root).unwrap();
+        pp_testkit::create_private_dir(&root).unwrap();
         // Own the root before seeding so a setup panic still removes it.
         let mut fixture = Self {
             root,
             current_version: 0,
         };
         let seed = fixture.root.join("seed");
-        std::fs::create_dir(&seed).unwrap();
+        pp_testkit::create_private_dir(&seed).unwrap();
         Connection::open(seed.join("print-partner.db"))
             .unwrap()
             .execute_batch(
@@ -138,7 +138,7 @@ impl Fixture {
 
     fn input(&self, schema_version: u64) -> PathBuf {
         let directory = self.root.join(format!("input{schema_version}"));
-        std::fs::create_dir(&directory).unwrap();
+        pp_testkit::create_private_dir(&directory).unwrap();
         let database = directory.join("print-partner.db");
         std::fs::copy(
             self.root

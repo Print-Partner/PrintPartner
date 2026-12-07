@@ -372,6 +372,24 @@ class CodexSeatTests(unittest.TestCase):
                 (plan,) = pps.plan_statuses(pps.read_comments([comment(own)], self.trust))
                 self.assertEqual(plan.state, "failure")
 
+    def test_neon_seat_counts_on_anthropic_and_refuses_google(self):
+        body = (f"pp-score head={SHA} seat=gemini-4-neon-high vendor=google "
+                "score=9 author=anthropic obstacles=none")
+        (plan,) = pps.plan_statuses(pps.read_comments([comment(body)], self.trust))
+        self.assertEqual((plan.state, plan.description), ("success", "9/10 from gemini-4-neon-high"))
+        wrong = body.replace("vendor=google", "vendor=cursor")
+        (plan,) = pps.plan_statuses(pps.read_comments([comment(wrong)], self.trust))
+        self.assertEqual(
+            (plan.state, plan.description),
+            ("failure", "rejected: gemini-4-neon-high is not an allowed seat for vendor=cursor"),
+        )
+        own = body.replace("author=anthropic", "author=google")
+        (plan,) = pps.plan_statuses(pps.read_comments([comment(own)], self.trust))
+        self.assertEqual(
+            (plan.state, plan.description),
+            ("failure", "rejected: gemini-4-neon-high is the author's own family (google)"),
+        )
+
     def test_sol_6_2_seat_scores_a_claude_pr(self):
         comments = [comment(
             f"pp-score head={SHA} seat=gpt-6.2-sol vendor=openai score=9 author=anthropic obstacles=none")]

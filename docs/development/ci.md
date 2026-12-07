@@ -4,7 +4,7 @@ A pull request, a push to `main`, and a merge group run four parts (GRE-1649):
 
 1. `actionlint` and `zizmor` in `.github/workflows/actionlint.yml`, unchanged.
 2. `rust (linux)` in `.github/workflows/rust-cross-os.yml`: `cargo fmt`, `cargo clippy -D warnings`, and `cargo nextest run` on the default build. After GRE-1646 that default is the Rust-only build. The commands do not pass `--features desktop_rebuild` or `--no-default-features`. On `ubuntu-latest` (GRE-1664, rebalanced in GRE-1892) nextest runs as six `hash` partitions, and fmt plus clippy run on a separate part. The required check is the aggregate, still named `rust (linux)`.
-3. `ui` in `.github/workflows/web-ci.yml`: replacement UI lint, UI and generated Rust client tests, and a build of the replacement UI. The same workflow runs `release-audit` on every ready PR, push and merge group.
+3. `ui` in `.github/workflows/web-ci.yml`: replacement UI lint, UI and generated Rust client tests, and a build of the replacement UI. The same workflow runs `ui-package` (non-required until A11; Node 24.21.0 with Chromium and WebKitGTK, `@print-partner/rust-client` `typecheck` and `test`, `knip`, and `@print-partner/ui` `typecheck`, `lint`, `test`, `build`, and `test:browser`), `ci-pins`, and `release-audit` on every ready PR, push and merge group.
 4. `rust image` and `rust image (arm64)` in `.github/workflows/rust-image.yml`: build `Dockerfile.rust` and run `scripts/docker-rust-smoke.py`, which includes sign-in, when image inputs change on a pull request (and on every push to `main` and merge group). `rust image` runs on `ubuntu-latest` (amd64) and `rust image (arm64)` on the native `ubuntu-24.04-arm` runner, so each architecture is built and run on its own hardware (GRE-1295).
 
 The general Linux Rust job runs `npm --prefix web run build` and `rust/scripts/build-desktop-manifest.py` to generate the compile input that `pp-compat` embeds. Node parity and the legacy desktop smoke and packaging workflows remain dispatch-only. For desktop pull requests, see [Linux desktop check](#linux-desktop-check).
@@ -25,15 +25,14 @@ The filter skips the job only when every changed path is on the skip list:
 
 Any other path selects it: everything under `rust/`, non-test `web/` paths (including `web/apps/ui/src/*.tsx` and `web/packages/rust-client`), `fixtures/` and other `scripts/`, any other root file, and any new top-level directory. Over-selection is intended, so a new input cannot be forgotten. A change that mixes skipped and other paths runs the job. So do an empty diff, a missing or malformed base or head SHA, a failed `git diff`, and every manual dispatch.
 
-The job installs `web/` without `@print-partner/ui` and `@print-partner/rust-client`, builds the old UI and writes `rust/bundle-manifest.json`. Without `rust-client`, the manifest script does not build the replacement UI, and none of these tests read it. The replacement UI's Windows build is not proven here. Each line below is one `cargo nextest run --locked --no-fail-fast --no-tests=fail` call, and the job summary gets one result row per call:
+The job installs `web/`, builds the desktop assets (including `@print-partner/ui` via `build-desktop-manifest.py`) and writes `rust/bundle-manifest.json`. Each line below is one `cargo nextest run --locked --no-fail-fast --no-tests=fail` call, and the job summary gets one result row per call:
 
 | Ticket | Tests | `desktop_rebuild` |
 | --- | --- | --- |
-| GRE-1795 | `ticket_t_2::ticket_t_2_respawn_blocked_during_verification_starts_no_child`, `release::tests::junctions_are_recorded_links_and_cannot_escape` (pp-compat) | on and off |
 | GRE-1796 | `slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket` (pp-gateway) | on |
 | GRE-1799 | `health::tests::*` in the `pp-server` binary | on |
 
-"On" is the default build of `-p pp-compat -p pp-gateway -p pp-server`. "Off" is `-p pp-compat --no-default-features`. `--no-tests=fail` fails a call that matches no test, so renaming one of the single-test calls fails it. The GRE-1799 call matches `health::tests::` by prefix, so it fails only if all seven tests leave that module. A pass proves only these tests on `windows-latest`. It does not prove the rest of the workspace on Windows, and a pull request that changes only skip-list paths does not run it. Pull requests restore the `rust-windows-tests` cache and never save it; a dispatch on `main` saves it. There is no local equivalent on Linux, and `just ci` does not run it. On a Windows machine with Node 24.21.0, run the job's two steps from Git Bash: the partial `npm --prefix web ci`, the build and `build-desktop-manifest.py`, then, for example, `cargo nextest run --manifest-path rust/Cargo.toml --locked -p pp-compat --no-default-features -E 'test(=ticket_t_2::ticket_t_2_respawn_blocked_during_verification_starts_no_child)'`.
+"On" is the default build of `-p pp-gateway -p pp-server`. `--no-tests=fail` fails a call that matches no test, so renaming the single-test call fails it. The GRE-1799 call matches `health::tests::` by prefix, so it fails only if all seven tests leave that module. A pass proves only these tests on `windows-latest`. It does not prove the rest of the workspace on Windows, and a pull request that changes only skip-list paths does not run it. Pull requests restore the `rust-windows-tests` cache and never save it; a dispatch on `main` saves it. There is no local equivalent on Linux, and `just ci` does not run it. On a Windows machine with Node 24.21.0, run the job's two steps from Git Bash: `npm --prefix web ci`, `npm --prefix web run build` and `build-desktop-manifest.py`, then, for example, `cargo nextest run --manifest-path rust/Cargo.toml --locked -p pp-gateway -E 'test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)'`.
 
 Draft pull requests skip CI jobs before runner allocation, while each job still reports a skipped check. Marking a PR ready starts CI. Converting it back to a draft cancels its older PR run.
 
@@ -78,15 +77,16 @@ For the hosted result, check that `changes` logged `desktop-linux inputs changed
 ## Web job selection
 
 `web-ci.yml` starts on every PR, pushes to `main` and `master`, merge groups,
-manual dispatch and reusable-workflow calls. Its jobs are `release-audit` and
-`ui`. There is no `web`, `web-build`, `sidecar` or Node `docker` job. The Rust
+manual dispatch and reusable-workflow calls. Its jobs are `release-audit`,
+`ci-pins`, `ui` (required until A11), and `ui-package` (non-required until A11).
+There is no `web`, `web-build`, `sidecar` or Node `docker` job. The Rust
 image is `.github/workflows/rust-image.yml`, not this file.
 
-The `changes` job runs `ci-path-filter.py ui`. The `ui` job needs that output.
+The `changes` job runs `ci-path-filter.py ui`. Both `ui` and `ui-package` need that output.
 The job fails if the selector fails, and runs the full UI checks if the diff is unknown. Draft PRs skip
 before runner allocation. The `ui` kind covers `web/apps/ui/`, `web/test/`, shared packages
 including `rust-client`, web scripts and configuration, fixtures, manifests,
-scripts (other than the non-build governance, sync and evidence scripts) and CI inputs. The job runs on Node 24.21.0:
+scripts (other than the non-build governance, sync and evidence scripts) and CI inputs. Both `ui` and `ui-package` run on Node 24.21.0:
 
 ```sh
 npm ci
@@ -96,8 +96,15 @@ npm run test --workspace @print-partner/ui
 npm run build --workspace @print-partner/ui
 ```
 
-`npm run build` for `@print-partner/ui` typechecks and runs Vite. The local
-`ui-package` step of `just ci` also runs `test:browser`.
+`npm run build` for `@print-partner/ui` typechecks and runs Vite. The hosted
+`ui-package` job installs WebKitGTK (`python3-gi`, `gir1.2-gtk-3.0`,
+`gir1.2-webkit2-4.1`, `xvfb`, `xauth`, `dbus-x11`, `libgl1-mesa-dri`) through
+`./.github/actions/linux-gui-deps`, sets `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/usr/bin/google-chrome`,
+runs `npm run typecheck -w @print-partner/rust-client`,
+`npm test -w @print-partner/rust-client` (`client.mjs --verify`), and
+`npm run lint:dead` (`knip`), then runs `typecheck`, `lint`, `test`, `build`,
+and `dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner/ui`.
+The local `ui-package` step of `just ci` runs `@print-partner/ui` `lint`, `test`, `build`, and `test:browser`.
 
 The `web` kind remains in `scripts/ci-path-filter.py` so its tests stay, and no
 job calls it. It covers non-Markdown files under `web/`, `scripts/`, `fixtures/`,
@@ -144,6 +151,19 @@ staged changes. When staged Rust files change, it runs `cargo fmt --check` on
 a copy of the staged files, so unstaged edits do not change the result.
 The hook is opt-in; CI runs the same checks either way.
 
+## Case-collision check
+
+The `case-collisions` job in `actionlint.yml` runs
+`scripts/test_check_case_collisions.py` and `scripts/check-case-collisions.py`
+on every ready PR, push to `main` and `master`, merge group, and manual dispatch.
+It scans every Git-tracked path (`git ls-files -z`) for case- and
+Unicode-normalization-insensitive path collisions, directory casing mismatches,
+file-vs-directory case collisions, and sibling JS/TS module files whose stems
+differ only by case (the `sourceFiles.ts` vs `SourceFiles.tsx` class from
+GRE-1851 / GRE-1877). `just ci` runs the same check in its `case-collisions`
+step (including under `--fast`). Run it directly with
+`python3 scripts/check-case-collisions.py`.
+
 ## TypeScript and Python formatting
 
 GRE-1070 uses pinned Prettier for TypeScript and Ruff for Python. ESLint and
@@ -182,14 +202,11 @@ It runs on every ready PR and main push. It enforces two rules from `ruff.toml`:
 - C901 rejects functions with cyclomatic complexity above 20, the same limit
   ESLint applies to TypeScript.
 
-Six existing functions in `scripts/agent-guard.py`,
-`rust/scripts/check-macos-bundle.py` and `rust/scripts/gateway-operations.py`
-are over the limit. Each carries a `# noqa: C901` on its `def` line, which
+Five existing functions in `scripts/agent-guard.py` and
+`rust/scripts/check-macos-bundle.py` are over the limit. Each carries a `# noqa: C901` on its `def` line, which
 exempts only that function. Split a function to remove its exemption; do not
 add new ones. `scripts/test_ruff_lint.py` proves an unused import, a complexity
-of 21 and a second function next to an exempt one all fail. The job also runs
-`scripts/test_operation_inventory.py`, the fixture tests for the
-[operation inventory](operation-inventory.md) script.
+of 21 and a second function next to an exempt one all fail.
 
 ```sh
 .venv/bin/python -m pip install -r requirements-dev.txt
@@ -412,6 +429,8 @@ If `sccache` is on `PATH`, or at `/opt/agent-fleet/bin/sccache`, both the full a
 | `perf-baseline-tests` | The unit tests of the Node-versus-Rust baseline harness in `scripts/perf-baseline` | None yet. A local-only line; see [Performance](performance.md). |
 | `actionlint` | `actionlint -color` | `actionlint` (required) |
 | `agent-guidance` | `test_agent_guidance.py` and `check-agent-guidance.py`: local links and anchors in every tracked Markdown page, and the guidance title and skill rules | `agent-guidance` in `actionlint.yml` |
+| `large-files` | `test_check_large_files.py` and `check-large-files.py`: tracked file size limit | `large-files` in `actionlint.yml` |
+| `case-collisions` | `test_check_case_collisions.py` and `check-case-collisions.py`: case-insensitive path, directory, and JS/TS script-stem collisions across every tracked path | `case-collisions` in `actionlint.yml` |
 | `zizmor` | `zizmor --min-severity informational --config .github/zizmor.yml .` | `zizmor` (required) |
 | `ast-grep` | `ast-grep test`, `test_ast_grep.py` and `check-ast-grep.py` against `origin/main` | `ast-grep ratchet` |
 | `boundaries` | `check-boundaries.py --self-test` and `check-domain-deps.py --self-test` | `actionlint.yml` |
@@ -419,7 +438,7 @@ If `sccache` is on `PATH`, or at `/opt/agent-fleet/bin/sccache`, both the full a
 | `fmt` | Step 4 of the OS jobs, with the Linux `--workspace` scope | `rust (linux)` (required) |
 | `rust-deps` | Scanner negative controls and `cargo machete rust`, pinned to 0.9.2 | `cargo-machete` in `rust-deps-weekly.yml` |
 | `web-assets` | Desktop web build and `rust/bundle-manifest.json` | `rust (linux)` (required) |
-| `ui-package` | `lint`, `test`, `build` and `test:browser` for `@print-partner/ui`, on Node 24.21.0. Vitest fails the step when it finds no tests. `test:browser` exits 77 for a missing browser engine, which the step reports as SKIP. | `ui` in `web-ci.yml` for lint, tests and build |
+| `ui-package` | `lint`, `test`, `build` and `test:browser` for `@print-partner/ui`, on Node 24.21.0. Vitest fails the step when it finds no tests. `test:browser` exits 77 for a missing browser engine, which the step reports as SKIP. | `ui-package` (and `ui` for lint, tests and build) in `web-ci.yml` |
 | `workaround-ratchet` | `scripts/workaround-ratchet.mjs` and its tests, which cap `TODO`, `eslint-disable` and Rust `#[allow]` markers, on Node 22.23.3. It runs after `web-assets`, which installs its parser. | None. Local only. |
 | `duplication` | jscpd negative controls and the five-area duplicated-token baseline, on Node 22.23.3 | None. Local only; there is no hosted duplication job. |
 | `clippy`, `nextest` | Clippy and nextest on the default build, with the Linux `--workspace` scope | `rust (linux)` (required) |
@@ -572,7 +591,7 @@ failure, then 77, then 0. The step declares 77 as its
 `skip_status`, so the summary shows `SKIP ui-package` and `--fail-on-skip`
 fails.
 
-The hosted `ui` job runs the package lint, tests and build on Node 24.21.0, and `npm test -w @print-partner/rust-client`. The local `ui-package` step also runs the browser suite. The root `npm test` and `npm run build` scripts still list the old workspaces by name, so they do not run this package. Pull-request CI does not run those root scripts.
+The hosted `ui` job (required until A11) runs the package lint, tests and build on Node 24.21.0, and `npm test -w @print-partner/rust-client`. The hosted `ui-package` job (non-required until A11) runs on Node 24.21.0 with Chromium (`/usr/bin/google-chrome` via `PLAYWRIGHT_CHROMIUM_EXECUTABLE`) and WebKitGTK (installed via `./.github/actions/linux-gui-deps`), runs `npm run typecheck -w @print-partner/rust-client`, `npm test -w @print-partner/rust-client` (`--verify`), and `npm run lint:dead` (`knip`), and runs `@print-partner/ui` `typecheck`, `lint`, `test`, `build`, and `test:browser` under `dbus-run-session -- xvfb-run`; an exit 77 from `test:browser` fails the hosted job rather than skipping. The root `npm test` and `npm run build` scripts still list the old workspaces by name, so they do not run this package. Pull-request CI does not run those root scripts.
 
 The desktop does not ship `apps/ui`, so `rust/bundle-manifest.json` does not
 measure it. You can run these commands after building the manifest; Vitest's
@@ -608,7 +627,7 @@ cargo nextest run --manifest-path rust/Cargo.toml --locked --workspace --no-fail
 
 - `rust/bundle-manifest.json`. Git ignores it, so a fresh worktree has none, and the `pp-compat` build script stops the build with `Generate the measured desktop manifest before building Rust`. Run the three commands above, or `just ci --only web-assets`. `PP_DESKTOP_RELEASE_MANIFEST` can name a manifest in another place.
 - `web/node_modules`, from `npm --prefix web ci`. Tests that start Node with `--import tsx` from the `web` directory, such as `pp-storage`'s `advisory_lock`, fail with `ERR_MODULE_NOT_FOUND` without it.
-- `PP_TEST_NODE`, set to the Node that the manifest measured: `export PP_TEST_NODE="$(node -p process.execPath)"`, matching `--node` above and `just ci --only web-assets` (for a custom `PP_DESKTOP_RELEASE_MANIFEST`, point to the Node that manifest measured). Without it, workspace-manifest tests such as `pp-core`'s `runtime_m0` and `incompatible_storage` fall back to `/usr/bin/node`, and release verification fails with `Release artifact missing` if that file cannot be opened or `Node executable content mismatch` if it differs from the measured Node.
+- `PP_TEST_NODE`, set to the Node that the manifest measured: `export PP_TEST_NODE="$(node -p process.execPath)"`, matching `--node` above and `just ci --only web-assets` (for a custom `PP_DESKTOP_RELEASE_MANIFEST`, point to the Node that manifest measured). Without it, workspace-manifest tests such as `pp-core`'s `runtime_m0` fall back to `/usr/bin/node`, and release verification fails with `Release artifact missing` if that file cannot be opened or `Node executable content mismatch` if it differs from the measured Node.
 
 A plain workspace command compiles `desktop_rebuild` for the image crates. `--features desktop_rebuild` still turns that feature on for `pp-desktop` and `pp-drivers`. Those two stay off by default. `--no-default-features` builds the old path. Hosted CI runs the plain command only. Doctests are not a CI step. `just ci` still runs the Clippy limits scan, which builds both feature modes, on Linux.
 
@@ -636,7 +655,7 @@ These failures are common:
 
 `rust/.config/nextest.toml` sets both rules below in the `default` profile, which CI and `just ci` use.
 
-Tests that start real Node children run in the `process-heavy` test group, and at most two of them run at once. The group holds every `pp-core` `runtime_m0` test, the `gateway_mount` binary in `pp-core` and the `server_binary_routes` binary in `pp-server` (both formerly `slice0_mount`), `pp-server`'s `stop_signal` test and the `pp-compat` `ticket_t_2::` supervisor tests. On a busy runner, four of these at once timed out (GRE-956). Other tests keep running on the remaining threads. To see which tests a build puts in the group, run `cargo nextest show-config test-groups --manifest-path rust/Cargo.toml`.
+Tests that start real Node children run in the `process-heavy` test group, and at most two of them run at once. The group holds every `pp-core` `runtime_m0` test, the `gateway_mount` binary in `pp-core` and the `server_binary_routes` binary in `pp-server` (both formerly `slice0_mount`), and `pp-server`'s `stop_signal` and `bootstrap_url` tests. On a busy runner, four of these at once timed out (GRE-956). Other tests keep running on the remaining threads. To see which tests a build puts in the group, run `cargo nextest show-config test-groups --manifest-path rust/Cargo.toml`.
 
 A test that fails at random goes on the flaky list, the override with `retries = 1`. The rules:
 
@@ -686,7 +705,7 @@ Do not scatter `#[cfg(...)]` on statements or `if cfg!(...)` checks through shar
 
 ## Windows coverage
 
-`rust (windows)` builds the workspace and runs no tests. `rust (windows tests)` runs only the tests named in [Windows tests on pull requests](#windows-tests-on-pull-requests). See [Windows test portability](#windows-test-portability) for what the pp-storage port (GRE-1154) changed. On Windows, `pp-compat` opens log entries through `pp-os` (GRE-1185) and runs its supervision tests against the Job Object and the private named pipe (GRE-1186); each Unix-only process-group, signal or parent-death test names its Windows counterpart in a comment. Its `ticket_t_2::` supervisor tests run on Windows with Node fixtures (GRE-1194). A clean leader exit waits up to 500 ms for the job to empty before the reap (see the pp-compat README). The HealthFixture tests stay Unix-only under GRE-1203. So do the paused-time tests whose pipe stdio or Unix health listener blocks Tokio's auto-advance. The other paused-time tests run on Windows. The respawn-during-verification test is no longer Unix-only (GRE-1204). `rust (windows tests)` runs it with the feature off and on (GRE-1795). `pp-core` reads and publishes its state files through `pp-os` handles (GRE-1188) and runs its runtime tests against the real Node child on Windows. On Windows its tests use `TerminateProcess` for SIGKILL, `NtSuspendProcess` and `NtResumeProcess` for SIGSTOP and SIGCONT, a junction where Unix uses a FIFO, an `icacls` deny where Unix uses mode 000, and a ToolHelp process snapshot where Unix reads `/proc` or `ps`. A runtime test whose restart fails prints the redacted recent logs. Each test that stays Unix-only names its Windows counterpart in a comment. `pp-gateway`'s tests reach a stand-in Node child through `pp_compat::Endpoint::fake`, which is a Unix socket on Unix and the core-owned named pipe on Windows; on Windows they plant symbolic links with `symlink_file`, the receipt test plants no socket or FIFO because Windows directories cannot hold them, and the 0600 mode checks stay Unix-only. `pp-server` stops on Ctrl+C, Ctrl+Break, a console close, logoff or system shutdown on Windows, where Unix uses SIGINT and SIGTERM (GRE-655); `tests/stop_signal.rs` sends Ctrl+Break on Windows and SIGTERM on Unix. The gateway serves each connection through `pp_net::http1::serve`, which reads and discards unread request bytes for up to two seconds before it closes, so a Windows client receives the early 413 for an over-limit body instead of a reset (GRE-1264). `pp-gateway`'s `slice0_mount_over_limit_body_gets_the_413_over_a_real_socket` sends a 32 MiB body to the real gateway, and `pp-api`'s `auth_admission_parity` compiles `rust/crates/pp-net/src/http1.rs` into its harness and serves its router through it. `pp-desktop` builds the Tauri shell on Windows (GRE-656): dialogs come from rfd, links and folders open through `rundll32 url.dll,FileProtocolHandler`, Ctrl+C, Ctrl+Break and a console close stop it, and single-instance focus uses a private named pipe (see the pp-desktop README). The Windows job builds and tests `pp-os`, including
+`rust (windows)` builds the workspace and runs no tests. `rust (windows tests)` runs only the tests named in [Windows tests on pull requests](#windows-tests-on-pull-requests). See [Windows test portability](#windows-test-portability) for what the pp-storage port (GRE-1154) changed. On Windows, `pp-compat` opens log entries through `pp-os` (GRE-1185) and runs its supervision tests against the Job Object and the private named pipe (GRE-1186); each Unix-only process-group, signal or parent-death test names its Windows counterpart in a comment. Its `ticket_t_2::` supervisor tests run on Windows with Node fixtures (GRE-1194). A clean leader exit waits up to 500 ms for the job to empty before the reap (see the pp-compat README). The HealthFixture tests stay Unix-only under GRE-1203. So do the paused-time tests whose pipe stdio or Unix health listener blocks Tokio's auto-advance. The other paused-time tests run on Windows. The respawn-during-verification test is no longer Unix-only (GRE-1204). `pp-core` reads and publishes its state files through `pp-os` handles (GRE-1188) and runs its runtime tests against the real Node child on Windows. On Windows its tests use `TerminateProcess` for SIGKILL, `NtSuspendProcess` and `NtResumeProcess` for SIGSTOP and SIGCONT, a junction where Unix uses a FIFO, an `icacls` deny where Unix uses mode 000, and a ToolHelp process snapshot where Unix reads `/proc` or `ps`. A runtime test whose restart fails prints the redacted recent logs. Each test that stays Unix-only names its Windows counterpart in a comment. `pp-gateway`'s tests reach a stand-in Node child through `pp_compat::Endpoint::fake`, which is a Unix socket on Unix and the core-owned named pipe on Windows; on Windows they plant symbolic links with `symlink_file`, the receipt test plants no socket or FIFO because Windows directories cannot hold them, and the 0600 mode checks stay Unix-only. `pp-server` stops on Ctrl+C, Ctrl+Break, a console close, logoff or system shutdown on Windows, where Unix uses SIGINT and SIGTERM (GRE-655); `tests/stop_signal.rs` sends Ctrl+Break on Windows and SIGTERM on Unix. The gateway serves each connection through `pp_net::http1::serve`, which reads and discards unread request bytes for up to two seconds before it closes, so a Windows client receives the early 413 for an over-limit body instead of a reset (GRE-1264). `pp-gateway`'s `slice0_mount_over_limit_body_gets_the_413_over_a_real_socket` sends a 32 MiB body to the real gateway, and `pp-api`'s `auth_admission_parity` compiles `rust/crates/pp-net/src/http1.rs` into its harness and serves its router through it. `pp-desktop` builds the Tauri shell on Windows (GRE-656): dialogs come from rfd, links and folders open through `rundll32 url.dll,FileProtocolHandler`, Ctrl+C, Ctrl+Break and a console close stop it, and single-instance focus uses a private named pipe (see the pp-desktop README). The Windows job builds and tests `pp-os`, including
 renaming and removing a directory while a `Dir` handle on it is open, entry
 operations through a handle after its directory was renamed, and Windows-only
 tests for symbolic links, junctions, directory locks, write-through renames,
@@ -851,7 +870,7 @@ determine whether a disappeared queue entry merged; the canceller uses PR state.
 `pages.yml` keeps `cancel-in-progress: false`, because cancelling a Pages deploy
 can leave the site half-published, and `release.yml` runs only on tags.
 
-The `ui` job times out at 20 minutes. Each Linux part times out at 45 minutes, and the `rust (linux)` aggregate times out at 5. `rust image` times out at 45 minutes and `rust image (arm64)` at 60. The nightly build times out at 90 minutes.
+The `ui` job times out at 20 minutes, and `ui-package` times out at 15 minutes. Each Linux part times out at 45 minutes, and the `rust (linux)` aggregate times out at 5. `rust image` times out at 45 minutes and `rust image (arm64)` at 60. The nightly build times out at 90 minutes.
 
 ## Daily loop
 
@@ -881,7 +900,7 @@ GitHub's merge queue is available because the repository belongs to the Print-Pa
 | `release-audit` | `web-ci.yml` | Audits public release inputs on the combined commit. |
 | `rust image` | `rust-image.yml` | Builds the amd64 Rust-only image and smoke-tests sign-in and the replacement UI. |
 
-`rust image (arm64)` also runs in the queue and reports separately as an advisory check. Use the labelled [Daily loop](#daily-loop) run for changes that cross the cutover workflow.
+`ui-package` (`web-ci.yml`, non-required until A11) and `rust image (arm64)` also run in the queue and report separately as advisory checks. Use the labelled [Daily loop](#daily-loop) run for changes that cross the cutover workflow.
 
 GRE-1466 (2026-11-12) kept merge groups to fmt and clippy because two measured groups took 47 and 49 minutes. GRE-1649 puts nextest back on the merge group. GRE-1664 splits that hosted nextest into four hash partitions so a warm pull request finishes in under 20 minutes. The commands are still one default-feature pass.
 

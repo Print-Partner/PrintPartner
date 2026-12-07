@@ -347,3 +347,159 @@ fn gre_1347_a_regular_file_at_the_work_directory_is_refused_and_kept() {
     std::fs::remove_file(work_path(&root)).unwrap();
     open(&root).unwrap().shutdown().unwrap();
 }
+
+/// Replacing `.pp-restore` with a symlink immediately before archive
+/// `integrity_check`, schema preflight working-copy open, or preflight
+/// `available_space` touches nothing at the symlink target and keeps live data
+/// intact.
+#[test]
+fn gre_1802_staging_after_swap_at_integrity_preflight_and_available_space_touches_nothing_outside()
+{
+    #[derive(Clone, Copy)]
+    enum Hook {
+        IntegrityOpen,
+        PreflightOpen,
+        AvailableSpace,
+    }
+
+    for hook in [
+        Hook::IntegrityOpen,
+        Hook::PreflightOpen,
+        Hook::AvailableSpace,
+    ] {
+        let fixture = backed_up();
+        let live = state(&fixture.root);
+        let (outside, before) = decoy("1802");
+
+        let data = fixture.root.clone();
+        let target = outside.path().to_owned();
+        let armed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let armed_in_hook = std::sync::Arc::clone(&armed);
+        let swap = move |_path: &Path| {
+            std::fs::rename(data.join(WORK_DIR), data.join(MOVED)).unwrap();
+            std::os::unix::fs::symlink(&target, data.join(WORK_DIR)).unwrap();
+            armed_in_hook.store(true, std::sync::atomic::Ordering::SeqCst);
+        };
+
+        let prefix = work_path(&fixture.root);
+        match hook {
+            Hook::IntegrityOpen => crate::archive::set_before_integrity_open(&prefix, swap),
+            Hook::PreflightOpen => crate::schema::set_before_preflight_open(&prefix, swap),
+            Hook::AvailableSpace => {
+                crate::schema::working_copy::set_before_available_space(&prefix, swap);
+            }
+        }
+
+        let staged = stage(&fixture.client, &fixture.backup);
+        assert!(
+            armed.load(std::sync::atomic::Ordering::SeqCst),
+            "hook fired during staging"
+        );
+        assert_eq!(
+            pp_testkit::snapshot(outside.path()).unwrap(),
+            before,
+            "nothing at the symlink target is read into or modified"
+        );
+        assert_eq!(state(&fixture.root), live);
+        assert!(
+            fixture
+                .root
+                .join(WORK_DIR)
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "swap stays in place until recovered by test"
+        );
+
+        // No `.pp-preflight-*` working folder or upload file leaked in the moved
+        // work directory.
+        let mut moved_entries: Vec<String> = std::fs::read_dir(fixture.root.join(MOVED))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        moved_entries.sort();
+        match (hook, &staged) {
+            (Hook::IntegrityOpen | Hook::AvailableSpace, Err(error)) => {
+                assert!(
+                    matches!(
+                        refusal(error),
+                        Some(Refusal::UnsupportedSchema(detail))
+                            if detail.contains("no longer names the directory")
+                    ),
+                    "expected same_directory refusal after swap, got {error:#}"
+                );
+                assert!(
+                    moved_entries.is_empty(),
+                    "failed preflight/stage cleans up all entries: {moved_entries:?}"
+                );
+            }
+            (Hook::PreflightOpen, Ok(info)) => {
+                assert_eq!(
+                    moved_entries,
+                    [format!("{STAGED_PREFIX}{}", info.restore_id)]
+                );
+            }
+            (_, other) => panic!("unexpected stage outcome for hook: {other:?}"),
+        }
+
+        undo_swap(&fixture.root);
+        // Clean up any completed stage before verifying normal staging and
+        // reopening still work cleanly.
+        if let Ok(info) = staged {
+            std::fs::remove_dir_all(
+                work_path(&fixture.root).join(format!("{STAGED_PREFIX}{}", info.restore_id)),
+            )
+            .unwrap();
+        }
+        assert!(work_entries(&fixture.root).is_empty());
+        let next = stage(&fixture.client, &fixture.backup).unwrap();
+        assert!(is_id(&next.restore_id));
+        fixture.owner.shutdown().unwrap();
+    }
+}
+
+/// A symlink at `.pp-restore` yields typed `Refusal::WorkDirInvalid` from
+/// upload/stage APIs and is refused and kept on startup without touching the
+/// target directory.
+#[test]
+fn gre_1802_symlink_at_work_dir_returns_typed_work_dir_invalid_and_keeps_link() {
+    let (_installation, root) = installation();
+    let owner = open(&root).unwrap();
+    let live = state(&root);
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), work_path(&root)).unwrap();
+
+    let client = owner.installation().unwrap();
+    let error = match client.begin_upload(4) {
+        Ok(_) => panic!("begin_upload should refuse a symlinked work directory"),
+        Err(error) => error,
+    };
+    refused_link(&error, outside.path());
+    assert!(
+        matches!(refusal(&error), Some(Refusal::WorkDirInvalid(_))),
+        "expected Refusal::WorkDirInvalid, got {error:#}"
+    );
+    owner.shutdown().unwrap();
+
+    let open_error = match open(&root) {
+        Ok(_) => panic!("open should refuse a symlinked work directory"),
+        Err(error) => error,
+    };
+    refused_link(&open_error, outside.path());
+    assert!(
+        open_error.to_string().contains("move it aside to open"),
+        "{open_error:#}"
+    );
+    assert!(
+        work_path(&root)
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(state(&root), live);
+
+    std::fs::remove_file(work_path(&root)).unwrap();
+    open(&root).unwrap().shutdown().unwrap();
+}

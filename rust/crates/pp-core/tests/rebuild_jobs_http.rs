@@ -33,7 +33,7 @@ mod with_feature {
     }
 
     fn open() -> (WriterOwner, std::path::PathBuf) {
-        let directory = tempfile::tempdir().unwrap().keep();
+        let directory = pp_testkit::private_temp_dir(None).unwrap().keep();
         (
             WriterOwner::open(&directory, Limits::default()).unwrap().0,
             directory,
@@ -110,7 +110,7 @@ mod with_feature {
                 Some(Duration::from_secs(600)),
             )
             .unwrap(),
-            providers: ProviderClient::new(None, None).unwrap(),
+            providers: ProviderClient::disabled(),
             mail: ResetMailer::disabled(),
         }
     }

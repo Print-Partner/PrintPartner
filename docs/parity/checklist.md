@@ -12,7 +12,7 @@ in production. For order, see [Pick a ticket](../development/contributing.md#pic
 
 ## HTTP
 
-Compare the [Node compatibility catalog](../../rust/crates/pp-gateway/operations.json)
+Compare the retired Node compatibility catalog (`rust/crates/pp-gateway/operations.json`, derived from the [Node route inventory](../../fixtures/http/routes-inventory.json))
 with the [Rust client route catalog](../../rust/crates/pp-api/src/client_contract.rs)
 and the [Rust-only router composition](../../rust/crates/pp-core/src/rebuild_api.rs).
 The Rust client catalog covers calls made by the replacement UI, not all Rust
@@ -24,7 +24,7 @@ leaving versions intact) gives 19 exact matches for its 66 routes among the
 | --- | --- | --- |
 | **Present** | Rust-only mode registers Build, Plan, Checkoff, and Library operations. For example, both catalogs list `GET /api/v2/plans/{id}`; Rust also has its own backup/restore routes under `/api/v2/installation`. The [registration test](../../rust/crates/pp-core/src/rebuild_api.rs) checks the client catalog against the composed routers. | [Daily-loop contract](../product/daily-loop.md#steps), [GRE-1371](https://linear.app/greetz/issue/GRE-1371) and [GRE-1161](https://linear.app/greetz/issue/GRE-1161) for backup/restore |
 | **Missing** | Node has a webhook management surface, including `GET /api/v1/webhooks`; the Rust-only router has no webhook management route. | [Owner re-scope](../architecture.md#current-state-and-transition) defers webhooks |
-| **Superseded** | Moving all 781 compatibility routes one by one is not the delivery plan. The [operation inventory](operation-inventory.md) still reports zero migrated routes from its ownership inputs; that does not count the separate Rust-only router. | [Whole-runtime cutover](../adr/0010-whole-runtime-cutover.md) |
+| **Superseded** | Moving all 781 compatibility routes one by one is not the delivery plan. The pre-cutover compatibility operation inventory (retired under `GRE-1115`) reported zero migrated routes from its ownership inputs; that did not count the separate Rust-only router. | [Whole-runtime cutover](../adr/0010-whole-runtime-cutover.md) |
 | **Unverified** | The catalog comparison does not resolve the remaining Node routes one by one, establish equivalent request/response behavior, or prove a cutover on owner data. A zero-proxy count covers only the recorded journey in the inventory. | [Whole-runtime cutover](../adr/0010-whole-runtime-cutover.md) |
 
 ## MCP
@@ -32,7 +32,7 @@ leaving versions intact) gives 19 exact matches for its 66 routes among the
 The Node [tool specs](../../web/apps/server/src/assistant/tool-specs.ts) and
 [`tools/list` handler](../../web/apps/server/src/mcp/product-mcp.ts) expose
 83 product tools (excluding six `ui_*` tools) plus three session tools.
-The [Node golden](../../web/apps/server/fixtures/mcp/tools-inventory.json)
+The [Node golden](../../fixtures/mcp/tools-inventory.json)
 and [Rust catalog](../../rust/crates/pp-services/src/mcp_domain/catalog.json)
 have the same 86 names and input schemas. Both catalogs include the two Farm
 tools; both runtimes gate their listing on Farm access. `plan_build` is a
@@ -66,7 +66,7 @@ Compare the Node [sign-in routes](../../web/apps/web/src/App.tsx) and
 Compare the [Node SQLite version](../../web/apps/server/src/db/schema.ts),
 the [Rust schema versions](../../rust/crates/pp-storage/src/schema.rs), and
 the [Node import inventory](../../rust/crates/pp-storage/src/import/inventory.rs).
-For the historical `live_formats` fields, see the [report and its limits](../development/operation-inventory.md).
+For the historical `live_formats` fields and reviewed operation resource sets, see [Reviewed operation resource sets](../history/reviewed-operation-resources.md).
 
 | Status | Evidence | Decision or ticket |
 | --- | --- | --- |

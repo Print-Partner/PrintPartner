@@ -199,11 +199,7 @@ async fn catalog(
 }
 
 pub(crate) fn catalog_body() -> Option<Value> {
-    let mut body: Value = serde_json::from_str(include_str!(
-        // ast-grep-ignore: no-writer-family-literal -- Bundled catalog is read-only.
-        "../../../../web/apps/server/src/data/ambrosia_fallback.json"
-    ))
-    .ok()?;
+    let mut body: Value = serde_json::from_str(pp_storage::BUNDLED_FILAMENT_CATALOG_JSON).ok()?;
     for color in body["colors"].as_array_mut()? {
         let name = color["display_name"].as_str().unwrap_or("");
         let line = color["product_line"].as_str().unwrap_or("");

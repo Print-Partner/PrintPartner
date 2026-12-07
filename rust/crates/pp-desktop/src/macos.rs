@@ -37,3 +37,13 @@ pub fn sponsor_opener() -> Option<Command> {
 pub fn reopen_requested(event: &tauri::RunEvent) -> bool {
     matches!(event, tauri::RunEvent::Reopen { .. })
 }
+
+/// Non-Linux platforms do not use WebKitGTK.
+///
+/// # Safety
+/// Call only during single-threaded process startup.
+pub unsafe fn configure_webview_env(
+    _rebuild: pp_core::DesktopRebuild,
+) -> crate::webkitgtk_env::WebKitGtkEnvOutcome {
+    crate::webkitgtk_env::WebKitGtkEnvOutcome::SkippedNonLinux
+}

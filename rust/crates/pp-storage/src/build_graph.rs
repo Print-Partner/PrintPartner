@@ -8,6 +8,7 @@ mod experiments;
 pub mod history;
 pub(crate) const SCHEMA_STEP: u64 = 48;
 pub use experiments::{ExperimentBuild, ExperimentCopy};
+pub(crate) use experiments::{PROMOTION_STEP, install_promotion};
 pub mod create_with_brief;
 pub use create_with_brief::{
     CreateBuildError, CreateUrl, CreateUrlKind, CreatedBuild, InvalidNewBuild, NewBuild,
@@ -36,6 +37,7 @@ pub use kit_import::{
 mod decisions;
 pub mod mcp;
 pub use decisions::DecisionOutcome;
+pub use mcp::McpError;
 pub(crate) mod projection;
 use crate::{Envelope, Shared, WriterOwner, auth, read_model};
 use anyhow::{Result, anyhow, ensure};
@@ -88,7 +90,6 @@ crate::impl_debug_error!(Failure);
 
 #[derive(Clone)]
 pub enum BuildCommand {
-    Mcp(mcp::Request),
     Manifest(ManifestOptionsCommand),
     Variants(VariantCommand),
     /// Node's GET or PATCH /plans/{id}/features; read-only without a patch.
@@ -112,6 +113,11 @@ pub enum BuildCommand {
     Duplicate {
         build: PositiveId,
         name: BuildName,
+    },
+    Promote {
+        build: PositiveId,
+        order_number: Option<String>,
+        expected_parent_version: Option<i64>,
     },
     Touch {
         build: PositiveId,
@@ -155,7 +161,6 @@ pub enum BuildCommand {
 }
 #[derive(Debug)]
 pub enum BuildOutcome {
-    Mcp(serde_json::Value),
     Manifest(ManifestOptionsOutcome),
     Variants(VariantOutcome),
     PlanFeatures(crate::features::PlanFeatureOutcome),
@@ -178,6 +183,20 @@ pub enum BuildOutcome {
         profile: Box<ProfileSummary>,
     },
     Duplicated(ExperimentCopy),
+    Promoted {
+        profile: Box<ProfileSummary>,
+        parent: Box<ProfileSummary>,
+    },
+    NotAnExperiment,
+    AlreadyPromoted,
+    BuildArchived,
+    ParentAlreadyArchived,
+    StaleParentAuthority,
+    OrderInvalid,
+    OrderConflict {
+        order_number: String,
+        builds: Vec<crate::order_authority::OrderHolder>,
+    },
     ExperimentInputsChanged,
     HasExperiments {
         builds: Vec<ExperimentBuild>,
@@ -293,9 +312,6 @@ impl BuildGraphClient {
         cancelled: Arc<AtomicBool>,
         wait: Duration,
     ) -> Result<BuildOutcome> {
-        if let BuildCommand::Mcp(request) = command {
-            return self.execute_mcp(credential, request, cancelled, wait);
-        }
         if let BuildCommand::Variants(command) = command {
             return self.execute_variants(credential, command, cancelled, wait);
         }
@@ -581,9 +597,6 @@ pub(crate) fn mutation(
 ) -> Result<BuildOutcome> {
     let mut budget = read_model::graph::Budget::default();
     match command {
-        BuildCommand::Mcp(request) => {
-            mcp::execute(tx, tenant, request, repos, cancelled).map(BuildOutcome::Mcp)
-        }
         BuildCommand::Create { name, base_source } => {
             let duplicate: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM build_profiles WHERE tenant_id=?1 AND name=?2)",
@@ -627,6 +640,18 @@ pub(crate) fn mutation(
             })
         }
         BuildCommand::Duplicate { build, name } => experiments::duplicate(tx, tenant, *build, name),
+        BuildCommand::Promote {
+            build,
+            order_number,
+            expected_parent_version,
+        } => experiments::promote(
+            tx,
+            tenant,
+            *build,
+            order_number.as_deref(),
+            *expected_parent_version,
+            repos,
+        ),
         BuildCommand::Touch { build } => {
             let build = build.get() as i64;
             let now = auth::catalog_timestamp();
@@ -827,7 +852,6 @@ fn read(
     cancelled: &AtomicBool,
 ) -> Result<BuildOutcome> {
     match command {
-        BuildCommand::Mcp(_) => mutation(tx, tenant, command, repos, cancelled),
         BuildCommand::Manifest(command) => Ok(BuildOutcome::Manifest(manifest_options::read(
             tx, tenant, command,
         )?)),
@@ -898,8 +922,7 @@ pub(super) fn execute(
     let read_only = matches!(
         command.command,
         BuildCommand::List | BuildCommand::Read { .. } | BuildCommand::ListLayers { .. }
-    ) || matches!(&command.command, BuildCommand::Mcp(request) if !request.apply)
-        || matches!(&command.command, BuildCommand::Manifest(command) if command.is_read())
+    ) || matches!(&command.command, BuildCommand::Manifest(command) if command.is_read())
         || matches!(&command.command, BuildCommand::PlanFeatures(request) if request.patch.is_none());
     let tx = if read_only {
         connection.transaction()?
@@ -989,6 +1012,11 @@ mod tests {
                 layer: build,
             },
             BuildCommand::Delete { build },
+            BuildCommand::Promote {
+                build,
+                order_number: None,
+                expected_parent_version: None,
+            },
         ] {
             let error = execute(
                 &mut connection,

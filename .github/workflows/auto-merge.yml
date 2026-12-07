@@ -1,0 +1,36 @@
+name: Auto-merge
+# Enables GitHub auto-merge on ready pull requests the maintainer account opens from this
+# repository. The main ruleset still decides when the PR lands: required checks and
+# resolved review threads. See docs/development/ci-controls.md.
+
+on:
+  # No checkout: the job only calls gh with the PR number and head SHA; forks get no secrets.
+  pull_request:
+    types: [opened, reopened, ready_for_review, converted_to_draft]
+
+permissions: {}
+
+concurrency:
+  group: auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  enable:
+    if: >-
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+      && (github.event.pull_request.user.login == 'poitee'
+      && github.event.pull_request.base.ref == github.event.repository.default_branch
+      && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Enable auto-merge
+        env:
+          # Not GITHUB_TOKEN: a merge it enables starts no push runs on main.
+          GH_TOKEN: ${{ secrets.PP_AUTOMERGE_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "PP_AUTOMERGE_TOKEN secret not set; skipping"; exit 0; fi
+          gh pr merge "$PR_NUMBER" --auto --squash --match-head-commit "$HEAD_SHA"

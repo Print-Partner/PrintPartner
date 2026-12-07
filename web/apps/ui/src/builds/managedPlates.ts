@@ -1,6 +1,21 @@
 import { z } from "zod";
-import { CoreError, fetchCore } from "../core/client";
+import { CoreError, fetchCore, RedirectedRead } from "../core/client";
 import { ContractError, RequestContractError } from "../core/rust";
+
+const managedPlateUnitSchema = z.object({
+  token: z.string(),
+  object_name: z.string().optional(),
+  filename: z.string().optional(),
+  x_um: z.number().int().nonnegative().optional(),
+  y_um: z.number().int().nonnegative().optional(),
+  width_um: z.number().int().positive().optional(),
+  depth_um: z.number().int().positive().optional(),
+  height_um: z.number().int().positive().optional(),
+  filament_hex: z.string().optional(),
+  placement: z.string().optional(),
+  pinned: z.boolean().optional(),
+  completed: z.boolean().optional(),
+});
 
 const managedPlateSchema = z.object({
   plate_id: z.string().min(1),
@@ -9,8 +24,12 @@ const managedPlateSchema = z.object({
     id: z.string(),
     name: z.string(),
     model: z.string(),
+    bed_width_um: z.number().int().positive().optional(),
+    bed_depth_um: z.number().int().positive().optional(),
+    bed_height_um: z.number().int().positive().optional(),
+    margin_um: z.number().int().nonnegative().optional(),
   }),
-  units: z.array(z.object({ token: z.string() })),
+  units: z.array(managedPlateUnitSchema),
 });
 
 const plateWorkspaceSchema = z.discriminatedUnion("kind", [
@@ -52,10 +71,11 @@ const slicerDeliverySchema = z.object({
   already_delivered: z.boolean(),
 });
 
+export type ManagedPlateUnit = z.output<typeof managedPlateUnitSchema>;
 export type ManagedPlate = z.output<typeof managedPlateSchema>;
-export type ManagedPlateWorkspace = z.output<typeof plateWorkspaceSchema>;
+type ManagedPlateWorkspace = z.output<typeof plateWorkspaceSchema>;
 export type ReadyPlateWorkspace = Extract<ManagedPlateWorkspace, { kind: "ready" }>;
-export type SlicerInstance = z.output<typeof slicerInstanceSchema>;
+type SlicerInstance = z.output<typeof slicerInstanceSchema>;
 export type SlicerPicker = z.output<typeof slicerPickerSchema>;
 export type SlicerHandoffRequest = z.input<typeof slicerHandoffRequestSchema>;
 export type SlicerDelivery = z.output<typeof slicerDeliverySchema>;
@@ -63,6 +83,7 @@ export type SlicerDelivery = z.output<typeof slicerDeliverySchema>;
 const NO_RETRY_STATUSES = new Set([401, 403, 404]);
 
 function shouldRetryCoreRead(failures: number, error: Error): boolean {
+  if (error instanceof RedirectedRead) return false;
   if (error instanceof ContractError) return false;
   if (error instanceof CoreError && NO_RETRY_STATUSES.has(error.status)) return false;
   return failures < 3;
@@ -83,7 +104,11 @@ async function readCheckedJson<T>(
   schema: z.ZodType<T>,
   signal?: AbortSignal,
 ): Promise<T> {
-  const response = await fetchCore(path, { headers: { accept: "application/json" }, signal });
+  const response = await fetchCore(
+    path,
+    { headers: { accept: "application/json" }, signal },
+    { rejectRedirect: true },
+  );
   return parseCoreJson(path, response, schema);
 }
 

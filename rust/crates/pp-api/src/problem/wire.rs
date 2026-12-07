@@ -219,6 +219,8 @@ problem_codes! {
     KitRecipeTooManyLayers = "kit_recipe_too_many_layers";
     KitRecipeUnavailable = "kit_recipe_unavailable";
     KitRecipeUnreadable = "kit_recipe_unreadable";
+    // Diagnostics and feature toggles (`/metrics`).
+    FeatureTogglesInvalid = "FEATURE_TOGGLES_INVALID";
 }
 
 impl ProblemType {

@@ -167,7 +167,7 @@ fn resolve_preset_id_and_base_ref_match_node_rules() {
 fn applies_base_tag_and_branch_idempotently_preserving_kit_fields() {
     let f = Fixture::open();
     f.catalog(include_str!(
-        "../../../../../../web/apps/server/src/test-fixtures/kit-workspace/kit-catalog.yaml"
+        "../../../tests/fixtures/kit-workspace/kit-catalog.yaml"
     ));
     for (id, name) in [
         (1, "Example-Printer"),

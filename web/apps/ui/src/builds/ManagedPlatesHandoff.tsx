@@ -23,6 +23,7 @@ import {
   type SlicerDelivery,
   type SlicerPicker,
 } from "./managedPlates";
+import { PlatePreview } from "./PlatePreview";
 
 const SLICER_REFRESH_CODES = new Set([
   "slicer_default_unavailable",
@@ -153,9 +154,7 @@ function SlicerPickerArea({
   }
   if (!selection || selection.kind === "empty") {
     return (
-      <p className="pp-muted">
-        No local slicers are configured. Download managed 3MF still works.
-      </p>
+      <p className="pp-muted">No local slicers are configured. Download managed 3MF still works.</p>
     );
   }
   if (selection.kind === "none-available") {
@@ -236,26 +235,31 @@ function PlateRow({
 }) {
   return (
     <li className="pp-managed-plate-row">
-      <div className="pp-managed-plate-info">
-        <strong>
-          Plate <span className="num">{plate.ordinal}</span>
-        </strong>{" "}
-        <span>{plate.printer.name}</span>{" "}
-        <span className="pp-muted">
-          ({plate.printer.model},{" "}
-          <span className="num">{countLabel(plate.units.length, "unit", "units")}</span>)
-        </span>
+      <div className="pp-managed-plate-header">
+        <div className="pp-managed-plate-info">
+          <strong>
+            Plate <span className="num">{plate.ordinal}</span>
+          </strong>{" "}
+          <span>{plate.printer.name}</span>{" "}
+          <span className="pp-muted">
+            ({plate.printer.model},{" "}
+            <span className="num">{countLabel(plate.units.length, "unit", "units")}</span>)
+          </span>
+        </div>
+        {showHandoff && (
+          <ActionButton
+            label={
+              sendingThis
+                ? `Sending Plate ${plate.ordinal}…`
+                : `Send Plate ${plate.ordinal} to slicer`
+            }
+            busy={anyBusy}
+            blockedReason={handoffReason}
+            onPress={() => onHandoff(plate.ordinal)}
+          />
+        )}
       </div>
-      {showHandoff && (
-        <ActionButton
-          label={
-            sendingThis ? `Sending Plate ${plate.ordinal}…` : `Send Plate ${plate.ordinal} to slicer`
-          }
-          busy={anyBusy}
-          blockedReason={handoffReason}
-          onPress={() => onHandoff(plate.ordinal)}
-        />
-      )}
+      <PlatePreview plate={plate} />
     </li>
   );
 }
@@ -370,9 +374,7 @@ function ManagedPlatesReady({
   const downloadReason = readyDownloadReason(offline, unplacedCount);
   const anyBusy = download.isPending || handoff.isPending;
   const showHandoff =
-    pickerQuery.isPending ||
-    selection?.kind === "ready" ||
-    selection?.kind === "none-available";
+    pickerQuery.isPending || selection?.kind === "ready" || selection?.kind === "none-available";
   const handoffReason = handoffDisabledReason({
     offline,
     unplacedCount,
@@ -493,9 +495,7 @@ export function ManagedPlatesHandoff({ build }: { build: number }) {
   } else if (platesQuery.data.kind === "empty_plan") {
     body = <p className="pp-muted">Accept a Plan with included Parts to prepare managed Plates.</p>;
   } else if (platesQuery.data.kind === "setup") {
-    body = (
-      <p className="pp-muted">No managed Plates have been saved for the accepted Plan yet.</p>
-    );
+    body = <p className="pp-muted">No managed Plates have been saved for the accepted Plan yet.</p>;
   } else {
     body = <ManagedPlatesReady build={build} workspace={platesQuery.data} />;
   }

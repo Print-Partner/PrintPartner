@@ -12,7 +12,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 #[tokio::test]
 async fn ticket_t_28_recovery_source_sync_aliases_keep_one_rust_owner() {
-    let data = tempfile::tempdir().unwrap();
+    let data = pp_testkit::private_temp_dir(None).unwrap();
     run_in_child(
         "source_sync_transition::source_sync_boundary_in_child",
         data.path(),
@@ -25,7 +25,6 @@ async fn ticket_t_28_recovery_source_sync_aliases_keep_one_rust_owner() {
 async fn source_sync_boundary_in_child() {
     let data = proof_data();
     let mut receipts = Vec::new();
-    let cutover = data.join(pp_gateway::ownership::cutover::CUTOVER_FILE);
     for (start, sources) in [(1, [9_000_001, 9_000_002]), (2, [9_000_003, 9_000_004])] {
         let (runtime, http) = RustOnly::open(&data, start).await;
         let prior = ids_of(&receipts);
@@ -46,7 +45,6 @@ async fn source_sync_boundary_in_child() {
             "each enqueue has its own job"
         );
         assert_eq!(http.job_ids().await, expected);
-        assert!(!cutover.exists());
         shut_down(runtime).await;
     }
 }
@@ -67,7 +65,6 @@ impl RustOnly {
         input.bundle.node = data.join("no-node-executable");
         let mut runtime = CoreRuntime::start_for_launcher(input).await.unwrap();
         assert!(runtime.rust_only());
-        assert!(runtime.handle().compat_status().is_none());
         let origin = runtime.origin().to_owned();
         let desktop = desktop_cookie(&mut runtime).await;
         let signed_in = signed_in(&origin, &desktop, start).await;

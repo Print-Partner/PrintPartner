@@ -59,7 +59,7 @@ const ON_DISK: [&Staged; 6] = [
 
 #[tokio::test]
 async fn imported_self_host_exports_never_substitute_staged_bytes() {
-    let sandbox = tempfile::tempdir().unwrap();
+    let sandbox = pp_testkit::private_temp_dir(None).unwrap();
     run_in_child(
         "send_queue::transition::send_self_host_exports::exports_in_child",
         sandbox.path(),

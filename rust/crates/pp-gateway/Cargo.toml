@@ -5,6 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# Exposes `Gateway::respond`, the in-process dispatch seam tests use instead of
+# a socket. Off by default; only `[dev-dependencies]` entries enable it
+# (rust/scripts/check-boundaries.py refuses any other).
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
@@ -20,21 +26,13 @@ hex.workspace = true
 tokio-util = { workspace = true, features = ["io"] }
 http-body.workspace = true
 hyper.workspace = true
-hyper-util.workspace = true
-pp-compat = { path = "../pp-compat", default-features = false }
 pp-net = { path = "../pp-net" }
-pp-os = { path = "../pp-os" }
 http-body-util.workspace = true
 pp-drivers = { path = "../pp-drivers" }
 tower = { version = "=0.5.3", default-features = false, features = ["util"] }
 
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem"] }
-
 [dev-dependencies]
+hyper-util.workspace = true
 pp-testkit = { path = "../pp-testkit" }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "=3.27.0"

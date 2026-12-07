@@ -52,46 +52,16 @@ struct Process {
 
 impl Process {
     fn spawn(path: &Path, mode: &str) -> Self {
-        let mut command = if mode == "node" {
-            let web = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../web");
-            let module = web
-                .join("apps/server/src/desktop-context.ts")
-                .canonicalize()
-                .unwrap();
-            let source = format!(
-                r#"
-                import {{ acquireDataDirectory }} from {};
-                import {{ createInterface }} from 'node:readline';
-                const input = createInterface({{ input: process.stdin }});
-                console.log('gre636 ready');
-                let release;
-                input.on('line', line => {{
-                    if (line === 'stop') {{ release?.(); process.exit(0); }}
-                    try {{ release = acquireDataDirectory(process.argv[1]); console.log('gre636 owned'); }}
-                    catch (error) {{ console.log('gre636 refused ' + error.message); process.exit(0); }}
-                }});
-            "#,
-                serde_json::to_string(&format!("file://{}", module.display())).unwrap()
-            );
-            let mut command = child_process::command("node");
-            command
-                .current_dir(web)
-                .args(["--import", "tsx", "--input-type=module", "-e", &source])
-                .arg(path);
-            command
-        } else {
-            let mut command = child_process::command(std::env::current_exe().unwrap());
-            command
-                .args([
-                    "--exact",
-                    "gre_636_lock_subprocess",
-                    "--nocapture",
-                    "--test-threads=1",
-                ])
-                .env(MODE, mode)
-                .env(DATA, path);
-            command
-        };
+        let mut command = child_process::command(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "gre_636_lock_subprocess",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(MODE, mode)
+            .env(DATA, path);
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -197,13 +167,17 @@ fn gre_636_lock_subprocess() {
             assert!(owner.release().lock_released);
         }
         "advisory" => {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let lock_path = data.join("printpartner.lock");
             let lock = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
                 .truncate(false)
-                .open(data.join("printpartner.lock"))
+                .mode(0o600)
+                .open(&lock_path)
                 .unwrap();
+            std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600)).unwrap();
             fs4::FileExt::try_lock(&lock).unwrap();
             report("owned");
             instruction("stop");
@@ -365,31 +339,11 @@ fn gre_636_runtime_and_standalone_writer_share_the_advisory_lock() {
 }
 
 #[test]
-fn gre_636_rust_owner_blocks_standalone_node() {
-    let fixture = Fixture::new();
-    let mut rust = Process::spawn(&fixture.0, "lease");
-    rust.start();
-    assert_eq!(rust.event(), "owned");
-    let mut node = Process::spawn(&fixture.0, "node");
-    node.start();
-    assert_eq!(
-        node.event(),
-        "refused storage_lease_marker_invalid: Data directory lease is malformed or unreadable"
-    );
-    assert!(node.wait().success());
-    rust.stop();
-    let mut successor = Process::spawn(&fixture.0, "node");
-    successor.start();
-    assert_eq!(successor.event(), "owned");
-    successor.stop();
-}
-
-#[test]
 fn gre_636_standalone_node_blocks_rust_before_database_preflight() {
     let fixture = Fixture::new();
-    let mut node = Process::spawn(&fixture.0, "node");
-    node.start();
-    assert_eq!(node.event(), "owned");
+    let lease_dir = fixture.0.join(".desktop-lease");
+    std::fs::create_dir(&lease_dir).unwrap();
+    std::fs::write(lease_dir.join("owner.json"), b"{}").unwrap();
     std::fs::write(fixture.0.join("print-partner.db"), b"never open").unwrap();
     let mut rust = Process::spawn(&fixture.0, "writer");
     rust.start();
@@ -404,7 +358,7 @@ fn gre_636_standalone_node_blocks_rust_before_database_preflight() {
         std::fs::read(fixture.0.join("print-partner.db")).unwrap(),
         b"never open"
     );
-    node.stop();
+    std::fs::remove_dir_all(&lease_dir).unwrap();
     let mut successor = Process::spawn(&fixture.0, "lease");
     successor.start();
     assert_eq!(successor.event(), "owned");

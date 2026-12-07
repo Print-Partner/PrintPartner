@@ -6,8 +6,9 @@ import type {
 } from "@print-partner/rust-client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { redirectServers } from "../core/redirectServers.test-utils";
 import { routes } from "../routes";
 
 type Result = CheckoffResultList["results"][number];
@@ -1715,4 +1716,73 @@ it("offers Builds when the task feed is empty, without marking anything", async 
   const link = await screen.findByRole("link", { name: "View Builds" });
   expect(link.getAttribute("href")).toBe("/builds");
   expect(screen.queryByRole("button", { name: /Confirm/ })).toBeNull();
+});
+
+describe("Today checkoff with real loopback redirect servers", () => {
+  let servers: Awaited<ReturnType<typeof redirectServers>>;
+  beforeAll(async () => {
+    servers = await redirectServers({ ok: true });
+  });
+  afterAll(() => servers.close());
+
+  it.each([307, 308] as const)(
+    "verifyCheckoffBurst %i reaches the core once, never follows or auto-retries, and keeps key on manual Retry",
+    async (status) => {
+      servers.redirectWith(status);
+      const inner = fakeCore();
+      const real = inner.fetchMock.getMockImplementation()!;
+      let redirectConfirm = true;
+      inner.fetchMock.mockImplementation((path: string, init?: RequestInit) => {
+        if (path === "/api/v2/printer-checkoff/verify-batch" && redirectConfirm) {
+          inner.posts.push({ path, body: JSON.parse(String(init?.body)) });
+          return servers.forward(path, init);
+        }
+        return real(path, init);
+      });
+      renderToday(inner);
+      fireEvent.click(await screen.findByRole("button", { name: "Confirm Voron 2.4 bed" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("Could not confirm what came off.");
+      expect(servers.first).toEqual(["POST /api/v2/printer-checkoff/verify-batch"]);
+      expect(servers.destination).toEqual([]);
+      expect(inner.posts).toHaveLength(1);
+
+      redirectConfirm = false;
+      fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+      expect(await screen.findByText("Confirmed 3 units from Voron 2.4.")).toBeTruthy();
+      expect(inner.posts).toHaveLength(2);
+      expect(inner.posts[1]!.body.idempotency_key).toBe(inner.posts[0]!.body.idempotency_key);
+    },
+  );
+
+  it.each([307, 308] as const)(
+    "undoCheckoffBurst %i reaches the core once, never follows or auto-retries, and allows manual Retry",
+    async (status) => {
+      servers.redirectWith(status);
+      const inner = fakeCore();
+      const real = inner.fetchMock.getMockImplementation()!;
+      let redirectUndo = true;
+      inner.fetchMock.mockImplementation((path: string, init?: RequestInit) => {
+        if (path === "/api/v2/printer-checkoff/verify-batch/undo" && redirectUndo) {
+          inner.posts.push({ path, body: JSON.parse(String(init?.body)) });
+          return servers.forward(path, init);
+        }
+        return real(path, init);
+      });
+      renderToday(inner);
+      fireEvent.click(await screen.findByRole("button", { name: "Confirm Voron 2.4 bed" }));
+      await screen.findByText("Confirmed 3 units from Voron 2.4.");
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("Could not undo the confirmation.");
+      expect(servers.first).toEqual(["POST /api/v2/printer-checkoff/verify-batch/undo"]);
+      expect(servers.destination).toEqual([]);
+
+      redirectUndo = false;
+      fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+      expect(
+        await screen.findByText("Undid the Voron 2.4 confirmation. 3 units are waiting again."),
+      ).toBeTruthy();
+    },
+  );
 });

@@ -2,7 +2,7 @@
 //! runtime value in a child process so the environment stays isolated.
 use super::{desktop_cookie, launch, process_tree::descendants, request, temporary};
 use axum::http::StatusCode;
-use pp_core::{CoreRuntime, CoreStatus, RuntimeStatus, RustStatus, StatusReceiver};
+use pp_core::{CoreRuntime, RuntimeStatus, RustStatus, StatusReceiver};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -50,125 +50,127 @@ async fn slice0_mount_launcher_gates() {
 async fn slice0_mount_launcher_in_child() {
     let data = std::path::PathBuf::from(std::env::var_os("PP_SLICE0_DATA").unwrap());
     let rust = std::env::var("PP_SLICE0_RUST").unwrap() == "true";
-    let (input, replacement) = launcher_case(data, rust);
+    let (input, replacement) = launcher_case(data.clone(), rust);
+    if !rust {
+        let error = match CoreRuntime::start_for_launcher(input).await {
+            Ok(_) => panic!("retired Node startup succeeded with PP_DESKTOP_REBUILD off"),
+            Err(error) => error,
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("Node compatibility runtime has been retired"),
+            "{error:#}"
+        );
+        assert_eq!(
+            descendants(std::process::id()),
+            [],
+            "refused start spawned a process"
+        );
+        assert!(!data.exists(), "refused start created data directory");
+        return;
+    }
     let mut runtime = CoreRuntime::start_for_launcher(input).await.unwrap();
-    assert_eq!(runtime.rust_only(), rust);
+    assert!(runtime.rust_only());
     // The desktop tray holds a handle and its subscription for the process lifetime.
     let handle = runtime.handle();
     let mut status = handle.subscribe();
-    let node = match status.borrow_and_update() {
-        RuntimeStatus::Rust(RustStatus::Ready) => None,
-        RuntimeStatus::Node(CoreStatus::Ready { pid, .. }) => Some(pid),
+    match status.borrow_and_update() {
+        RuntimeStatus::Rust(RustStatus::Ready) => {}
         other => panic!("launcher not ready: {other:?}"),
-    };
-    assert_eq!(node.is_some(), !rust, "a Node child runs only without Rust");
-    assert_eq!(handle.compat_status().is_none(), rust);
+    }
     // The process table, not the runtime's own report: Rust-only mode starts
-    // no child process at all, and the Node-backed mode shows its Node child.
+    // no child process at all.
     let check_children = || {
-        let children = descendants(std::process::id());
-        match node {
-            None => assert_eq!(children, [], "Rust-only mode started a process"),
-            Some(pid) => assert!(
-                children.iter().any(|(child, _)| *child == pid),
-                "Node child {pid} missing from {children:?}"
-            ),
-        }
+        assert_eq!(
+            descendants(std::process::id()),
+            [],
+            "Rust-only mode started a process"
+        );
     };
     check_children();
     let origin = runtime.origin().to_owned();
     let desktop = desktop_cookie(&mut runtime).await;
-    assert_runtime_json(&origin, &desktop, rust).await;
-    assert_served_ui(&origin, &desktop, rust && replacement).await;
-    if rust && !replacement {
+    assert_runtime_json(&origin, &desktop).await;
+    assert_served_ui(&origin, &desktop, replacement).await;
+    if !replacement {
         assert_legacy_navigation(&origin, &desktop).await;
     }
 
-    if rust {
-        let (status, _, body) = request(
-            &origin,
-            "/api/v1/plans",
-            "GET",
-            Some(&desktop),
-            None,
-            None,
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        let body: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["detail"], "Authentication required");
-        let (status, headers, _) = request(
-            &origin,
-            "/auth/register",
-            "POST",
-            Some(&desktop),
-            None,
-            None,
-            Some(json!({"email": "launcher@example.test", "password": "password-1234"})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let session = headers["set-cookie"]
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_owned();
-        let cookies = format!("{desktop}; {session}");
-        let (status, _, body) = request(
-            &origin,
-            "/api/v1/plans",
-            "GET",
-            Some(&cookies),
-            None,
-            None,
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let body: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["profiles"], json!([]), "{body}");
-    }
+    let (status_code, _, body) = request(
+        &origin,
+        "/api/v1/plans",
+        "GET",
+        Some(&desktop),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status_code, StatusCode::UNAUTHORIZED);
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["detail"], "Authentication required");
+    let (status_code, headers, _) = request(
+        &origin,
+        "/auth/register",
+        "POST",
+        Some(&desktop),
+        None,
+        None,
+        Some(json!({"email": "launcher@example.test", "password": "password-1234"})),
+    )
+    .await;
+    assert_eq!(status_code, StatusCode::OK);
+    let session = headers["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let cookies = format!("{desktop}; {session}");
+    let (status_code, _, body) = request(
+        &origin,
+        "/api/v1/plans",
+        "GET",
+        Some(&cookies),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status_code, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["profiles"], json!([]), "{body}");
     // Serving requests did not start one later either.
     check_children();
     let receipt = runtime.shutdown().await;
     assert!(receipt.complete(), "{receipt:?}");
-    if rust {
-        // Shutdown published Stopping then Stopped, and the channel stays open.
-        let StatusReceiver::Rust(mut status) = status else {
-            panic!("Rust-only runtime returned a Node status channel");
-        };
-        assert!(
-            status.has_changed().unwrap(),
-            "shutdown published no status"
-        );
-        assert_eq!(*status.borrow_and_update(), RustStatus::Stopped);
-        assert!(status.has_changed().is_ok(), "status channel closed");
-    }
+    // Shutdown published Stopping then Stopped, and the channel stays open.
+    let StatusReceiver::Rust(mut status) = status else {
+        panic!("Rust-only runtime returned a Node status channel");
+    };
+    assert!(
+        status.has_changed().unwrap(),
+        "shutdown published no status"
+    );
+    assert_eq!(*status.borrow_and_update(), RustStatus::Stopped);
+    assert!(status.has_changed().is_ok(), "status channel closed");
 }
 
-/// `/__runtime` reports the Rust status and an unused compat backend in
-/// Rust-only mode, and the Node child with no `rust` key otherwise.
-async fn assert_runtime_json(origin: &str, desktop: &str, rust: bool) {
+/// `/__runtime` reports the Rust status and an unused compat backend.
+async fn assert_runtime_json(origin: &str, desktop: &str) {
     let (code, _, body) =
         request(origin, "/__runtime", "GET", Some(desktop), None, None, None).await;
     assert_eq!(code, StatusCode::OK);
     let state: Value = serde_json::from_slice(&body).unwrap();
-    if rust {
-        assert_eq!(state["rust"], json!({"state": "ready"}), "{state}");
-        assert_eq!(state["compat"], json!({"state": "not_used"}), "{state}");
-    } else {
-        assert!(state.get("rust").is_none(), "{state}");
-        assert_eq!(state["compat"]["state"], "ready", "{state}");
-        assert!(state["compat"]["pid"].is_u64(), "{state}");
-    }
+    assert_eq!(state["rust"], json!({"state": "ready"}), "{state}");
+    assert_eq!(state["compat"], json!({"state": "not_used"}), "{state}");
 }
 
-/// Both gates select the replacement bundle and policy together. The legacy
-/// runtime still serves the old bundle, including when only one gate is on.
-async fn assert_served_ui(origin: &str, desktop: &str, rust: bool) {
+/// Both gates select the replacement bundle and policy together, while a missing
+/// replacement bundle falls back to the legacy web bundle and policy.
+async fn assert_served_ui(origin: &str, desktop: &str, replacement: bool) {
     let response = reqwest::Client::new()
         .get(format!("{origin}/"))
         .header("cookie", desktop)
@@ -183,13 +185,13 @@ async fn assert_served_ui(origin: &str, desktop: &str, rust: bool) {
         .to_owned();
     let html = response.text().await.unwrap();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../web/apps");
-    let expected = std::fs::read_to_string(root.join(if rust {
+    let expected = std::fs::read_to_string(root.join(if replacement {
         "ui/dist/index.html"
     } else {
         "web/dist/index.html"
     }))
     .unwrap();
-    if rust {
+    if replacement {
         assert!(policy.starts_with("default-src 'none'; script-src 'self';"));
         let nonce = policy
             .split("'nonce-")
@@ -216,7 +218,7 @@ async fn assert_served_ui(origin: &str, desktop: &str, rust: bool) {
 /// none: the Rust-only case then starts from a copy without it, so a later UI
 /// build cannot turn the legacy check into an inventory refusal.
 fn launcher_case(data: std::path::PathBuf, rust: bool) -> (pp_core::DesktopLaunch, bool) {
-    let measured = pp_compat::release_measures_replacement().unwrap();
+    let measured = pp_core::rust_release::release_measures_replacement().unwrap();
     let absent = std::env::var_os("PP_UI_ABSENT").is_some() || (rust && !measured);
     let input = launcher_input(data, absent);
     let replacement = measured && !absent;
@@ -278,8 +280,9 @@ async fn assert_legacy_navigation(origin: &str, desktop: &str) {
         .send()
         .await
         .unwrap();
-    // This is not a legacy SPA path: the unchanged API admission rejects it.
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    // This is not a legacy SPA path, and no product route serves it: the
+    // product-wide fallback answers 404 outside every gate (GRE-1419).
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 /// A measured replacement `index.html` over 1 MiB refuses the Rust-only
@@ -290,11 +293,11 @@ async fn assert_legacy_navigation(origin: &str, desktop: &str) {
 /// `web/apps/ui/dist` has a document to grow. A manifest written before the
 /// UI was built measures none, as in [`launcher_case`]: this case then has
 /// nothing to launch, and `replacement_snapshot_bounds_a_measured_document`
-/// in `pp-compat` still checks the limit on its own measured fixture.
+/// in `pp-core::rust_release` still checks the limit on its own measured fixture.
 #[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn oversized_replacement_document_refuses_before_the_saved_port_moves() {
-    if !pp_compat::release_measures_replacement().unwrap() {
+    if !pp_core::rust_release::release_measures_replacement().unwrap() {
         println!("the compiled manifest measures no replacement UI; no document to grow");
         return;
     }
@@ -326,7 +329,7 @@ async fn oversized_replacement_document_refuses_before_the_saved_port_moves() {
 #[ignore = "runs in an isolated subprocess with PP_DESKTOP_REBUILD=1"]
 async fn oversized_replacement_document_in_child() {
     assert!(
-        pp_compat::release_measures_replacement().unwrap(),
+        pp_core::rust_release::release_measures_replacement().unwrap(),
         "rust/bundle-manifest.json measures no web/apps/ui/dist; \
          rebuild both with `just ci --only web-assets`"
     );
@@ -361,7 +364,10 @@ async fn oversized_replacement_document_in_child() {
     let _occupied = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
     let input = copied();
     let mut html = std::fs::read(&document).unwrap();
-    html.resize(pp_compat::MAX_REPLACEMENT_DOCUMENT_BYTES + 1, b' ');
+    html.resize(
+        pp_core::rust_release::MAX_REPLACEMENT_DOCUMENT_BYTES + 1,
+        b' ',
+    );
     std::fs::write(&document, html).unwrap();
     let error = match CoreRuntime::start_for_launcher(input).await {
         Ok(_) => panic!("an oversized replacement document started the runtime"),

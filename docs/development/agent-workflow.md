@@ -79,7 +79,7 @@ cargo nextest run --manifest-path rust/Cargo.toml -p <crate>   # review fix only
 ```
 
 - Image crates compile `desktop_rebuild` by default, so leave the flag off for them. For `pp-desktop` and `pp-drivers`, pass `--features desktop_rebuild`. `--no-default-features` builds the old path of an image crate.
-- These commands do not build or check the desktop web assets, which `pp-compat` embeds and the runtime tests read. If the merge or the fix changed anything under `web/`, run `just ci --only web-assets` first.
+- These commands do not build or check the desktop web assets, which `pp-core` embeds and the runtime tests read. If the merge or the fix changed anything under `web/`, run `just ci --only web-assets` first.
 
 For the last two rows, hosted CI at the pushed head is the full check: do not rerun `just ci --fast` or `just ci`. Local runs share each machine's cargo queue and took 80 to 90 minutes when this was decided, and every landing on `main` made open PRs pay that again. If hosted CI fails, fix it and push again; that push is not a review round. In the PR description, list the commands you ran, their summaries, and for the last two rows that hosted CI is the full check. [Run the required checks with one command](ci.md#run-the-required-checks-with-one-command) says what `--fast` leaves out.
 
@@ -219,7 +219,7 @@ Before large or risky work, write the plan down and challenge it. Risky work inc
 
 ## Review and merge
 
-Required checks must be green, an independent maintainer must approve in GitHub, and every review thread must be resolved. Review data-loss changes for failure and recovery paths. Chad merges in GitHub. See [Who merges](definition-of-done.md#who-merges).
+Required checks must be green and every review thread must be resolved. The ruleset requires no approval. Review data-loss changes for failure and recovery paths. Chad merges in GitHub. See [Who merges](definition-of-done.md#who-merges).
 
 Every PR says `Fixes GRE-xxx`. Put unmet acceptance items in a child ticket that quotes them verbatim; see [Fixes only](definition-of-done.md#fixes-only). `linear-pr-sync.yml` sets the ticket states that follow a PR, so don't move them yourself.
 

@@ -9,10 +9,7 @@ fn build_planning_read_needs_the_rebuild_feature() {}
 
 #[cfg(feature = "desktop_rebuild")]
 mod with_feature {
-    use pp_api::{
-        fixtures::{Served, StateGraph},
-        problem::without_envelope,
-    };
+    use pp_api::{fixtures::Served, problem::without_envelope};
     use pp_core::DesktopRebuild;
     use pp_core::rebuild_api::{
         AuthHttpConfig, AuthRoutes, CookieTransport, ProviderClient, ResetMailer, read_router,
@@ -24,6 +21,7 @@ mod with_feature {
             rebuild::AuthLifetimes,
         },
     };
+    use pp_testkit::StateGraph;
     use rusqlite::types::Value as Sql;
     use serde_json::{Value, json};
     use std::{
@@ -44,7 +42,7 @@ mod with_feature {
                 session_tenant: SessionTenantPolicy::SingleAccountDefault,
             },
             lifetimes: AuthLifetimes::shorter(Duration::from_secs(3600), None).unwrap(),
-            providers: ProviderClient::new(None, None).unwrap(),
+            providers: ProviderClient::disabled(),
             mail: ResetMailer::disabled(),
         }
     }
@@ -139,7 +137,7 @@ mod with_feature {
     #[tokio::test(flavor = "multi_thread")]
     async fn build_planning_read_matches_node_and_writes_nothing() {
         let golden: Value = serde_json::from_str(GOLDEN).unwrap();
-        let data = tempfile::tempdir().unwrap();
+        let data = pp_testkit::private_temp_dir(None).unwrap();
         let owner = Arc::new(Mutex::new(
             WriterOwner::open(data.path(), Limits::default()).unwrap().0,
         ));

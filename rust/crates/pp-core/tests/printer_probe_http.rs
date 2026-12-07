@@ -16,7 +16,7 @@ const PATH: &str = "/api/v2/printers/probe";
 
 #[tokio::test]
 async fn composed_router_classifies_a_recorded_moonraker_with_one_read() {
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let data = root.path().join("data");
     let owner = WriterOwner::open(&data, Limits::default()).unwrap().0;
     let server = Server::start(owner, data, root, Some("1")).await;

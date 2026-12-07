@@ -54,27 +54,27 @@ struct Flow {
 struct Inner {
     github: Option<ProviderConfig>,
     discord: Option<ProviderConfig>,
-    client: reqwest::Client,
+    client: Option<reqwest::Client>,
     flows: Mutex<HashMap<[u8; 32], Flow>>,
 }
 #[derive(Clone)]
 pub struct ProviderClient(Arc<Inner>);
 impl ProviderClient {
-    pub fn new(
+    pub fn disabled() -> Self {
+        Self(Arc::new(Inner {
+            github: None,
+            discord: None,
+            client: None,
+            flows: Mutex::default(),
+        }))
+    }
+
+    pub fn with_client(
         github: Option<OAuthCredentials>,
         discord: Option<OAuthCredentials>,
-    ) -> Result<Self> {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let client = reqwest::Client::builder()
-            .use_rustls_tls()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .no_proxy()
-            .timeout(Duration::from_secs(15))
-            .connect_timeout(Duration::from_secs(5))
-            .user_agent("PrintPartner-Auth/0.1")
-            .build()?;
-        Ok(Self(Arc::new(Inner {
+        client: reqwest::Client,
+    ) -> Self {
+        Self(Arc::new(Inner {
             github: github.map(|credentials| ProviderConfig {
                 credentials,
                 endpoints: Endpoints {
@@ -93,9 +93,9 @@ impl ProviderClient {
                     email: None,
                 },
             }),
-            client,
+            client: Some(client),
             flows: Mutex::default(),
-        })))
+        }))
     }
 
     /// Point token and profile exchange at one already-running loopback fake.
@@ -223,11 +223,15 @@ impl ProviderClient {
         let Some(config) = self.config(provider) else {
             panic!("configured provider");
         };
+        let Some(client) = &self.0.client else {
+            return Err(Failure(
+                StatusCode::BAD_GATEWAY,
+                "OAuth provider unavailable",
+            ));
+        };
         let work = async {
             let credentials = &config.credentials;
-            let request = self
-                .0
-                .client
+            let request = client
                 .post(&config.endpoints.token)
                 .header("Accept", "application/json");
             let request = match provider {
@@ -242,9 +246,7 @@ impl ProviderClient {
             let token_json = bounded_json(token_response, StatusCode::UNAUTHORIZED).await?;
             let token = string(&token_json, "access_token")
                 .ok_or(Failure(StatusCode::UNAUTHORIZED, "OAuth failed"))?;
-            let profile_response = self
-                .0
-                .client
+            let profile_response = client
                 .get(&config.endpoints.profile)
                 .bearer_auth(token)
                 .header("Accept", "application/json")
@@ -272,9 +274,7 @@ impl ProviderClient {
                     Outcome::IdentityExists(true)
                 );
                 if !linked {
-                    let response = self
-                        .0
-                        .client
+                    let response = client
                         .get(match config.endpoints.email.as_ref() {
                             Some(url) => url,
                             None => panic!("GitHub email URL"),

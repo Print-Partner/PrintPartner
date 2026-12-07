@@ -8,6 +8,7 @@ pub(crate) use authority::queries::{
 };
 mod crypto;
 mod keys;
+pub mod pairing;
 #[cfg(feature = "desktop_rebuild")]
 pub(crate) use keys::canonical_collection;
 #[cfg(all(feature = "desktop_rebuild", test))]
@@ -136,6 +137,14 @@ pub enum Outcome {
         principal: Option<KeyPrincipal>,
         commit: LocalCommit,
     },
+    PairingCode {
+        code: Secret,
+        expires_at: String,
+    },
+    Redeemed(pairing::Redemption),
+    Devices(Vec<pairing::Device>),
+    /// Whether a LAN peer could authenticate now (GRE-375).
+    LanAuthReady(bool),
 }
 pub enum Request {
     Status,
@@ -202,11 +211,31 @@ pub enum Request {
         tenant_id: String,
         key: Secret,
     },
+    CreatePairingCode {
+        session: Secret,
+    },
+    /// `source` is the peer address the rate limits count by.
+    RedeemPairingCode {
+        code: Secret,
+        source: String,
+        device: pairing::DeviceMetadata,
+    },
+    ListDevices {
+        session: Secret,
+    },
+    RevokeDevice {
+        session: Secret,
+        device_id: String,
+    },
+    /// Whether a password, a live pairing code or a live paired device
+    /// session exists, read in one deferred transaction. Needs no credential:
+    /// it only gates turning on the LAN listener.
+    CheckLanAuthReady,
 }
 impl Request {
     fn validate(&self) -> Result<()> {
         let fields: Vec<&str> = match self {
-            Self::Status => vec![],
+            Self::Status | Self::CheckLanAuthReady => vec![],
             Self::IdentityExists {
                 provider_user_id, ..
             } => vec![provider_user_id],
@@ -219,7 +248,20 @@ impl Request {
             Self::ResolveSession { token } | Self::Logout { token } => vec![token.expose()],
             Self::LogoutAll { session }
             | Self::ListKeys { session }
-            | Self::CreateKey { session } => vec![session.expose()],
+            | Self::CreateKey { session }
+            | Self::CreatePairingCode { session }
+            | Self::ListDevices { session } => vec![session.expose()],
+            Self::RedeemPairingCode {
+                code,
+                source,
+                device,
+            } => vec![
+                code.expose(),
+                source,
+                device.device_name.as_deref().unwrap_or(""),
+                device.user_agent.as_deref().unwrap_or(""),
+            ],
+            Self::RevokeDevice { session, device_id } => vec![session.expose(), device_id],
             Self::ChangePassword {
                 session,
                 current,
@@ -596,6 +638,8 @@ impl AuthClient {
                 action: keys::Action::Rotate(key_id),
             },
             Request::ResolveKey { tenant_id, key } => Command::ResolveKey { tenant_id, key },
+            Request::CheckLanAuthReady => Command::LanAuthReady,
+            request => Command::pairing(request)?,
         };
         match self.command(command, cancelled)? {
             Reply::Outcome(outcome) => Ok(outcome),
@@ -682,6 +726,44 @@ pub(super) enum Command {
         tenant_id: String,
         key: Secret,
     },
+    CreatePairingCode(String),
+    RedeemPairingCode {
+        code: Secret,
+        source: String,
+        device: pairing::DeviceMetadata,
+    },
+    ListDevices(String),
+    RevokeDevice {
+        session: String,
+        device_id: String,
+    },
+    LanAuthReady,
+}
+impl Command {
+    /// The writer command for a pairing or device request; session
+    /// credentials become their stored digest here.
+    fn pairing(request: Request) -> Result<Self> {
+        Ok(match request {
+            Request::CreatePairingCode { session } => {
+                Self::CreatePairingCode(crypto::digest(session.expose()))
+            }
+            Request::RedeemPairingCode {
+                code,
+                source,
+                device,
+            } => Self::RedeemPairingCode {
+                code,
+                source,
+                device,
+            },
+            Request::ListDevices { session } => Self::ListDevices(crypto::digest(session.expose())),
+            Request::RevokeDevice { session, device_id } => Self::RevokeDevice {
+                session: crypto::digest(session.expose()),
+                device_id,
+            },
+            _ => bail!(AuthFailure::Storage),
+        })
+    }
 }
 pub(crate) fn timestamp(after_seconds: i64) -> String {
     timestamp_at(time::OffsetDateTime::now_utc() + time::Duration::seconds(after_seconds))
@@ -850,6 +932,22 @@ fn link(tx: &Transaction<'_>, user: &str, provider: Provider, provider_id: &str)
     }
     Ok(())
 }
+/// A LAN peer can authenticate when, in one read: a user has a non-blank
+/// password hash, an unconsumed pairing code has not expired, or a paired
+/// device session has not expired. OAuth-only users and spent or expired
+/// codes do not count.
+fn lan_auth_ready(connection: &mut Connection) -> Result<bool> {
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+    let ready = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE password_hash IS NOT NULL AND length(trim(password_hash))>0)
+             OR EXISTS(SELECT 1 FROM pairing_codes WHERE consumed_at IS NULL AND expires_at>?1)
+             OR EXISTS(SELECT 1 FROM sessions WHERE paired_at IS NOT NULL AND expires_at>?1)",
+        [timestamp(0)],
+        |row| row.get(0),
+    )?;
+    tx.finish()?;
+    Ok(ready)
+}
 pub(super) fn execute(
     connection: &mut Connection,
     command: Command,
@@ -861,7 +959,22 @@ pub(super) fn execute(
         Command::WithLifetimes { command, lifetimes } => (*command, lifetimes),
         command => (command, rebuild::AuthLifetimes::default()),
     };
+    if matches!(command, Command::LanAuthReady) {
+        return Ok(Reply::Outcome(Outcome::LanAuthReady(lan_auth_ready(
+            connection,
+        )?)));
+    }
     let tx = crate::writer_admission::begin_immediate(connection, admission)?;
+    let open_session = |tx: &Transaction<'_>, user: User, provider: Provider| {
+        create_session(
+            tx,
+            user,
+            provider,
+            policy,
+            #[cfg(feature = "desktop_rebuild")]
+            lifetimes.session_seconds,
+        )
+    };
     let outcome = match command {
         #[cfg(feature = "desktop_rebuild")]
         Command::WithLifetimes { .. } => bail!(AuthFailure::Storage),
@@ -919,14 +1032,7 @@ pub(super) fn execute(
                     params![hash, current.user.user_id],
                 )?;
             }
-            create_session(
-                &tx,
-                current.user,
-                Provider::Email,
-                policy,
-                #[cfg(feature = "desktop_rebuild")]
-                lifetimes.session_seconds,
-            )?
+            open_session(&tx, current.user, Provider::Email)?
         }
         Command::ResolveSession(token) => Outcome::User(
             session_user(&tx, &token)?
@@ -1067,6 +1173,15 @@ pub(super) fn execute(
             )?
         }
         Command::ResolveKey { tenant_id, key } => keys::resolve(&tx, &tenant_id, key)?,
+        Command::CreatePairingCode(session) => pairing::create(&tx, &session)?,
+        Command::RedeemPairingCode {
+            code,
+            source,
+            device,
+        } => pairing::redeem(&tx, &code, &source, device, open_session)?,
+        Command::ListDevices(session) => pairing::list(&tx, &session)?,
+        Command::RevokeDevice { session, device_id } => pairing::revoke(&tx, &session, &device_id)?,
+        Command::LanAuthReady => bail!(AuthFailure::Storage),
     };
     tx.commit()?;
     Ok(Reply::Outcome(outcome))
@@ -1077,7 +1192,7 @@ pub(crate) fn read_session_tenant(
     secret: &Secret,
     policy: AuthPolicy,
 ) -> Result<String> {
-    ensure!(session_sized(secret), "Authentication required");
+    ensure!(session_sized(secret), AuthFailure::SessionRequired);
     policy::tenant_for_authenticated_actor(
         tx,
         &actor(tx, &crypto::digest(secret.expose()))?,
@@ -1095,7 +1210,7 @@ pub(crate) fn read_key_tenant(
 ) -> Result<String> {
     ensure!(
         key_proves(tx, routed_tenant, secret)?,
-        "Authentication required"
+        AuthFailure::SessionRequired
     );
     Ok(routed_tenant.to_owned())
 }

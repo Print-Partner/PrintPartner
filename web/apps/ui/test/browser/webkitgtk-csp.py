@@ -25,7 +25,12 @@ TIMEOUT_SECONDS = 45
 
 
 def main() -> int:
-    url, init_script, probe_body = sys.argv[1:4]
+    args = sys.argv[1:]
+    disable_webgl = False
+    if args and args[0] == "--disable-webgl":
+        disable_webgl = True
+        args = args[1:]
+    url, init_script, probe_body = args[:3]
     result: list[str] = []
     failure: list[str] = []
     loop = GLib.MainLoop()
@@ -41,6 +46,10 @@ def main() -> int:
         )
     )
     view = WebKit2.WebView(web_context=WebKit2.WebContext.new_ephemeral(), user_content_manager=content)
+    if disable_webgl:
+        settings = WebKit2.Settings()
+        settings.set_enable_webgl(False)
+        view.set_settings(settings)
     window = Gtk.OffscreenWindow()
     window.set_default_size(1280, 800)
     window.add(view)

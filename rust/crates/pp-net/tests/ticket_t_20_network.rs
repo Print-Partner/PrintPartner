@@ -3,7 +3,10 @@
 //! Every server listens on loopback; no test leaves the machine.
 
 use pp_net::{
-    network::{CheckedDns, Policy, checked_client, checked_client_trusting, tls_config},
+    network::{
+        CheckedDns, Policy, checked_client, checked_client_trusting, connect_checked,
+        smtp_tls_config, tls_config,
+    },
     outbound::{HttpGuard, Resolution, Resolver},
 };
 use reqwest::dns::{Name, Resolve};
@@ -541,4 +544,58 @@ async fn ticket_t_20_network_deadline_and_cancellation_release_a_stalled_handsha
     assert!(dropped.is_err());
     let (mut socket, _) = listener.accept().await.unwrap();
     assert!(closed_within(&mut socket, Duration::from_secs(2)).await);
+}
+
+#[test]
+fn ticket_t_20_network_smtp_tls_config_crippled_child() {
+    if std::env::var_os("PP_NET_SMTP_CRIPPLED_TLS_CHILD").is_none() {
+        return;
+    }
+    let mut crippled = rustls::crypto::aws_lc_rs::default_provider();
+    crippled.cipher_suites.clear();
+    crippled.install_default().unwrap();
+    let cfg = smtp_tls_config(Vec::new()).unwrap();
+    assert!(!cfg.crypto_provider().cipher_suites.is_empty() && cfg.alpn_protocols.is_empty());
+}
+
+#[tokio::test]
+async fn ticket_t_20_network_smtp_tls_config_uses_aws_lc_rs_and_empty_alpn() {
+    let suites = |p: &rustls::crypto::CryptoProvider| -> Vec<_> {
+        p.cipher_suites.iter().map(|s| s.suite()).collect()
+    };
+    let want = suites(&rustls::crypto::aws_lc_rs::default_provider());
+    let cfg = smtp_tls_config(Vec::new()).unwrap();
+    assert!(!want.is_empty() && suites(cfg.crypto_provider()) == want);
+    assert!(cfg.alpn_protocols.is_empty());
+    let t = "ticket_t_20_network_smtp_tls_config_crippled_child";
+    let mut c = tokio::process::Command::new(std::env::current_exe().unwrap());
+    c.args(["--exact", t])
+        .env("PP_NET_SMTP_CRIPPLED_TLS_CHILD", "1");
+    assert!(c.status().await.unwrap().success());
+}
+
+#[tokio::test]
+async fn ticket_t_20_network_connect_checked_enforces_policy_without_dialing() {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let dns = FakeDns::default()
+        .with("s-loop.test", &["127.0.0.1"])
+        .with("s-mix.test", &["140.82.112.6", "10.0.0.5"])
+        .with("s-cg.test", &["100.64.0.1"])
+        .with("s-empty.test", &[]);
+
+    let refusal = "SMTP host targets a non-public address";
+    for h in "127.0.0.1 [::1] ::ffff:127.0.0.1 10.0.0.1 169.254.169.254 100.64.0.1 s-loop.test s-mix.test s-cg.test s-empty.test".split(' ') {
+        let err = connect_checked(&dns, Policy::Public, h, port, refusal).await.unwrap_err();
+        assert_eq!(err.to_string(), refusal, "{h}");
+    }
+    let timed = tokio::time::timeout(Duration::from_millis(150), l.accept()).await;
+    assert!(timed.is_err());
+    let asked = ["s-loop.test", "s-mix.test", "s-cg.test", "s-empty.test"];
+    assert_eq!(dns.asked(), asked);
+
+    let s = connect_checked(&dns, Policy::Lan, "s-loop.test", port, refusal).await;
+    let peer = s.unwrap().peer_addr().unwrap();
+    assert_eq!(peer, SocketAddr::from(([127, 0, 0, 1], port)));
+    l.accept().await.unwrap();
 }

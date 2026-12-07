@@ -201,7 +201,6 @@ async fn ticket_t_4_watcher_proof_rust_only_serves_recorded_status_without_node(
         status(&gateway, Some(&cookie), "prusa", "GET").await,
         (StatusCode::NOT_FOUND, "rust product".into())
     );
-    assert_eq!(gateway.compat_forwards(), 0);
     only_status_gets(&recorded);
 
     // Shutdown cancels the poller promptly; the printer sees nothing after.
@@ -278,7 +277,6 @@ async fn ticket_t_4_watcher_proof_rust_only_replacement_removal_and_suspend() {
     })
     .await;
     assert!(observations.all().is_empty());
-    assert_eq!(gateway.compat_forwards(), 0);
     only_status_gets(&first);
     only_status_gets(&second);
     gateway.stop().await.unwrap();
@@ -301,7 +299,6 @@ async fn ticket_t_4_watcher_proof_rust_only_https_host_reports_offline() {
         serde_json::json!({"state": "offline",
             "message": pp_drivers::moonraker::HTTPS_UNAVAILABLE})
     );
-    assert_eq!(gateway.compat_forwards(), 0);
     gateway.stop().await.unwrap();
 }
 
@@ -348,7 +345,6 @@ async fn ticket_t_25_wake_reconciles_hosts_changed_during_sleep() {
         asleep,
         "the old address is never polled again"
     );
-    assert_eq!(gateway.compat_forwards(), 0);
     only_status_gets(&before);
     only_status_gets(&after);
     gateway.stop().await.unwrap();

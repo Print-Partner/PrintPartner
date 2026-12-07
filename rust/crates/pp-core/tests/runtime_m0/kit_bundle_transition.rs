@@ -6,7 +6,7 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use hyper_util::rt::TokioIo;
-use pp_core::{CoreRuntime, CoreStatus};
+use pp_core::CoreRuntime;
 use pp_services::kit::MAX_KIT_JSON_BYTES;
 use pp_storage::{Limits, WriterOwner};
 use serde_json::{Value, json};
@@ -24,110 +24,51 @@ const NAME: &str = "Disposable Kit Bundle";
 const WAIT: Duration = Duration::from_secs(15);
 
 #[tokio::test]
-async fn kit_bundle_aliases_and_worker_run_in_both_launchers() {
-    let data = tempfile::tempdir().unwrap();
-    for (case, gate) in [("node", "0"), ("rust", "1")] {
-        let directory = data.path().join(case);
-        fs::create_dir(&directory).unwrap();
-        let output = tokio::time::timeout(
-            Duration::from_secs(180),
-            tokio::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--ignored",
-                    "--exact",
-                    "kit_bundle_transition::kit_bundle_boundary_in_child",
-                    "--nocapture",
-                ])
-                .env("PP_KIT_PROOF_DATA", &directory)
-                .env("PP_DESKTOP_REBUILD", gate)
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .unwrap_or_else(|_| panic!("{case} kit-bundle proof timed out"))
-        .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success(),
-            "{case}: {stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(stdout.contains("1 passed"), "{case}: child ran no tests");
-    }
+async fn kit_bundle_aliases_and_worker_run_in_rust_only_launcher() {
+    let data = pp_testkit::private_temp_dir(None).unwrap();
+    let directory = data.path().join("rust");
+    pp_testkit::create_private_dir(&directory).unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(180),
+        tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "kit_bundle_transition::kit_bundle_boundary_in_child",
+                "--nocapture",
+            ])
+            .env("PP_KIT_PROOF_DATA", &directory)
+            .env("PP_DESKTOP_REBUILD", "1")
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("rust kit-bundle proof timed out"))
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout.contains("1 passed"), "child ran no tests");
 }
 
 #[tokio::test]
-#[ignore = "run by the compatibility proof for both launcher modes"]
+#[ignore = "run by the Rust-only launcher proof"]
 async fn kit_bundle_boundary_in_child() {
-    let data = PathBuf::from(std::env::var_os("PP_KIT_PROOF_DATA").unwrap());
-    if std::env::var("PP_DESKTOP_REBUILD").as_deref() == Ok("1") {
-        prove_rust_publication(&data).await;
-    } else {
-        prove_node_publication(&data).await;
-    }
-    assert!(
-        !data
-            .join(pp_gateway::ownership::cutover::CUTOVER_FILE)
-            .exists()
+    assert_eq!(
+        std::env::var("PP_DESKTOP_REBUILD").as_deref(),
+        Ok("1"),
+        "expected rebuild gate enabled"
     );
-}
-
-async fn prove_node_publication(data: &Path) {
-    let (runtime, http) = Session::open(data, false, 1).await;
-    let profile = http.create_plan("/plans").await;
-    assert!(files_under(&data.join("exports")).is_empty());
-    let mut published = BTreeSet::new();
-    let mut receipts = Vec::new();
-
-    for (route, with_progress) in ALIASES.into_iter().zip([false, true]) {
-        let body = submission(profile, with_progress);
-        let response = http.json("POST", route, Some(body)).await;
-        let job_id = response["job_id"].as_str().unwrap();
-        let job = http.terminal_job(job_id).await;
-        assert_eq!(job["job_id"], job_id);
-        assert_eq!(job["kind"], "export-kit-bundle");
-        assert_eq!(job["status"], "done", "{job}");
-        assert_eq!(job["result"]["profile_id"], profile);
-
-        let result = &job["result"];
-        let path = PathBuf::from(result["path"].as_str().unwrap());
-        let canonical = path.canonicalize().unwrap();
-        assert!(canonical.starts_with(data.join("exports").canonicalize().unwrap()));
-        published.insert(path);
-        let download = result["download_url"].as_str().unwrap();
-        assert!(download.starts_with("/exports/"), "{download}");
-        assert!(download.ends_with(".print-partner-kit.zip"), "{download}");
-        let bytes = http.bundle(download).await;
-        assert_eq!(fs::read(&canonical).unwrap(), bytes);
-
-        let kit = read_kit_archive(&bytes);
-        assert_eq!(kit["format"], "print-partner-kit");
-        assert_eq!(kit["version"], 3);
-        assert_eq!(kit["profile"]["name"], NAME);
-        assert_eq!(kit["parts"], json!([]));
-        assert!(kit["sources"].is_array(), "{kit}");
-        assert_eq!(files_under(&data.join("exports")), published);
-        receipts.push((job_id.to_owned(), download.to_owned(), bytes));
-    }
-    assert_ne!(receipts[0].0, receipts[1].0);
-    shut_down(runtime).await;
-
-    let (runtime, http) = Session::open(data, false, 2).await;
-    for (id, download, expected) in receipts {
-        assert_eq!(
-            http.call("GET", &format!("/jobs/{id}"), None).await.0,
-            StatusCode::NOT_FOUND,
-            "the old Node process's in-memory job must not be replayed"
-        );
-        assert_eq!(http.bundle(&download).await, expected);
-    }
-    shut_down(runtime).await;
-    assert_eq!(files_under(&data.join("exports")), published);
+    let data = PathBuf::from(std::env::var_os("PP_KIT_PROOF_DATA").unwrap());
+    prove_rust_publication(&data).await;
 }
 
 async fn prove_rust_publication(data: &Path) {
     seed_local_base_source(data);
-    let (runtime, http) = Session::open(data, true, 1).await;
+    let (runtime, http) = Session::open(data, 1).await;
     let profile = http.create_plan("/api/v2/plans").await;
     http.assert_no_export_work(data).await;
     http.refuse_invalid_submissions(profile).await;
@@ -163,7 +104,7 @@ async fn prove_rust_publication(data: &Path) {
     receipts.extend(roundtrip_receipts);
     shut_down(runtime).await;
 
-    let (runtime, http) = Session::open(data, true, 2).await;
+    let (runtime, http) = Session::open(data, 2).await;
     for (id, download, expected_snapshot, expected_bytes) in &receipts {
         assert_eq!(
             &http.json("GET", &format!("/jobs/{id}"), None).await,
@@ -249,32 +190,21 @@ struct Session {
 }
 
 impl Session {
-    async fn open(data: &Path, rust: bool, boot: u32) -> (CoreRuntime, Self) {
+    async fn open(data: &Path, boot: u32) -> (CoreRuntime, Self) {
         let mut input = launch(data.to_owned());
-        if rust {
-            input.bundle.node = data.join("no-node-executable");
-        }
+        input.bundle.node = data.join("no-node-executable");
         let mut runtime = started(CoreRuntime::start_for_launcher(input).await, data);
-        assert_eq!(runtime.rust_only(), rust);
+        assert!(runtime.rust_only());
         let origin = runtime.origin().to_owned();
         let desktop = desktop_cookie(&mut runtime).await;
-        let cookie = if rust {
-            assert!(runtime.handle().compat_status().is_none());
-            signed_in(&origin, &desktop, boot).await
-        } else {
-            let compat = runtime.handle().compat_status().unwrap();
-            assert!(matches!(*compat.borrow(), CoreStatus::Ready { .. }));
-            desktop.clone()
-        };
+        let cookie = signed_in(&origin, &desktop, boot).await;
         let http = Self {
             origin,
             desktop,
             cookie,
         };
-        if rust {
-            let state = http.json("GET", "/__runtime", None).await;
-            assert_eq!(state["compat"], json!({"state": "not_used"}));
-        }
+        let state = http.json("GET", "/__runtime", None).await;
+        assert_eq!(state["compat"], json!({"state": "not_used"}));
         (runtime, http)
     }
 
@@ -328,13 +258,13 @@ impl Session {
                 match job["status"].as_str().unwrap() {
                     "done" | "error" | "cancelled" => return job,
                     "pending" | "running" => {}
-                    other => panic!("unexpected Node job status {other}: {job}"),
+                    other => panic!("unexpected job status {other}: {job}"),
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         })
         .await
-        .unwrap_or_else(|_| panic!("Node kit export {id} never finished"))
+        .unwrap_or_else(|_| panic!("kit export {id} never finished"))
     }
 
     async fn bundle(&self, download: &str) -> Vec<u8> {

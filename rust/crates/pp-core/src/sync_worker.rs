@@ -606,6 +606,7 @@ impl Drop for RemoveOnDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod per_plan_git_ref;
     use axum::{
         Json, Router,
         extract::{Path, State},
@@ -822,7 +823,7 @@ mod tests {
             Duration::from_secs(5),
         );
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let owner = Arc::new(std::sync::Mutex::new(
             WriterOwner::open(directory.path(), Limits::default())
                 .unwrap()
@@ -848,7 +849,7 @@ mod tests {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ));
         let serving = pp_api::serving::Serving::start(listener, router);
@@ -1171,7 +1172,7 @@ mod tests {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ))
         .merge(pp_api::settings::settings_router(admin, reads, settings));
@@ -1321,7 +1322,7 @@ mod tests {
             reqwest::Url::parse(&format!("http://{address}/raw/")).unwrap(),
             Duration::from_secs(5),
         );
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let (mut live, _) = live(directory.path(), transport, None).await;
         let id = source(&live.app, "Many", "github").await;
         let job_id = enqueue(&live.app, &[id]).await;
@@ -1369,7 +1370,7 @@ mod tests {
             reqwest::Url::parse(&format!("http://{address}/raw/")).unwrap(),
             Duration::from_secs(5),
         );
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let (mut live, _) = live(directory.path(), transport, None).await;
         let id = source(&live.app, "Keep", "github").await;
         let job_id = enqueue(&live.app, &[id]).await;
@@ -1466,7 +1467,7 @@ mod tests {
             reqwest::Url::parse(&format!("http://{address}/raw/")).unwrap(),
             Duration::from_secs(5),
         );
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let (mut live, _) = live(directory.path(), transport, None).await;
         let github = source(&live.app, "Remote", "github").await;
         let local = source(&live.app, "Shelf", "local").await;
@@ -1521,7 +1522,7 @@ mod tests {
             reqwest::Url::parse(&format!("http://{address}/raw/")).unwrap(),
             Duration::from_secs(5),
         );
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let (mut first, cookie) = live(directory.path(), transport.clone(), None).await;
         let id = source(&first.app, "Resume", "github").await;
         let job_id = enqueue(&first.app, &[id]).await;

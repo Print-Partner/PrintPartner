@@ -21,7 +21,8 @@ use std::{
     path::Path,
 };
 
-const STAGE: &str = ".pp-import";
+/// Staging directory inside the destination during import.
+pub const STAGE: &str = ".pp-import";
 /// The saved report, in the destination.
 pub const REPORT_FILE: &str = "import-report.json";
 
@@ -224,10 +225,11 @@ pub(super) fn sync_tree(root: &Path) -> std::io::Result<()> {
 ///
 /// Durability rests on this order, and nothing may reorder it: every file is
 /// copied and read back; the database is checkpointed and closed; one flush
-/// of the destination's filesystem; the rename into place and a sync of the
-/// destination directory; the ownership marker last, synced with its
-/// directory. A destination with a marker is complete and durable. One
-/// without is discarded.
+/// of the destination's filesystem; `import-report.json` written and synced
+/// before moving the database and roots into place and syncing the destination
+/// directory; the ownership marker last, synced with its directory; and only
+/// then removing the stage. A destination with a marker is complete and
+/// durable. One without is discarded.
 ///
 /// Nothing is created until the destination is known to be apart from the
 /// source, and from then on every write goes through `root`, the created
@@ -344,13 +346,13 @@ pub(super) fn import_with(
     let mut report = ImportReport::new(&counts, rebased, &stored, copied);
     *report.tables.entry("app_settings".into()).or_default() += board_settings as u64;
     publish(&stage.0, &root, &report)?;
-    drop(stage);
     // The marker goes into the folder this run filled, and only while the
     // given path still leads there.
     if destination.canonicalize().ok().as_deref() != Some(root.as_path()) {
         return Err(ImportError::Destination(Destination::Replaced));
     }
     ownership_marker::mark_imported(&root).map_err(|error| io_error(destination, error))?;
+    drop(stage);
     Ok(report)
 }
 
@@ -495,11 +497,13 @@ pub(super) fn ensure_room(stage: &Path, needed: u64) -> Result<(), ImportError> 
     Err(ImportError::DestinationSpace { needed, available })
 }
 
-/// Moves the staged database and roots into `destination`, saves the report
-/// beside them and syncs the directory. The staged files are durable before
-/// this runs. It never replaces anything: the folder was empty when the
-/// import began, and if it has since gained any name this would write, or a
-/// marker, nothing is moved.
+/// Saves and syncs the report in `destination`, then moves the staged database
+/// and roots into `destination` and syncs the directory. The staged files are
+/// durable before this runs, and writing the report before the first move
+/// ensures any mid-publish crash or failure leaves `import-report.json` on
+/// disk without an ownership marker. It never replaces anything: the folder
+/// was empty when the import began, and if it has since gained any name this
+/// would write, or a marker, nothing is written or moved.
 pub(super) fn publish(
     stage: &Path,
     destination: &Path,
@@ -513,31 +517,40 @@ pub(super) fn publish(
             return Err(taken(name));
         }
     }
+    let path = destination.join(REPORT_FILE);
+    let saved = |error| io_error(&path, error);
+    let text = serde_json::to_vec_pretty(report).map_err(|error| saved(error.into()))?;
+    let mut file = File::create_new(&path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => taken(REPORT_FILE),
+        _ => saved(error),
+    })?;
+    file.write_all(&text).map_err(saved)?;
+    file.sync_all().map_err(saved)?;
+    pp_os::sync_directory(destination).map_err(|error| io_error(destination, error))?;
     for name in moved {
         let (from, to) = (stage.join(name), destination.join(name));
         if from.symlink_metadata().is_ok() {
+            #[cfg(test)]
+            damage::fail_publish_move(name, &to)?;
             pp_os::rename_new(&from, &to).map_err(|error| match error.kind() {
                 std::io::ErrorKind::AlreadyExists => taken(name),
                 _ => io_error(&to, error),
             })?;
         }
     }
-    let path = destination.join(REPORT_FILE);
-    let saved = |error| io_error(&path, error);
-    let text = serde_json::to_vec_pretty(report).map_err(|error| saved(error.into()))?;
-    let mut file = File::create_new(&path).map_err(saved)?;
-    file.write_all(&text).map_err(saved)?;
-    file.sync_all().map_err(saved)?;
     pp_os::sync_directory(destination).map_err(|error| io_error(destination, error))
 }
 
-/// Lets a test change one byte of a named copy before it is read back.
+/// Lets a test change one byte of a named copy before it is read back, or
+/// simulate a failure while moving a named entry during publish.
 #[cfg(test)]
 pub(super) mod damage {
+    use super::{ImportError, io_error};
     use std::{cell::Cell, path::Path};
 
     thread_local! {
         pub(in crate::import) static FILE: Cell<Option<&'static str>> = const { Cell::new(None) };
+        pub(in crate::import) static PUBLISH_MOVE_FAIL: Cell<Option<&'static str>> = const { Cell::new(None) };
     }
 
     pub(super) fn apply(copy: &Path) {
@@ -546,5 +559,15 @@ pub(super) mod damage {
             bytes[0] ^= 1;
             let _ = std::fs::write(copy, bytes);
         }
+    }
+
+    pub(super) fn fail_publish_move(name: &str, to: &Path) -> Result<(), ImportError> {
+        if PUBLISH_MOVE_FAIL.get() == Some(name) {
+            return Err(io_error(
+                to,
+                std::io::Error::other("synthetic publish move failure"),
+            ));
+        }
+        Ok(())
     }
 }

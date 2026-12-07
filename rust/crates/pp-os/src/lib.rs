@@ -381,6 +381,12 @@ impl Dir {
         self.inner.status()
     }
 
+    /// Free bytes available to this user on the volume holding this opened
+    /// directory, without resolving any pathname.
+    pub fn available_space(&self) -> io::Result<u64> {
+        self.inner.available_space()
+    }
+
     /// Whether the volume never gives a freed [`Identity`] to a new entry, so
     /// an identity recorded without an open handle still names the same
     /// object later. NTFS file IDs carry a sequence number that changes when
@@ -582,6 +588,9 @@ pub enum FileOpen {
     Read,
     /// Read and write an existing entry (`O_RDWR`).
     ReadWrite,
+    /// Create a new regular file for reading and writing (`O_RDWR | O_CREAT | O_EXCL`,
+    /// mode 0600), failing with `AlreadyExists` when any entry has the name.
+    CreateReadWrite,
     /// Create a new regular file for writing (`O_WRONLY | O_CREAT | O_EXCL`,
     /// mode 0600), failing with `AlreadyExists` when any entry has the name.
     CreateWriteOnly,

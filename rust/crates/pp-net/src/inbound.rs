@@ -3,11 +3,36 @@ use anyhow::{Result, ensure};
 use axum::http::{Method, Request};
 use std::net::IpAddr;
 
+/// Validate the browser-visible HTTPS authority and require `https://{Host}`
+/// `Origin` on unsafe methods and upgrades. Configured `allowed_dns_names` are
+/// admitted alongside literal IPs.
+pub fn https_origin<B>(
+    request: &Request<B>,
+    allowed_dns_names: &[String],
+) -> Result<(String, String)> {
+    let validated = https_authority(request, allowed_dns_names)?;
+    require_origin_for_mutation(request)?;
+    Ok(validated)
+}
+
+/// `https_origin` without its Origin-required rule, for MCP over LAN HTTPS.
+pub fn https_authority<B>(
+    request: &Request<B>,
+    allowed_dns_names: &[String],
+) -> Result<(String, String)> {
+    validate_authority(request, "https", Some(allowed_dns_names))
+}
+
 /// Validate the browser-visible authority, including a published Docker port.
 /// DNS names and forwarded authority are outside this listener's contract.
 /// An unsafe request or an upgrade must carry the matching Origin.
 pub fn origin<B>(request: &Request<B>) -> Result<(String, String)> {
     let validated = authority(request)?;
+    require_origin_for_mutation(request)?;
+    Ok(validated)
+}
+
+fn require_origin_for_mutation<B>(request: &Request<B>) -> Result<()> {
     let reading = matches!(
         *request.method(),
         Method::GET | Method::HEAD | Method::OPTIONS
@@ -17,50 +42,163 @@ pub fn origin<B>(request: &Request<B>) -> Result<(String, String)> {
             || request.headers().contains_key("origin"),
         "Origin required"
     );
-    Ok(validated)
+    Ok(())
 }
 
 /// `origin` without its Origin-required rule, for MCP: MCP clients are not
 /// browsers and send no Origin, so the MCP key guard decides whether an unsafe
 /// request without one may continue. A presented Origin must still match.
 pub fn authority<B>(request: &Request<B>) -> Result<(String, String)> {
-    let headers = request.headers();
-    ensure!(headers.get_all("host").iter().count() == 1, "Invalid Host");
-    let host = headers["host"].to_str()?;
-    let authority: axum::http::uri::Authority = host.parse()?;
-    let ip: IpAddr = authority.host().trim_matches(['[', ']']).parse()?;
-    let ip = ip.to_canonical();
-    ensure!(!ip.is_unspecified() && !ip.is_multicast(), "Invalid Host");
+    validate_authority(request, "http", None)
+}
+
+fn whatwg_ipv6(v6: std::net::Ipv6Addr) -> String {
+    use std::fmt::Write as _;
+    let segs = v6.segments();
+    let (mut best, mut i) = ((None, 1usize), 0usize);
+    while i < 8 {
+        let s = i;
+        while i < 8 && segs[i] == 0 {
+            i += 1;
+        }
+        if i - s > best.1 {
+            best = (Some(s), i - s);
+        }
+        i += usize::from(i == s);
+    }
+    let (mut out, mut skip) = (String::from("["), false);
+    for (idx, &seg) in segs.iter().enumerate() {
+        if skip && seg == 0 {
+            continue;
+        }
+        skip = best.0 == Some(idx);
+        if skip {
+            out.push_str(if idx == 0 { "::" } else { ":" });
+        } else {
+            let _ = write!(out, "{seg:x}{}", if idx == 7 { "" } else { ":" });
+        }
+    }
+    out.push(']');
+    out
+}
+
+fn parsed_host_tuple(
+    raw: &str,
+    auth: &axum::http::uri::Authority,
+    allowed_dns: Option<&[String]>,
+    default_port: u16,
+) -> Result<(String, u16)> {
+    ensure!(!raw.contains('@'), "Invalid Host");
+    let raw_host = auth.host();
+    let port = auth.port_u16().unwrap_or(default_port);
+    let bracket = raw_host.strip_prefix('[').and_then(|s| s.strip_suffix(']'));
+    if let Ok(ip) = bracket.unwrap_or(raw_host).parse::<IpAddr>() {
+        ensure!(bracket.is_some() == ip.is_ipv6(), "Invalid Host");
+        let check = ip.to_canonical();
+        ensure!(
+            !check.is_unspecified() && !check.is_multicast(),
+            "Invalid Host"
+        );
+        ensure!(
+            raw == raw_host || raw.parse::<std::net::SocketAddr>().is_ok(),
+            "Invalid port"
+        );
+        let canon_ip = match ip {
+            IpAddr::V4(v4) => v4.to_string(),
+            IpAddr::V6(v6) => whatwg_ipv6(v6),
+        };
+        return Ok((canon_ip, port));
+    }
+    let Some(allowed) = allowed_dns else {
+        anyhow::bail!("Invalid Host");
+    };
+    let dns = raw_host.strip_suffix('.').unwrap_or(raw_host);
     ensure!(
-        host == authority.host() || host.parse::<std::net::SocketAddr>().is_ok(),
+        !dns.is_empty()
+            && !dns.eq_ignore_ascii_case("localhost")
+            && !dns.to_ascii_lowercase().ends_with(".localhost")
+            && allowed.iter().any(|item| item.eq_ignore_ascii_case(dns)),
+        "Invalid Host"
+    );
+    ensure!(
+        raw == raw_host
+            || auth
+                .port_u16()
+                .is_some_and(|p| raw == format!("{raw_host}:{p}")),
         "Invalid port"
     );
-    ensure!(!host.contains('@'), "Invalid Host");
-    ensure!(
-        request
+    Ok((raw_host.to_ascii_lowercase(), port))
+}
+
+fn validate_authority<B>(
+    request: &Request<B>,
+    scheme: &str,
+    allowed_dns: Option<&[String]>,
+) -> Result<(String, String)> {
+    let hdrs = request.headers();
+    ensure!(hdrs.get_all("host").iter().count() == 1, "Invalid Host");
+    let host = hdrs["host"].to_str()?;
+    let auth: axum::http::uri::Authority = host.parse()?;
+    let https = scheme == "https";
+    let expected_tuple = parsed_host_tuple(host, &auth, allowed_dns, if https { 443 } else { 80 })?;
+    if let Some(uri_auth) = request.uri().authority() {
+        let s_ok = request
             .uri()
-            .authority()
-            .is_none_or(|value| value.as_str() == host),
-        "Invalid authority"
-    );
+            .scheme_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case(scheme));
+        ensure!(s_ok, "Invalid scheme");
+        if https {
+            let uri_tuple = parsed_host_tuple(uri_auth.as_str(), uri_auth, allowed_dns, 443)?;
+            ensure!(uri_tuple == expected_tuple, "Invalid authority");
+        } else {
+            ensure!(uri_auth.as_str() == host, "Invalid authority");
+        }
+    } else {
+        ensure!(request.uri().scheme().is_none(), "Invalid scheme");
+    }
+    let fwd = hdrs
+        .keys()
+        .any(|k| k == "forwarded" || k.as_str().starts_with("x-forwarded-"));
+    ensure!(!fwd, "Forwarded authority is unsupported");
+    ensure!(hdrs.get_all("origin").iter().count() <= 1, "Invalid Origin");
+    let origin = if https {
+        let (canon_host, port) = expected_tuple;
+        let p = if port == 443 {
+            String::new()
+        } else {
+            format!(":{port}")
+        };
+        let canonical = format!("https://{canon_host}{p}");
+        if let Some(presented) = hdrs.get("origin") {
+            let raw = presented.to_str()?;
+            let rest = raw
+                .strip_prefix("https://")
+                .ok_or_else(|| anyhow::anyhow!("Invalid Origin"))?;
+            let bad = rest.is_empty()
+                || rest.contains(['/', '?', '#'])
+                || rest.chars().any(char::is_whitespace);
+            ensure!(!bad, "Invalid Origin");
+            let orig_auth: axum::http::uri::Authority = rest.parse()?;
+            ensure!(
+                parsed_host_tuple(rest, &orig_auth, allowed_dns, 443)? == (canon_host, port),
+                "Invalid Origin"
+            );
+        }
+        canonical
+    } else {
+        let origin = format!("{scheme}://{host}");
+        ensure!(
+            hdrs.get("origin")
+                .is_none_or(|v| v.as_bytes() == origin.as_bytes()),
+            "Invalid Origin"
+        );
+        origin
+    };
     ensure!(
-        !headers
-            .keys()
-            .any(|key| key == "forwarded" || key.as_str().starts_with("x-forwarded-")),
-        "Forwarded authority is unsupported"
-    );
-    let origin = format!("http://{host}");
-    let presented = headers.get("origin");
-    ensure!(
-        headers.get_all("origin").iter().count() <= 1
-            && presented.is_none_or(|value| value.as_bytes() == origin.as_bytes()),
-        "Invalid Origin"
-    );
-    ensure!(
-        !headers
+        !hdrs
             .get_all("sec-fetch-site")
             .iter()
-            .any(|value| value == "cross-site"),
+            .any(|v| v == "cross-site"),
         "Cross-site request"
     );
     Ok((origin, host.to_owned()))

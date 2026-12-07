@@ -43,7 +43,7 @@ impl Fixture {
             "pp-draft-core-{}",
             hex::encode(rand::random::<[u8; 16]>())
         ));
-        std::fs::create_dir_all(&path).unwrap();
+        pp_testkit::create_private_dir_all(&path).unwrap();
         let database: &[u8] = match case["fixture"].as_str().unwrap() {
             "unchanged" => include_bytes!("fixtures/required-units/unchanged.db"),
             "shrink" => include_bytes!("fixtures/required-units/shrink.db"),

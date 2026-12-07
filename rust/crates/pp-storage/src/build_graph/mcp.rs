@@ -1,9 +1,40 @@
 //! Storage operations for MCP addon and Build brief proposals. Confirmation
 //! rechecks the account and current data in the writer transaction.
-use super::*;
+use super::{BuildCommand, BuildGraphClient, BuildOutcome, build_exists, layers, mutation, wire};
+use crate::{WriterFailure, auth, read_model};
+use pp_domain::PositiveId;
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 mod brief_update;
 pub mod planning_ops;
+
+/// Storage or execution failure returned by [`BuildGraphClient::execute_mcp`]
+/// outside a tool's proposal or confirmation refusal payload.
+#[derive(Debug, thiserror::Error)]
+pub enum McpError {
+    #[error("build has too many layers")]
+    TooManyLayers,
+    #[error(transparent)]
+    Writer(#[from] WriterFailure),
+}
+
+impl From<rusqlite::Error> for McpError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Writer(error.into())
+    }
+}
+
+fn build_failure(error: anyhow::Error) -> McpError {
+    match error.downcast_ref::<super::Failure>() {
+        Some(super::Failure::Cancelled) => McpError::Writer(WriterFailure::Cancelled),
+        Some(super::Failure::TooManyLayers) => McpError::TooManyLayers,
+        _ => McpError::Writer(WriterFailure::from(error)),
+    }
+}
 #[derive(Clone)]
 pub struct Request {
     pub build: i64,
@@ -36,26 +67,25 @@ impl Request {
         }
     }
 }
-fn setting(tx: &Transaction<'_>, account: &str, key: &str) -> Result<Option<String>> {
-    Ok(tx
-        .query_row(
-            "SELECT value FROM app_settings WHERE tenant_id=?1 AND key=?2",
-            params![account, key],
-            |r| r.get(0),
-        )
-        .optional()?)
+fn setting(tx: &Transaction<'_>, account: &str, key: &str) -> rusqlite::Result<Option<String>> {
+    tx.query_row(
+        "SELECT value FROM app_settings WHERE tenant_id=?1 AND key=?2",
+        params![account, key],
+        |r| r.get(0),
+    )
+    .optional()
 }
-fn save(tx: &Transaction<'_>, account: &str, key: &str, value: &Value) -> Result<()> {
+fn save(tx: &Transaction<'_>, account: &str, key: &str, value: &Value) -> rusqlite::Result<()> {
     tx.execute("INSERT INTO app_settings(tenant_id,key,value) VALUES(?1,?2,?3) ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value", params![account,key,value.to_string()])?;
     Ok(())
 }
-pub(crate) fn execute(
+fn execute(
     tx: &Transaction<'_>,
     account: &str,
     request: &Request,
     repos: &std::path::Path,
     cancelled: &AtomicBool,
-) -> Result<Value> {
+) -> std::result::Result<Value, McpError> {
     let Request {
         build,
         params,
@@ -72,7 +102,7 @@ pub(crate) fn execute(
     if request.tool == "propose_add_build_checklist_items" {
         return planning_ops::mcp_add_checklist_items(tx, account, request);
     }
-    if !build_exists(tx, account, *build)? {
+    if !build_exists(tx, account, *build).map_err(WriterFailure::from)? {
         return Ok(failure(if *apply {
             "Plan not found"
         } else {
@@ -110,62 +140,87 @@ pub(crate) fn execute(
     confirm_addon(tx, account, request, source, repos, cancelled)
 }
 impl BuildGraphClient {
-    pub(super) fn execute_mcp(
+    fn prepare_addon_request(
+        &self,
+        credential: &read_model::Credential,
+        request: &mut Request,
+        cancelled: &AtomicBool,
+        wait: Duration,
+    ) -> std::result::Result<(), McpError> {
+        let policy = self.policy;
+        let build = request.build;
+        let raw_name = request.params["source_name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let apply = request.apply;
+        let captured = self.settings.read(
+            "build_graph.execute_mcp_addon_preflight",
+            cancelled,
+            wait,
+            |tx| {
+                let account = crate::write::authorize(tx, credential, policy)?;
+                let tenant = account.id();
+                if !build_exists(tx, tenant, build).map_err(WriterFailure::from)? {
+                    return Ok::<_, McpError>(None);
+                }
+                let rows = sources(tx, tenant)?;
+                Ok(lookup(&rows, &raw_name, apply).cloned())
+            },
+        )??;
+        if let Some(source) = captured {
+            let reads = crate::working_drafts::source_reads::SourceReads::new(
+                self.repos.parent().unwrap_or(&self.repos),
+            )
+            .with_filesystem_policy(
+                crate::working_drafts::source_reads::SourceFilesystemPolicy::for_auth(&self.policy),
+            );
+            request.source_allowed = reads.node_root(source.0, source.2.as_deref()).is_some();
+            request.source_stamp = Some(source);
+        }
+        Ok(())
+    }
+
+    /// Runs an MCP Build planning proposal (`!request.apply`) on the reader pool
+    /// or confirmation (`request.apply`) in a single writer transaction.
+    pub fn execute_mcp(
         &self,
         credential: read_model::Credential,
         mut request: Request,
-        cancelled: Arc<AtomicBool>,
+        cancelled: &AtomicBool,
         wait: Duration,
-    ) -> Result<BuildOutcome> {
+    ) -> std::result::Result<Value, McpError> {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(McpError::Writer(WriterFailure::Cancelled));
+        }
         if request.tool == "propose_resolve_build_differences" && request.apply {
             request.filesystem_policy = Some(
                 crate::working_drafts::source_reads::SourceFilesystemPolicy::for_auth(&self.policy),
             );
         }
         if request.tool == "add_addon" {
-            let captured = {
-                let mut reader = self.settings.reader(wait)?;
-                let tx = reader
-                    .connection
-                    .as_mut()
-                    .ok_or_else(|| anyhow!("Reader checkout is closed"))?
-                    .transaction()?;
-                let account = credential_tenant(&tx, &credential, self.policy)?;
-                let found = if build_exists(&tx, &account, request.build)? {
-                    let rows = sources(&tx, &account)?;
-                    lookup(
-                        &rows,
-                        request.params["source_name"].as_str().unwrap_or_default(),
-                        request.apply,
-                    )
-                    .cloned()
-                } else {
-                    None
-                };
-                tx.commit()?;
-                found
-            };
-            if let Some(source) = captured {
-                let reads = crate::working_drafts::source_reads::SourceReads::new(
-                    self.repos.parent().unwrap_or(&self.repos),
-                )
-                .with_filesystem_policy(
-                    crate::working_drafts::source_reads::SourceFilesystemPolicy::for_auth(
-                        &self.policy,
-                    ),
-                );
-                request.source_allowed = reads.node_root(source.0, source.2.as_deref()).is_some();
-                request.source_stamp = Some(source);
-            }
+            self.prepare_addon_request(&credential, &mut request, cancelled, wait)?;
         }
-        self.execute_with_reply(
-            credential,
-            BuildCommand::Mcp(request),
-            None,
+        let policy = self.policy;
+        let repos = self.repos.clone();
+        if !request.apply {
+            return self
+                .settings
+                .read("build_graph.execute_mcp_read", cancelled, wait, |tx| {
+                    let account = crate::write::authorize(tx, &credential, policy)?;
+                    execute(tx, account.id(), &request, &repos, cancelled)
+                })?;
+        }
+        self.shared.write(
+            "build_graph.execute_mcp_write",
             cancelled,
             wait,
-            false,
-        )
+            move |tx, _| {
+                let account = crate::write::authorize(tx, &credential, policy)?;
+                let idle = AtomicBool::new(false);
+                execute(tx, account.id(), &request, &repos, &idle)
+            },
+        )?
     }
     /// Local domain packs and kit catalog, read off the writer thread.
     /// Reads SQLite `kit_catalogs` first, falling back when no row exists.
@@ -234,14 +289,18 @@ fn log(
     build: i64,
     action: Option<&Value>,
     result: &Value,
-) -> Result<()> {
+) -> rusqlite::Result<()> {
     let Some(action) = action else {
         return Ok(());
     };
     tx.execute("INSERT INTO plan_decisions(tenant_id,profile_id,created_at,actor,kind,action_type,params_json,label,summary,result_json) VALUES(?1,?2,?3,'assistant','applied_action',?4,?5,?6,?7,?8)",params![account,build,auth::catalog_timestamp(),action["type"].as_str(),action["params"].to_string(),action["label"].as_str().unwrap_or_default(),action["summary"].as_str().unwrap_or_default(),result.to_string()])?;
     Ok(())
 }
-fn brief(tx: &Transaction<'_>, account: &str, request: &Request) -> Result<Value> {
+fn brief(
+    tx: &Transaction<'_>,
+    account: &str,
+    request: &Request,
+) -> std::result::Result<Value, McpError> {
     let Request {
         build,
         params,
@@ -251,7 +310,7 @@ fn brief(tx: &Transaction<'_>, account: &str, request: &Request) -> Result<Value
     let failure = |detail: &str| request.failure(detail);
     // Node's proposal checks the account-scoped setting even when the
     // requested Build no longer exists. Confirm also checks Build ownership.
-    if *apply && !build_exists(tx, account, *build)? {
+    if *apply && !build_exists(tx, account, *build).map_err(WriterFailure::from)? {
         return Ok(failure("Plan not found"));
     }
     let key = format!("build_planning.v1.{build}");
@@ -264,7 +323,8 @@ fn brief(tx: &Transaction<'_>, account: &str, request: &Request) -> Result<Value
     if !apply {
         return Ok(json!({}));
     }
-    let mut brief: Value = serde_json::from_str(&raw)?;
+    let mut brief: Value =
+        serde_json::from_str(&raw).map_err(|error| WriterFailure::Internal(error.into()))?;
     let result = match brief_update::update(&mut brief, params) {
         Ok(result) => result,
         Err(detail) => return Ok(failure(detail)),
@@ -281,11 +341,22 @@ fn confirm_addon(
     source: &Source,
     repos: &std::path::Path,
     cancelled: &AtomicBool,
-) -> Result<Value> {
+) -> std::result::Result<Value, McpError> {
     let build = &request.build;
     let params = &request.params;
     let failure = |detail: &str| json!({"ok":false,"detail":detail});
-    let build = PositiveId::new(*build as u64).map_err(|e| anyhow!(e))?;
+    let Some(build) = u64::try_from(*build)
+        .ok()
+        .and_then(|id| PositiveId::new(id).ok())
+    else {
+        return Ok(failure("Plan not found"));
+    };
+    let Some(source_id) = u64::try_from(source.0)
+        .ok()
+        .and_then(|id| PositiveId::new(id).ok())
+    else {
+        return Ok(failure(&format!("Source not found: {}", source.1)));
+    };
     let excludes = params["suggested_excludes"]
         .as_array()
         .into_iter()
@@ -320,11 +391,12 @@ fn confirm_addon(
         account,
         &BuildCommand::AttachAddon {
             build,
-            source: PositiveId::new(source.0 as u64).map_err(|e| anyhow!(e))?,
+            source: source_id,
         },
         repos,
         cancelled,
-    )?;
+    )
+    .map_err(build_failure)?;
     if matches!(outcome, BuildOutcome::MissingSource) {
         return Ok(failure(&format!("Source not found: {}", source.1)));
     }
@@ -361,7 +433,7 @@ fn confirm_addon(
     Ok(json!({"ok":true,"result":result}))
 }
 type Source = (i64, String, Option<String>, Option<String>);
-fn sources(tx: &Transaction<'_>, account: &str) -> Result<Vec<Source>> {
+fn sources(tx: &Transaction<'_>, account: &str) -> rusqlite::Result<Vec<Source>> {
     let mut statement = tx.prepare("SELECT id,name,local_path,last_synced_at FROM projects WHERE tenant_id=?1 ORDER BY name,id")?;
     let sources = statement
         .query_map([account], |r| {
@@ -558,7 +630,7 @@ fn proposed_addon(
     build: i64,
     name: &str,
     cancelled: &AtomicBool,
-) -> Result<Value> {
+) -> std::result::Result<Value, McpError> {
     let dismissed = is_dismissed_fingerprint_tx(
         tx,
         account,
@@ -566,9 +638,12 @@ fn proposed_addon(
         "add_addon",
         &json!({ "source_name": name }),
     )?;
-    Ok(
-        json!({"source_name":name,"layers":layers(tx,account,build,cancelled)?.into_iter().map(wire::layer).collect::<Vec<_>>(),"dismissed":dismissed}),
-    )
+    let wire_layers = layers(tx, account, build, cancelled)
+        .map_err(build_failure)?
+        .into_iter()
+        .map(wire::layer)
+        .collect::<Vec<_>>();
+    Ok(json!({"source_name":name,"layers":wire_layers,"dismissed":dismissed}))
 }
 #[test]
 fn mcp_planning_fuzzy_source_ties_keep_first() {
@@ -651,6 +726,7 @@ mod confirmation_tests {
     #[cfg(windows)]
     #[test]
     fn mcp_source_workspace_windows_case_alias_must_match_configuration() {
+        use std::path::PathBuf;
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().join("repos/2");
         std::fs::create_dir_all(&workspace).unwrap();
@@ -675,8 +751,7 @@ mod confirmation_tests {
         .unwrap();
         let db = rusqlite::Connection::open(path).unwrap();
         db.execute_batch(
-            &include_str!("../../../../../fixtures/parity/mcp-proposals/build-planning/seed.sql")
-                .replace("<data-dir>", root.path().to_str().unwrap()),
+            &pp_testkit::mcp_planning::SEED.replace("<data-dir>", root.path().to_str().unwrap()),
         )
         .unwrap();
         (root, db)

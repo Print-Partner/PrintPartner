@@ -12,7 +12,7 @@ pub use working_copy::InsufficientSpace;
 pub(crate) use working_copy::sweep as sweep_preflight_leftovers;
 
 #[cfg(feature = "desktop_rebuild")]
-pub(crate) const CURRENT_VERSION: u64 = 55;
+pub(crate) const CURRENT_VERSION: u64 = 57;
 /// The newest step that writes its own `pre-schema{N}.db` copy. Every step
 /// from 38 does.
 ///
@@ -23,7 +23,7 @@ pub(crate) const CURRENT_VERSION: u64 = 55;
 /// whose run left `pre-schema38.db` to `pre-schema41.db` and no marker, so an
 /// open from 41 without a marker skips retention.
 #[cfg(feature = "desktop_rebuild")]
-pub(crate) const LAST_COPIED_STEP: u64 = 55;
+pub(crate) const LAST_COPIED_STEP: u64 = 57;
 #[cfg(feature = "desktop_rebuild")]
 const _: () = assert!(CURRENT_VERSION == LAST_COPIED_STEP);
 /// The last step a release without the run marker installs. Its interrupted
@@ -191,7 +191,9 @@ pub(crate) fn preflight(
         "Database changed during preflight capture"
     );
     validate_directory()?;
-    let conn = Connection::open(copy.database())?;
+    #[cfg(all(test, unix))]
+    capture_tests::before_preflight_open(path);
+    let conn = crate::dir_vfs::open_in_dir(copy.folder(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let has_settings: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_settings')",
         [],
@@ -614,6 +616,19 @@ fn install_steps(
         |connection| Ok(connection.execute_batch(include_str!("kit_catalog/schema.sql"))?);
     let install_path_hints: fn(&Connection) -> Result<()> =
         |connection| Ok(connection.execute_batch(include_str!("path_hints/schema.sql"))?);
+    // Step 56 (T-18 pairing): nullable device columns keep every existing
+    // session row, and the trigger stamps `created_at` on new ones.
+    let install_pairing: fn(&Connection) -> Result<()> = |connection| {
+        let (columns, trigger): (Vec<&str>, Vec<&str>) = include_str!("auth/sessions56.sql")
+            .lines()
+            .partition(|line| line.starts_with("ALTER TABLE "));
+        for statement in columns {
+            let column = statement.split_whitespace().nth(5).unwrap_or_default();
+            add_column(connection, "sessions", column, statement)?;
+        }
+        connection.execute_batch(&trigger.join("\n"))?;
+        Ok(connection.execute_batch(include_str!("auth/pairing_schema.sql"))?)
+    };
     for (step, install) in crate::uploads::SCHEMA_STEPS.into_iter().chain([
         (40, install_scan),
         (41, install_sync),
@@ -634,6 +649,11 @@ fn install_steps(
         (crate::notifications::SCHEMA_STEP, install_notifications),
         (crate::kit_catalog::SCHEMA_STEP, install_kit_catalogs),
         (crate::path_hints::SCHEMA_STEP, install_path_hints),
+        (56, install_pairing),
+        (
+            crate::build_graph::PROMOTION_STEP,
+            crate::build_graph::install_promotion,
+        ),
     ]) {
         if version < step {
             let target = (populated && step <= LAST_COPIED_STEP)
@@ -664,7 +684,7 @@ fn install_steps(
 /// Rust-only side tables: each step's objects must match its reference SQL
 /// from that step on and be absent before it.
 #[cfg(feature = "desktop_rebuild")]
-const SIDE_SCHEMAS: [(u64, &str, &str, &str, &str); 13] = [
+const SIDE_SCHEMAS: [(u64, &str, &str, &str, &str); 14] = [
     (
         crate::domain_events::SCHEMA_STEP,
         "name LIKE 'domain_event%'",
@@ -756,6 +776,13 @@ const SIDE_SCHEMAS: [(u64, &str, &str, &str, &str); 13] = [
         "Unexpected path hints schema",
         "Path hints schema mismatch",
     ),
+    (
+        56,
+        "tbl_name IN ('pairing_codes', 'pairing_attempts')",
+        include_str!("auth/pairing_schema.sql"),
+        "Unexpected pairing schema",
+        "Pairing schema mismatch",
+    ),
 ];
 
 #[cfg(feature = "desktop_rebuild")]
@@ -782,6 +809,10 @@ fn validate_side_schemas(connection: &Connection, version: u64) -> Result<()> {
             && version >= crate::spoolman_deductions::SEND_STATE_STEP
         {
             crate::spoolman_deductions::install_send_states(&expected)?;
+        }
+        if step == crate::build_graph::SCHEMA_STEP && version >= crate::build_graph::PROMOTION_STEP
+        {
+            crate::build_graph::install_promotion(&expected)?;
         }
         ensure!(actual == catalog(&expected)?, mismatch);
     }
@@ -1101,9 +1132,41 @@ mod capture_tests {
 }
 
 #[cfg(all(test, unix))]
+pub(crate) fn set_before_preflight_open(prefix: &Path, hook: impl FnOnce(&Path) + Send + 'static) {
+    capture_tests::set_before_preflight_open(prefix, hook);
+}
+
+#[cfg(all(test, unix))]
 mod capture_tests {
     use super::*;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    type PreflightOpenHook = Box<dyn FnOnce(&Path) + Send>;
+    static BEFORE_PREFLIGHT_OPEN: std::sync::Mutex<Vec<(PathBuf, PreflightOpenHook)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    pub(super) fn set_before_preflight_open(
+        prefix: &Path,
+        hook: impl FnOnce(&Path) + Send + 'static,
+    ) {
+        BEFORE_PREFLIGHT_OPEN
+            .lock()
+            .unwrap()
+            .push((prefix.to_owned(), Box::new(hook)));
+    }
+
+    pub(super) fn before_preflight_open(path: &Path) {
+        let hook = {
+            let mut hooks = BEFORE_PREFLIGHT_OPEN.lock().unwrap();
+            hooks
+                .iter()
+                .position(|(prefix, _)| path.starts_with(prefix))
+                .map(|idx| hooks.remove(idx).1)
+        };
+        if let Some(hook) = hook {
+            hook(path);
+        }
+    }
 
     thread_local! {
         /// Replaces `print-partner.db` once, during the copying pass, right
@@ -1630,7 +1693,7 @@ mod capture_tests {
             files
         };
         if database == 0 {
-            std::fs::write(path.join("printpartner.lock"), b"").unwrap();
+            pp_testkit::write_private_file(&path.join("printpartner.lock"), b"").unwrap();
         }
         let before = snapshot(&path);
         PREFLIGHT_COPIES.set(0);

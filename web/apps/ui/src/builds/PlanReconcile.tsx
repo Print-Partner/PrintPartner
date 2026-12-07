@@ -1,9 +1,9 @@
 import type { DraftWorkspace } from "@print-partner/rust-client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { CoreError } from "../core/client";
+import { CoreError, RedirectedWrite } from "../core/client";
 import { writeCore } from "../core/rust";
-import { newKey, resendable } from "../core/writes";
+import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { plural } from "../today/beds";
 import {
@@ -17,6 +17,9 @@ import {
 } from "./plan";
 
 export const planKey = (id: number) => ["core", "plan", id] as const;
+
+export const shouldRetryReconcile = (failures: number, error: Error) =>
+  !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);
 
 /**
  * Saves and selects the draft's Required-unit reconciliation: the core's automatic one
@@ -52,7 +55,7 @@ function useReconcile(id: number, draftId: number) {
         key,
       );
     },
-    retry: (failures: number, error: Error) => failures < 2 && resendable(error),
+    retry: shouldRetryReconcile,
     // The selection changes the draft's snapshot digest; later writes must name the new one.
     // A Plan read still in flight began before the match, so it must not land over it.
     onSuccess: async (workspace: DraftWorkspace, { key }) => {

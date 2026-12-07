@@ -20,7 +20,7 @@ const INTERRUPTED_BYTES: &[u8] = b"; disposable interrupted file\n";
 
 #[tokio::test]
 async fn imported_queue_preserves_intent_without_replaying_a_send() {
-    let sandbox = tempfile::tempdir().unwrap();
+    let sandbox = pp_testkit::private_temp_dir(None).unwrap();
     run_in_child(
         "send_queue::import_transition::proof_in_child",
         sandbox.path(),
@@ -243,7 +243,7 @@ impl Session {
         input.bundle.node = root.join("node-is-not-installed");
         let mut runtime = started(CoreRuntime::start_for_launcher(input).await, root);
         assert!(
-            runtime.rust_only() && runtime.handle().compat_status().is_none(),
+            runtime.rust_only(),
             "the copied queue belongs only to the Rust runtime"
         );
         let desktop = desktop_cookie(&mut runtime).await;

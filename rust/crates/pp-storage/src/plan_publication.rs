@@ -1812,7 +1812,7 @@ fn draft_header(
         .and_then(crate::order_authority::normalize)
         .is_some()
         && tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM build_experiments WHERE build_id=?1)",
+            "SELECT EXISTS(SELECT 1 FROM build_experiments WHERE build_id=?1 AND promoted_at IS NULL)",
             [profile],
             |row| row.get::<_, bool>(0),
         )?

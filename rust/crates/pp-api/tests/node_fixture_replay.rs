@@ -10,7 +10,6 @@ mod ticket_t_10_fixtures {
         auth::{AuthHttpConfig, CookieTransport, ProviderClient, ResetMailer, auth_router},
         fixtures::{
             Correction, CorrectionKind, Exchange, Ledger, ParityError, Report, Sandbox, Served,
-            StateGraph,
         },
     };
     use pp_storage::{
@@ -20,6 +19,7 @@ mod ticket_t_10_fixtures {
             rebuild::AuthLifetimes,
         },
     };
+    use pp_testkit::StateGraph;
     use reqwest::Method;
     use rusqlite::params;
     use serde::Deserialize;
@@ -226,7 +226,7 @@ mod ticket_t_10_fixtures {
                 AuthHttpConfig::new(origin, CookieTransport::LoopbackHttp, false, None, false)
                     .unwrap(),
                 auth,
-                ProviderClient::new(None, None).unwrap(),
+                ProviderClient::disabled(),
                 ResetMailer::disabled(),
             )
         })
@@ -305,7 +305,7 @@ mod ticket_t_10_fixtures {
                     AuthHttpConfig::new(origin, CookieTransport::LoopbackHttp, true, None, false)
                         .unwrap(),
                     auth,
-                    ProviderClient::new(None, None).unwrap(),
+                    ProviderClient::disabled(),
                     ResetMailer::disabled(),
                 )
             })
@@ -644,7 +644,7 @@ mod ticket_t_10_fixtures {
                 AuthHttpConfig::new(origin, CookieTransport::LoopbackHttp, false, None, false)
                     .unwrap(),
                 auth,
-                ProviderClient::new(None, None).unwrap(),
+                ProviderClient::disabled(),
                 ResetMailer::disabled(),
             )
         })

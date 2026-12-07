@@ -262,7 +262,7 @@ impl Server {
         let router = auth_router(
             AuthHttpConfig::new(&configured, cookie_transport, false, None, false).unwrap(),
             backend(&owner),
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         );
         let (shutdown, receive) = tokio::sync::oneshot::channel();

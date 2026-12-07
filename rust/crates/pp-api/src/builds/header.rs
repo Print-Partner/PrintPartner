@@ -160,3 +160,76 @@ pub(super) fn has_experiments(builds: Vec<pp_storage::build_graph::ExperimentBui
         serde_json::Map::from_iter([("builds".into(), serde_json::json!(builds))]),
     )
 }
+
+/// The body of `POST /api/v2/plans/{id}/promote`: optional replacement order
+/// number and expected parent `accepted_plan_version`.
+#[derive(Debug, Default, serde::Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
+pub struct PromoteBuildRequest {
+    #[serde(default)]
+    pub order_number: Option<String>,
+    #[serde(default)]
+    pub expected_parent_version: Option<i64>,
+}
+
+/// The 200 answer to promoting an experiment: the promoted Build and its
+/// retired parent.
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
+pub struct PromoteBuildResponse {
+    pub profile: pp_storage::build_graph::wire::ProfileSummary,
+    pub parent: pp_storage::build_graph::wire::ProfileSummary,
+}
+
+/// Promote an experiment to hold order authority and retire its parent atomically.
+pub(super) async fn promote(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    received: Received,
+) -> Response {
+    let Some(build) = number_build_id(&id) else {
+        return missing_build(app, received.presented).await;
+    };
+    let body = if received.bytes.is_empty() && !received.json {
+        PromoteBuildRequest::default()
+    } else {
+        let Ok(body) = serde_json::from_slice::<PromoteBuildRequest>(&received.bytes) else {
+            return unreadable();
+        };
+        body
+    };
+    if received.contract == SummaryContract::LegacyV1 {
+        return failure(StatusCode::CONFLICT, "Promote this Build through /api/v2");
+    }
+    run(
+        app,
+        received.presented,
+        Method::POST,
+        received.path,
+        received.contract,
+        BuildCommand::Promote {
+            build,
+            order_number: body.order_number,
+            expected_parent_version: body.expected_parent_version,
+        },
+    )
+    .await
+}
+
+pub(super) fn duplicate_order(
+    order_number: &str,
+    builds: Vec<pp_storage::order_authority::OrderHolder>,
+) -> Response {
+    crate::problem::build(
+        crate::problem::problem(
+            StatusCode::CONFLICT,
+            "Order number is already held by another Build",
+            Some(crate::problem::ProblemCode::DuplicateOrder.as_str()),
+        ),
+        serde_json::Map::from_iter([
+            ("order_number".into(), serde_json::json!(order_number)),
+            ("builds".into(), serde_json::json!(builds)),
+        ]),
+    )
+}

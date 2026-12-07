@@ -51,9 +51,7 @@ fn lazy_shipped_default_and_crud_with_cas_and_zero_disk_writes() {
         !s1.is_default && s1.revision == 1 && s1.updated_at.is_some() && s1.catalog == sample()
     );
     assert!(is_conflict(rep(KitCatalog::empty(), Some(0)), 1));
-    let yaml = include_str!(
-        "../../../../../web/apps/server/src/test-fixtures/kit-workspace/kit-catalog.yaml"
-    );
+    let yaml = include_str!("../../tests/fixtures/kit-workspace/kit-catalog.yaml");
     let s2 = imp(yaml, CatalogDocumentFormat::Yaml, Some(1)).unwrap();
     assert!(s2.revision == 2 && s2.catalog.stack_presets.contains_key("example_kit_r2"));
     let json = serde_json::to_string(&sample()).unwrap();
@@ -154,7 +152,7 @@ fn schema_54_migration_rollback_and_side_schema_validation() {
         )
     };
     exec(
-        "DROP TABLE IF EXISTS path_hints; DROP TABLE kit_catalogs; UPDATE app_settings SET value='53' WHERE tenant_id='default' AND key='schema_version';
+        "DROP TABLE IF EXISTS pairing_attempts; DROP TABLE IF EXISTS pairing_codes; DROP TABLE IF EXISTS path_hints; DROP TABLE kit_catalogs; ALTER TABLE build_experiments DROP COLUMN promoted_at; UPDATE app_settings SET value='53' WHERE tenant_id='default' AND key='schema_version';
          CREATE TRIGGER reject_schema54 BEFORE UPDATE OF value ON app_settings WHEN NEW.tenant_id='default' AND NEW.key='schema_version' AND NEW.value='54'
          BEGIN SELECT RAISE(ABORT, 'schema54 stamp rejected'); END;",
     );
@@ -242,3 +240,75 @@ fn plan_history_and_mcp_addon_documents_prefer_sqlite_over_disk_yaml() {
         "toolhead"
     );
 }
+
+#[test]
+fn shipped_default_validates_non_empty_categories() {
+    let catalog = KitCatalog::shipped_default();
+    catalog.validate().unwrap();
+    assert!(!catalog.addon_categories.is_empty());
+}
+
+#[test]
+fn reference_catalog_imports_with_printer_families_and_v24_presets() {
+    let shipped = KitCatalog::shipped_default();
+    assert!(shipped.bases.is_empty() && shipped.stack_presets.is_empty());
+    let yaml = include_str!("../../../../../docs/kit-catalog.yaml");
+    let parsed = parse_document(yaml, CatalogDocumentFormat::Yaml).unwrap();
+    parsed.validate().unwrap();
+    assert_eq!(parsed.bases.len(), 16);
+    for (id, base) in &parsed.bases {
+        let family = base.printer_family.as_deref().map(str::trim);
+        assert!(
+            family.is_some_and(|f| !f.is_empty()),
+            "{id} has no printer_family"
+        );
+    }
+    let family = |id: &str| parsed.bases[id].printer_family.as_deref();
+    assert_eq!(family("ldo_voron_2.4"), family("voron_2.4"));
+    assert_eq!(family("ldo_voron_trident"), Some("voron_trident"));
+    assert_eq!(family("west3d_micron"), Some("micron"));
+
+    let (_dir, owner) = opened(Limits::default());
+    let (s, kc, builds) = (
+        first_session(&owner),
+        owner.kit_catalog(POLICY).unwrap(),
+        owner.build_graph_with_policy(POLICY).unwrap(),
+    );
+    let c = AtomicBool::new(false);
+    let before = builds.mcp_addon_documents();
+    assert_eq!(before["catalog"]["bases"], serde_json::json!({}));
+    assert_eq!(before["catalog"]["stack_presets"], serde_json::json!({}));
+    let stored = kc
+        .import_document(
+            cred(&s),
+            yaml,
+            CatalogDocumentFormat::Yaml,
+            Some(0),
+            &c,
+            WAIT,
+        )
+        .unwrap();
+    assert!(stored.revision == 1 && !stored.is_default && stored.catalog == parsed);
+    let docs = builds.mcp_addon_documents();
+    for preset in ["voron_2.4_stock_sb_tap", "ldo_2.4_sb_tap"] {
+        assert!(
+            docs["catalog"]["stack_presets"][preset].is_object(),
+            "{preset}"
+        );
+    }
+    assert_eq!(
+        docs["catalog"]["stack_presets"].as_object().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        docs["catalog"]["bases"]["ldo_voron_trident"]["printer_family"],
+        "voron_trident"
+    );
+    assert_eq!(
+        docs["default_catalog"]["bases"],
+        serde_json::json!({}),
+        "the shipped default stays taxonomy-only"
+    );
+}
+
+mod preset_overrides;

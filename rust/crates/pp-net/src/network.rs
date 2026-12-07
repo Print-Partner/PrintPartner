@@ -100,19 +100,58 @@ pub fn crypto_provider() -> Arc<CryptoProvider> {
 /// The rustls setup behind [`checked_client`]: aws-lc-rs, TLS 1.2 and 1.3,
 /// HTTP/1.1 over ALPN, and the platform verifier with `extra_roots` added.
 pub fn tls_config(extra_roots: Vec<CertificateDer<'static>>) -> Result<ClientConfig> {
-    let provider = crypto_provider();
-    let verifier = if extra_roots.is_empty() {
-        Verifier::new(provider.clone())?
+    tls_config_with_alpn(extra_roots, vec![b"http/1.1".to_vec()])
+}
+
+/// The rustls setup for SMTP (implicit TLS or `STARTTLS`): aws-lc-rs, TLS 1.2
+/// and 1.3, the platform verifier with `extra_roots` added, and no HTTP ALPN.
+pub fn smtp_tls_config(extra_roots: Vec<CertificateDer<'static>>) -> Result<ClientConfig> {
+    tls_config_with_alpn(extra_roots, Vec::new())
+}
+
+fn tls_config_with_alpn(
+    extra_roots: Vec<CertificateDer<'static>>,
+    alpn_protocols: Vec<Vec<u8>>,
+) -> Result<ClientConfig> {
+    let prov = crypto_provider();
+    let v: Arc<dyn rustls::client::danger::ServerCertVerifier> = if extra_roots.is_empty() {
+        Arc::new(Verifier::new(prov.clone())?)
     } else {
-        Verifier::new_with_extra_roots(extra_roots, provider.clone())?
+        Arc::new(Verifier::new_with_extra_roots(extra_roots, prov.clone())?)
     };
-    let mut config = ClientConfig::builder_with_provider(provider)
+    let mut cfg = ClientConfig::builder_with_provider(prov)
         .with_safe_default_protocol_versions()?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_custom_certificate_verifier(v)
         .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(config)
+    cfg.alpn_protocols = alpn_protocols;
+    Ok(cfg)
+}
+
+/// Connects to `host:port` only after checking every literal or resolved IP
+/// address against `policy`. Returns `refusal` before opening a socket when
+/// the address or DNS answer is empty, exceeds [`MAX_ADDRESSES`], or holds
+/// any disallowed address.
+pub async fn connect_checked(
+    resolver: &dyn Resolver,
+    policy: Policy,
+    host: &str,
+    port: u16,
+    refusal: &'static str,
+) -> Result<tokio::net::TcpStream> {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let addrs: Vec<SocketAddr> = if let Ok(ip) = bare.parse::<IpAddr>() {
+        anyhow::ensure!(policy.allows(ip), "{refusal}");
+        vec![SocketAddr::new(ip, port)]
+    } else {
+        let ips = resolver.resolve(bare.to_owned()).await?;
+        let ok = !ips.is_empty() && ips.len() <= MAX_ADDRESSES;
+        anyhow::ensure!(ok && ips.iter().all(|p| policy.allows(*p)), "{refusal}");
+        ips.into_iter()
+            .map(|ip| SocketAddr::new(ip, port))
+            .collect()
+    };
+    crate::outbound::connect_addresses(addrs, tokio::net::TcpStream::connect).await
 }
 
 /// A `reqwest` builder with checked DNS, the explicit TLS setup, no proxy and

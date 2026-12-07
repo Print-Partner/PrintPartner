@@ -22,8 +22,9 @@ pub(crate) mod printers;
 
 use crate::{
     SettingsClient, Shared, WriterFailure, WriterOwner,
-    auth::AuthPolicy,
+    auth::{AuthPolicy, Secret},
     read_model::Credential,
+    secret_store::{SecretStore, extract_url_credentials, integration_url_secret_key},
     tls_pins,
     write::{Installation, authorize},
 };
@@ -181,7 +182,8 @@ impl WriterOwner {
 }
 
 impl PrinterSetupClient {
-    /// Stores a new integration and answers it without its secrets.
+    /// Stores a new integration with its secrets in `SecretStore` and answers
+    /// it without its secrets.
     pub fn create_integration(
         &self,
         credential: Credential,
@@ -190,25 +192,36 @@ impl PrinterSetupClient {
         wait: Duration,
     ) -> Result<IntegrationSummary, PrinterSetupError> {
         let policy = self.policy;
+        let ss = Arc::clone(&self.shared.secret_store);
         let name = "printer_setup.create_integration";
         self.shared.write(name, cancelled, wait, move |tx, _| {
             let installation = authorize(tx, &credential, policy)?;
             let mut entries = load(tx, &installation)?;
             let id = hex::encode(rand::random::<[u8; 16]>());
-            let row = Integration::new(new, id, now(tx)?).map_err(PrinterSetupError::Invalid)?;
+            let mut row =
+                Integration::new(new, id, now(tx)?).map_err(PrinterSetupError::Invalid)?;
             if entries.len() >= MAX_INTEGRATIONS {
                 return Err(PrinterSetupError::LimitReached);
             }
             let summary = row.summary();
+            let (_, api_slot, pw_slot) = row.url_and_secrets_mut();
+            let (api_key, password) = (api_slot.take(), pw_slot.take());
             entries.push(Entry::Host(row));
             save(tx, &installation, &entries)?;
+            for (f, sec) in [("api_key", api_key), ("password", password)] {
+                if let Some(s) = sec {
+                    let t = installation.id();
+                    ss.write_integration_secret(t, &summary.id, f, Some(s.expose()))
+                        .map_err(WriterFailure::Internal)?;
+                }
+            }
             Ok(summary)
         })?
     }
 
     /// Changes what `patch` sends on the integration with `id`, in one
-    /// write, and answers it without its secrets. A kind Rust keeps but
-    /// cannot create is [`PrinterSetupError::NotEditable`].
+    /// write, keeping credentials in `SecretStore` and answering without them.
+    /// A kind Rust keeps but cannot create is [`PrinterSetupError::NotEditable`].
     pub fn update_integration(
         &self,
         credential: Credential,
@@ -218,6 +231,7 @@ impl PrinterSetupClient {
         wait: Duration,
     ) -> Result<IntegrationSummary, PrinterSetupError> {
         let policy = self.policy;
+        let secret_store = Arc::clone(&self.shared.secret_store);
         let name = "printer_setup.update_integration";
         self.shared.write(name, cancelled, wait, move |tx, _| {
             let installation = authorize(tx, &credential, policy)?;
@@ -231,11 +245,19 @@ impl PrinterSetupClient {
             {
                 return Err(PrinterSetupError::IntegrationChanged);
             }
-            let updated_at = row.next_update(time::OffsetDateTime::now_utc())?;
-            row.apply(patch, updated_at)
-                .map_err(PrinterSetupError::Invalid)?;
-            let summary = row.summary();
+            let tenant = installation.id();
+            let (in_k, in_p) = secret_store
+                .integration_secret_presence(tenant, &id)
+                .map_err(WriterFailure::Internal)?;
+            let ks = patch.api_key.as_ref().map(Option::is_some);
+            let ps = patch.password.as_ref().map(Option::is_some);
+            let PatchResult(uc, up, ilk, ilp) = apply_host_patch(row, patch, in_k, in_p)?;
+            let mut summary = row.summary();
             save(tx, &installation, &entries)?;
+            let patches = [("api_key", ks, in_k, ilk), ("password", ps, in_p, ilp)];
+            let (hk, hp) = sync_patch_secrets(&secret_store, tenant, &id, patches, uc, up)
+                .map_err(WriterFailure::Internal)?;
+            (summary.has_api_key, summary.has_password) = (hk, hp);
             Ok(summary)
         })?
     }
@@ -249,19 +271,21 @@ impl PrinterSetupClient {
         cancelled: &AtomicBool,
         wait: Duration,
     ) -> Result<Vec<IntegrationSummary>, PrinterSetupError> {
+        let secret_store = Arc::clone(&self.shared.secret_store);
         let name = "printer_setup.list_integrations";
         self.readers.read(name, cancelled, wait, |tx| {
             let installation = authorize(tx, &credential, self.policy)?;
-            Ok(load(tx, &installation)?
+            load(tx, &installation)?
                 .iter()
-                .map(Entry::summary)
-                .collect())
+                .map(|entry| Ok(hydrate_entry(&secret_store, installation.id(), entry)?))
+                .collect()
         })?
     }
 
     /// Removes the integration of any kind with `id`, together with its TLS
-    /// pin and a Spoolman default that names it, and answers what it removed.
-    /// A printer that linked it keeps the id and reads as unlinked.
+    /// pin, its `SecretStore` credentials, and a Spoolman default that names
+    /// it, and answers what it removed. A printer that linked it keeps the id
+    /// and reads as unlinked.
     pub fn delete_integration(
         &self,
         credential: Credential,
@@ -270,6 +294,7 @@ impl PrinterSetupClient {
         wait: Duration,
     ) -> Result<IntegrationSummary, PrinterSetupError> {
         let policy = self.policy;
+        let secret_store = Arc::clone(&self.shared.secret_store);
         let name = "printer_setup.delete_integration";
         self.shared.write(name, cancelled, wait, move |tx, _| {
             let installation = authorize(tx, &credential, policy)?;
@@ -278,18 +303,94 @@ impl PrinterSetupClient {
                 .iter()
                 .position(|entry| entry.id() == id)
                 .ok_or(PrinterSetupError::NotFound)?;
-            let removed = entries.remove(index).summary();
+            let removed = hydrate_entry(&secret_store, installation.id(), &entries.remove(index))?;
             save(tx, &installation, &entries)?;
             // An older helper that answers `anyhow`: converted here, by name.
-            tls_pins::execute(tx, tls_pins::Command::Reset { integration: id })
-                .map_err(WriterFailure::from)?;
+            tls_pins::execute(
+                tx,
+                tls_pins::Command::Reset {
+                    integration: id.clone(),
+                },
+            )
+            .map_err(WriterFailure::from)?;
             tx.execute(
                 "UPDATE app_settings SET value='' WHERE tenant_id=?1 AND key=?2 AND value=?3",
                 params![installation.id(), SPOOLMAN_DEFAULT_KEY, removed.id],
             )?;
+            secret_store
+                .delete_integration_secrets(installation.id(), &id)
+                .map_err(WriterFailure::Internal)?;
             Ok(removed)
         })?
     }
+}
+
+struct PatchResult(bool, Option<String>, Option<Secret>, Option<Secret>);
+
+fn apply_host_patch(
+    row: &mut Integration,
+    patch: IntegrationPatch,
+    in_k: bool,
+    in_p: bool,
+) -> Result<PatchResult, PrinterSetupError> {
+    let (u, ak, pw) = row.url_and_secrets_mut();
+    let changed = patch.base_url.as_deref().is_some_and(|n| n != u.as_str());
+    let (hk, hp) = (in_k || ak.is_some(), in_p || pw.is_some());
+    let updated_at = row.next_update(time::OffsetDateTime::now_utc())?;
+    row.apply(patch, updated_at, hk, hp)
+        .map_err(PrinterSetupError::Invalid)?;
+    let (u, ak, pw) = row.url_and_secrets_mut();
+    let url_payload = extract_url_credentials(u, true).and_then(|(p, c)| {
+        *u = c;
+        p
+    });
+    Ok(PatchResult(changed, url_payload, ak.take(), pw.take()))
+}
+
+fn hydrate_entry(
+    ss: &SecretStore,
+    tenant: &str,
+    entry: &Entry,
+) -> Result<IntegrationSummary, WriterFailure> {
+    let mut s = entry.summary();
+    let (k, p) = ss
+        .integration_secret_presence(tenant, &s.id)
+        .map_err(WriterFailure::Internal)?;
+    s.has_api_key |= k;
+    s.has_password |= p;
+    Ok(s)
+}
+
+fn sync_patch_secrets(
+    store: &SecretStore,
+    tenant: &str,
+    id: &str,
+    patches: [(&str, Option<bool>, bool, Option<Secret>); 2],
+    base_url_changed: bool,
+    url_payload: Option<String>,
+) -> anyhow::Result<(bool, bool)> {
+    let mut flags = [false, false];
+    for (idx, (field, patch_set, in_store, inline)) in patches.into_iter().enumerate() {
+        let (has, write) = match (patch_set, inline) {
+            (Some(true), Some(secret)) => (true, Some(Some(secret))),
+            (Some(_), _) => (false, Some(None)),
+            (None, Some(legacy)) if !in_store => (true, Some(Some(legacy))),
+            (None, _) => (in_store, None),
+        };
+        if let Some(next) = write {
+            store.write_integration_secret(tenant, id, field, next.as_ref().map(Secret::expose))?;
+        }
+        flags[idx] = has;
+    }
+    let url_key = integration_url_secret_key(id, &["base_url"]);
+    if base_url_changed {
+        store.delete(tenant, &url_key)?;
+    } else if let Some(payload) = url_payload
+        && store.get(tenant, &url_key)?.is_none()
+    {
+        store.set(tenant, &url_key, &payload)?;
+    }
+    Ok((flags[0], flags[1]))
 }
 
 /// The whole stored integrations document.

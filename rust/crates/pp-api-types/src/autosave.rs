@@ -452,7 +452,7 @@ mod tests {
 
     fn fixture(name: &str) -> Value {
         let corpus: Value = serde_json::from_str(include_str!(
-            "../../../../web/packages/contracts/test-fixtures/desktop/autosave-v1.json"
+            "../../../../fixtures/contracts/desktop/autosave-v1.json"
         ))
         .unwrap();
         corpus["normalized"]["schema_cases"]

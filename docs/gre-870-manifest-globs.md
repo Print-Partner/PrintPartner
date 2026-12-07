@@ -31,16 +31,13 @@ The test checks every key's exact requirement, inventory size, and uniqueness.
 A `*` fallback would reject internal line terminators, so the test uses absent
 requirement metadata to observe rejection.
 
-`committed_matrix_matches_current_node` runs the generator with `--check` from
-the Rust test suite. CI supplies its pinned Node 22 executable through
-`PP_SCHEMA_PARITY_NODE`; local runs otherwise use `node` from PATH. The check
-rejects stale fixture output when the Node matcher or bounded domain changes.
 The test copies `unchanged.db` into a disposable directory and clears its
 imported-path filter there. It supplies inventory, manifests, and artifact
 bytes in memory. Cleanup attempts both owner shutdown and disposable directory
 removal, including SQLite sidecars. Cleanup errors fail a passing test or print
 diagnostics during assertion unwind without a second panic.
-Regenerate or check with Node 22:
+
+Regenerate or check the committed `node.json` fixture with Node 22:
 
 ```sh
 node fixtures/parity/manifest-globs/generate.mjs
@@ -55,7 +52,8 @@ CARGO_BUILD_JOBS=3 cargo test --manifest-path rust/Cargo.toml \
   -p pp-storage --features desktop_rebuild --test manifest_glob_parity -- --nocapture
 ```
 
-The integration test is gated by the default-off `desktop_rebuild` feature.
+The integration test is gated by the `desktop_rebuild` feature (enabled by
+default in `pp-storage`).
 
 To verify mutation detection, change only `expected[9][7]` in `node.json`
 from `true` to `false`. Run the focused Rust test and confirm that

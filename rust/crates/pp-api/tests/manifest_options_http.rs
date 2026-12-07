@@ -346,7 +346,7 @@ async fn kit_manifest_read_matches_storage() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -422,7 +422,7 @@ async fn kit_manifest_read_matches_storage() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         )),
     )
@@ -645,7 +645,7 @@ async fn kit_manifest_save_rejects_unknown_selection() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -704,7 +704,7 @@ async fn kit_manifest_save_rejects_unknown_selection() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         )),
     )
@@ -757,7 +757,7 @@ async fn kit_manifest_save_rejects_changed_basis() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -822,7 +822,7 @@ async fn kit_manifest_save_rejects_changed_basis() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         )),
     )
@@ -981,7 +981,7 @@ async fn builder_read_retries_one_changed_observation() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -1045,7 +1045,7 @@ async fn builder_read_retries_one_changed_observation() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         )),
     )
@@ -1103,7 +1103,7 @@ async fn builder_read_zero_variants_honors_cancellation() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -1169,7 +1169,7 @@ async fn builder_read_zero_variants_honors_cancellation() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         )),
     )
@@ -1299,7 +1299,7 @@ impl BuilderFixture {
                 AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                     .unwrap(),
                 auth,
-                ProviderClient::new(None, None).unwrap(),
+                ProviderClient::disabled(),
                 ResetMailer::disabled(),
             ),
         )
@@ -1367,7 +1367,7 @@ impl BuilderFixture {
                 AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                     .unwrap(),
                 auth,
-                ProviderClient::new(None, None).unwrap(),
+                ProviderClient::disabled(),
                 ResetMailer::disabled(),
             )),
         )

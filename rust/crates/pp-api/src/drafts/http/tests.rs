@@ -3293,5 +3293,7 @@ mod keep_plates;
 mod mcp_accept;
 #[path = "tests/order_authority.rs"]
 mod order_authority;
+#[path = "tests/reconciliation_aliases.rs"]
+mod reconciliation_aliases;
 #[path = "tests/restore_as_draft.rs"]
 mod restore_as_draft;

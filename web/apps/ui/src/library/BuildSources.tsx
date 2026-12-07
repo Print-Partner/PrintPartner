@@ -67,7 +67,7 @@ function errorInfo(error: Error): { conflict: boolean; text: string } {
   return { conflict, text };
 }
 
-/** One PUT (`expected_base_project_id: null`). Redirects are refused; 200 with base succeeds. */
+/** One PUT (`expected_base_project_id: null`). Redirects are refused by `fetchCore`; 200 with base succeeds. */
 async function putBase(buildId: number, projectId: number): Promise<ProfileLayers> {
   const path = routePath("setBuildBase", { id: buildId });
   const request = routes.setBuildBase.request.safeParse({ project_id: projectId, expected_base_project_id: null });
@@ -76,7 +76,6 @@ async function putBase(buildId: number, projectId: number): Promise<ProfileLayer
     method: "PUT",
     headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify(request.data),
-    redirect: "error",
   });
   if (response.status !== 200) throw new Error(`the answer was ${response.status}, not 200`);
   const parsed = routes.setBuildBase.response.safeParse(await response.json().catch(() => undefined));

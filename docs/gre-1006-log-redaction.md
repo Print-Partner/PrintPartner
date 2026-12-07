@@ -1,6 +1,6 @@
 # GRE-1006: log redaction for settings secrets
 
-`pp_compat::redact::Scrubber` is the one scrub policy for `core.log`, `compat.log`, the Logs view and Sentry. `CoreLog` runs every `tracing` event's fields through it before writing a row.
+`pp_core::redact::Scrubber` is the one scrub policy for `core.log`, `compat.log`, the Logs view and Sentry. `CoreLog` runs every `tracing` event's fields through it before writing a row.
 
 GRE-1006 adds the secrets that the prod inventory found in `app_settings`:
 
@@ -16,4 +16,4 @@ Tests:
 - `redact::tests::gre_1006_scrub_covers_webhooks_pats_and_versioned_key_settings`
 - `logs::tests::gre_1006_core_log_redacts_each_sensitive_field_kind` emits tracing events with each field kind as a field, inside a URL and inside a header map, then checks that `core.log` has no planted value and only `[REDACTED]` markers.
 
-Not in this slice: moving the secrets into `native_secrets`, the `app_settings` migration, and backup exclusion. Those touch `pp-storage`, which belongs to the storage lane.
+Non-backup secret persistence and SQLite credential migration use [`SecretStore`](../rust/crates/pp-storage/src/secret_store.rs); see [storage.md#secret-store-and-credential-migration](storage.md#secret-store-and-credential-migration) and [storage.md#backup-archive-secret-scrubbing](storage.md#backup-archive-secret-scrubbing).

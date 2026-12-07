@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Limits, WriterOwner,
-    auth::Secret,
+    auth::{AuthFailure, FirstUserTenant, Outcome, Request, Secret},
     restore::{CONFIRMATION, Refusal, RestoreError},
     write::test_support::{ACCOUNT_POLICY, WAIT, first_session, opened},
 };
@@ -74,6 +74,27 @@ impl Queue {
     fn dismiss(&self, id: &str) -> Result<(), ActionError> {
         self.actions
             .dismiss(self.key(), id, &AtomicBool::new(false), WAIT)
+    }
+
+    fn reauthenticate(&mut self, owner: &WriterOwner) {
+        assert!(matches!(
+            self.actions.list(self.key(), &AtomicBool::new(false), WAIT),
+            Err(ActionError::Writer(WriterFailure::Auth(
+                AuthFailure::SessionRequired
+            )))
+        ));
+        let login = Request::Login {
+            email: "owner@example.com".into(),
+            password: Secret::new("correct-horse".into()),
+        };
+        let reply = owner
+            .auth(FirstUserTenant::NewUser)
+            .submit(login, Default::default(), WAIT)
+            .unwrap();
+        match reply.recv().unwrap().unwrap() {
+            Outcome::Session { token, .. } => self.session = token.expose().to_owned(),
+            _ => panic!("login returns a session"),
+        }
     }
 }
 
@@ -282,7 +303,7 @@ fn restore_fixture() -> (
     crate::restore::InstallationClient,
     Queue,
 ) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = pp_testkit::private_temp_dir(None).unwrap();
     let gate = crate::ownership_marker::WriterGate::SwitchOn;
     let (owner, _) =
         WriterOwner::open_with_gate(directory.path(), Limits::default(), gate).unwrap();
@@ -303,7 +324,7 @@ fn stage_backup(installation: &crate::restore::InstallationClient, archive: &[u8
 
 #[test]
 fn restore_is_refused_while_an_action_applies() {
-    let (_directory, _owner, installation, queue) = restore_fixture();
+    let (_directory, owner, installation, mut queue) = restore_fixture();
     queue.stage("a", &[]).unwrap();
     let archive = export_backup(&installation);
     let claim = queue.claim("a").unwrap();
@@ -316,6 +337,7 @@ fn restore_is_refused_while_an_action_applies() {
     assert_eq!(queue.states(), [("a".into(), State::Applying)]);
     assert!(queue.settle(claim.token(), End::Applied));
     activate().unwrap();
+    queue.reauthenticate(&owner);
     assert_eq!(queue.states(), [("a".into(), State::InvalidatedByRestore)]);
 }
 
@@ -366,7 +388,7 @@ fn assert_restored_refusals(queue: &Queue, invalidated: [&str; 4], in_flight: &C
 
 #[test]
 fn restore_invalidates_open_actions_in_backup_and_preserves_settled_states() {
-    let (_directory, _owner, installation, queue) = restore_fixture();
+    let (_directory, owner, installation, mut queue) = restore_fixture();
     let in_flight = seed_restore_cases(&queue);
     let archive = export_backup(&installation);
 
@@ -388,6 +410,7 @@ fn restore_invalidates_open_actions_in_backup_and_preserves_settled_states() {
     );
 
     installation.activate(&restore_id, CONFIRMATION).unwrap();
+    queue.reauthenticate(&owner);
     let invalidated = [
         "applied_after",
         "dismissed_after",
@@ -443,12 +466,13 @@ fn schema_51_keeps_a_schema_50_database_and_a_failed_step_leaves_it_there() {
     let path = directory.path();
     sql(
         path,
-        "DROP TABLE path_hints;
+        "DROP TABLE pairing_attempts; DROP TABLE pairing_codes; DROP TABLE path_hints;
          DROP TABLE kit_catalogs;
          DROP TABLE notification_deliveries;
          DROP TABLE notification_webhooks;
          DROP TABLE plan_revision_spoolman_colors;
          DROP TABLE pending_actions;
+         ALTER TABLE build_experiments DROP COLUMN promoted_at;
          UPDATE app_settings SET value='50' WHERE tenant_id='default' AND key='schema_version';
          CREATE TRIGGER reject_schema51 BEFORE UPDATE OF value ON app_settings
          WHEN NEW.tenant_id = 'default' AND NEW.key = 'schema_version' AND NEW.value = '51'
@@ -471,8 +495,8 @@ fn schema_51_keeps_a_schema_50_database_and_a_failed_step_leaves_it_there() {
 
     sql(path, "DROP TRIGGER reject_schema51");
     let (owner, ready) = WriterOwner::open(path, Limits::default()).unwrap();
-    assert_eq!((ready.version, ready.previous_version), (55, 50));
-    assert_eq!(version(&database), "55");
+    assert_eq!((ready.version, ready.previous_version), (57, 50));
+    assert_eq!(version(&database), "57");
     assert_eq!(users(path), kept);
     let queue = Queue::with(&owner, session);
     queue.stage("a", &[]).unwrap();

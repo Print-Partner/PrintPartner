@@ -60,6 +60,7 @@ function core(create?: Answer, more: { head?: Answer; stage?: Answer; restore?: 
     "GET /health": () => json(HEALTH),
     "GET /api/v2/printers": () => json({ printers: [] }),
     "GET /api/v2/integrations": () => json({ integrations: [] }),
+    "GET /settings/devices": () => json({ total: 0, devices: [] }),
     [`POST ${CREATE}`]: create,
     [`HEAD ${ARCHIVE}`]: more.head,
     [`POST ${STAGE}`]: more.stage,
@@ -133,7 +134,7 @@ describe("Backups: create", () => {
     expect(within(region).getByRole("button", { name: "Create backup" })).toBeTruthy();
     expect(within(region).getByText(/the database and the files of this whole installation/)).toBeTruthy();
     expect(new Set(fake.fetchMock.mock.calls.map(([path]) => path))).toEqual(
-      new Set(["/health", "/api/v2/printers", "/api/v2/integrations"]),
+      new Set(["/health", "/api/v2/printers", "/api/v2/integrations", "/settings/devices"]),
     );
   });
 
@@ -468,7 +469,7 @@ describe("Backups: check a backup file", () => {
     expect(fake.stages()).toHaveLength(1);
     const init = fake.stages()[0]?.[1];
     expect(init?.body).toBe(file);
-    expect(init?.redirect).toBe("error");
+    expect(init?.redirect).toBe("manual");
     expect(new Headers(init?.headers).get("content-type")).toBe("application/gzip");
     expect(within(region).getByRole("button", { name: "Restore this backup" })).toBeTruthy();
     expect(document.querySelector("dialog, [role=dialog]")).toBeNull();
@@ -667,7 +668,7 @@ describe("Backups: restore", () => {
     expect(await within(again).findByText("Restoring. Keep this page open.")).toBeTruthy();
     expect(fake.restores()).toHaveLength(1);
     const init = fake.restores()[0]?.[1];
-    expect(init?.redirect).toBe("error");
+    expect(init?.redirect).toBe("manual");
     expect(JSON.parse(String(init?.body))).toEqual({ restore_id: PREVIEW.restore_id, confirmation: PREVIEW.confirmation });
     await act(async () => answer.resolve(json(RESTORED)));
     expect(await within(again).findByText(/^Restore complete/)).toBeTruthy();
@@ -805,5 +806,28 @@ describe("Backups: a redirected restore", () => {
     expect((await within(dialog).findByRole("alert")).textContent).toBe(LOST_RESTORE);
     expectLocked(region);
     expect(received).toEqual([`POST ${RESTORE}`]);
+  });
+});
+
+describe("Backups: excluded credentials and post-restore guidance (GRE-2168)", () => {
+  it("explains credential exclusion before backup/restore and guides re-entry after restore completes", async () => {
+    const fake = core(undefined, { stage: () => json(PREVIEW), restore: () => json(RESTORED) });
+    const { region, dialog } = await confirming(fake);
+    expect(
+      within(region).getByText(
+        /Whole-installation backups exclude saved credentials \(integration keys and passwords, GitHub PAT, Discord and outbound webhooks, API keys, and active sessions\)/,
+      ),
+    ).toBeTruthy();
+    expect(
+      within(region).getByText(
+        /Restoring keeps saved credentials already on this host and does not fail if any are missing; after signing back in, re-enter any missing integration, GitHub, Discord, or API key credentials/,
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace this installation" }));
+    const done = await within(dialog).findByRole("status");
+    expect(done.textContent).toContain("Restore complete. Reload to open the restored installation and sign in.");
+    expect(done.textContent).toContain("Any integration, GitHub, Discord, or API key credentials without matching local entries on this host will need to be re-entered");
+    expect(done.textContent).toContain("restore does not fail when saved credentials are absent");
   });
 });

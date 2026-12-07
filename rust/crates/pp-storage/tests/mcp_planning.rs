@@ -1,15 +1,14 @@
 #![cfg(feature = "desktop_rebuild")]
 use pp_storage::{
-    Limits, WriterOwner,
-    auth::{AuthPolicy, FirstUserTenant, RegistrationPolicy, Secret, SessionTenantPolicy},
-    build_graph::{BuildCommand, BuildOutcome, mcp::Request},
+    Limits, WriterFailure, WriterOwner,
+    auth::{
+        AuthFailure, AuthPolicy, FirstUserTenant, RegistrationPolicy, Secret, SessionTenantPolicy,
+    },
+    build_graph::mcp::{McpError, Request},
     read_model::Credential,
 };
 use serde_json::{Value, json};
-use std::{
-    sync::{Arc, atomic::AtomicBool},
-    time::Duration,
-};
+use std::{sync::atomic::AtomicBool, time::Duration};
 fn run(owner: &WriterOwner, tool: &str, params: Value) -> Value {
     let action = json!({"type":tool,"params":params,"label":"Fixture","summary":"Confirmed"});
     call(owner, tool, params, Some(action))
@@ -18,24 +17,20 @@ fn propose(owner: &WriterOwner, tool: &str, params: Value) -> Value {
     call(owner, tool, params, None)
 }
 fn call(owner: &WriterOwner, tool: &str, params: Value, action: Option<Value>) -> Value {
-    let outcome = owner
+    owner
         .build_graph_with_policy(AuthPolicy {
             registration: RegistrationPolicy::Open,
             session_tenant: SessionTenantPolicy::AccountTenant,
             first_user: FirstUserTenant::NewUser,
         })
         .unwrap()
-        .execute(
+        .execute_mcp(
             Credential::Session(Secret::new("required-unit-fixture-secret".into())),
-            BuildCommand::Mcp(Request::new(1, tool.into(), params, action)),
-            Arc::new(AtomicBool::new(false)),
+            Request::new(1, tool.into(), params, action),
+            &AtomicBool::new(false),
             Duration::from_secs(2),
         )
-        .unwrap();
-    let BuildOutcome::Mcp(result) = outcome else {
-        panic!("MCP outcome")
-    };
-    result
+        .unwrap()
 }
 fn assert_manifest_refusals(owner: &WriterOwner, db: &rusqlite::Connection, kit: &Value) {
     let mut invalid = ["layers", "include", "exclude"]
@@ -83,7 +78,7 @@ fn assert_manifest_refusals(owner: &WriterOwner, db: &rusqlite::Connection, kit:
 }
 #[test]
 fn mcp_planning_confirmations_preserve_manifest_and_accepted_history() {
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let database = root.path().join("print-partner.db");
     std::fs::write(
         &database,
@@ -91,8 +86,7 @@ fn mcp_planning_confirmations_preserve_manifest_and_accepted_history() {
     )
     .unwrap();
     std::fs::create_dir_all(root.path().join("repos/2")).unwrap();
-    let seed = include_str!("../../../../fixtures/parity/mcp-proposals/build-planning/seed.sql")
-        .replace("<data-dir>", root.path().to_str().unwrap());
+    let seed = pp_testkit::mcp_planning::SEED.replace("<data-dir>", root.path().to_str().unwrap());
     let db = rusqlite::Connection::open(&database).unwrap();
     db.execute_batch(&seed).unwrap();
     let accepted: (i64, i64) = db
@@ -165,7 +159,7 @@ fn mcp_planning_confirmations_preserve_manifest_and_accepted_history() {
 }
 /// Copies the fixture database and seeds Sources 2 (`Addon`) and 3 (foreign).
 fn seeded() -> (tempfile::TempDir, std::path::PathBuf) {
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let database = root.path().join("print-partner.db");
     std::fs::write(
         &database,
@@ -173,8 +167,7 @@ fn seeded() -> (tempfile::TempDir, std::path::PathBuf) {
     )
     .unwrap();
     std::fs::create_dir_all(root.path().join("repos/2")).unwrap();
-    let seed = include_str!("../../../../fixtures/parity/mcp-proposals/build-planning/seed.sql")
-        .replace("<data-dir>", root.path().to_str().unwrap());
+    let seed = pp_testkit::mcp_planning::SEED.replace("<data-dir>", root.path().to_str().unwrap());
     rusqlite::Connection::open(&database)
         .unwrap()
         .execute_batch(&seed)
@@ -261,4 +254,76 @@ fn mcp_planning_confirm_refuses_whitespace_lookalike_without_writing() {
         assert_eq!(before, pp_testkit::mcp_planning::state(&database).unwrap());
         assert_eq!(addon_layers(&database), Vec::<i64>::new());
     }
+}
+
+#[test]
+fn execute_mcp_returns_typed_writer_failures_without_writing() {
+    let (root, database) = seeded();
+    let (owner, _) = WriterOwner::open(root.path(), Limits::default()).unwrap();
+    let before = pp_testkit::mcp_planning::state(&database).unwrap();
+    let client = owner
+        .build_graph_with_policy(AuthPolicy {
+            registration: RegistrationPolicy::Open,
+            session_tenant: SessionTenantPolicy::AccountTenant,
+            first_user: FirstUserTenant::NewUser,
+        })
+        .unwrap();
+    let valid = || Credential::Session(Secret::new("required-unit-fixture-secret".into()));
+    let bad = || Credential::Session(Secret::new("wrong-secret".into()));
+    let idle = AtomicBool::new(false);
+    let cancelled = AtomicBool::new(true);
+    let wait = Duration::from_secs(2);
+    let req = |tool: &str, params: Value, apply: bool| {
+        Request::new(
+            1,
+            tool.into(),
+            params,
+            apply.then(|| json!({"type":tool,"params":{},"label":"L","summary":"S"})),
+        )
+    };
+
+    for (tool, params) in [
+        ("add_addon", json!({"source_name":"Addon"})),
+        (
+            "propose_update_build_brief",
+            json!({"requirements":[{"key":"k","value":"v"}]}),
+        ),
+    ] {
+        for apply in [false, true] {
+            let auth_err = client
+                .execute_mcp(bad(), req(tool, params.clone(), apply), &idle, wait)
+                .unwrap_err();
+            assert!(
+                matches!(
+                    auth_err,
+                    McpError::Writer(WriterFailure::Auth(AuthFailure::SessionRequired))
+                ),
+                "{tool} apply={apply}: {auth_err:?}"
+            );
+            let cancel_err = client
+                .execute_mcp(valid(), req(tool, params.clone(), apply), &cancelled, wait)
+                .unwrap_err();
+            assert!(
+                matches!(cancel_err, McpError::Writer(WriterFailure::Cancelled)),
+                "{tool} apply={apply}: {cancel_err:?}"
+            );
+        }
+    }
+
+    owner.shutdown().unwrap();
+    for apply in [false, true] {
+        let stopped_err = client
+            .execute_mcp(
+                valid(),
+                req("add_addon", json!({"source_name":"Addon"}), apply),
+                &idle,
+                wait,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(stopped_err, McpError::Writer(WriterFailure::Stopped)),
+            "apply={apply}: {stopped_err:?}"
+        );
+    }
+    assert_eq!(before, pp_testkit::mcp_planning::state(&database).unwrap());
 }

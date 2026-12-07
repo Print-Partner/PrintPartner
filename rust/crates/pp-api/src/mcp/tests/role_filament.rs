@@ -2,6 +2,7 @@
 //! the MCP router with an API key, on a Build whose planning brief
 //! `propose_create_build` created.
 use super::create_build::{confirm, database, execute, json_call, pending};
+use super::proposal_validation::INVALID_ARGUMENTS;
 use super::source_roles::Seeded;
 use super::*;
 
@@ -110,11 +111,11 @@ async fn mcp_assign_role_filament_refusals_write_nothing() {
             vec![
                 (
                     json!({ "assignment": catalog("#c0afa1") }),
-                    "invalid_plan_id",
+                    INVALID_ARGUMENTS,
                 ),
                 (
                     json!({ "plan_id": seeded.build, "assignment": { "role": "accent" } }),
-                    "invalid_filament_assignment",
+                    INVALID_ARGUMENTS,
                 ),
                 (
                     json!({

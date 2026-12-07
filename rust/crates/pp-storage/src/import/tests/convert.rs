@@ -895,9 +895,7 @@ fn a_build_document_the_typed_shape_cannot_store_is_refused() {
 
 #[test]
 fn kit_catalog_converts_valid_absent_and_malformed() {
-    let yaml = include_str!(
-        "../../../../../../web/apps/server/src/test-fixtures/kit-workspace/kit-catalog.yaml"
-    );
+    let yaml = include_str!("../../../tests/fixtures/kit-workspace/kit-catalog.yaml");
     let parent = tempfile::tempdir().unwrap();
     let imp = |src: &Path, name: &str| import(src, &parent.path().join(name));
     assert_eq!(

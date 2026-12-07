@@ -5,11 +5,21 @@ use axum::{
 };
 use http_body::Body as _;
 use std::{
+    collections::BTreeMap,
     num::NonZeroU16,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
+
+/// Immutable file bytes retained by release verification.
+pub type AssetSnapshot = Arc<BTreeMap<String, Arc<[u8]>>>;
+/// The replacement document every client path serves.
+pub const REPLACEMENT_DOCUMENT: &str = "index.html";
+/// The gateway copies the replacement document once per request to add its
+/// style nonce, so a larger one refuses startup. The built one is under 1 KiB.
+pub const MAX_REPLACEMENT_DOCUMENT_BYTES: usize = 1 << 20;
 
 enum IdentityPreference {
     Fallback,
@@ -142,16 +152,16 @@ const REPLACEMENT_POLICY: &str = include_str!("replacement-csp.txt");
 const NONCE_META_NAME: &str = "pp-style-nonce";
 impl super::ServedUi {
     /// Refuse a replacement snapshot whose document no request could serve.
-    /// `pp_compat::snapshot_rust_only_release` already refuses one during
-    /// release verification, before `pp-core` binds; this repeats the check for
-    /// a snapshot built any other way.
+    /// `pp_core::rust_release::snapshot_rust_only_release` already refuses one
+    /// during release verification, before `pp-core` binds; this repeats the
+    /// check for a snapshot built any other way.
     pub(super) fn check_document(&self) -> anyhow::Result<()> {
         if let Self::Replacement(files) = self {
             let document = files
-                .get(pp_compat::REPLACEMENT_DOCUMENT)
+                .get(REPLACEMENT_DOCUMENT)
                 .context("Replacement UI has no index.html")?;
             anyhow::ensure!(
-                document.len() <= pp_compat::MAX_REPLACEMENT_DOCUMENT_BYTES,
+                document.len() <= MAX_REPLACEMENT_DOCUMENT_BYTES,
                 "Replacement UI index.html exceeds 1 MiB"
             );
         }
@@ -167,19 +177,20 @@ impl super::ServedUi {
 
     /// `nonce` is set only on a replacement document; other responses allow
     /// no inline style at all. `authority` is the admitted `host:port`: the
-    /// desktop listener's, or the literal-IP Host an explicit listener
-    /// validated, so a LAN browser gets its own WebSocket origin.
-    fn header(&self, nonce: Option<&str>, authority: &str) -> axum::http::HeaderValue {
+    /// desktop listener's, or the literal-IP / SAN authority an explicit or
+    /// LAN listener validated, so a LAN browser gets its own WebSocket origin.
+    fn header(&self, nonce: Option<&str>, authority: &str, https: bool) -> axum::http::HeaderValue {
         match self {
             Self::Legacy(_) => axum::http::HeaderValue::from_static(LEGACY_POLICY),
             Self::Replacement(_) => {
                 let template = REPLACEMENT_POLICY.trim_end();
+                let ws_scheme = if https { "wss" } else { "ws" };
                 let policy = match nonce {
                     Some(nonce) => template.replace("{nonce}", nonce),
                     None => template.replace(" 'nonce-{nonce}'", ""),
                 }
-                .replace("{ws_origin}", &format!("ws://{authority}"));
-                // The template and an admitted IP authority are plain ASCII; if
+                .replace("{ws_origin}", &format!("{ws_scheme}://{authority}"));
+                // The template and an admitted IP/SAN authority are plain ASCII; if
                 // that ever fails, fail closed with a policy that allows nothing.
                 axum::http::HeaderValue::from_str(&policy)
                     .unwrap_or_else(|_| axum::http::HeaderValue::from_static("default-src 'none'"))
@@ -237,7 +248,7 @@ fn nonce_position(html: &[u8]) -> usize {
 pub(super) async fn serve(
     relative: &str,
     document: bool,
-    (policy, authority): (&super::ServedUi, &str),
+    (policy, authority, https): (&super::ServedUi, &str, bool),
     method: &Method,
     request_headers: &HeaderMap,
 ) -> Response<Body> {
@@ -256,7 +267,7 @@ pub(super) async fn serve(
                 files,
                 relative,
                 document,
-                (policy, authority),
+                (policy, authority, https),
                 method,
                 request_headers,
             );
@@ -295,7 +306,7 @@ pub(super) async fn serve(
         body,
         length,
         mime,
-        (policy, authority),
+        (policy, authority, https),
         None,
         content_encoding,
     )
@@ -305,7 +316,7 @@ fn asset_response(
     body: Body,
     length: u64,
     mime: &'static str,
-    (policy, authority): (&super::ServedUi, &str),
+    (policy, authority, https): (&super::ServedUi, &str, bool),
     nonce: Option<&str>,
     content_encoding: Option<&'static str>,
 ) -> Response<Body> {
@@ -335,7 +346,10 @@ fn asset_response(
         "x-content-type-options",
         axum::http::HeaderValue::from_static("nosniff"),
     );
-    headers.insert("content-security-policy", policy.header(nonce, authority));
+    headers.insert(
+        "content-security-policy",
+        policy.header(nonce, authority, https),
+    );
     response
 }
 
@@ -357,10 +371,10 @@ fn unacceptable_encoding(method: &Method) -> Response<Body> {
 }
 
 fn serve_snapshot(
-    files: &pp_compat::AssetSnapshot,
+    files: &AssetSnapshot,
     relative: &str,
     document: bool,
-    (policy, authority): (&super::ServedUi, &str),
+    (policy, authority, https): (&super::ServedUi, &str, bool),
     method: &Method,
     headers: &HeaderMap,
 ) -> Response<Body> {
@@ -375,7 +389,7 @@ fn serve_snapshot(
             return unacceptable_encoding(method);
         }
         // Shares the retained allocation; the verified bytes are never copied.
-        Bytes::from_owner(std::sync::Arc::clone(bytes))
+        Bytes::from_owner(Arc::clone(bytes))
     };
     let length = bytes.len() as u64;
     let body = if *method == Method::HEAD {
@@ -387,7 +401,7 @@ fn serve_snapshot(
         body,
         length,
         content_type(Path::new(relative), relative),
-        (policy, authority),
+        (policy, authority, https),
         nonce.as_deref(),
         None,
     )
@@ -422,7 +436,12 @@ pub(super) fn is_replacement_client_path(path: &str) -> bool {
     !path.split('/').any(|segment| segment.contains('.'))
         && (matches!(
             path,
-            "/" | "/settings" | "/login" | "/setup" | "/forgot-password" | "/reset-password"
+            "/" | "/first-run"
+                | "/settings"
+                | "/login"
+                | "/setup"
+                | "/forgot-password"
+                | "/reset-password"
         ) || ["/today", "/builds", "/farm", "/library", "/states", "/type"]
             .iter()
             .any(|prefix| {

@@ -69,7 +69,7 @@ fn setup(fixture: &Value, sql: &str) -> Root {
     let root =
         Root(std::env::temp_dir().join(format!("pp-review-refusal-{}", rand::random::<u64>())));
     let sentinel = root.0.join(fixture["sentinel"]["path"].as_str().unwrap());
-    std::fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
+    pp_testkit::create_private_dir_all(sentinel.parent().unwrap()).unwrap();
     std::fs::write(&sentinel, fixture["sentinel"]["contents"].as_str().unwrap()).unwrap();
     std::fs::write(
         root.0.join("print-partner.db"),

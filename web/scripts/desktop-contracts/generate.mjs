@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { URL, fileURLToPath, pathToFileURL } from "node:url";
 
 const web = fileURLToPath(new URL("../../", import.meta.url));
+const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const committed = fileURLToPath(new URL("./schemas/", import.meta.url));
 const mode = process.argv[2];
 const output = process.argv[3];
@@ -19,7 +20,7 @@ const parsers = await import(pathToFileURL(join(web, "packages/contracts/src/pla
 const { semanticFixtureSchema } = await import(pathToFileURL(join(web, "packages/contracts/test-fixtures/t9/schema.ts")).href);
 const adapters = JSON.parse(readFileSync(join(web, "scripts/desktop-contracts/boundary-adapters.json"), "utf8"));
 const Ajv = require("ajv");
-const goldenPath = join(web, "packages/contracts/test-fixtures/desktop/autosave-v1.json");
+const goldenPath = join(repo, "fixtures/contracts/desktop/autosave-v1.json");
 const goldenBytes = readFileSync(goldenPath);
 const golden = JSON.parse(goldenBytes);
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");

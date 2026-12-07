@@ -533,7 +533,9 @@ async fn gre_1236_mcp_proposes_nothing_when_accept_would_refuse() {
         .call("propose_apply_plan_draft", json!({"plan_id": 1}))
         .await;
     assert!(failed);
-    assert_eq!(invalid, json!({"error": "plan_id and draft_id required"}));
+    // GRE-476: the input schema refuses a missing draft_id before the handler.
+    assert_eq!(invalid["code"], "invalid_proposal_arguments");
+    assert_eq!(invalid["field_errors"][0]["path"], "draft_id");
     let (_, pending) = mcp.call("list_pending_actions", json!({})).await;
     assert_eq!(pending, json!({"actions": []}));
     drop(mcp);

@@ -47,12 +47,28 @@ Overview with the Source as its base layer. Help's **Your first Build** section
 lists the same steps. `web/apps/ui/src/builds/FirstBuild.test.tsx` walks this
 path on a scripted core with in-memory data.
 
+The authenticated `/first-run` wizard (`web/apps/ui/src/first-run/FirstRunScreen.tsx`,
+GRE-2155) guides first-run setup across four steps selected via `?step=`:
+**Your data** (`data`), **Sharing is off** (`sharing`), **Printer probe** (`printer`),
+and **First plate** (`plate`). Step states and completion are derived strictly from
+live `GET /api/v2/first-run`, Sources, Builds, and Printers reads with no stored
+browser preference. Navigating steps or choosing **Skip to Today** sends zero
+mutations; **Printer probe** sends only read-only `POST /api/v2/printers/probe`
+without saving credentials or starting a print, and **First plate** shows
+`FIRST_BUILD_STEPS` and marks completion only once both Sources and Builds exist.
+When `Today` has no waiting beds and no ranked tasks (`results.isSuccess`,
+`beds.length === 0`, and `tasks.tasks.length === 0`), `FirstRunPrompt`
+(`web/apps/ui/src/first-run/FirstRunPrompt.tsx`) shows a banner linking to
+`/first-run` if `(sources.length === 0 && builds.length === 0)` or
+`data_state === "imported"`, and suppresses itself cleanly if
+`GET /api/v2/first-run` fails or returns `404`.
+
 ## Owned elsewhere
 
 Settings' own empty states (no Modules reported, no integrations) belong to
-GRE-1122. Printer discovery and probe on first run belong to GRE-1127. When those
-flows land, their empty states should lead to them. Farm's empty state already
-points at Settings' Printers section.
+GRE-1122. Read-only printer probing (`POST /api/v2/printers/probe`) is wired into
+`/first-run` and Settings' Add Printer dialog, while LAN printer discovery remains
+GRE-1370. Farm's empty state already points at Settings' Printers section.
 
 ## Set base Source
 

@@ -661,7 +661,7 @@ class RatchetTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_command_is_allowed_only_in_runtime_crates(self):
-        for crate in ("pp-core", "pp-compat", "pp-desktop"):
+        for crate in ("pp-core", "pp-desktop"):
             self.source(f"{crate}/src/lib.rs", 'use std::process::Command;')
         self.assertEqual(self.check().returncode, 0)
         self.source("pp-net/src/lib.rs", 'use std::{process::{Command as Spawn, id}};')
@@ -721,7 +721,7 @@ class RatchetTests(unittest.TestCase):
         self.assertEqual((self.root / "crates/pp-source/src/lib.rs").read_text(), code)
 
     def test_raw_aliases_retain_runtime_crate_exemptions(self):
-        for crate in ("pp-core", "pp-compat", "pp-desktop"):
+        for crate in ("pp-core", "pp-desktop"):
             self.source(f"{crate}/src/lib.rs", 'use std::process as r#p; fn f() { p::Command::new("sh"); }')
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

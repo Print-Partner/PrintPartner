@@ -54,7 +54,7 @@ fn cred() -> Credential {
 }
 
 fn open_fixture() -> (tempfile::TempDir, WriterOwner) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = pp_testkit::private_temp_dir(None).unwrap();
     std::fs::write(
         dir.path().join("print-partner.db"),
         include_bytes!("../../pp-storage/tests/fixtures/accepted-plan-node.db"),
@@ -443,7 +443,7 @@ async fn timeout_restart_no_retry_and_home_assistant_printer_separation() {
 
 #[tokio::test]
 async fn product_router_mounts_notification_routes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = pp_testkit::private_temp_dir(None).unwrap();
     let (owner, _) = WriterOwner::open(dir.path(), Limits::default()).unwrap();
     let owner = Arc::new(Mutex::new(owner));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

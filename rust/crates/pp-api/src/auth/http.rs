@@ -41,8 +41,23 @@ pub struct AuthHttpConfig {
     tenant_feature_toggles: bool,
     #[cfg(feature = "desktop_rebuild")]
     modules: Option<(pp_storage::SettingsClient, String)>,
+    /// Called after a credential is revoked; see `with_revocation_notice`.
+    revoked: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 impl AuthHttpConfig {
+    /// Call `notice` after each sign-out, password change or reset, and
+    /// device or API key revocation, so open sockets recheck their
+    /// credential at once. `pp-core` passes `SessionRevocations::notify`.
+    #[must_use]
+    pub fn with_revocation_notice(mut self, notice: impl Fn() + Send + Sync + 'static) -> Self {
+        self.revoked = Some(Arc::new(notice));
+        self
+    }
+    pub(super) fn revoked(&self) {
+        if let Some(notice) = &self.revoked {
+            notice();
+        }
+    }
     /// List each Module's effective state for `tenant` in `/health`, read
     /// from storage on every request. Only the Rust-only runtime opts in;
     /// without it `/health` omits `modules`, as Node does.
@@ -118,6 +133,7 @@ impl AuthHttpConfig {
             tenant_feature_toggles: false,
             #[cfg(feature = "desktop_rebuild")]
             modules: None,
+            revoked: None,
         })
     }
 }
@@ -165,6 +181,23 @@ pub(super) struct App {
     admission: Arc<tokio::sync::Semaphore>,
     reset_delivery: Arc<tokio::sync::Semaphore>,
 }
+#[cfg(test)]
+impl App {
+    pub(super) fn for_tests(auth: AuthBackend, providers: ProviderClient) -> Self {
+        let tr = CookieTransport::LoopbackHttp;
+        let config = AuthHttpConfig::new("http://127.0.0.1", tr, true, None, false).unwrap();
+        let sem = || Arc::new(tokio::sync::Semaphore::new(16));
+        Self {
+            config,
+            auth,
+            providers,
+            mail: ResetMailer::disabled(),
+            rates: Arc::default(),
+            admission: sem(),
+            reset_delivery: sem(),
+        }
+    }
+}
 pub fn auth_router(
     config: AuthHttpConfig,
     auth: impl Into<AuthBackend>,
@@ -196,6 +229,10 @@ pub fn auth_router(
         .route("/settings/api-keys", get(keys).post(create_key))
         .route("/settings/api-keys/{id}", delete(revoke_key))
         .route("/settings/api-keys/{id}/regenerate", post(rotate_key))
+        .route("/auth/pairing-codes", post(super::pairing::create))
+        .route("/auth/pairing-codes/redeem", post(super::pairing::redeem))
+        .route("/settings/devices", get(super::pairing::devices))
+        .route("/settings/devices/{id}", delete(super::pairing::revoke))
         .route("/health", get(health));
     if discord {
         router = router.route(
@@ -264,6 +301,7 @@ async fn guard(State(app): State<App>, request: axum::extract::Request, next: Ne
                 | "/auth/forgot-password"
                 | "/auth/reset-password"
                 | "/auth/change-password"
+                | "/auth/pairing-codes/redeem"
         );
     let key_create =
         request.method() == Method::POST && request.uri().path() == "/settings/api-keys";
@@ -455,6 +493,7 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response, 
             },
         )
         .await?;
+        app.config.revoked();
     }
     let mut response = wire::json_response(json!(wire::SignedOut { ok: true }));
     wire::set_cookie(&mut response, "pp_session", "", 0, app.config.transport);
@@ -534,6 +573,7 @@ async fn reset(
         },
     )
     .await?;
+    app.config.revoked();
     session_response(&app, outcome, true, false)
 }
 async fn change(
@@ -577,6 +617,7 @@ async fn change(
         },
     )
     .await?;
+    app.config.revoked();
     session_response(&app, outcome, true, true)
 }
 fn health_auth(outcome: Result<Outcome, Failure>) -> Result<(bool, Option<&'static str>), Failure> {
@@ -695,7 +736,10 @@ async fn rotate_key(
     )
     .await?
     {
-        outcome @ Outcome::KeyCreated { .. } => created(outcome),
+        outcome @ Outcome::KeyCreated { .. } => {
+            app.config.revoked();
+            created(outcome)
+        }
         _ => Err(Failure(StatusCode::NOT_FOUND, "API key not found")),
     }
 }
@@ -714,6 +758,7 @@ async fn revoke_key(
     .await?
     {
         Outcome::KeyChanged { changed: true, .. } => {
+            app.config.revoked();
             Ok(wire::json_response(json!({"success":true})))
         }
         _ => Err(Failure(StatusCode::NOT_FOUND, "API key not found")),

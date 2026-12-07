@@ -55,7 +55,7 @@ pub(crate) const ACCOUNT_POLICY: AuthPolicy = AuthPolicy {
 
 /// A temporary data directory and the owner opened on it.
 pub(crate) fn opened(limits: Limits) -> (tempfile::TempDir, WriterOwner) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = pp_testkit::private_temp_dir(None).unwrap();
     let (owner, _) = WriterOwner::open(directory.path(), limits).unwrap();
     (directory, owner)
 }

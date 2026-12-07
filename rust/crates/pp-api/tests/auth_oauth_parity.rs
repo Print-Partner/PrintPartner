@@ -10,6 +10,7 @@ use axum::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use pp_api::auth::{
     AuthHttpConfig, CookieTransport, OAuthCredentials, ProviderClient, ResetMailer, auth_router,
+    loopback_http_client_for_tests,
 };
 use pp_storage::{
     Limits, WriterOwner,
@@ -339,11 +340,11 @@ impl Server {
         let credentials = |client_id: &str| {
             OAuthCredentials::new(client_id.into(), Secret::new(SECRET.into())).unwrap()
         };
-        let mut providers = ProviderClient::new(
+        let mut providers = ProviderClient::with_client(
             Some(credentials("fixture-github-client")),
             Some(credentials("fixture-discord-client")),
-        )
-        .unwrap();
+            loopback_http_client_for_tests(Vec::new(), None).unwrap(),
+        );
         providers
             .redirect_exchange_to_loopback_for_tests(&fake_origin)
             .unwrap();
@@ -825,7 +826,11 @@ async fn oauth_callback_matches_node_except_one_time_state_consumption() {
 fn loopback_exchange_override_rejects_public_and_unqualified_origins() {
     let credentials =
         OAuthCredentials::new("fixture-github-client".into(), Secret::new(SECRET.into())).unwrap();
-    let mut providers = ProviderClient::new(Some(credentials), None).unwrap();
+    let mut providers = ProviderClient::with_client(
+        Some(credentials),
+        None,
+        loopback_http_client_for_tests(Vec::new(), None).unwrap(),
+    );
     for origin in [
         "https://github.com",
         "http://example.com:9/",

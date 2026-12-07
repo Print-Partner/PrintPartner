@@ -55,9 +55,11 @@ The cache sits inside `thumbs/sources`, which a full backup leaves out (`archive
 
 A missing or empty `path` is 400 `source_file_path_required`. A path that is not a regular file of the current revision (including STL or missing files) is 404 `source_file_not_found`.
 
-## UI (GRE-1785)
+## UI (GRE-1785, GRE-1967)
 
-Library's file list (`web/apps/ui/src/library/SourceFiles.tsx` and `web/apps/ui/src/library/StepPartTree.tsx`) gives each `.step`/`.stp` file a **Part tree** button. Expanding it calls `readStepPartTree` and polls every second while `queued` or `converting`, then shows the nested tree (`name` and optional `(instance)`), or **Conversion failed.** with the failure reason.
+Library's file list (`web/apps/ui/src/library/SourceFiles.tsx` and the shared `web/apps/ui/src/screen/StepPartTree.tsx`) gives each `.step`/`.stp` file a **Part tree** button. Expanding it calls `readStepPartTree` and polls every second while `queued` or `converting`, then shows the nested tree (`name` and optional `(instance)`), SHA-256 hash prefix, or **Conversion failed.** with the failure reason.
+
+The Build workspace **Machine** tab (`web/apps/ui/src/builds/BuildMachine.tsx`, `GRE-1967`) reuses the same route, query cache, and `StepPartTree` component (with client-side part search across names, product IDs, and instances) to inspect STEP assemblies across the Build's attached Sources alongside authoritative Build progress, without introducing a second Plan or machine lifecycle.
 
 ## Not in this change
 

@@ -18,9 +18,9 @@ impl Fixture {
         ));
         let repos = root.join("repos");
         let source = repos.join("tenant/source/revision");
-        fs::create_dir_all(&source).unwrap();
+        pp_testkit::create_private_dir_all(&source).unwrap();
         // ast-grep-ignore: no-writer-family-literal -- Test fixture stands in for Node-rendered thumbnails.
-        fs::create_dir_all(root.join("thumbs")).unwrap();
+        pp_testkit::create_private_dir_all(&root.join("thumbs")).unwrap();
         fs::write(source.join("part.stl"), b"solid test").unwrap();
         let snapshot = Snapshot {
             format: "accepted-build-v1",

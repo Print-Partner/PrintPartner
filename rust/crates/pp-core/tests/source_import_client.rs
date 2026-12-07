@@ -37,7 +37,7 @@ impl Fixture {
             "pp-source-import-client-{}",
             hex::encode(rand::random::<[u8; 8]>())
         ));
-        std::fs::create_dir_all(root.join("supplied")).unwrap();
+        pp_testkit::create_private_dir_all(&root.join("supplied")).unwrap();
         // macOS temp paths pass through the `/var` link, which source reads refuse.
         let root = std::fs::canonicalize(root).unwrap();
         let (owner, _) = WriterOwner::open(&root.join("data"), Limits::default()).unwrap();
@@ -60,7 +60,7 @@ impl Fixture {
 
     fn write(&self, path: &str, bytes: &[u8]) {
         let path = self.supplied().join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        pp_testkit::create_private_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();
     }
 

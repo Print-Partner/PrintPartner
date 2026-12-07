@@ -196,6 +196,7 @@ class CiPathFilterTests(unittest.TestCase):
                      "fixtures/http/routes-inventory.json", "scripts/ci-rust-runner.py",
                      "scripts/test_ci_rust_runner.py", "scripts/ci-pp-local-sccache.sh",
                      ".github/actions/linux-gui-deps/action.yml",
+                     "LICENSE", "LICENSE-SUMMARY.md", "ATTRIBUTION.md", "THIRD_PARTY_NOTICES.md",
                      "web/apps/server/src/data/legal/LICENSE-SUMMARY.md",
                      "web/apps/server/src/data/legal/ATTRIBUTION.md", "fixtures/parity/README.md"]:
             with self.subTest(path=path):
@@ -224,6 +225,7 @@ class CiPathFilterTests(unittest.TestCase):
                 "scripts/ci-rust-runner.py",
                 # Any other root file, a root dotfile, and a new top-level directory.
                 "justfile", "Cargo.lock", "rust-toolchain.toml", ".gitattributes", ".editorconfig",
+                "LICENSE", "LICENSE-SUMMARY.md", "ATTRIBUTION.md", "THIRD_PARTY_NOTICES.md",
                 "new-top-level/file.txt", "docs.md/x.rs",
                 # The job's own workflow and the zizmor config.
                 ".github/workflows/rust-cross-os.yml", ".github/zizmor.yml"]:
@@ -272,6 +274,7 @@ class CiPathFilterTests(unittest.TestCase):
                     ([".nvmrc"], "true"),
                     (["new-top-level/file.txt"], "true"),
                     (["web/apps/web/AGENTS.md"], "true"),
+                    (["LICENSE-SUMMARY.md"], "true"),
                     ([".github/workflows/rust-cross-os.yml"], "true")):
                 with self.subTest(paths=paths):
                     git("checkout", "-q", "--detach", base)
@@ -300,6 +303,7 @@ class CiPathFilterTests(unittest.TestCase):
                 "web/apps/server/package.json", "web/packages/contracts/package.json",
                 "web/packages/domain/package.json",
                 "web/package-lock.json", "rust/Cargo.lock", "rust-toolchain.toml", "rust/.config/nextest.toml",
+                "LICENSE", "LICENSE-SUMMARY.md", "ATTRIBUTION.md", "THIRD_PARTY_NOTICES.md",
                 ".github/actions/linux-gui-deps/action.yml", ".github/workflows/desktop-linux.yml",
                 ".github/workflows/desktop-native-macos.yml", "scripts/ci-path-filter.py"):
             self.assertTrue(ci_filter.relevant(path, "desktop-linux"), path)

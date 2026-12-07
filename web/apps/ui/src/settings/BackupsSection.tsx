@@ -1,7 +1,7 @@
 import { routePath, routes, type RouteResponse } from "@print-partner/rust-client";
 import { useId, useRef, useState } from "react";
 import { CoreError, fetchCore } from "../core/client";
-import { ContractError, RequestContractError } from "../core/rust";
+import { ContractError, RequestContractError, writeCore } from "../core/rust";
 import { reason } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
@@ -39,25 +39,8 @@ function timeText(iso: string): string {
 }
 
 /**
- * Posts one create. A redirect is refused, not followed: a followed 307 or 308 would send the
- * POST a second time, and the destination's answer is not the core's. The refused redirect is a
- * network error, which the section reads as not confirmed.
- */
-async function createBackup(): Promise<Backup> {
-  const path = routePath("createInstallationBackup", {});
-  const response = await fetchCore(path, {
-    method: "POST",
-    headers: { accept: "application/json" },
-    redirect: "error",
-  });
-  const parsed = routes.createInstallationBackup.response.safeParse(await response.json().catch(() => undefined));
-  if (!parsed.success) throw new ContractError(path);
-  return parsed.data;
-}
-
-/**
  * Posts the chosen file as the stage route's body. The browser sends its Content-Length, which
- * the core requires. A redirect is refused, so the answer read is always the core's.
+ * the core requires.
  */
 async function stageBackup(file: File): Promise<Preview> {
   const path = routePath("stageInstallationRestore", {});
@@ -65,18 +48,12 @@ async function stageBackup(file: File): Promise<Preview> {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/gzip" },
     body: file,
-    redirect: "error",
   });
   const parsed = routes.stageInstallationRestore.response.safeParse(await response.json().catch(() => undefined));
   if (!parsed.success) throw new ContractError(path);
   return parsed.data;
 }
 
-/**
- * Sends one restore. A redirect is refused rather than followed, so a 307 or 308 from a layer in
- * front of the core cannot send the restore a second time; the refused redirect is a network
- * error, which `restoreVerdict` reads as an unknown outcome.
- */
 async function sendRestore(preview: Preview): Promise<void> {
   const path = routePath("restoreInstallation", {});
   const request = routes.restoreInstallation.request.safeParse({
@@ -88,7 +65,6 @@ async function sendRestore(preview: Preview): Promise<void> {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify(request.data),
-    redirect: "error",
   });
   const parsed = routes.restoreInstallation.response.safeParse(await response.json().catch(() => undefined));
   if (!parsed.success) throw new ContractError(path);
@@ -144,7 +120,7 @@ export function BackupsSection() {
     setStatus("Creating backup");
     setNote("");
     try {
-      setBackup(await createBackup());
+      setBackup(await writeCore("createInstallationBackup", {}));
       setStatus("Backup made");
     } catch (failure) {
       setStatus("");
@@ -206,7 +182,8 @@ export function BackupsSection() {
     <>
       <p>
         A backup holds the database and the files of this whole installation: Builds, Sources,
-        Plans and history.
+        Plans and history. Whole-installation backups exclude saved credentials (integration keys
+        and passwords, GitHub PAT, Discord and outbound webhooks, API keys, and active sessions).
       </p>
       {offline && <p id={reasonId}>{OFFLINE_REASON}</p>}
       <button
@@ -331,6 +308,11 @@ function CheckBackup({ offline, reasonId, restore }: { offline: boolean; reasonI
         Choose a backup file and check it. Checking reads the file and changes nothing here. A
         restore then replaces this whole installation and cannot be undone here; to bring back an
         earlier Plan of one Build, use that Build's History instead.
+      </p>
+      <p>
+        Restoring keeps saved credentials already on this host and does not fail if any are
+        missing; after signing back in, re-enter any missing integration, GitHub, Discord, or API
+        key credentials.
       </p>
       <p>The core keeps a checked backup only until it restarts. If it restarts before you confirm, choose the file again and check it.</p>
       <div className="pp-field">
@@ -465,7 +447,11 @@ function RestoreNote({ restore }: { restore: Restore }) {
   return (
     <>
       {restore.kind === "done" ? (
-        <p role="status">Restore complete. Reload to open the restored installation; it may ask you to sign in.</p>
+        <p role="status">
+          Restore complete. Reload to open the restored installation and sign in. Any integration,
+          GitHub, Discord, or API key credentials without matching local entries on this host will
+          need to be re-entered; restore does not fail when saved credentials are absent.
+        </p>
       ) : (
         <p role="alert" className="pp-field-error">{restore.text}</p>
       )}

@@ -184,9 +184,27 @@ fn assert_seeded(served: &[Value]) {
     assert!(served[2].to_string().contains("before"), "{}", served[2]);
 }
 
+/// Backup archives scrub `sessions` (ADR 0018), so restoring clears active
+/// sessions while preserving `users`; verify the prior session gets 401 and
+/// sign back in cleanly.
+async fn reauthenticate(server: &mut Server) {
+    assert_eq!(server.json(Method::GET, "/api/v2/plans").await.0, 401);
+    let response = server
+        .client
+        .post(format!("{}/auth/login", server.origin))
+        .header("Origin", &server.origin)
+        .json(&json!({"email": "owner@example.test", "password": "password-1234"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let set_cookie = response.headers()["set-cookie"].to_str().unwrap();
+    server.cookie = pp_testkit::session_cookie(set_cookie);
+}
+
 #[tokio::test]
 async fn a_downloaded_backup_restores_ids_drafts_history_and_files() {
-    let server = start().await;
+    let mut server = start().await;
     refusals(&server).await;
     let backed_up = kept(&server.data);
     let served_before = served(&server).await;
@@ -231,6 +249,7 @@ async fn a_downloaded_backup_restores_ids_drafts_history_and_files() {
         preview["schema_version"]
     );
     assert_eq!(kept(&server.data), backed_up);
+    reauthenticate(&mut server).await;
     assert_eq!(served(&server).await, served_before);
     let later = format!("/api/v2/plans/{}", later["id"]);
     assert_eq!(server.json(Method::GET, &later).await.0, 404);
@@ -264,7 +283,7 @@ async fn legacy_assistant_chat_and_feedback_round_trip_without_http_routes() {
             .unwrap();
         }
     }
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let data = root.path().canonicalize().unwrap().join("imported");
     pp_storage::import::import(node.path(), &data).unwrap();
     let database = data.join(pp_testkit::DATABASE_FILE);
@@ -285,7 +304,7 @@ async fn legacy_assistant_chat_and_feedback_round_trip_without_http_routes() {
 
     let (owner, _) =
         WriterOwner::open_with_gate(&data, Limits::default(), WriterGate::SwitchOn).unwrap();
-    let server = Server::start(owner, data, root, Some("1")).await;
+    let mut server = Server::start(owner, data, root, Some("1")).await;
     let archive = downloaded_backup(&server).await;
     let removed = Connection::open(&database)
         .unwrap()
@@ -305,6 +324,7 @@ async fn legacy_assistant_chat_and_feedback_round_trip_without_http_routes() {
     assert_eq!(status, 200, "{outcome}");
     assert_archived();
 
+    reauthenticate(&mut server).await;
     assert_eq!(server.json(Method::GET, "/api/v2/plans").await.0, 200);
     for prefix in ["", "/api/v1", "/api/v2"] {
         for (method, path) in [

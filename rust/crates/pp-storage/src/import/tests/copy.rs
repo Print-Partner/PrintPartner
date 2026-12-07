@@ -3,7 +3,7 @@ use crate::import::copy::{
     confirm_copy, copy_verified, damage, ensure_room, import_with, publish, recheck, room_needed,
     sync_tree,
 };
-use crate::import::{REPORT_FILE, import};
+use crate::import::{REPORT_FILE, STAGE, import};
 use sha2::{Digest, Sha256};
 
 fn setting(database: &Path, sql: &str) -> String {
@@ -926,6 +926,7 @@ fn publishing_never_replaces_what_the_destination_holds() {
     for name in [
         pp_testkit::DATABASE_FILE,
         "repos",
+        REPORT_FILE,
         ownership_marker::MARKER_FILE,
     ] {
         let held = destination.join(name);
@@ -1296,4 +1297,107 @@ fn a_source_with_an_unfinished_transaction_imports_as_it_was_before_it() {
     assert_eq!(events(&imported), committed);
     assert_eq!(report.tables["app_events"], committed.unsigned_abs());
     drop(writer);
+}
+
+struct ResetPublishMoveFail;
+
+impl Drop for ResetPublishMoveFail {
+    fn drop(&mut self) {
+        damage::PUBLISH_MOVE_FAIL.set(None);
+    }
+}
+
+#[test]
+fn a_mid_publish_failure_leaves_the_report_on_disk_without_a_marker() {
+    let source = node_folder();
+    let parent = tempfile::tempdir().unwrap();
+    let destination = parent.path().join("rust");
+    let _reset = ResetPublishMoveFail;
+    damage::PUBLISH_MOVE_FAIL.set(Some("repos"));
+    let error = import(source.path(), &destination).unwrap_err();
+    drop(_reset);
+    assert!(
+        matches!(&error, ImportError::Io { path, .. } if path.ends_with("repos")),
+        "{error:?}"
+    );
+    assert!(destination.join(REPORT_FILE).is_file());
+    assert!(destination.join(archive::DATABASE_FILE).is_file());
+    assert!(!destination.join("repos").exists());
+    assert!(destination.join(STAGE).symlink_metadata().is_err());
+    assert!(
+        destination
+            .join(ownership_marker::MARKER_FILE)
+            .symlink_metadata()
+            .is_err()
+    );
+    assert_eq!(
+        inspect_destination(&destination),
+        Destination::NotEmpty(REPORT_FILE.to_owned())
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(destination.join(REPORT_FILE)).unwrap()).unwrap();
+    assert_eq!(report["complete"], true);
+
+    let before = entries(&destination);
+    let retry = import(source.path(), &destination).unwrap_err();
+    assert!(
+        matches!(&retry, ImportError::Destination(Destination::NotEmpty(name)) if name == REPORT_FILE),
+        "{retry:?}"
+    );
+    assert_eq!(entries(&destination), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_symlink_destination_or_parent_is_refused_upfront() {
+    let source = node_folder();
+    let source_before = fingerprint(source.path());
+    let parent = tempfile::tempdir().unwrap();
+    let nowhere = parent.path().join("nowhere");
+    let dangling = parent.path().join("dangling");
+    std::os::unix::fs::symlink(&nowhere, &dangling).unwrap();
+    let dangling_trailing = PathBuf::from(format!("{}/", dangling.display()));
+    let dangling_child = dangling.join("child");
+
+    let temporary = tempfile::tempdir().unwrap();
+    let expected = || Destination::Unreadable(ErrorKind::NotFound);
+    for candidate in [&dangling, &dangling_trailing, &dangling_child] {
+        assert_eq!(inspect_destination(candidate), expected(), "{candidate:?}");
+        assert_eq!(
+            place_destination(source.path(), candidate),
+            expected(),
+            "{candidate:?}"
+        );
+        let dry = dry_run_in(
+            source.path(),
+            Some(candidate),
+            temporary.path(),
+            archive::Limits::node(),
+        )
+        .unwrap();
+        assert_eq!(dry.destination, Some(expected()), "{candidate:?}");
+        let error = import(source.path(), candidate).unwrap_err();
+        assert!(
+            matches!(&error, ImportError::Destination(found) if *found == expected()),
+            "{candidate:?}: {error:?}"
+        );
+        assert!(
+            nowhere.symlink_metadata().is_err(),
+            "{candidate:?} created target"
+        );
+    }
+    assert!(fingerprint(source.path()) == source_before);
+
+    // A valid symlink to an empty folder (with or without trailing slash) stays accepted.
+    let target = parent.path().join("empty_target");
+    std::fs::create_dir(&target).unwrap();
+    let valid_link = parent.path().join("valid");
+    std::os::unix::fs::symlink(&target, &valid_link).unwrap();
+    let valid_trailing = PathBuf::from(format!("{}/", valid_link.display()));
+    assert_eq!(inspect_destination(&valid_link), Destination::Free);
+    assert_eq!(inspect_destination(&valid_trailing), Destination::Free);
+    assert_eq!(
+        place_destination(source.path(), &valid_trailing),
+        Destination::Free
+    );
 }

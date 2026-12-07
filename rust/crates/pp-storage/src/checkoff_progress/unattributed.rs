@@ -262,6 +262,51 @@ pub(super) fn claim(tx: &Transaction<'_>, tenant: &str, claim: Claim, repos: &Pa
     )
 }
 
+/// Marks every open print of `filename` on `integration` claimed by the
+/// Build. Open means neither claimed nor dismissed.
+fn claim_open(
+    prints: &mut [Value],
+    integration: &Value,
+    filename: &str,
+    (now, profile_id): (&str, i64),
+) -> bool {
+    let mut claimed = false;
+    for open in prints.iter_mut().filter(|p| {
+        !truthy(&p["claimed_at"])
+            && !truthy(&p["dismissed"])
+            && p["integration_id"] == *integration
+            && links::normalized_filename(p["filename"].as_str().unwrap_or_default()) == filename
+    }) {
+        open["claimed_at"] = Value::from(now);
+        open["claimed_profile_id"] = Value::from(profile_id);
+        claimed = true;
+    }
+    claimed
+}
+
+/// `claimMatchingUnattributedPrints`: after a verify, the open prints of the
+/// verified link's file on its integration are the Build's. Node's claim only
+/// stamps the print, so this adds no link, binding or event.
+pub(super) fn claim_matching(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    link: &Value,
+    profile_id: i64,
+) -> Result<()> {
+    let mut prints = load_raw(tx, tenant)?;
+    let filename = links::normalized_filename(link["filename"].as_str().unwrap_or_default());
+    let now = links::now();
+    if claim_open(
+        &mut prints,
+        &link["integration_id"],
+        &filename,
+        (&now, profile_id),
+    ) {
+        save(tx, tenant, prints)?;
+    }
+    Ok(())
+}
+
 /// Creates the claim's link, marks every open print of that file claimed,
 /// records the plan binding and appends the event, refusing a file that already
 /// has an open link.
@@ -307,15 +352,12 @@ fn record(
     all.push(link);
     links::save_all(tx, tenant, all)?;
 
-    for open in prints.iter_mut().filter(|p| {
-        !truthy(&p["claimed_at"])
-            && !truthy(&p["dismissed"])
-            && p["integration_id"] == print["integration_id"]
-            && links::normalized_filename(p["filename"].as_str().unwrap_or_default()) == filename
-    }) {
-        open["claimed_at"] = Value::from(now.clone());
-        open["claimed_profile_id"] = Value::from(claim.profile_id);
-    }
+    claim_open(
+        &mut prints,
+        &print["integration_id"],
+        &filename,
+        (&now, claim.profile_id),
+    );
     save(tx, tenant, prints)?;
 
     let mut bindings = plan_bindings(setting(tx, tenant, BINDINGS)?)?;

@@ -4,13 +4,17 @@
 //! user-initiated and read-only: no upload, start or Checkoff change. The
 //! print-file download and camera view stream the printer's reply through. The only
 //! resend is PrusaLink's single Digest resend after a 401 (see
-//! `pp_gateway::printer_host`).
+//! `pp_gateway::printer_host`). Home Assistant (GRE-435) is a status-only
+//! host read on demand through [`home_assistant`].
+pub(crate) mod home_assistant;
 pub(crate) mod probe;
 
+use home_assistant::CheckedHaTransport;
 use pp_api::printer_host::{
     Answer, Capabilities, HostAnswer, HostFile, HostStream, PrinterHostPort, TlsPin, TlsPinReset,
 };
 use pp_gateway::printer_host::{BambuPin, HostReads, HostTarget, Opened, OpenedFile};
+use pp_services::home_assistant::{self as ha, HomeAssistantConfig};
 use pp_storage::{
     SettingsClient,
     checkoff_progress::print_file,
@@ -24,26 +28,29 @@ use std::{sync::atomic::AtomicBool, time::Duration};
 mod pin_lock;
 use pin_lock::{PIN_LOCKS, under_lock};
 #[cfg(test)]
+#[path = "printer_host/tests/home_assistant.rs"]
+mod home_assistant_tests;
+#[cfg(test)]
 #[path = "printer_host/tests/stalled_pin.rs"]
 mod stalled_pin_tests;
 
 const READER_WAIT: Duration = Duration::from_millis(500);
 /// Types Node has an adapter for that this runtime cannot read yet.
-const UNPORTED: [&str; 4] = [
-    "spoolman",
-    "slicer_sidecar",
-    "ai_assistant",
-    "home_assistant",
-];
+const UNPORTED: [&str; 3] = ["spoolman", "slicer_sidecar", "ai_assistant"];
 
 pub(crate) struct StoredPrinterHosts {
     settings: SettingsClient,
     reads: HostReads,
+    ha: CheckedHaTransport,
 }
 
 impl StoredPrinterHosts {
-    pub(crate) fn new(settings: SettingsClient, reads: HostReads) -> Self {
-        Self { settings, reads }
+    pub(crate) fn new(settings: SettingsClient, reads: HostReads, ha: CheckedHaTransport) -> Self {
+        Self {
+            settings,
+            reads,
+            ha,
+        }
     }
 }
 
@@ -52,6 +59,8 @@ pub(crate) enum Host {
     /// Bambu: a status-only target. It is never `Read`, so file, camera and
     /// upload paths refuse it (GRE-362).
     Status,
+    /// Home Assistant: status only, read on demand (GRE-435). Never `Read`.
+    HomeAssistant,
     Unported,
 }
 
@@ -68,6 +77,7 @@ pub(crate) fn host(integration: StoredIntegration) -> Option<Host> {
             storage: integration.storage,
         })),
         "bambu" => Some(Host::Status),
+        "home_assistant" => Some(Host::HomeAssistant),
         kind if UNPORTED.contains(&kind) => Some(Host::Unported),
         _ => None,
     }
@@ -142,7 +152,7 @@ async fn readable<T>(
 ) -> Result<HostTarget, HostAnswer<T>> {
     match linked(settings, printer).await? {
         Host::Read(target) => Ok(target),
-        Host::Status | Host::Unported => Err(HostAnswer::Unsupported),
+        Host::Status | Host::HomeAssistant | Host::Unported => Err(HostAnswer::Unsupported),
     }
 }
 
@@ -223,6 +233,12 @@ impl PrinterHostPort for StoredPrinterHosts {
                     cameras: false,
                     status: watched,
                 }),
+                // Home Assistant answers status on demand and has no files.
+                Ok((Host::HomeAssistant, _)) => HostAnswer::Ok(Capabilities {
+                    files: false,
+                    cameras: false,
+                    status: true,
+                }),
                 Ok((Host::Unported, _)) => HostAnswer::Unsupported,
                 Err(answer) => answer,
             }
@@ -278,7 +294,8 @@ impl PrinterHostPort for StoredPrinterHosts {
     }
 
     fn test(&self, integration: String) -> Answer<Value> {
-        let (settings, reads) = (self.settings.clone(), self.reads.clone());
+        let (settings, reads, transport) =
+            (self.settings.clone(), self.reads.clone(), self.ha.clone());
         Box::pin(async move {
             let client = settings.clone();
             let stored = tokio::task::spawn_blocking(move || {
@@ -295,6 +312,13 @@ impl PrinterHostPort for StoredPrinterHosts {
             match host(stored) {
                 Some(Host::Read(target)) => HostAnswer::Ok(reads.test(&target).await),
                 Some(Host::Status) => bambu_test(&settings, &reads, id).await,
+                Some(Host::HomeAssistant) => {
+                    ha_answer(settings, id, |row| async move {
+                        let config = HomeAssistantConfig::from_value(&row.config);
+                        json!(ha::test_connection(&transport, &config).await)
+                    })
+                    .await
+                }
                 Some(Host::Unported) => HostAnswer::Unsupported,
                 None => HostAnswer::Ok(json!({
                     "ok": false,
@@ -302,6 +326,14 @@ impl PrinterHostPort for StoredPrinterHosts {
                 })),
             }
         })
+    }
+
+    fn devices(&self, integration: String) -> Answer<Value> {
+        let (settings, transport) = (self.settings.clone(), self.ha.clone());
+        Box::pin(ha_answer(settings, integration, |row| async move {
+            let config = HomeAssistantConfig::from_value(&row.config);
+            json!({ "devices": ha::list_devices(&transport, &config).await })
+        }))
     }
 
     fn tls_pin(&self, integration: String) -> Answer<TlsPin> {
@@ -365,6 +397,20 @@ impl PrinterHostPort for StoredPrinterHosts {
                 Some(Err(_)) | None => HostAnswer::Busy,
             }
         })
+    }
+}
+
+/// Runs `read` on Home Assistant integration `id` with its token hydrated.
+async fn ha_answer<F: std::future::Future<Output = Value>>(
+    settings: SettingsClient,
+    id: String,
+    read: impl FnOnce(printer_hosts::HomeAssistantIntegration) -> F,
+) -> HostAnswer<Value> {
+    match home_assistant::stored(&settings, READER_WAIT, id).await {
+        home_assistant::Stored::Found(row) => HostAnswer::Ok(read(row).await),
+        home_assistant::Stored::Missing => HostAnswer::NotFound,
+        home_assistant::Stored::OtherType => HostAnswer::Unsupported,
+        home_assistant::Stored::Busy => HostAnswer::Busy,
     }
 }
 
@@ -458,7 +504,8 @@ mod tests {
     }
 
     /// Every type Node's adapter registry (`integrations/registry.ts`) knows
-    /// is read here (Moonraker, PrusaLink) or unported; anything else is unknown.
+    /// is read here (Moonraker, PrusaLink), status-only (Bambu, Home
+    /// Assistant) or unported; anything else is unknown.
     #[test]
     fn ticket_t_21_host_types_follow_nodes_registry() {
         assert!(matches!(
@@ -470,12 +517,11 @@ mod tests {
             Some(Host::Read(HostTarget::PrusaLink { .. }))
         ));
         assert!(matches!(host(stored("bambu")), Some(Host::Status)));
-        for kind in [
-            "spoolman",
-            "slicer_sidecar",
-            "ai_assistant",
-            "home_assistant",
-        ] {
+        assert!(matches!(
+            host(stored("home_assistant")),
+            Some(Host::HomeAssistant)
+        ));
+        for kind in ["spoolman", "slicer_sidecar", "ai_assistant"] {
             assert!(matches!(host(stored(kind)), Some(Host::Unported)), "{kind}");
         }
         for kind in ["", "slicer-sidecar", "Moonraker", "mystery"] {

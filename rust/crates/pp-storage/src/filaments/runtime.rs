@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-// ast-grep-ignore: no-writer-family-literal -- Version 1 is declared by generate-filament-format.py; Rust-only writer.
+// ast-grep-ignore: no-writer-family-literal -- Version 1 is the Rust-owned custom-filament format; Rust-only writer.
 const STORE_FILE: &str = "custom_filaments.json";
 
 #[derive(Clone)]
@@ -156,6 +156,7 @@ impl FilamentClient {
 }
 pub(super) fn execute(
     connection: &mut Connection,
+    secret_store: &crate::secret_store::SecretStore,
     command: Command,
     deadline: crate::writer_admission::Deadline,
 ) -> Result<Outcome> {
@@ -165,7 +166,7 @@ pub(super) fn execute(
     } else {
         let tenant = crate::read_model::read_tenant(&tx, &command.credential, command.policy)?;
         if let Request::Catalog(query) = command.request {
-            return catalog_inputs(&tx, &tenant, &command.directory, query);
+            return catalog_inputs(&tx, secret_store, &tenant, &command.directory, query);
         }
     }
     let path = command.directory.join(STORE_FILE);
@@ -292,6 +293,7 @@ fn new_entry(name: &str, hex: &str, line: &str) -> Value {
 }
 fn catalog_inputs(
     tx: &rusqlite::Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
     tenant: &str,
     directory: &std::path::Path,
     query: std::collections::HashMap<String, String>,
@@ -355,11 +357,24 @@ fn catalog_inputs(
                 let items: Value = setting("integrations")?
                     .and_then(|s| serde_json::from_str(&s).ok())
                     .unwrap_or(Value::Null);
-                Ok(items
+                let mut found = items
                     .as_array()
                     .and_then(|items| items.iter().find(|item| item["id"].as_str() == Some(&id)))
                     .cloned()
-                    .unwrap_or_else(|| json!({"id":id})))
+                    .unwrap_or_else(|| json!({"id": id}));
+                if let Some(api_key) =
+                    secret_store.read_integration_secret(tenant, &id, "api_key")?
+                    && let Some(obj) = found.as_object_mut()
+                {
+                    let config = obj.entry("config").or_insert_with(|| json!({}));
+                    if !config.is_object() {
+                        *config = json!({});
+                    }
+                    if let Some(cfg) = config.as_object_mut() {
+                        cfg.insert("api_key".to_owned(), json!(api_key));
+                    }
+                }
+                Ok(found)
             })
             .transpose()?
     } else {
@@ -511,7 +526,7 @@ mod tests {
     use super::*;
     #[test]
     fn corrupt_copy_sync_failure_keeps_live_bytes() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let original = b"not json\xff";
         let store = directory.path().join(STORE_FILE);
         std::fs::write(&store, original).unwrap();
@@ -525,7 +540,7 @@ mod tests {
     }
     #[test]
     fn published_file_succeeds_when_directory_sync_fails() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let bytes = br#"{"filaments":[{"id":"published"}]}"#;
         publish_to(
             directory.path(),
@@ -542,7 +557,7 @@ mod tests {
     }
     #[test]
     fn writer_start_removes_only_stale_temporary_regular_files() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let old = directory.path().join(".custom-filaments-old");
         std::fs::write(&old, b"partial").unwrap();
         let copy = format!("{STORE_FILE}.corrupt-old");
@@ -576,7 +591,7 @@ mod tests {
     }
     #[test]
     fn interrupted_publication_preserves_previous_file() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let old = br#"{"filaments":[{"id":"keep"}]}"#;
         publish(directory.path(), old, || Ok(())).unwrap();
         assert!(

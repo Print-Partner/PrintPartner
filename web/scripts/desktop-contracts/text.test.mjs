@@ -4,7 +4,7 @@ import { URL } from "node:url";
 import { test } from "node:test";
 import { parseSavePlanChoicesRequest, parseApplyPlanDraftReceipt } from "../../packages/contracts/src/plan-drafts.ts";
 
-const golden = JSON.parse(readFileSync(new URL("../../packages/contracts/test-fixtures/desktop/autosave-v1.json", import.meta.url), "utf8"));
+const golden = JSON.parse(readFileSync(new URL("../../../fixtures/contracts/desktop/autosave-v1.json", import.meta.url), "utf8"));
 const fixture = (name) => globalThis.structuredClone(golden.normalized.schema_cases.find((row) => row.name === name).input);
 for (const field of ["part_key", "relative_path", "source_layer", "applied_at"]) {
   for (const [name, text, accepted] of [["lone high", "\ud800", false], ["lone low", "\udfff", false], ["reversed pair", "\udfff\ud800", false], ["valid pair", "🙂", true], ["mixed scalar text", "a🙂é", true]]) {

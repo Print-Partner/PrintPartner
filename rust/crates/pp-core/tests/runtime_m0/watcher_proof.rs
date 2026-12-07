@@ -367,7 +367,7 @@ async fn refused_start_without_replacement_in_child() {
     let input = super::launcher_start::launcher_input(proof_data(), true);
     // A non-empty directory without the ownership marker, like the packaged
     // smoke's unmarked schema 31 folder, is refused before any write.
-    std::fs::create_dir_all(&input.data_dir).unwrap();
+    pp_testkit::create_private_dir_all(&input.data_dir).unwrap();
     let stray = input.data_dir.join("print-partner.db");
     std::fs::write(&stray, "unmarked").unwrap();
     if let Ok(runtime) = CoreRuntime::start_for_launcher(input).await {

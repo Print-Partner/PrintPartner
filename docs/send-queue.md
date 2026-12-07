@@ -20,8 +20,8 @@ ownership, the rebuild gate, or either runtime's disk format.
 
 ### Compatibility boundary
 
-The [ownership manifest](../rust/crates/pp-gateway/ownership-manifest.json)
-groups these Node handlers with `job.printer-upload`, startup
+The [archived compatibility ownership inventory](history/reviewed-operation-resources.md)
+grouped these Node handlers with `job.printer-upload`, startup
 reconciliation, missing-job reconciliation, shutdown interruption and
 the legacy self-host exports migration. The queue prefix in the table
 stands for both `/printer-send-queue` and

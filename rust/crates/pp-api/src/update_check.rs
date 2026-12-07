@@ -1,7 +1,9 @@
 //! Node's cached, bounded release check. Failures never expose remote bodies.
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio::sync::Mutex;
+
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 pub(crate) struct UpdateCheck {
     enabled: bool,
@@ -14,11 +16,16 @@ pub(crate) struct UpdateCheck {
     cache: Mutex<Option<(Instant, Value)>>,
 }
 impl UpdateCheck {
-    pub(crate) fn from_startup(server: bool) -> Self {
-        Self::configured(server, |key| std::env::var(key).ok())
+    pub(crate) fn from_startup(server: bool, client: Option<reqwest::Client>) -> Self {
+        Self::configured(server, client, |key| std::env::var(key).ok())
     }
-    fn configured(server: bool, read: impl Fn(&str) -> Option<String>) -> Self {
-        let env = |key: &str| if server { read(key) } else { None };
+    fn configured(
+        server: bool,
+        client: Option<reqwest::Client>,
+        read: impl Fn(&str) -> Option<String>,
+    ) -> Self {
+        let active = server && client.is_some();
+        let env = |key: &str| if active { read(key) } else { None };
         let repo = env("GITHUB_REPO")
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| "Print-Partner/PrintPartner".into())
@@ -27,7 +34,7 @@ impl UpdateCheck {
         let package: Value = serde_json::from_str(include_str!("../../../../web/package.json"))
             .unwrap_or(Value::Null);
         Self {
-            enabled: server && env("PRINT_PARTNER_UPDATE_CHECK").as_deref() != Some("0"),
+            enabled: active && env("PRINT_PARTNER_UPDATE_CHECK").as_deref() != Some("0"),
             version: format!("{}-web", package["version"].as_str().unwrap_or("unknown")),
             endpoint: format!("https://api.github.com/repos/{repo}/releases/latest"),
             repo,
@@ -35,16 +42,7 @@ impl UpdateCheck {
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty()),
             hours: cache_hours(env("PRINT_PARTNER_UPDATE_CHECK_CACHE_HOURS").as_deref()),
-            client: server
-                .then(|| {
-                    reqwest::Client::builder()
-                        .redirect(reqwest::redirect::Policy::none())
-                        .no_proxy()
-                        .timeout(Duration::from_secs(30))
-                        .build()
-                        .ok()
-                })
-                .flatten(),
+            client,
             cache: Mutex::new(None),
         }
     }
@@ -92,9 +90,15 @@ impl UpdateCheck {
         if !reply.status().is_success() {
             return None;
         }
+        if reply
+            .content_length()
+            .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+        {
+            return None;
+        }
         let mut bytes = Vec::new();
         while let Some(chunk) = reply.chunk().await.ok()? {
-            if bytes.len() + chunk.len() > 1024 * 1024 {
+            if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
                 return None;
             }
             bytes.extend_from_slice(&chunk);
@@ -111,6 +115,21 @@ impl UpdateCheck {
             .filter(|v| !v.is_empty())
             .unwrap_or(&fallback);
         Some((version.into(), url.into()))
+    }
+}
+#[cfg(test)]
+impl UpdateCheck {
+    pub(crate) fn loopback_test_client() -> reqwest::Client {
+        crate::auth::loopback_http_client_for_tests(Vec::new(), None).expect("loopback test client")
+    }
+
+    /// A server check whose release request goes to `endpoint`, a loopback
+    /// fake, and whose cache never answers a `refresh=1` request.
+    pub(crate) fn fake(endpoint: String) -> Self {
+        Self {
+            endpoint,
+            ..Self::configured(true, Some(Self::loopback_test_client()), |_| None)
+        }
     }
 }
 fn cache_hours(raw: Option<&str>) -> f64 {
@@ -136,9 +155,12 @@ fn segments(raw: &str) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
     };
     #[tokio::test]
     async fn update_check_uses_local_fake_and_caches_refreshes_and_redacts_failures() {
@@ -146,15 +168,15 @@ mod tests {
         let counter = calls.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/release", listener.local_addr().unwrap());
-        let routes = axum::Router::new().route("/redirect", axum::routing::get(|| async { (axum::http::StatusCode::FOUND, [("location", "/release")]) })).route("/release", axum::routing::get(move || {
-            let count = counter.fetch_add(1, Ordering::SeqCst);
-            async move { axum::Json(if count == 0 { json!({"tag_name":"v99.0.0", "html_url":"https://github.com/example/releases/latest"}) } else { json!({"message":"private upstream error"}) }) }
-        }));
+        let routes = axum::Router::new()
+            .route("/redirect", axum::routing::get(|| async { (axum::http::StatusCode::FOUND, [("location", "/release")]) }))
+            .route("/oversized", axum::routing::get(|| async { axum::Json(json!({"tag_name":"v99.0.0","padding":"x".repeat(MAX_RESPONSE_BYTES + 16)})) }))
+            .route("/release", axum::routing::get(move || {
+                let count = counter.fetch_add(1, Ordering::SeqCst);
+                async move { axum::Json(if count == 0 { json!({"tag_name":"v99.0.0", "html_url":"https://github.com/example/releases/latest"}) } else { json!({"message":"private upstream error"}) }) }
+            }));
         let mut server = crate::serving::Serving::start(listener, routes);
-        let mut check = UpdateCheck::from_startup(true);
-        check.enabled = true;
-        check.latest = None;
-        check.endpoint = endpoint;
+        let mut check = UpdateCheck::fake(endpoint);
         check.version = "3.3.0-web".into();
         let first = check.check(false).await;
         assert_eq!(first["latest_version"], "v99.0.0");
@@ -172,6 +194,8 @@ mod tests {
             2,
             "redirect must not reach release"
         );
+        check.endpoint = check.endpoint.replace("/redirect", "/oversized");
+        assert!(check.check(true).await["latest_version"].is_null());
         check.enabled = false;
         assert!(check.check(true).await["checked_at"].is_null());
         assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -182,22 +206,17 @@ mod tests {
         server.stop().await.unwrap();
     }
     #[tokio::test]
-    async fn update_check_desktop_ignores_environment_without_outbound_calls() {
-        let check = UpdateCheck::configured(false, |_| {
-            panic!("desktop must not read update environment")
-        });
-        assert!(!check.enabled);
-        assert!(check.client.is_none());
-        assert!(check.latest.is_none());
-        assert_eq!(check.repo, "Print-Partner/PrintPartner");
-        assert_eq!(check.hours, 12.0);
-        // No client makes any accidental fetch fail this assertion before I/O.
-        let check = UpdateCheck {
-            client: None,
-            ..check
-        };
-        assert_eq!(check.check(true).await["enabled"], false);
-        assert!(check.check(false).await["checked_at"].is_null());
+    async fn update_check_desktop_or_missing_client_fails_closed() {
+        for server in [false, true] {
+            let check = UpdateCheck::configured(server, None, |_| {
+                panic!("disabled or missing-client update check must not read env")
+            });
+            assert!(!check.enabled && check.client.is_none() && check.latest.is_none());
+            assert_eq!(check.repo, "Print-Partner/PrintPartner");
+            assert_eq!(check.hours, 12.0);
+            assert_eq!(check.check(true).await["enabled"], false);
+            assert!(check.check(false).await["checked_at"].is_null());
+        }
     }
     #[tokio::test]
     async fn update_check_fetch_does_not_hold_cache_lock() {
@@ -218,11 +237,15 @@ mod tests {
             }),
         );
         let mut server = crate::serving::Serving::start(listener, router);
-        let mut check = UpdateCheck::configured(true, |key| match key {
-            "GITHUB_REPO" => Some("example/project".into()),
-            "PRINT_PARTNER_UPDATE_CHECK_CACHE_HOURS" => Some("2".into()),
-            _ => None,
-        });
+        let mut check = UpdateCheck::configured(
+            true,
+            Some(UpdateCheck::loopback_test_client()),
+            |key| match key {
+                "GITHUB_REPO" => Some("example/project".into()),
+                "PRINT_PARTNER_UPDATE_CHECK_CACHE_HOURS" => Some("2".into()),
+                _ => None,
+            },
+        );
         assert!(check.enabled);
         assert_eq!(check.repo, "example/project");
         assert_eq!(check.hours, 2.0);

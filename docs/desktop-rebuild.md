@@ -39,9 +39,9 @@ With `desktop_rebuild`, Rust library callers can open storage with `WriterOwner:
 
 Admission resolves the stored job tenant and `PrinterUpload.profile_id` through the existing feature API's owned `build_profiles` Plan. Plan choices override user choices, then default to false. Missing or foreign Plans and corrupt settings return errors. Disabled admission returns typed `JobFailure::FeatureDisabled` before changing the job or renewing its lease. Existing effects can still be confirmed or reconciled after a disable. `Finish(None)` still requires primary printer receipts. This is Rust library enforcement only. No production Spoolman driver or desktop bootstrap wiring is added.
 
-`CoreRuntime::start` reads `PP_DESKTOP_REBUILD` once at startup and stores the effective setting. `CoreRuntime::desktop_rebuild().enabled()` returns that setting. Only the exact values `1` and `true` enable it, and only when `pp-core` was compiled with `desktop_rebuild`. Missing, non-Unicode, empty, false, and unrecognized values produce false. The setting is process-local and does not change `desktop.toml` or persisted data.
+`CoreRuntime` reads `PP_DESKTOP_REBUILD` once at startup and stores the effective setting. `CoreRuntime::desktop_rebuild().enabled()` returns that setting. Only the exact values `1` and `true` enable it, and only when `pp-core` was compiled with `desktop_rebuild`. Missing, non-Unicode, empty, false, and unrecognized values produce false. The setting is process-local and does not change `desktop.toml` or persisted data.
 
-D1 adds no routes, storage migrations, UI, or rebuild execution. `CoreRuntime::start` keeps the gateway and Node compatibility runtime even when both gates are enabled; desktop launchers use `start_for_launcher` and the server uses `start_for_server`, described under [Rust-only product entry point](#rust-only-product-entry-point). Future rebuild behavior must check the stored runtime setting and compile behind the Cargo feature.
+D1 originally left Node-backed `CoreRuntime::start` unchanged alongside `start_for_launcher` and `start_for_server`, described under [Rust-only product entry point](#rust-only-product-entry-point). `CoreRuntime::start` has since been retired, so `start_for_launcher` and `start_for_server` fail closed unless both rebuild gates are on.
 
 Build the native shell with the core gate enabled using its existing staging prerequisites:
 
@@ -87,20 +87,14 @@ cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-desktop \
   --features desktop_rebuild -E 'test(bambu_) | test(bambu_connect::)'
 ```
 
-## Profile sync compatibility (GRE-2037)
+## Profile sync (GRE-437)
 
-The Node-compatible desktop launcher still owns the managed profile sync
-worker and the legacy `/ws/profile-sync` stream. With a disposable Orca
-configuration root, the worker imports one synthetic process profile,
-updates the same row after a file change, and broadcasts the version on
-the stream. The row is still readable after a clean restart even with the
-input removed. Recreating the file updates that row and broadcasts again.
-
-A separate Rust-only directory with the same synthetic setup refuses the
-legacy stream and does not import the profile, including on restart.
-This is a compatibility proof, not parity for a Rust profile-sync
-replacement. No slicer is started, the input files are not modified by
-either runtime, and production remains on Node.
+Rust-only mode serves `/profile-library` and `/ws/profile-sync` and runs the
+profile sync manager ([GRE-437 profile sync](gre-437-profile-sync.md)). With
+a disposable Orca configuration root, the `profile_sync_transition` test
+checks the library shape, live stream events, reconnect, refusals,
+slicer-instance reconfiguration and synced and starter profiles across a
+restart.
 
 With the measured desktop release assets built:
 
@@ -125,20 +119,17 @@ Only the server entry point allows environment-driven update checks. By coordina
   1. `WriterOwner::open_with_job_feature_admission` takes the data directory
      lease and makes the [ownership marker decision](storage.md#ownership-marker-decision),
      then opens the schema. A refused directory stops startup here, before
-     release verification, recovery or admission, and stays byte-for-byte
+     release verification, and stays byte-for-byte
      unchanged.
-  2. With `apps/ui/dist` installed, `pp_compat::snapshot_rust_only_release` checks
-     the release identity, `replacement_frontend` and the community manifests;
-     without it, `verify_rust_only_legacy_release` checks `frontend` instead. Neither
-     measures Node or `node_modules` ([Docker image](docker.md#release-check-without-node)).
-  3. `cutover::recover` runs without an ownership index: it removes stray
-     cutover temporaries, and a cutover record refuses startup.
-  4. Source-sync admission writes or reuses `source-sync-admission.json`.
+  2. With `apps/ui/dist` installed, `pp_core::rust_release::snapshot_rust_only_release`
+     checks the release identity, `replacement_frontend` and the community manifests;
+     without it, `pp_core::rust_release::verify_rust_only_legacy_release` checks
+     `frontend` instead. Neither measures Node or `node_modules` ([Docker image](docker.md#release-check-without-node)).
 
-  If step 2, 3 or 4 fails, the writer shuts down and releases the lease. The
+  If step 2 fails, the writer shuts down and releases the lease. The
   marker, and the schema it opened, stay: Rust owns the directory from step 1.
   The gateway then binds its usual loopback origin. The Node-backed start keeps
-  its order: release verification, the lease, recovery, admission, the child.
+  its order: release verification, the lease, the child.
 - `rebuild_api::product_router` composes the read routers, the draft routers
   and the jobs router (including `/ws/jobs/{id}`) from that one owner, with the
   single-account auth policy. It passes the bundle's
@@ -148,10 +139,7 @@ Only the server entry point allows environment-driven update checks. By coordina
   desktop session cookie are checked first. Every other admitted request that
   is not a gateway or asset path goes to the Rust routes, which do their own
   session or API-key authentication. Unknown paths get a Rust 404. Nothing is
-  forwarded to Node. `Gateway::compat_forwards()` counts proxy attempts at the
-  gateway's route-miss path: each request that no gateway, asset or Rust
-  product route answered and that entered the compatibility branch. It stays
-  at 0 in this mode.
+  forwarded to Node.
 - `Gateway::start_rust_only` with `ServedUi::Replacement` serves a verified
   in-memory inventory of the `apps/ui` build. Documents and assets carry the replacement UI's
   Content-Security-Policy, with a fresh style nonce on each document.
@@ -180,8 +168,10 @@ Only the server entry point allows environment-driven update checks. By coordina
   with an id a Moonraker row already has, is not watched.
   `GET`/`HEAD /api/v1/integrations/{id}/status` is the `pp-api`
   `printer_status` route. It authenticates like every Rust route, then answers
-  the cached `PrinterHostStatus`; it never polls a printer on demand. An
-  id that is not a watched Moonraker or PrusaLink host answers 404
+  the cached `PrinterHostStatus`; it never polls a printer on demand, except
+  a Home Assistant integration, which no watcher takes and which is read once
+  per request ([Home Assistant](printer-host-reads.md#home-assistant-gre-435)).
+  Any other id that is not a watched Moonraker or PrusaLink host answers 404
   `Integration not found`; nothing goes to Node.
   An HTTPS host reports `offline` with `HTTPS printer monitoring is not
   available yet` until GRE-359, and a Moonraker host that redirects reports
@@ -275,10 +265,8 @@ Only the server entry point allows environment-driven update checks. By coordina
   `ready` once the writer holds the lease and the gateway is serving, then
   `stopping` and `stopped` during shutdown. The sender lives in `CoreHandle`,
   so the channel stays open while the desktop holds a handle, including after
-  shutdown. `CoreHandle::subscribe()` returns a `StatusReceiver`: its `Rust`
-  variant carries this channel and its `Node` variant carries the supervisor's
-  channel unchanged. `CoreHandle::compat_status()` returns the Node child's
-  channel, or `None` in this mode. `RustStatus` has no `generation` or `pid`,
+  shutdown. `CoreHandle::subscribe()` returns `StatusReceiver::Rust` carrying
+  this channel. `RustStatus` has no `generation` or `pid`,
   because no Node child exists to supply them.
 - The desktop tray maps the Rust states to the labels it already uses:
   "Service starting", "Service ready", "Service stopping" and "Service
@@ -325,19 +313,17 @@ Only the server entry point allows environment-driven update checks. By coordina
   "modules":[{"state":"on","module":"farm"},{"state":"off","module":"spoolman","reason":"default_off"},…]
   ```
 
-`CoreRuntime::start` and every other combination of gates keep the Node-backed
-runtime, so existing flag-on Node tests are unchanged. With the feature off,
-the gateway route table is pinned by a digest test and Plan reads still go to
-the compatibility proxy. Use disposable data directories only: this mode does
-not yet refuse a directory Node has used, and it writes Rust schema into the
-directory it opens.
+Now that Node-backed `CoreRuntime::start` has been retired, `start_for_launcher`
+and `start_for_server` fail closed whenever either rebuild gate is off, refusing
+before spawning child processes or creating a data directory.
 
-The `slice0_mount` tests check, for `PP_DESKTOP_REBUILD=1` and `true`:
+The `slice0_mount` tests check that off-gate values (`None`, `0`, `TRUE`)
+refuse with zero child processes and no data directory created, and for
+`PP_DESKTOP_REBUILD=1` and `true`:
 
 - the process table, read from `/proc` on Linux and `ps` on macOS, shows no
   descendant of the launcher or `pp-server` process, at start and after the
-  journey. With Node running, the same check finds the Node child, so it
-  cannot pass on an empty table;
+  journey;
 - a foreign `Host` gets `400 Invalid Host`, and a foreign `Origin`, or no
   `Origin` on a write, gets `403 Invalid Origin` from the gateway before the
   Rust routes see the request. The refused registrations write no account;
@@ -359,11 +345,6 @@ account email, a Plan name and the session token, and finds none of them, no
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail --features pp-storage/desktop_rebuild,pp-core/desktop_rebuild -E 'test(health_modules)'
 ```
-
-With `PP_JOURNEY_REPORT=1`, the feature-on pp-core gateway journey also writes
-its count to `docs/parity/journey-route-misses.json`, which
-`scripts/operation-inventory.py` quotes in its rollup. See
-[Operation inventory](development/operation-inventory.md#journey-route-misses).
 
 The launcher and `pp-server` tests need the built web assets and
 `rust/bundle-manifest.json`, like the other runtime tests.
@@ -556,6 +537,29 @@ Supplementary Unicode wildcard parity and lone surrogate patterns remain in
 [GRE-641](https://linear.app/greetz/issue/GRE-641/align-builder-path-globs-with-node-utf-16-wildcard-semantics).
 The current regex API matches UTF-8 input. That follow-up enables the maintained
 UTF-16 matcher through Cargo configuration outside this helper slice.
+
+#### Known difference: Unicode 18 glob case mappings
+
+Under [parity scope](development/definition-of-done.md#parity-scope),
+`BuilderGlob` keeps Rust `std` Unicode case folding (`str::to_lowercase` and
+`char::to_uppercase`) with no runtime override table, while Node's pinned case
+fixture (`rust/crates/pp-storage/tests/fixtures/manifest-case-node.jsonl`)
+reflects ICU 78.3 (Unicode 17.0). Once Rust updates `std` to Unicode 18.0
+(`char::UNICODE_VERSION >= (18, 0, 0)`), the 22 scalar ranges newly assigned in
+Unicode 18.0 (`U+0558`, `U+058B..=U+058C`, `U+05C8..=U+05C9`, `U+0B53..=U+0B54`,
+`U+1ADE..=U+1ADF`, `U+1AEC..=U+1AF0`, `U+208F`, `U+209D..=U+209F`, `U+A7DD`,
+`U+A7E2`, `U+AB6C..=U+AB6D`, `U+107BB..=U+107BF`, `U+10EC9..=U+10ECF`,
+`U+10EF0..=U+10EF9`, `U+11DF0`, `U+1D127..=U+1D128`, `U+1D25B..=U+1D25C`,
+`U+1D6A6`, `U+1DF1F..=U+1DF24`, `U+1DF2B..=U+1DF7F`, `U+1DF90..=U+1DF96`, and
+`U+1DFCD..=U+1DFFF`, 199 scalars total; GRE-1936) are unassigned in Node's
+Unicode 17.0 tables — notably `U+A7DD`, `U+A7E2`, `U+AB6C`, and `U+AB6D` for `/i`
+and `toLowerCase`. In
+`rust/crates/pp-storage/src/working_drafts/manifest_glob_tests.rs`,
+`builder_glob_case_mappings_match_node_tables` sweeps all `u16` `/i` units and
+`char` `toLowerCase` scalars against the Node fixture, asserts those 22 ranges
+have no entry in Node's table, and permits mismatches only for scalars in those
+ranges when `char::UNICODE_VERSION >= (18, 0, 0)` and Node leaves the scalar
+absent (zero exemptions on Rust 1.99 / Unicode 17.0).
 
 Run the helper tests through the same imports D10b uses:
 
@@ -1265,9 +1269,7 @@ CoreRuntime replaces a valid saved port only when binding returns `AddrInUse`. I
 
 `CoreHandle` offers typed per-field updates and reads for `BrowserPreferences` under the existing storage lease. The versioned `browser-preferences.json` sidecar is independent of the port. It stores optional sidebar collapse, theme, and supported printer poll interval values. Unknown fields, invalid values, unsupported versions, unsafe files, and oversized files fail without overwrite. Updates preserve other fields and unrelated portable-store bytes. Shutdown closes command admission and settles queued callers before releasing the lease.
 
-`CoreHandle` also offers typed per-field reads and updates for `DesktopSettings`, the six user paths the compatibility child reads from its environment: `PP_EXCHANGE_DIR`, `DOCKER_SOCKET`, `PP_COMPOSE_FILE`, `SLICER_BAMBU_DIR`, `SLICER_ORCA_DIR` and `SLICER_PRUSA_DIR` (the `Owner::DesktopSettings` entries in `pp_compat::settings`). They live in a versioned `desktop-settings.json` sidecar, so `desktop.toml` keeps only the port. A stored path must be absolute and free of `..`, control characters and more than 4 KiB. It does not have to exist yet. Unknown fields, unsupported versions and invalid paths fail without overwrite. Core reads the file once at startup and passes the stored values to the child at every spawn, so a change takes effect the next time Print Partner starts. If the file cannot be read, the app still starts without those settings and leaves the file untouched. The spawn refuses any name that is not a desktop setting, so credentials cannot reach the child this way.
-
-The child always runs with `NODE_ENV=production`, the same as the Docker image (an `Owner::Fixed` entry). Without it the server would put password reset links in the forgot-password response, serve `/auth/dev-login` once single-user or multi-user sign-in is on, and turn on the OpenAPI docs UI. `web/apps/server/src/desktop-child-env.test.ts` runs the app with exactly the fixed child environment and checks all three.
+`CoreHandle` also offers typed per-field reads and updates for `DesktopSettings`, the six user paths stored in a versioned `desktop-settings.json` sidecar (`PP_EXCHANGE_DIR`, `DOCKER_SOCKET`, `PP_COMPOSE_FILE`, `SLICER_BAMBU_DIR`, `SLICER_ORCA_DIR` and `SLICER_PRUSA_DIR`), so `desktop.toml` keeps only the port. A stored path must be absolute and free of `..`, control characters and more than 4 KiB. It does not have to exist yet. Unknown fields, unsupported versions and invalid paths fail without overwrite. If the file cannot be read at startup, the app still starts without those settings and leaves the file untouched.
 
 With `desktop_rebuild` compiled and `PP_DESKTOP_REBUILD` exactly `1` or `true`, the shell shows that credential-free notice and copies saved sidebar, theme, and printer poll values into the replacement origin before the page reads them. It writes those same keys back to `browser-preferences.json`. Other localStorage keys and IndexedDB stay on the previous origin. The desktop gateway cookie name includes the port, so a replacement opens the one-shot bootstrap URL. The host-only `pp_session` cookie is not scoped to a port, so the shell does not clear it or add a login step. With either gate off, the shell keeps the previous behavior: no notice and no preference script. Focus, tray, and second-instance window behavior stay in GRE-368. These operations do not relocate or rewrite product databases.
 

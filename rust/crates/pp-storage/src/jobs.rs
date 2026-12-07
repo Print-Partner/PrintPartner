@@ -1,9 +1,17 @@
 #[cfg(feature = "desktop_rebuild")]
 mod checklist;
+mod claims;
 mod filename;
 #[cfg(feature = "desktop_rebuild")]
 pub mod kit_bundle;
 mod model;
+#[cfg(feature = "desktop_rebuild")]
+mod rebuild;
+#[cfg(not(feature = "desktop_rebuild"))]
+mod rebuild_off;
+#[cfg(not(feature = "desktop_rebuild"))]
+use rebuild_off as rebuild;
+mod recovery;
 #[cfg(feature = "desktop_rebuild")]
 mod results;
 #[cfg(feature = "desktop_rebuild")]
@@ -13,11 +21,20 @@ use crate::{
     auth::{self, AuthPolicy, Secret},
 };
 use anyhow::{Result, anyhow, ensure};
+use claims::*;
+pub(crate) use claims::{claimed_job, claimed_source, source_reserved};
 pub use filename::*;
 pub use model::*;
 #[cfg(feature = "desktop_rebuild")]
+pub(crate) use rebuild::{
+    begin_job_collection, bounded_reason, end_job_collection, job_collection_committed,
+    printer_reserved, printer_upload_state, reconcile_printer_upload, release_printer_upload,
+};
+pub(crate) use recovery::recover;
+use recovery::*;
+#[cfg(feature = "desktop_rebuild")]
 pub use results::*;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 use std::{
     sync::{
@@ -274,7 +291,7 @@ pub enum Outcome {
 enum TransactionDecision {
     Outcome(Outcome),
     #[cfg(feature = "desktop_rebuild")]
-    Claimed(ClaimPlan),
+    Claimed(rebuild::ClaimPlan),
     #[cfg(feature = "desktop_rebuild")]
     LocalScanCompleted(crate::source_scan::PendingLocalCompletion),
     #[cfg(feature = "desktop_rebuild")]
@@ -1779,421 +1796,6 @@ pub(crate) fn save(tx: &Transaction<'_>, job: &mut JobRecord, event: &str) -> Re
     subscriptions::record(job);
     Ok(())
 }
-/// Fails the printer upload `job_id` when it is queued or its outcome is
-/// unknown, so it never runs and no longer reserves its printer, and returns
-/// whether it did. The send queue calls this when the user removes the item
-/// the upload was dispatched for (`subject` names the user), and at open for
-/// an upload that never started. An unknown outcome is closed as
-/// [`close_unresolved_upload`] records it. Any other job, or an id with no
-/// Rust job (a send Node started), is left alone.
-#[cfg(feature = "desktop_rebuild")]
-pub(crate) fn release_printer_upload(
-    tx: &Transaction<'_>,
-    tenant: &str,
-    subject: &str,
-    job_id: &str,
-    reason: &str,
-    event: &str,
-) -> Result<bool> {
-    let stored: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM durable_jobs WHERE id=?1 AND tenant=?2 AND kind=?3 AND state IN ('queued','reconciliation_required'))",
-        params![job_id, tenant, JobKind::PrinterUpload.name()],
-        |row| row.get(0),
-    )?;
-    if !stored {
-        return Ok(false);
-    }
-    let job = owned(tx, job_id, tenant)?;
-    close_unresolved_upload(tx, job, subject, UploadAnswer::Removed, reason, event)?;
-    Ok(true)
-}
-/// The state of the tenant's printer upload `job_id`, or `None` when no Rust
-/// job has that id (a send Node started).
-#[cfg(feature = "desktop_rebuild")]
-pub(crate) fn printer_upload_state(
-    tx: &Transaction<'_>,
-    tenant: &str,
-    job_id: &str,
-) -> Result<Option<PersistentState>> {
-    let stored: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM durable_jobs WHERE id=?1 AND tenant=?2 AND kind=?3)",
-        params![job_id, tenant, JobKind::PrinterUpload.name()],
-        |row| row.get(0),
-    )?;
-    if !stored {
-        return Ok(None);
-    }
-    Ok(Some(owned(tx, job_id, tenant)?.state))
-}
-/// Records the user's answer for a printer upload awaiting reconciliation:
-/// it printed (succeeded) or it did not (failed). Nothing is resent.
-#[cfg(feature = "desktop_rebuild")]
-pub(crate) fn reconcile_printer_upload(
-    tx: &Transaction<'_>,
-    tenant: &str,
-    subject: &str,
-    job_id: &str,
-    printed: bool,
-) -> Result<()> {
-    let job = owned(tx, job_id, tenant)?;
-    ensure!(
-        job.kind == JobKind::PrinterUpload && job.state == PersistentState::ReconciliationRequired,
-        "Printer upload is not awaiting reconciliation"
-    );
-    let (answer, recovery) = if printed {
-        (
-            UploadAnswer::Printed,
-            "You reconciled this send: it printed",
-        )
-    } else {
-        (
-            UploadAnswer::NotPrinted,
-            "You reconciled this send: it did not print",
-        )
-    };
-    close_unresolved_upload(
-        tx,
-        job,
-        subject,
-        answer,
-        recovery,
-        &format!("reconciled:{}", answer.decision()),
-    )
-}
-/// How the user closed an unresolved printer upload.
-#[cfg(feature = "desktop_rebuild")]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum UploadAnswer {
-    Printed,
-    NotPrinted,
-    Removed,
-}
-#[cfg(feature = "desktop_rebuild")]
-impl UploadAnswer {
-    /// The decision stored in the reconciliation history.
-    fn decision(self) -> &'static str {
-        match self {
-            Self::Printed => "UserPrinted",
-            Self::NotPrinted => "UserDidNotPrint",
-            Self::Removed => "UserRemoved",
-        }
-    }
-}
-/// Ends a queued or unresolved printer upload as succeeded (`printed`) or
-/// failed, so it stops reserving its printer. For an unresolved one the
-/// decision goes into the reconciliation history against the last effect. A
-/// receipt kept from an attempt whose authority was refused is confirmed when
-/// it printed; otherwise it is moved into that history record, since a
-/// finished job cannot hold an unconfirmed receipt.
-#[cfg(feature = "desktop_rebuild")]
-fn close_unresolved_upload(
-    tx: &Transaction<'_>,
-    mut job: JobRecord,
-    subject: &str,
-    answer: UploadAnswer,
-    recovery: &str,
-    event: &str,
-) -> Result<()> {
-    let printed = answer == UploadAnswer::Printed;
-    if job.state == PersistentState::ReconciliationRequired {
-        let mut observed = None;
-        for effect in &mut job.effects {
-            if effect.confirmed || effect.no_effect || effect.receipt.is_none() {
-                continue;
-            }
-            if printed {
-                effect.confirmed = true;
-                observed.clone_from(&effect.receipt);
-            } else {
-                observed = effect.receipt.take();
-            }
-        }
-        let effect = job
-            .effects
-            .last()
-            .ok_or_else(|| anyhow!("Reconciliation effect required"))?;
-        tx.execute(
-            "INSERT INTO durable_job_reconciliations(job_id,version,subject,generation,effect_hash,basis_hash,target,decision,receipt,at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            params![
-                job.job_id,
-                job.state_version + 1,
-                subject,
-                job.generation,
-                effect.intent.content_hash,
-                effect.intent.basis_hash,
-                effect.intent.target,
-                answer.decision(),
-                serde_json::to_string(&observed)?,
-                now()
-            ],
-        )?;
-    }
-    // A success needs the printer's receipt, as the generic reconciliation
-    // requires. "It printed" with none is the user's word alone: the job
-    // fails with that stated, and only the queue item shows it printed.
-    let proven = printed
-        .then(|| proven_primary_printer_receipt(&job).cloned())
-        .flatten();
-    let uploaded = job.effects.iter().any(|effect| {
-        effect.intent.operation == EffectOperation::PrinterUpload && effect.confirmed
-    });
-    job.recovery = Some(match (printed && proven.is_none(), uploaded) {
-        (true, true) => PRINTED_WITHOUT_START_RECEIPT.into(),
-        (true, false) => PRINTED_WITHOUT_RECEIPT.into(),
-        (false, _) => recovery.into(),
-    });
-    job.state = if proven.is_some() {
-        PersistentState::Succeeded
-    } else {
-        PersistentState::Failed
-    };
-    if proven.is_some() {
-        job.result = proven;
-    }
-    save(tx, &mut job, event)
-}
-/// A worker's failure reason as the job keeps it: at most 500 characters.
-#[cfg(feature = "desktop_rebuild")]
-pub(crate) fn bounded_reason(reason: &str) -> String {
-    let reason = reason.trim();
-    match reason.char_indices().nth(500) {
-        Some((end, _)) => reason[..end].to_owned(),
-        None if reason.is_empty() => "Upload failed".into(),
-        None => reason.to_owned(),
-    }
-}
-/// Node's `createPrinterCheckoffLink` after a successful printer upload: a
-/// Build-bound send gets a watching Checkoff link in the job's transaction,
-/// and the public result names it.
-#[cfg(feature = "desktop_rebuild")]
-fn link_printer_upload(
-    tx: &Transaction<'_>,
-    job: &JobRecord,
-    result: &mut PrinterUploadResult,
-) -> Result<()> {
-    let Payload::PrinterUpload {
-        profile_id: Some(profile_id),
-        checkoff_units,
-        unlabeled_names,
-        ..
-    } = &job.payload
-    else {
-        return Ok(());
-    };
-    let link = crate::checkoff_progress::link_upload(
-        tx,
-        &job.tenant,
-        &serde_json::json!({
-            "profile_id": profile_id,
-            "integration_id": result.integration_id,
-            "printer_id": result.printer_id,
-            "host_name": result.host_name,
-            "filename": result.filename,
-            "remote_path": result.remote_path,
-            "upload_job_id": job.job_id,
-            "units": checkoff_units,
-            "unlabeled_names": unlabeled_names,
-            "started": result.started,
-        }),
-    )?;
-    if let Some(id) = link {
-        result.checkoff_units = checkoff_units.len() as u64;
-        if let Some(grams) = result.filament_estimate_g
-            && result.checkoff_units > 0
-        {
-            crate::print_grams::record_estimate(
-                tx,
-                &job.tenant,
-                &id,
-                grams,
-                result.checkoff_units,
-                result.filament_grams_per_mm,
-            )?;
-        }
-        result.checkoff_link_id = Some(id);
-    }
-    Ok(())
-}
-#[cfg(feature = "desktop_rebuild")]
-const PRINTED_WITHOUT_RECEIPT: &str = "You reconciled this send: it printed. The printer never confirmed the upload, so this job keeps no result.";
-#[cfg(feature = "desktop_rebuild")]
-const PRINTED_WITHOUT_START_RECEIPT: &str = "You reconciled this send: it printed. The printer confirmed the upload but never confirmed the start, so this job keeps no result.";
-/// True when a queued, running or unresolved job holds `printer_id`.
-#[cfg(feature = "desktop_rebuild")]
-pub(crate) fn printer_reserved(
-    tx: &Transaction<'_>,
-    tenant: &str,
-    printer_id: &str,
-) -> Result<bool> {
-    let resource = format!("printer:{printer_id}");
-    Ok(reserved_resources(tx, tenant, true)?
-        .iter()
-        .any(|reserved| resources_overlap(&resource, reserved)))
-}
-/// Collects the job changes another family's transaction makes, so they
-/// publish like a job command's once that transaction commits.
-#[cfg(feature = "desktop_rebuild")]
-pub(crate) fn begin_job_collection() {
-    subscriptions::begin_collection();
-}
-/// Marks the collected changes as committed, for a transaction that commits
-/// and then returns an error.
-#[cfg(feature = "desktop_rebuild")]
-pub(crate) fn job_collection_committed() {
-    subscriptions::mark_committed();
-}
-/// Publishes the collected changes when the transaction committed. A commit
-/// with an unknown outcome stops every stream, as a job command's does.
-#[cfg(feature = "desktop_rebuild")]
-pub(crate) fn end_job_collection(
-    subscriptions: &JobSubscriptions,
-    committed: bool,
-    error: Option<&anyhow::Error>,
-) {
-    if committed {
-        subscriptions::mark_committed();
-    }
-    // Empty unless the transaction committed.
-    subscriptions.publish(subscriptions::finish_collection());
-    if !committed
-        && error
-            .is_some_and(|error| matches!(error.downcast_ref(), Some(JobFailure::CommitUnknown)))
-    {
-        subscriptions.stop();
-    }
-}
-fn quarantine(tx: &Transaction<'_>, id: &str) -> Result<()> {
-    // Preserve the original document and resource; only the attempt index changes.
-    let changed = tx.execute(
-        "UPDATE durable_jobs SET state='quarantined',lease_until=NULL,version=version+1,updated=?2 WHERE id=?1 AND state!='quarantined'",
-        params![id, now()],
-    )?;
-    if changed != 0 {
-        tx.execute(
-            "INSERT INTO durable_job_history(job_id,version,at,state,event)
-             SELECT id,version,updated,state,CASE WHEN resource='' THEN 'document_quarantined' ELSE 'document_quarantined_resource_uncertain' END FROM durable_jobs WHERE id=?1",
-            [id],
-        )?;
-    }
-    Ok(())
-}
-/// The state an interrupted attempt recovers to, and the recovery detail.
-/// A recorded effect always needs reconciliation and is never re-queued;
-/// the job kind's [`RecoveryPolicy`] names why.
-fn recovery_decision(job: &JobRecord) -> (PersistentState, Option<&'static str>) {
-    let owner_cleanup = job.awaits_owner_cleanup();
-    let never_resend = job.kind.recovery_policy() == RecoveryPolicy::NeverResendAfterEffect;
-    if job.effects.iter().any(|effect| !effect.confirmed) {
-        let detail = if never_resend {
-            "The send may have reached the printer; it is never resent automatically. Inspect and reconcile"
-        } else {
-            "Inspect effect receipts and reconcile explicitly"
-        };
-        (PersistentState::ReconciliationRequired, Some(detail))
-    } else if !job.effects.is_empty() {
-        let detail = if never_resend {
-            "The printer accepted the send; it is never resent automatically. Reconcile to finish"
-        } else {
-            "Resume from confirmed receipts requires handler reconciliation"
-        };
-        (PersistentState::ReconciliationRequired, Some(detail))
-    } else if job.cancel_requested && !owner_cleanup {
-        (PersistentState::Cancelled, None)
-    } else if job.attempt >= 100 && !owner_cleanup {
-        (PersistentState::Failed, Some("Attempt limit reached"))
-    } else {
-        (PersistentState::Queued, None)
-    }
-}
-
-/// `restart` is true at startup and false for a lease that expired while
-/// this process kept running.
-fn recover_attempt(tx: &Transaction<'_>, mut job: JobRecord, restart: bool) -> Result<()> {
-    let (state, detail) = recovery_decision(&job);
-    job.state = state;
-    #[cfg(feature = "desktop_rebuild")]
-    if job.kind == JobKind::Sync {
-        let halt = if job.state == PersistentState::Cancelled {
-            Some(("cancelled", "Sync was cancelled"))
-        } else {
-            detail.map(|detail| ("fatal", detail))
-        };
-        if let Some((code, detail)) = halt {
-            crate::source_sync::halt_job(tx, job, code, detail)?;
-            return Ok(());
-        }
-    }
-    job.generation += 1;
-    job.fence = None;
-    job.worker = None;
-    job.lease_until = None;
-    if let Some(detail) = detail {
-        job.recovery = Some(detail.into());
-    }
-    save(tx, &mut job, "attempt_recovered")?;
-    #[cfg(feature = "desktop_rebuild")]
-    if restart && job.kind == JobKind::PrinterUpload {
-        crate::send_queue::interrupted(tx, &job)?;
-    }
-    // A printer upload whose worker lost its lease before any effect never
-    // runs again on its own: only Send now sends it (startup does the same
-    // in `send_queue`).
-    #[cfg(feature = "desktop_rebuild")]
-    if !restart && job.kind == JobKind::PrinterUpload && job.state == PersistentState::Queued {
-        release_printer_upload(
-            tx,
-            &job.tenant,
-            "open",
-            &job.job_id,
-            crate::send_queue::NOT_ADMITTED_ERROR,
-            "attempt_recovered",
-        )?;
-    }
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let _ = restart;
-    Ok(())
-}
-
-fn recover_in(tx: &Transaction<'_>, all: bool) -> Result<()> {
-    let mut diagnostics = DocumentDiagnostics::default();
-    let rows=tx.prepare("SELECT id,lease_until,state FROM durable_jobs WHERE state IN ('running','effect_admitted') OR (?1 AND state!='quarantined')")?.query_map([all],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    for (id, lease_until, state) in rows {
-        let document: String = tx.query_row(
-            "SELECT document FROM durable_jobs WHERE id=?1",
-            [&id],
-            |row| row.get(0),
-        )?;
-        let Some(job) = decode_row(&id, &document, &mut diagnostics) else {
-            quarantine(tx, &id)?;
-            continue;
-        };
-        if !matches!(state.as_str(), "running" | "effect_admitted") {
-            continue;
-        }
-        if !all && !lease_until.is_some_and(|until| until <= now()) {
-            continue;
-        }
-        if let Err(error) = recover_attempt(tx, job, all) {
-            if !matches!(
-                error.downcast_ref::<JobFailure>(),
-                Some(JobFailure::JobDocTooLarge { .. })
-            ) {
-                return Err(error);
-            }
-            diagnostics.record(&id, &error);
-            quarantine(tx, &id)?;
-        }
-    }
-    Ok(())
-}
-pub(crate) fn recover(connection: &mut Connection) -> Result<()> {
-    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    recover_in(&tx, true)?;
-    #[cfg(feature = "desktop_rebuild")]
-    crate::uploads::settle_ended(&tx)?;
-    tx.commit()?;
-    Ok(())
-}
 pub(crate) fn execute(
     connection: &mut Connection,
     command: Command,
@@ -2233,7 +1835,9 @@ pub(crate) fn execute(
             TransactionDecision::Outcome(outcome)
         }
         #[cfg(not(feature = "desktop_rebuild"))]
-        Command::Claim { worker, admission } => claim(&tx, &worker, &admission)?,
+        Command::Claim { worker, admission } => {
+            claim(&tx, &worker, &admission, rebuild::ClaimContext)?
+        }
         #[cfg(feature = "desktop_rebuild")]
         Command::Claim {
             worker,
@@ -2246,13 +1850,15 @@ pub(crate) fn execute(
             &tx,
             &worker,
             &admission,
-            ClaimFilter {
-                job_id: job_id.as_deref(),
-                kind,
+            rebuild::ClaimContext {
+                filter: rebuild::ClaimFilter {
+                    job_id: job_id.as_deref(),
+                    kind,
+                },
+                policy,
+                catalog_state,
+                storage,
             },
-            policy,
-            catalog_state,
-            storage,
         )?,
         #[cfg(feature = "desktop_rebuild")]
         Command::ClaimResolved {
@@ -2267,13 +1873,15 @@ pub(crate) fn execute(
                 &tx,
                 &worker,
                 &admission,
-                ClaimFilter {
-                    job_id: Some(&job_id),
-                    kind: Some(JobKind::SuppliedSourceImport),
+                rebuild::ClaimContext {
+                    filter: rebuild::ClaimFilter {
+                        job_id: Some(&job_id),
+                        kind: Some(JobKind::SuppliedSourceImport),
+                    },
+                    policy,
+                    catalog_state,
+                    storage,
                 },
-                policy,
-                catalog_state,
-                storage,
             )?
         }
         #[cfg(not(feature = "desktop_rebuild"))]
@@ -2669,37 +2277,6 @@ pub(crate) fn actor(
             Ok(("default".into(), "physical-owner".into()))
         }
     }
-}
-fn prune(tx: &Transaction<'_>, per_tenant: usize, global: usize) -> Result<usize> {
-    #[cfg(feature = "desktop_rebuild")]
-    let held = crate::source_sync::PRUNE_HOLD;
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let held = "";
-    let mut statement=tx.prepare(&format!(
-        "WITH ranked AS (
-            SELECT id,document,updated,rowid AS sequence,
-                   ROW_NUMBER() OVER(PARTITION BY tenant ORDER BY updated DESC,rowid DESC) AS local_rank
-            FROM durable_jobs WHERE state IN ('uploaded_only','succeeded','failed','cancelled'){held}
-         )
-         SELECT id,document FROM ranked
-         WHERE updated<=?3 OR local_rank>?1 OR id NOT IN (
-             SELECT id FROM ranked WHERE local_rank<=?1 AND updated>?3
-             ORDER BY updated DESC,sequence DESC LIMIT ?2
-         )"))?;
-    let removed = statement
-        .query_map(
-            params![per_tenant as i64, global as i64, now() - 86400],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (id, document) in &removed {
-        tx.execute(
-            "UPDATE durable_job_keys SET archived_document=?2 WHERE job_id=?1",
-            params![id, document],
-        )?;
-        tx.execute("DELETE FROM durable_jobs WHERE id=?1", [id])?;
-    }
-    Ok(removed.len())
 }
 pub(crate) fn user(
     tx: &Transaction<'_>,
@@ -3126,469 +2703,6 @@ pub(crate) fn user(
         }
     }
 }
-#[cfg(feature = "desktop_rebuild")]
-struct SourceReservation {
-    token: u64,
-    tenant: String,
-    id: i64,
-    client: SettingsClient,
-}
-#[cfg(feature = "desktop_rebuild")]
-struct ClaimPlan {
-    job: JobRecord,
-    lease: AttemptLease,
-    source: Option<SourceReservation>,
-}
-#[cfg(feature = "desktop_rebuild")]
-impl ClaimPlan {
-    fn into_claimed(self, state: &mut crate::catalog::State) -> Result<ClaimedAttempt> {
-        let source_work = self
-            .source
-            .map(|source| -> Result<_> {
-                state.activate(source.token, source.tenant, source.id);
-                let proof = state.proof(source.token)?;
-                Ok(crate::catalog::lease(source.client, proof))
-            })
-            .transpose()?;
-        Ok(ClaimedAttempt {
-            job: self.job,
-            lease: self.lease,
-            source_work,
-        })
-    }
-}
-#[cfg(feature = "desktop_rebuild")]
-enum SourceBinding {
-    None,
-    Individual(i64),
-    Wildcard,
-}
-/// Sync reserves each target's Source when it claims the target.
-#[cfg(feature = "desktop_rebuild")]
-fn source_binding(payload: &Payload) -> Result<SourceBinding> {
-    Ok(match payload {
-        Payload::ImportScan { project_id }
-        | Payload::ExtractSourceDocs { project_id }
-        | Payload::SuppliedSourceImport { project_id, .. } => {
-            SourceBinding::Individual(i64::try_from(*project_id)?)
-        }
-        Payload::CheckSourceUpdates {} => SourceBinding::Wildcard,
-        _ => SourceBinding::None,
-    })
-}
-#[cfg(feature = "desktop_rebuild")]
-struct ClaimFilter<'a> {
-    job_id: Option<&'a str>,
-    kind: Option<JobKind>,
-}
-fn claim(
-    tx: &Transaction<'_>,
-    worker: &str,
-    admission: &WorkerAdmission,
-    #[cfg(feature = "desktop_rebuild")] filter: ClaimFilter<'_>,
-    #[cfg(feature = "desktop_rebuild")] policy: Option<AuthPolicy>,
-    #[cfg(feature = "desktop_rebuild")] catalog_state: &crate::catalog::State,
-    #[cfg(feature = "desktop_rebuild")] storage: SettingsClient,
-) -> Result<TransactionDecision> {
-    let mut diagnostics = DocumentDiagnostics::default();
-    recover_in(tx, false)?;
-    let active: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM durable_jobs WHERE state IN ('running','effect_admitted')",
-        [],
-        |r| r.get(0),
-    )?;
-    if active >= admission.total as i64 {
-        return Ok(TransactionDecision::Outcome(Outcome::Claimed(None)));
-    }
-    #[cfg(feature = "desktop_rebuild")]
-    let mut refused = false;
-    for (kind, capacity) in &admission.kinds {
-        #[cfg(feature = "desktop_rebuild")]
-        if filter.kind.is_some_and(|requested| requested != *kind) {
-            continue;
-        }
-        let count:i64=tx.query_row("SELECT COUNT(*) FROM durable_jobs WHERE kind=?1 AND state IN ('running','effect_admitted')",[kind.name()],|r|r.get(0))?;
-        if count >= *capacity as i64 {
-            continue;
-        }
-        let documents=tx.prepare("SELECT id,document FROM durable_jobs WHERE state='queued' AND kind=?1 ORDER BY created,id")?.query_map([kind.name()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        for (id, document) in documents {
-            #[cfg(feature = "desktop_rebuild")]
-            if filter.job_id.is_some_and(|target| target != id) {
-                continue;
-            }
-            let Some(mut job) = decode_row(&id, &document, &mut diagnostics) else {
-                continue;
-            };
-            #[cfg(feature = "desktop_rebuild")]
-            if filter.job_id.is_none() && crate::uploads::awaits_owner_input(tx, &job)? {
-                continue;
-            }
-            let resource = job.payload.resource();
-            if !resource.is_empty() {
-                let count = reserved_resources(tx, &job.tenant, false)?
-                    .iter()
-                    .filter(|reserved| resources_overlap(&resource, reserved))
-                    .count();
-                if count >= admission.per_resource {
-                    continue;
-                }
-            }
-            ensure!(
-                job.attempt < 100 || job.awaits_owner_cleanup(),
-                "Job attempt limit reached"
-            );
-            #[cfg(feature = "desktop_rebuild")]
-            {
-                let refusal = match job.authority_disposition {
-                    AuthorityDisposition::PhysicalOwner => None,
-                    AuthorityDisposition::LegacyMissing => {
-                        Some(AuthorityRefusalReason::MissingOriginal)
-                    }
-                    AuthorityDisposition::Original => {
-                        let Some(policy) = policy else {
-                            if refused {
-                                prune(tx, 1000, 10000)?;
-                            }
-                            return Ok(TransactionDecision::ErrorAfterCommit(
-                                auth::AuthorityFailure::PolicyRequired.into(),
-                            ));
-                        };
-                        refusal_reason(tx, &job, policy)?
-                    }
-                };
-                if let Some(reason) = refusal {
-                    if filter.job_id.is_some() {
-                        crate::uploads::record_targeted_authority_refusal(tx, &job)?;
-                    } else if job.kind == JobKind::SuppliedSourceImport {
-                        crate::uploads::record_recovered_authority_refusal(tx, &job)?;
-                    }
-                    let phase = if filter.job_id.is_some() {
-                        AuthorityRefusalPhase::TargetedClaim
-                    } else {
-                        AuthorityRefusalPhase::Claim
-                    };
-                    if job.kind == JobKind::Sync && crate::source_sync::has_batch(tx, &job.job_id)?
-                    {
-                        job =
-                            crate::source_sync::refuse_authority(tx, job, reason.failure().into())?
-                                .job;
-                    } else {
-                        record_refusal(tx, &mut job, reason, phase, None)?;
-                    }
-                    if filter.job_id.is_some() {
-                        return Ok(TransactionDecision::Refused(CommittedRefusal {
-                            job,
-                            failure: reason.failure(),
-                        }));
-                    }
-                    refused |= job.state.terminal();
-                    continue;
-                }
-            }
-            #[cfg(feature = "desktop_rebuild")]
-            let source = match source_binding(&job.payload)? {
-                SourceBinding::Individual(id) => {
-                    if crate::catalog::get(tx, &job.tenant, id)?.is_none() {
-                        fail_source_unavailable(tx, &mut job)?;
-                        continue;
-                    }
-                    if catalog_state.source_busy(&job.tenant, id) {
-                        if filter.job_id.is_some() {
-                            return Ok(TransactionDecision::ErrorAfterCommit(anyhow!(
-                                crate::catalog::SourceBusy
-                            )));
-                        }
-                        continue;
-                    }
-                    Some(SourceReservation {
-                        token: catalog_state.next_token()?,
-                        tenant: job.tenant.clone(),
-                        id,
-                        client: storage,
-                    })
-                }
-                SourceBinding::None | SourceBinding::Wildcard => None,
-            };
-            job.state = PersistentState::Running;
-            job.attempt += 1;
-            job.generation += 1;
-            let fence = random();
-            job.lease_until = Some(lease_expiry(
-                time::OffsetDateTime::now_utc(),
-                admission.lease_seconds,
-            ));
-            job.fence = Some(fence.clone());
-            job.worker = Some(worker.into());
-            save(tx, &mut job, "claimed")?;
-            let lease = AttemptLease {
-                job_id: job.job_id.clone(),
-                tenant: job.tenant.clone(),
-                generation: job.generation,
-                version: job.state_version,
-                fence,
-                worker: worker.into(),
-            };
-            #[cfg(feature = "desktop_rebuild")]
-            if refused {
-                prune(tx, 1000, 10000)?;
-            }
-            #[cfg(feature = "desktop_rebuild")]
-            return Ok(TransactionDecision::Claimed(ClaimPlan {
-                job,
-                lease,
-                source,
-            }));
-            #[cfg(not(feature = "desktop_rebuild"))]
-            return Ok(TransactionDecision::Outcome(Outcome::Claimed(Some((
-                job, lease,
-            )))));
-        }
-    }
-    #[cfg(feature = "desktop_rebuild")]
-    if refused {
-        prune(tx, 1000, 10000)?;
-    }
-    Ok(TransactionDecision::Outcome(Outcome::Claimed(None)))
-}
-fn proven_primary_printer_receipt(job: &JobRecord) -> Option<&ResultArtifact> {
-    if let Payload::PrinterStart(request) = &job.payload {
-        let upload = request.upload_effect()?;
-        return job.effects.iter().find_map(|effect| {
-            if effect.intent.operation != EffectOperation::PrinterStart
-                || effect.intent.basis_hash != upload.intent.basis_hash
-                || effect.intent.content_hash != upload.intent.content_hash
-                || effect.intent.target != upload.intent.target
-            {
-                return None;
-            }
-            match effect.outcome().ok()? {
-                EffectOutcome::Confirmed(receipt) => Some(receipt),
-                _ => None,
-            }
-        });
-    }
-    let Payload::PrinterUpload {
-        printer_id, start, ..
-    } = &job.payload
-    else {
-        return None;
-    };
-    let confirmed = |operation| {
-        job.effects.iter().find_map(|effect| {
-            if effect.intent.operation != operation || effect.intent.target != *printer_id {
-                return None;
-            }
-            match effect.outcome().ok()? {
-                EffectOutcome::Confirmed(receipt) => Some(receipt),
-                _ => None,
-            }
-        })
-    };
-    if let Some(receipt) = confirmed(EffectOperation::PrinterUploadAndStart) {
-        return Some(receipt);
-    }
-    let upload = confirmed(EffectOperation::PrinterUpload)?;
-    if *start {
-        confirmed(EffectOperation::PrinterStart)
-    } else {
-        Some(upload)
-    }
-}
-fn completion_proven(job: &JobRecord, result: Option<&ResultArtifact>) -> bool {
-    match &job.payload {
-        #[cfg(feature = "desktop_rebuild")]
-        Payload::SuppliedSourceImport { .. } => false,
-        Payload::PrinterUpload { .. } => {
-            proven_primary_printer_receipt(job).is_some_and(|primary| result == Some(primary))
-        }
-        Payload::PrinterStart(request) => request.upload_effect().is_some_and(|upload| {
-            job.effects.iter().any(|effect| {
-                effect.intent.operation == EffectOperation::PrinterStart
-                    && effect.intent.basis_hash == upload.intent.basis_hash
-                    && effect.intent.content_hash == upload.intent.content_hash
-                    && effect.intent.target == upload.intent.target
-                    && effect.confirmed
-                    && effect.receipt.as_ref() == result
-            })
-        }),
-        Payload::ExportStlPack { .. }
-        | Payload::ExportChecklistHtml { .. }
-        | Payload::ExportKitBundle { .. }
-        | Payload::ExportAcceptedPlate3mf { .. }
-        | Payload::ExportDirect3mf { .. } => result.is_some(),
-        _ => true,
-    }
-}
-fn settle_uploaded_only(job: &mut JobRecord) -> bool {
-    let prior = job.result.clone();
-    job.result = job
-        .effects
-        .iter()
-        .find(|effect| effect.intent.operation == EffectOperation::PrinterUpload)
-        .and_then(|effect| match effect.outcome().ok()? {
-            EffectOutcome::Confirmed(receipt) => Some(receipt.clone()),
-            _ => None,
-        });
-    if job.uploaded_only_proof().is_some() {
-        job.state = PersistentState::UploadedOnly;
-        true
-    } else {
-        job.result = prior;
-        false
-    }
-}
-fn resolved_printer_failure(job: &JobRecord) -> bool {
-    matches!(job.payload, Payload::PrinterUpload { .. })
-        && !job.effects.is_empty()
-        && job.effects.iter().all(|effect| {
-            matches!(
-                effect.intent.operation,
-                EffectOperation::PrinterUpload
-                    | EffectOperation::PrinterStart
-                    | EffectOperation::PrinterUploadAndStart
-                    | EffectOperation::SpoolmanDeduction
-            ) && matches!(
-                effect.outcome(),
-                Ok(EffectOutcome::Confirmed(_) | EffectOutcome::Denied)
-            )
-        })
-        && !job.effects.iter().any(|effect| {
-            matches!(effect.outcome(), Ok(EffectOutcome::Confirmed(_)))
-                && matches!(
-                    effect.intent.operation,
-                    EffectOperation::PrinterUpload
-                        | EffectOperation::PrinterStart
-                        | EffectOperation::PrinterUploadAndStart
-                )
-        })
-}
-pub(crate) fn claimed_job(tx: &Transaction<'_>, lease: &AttemptLease) -> Result<JobRecord> {
-    let job = owned(tx, &lease.job_id, &lease.tenant)?;
-    ensure!(
-        job.worker.as_deref() == Some(lease.worker.as_str())
-            && job.generation == lease.generation
-            && job.state_version == lease.version
-            && job.fence.as_deref() == Some(&lease.fence)
-            && job.lease_until.is_some_and(|until| until > now())
-            && matches!(
-                job.state,
-                PersistentState::Running | PersistentState::EffectAdmitted
-            ),
-        "Stale attempt fence"
-    );
-    Ok(job)
-}
-pub(crate) fn claimed_source(
-    tx: &Transaction<'_>,
-    lease: &AttemptLease,
-    source_id: Option<i64>,
-) -> Result<(String, i64)> {
-    let job = claimed_job(tx, lease)?;
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let id = match job.payload {
-        Payload::ImportScan { project_id } | Payload::ExtractSourceDocs { project_id } => {
-            ensure!(
-                source_id.is_none(),
-                "Individual Source attempt uses its stored Source"
-            );
-            i64::try_from(project_id)?
-        }
-        Payload::Sync { project_ids } => {
-            let id = source_id.ok_or_else(|| anyhow!("Sync attempt requires Source"))?;
-            if let Some(ids) = project_ids {
-                ensure!(
-                    u64::try_from(id).is_ok_and(|id| ids.contains(&id)),
-                    "Source outside Sync scope"
-                );
-            }
-            id
-        }
-        Payload::CheckSourceUpdates {} => {
-            source_id.ok_or_else(|| anyhow!("Wildcard Source attempt requires Source"))?
-        }
-        _ => return Err(anyhow!("Attempt is not Source work")),
-    };
-    #[cfg(feature = "desktop_rebuild")]
-    let id = match source_binding(&job.payload)? {
-        SourceBinding::Individual(id) => {
-            ensure!(
-                source_id.is_none(),
-                "Individual Source attempt uses its stored Source"
-            );
-            id
-        }
-        SourceBinding::Wildcard => {
-            source_id.ok_or_else(|| anyhow!("Wildcard Source attempt requires Source"))?
-        }
-        SourceBinding::None => return Err(anyhow!("Attempt is not Source work")),
-    };
-    Ok((job.tenant, id))
-}
-pub(crate) fn source_reserved(tx: &Transaction<'_>, tenant: &str, id: i64) -> Result<bool> {
-    let resource = format!("source:{id}");
-    Ok(reserved_resources(tx, tenant, true)?
-        .iter()
-        .any(|reserved| resources_overlap(&resource, reserved)))
-}
-// The column is retained for damaged rows. Healthy legacy scoped Sync rows may
-// still have source:* in the column; their validated payload supplies the scope.
-fn reserved_resources(tx: &Transaction<'_>, tenant: &str, queued: bool) -> Result<Vec<String>> {
-    let mut diagnostics = DocumentDiagnostics::default();
-    let rows = tx.prepare("SELECT id,document,resource,state FROM durable_jobs WHERE tenant=?1 AND (state IN ('running','effect_admitted','reconciliation_required','quarantined') OR (?2 AND state='queued')) AND resource<>''")?
-        .query_map(params![tenant, queued], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, document, resource, state)| {
-            if state == "quarantined" {
-                return resource;
-            }
-            let Some(job) = decode_row(&id, &document, &mut diagnostics) else {
-                return resource;
-            };
-            #[cfg(feature = "desktop_rebuild")]
-            if job.kind == JobKind::Sync
-                && job.state == PersistentState::ReconciliationRequired
-                && job.effects.is_empty()
-                && job.authority_refusal.as_ref().is_some_and(|refusal| {
-                    refusal.phase == AuthorityRefusalPhase::SourceWriter
-                        && refusal.generation == job.generation - 1
-                })
-                && let Ok(retained) = crate::source_sync::retained_authority_resource(tx, &job)
-            {
-                return retained;
-            }
-            job.payload.resource()
-        })
-        .collect())
-}
-fn resources_overlap(left: &str, right: &str) -> bool {
-    let sources = |resource: &str| -> Option<Vec<String>> {
-        if let Some(ids) = resource.strip_prefix("source-set:") {
-            Some(
-                ids.split(',')
-                    .filter(|id| !id.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
-            )
-        } else {
-            resource
-                .strip_prefix("source:")
-                .map(|id| vec![id.to_owned()])
-        }
-    };
-    match (sources(left), sources(right)) {
-        (Some(left), Some(right)) => {
-            !left.is_empty()
-                && !right.is_empty()
-                && (left.iter().any(|id| id == "*")
-                    || right.iter().any(|id| id == "*")
-                    || left.iter().any(|id| right.contains(id)))
-        }
-        _ => left == right,
-    }
-}
 fn advance(
     tx: &Transaction<'_>,
     lease: AttemptLease,
@@ -3786,7 +2900,7 @@ fn advance(
             ensure!(result.kind() == job.kind, "Completed result kind mismatch");
             let event = finish(&mut job, artifact)?;
             if let CompletedResult::PrinterUpload(upload) = result.as_mut() {
-                link_printer_upload(tx, &job, upload)?;
+                rebuild::link_printer_upload(tx, &job, upload)?;
             }
             job.public_result = Some(*result);
             event
@@ -4335,6 +3449,7 @@ mod tests {
         "/src/claimed_attempt.rs"
     ));
     use super::*;
+    use rusqlite::TransactionBehavior;
 
     fn record() -> JobRecord {
         JobRecord {

@@ -70,7 +70,7 @@ fn refused(service: &SourceUploadService, credentials: Credentials) -> (WriterFa
 
 #[test]
 fn a_refused_credential_answers_like_the_auth_seam() {
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let (_owner, service) = opened(&root);
     let (failure, status) = refused(&service, stranger());
     assert!(matches!(failure, WriterFailure::Auth(_)), "{failure:?}");
@@ -79,7 +79,7 @@ fn a_refused_credential_answers_like_the_auth_seam() {
 
 #[test]
 fn a_storage_fault_is_a_server_error() {
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let (owner, service) = opened(&root);
     // A Source that does not exist fails inside the admission transaction.
     let (failure, status) = refused(&service, signed_in(&owner));
@@ -89,7 +89,7 @@ fn a_storage_fault_is_a_server_error() {
 
 #[test]
 fn a_stopped_writer_is_retryable() {
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let (owner, service) = opened(&root);
     owner.shutdown().unwrap();
     let (failure, status) = refused(&service, stranger());
@@ -99,7 +99,7 @@ fn a_stopped_writer_is_retryable() {
 
 #[test]
 fn a_busy_database_is_retryable() {
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let (owner, service) = opened(&root);
     let session = signed_in(&owner);
     // Another connection holds the write lock past the writer's 5 s deadline.

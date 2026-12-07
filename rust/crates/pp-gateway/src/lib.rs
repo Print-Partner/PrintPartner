@@ -7,21 +7,20 @@ use axum::{
     serve::Listener,
 };
 use http_body_util::BodyExt;
-use pp_compat::CompatHandle;
 pub use pp_drivers::moonraker::{
     HTTPS_UNAVAILABLE, Host as MoonrakerHost, HostKind, MAX_HOSTS, PrinterHostState,
     PrinterHostStatus, PrinterObservations, REDIRECT_UNAVAILABLE, Transition,
 };
 use pp_drivers::moonraker::{Host, Route, Watchers};
 use pp_net::target;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
@@ -29,13 +28,25 @@ use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 mod assets;
-pub mod ownership;
+mod lan;
+mod lan_self_test;
+pub use assets::{AssetSnapshot, MAX_REPLACEMENT_DOCUMENT_BYTES, REPLACEMENT_DOCUMENT};
+pub use lan::{
+    DEFAULT_LAN_PORT, DEFAULT_MAX_PENDING_TLS_HANDSHAKES, LAN_FALLBACK_SCAN_COUNT,
+    LanAuthCheckError, LanAuthReady, LanError, LanHttps, LanListenerConfig, LanListenerControl,
+    LanListenerStatus, LanRequest, bind_lan_using,
+};
+pub use lan_self_test::{
+    FirewallGuidance, LAN_SELF_TEST_TIMEOUT, LanProbeFuture, LanSelfTestFailure,
+    LanSelfTestOutcome, LanSelfTestProbe, LanSelfTestReport, LanSelfTestStage, LanSelfTestStatus,
+    LanSelfTestStep, SystemLanProbe,
+};
+pub use pp_net::lan_tls;
 pub mod printer_host;
-mod rate_limit;
 mod rust_only;
 mod stall;
-
-use ownership::{Owner, cutover::OperationOwners};
+mod ws_limit;
+pub use ws_limit::DEFAULT_MAX_WS_PER_IP;
 
 /// The web UI build the gateway serves, and the Content-Security-Policy every
 /// asset response carries. Only a Rust-only runtime serves the replacement UI
@@ -47,8 +58,8 @@ pub enum ServedUi {
     /// frame, object, base and ancestor rules only.
     Legacy(PathBuf),
     /// The replacement `web/apps/ui` build: only the bytes release verification
-    /// retained (`pp_compat::snapshot_rust_only_release`), never the disk.
-    Replacement(pp_compat::AssetSnapshot),
+    /// retained (`pp_core::rust_release::snapshot_rust_only_release`), never the disk.
+    Replacement(AssetSnapshot),
 }
 
 /// The status of a runtime with no Node child, where the Rust writer owns the
@@ -180,39 +191,6 @@ impl BootstrapMinter {
     }
 }
 
-#[derive(Deserialize)]
-struct Manifest {
-    routes: Vec<Operation>,
-    denied: Vec<DeniedOperation>,
-}
-#[derive(Deserialize)]
-struct DeniedOperation {
-    method: String,
-    path: String,
-    reason: String,
-}
-#[derive(Deserialize)]
-struct Operation {
-    method: String,
-    path: String,
-    #[serde(rename = "owner")]
-    registry_owner: String,
-    #[serde(skip, default = "node_owner")]
-    owner: Owner,
-    effect: EffectClass,
-}
-fn node_owner() -> Owner {
-    Owner::Node
-}
-
-#[derive(Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-enum EffectClass {
-    Observation,
-    LocalCommit,
-    ExternalEffect,
-}
-
 /// Why a Rust-only host read produced no snapshot.
 #[derive(Debug, PartialEq)]
 pub enum HostReadError {
@@ -297,12 +275,11 @@ type ProductRoutes = Box<dyn FnOnce(MoonrakerStatus) -> axum::Router>;
 
 struct GatewayState {
     watchers: tokio::sync::Mutex<Watchers>,
-    /// Set only for a Rust-only runtime: the snapshot source in place of Node.
-    hosts: Option<Arc<dyn MoonrakerHosts>>,
+    /// The snapshot source for Moonraker/PrusaLink/Bambu watchers.
+    hosts: Arc<dyn MoonrakerHosts>,
     observations: PrinterObservations,
     snapshot_refresh: tokio::sync::Mutex<()>,
-    snapshot_revision: AtomicU64,
-    /// One in-flight Node snapshot. Concurrent status misses join it instead of
+    /// One in-flight host snapshot. Concurrent status misses join it instead of
     /// each waiting out the queue deadline and reading the snapshot again.
     snapshot_flight: SnapshotFlight,
     watcher_cancelled: CancellationToken,
@@ -312,27 +289,107 @@ struct GatewayState {
     host: String,
     network: bool,
     cookie_name: String,
-    /// `ServedUi::Replacement` only on a Rust-only runtime.
     served_ui: ServedUi,
-    compat: CompatHandle,
-    rate_limits: Option<tokio::sync::Mutex<rate_limit::Budgets>>,
     access: Arc<Mutex<Sessions>>,
-    routes: Vec<Operation>,
-    denied: Vec<DeniedOperation>,
-    relays: TaskTracker,
     cancelled: CancellationToken,
     shutdown_requested: CancellationToken,
     sign_out: SignOut,
     /// Routes `pp-core` composed for a Rust-only runtime. When present, every
-    /// admitted request that is not a gateway or asset path goes here, and
-    /// none reaches the compatibility proxy. Logout goes here first too.
+    /// admitted request that is not a gateway or asset path goes here. Logout
+    /// goes here first too.
     product: Mutex<Option<axum::Router>>,
-    /// Set only for a Rust-only runtime: `/__runtime` reports it and marks the
-    /// compatibility backend `not_used`.
-    rust_status: Option<tokio::sync::watch::Receiver<RustStatus>>,
-    /// Proxy attempts: requests that missed every gateway, asset and product
-    /// route and entered the compatibility branch.
-    compat_forwards: AtomicU64,
+    /// Reported on `/__runtime` with `compat.state = "not_used"`.
+    rust_status: tokio::sync::watch::Receiver<RustStatus>,
+    /// The runtime LAN listener, off until the user enables it.
+    lan: lan::LanManager,
+    /// Upgraded WebSockets per network peer address (GRE-376).
+    ws: ws_limit::WsLimiter,
+    /// The runtime the gateway's tasks run on.
+    runtime: tokio::runtime::Handle,
+}
+
+impl GatewayState {
+    /// Draining, stopped, or asked to end: no new listener may start.
+    fn stopping(&self) -> bool {
+        self.cancelled.is_cancelled()
+            || self.shutdown_requested.is_cancelled()
+            || self
+                .access
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .draining
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum ConnectionKind {
+    Loopback,
+    LanHttp,
+    LanHttps(Arc<[String]>),
+}
+
+/// Serve one accepted transport (`TcpStream` or `LanTlsStream`) until it ends or
+/// `cancelled` fires. A connection from the LAN listener carries [`LanRequest`]
+/// (and [`LanHttps`] when TLS) on each request. A `101` response's WebSocket
+/// permit moves into the transport, so it lives until the upgrade handler
+/// drops the socket.
+pub(crate) fn serve_connection<I>(
+    connections: &TaskTracker,
+    state: Arc<GatewayState>,
+    (stream, peer): (I, std::net::SocketAddr),
+    cancelled: CancellationToken,
+    kind: ConnectionKind,
+) where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let tracked = connections.token();
+    connections.spawn(async move {
+        let slot = ws_limit::PermitSlot::default();
+        let held = slot.clone();
+        let service = hyper::service::service_fn(move |request| {
+            let state = state.clone();
+            let held = held.clone();
+            let kind = kind.clone();
+            let mut request = request.map(Body::new);
+            request.extensions_mut().insert(ConnectInfo(peer));
+            match kind {
+                ConnectionKind::Loopback => {}
+                ConnectionKind::LanHttp => {
+                    request.extensions_mut().insert(LanRequest);
+                }
+                ConnectionKind::LanHttps(dns) => {
+                    request.extensions_mut().insert(LanRequest);
+                    request.extensions_mut().insert(LanHttps::new(dns));
+                }
+            }
+            async move {
+                let mut response = handle(State(state), request).await;
+                if let Some(permit) = response
+                    .extensions_mut()
+                    .remove::<ws_limit::UpgradePermit>()
+                {
+                    held.store(permit);
+                }
+                Ok::<_, std::convert::Infallible>(response)
+            }
+        });
+        let mut http = hyper::server::conn::http1::Builder::new();
+        http.max_buf_size(32 * 1024);
+        // Lingers after the last response so an early 413 is not
+        // lost to a reset; cancellation still closes at once.
+        let transport = ws_limit::TrackedStream::new(
+            stall::StallGuard::new(stream),
+            slot,
+            cancelled.clone(),
+            tracked,
+        );
+        let connection = pp_net::http1::serve(&http, transport, service);
+        tokio::select! {
+            biased;
+            _ = cancelled.cancelled() => {},
+            _ = connection => {},
+        }
+    });
 }
 
 /// Native power adapters call suspend before sleep and resume after wake.
@@ -358,62 +415,17 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    pub fn start(
-        listener: TcpListener,
-        assets: PathBuf,
-        compat: CompatHandle,
-        owners: &OperationOwners,
-    ) -> Result<Self> {
-        Self::start_with_product(listener, assets, compat, owners, None)
-    }
-
-    /// Start with routes `pp-core` composed from `pp-api`, kept as a sibling
-    /// router so the gateway never depends on `pp-api`. With `product` set,
-    /// admitted requests other than gateway and asset paths are answered by it
-    /// and never forwarded to the compatibility backend.
-    pub fn start_with_product(
-        listener: TcpListener,
-        assets: PathBuf,
-        compat: CompatHandle,
-        owners: &OperationOwners,
-        product: Option<axum::Router>,
-    ) -> Result<Self> {
-        let product = product.map(|routes| Box::new(move |_| routes) as ProductRoutes);
-        Self::start_inner(
-            listener,
-            ServedUi::Legacy(assets),
-            compat,
-            owners,
-            product,
-            None,
-        )
-    }
-
     fn start_inner(
         listener: TcpListener,
         served_ui: ServedUi,
-        compat: CompatHandle,
-        owners: &OperationOwners,
-        product: Option<ProductRoutes>,
-        rust_only: Option<(
+        product: ProductRoutes,
+        rust_only: (
             tokio::sync::watch::Receiver<RustStatus>,
             Arc<dyn MoonrakerHosts>,
             RustOnlyMode,
-        )>,
+        ),
     ) -> Result<Self> {
-        let (rust_status, hosts, RustOnlyMode { network, sign_out }) = match rust_only {
-            Some((status, hosts, mode)) => (Some(status), Some(hosts), mode),
-            None => (
-                None,
-                None,
-                RustOnlyMode {
-                    network: false,
-                    sign_out: SignOut::EndsRuntime,
-                },
-            ),
-        };
-        // Only the Rust-only entry points take a `ServedUi`; Node-backed
-        // starts pass `ServedUi::Legacy`.
+        let (status, hosts, RustOnlyMode { network, sign_out }) = rust_only;
         served_ui.check_document()?;
         let mut address = listener.local_addr()?;
         anyhow::ensure!(
@@ -430,32 +442,6 @@ impl Gateway {
         }
         let host = address.to_string();
         let origin = format!("http://{host}");
-        let mut manifest: Manifest = serde_json::from_str(include_str!("../operations.json"))?;
-        let mut seen = HashSet::new();
-        for route in &mut manifest.routes {
-            anyhow::ensure!(
-                route.registry_owner == "compat"
-                    && route.path.starts_with('/')
-                    && seen.insert(format!("http.{} {}", route.method, route.path)),
-                "Invalid operation ownership manifest"
-            );
-            route.owner = owners.owner_of(&format!("http.{} {}", route.method, route.path));
-        }
-        ownership::cutover::admit_bundled_node_fences()
-            .map_err(|error| anyhow::anyhow!("Node fence admission failed: {error}"))?;
-        for participant in owners.rust_participants() {
-            anyhow::ensure!(
-                seen.contains(participant)
-                    || (!participant.starts_with("http.")
-                        && ownership::cutover::node_fences(participant)),
-                "Rust-owned participant {participant} is not a registered route"
-            );
-        }
-        // The desktop lease data directory already holds the persistent receipt.
-        // This repeats the bundled manifest check before routes are served.
-        ownership::admit_bundled_source_sync()
-            .map_err(|error| anyhow::anyhow!("Source Sync ownership admission failed: {error}"))?;
-        sort_routes(&mut manifest.routes);
         let mut sessions = Sessions {
             draining: false,
             active: 0,
@@ -468,17 +454,13 @@ impl Gateway {
         let launch = Some(LaunchTarget(format!(
             "{origin}/__desktop/bootstrap?token={token}"
         )));
-        let watchers = match hosts {
-            Some(_) => Watchers::new()?.without_node_fallback(),
-            None => Watchers::new()?,
-        };
+        let watchers = Watchers::new()?.without_node_fallback();
         let observations = watchers.observations();
         let state = Arc::new(GatewayState {
             watchers: tokio::sync::Mutex::new(watchers),
             hosts,
             observations,
             snapshot_refresh: tokio::sync::Mutex::new(()),
-            snapshot_revision: AtomicU64::new(0),
             snapshot_flight: SnapshotFlight::new(),
             watcher_cancelled: CancellationToken::new(),
             watcher_tasks: TaskTracker::new(),
@@ -488,27 +470,21 @@ impl Gateway {
             network,
             cookie_name: format!("pp_desktop_{}", address.port()),
             served_ui,
-            compat,
-            rate_limits: (owners.owner_of("http.GET /legal/summary") == Owner::Rust)
-                .then(|| tokio::sync::Mutex::new(rate_limit::Budgets::default())),
             access: Arc::new(Mutex::new(sessions)),
-            routes: manifest.routes,
-            denied: manifest.denied,
-            relays: TaskTracker::new(),
             cancelled: CancellationToken::new(),
             shutdown_requested: CancellationToken::new(),
             sign_out,
             product: Mutex::new(None),
-            rust_status,
-            compat_forwards: AtomicU64::new(0),
+            rust_status: status,
+            lan: lan::LanManager::new(),
+            ws: ws_limit::WsLimiter::new(),
+            runtime: tokio::runtime::Handle::current(),
         });
-        if let Some(product) = product {
-            let routes = product(MoonrakerStatus(Arc::downgrade(&state)));
-            *state
-                .product
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(routes);
-        }
+        let routes = product(MoonrakerStatus(Arc::downgrade(&state)));
+        *state
+            .product
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(routes);
         let monitoring = state.clone();
         state.watcher_tasks.spawn(async move {
             let mut suspension = monitoring.monitoring_suspended.subscribe();
@@ -546,29 +522,13 @@ impl Gateway {
                     _ = stopping.cancelled() => break,
                     next = Listener::accept(&mut listener) => next,
                 };
-                let state = gateway.clone();
-                let cancelled = stopping.clone();
-                accepted.spawn(async move {
-                    let service = hyper::service::service_fn(move |request| {
-                        let state = state.clone();
-                        let mut request = request.map(Body::new);
-                        request.extensions_mut().insert(ConnectInfo(peer));
-                        async move {
-                            Ok::<_, std::convert::Infallible>(handle(State(state), request).await)
-                        }
-                    });
-                    let mut http = hyper::server::conn::http1::Builder::new();
-                    http.max_buf_size(32 * 1024);
-                    // Lingers after the last response so an early 413 is not
-                    // lost to a reset; cancellation still closes at once.
-                    let connection =
-                        pp_net::http1::serve(&http, stall::StallGuard::new(stream), service);
-                    tokio::select! {
-                        biased;
-                        _ = cancelled.cancelled() => {},
-                        _ = connection => {},
-                    }
-                });
+                serve_connection(
+                    &accepted,
+                    gateway.clone(),
+                    (stream, peer),
+                    stopping.clone(),
+                    ConnectionKind::Loopback,
+                );
             }
             Ok(())
         });
@@ -588,6 +548,29 @@ impl Gateway {
             .take()
             .context("Launch target already transferred")
     }
+    /// Turns the runtime LAN listener on and off. It starts off.
+    pub fn lan_control(&self) -> LanListenerControl {
+        LanListenerControl::new(&self.state)
+    }
+    /// Attach the check each LAN enable asks first. Without one, every
+    /// enable fails with `LanError::AuthRequired`.
+    pub fn set_lan_auth_ready(&self, gate: Arc<dyn LanAuthReady>) {
+        self.state.lan.set_auth_ready(gate);
+    }
+    /// Lower the per-IP WebSocket cap for network peers, from
+    /// [`DEFAULT_MAX_WS_PER_IP`] to at least 1. Tests use a small cap; a
+    /// higher one is refused.
+    pub fn set_max_ws_per_ip(&self, cap: usize) -> Result<()> {
+        self.state.ws.set_cap(cap)
+    }
+    #[cfg(test)]
+    pub(crate) fn set_max_pending_tls_handshakes(&self, cap: usize) {
+        self.state.lan.set_max_pending_tls_handshakes(cap);
+    }
+    #[cfg(test)]
+    pub(crate) fn last_tls_handshake_available_permits(&self) -> Option<usize> {
+        self.state.lan.last_tls_handshake_available_permits()
+    }
     pub fn monitoring_control(&self) -> MonitoringControl {
         MonitoringControl(self.state.clone())
     }
@@ -606,12 +589,6 @@ impl Gateway {
         ShutdownRequested {
             token: self.state.shutdown_requested.clone(),
         }
-    }
-    /// Proxy attempts since start, counted at the route-miss path: requests
-    /// that no gateway, asset or Rust product route answered. Rust-only mode
-    /// keeps this at 0.
-    pub fn compat_forwards(&self) -> u64 {
-        self.state.compat_forwards.load(Ordering::Relaxed)
     }
     pub async fn drain(&self) {
         self.drain_for(MUTATION_DRAIN).await;
@@ -643,7 +620,6 @@ impl Gateway {
     pub fn finish_drain(&self) {
         self.state.watcher_cancelled.cancel();
         self.state.cancelled.cancel();
-        self.state.relays.close();
     }
 
     pub async fn drain_for(&self, bound: Duration) {
@@ -660,6 +636,9 @@ impl Gateway {
             .active
     }
     pub async fn stop(self) -> Result<()> {
+        // The LAN listener closes before the loopback listener and refuses
+        // later enables.
+        self.state.lan.close().await;
         self.state.watcher_cancelled.cancel();
         self.state.watcher_tasks.close();
         self.state.watcher_tasks.wait().await;
@@ -680,15 +659,11 @@ impl Gateway {
         };
         self.state.watcher_cancelled.cancel();
         self.state.cancelled.cancel();
-        self.state.relays.close();
         listener?;
         self.connections.close();
         tokio::time::timeout(Duration::from_secs(1), self.connections.wait())
             .await
             .context("HTTP connection join timed out")?;
-        tokio::time::timeout(Duration::from_secs(1), self.state.relays.wait())
-            .await
-            .context("Upgrade relay join timed out")?;
         // Release the product routes' storage handles once no connection can use them.
         self.state
             .product
@@ -824,20 +799,6 @@ fn bootstrap_rejected(request: &Request<Body>) -> Response<Body> {
 
 const BOOTSTRAP_REJECTED_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Print Partner sign-in link expired</title></head><body><h1>This sign-in link has expired</h1><p>Each sign-in link works once, within 60 seconds.</p><p>Choose Open in browser from the Print Partner tray menu to get a new link. On a server without a desktop, run <code>pp-server bootstrap-url --data &lt;data directory&gt;</code> as the account that runs it.</p></body></html>";
 
-fn node_unavailable() -> Response<Body> {
-    let mut response = Response::new(Body::from(
-        r#"{"type":"about:blank","title":"Service Unavailable","status":503,"detail":"Compatibility backend unavailable"}"#,
-    ));
-    *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
-    let headers = response.headers_mut();
-    headers.insert(
-        "content-type",
-        HeaderValue::from_static("application/problem+json"),
-    );
-    headers.insert("retry-after", HeaderValue::from_static("1"));
-    headers.insert("cache-control", HeaderValue::from_static("no-store"));
-    response
-}
 fn header<'a>(request: &'a Request<Body>, name: &str) -> Option<&'a str> {
     request.headers().get(name)?.to_str().ok()
 }
@@ -858,43 +819,6 @@ fn desktop_cookie<'a>(request: &'a Request<Body>, expected_name: &str) -> Option
     }
     selected
 }
-fn sort_routes(routes: &mut [Operation]) {
-    fn rank(path: &str) -> impl Iterator<Item = u8> + '_ {
-        path.split('/')
-            .map(|part| {
-                if part == "*" {
-                    0
-                } else if part.starts_with(':') {
-                    1
-                } else {
-                    2
-                }
-            })
-            .chain(std::iter::once(3))
-    }
-    routes.sort_by(|a, b| rank(&b.path).cmp(rank(&a.path)));
-}
-
-fn matches_path(pattern: &str, path: &str) -> bool {
-    let mut actual = path.split('/');
-    for segment in pattern.split('/') {
-        if segment == "*" {
-            return actual.next().is_some();
-        }
-        let Some(value) = actual.next() else {
-            return false;
-        };
-        if segment.starts_with(':') {
-            if value.is_empty() {
-                return false;
-            }
-        } else if segment != value {
-            return false;
-        }
-    }
-    actual.next().is_none()
-}
-
 fn is_spa_client_path(path: &str) -> bool {
     if matches!(
         path,
@@ -950,16 +874,74 @@ fn is_mcp(path: &str) -> bool {
     matches!(path, "/mcp" | "/api/v1/mcp")
 }
 
-fn legal_summary_cors(response: &mut Response<Body>, origin: Option<&HeaderValue>) {
-    let headers = response.headers_mut();
-    headers.append("vary", HeaderValue::from_static("Origin"));
-    headers.insert(
-        "access-control-allow-credentials",
-        HeaderValue::from_static("true"),
-    );
-    if let Some(origin) = origin {
-        headers.insert("access-control-allow-origin", origin.clone());
+fn is_static_asset(path: &str) -> bool {
+    path.starts_with("/assets/")
+        || path.starts_with("/icons/")
+        || matches!(path, "/favicon.ico" | "/logo.png" | "/manifest.json")
+}
+
+/// The paths a LAN peer may reach before it holds any credential: sign-in,
+/// pairing, the current-user and status probes, and health. The product
+/// routes answer them and refuse what needs a session.
+fn is_lan_entry(method: &str, path: &str) -> bool {
+    match method {
+        "POST" => matches!(
+            path,
+            "/auth/login"
+                | "/api/v1/auth/login"
+                | "/auth/pairing-codes/redeem"
+                | "/api/v1/auth/pairing-codes/redeem"
+        ),
+        "GET" | "HEAD" => matches!(
+            path,
+            "/auth/me" | "/api/v1/auth/me" | "/auth/status" | "/health" | "/api/v1/health"
+        ),
+        _ => false,
     }
+}
+
+/// Admission for a LAN request without a desktop session (GRE-375). The
+/// gateway only counts it for the drain: it grants nothing, and the product
+/// routes verify the account session or API key against storage. Without
+/// either, only the sign-in page, static assets and the entry paths pass;
+/// other pages redirect to sign-in, and everything else, WebSocket upgrades
+/// included, is refused here before dispatch.
+fn lan_peer(
+    state: &GatewayState,
+    request: &Request<Body>,
+    path: &str,
+    navigation: bool,
+) -> Result<Admission, Box<Response<Body>>> {
+    let account = desktop_cookie(request, "pp_session").is_some_and(|value| !value.is_empty());
+    let keyed = request.headers().contains_key("authorization")
+        || request.headers().contains_key("x-print-partner-api-key");
+    let refuse = |status, detail| Err(Box::new(error(status, detail)));
+    if path == "/__runtime" {
+        return refuse(StatusCode::UNAUTHORIZED, "Desktop session required");
+    }
+    if navigation && path != "/login" && !account {
+        return Err(Box::new(
+            (
+                StatusCode::SEE_OTHER,
+                [
+                    ("location", "/login"),
+                    ("cache-control", "no-store"),
+                    ("referrer-policy", "no-referrer"),
+                ],
+            )
+                .into_response(),
+        ));
+    }
+    let admitted = navigation
+        || is_static_asset(path)
+        || is_lan_entry(request.method().as_str(), path)
+        || account
+        || keyed;
+    if !admitted {
+        return refuse(StatusCode::UNAUTHORIZED, "Authentication required");
+    }
+    Admission::keyed(&state.access)
+        .or_else(|_| refuse(StatusCode::SERVICE_UNAVAILABLE, "Runtime is stopping"))
 }
 
 async fn handle(
@@ -982,20 +964,6 @@ async fn handle(
     };
     *request.uri_mut() = target.uri;
     let path = target.path;
-    if path == "/__desktop/rate-limit" && request.method() == "POST" {
-        let bucket = state.compat.endpoint().and_then(|endpoint| {
-            endpoint.rate_limit_bucket(
-                header(&request, "x-pp-rate-debit")?,
-                header(&request, "x-pp-rate-signature")?,
-            )
-        });
-        return match (&state.rate_limits, bucket) {
-            (Some(budgets), Some(media)) => {
-                axum::Json(budgets.lock().await.consume(media)).into_response()
-            }
-            _ => error(StatusCode::FORBIDDEN, "Private quota debit required"),
-        };
-    }
     // With the Rust product routes mounted, MCP answers from their key-only
     // guard, on loopback and on an explicit network listener alike. MCP
     // clients are not browsers and send no Origin; the guard refuses an unsafe
@@ -1006,12 +974,14 @@ async fn handle(
     } else {
         None
     };
+    let lan_https = request.extensions().get::<LanHttps>().is_some();
     let mut origins = request.headers().get_all("origin").iter();
     let origin = origins.next();
     let upgrade = request.headers().contains_key("upgrade");
     let unsafe_method = !matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS");
     if origins.next().is_some()
-        || origin.is_some_and(|value| value.as_bytes() != expected_origin.as_bytes())
+        || (!lan_https
+            && origin.is_some_and(|value| value.as_bytes() != expected_origin.as_bytes()))
         || (((unsafe_method && mcp.is_none()) || upgrade) && origin.is_none())
     {
         return error(StatusCode::FORBIDDEN, "Invalid Origin");
@@ -1031,6 +1001,12 @@ async fn handle(
             Streams::Count
         };
         return product_response(&state, product, request, admission, streams).await;
+    }
+    // A LAN socket earns no trust from its address or bind host: it never
+    // redeems a desktop bootstrap, whatever the peer's IP (GRE-375).
+    let lan = request.extensions().get::<LanRequest>().is_some();
+    if lan && path == "/__desktop/bootstrap" {
+        return error(StatusCode::FORBIDDEN, "Desktop bootstrap is loopback-only");
     }
     if path == "/__desktop/bootstrap" && request.method() == "GET" {
         let token = request
@@ -1062,24 +1038,53 @@ async fn handle(
             .body(Body::empty())
             .expect("Static response");
     }
+    let document = matches!(request.method().as_str(), "GET" | "HEAD")
+        && (header(&request, "sec-fetch-mode") == Some("navigate")
+            || header(&request, "accept").is_some_and(|v| v.contains("text/html")));
+    let spa = state.served_ui.is_spa_client_path(&path);
     let cookie = desktop_cookie(&request, &state.cookie_name);
     let admission = match Admission::acquire(&state.access, cookie) {
         Ok(admission) => admission,
         Err(StatusCode::SERVICE_UNAVAILABLE) => {
             return error(StatusCode::SERVICE_UNAVAILABLE, "Runtime is stopping");
         }
+        Err(_) if lan => match lan_peer(&state, &request, &path, document && spa) {
+            Ok(admission) => admission,
+            Err(refused) => return *refused,
+        },
         Err(_) => return error(StatusCode::UNAUTHORIZED, "Desktop session required"),
     };
     if path == "/__runtime" && request.method() == "GET" {
-        let gateway = serde_json::json!({"active_requests":state.access.lock().expect("Session mutex poisoned").active.saturating_sub(1),"active_upgrades":state.relays.len()});
-        let body = match &state.rust_status {
-            Some(rust) => {
-                serde_json::json!({"proof_class":"headless_unsigned","rust":*rust.borrow(),"compat":{"state":"not_used"},"gateway":gateway})
+        let gateway = serde_json::json!({
+            "active_requests": state.access.lock().expect("Session mutex poisoned").active.saturating_sub(1),
+            "active_upgrades": state.ws.active(),
+        });
+        let mut body = serde_json::json!({
+            "proof_class": "headless_unsigned",
+            "rust": *state.rust_status.borrow(),
+            "compat": {"state": "not_used"},
+            "gateway": gateway,
+        });
+        // Reported only while the LAN listener runs; absent means off.
+        let (lan, tls_info) = state.lan.snapshot();
+        if lan.enabled
+            && let Some(body) = body.as_object_mut()
+        {
+            let mut lan_body = serde_json::json!({
+                "enabled": lan.enabled,
+                "https": lan.https,
+                "address": lan.address.map(|address| address.to_string()),
+                "requested_port": lan.requested_port,
+                "actual_port": lan.actual_port,
+                "fallback_used": lan.fallback_used,
+            });
+            if let Some(tls) = tls_info
+                && let Some(obj) = lan_body.as_object_mut()
+            {
+                obj.insert("tls".into(), serde_json::json!(tls));
             }
-            None => {
-                serde_json::json!({"proof_class":"headless_unsigned","compat":*state.compat.status.borrow(),"gateway":gateway})
-            }
-        };
+            body.insert("lan".into(), lan_body);
+        }
         return axum::Json(body).into_response();
     }
     if path == "/auth/logout" && request.method() == "POST" {
@@ -1094,7 +1099,9 @@ async fn handle(
             ),
             None => None,
         };
-        if state.sign_out == SignOut::KeepsServing {
+        // A LAN sign-out ends only the caller's account session: the desktop
+        // runtime and its sessions keep running.
+        if state.sign_out == SignOut::KeepsServing || lan {
             return revoked
                 .unwrap_or_else(|| axum::Json(serde_json::json!({"ok":true})).into_response());
         }
@@ -1110,34 +1117,23 @@ async fn handle(
         return revoked
             .unwrap_or_else(|| axum::Json(serde_json::json!({"ok":true})).into_response());
     }
-    // Without the Rust product routes, nothing here serves MCP.
-    if is_mcp(&path) {
-        return error(
-            StatusCode::FORBIDDEN,
-            "MCP is disabled in this foundation; API-key authorization is required before enabling it",
-        );
-    }
-    let document = matches!(request.method().as_str(), "GET" | "HEAD")
-        && (header(&request, "sec-fetch-mode") == Some("navigate")
-            || header(&request, "accept").is_some_and(|v| v.contains("text/html")));
-    let spa = state.served_ui.is_spa_client_path(&path);
-    if (document && spa)
-        || path.starts_with("/assets/")
-        || path.starts_with("/icons/")
-        || matches!(
-            path.as_str(),
-            "/favicon.ico" | "/logo.png" | "/manifest.json"
-        )
-    {
+    if (document && spa) || is_static_asset(&path) {
         let relative = if document && spa {
             "index.html"
         } else {
             path.trim_start_matches('/')
         };
+        let ws_authority = if lan_https {
+            expected_origin
+                .strip_prefix("https://")
+                .unwrap_or(&expected_host)
+        } else {
+            &expected_host
+        };
         let response = assets::serve(
             relative,
             document && spa,
-            (&state.served_ui, &expected_host),
+            (&state.served_ui, ws_authority, lan_https),
             request.method(),
             request.headers(),
         )
@@ -1145,274 +1141,53 @@ async fn handle(
         return track_response(response, admission, state.cancelled.clone());
     }
 
-    let direct_3mf_job = request.method() == "POST"
+    let Some(product) = product_router(&state) else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Runtime is stopping");
+    };
+    if request.method() == "POST"
         && matches!(
             path.as_str(),
             "/jobs/export-direct-3mf" | "/api/v1/jobs/export-direct-3mf"
-        );
-    if let Some(product) = product_router(&state) {
-        if direct_3mf_job {
-            return retired_direct_3mf_job();
-        }
-        return product_response(&state, product, request, admission, Streams::Release).await;
-    }
-    // Route miss: no gateway, asset or Rust product route answered, so the
-    // request enters the compatibility branch. Counted here, before any early
-    // return, so no path into that branch goes uncounted.
-    state.compat_forwards.fetch_add(1, Ordering::Relaxed);
-    if let Some(denied) = state
-        .denied
-        .iter()
-        .find(|route| route.method == request.method().as_str() && matches_path(&route.path, &path))
-    {
-        return (
-            StatusCode::NOT_IMPLEMENTED,
-            axum::Json(
-                serde_json::json!({"detail":denied.reason,"code":"desktop_feature_unavailable"}),
-            ),
         )
-            .into_response();
-    }
-    let operation = state.routes.iter().find(|route| {
-        route.method == request.method().as_str() && matches_path(&route.path, &path)
-    });
-    let Some(operation) = operation else {
-        return error(StatusCode::NOT_FOUND, "Operation not registered");
-    };
-    let mut fetch_sites = request.headers().get_all("sec-fetch-site").iter();
-    let same_origin_browser_get = request.method() == "GET"
-        && origin.is_none()
-        && fetch_sites
-            .next()
-            .is_some_and(|value| value.as_bytes() == b"same-origin")
-        && fetch_sites.next().is_none();
-    if operation.effect != EffectClass::Observation && origin.is_none() && !same_origin_browser_get
     {
-        return error(
-            StatusCode::FORBIDDEN,
-            "Origin required for operation with effects",
-        );
+        return retired_direct_3mf_job();
     }
-    if operation.owner == Owner::Rust {
-        if direct_3mf_job {
-            return retired_direct_3mf_job();
-        }
-        if matches!(path.as_str(), "/legal/summary" | "/api/v1/legal/summary")
-            && matches!(request.method().as_str(), "GET" | "HEAD")
-        {
-            let quota = if let Some(budgets) = &state.rate_limits {
-                Some(budgets.lock().await.consume(false))
-            } else {
-                None
-            };
-            if let Some(mut response) = quota
-                .as_ref()
-                .and_then(|quota| quota.rejection(request.method() == "HEAD"))
-            {
-                legal_summary_cors(&mut response, origin);
-                return track_response(response, admission, state.cancelled.clone());
-            }
-            let document =
-                include_str!("../../../../web/apps/server/src/data/legal/LICENSE-SUMMARY.md");
-            let body = if request.method() == "HEAD" {
-                Body::empty()
-            } else {
-                Body::from(document)
-            };
-            let mut response = Response::new(body);
-            response.headers_mut().insert(
-                "content-type",
-                HeaderValue::from_static("text/plain; charset=utf-8"),
+    // Host, Origin, forwarded headers and credentials passed above. A network
+    // peer at its WebSocket cap gets 429 before any product route runs; the
+    // key is the accepted TCP peer, never a header (GRE-376).
+    let permit = if upgrade {
+        let peer = request
+            .extensions()
+            .get::<ConnectInfo<std::net::SocketAddr>>()
+            .map_or(
+                std::net::Ipv4Addr::UNSPECIFIED.into(),
+                |ConnectInfo(peer)| peer.ip(),
             );
-            response
-                .headers_mut()
-                .insert("content-length", HeaderValue::from(document.len()));
-            response
-                .headers_mut()
-                .insert("cache-control", HeaderValue::from_static("no-store"));
-            if let Some(quota) = quota {
-                quota.apply(&mut response);
-            }
-            legal_summary_cors(&mut response, origin);
-            return track_response(response, admission, state.cancelled.clone());
-        }
-        let mut response = (
-            StatusCode::SERVICE_UNAVAILABLE,
-            axum::Json(serde_json::json!({
-                "detail": "Operation is owned by the Rust runtime and has no handler yet",
-                "code": "rust_owner_unavailable",
-            })),
-        )
-            .into_response();
-        if request.method() == "HEAD" {
-            *response.body_mut() = Body::empty();
-        }
-        return response;
-    }
-    if matches!(request.method().as_str(), "GET" | "HEAD")
-        && let Some(id) = moonraker_status_id(&path)
-    {
-        // The last valid snapshot proves an id is not Moonraker (or is an HTTPS/redirect
-        // host left on Node until GRE-359), so those forward to Node without waiting.
-        let mut route = state.watchers.lock().await.route(&id);
-        if route_needs_snapshot(&route) {
-            // No published child can produce a snapshot. This is the unready
-            // compat route, not a monitoring outage on a live backend.
-            if state.compat.endpoint().is_none() {
-                return node_unavailable();
-            }
-            // The regression test waits here, while this read still sees a child
-            // and the snapshot flight is blocked.
-            #[cfg(test)]
-            ticket_t_2::note_published_refresh();
-            // Detached so a client disconnect cannot cut a reconcile short.
-            // Concurrent misses share that one refresh; a recorded snapshot then
-            // routes confirmed non-Moonraker ids without another queue wait.
-            let refreshing = state.clone();
-            let _ = state
-                .watcher_tasks
-                .spawn(async move { refresh_watchers(&refreshing).await })
-                .await;
-            route = state.watchers.lock().await.route(&id);
-            if route_needs_snapshot(&route) {
-                // The child can exit during the refresh. That is still an unready
-                // compat route, not a monitoring outage on a live backend.
-                if state.compat.endpoint().is_none() {
-                    return node_unavailable();
-                }
-                // Never fall back to on-demand Node polling for a known HTTP Moonraker
-                // id, nor guess when no valid snapshot exists.
+        match state.ws.acquire(peer, state.network || lan) {
+            Some(permit) => Some(permit),
+            None => {
                 return error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Printer monitoring unavailable",
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many WebSocket connections",
                 );
             }
         }
-        if let Route::Cached(status) = route {
-            return status_response(status, request.method());
-        }
-    }
-    let integrations_changed = matches!(request.method().as_str(), "POST" | "PATCH" | "DELETE")
-        && (path == "/api/v1/integrations"
-            || path
-                .strip_prefix("/api/v1/integrations/")
-                .is_some_and(|tail| !tail.contains('/')));
-    let Some(endpoint) = state.compat.endpoint() else {
-        return node_unavailable();
-    };
-    let untrusted: Vec<_> = request
-        .headers()
-        .keys()
-        .filter(|name| {
-            let name = name.as_str();
-            name.starts_with("x-pp-")
-                || name.starts_with("x-forwarded-")
-                || matches!(
-                    name,
-                    "forwarded" | "authorization" | "cookie" | "x-print-partner-api-key"
-                )
-        })
-        .cloned()
-        .collect();
-    for name in untrusted {
-        request.headers_mut().remove(name);
-    }
-    let inbound_upgrade = if upgrade {
-        Some(hyper::upgrade::on(&mut request))
     } else {
         None
     };
-    let result = tokio::select! {
-        biased;
-        _ = state.cancelled.cancelled() => return error(StatusCode::SERVICE_UNAVAILABLE, "Runtime stopped; operation outcome may be unknown"),
-        result = endpoint.forward(request) => result,
-    };
-    match result {
-        Ok(mut response) => {
-            if integrations_changed && response.status().is_success() {
-                // Older reads may not restore settings after a committed mutation.
-                state.snapshot_revision.fetch_add(1, Ordering::SeqCst);
-                let cause = if path == "/api/v1/integrations" {
-                    SnapshotCause::Create
-                } else {
-                    SnapshotCause::Update
-                };
-                // Read committed configuration; failure invalidates old monitoring.
-                // Finish reconciliation even if the requesting client disconnects.
-                let refreshing = state.clone();
-                let _ = state
-                    .watcher_tasks
-                    .spawn(async move {
-                        refreshing
-                            .snapshot_flight
-                            .fresh(&refreshing.watcher_cancelled, || {
-                                apply_snapshot(&refreshing, cause)
-                            })
-                            .await
-                    })
-                    .await;
-            }
-            if response.status() == StatusCode::SWITCHING_PROTOCOLS
-                && let Some(inbound) = inbound_upgrade
-            {
-                let outbound = hyper::upgrade::on(&mut response);
-                if state.cancelled.is_cancelled() {
-                    return error(StatusCode::SERVICE_UNAVAILABLE, "Runtime is stopping");
-                }
-                let cancelled = state.cancelled.clone();
-                state.relays.spawn(async move {
-                    let _admission = admission;
-                    tokio::select! {
-                        _ = cancelled.cancelled() => {},
-                        _ = async {
-                            if let (Ok(a), Ok(b)) = tokio::join!(inbound, outbound) {
-                                let _ = tokio::io::copy_bidirectional(
-                                    &mut hyper_util::rt::TokioIo::new(a),
-                                    &mut hyper_util::rt::TokioIo::new(b),
-                                ).await;
-                            }
-                        } => {},
-                    }
-                });
-                return response;
-            }
-
-            response
-                .headers_mut()
-                .insert("cache-control", HeaderValue::from_static("no-store"));
-            track_response(response, admission, state.cancelled.clone())
-        }
-        Err(_) => error(
-            StatusCode::BAD_GATEWAY,
-            "Compatibility response unavailable; operation outcome may be unknown",
-        ),
-    }
-}
-
-fn moonraker_status_id(path: &str) -> Option<String> {
-    let tail = path.strip_prefix("/api/v1/integrations/")?;
-    let id = tail.strip_suffix("/status")?;
-    if id.is_empty() || id.contains('/') {
-        return None;
-    }
-    pp_net::target::decode_segment(id).ok()
-}
-fn status_response(status: PrinterHostStatus, method: &axum::http::Method) -> Response<Body> {
-    let mut response = axum::Json(status).into_response();
-    response
-        .headers_mut()
-        .insert("cache-control", HeaderValue::from_static("no-store"));
-    if method == "HEAD" {
-        // Keep GET's representation length even though HEAD has no body.
-        if let Some(length) = http_body::Body::size_hint(response.body()).exact() {
-            response
-                .headers_mut()
-                .insert("content-length", HeaderValue::from(length));
-        }
-        *response.body_mut() = Body::empty();
+    let mut response =
+        product_response(&state, product, request, admission, Streams::Release).await;
+    // Any other answer drops the permit here.
+    if let Some(permit) = permit
+        && response.status() == StatusCode::SWITCHING_PROTOCOLS
+    {
+        response
+            .extensions_mut()
+            .insert(ws_limit::UpgradePermit::new(permit));
     }
     response
 }
+
 fn route_needs_snapshot(route: &Route) -> bool {
     matches!(route, Route::NoSnapshot | Route::Unavailable)
 }
@@ -1447,21 +1222,6 @@ impl SnapshotFlight {
         Self {
             slot: Mutex::new(None),
         }
-    }
-    /// Mutations must read again after any pre-commit flight, never reuse its result.
-    async fn fresh<F, Fut>(&self, cancelled: &CancellationToken, lead: F) -> bool
-    where
-        F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = bool>,
-    {
-        let pending = { flight_slot(&self.slot).clone() };
-        if let Some(flight) = pending {
-            let _ = wait_shared_snapshot(flight, cancelled).await;
-        }
-        if cancelled.is_cancelled() {
-            return false;
-        }
-        lead().await
     }
 
     /// The first caller runs `lead`. Everyone already waiting shares that result.
@@ -1527,118 +1287,51 @@ async fn snapshot_refresh_guard<'a>(
             (guard, tokio::time::Instant::now() + Duration::from_secs(2))),
     }
 }
-/// Slow/unavailable Node keeps last-known-good pollers this long before stopping them.
+/// Unavailable storage keeps last-known-good pollers this long before stopping them.
 const SNAPSHOT_GRACE: Duration = Duration::from_secs(10);
-#[derive(Clone, Copy)]
-enum SnapshotCause {
-    Periodic,
-    Create,
-    Update,
-}
-
-#[derive(Clone, Copy)]
-enum SnapshotError {
-    /// Timeout, restart or 5xx: routine refreshes may keep valid pollers briefly.
-    Unavailable,
-    /// Denied (4xx) or unparseable: fail closed immediately.
-    Invalid,
-    /// A mutation committed while this read was in flight; discard its result.
-    Superseded,
-}
 async fn refresh_watchers(state: &GatewayState) -> bool {
     let cancelled = state.watcher_cancelled.clone();
     state
         .snapshot_flight
-        .share(&cancelled, || {
-            apply_snapshot(state, SnapshotCause::Periodic)
-        })
+        .share(&cancelled, || apply_snapshot(state))
         .await
 }
-async fn apply_snapshot(state: &GatewayState, cause: SnapshotCause) -> bool {
-    let revision = state.snapshot_revision.load(Ordering::SeqCst);
-    // Serialize snapshots without blocking already-cached reads on the Node round trip.
+async fn apply_snapshot(state: &GatewayState) -> bool {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    // Queue contention must not shorten the independent Node-read budget.
     let Some((_refresh, read_deadline)) =
         snapshot_refresh_guard(&state.snapshot_refresh, &state.watcher_cancelled, deadline).await
     else {
-        if !matches!(cause, SnapshotCause::Periodic) {
-            state.watchers.lock().await.invalidate().await;
-        }
         return false;
     };
     let snapshot = tokio::select! { biased;
         _ = state.watcher_cancelled.cancelled() => return false,
-        snapshot = tokio::time::timeout_at(read_deadline, async {
-            if let Some(hosts) = &state.hosts {
-                return hosts.read().await.map_err(|error| match error {
-                    HostReadError::Unavailable => SnapshotError::Unavailable,
-                    HostReadError::Invalid => SnapshotError::Invalid,
-                });
-            }
-            let endpoint = state.compat.endpoint().ok_or(SnapshotError::Unavailable)?;
-            let request = Request::builder()
-                .uri("/__desktop/moonraker-hosts")
-                .body(Body::empty())
-                .map_err(|_| SnapshotError::Invalid)?;
-            let response = endpoint
-                .forward(request)
-                .await
-                .map_err(|_| SnapshotError::Unavailable)?;
-            if response.status().is_client_error() {
-                return Err(SnapshotError::Invalid);
-            }
-            if !response.status().is_success() {
-                return Err(SnapshotError::Unavailable);
-            }
-            let body = http_body_util::Limited::new(
-                response.into_body(),
-                pp_drivers::moonraker::MAX_SNAPSHOT_BYTES,
-            )
-            .collect()
-            .await
-            .map_err(|_| SnapshotError::Unavailable)?
-            .to_bytes();
-            serde_json::from_slice::<Vec<Host>>(&body).map_err(|_| SnapshotError::Invalid)
-        }) => snapshot.unwrap_or(Err(SnapshotError::Unavailable)),
+        snapshot = tokio::time::timeout_at(read_deadline, state.hosts.read()) => {
+            snapshot.unwrap_or(Err(HostReadError::Unavailable))
+        }
     };
     let mut watchers = state.watchers.lock().await;
     if *state.monitoring_suspended.borrow() || state.watcher_cancelled.is_cancelled() {
-        if matches!(cause, SnapshotCause::Periodic) {
-            watchers.stop().await;
-        } else {
-            watchers.invalidate().await;
-        }
+        watchers.stop().await;
         return false;
     }
-    if state.snapshot_revision.load(Ordering::SeqCst) != revision {
-        return apply_host_snapshot(&mut watchers, Err(SnapshotError::Superseded), cause).await;
-    }
-    apply_host_snapshot(&mut watchers, snapshot, cause).await
+    apply_host_snapshot(&mut watchers, snapshot).await
 }
 
 async fn apply_host_snapshot(
     watchers: &mut Watchers,
-    snapshot: Result<Vec<Host>, SnapshotError>,
-    cause: SnapshotCause,
+    snapshot: Result<Vec<Host>, HostReadError>,
 ) -> bool {
     match snapshot {
         Ok(hosts) if hosts.len() > pp_drivers::moonraker::MAX_HOSTS => {
-            let grace = if matches!(cause, SnapshotCause::Update) {
-                Duration::ZERO
-            } else {
-                SNAPSHOT_GRACE
-            };
-            watchers.over_cap(&hosts, grace).await;
+            watchers.over_cap(&hosts, SNAPSHOT_GRACE).await;
             false
         }
         Ok(hosts) => watchers.replace(hosts).await.is_ok(),
-        Err(SnapshotError::Unavailable) if matches!(cause, SnapshotCause::Periodic) => {
+        Err(HostReadError::Unavailable) => {
             watchers.snapshot_unavailable(SNAPSHOT_GRACE).await;
             false
         }
-        Err(SnapshotError::Superseded) if matches!(cause, SnapshotCause::Periodic) => false,
-        Err(_) => {
+        Err(HostReadError::Invalid) => {
             watchers.invalidate().await;
             false
         }
@@ -1789,9 +1482,7 @@ mod spa_tests {
 
 #[cfg(test)]
 mod snapshot_membership_tests {
-    use super::{
-        SnapshotCause, SnapshotError, SnapshotFlight, apply_host_snapshot, route_needs_snapshot,
-    };
+    use super::{HostReadError, SnapshotFlight, apply_host_snapshot, route_needs_snapshot};
     use pp_drivers::moonraker::{Host, Route, Watchers};
     use std::sync::{
         Arc,
@@ -1802,7 +1493,7 @@ mod snapshot_membership_tests {
     use tokio_util::sync::CancellationToken;
 
     #[tokio::test]
-    async fn failed_mutation_reconciliation_stops_precommit_polling() {
+    async fn unavailable_host_read_keeps_grace_and_invalid_read_stops_pollers() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -1827,55 +1518,42 @@ mod snapshot_membership_tests {
         )
         .unwrap();
         let mut watchers = Watchers::with_guard(guard, Duration::from_millis(20));
-        for (cause, failure) in [
-            (SnapshotCause::Create, SnapshotError::Unavailable),
-            (SnapshotCause::Update, SnapshotError::Unavailable),
-            (SnapshotCause::Update, SnapshotError::Superseded),
-        ] {
-            let before = calls.load(Ordering::SeqCst);
-            watchers
-                .replace(vec![Host {
-                    id: "printer".into(),
-                    base_url: endpoint.clone(),
-                    api_key: None,
-                    enabled: true,
-                    kind: Default::default(),
-                }])
-                .await
-                .unwrap();
-            tokio::time::timeout(Duration::from_secs(1), async {
-                while calls.load(Ordering::SeqCst) == before {
-                    tokio::task::yield_now().await;
-                }
-            })
+        let before = calls.load(Ordering::SeqCst);
+        watchers
+            .replace(vec![Host {
+                id: "printer".into(),
+                base_url: endpoint,
+                api_key: None,
+                enabled: true,
+                kind: Default::default(),
+            }])
             .await
             .unwrap();
-            // An ordinary timeout/5xx keeps a valid poller through grace.
-            assert!(
-                !apply_host_snapshot(
-                    &mut watchers,
-                    Err(SnapshotError::Unavailable),
-                    SnapshotCause::Periodic
-                )
-                .await
-            );
-            assert!(matches!(watchers.route("printer"), Route::Cached(_)));
-            // Once Node commits a mutation, that same failure cannot retain old settings.
-            assert!(!apply_host_snapshot(&mut watchers, Err(failure), cause).await);
-            assert_eq!(watchers.route("printer"), Route::NoSnapshot);
-            let stopped = calls.load(Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            assert_eq!(
-                calls.load(Ordering::SeqCst),
-                stopped,
-                "old endpoint polled after failed reconciliation"
-            );
-        }
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while calls.load(Ordering::SeqCst) == before {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        // A transient unavailable read keeps a valid poller through grace.
+        assert!(!apply_host_snapshot(&mut watchers, Err(HostReadError::Unavailable)).await);
+        assert!(matches!(watchers.route("printer"), Route::Cached(_)));
+        // An invalid stored setting fails closed and stops polling.
+        assert!(!apply_host_snapshot(&mut watchers, Err(HostReadError::Invalid)).await);
+        assert_eq!(watchers.route("printer"), Route::NoSnapshot);
+        let stopped = calls.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            stopped,
+            "old endpoint polled after invalid snapshot"
+        );
         server.abort();
     }
 
     #[tokio::test]
-    async fn over_cap_updates_stop_old_pollers_but_creation_keeps_grace() {
+    async fn over_cap_host_snapshot_keeps_existing_poller_in_grace_and_refuses_overflow() {
         let mut watchers = Watchers::new().unwrap();
         let host = Host {
             id: "printer".into(),
@@ -1895,104 +1573,10 @@ mod snapshot_membership_tests {
                 ..host.clone()
             })
             .collect();
-        assert!(
-            !apply_host_snapshot(&mut watchers, Ok(overflow.clone()), SnapshotCause::Create).await
-        );
+        assert!(!apply_host_snapshot(&mut watchers, Ok(overflow)).await);
         assert!(matches!(watchers.route("printer"), Route::Cached(_)));
         assert_eq!(watchers.route("new-128"), Route::Unavailable);
-        assert!(!apply_host_snapshot(&mut watchers, Ok(overflow), SnapshotCause::Update).await);
-        assert_eq!(watchers.route("printer"), Route::Unavailable);
-        assert_eq!(watchers.route("new-128"), Route::Unavailable);
         assert_eq!(watchers.route("prusa"), Route::Node);
-    }
-
-    #[tokio::test]
-    async fn mutation_reads_committed_configuration_after_a_precommit_flight() {
-        let flight = Arc::new(SnapshotFlight::new());
-        let configured = Arc::new(AtomicUsize::new(1));
-        let applied = Arc::new(AtomicUsize::new(0));
-        let reads = Arc::new(AtomicUsize::new(0));
-        let cancel = CancellationToken::new();
-        let (captured_tx, captured_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        let before_commit = {
-            let (flight, configured, applied, reads, cancel) = (
-                flight.clone(),
-                configured.clone(),
-                applied.clone(),
-                reads.clone(),
-                cancel.clone(),
-            );
-            tokio::spawn(async move {
-                flight
-                    .share(&cancel, || async {
-                        let snapshot = configured.load(Ordering::SeqCst);
-                        reads.fetch_add(1, Ordering::SeqCst);
-                        captured_tx.send(snapshot).unwrap();
-                        release_rx.await.unwrap();
-                        applied.store(snapshot, Ordering::SeqCst);
-                        true
-                    })
-                    .await
-            })
-        };
-        assert_eq!(captured_rx.await.unwrap(), 1);
-        configured.store(2, Ordering::SeqCst);
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let after_commit = {
-            let (flight, configured, applied, reads, cancel) = (
-                flight.clone(),
-                configured.clone(),
-                applied.clone(),
-                reads.clone(),
-                cancel.clone(),
-            );
-            tokio::spawn(async move {
-                started_tx.send(()).unwrap();
-                flight
-                    .fresh(&cancel, || async {
-                        reads.fetch_add(1, Ordering::SeqCst);
-                        applied.store(configured.load(Ordering::SeqCst), Ordering::SeqCst);
-                        true
-                    })
-                    .await
-            })
-        };
-        started_rx.await.unwrap();
-        release_tx.send(()).unwrap();
-        assert!(before_commit.await.unwrap());
-        assert!(after_commit.await.unwrap());
-        assert_eq!(reads.load(Ordering::SeqCst), 2);
-        assert_eq!(applied.load(Ordering::SeqCst), 2);
-    }
-
-    #[tokio::test]
-    async fn encoded_status_ids_use_snapshot_membership() {
-        let mut watchers = pp_drivers::moonraker::Watchers::new().unwrap();
-        for (id, segment) in [
-            ("café printer", "caf%c3%a9%20printer"),
-            ("printer ?#", "printer%20%3f%23"),
-        ] {
-            watchers
-                .replace(vec![pp_drivers::moonraker::Host {
-                    id: id.into(),
-                    base_url: "http://printer.test".into(),
-                    api_key: None,
-                    enabled: false,
-                    kind: Default::default(),
-                }])
-                .await
-                .unwrap();
-            let uri = format!("/api/v1/integrations/{segment}/status")
-                .parse()
-                .unwrap();
-            let canonical = pp_net::target::CanonicalTarget::parse(&uri).unwrap();
-            let decoded = super::moonraker_status_id(&canonical.path).unwrap();
-            assert!(
-                matches!(watchers.route(&decoded), Route::Cached(_)),
-                "{segment}"
-            );
-        }
     }
 
     #[tokio::test]
@@ -2172,12 +1756,6 @@ mod slice0_mount;
 mod ticket_t_4_watcher_proof;
 
 #[cfg(test)]
-mod ticket_t_2;
-
-#[cfg(test)]
-mod ticket_t_3;
-
-#[cfg(test)]
 mod tests {
     use tokio_util::sync::CancellationToken;
 
@@ -2219,11 +1797,14 @@ mod tests {
         }
 
         let old_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut old = Gateway::start(
+        let (_old_status, old_rx) = tokio::sync::watch::channel(RustStatus::Ready);
+        let mut old = Gateway::start_rust_only(
             old_listener,
-            PathBuf::new(),
-            CompatHandle::unpublished(),
-            &super::OperationOwners::node_only(),
+            ServedUi::Legacy(PathBuf::new()),
+            |_| axum::Router::new(),
+            old_rx,
+            Arc::new(slice0_mount::NoHosts),
+            SignOut::EndsRuntime,
         )
         .unwrap();
         let old_origin = old.origin().to_owned();
@@ -2239,11 +1820,14 @@ mod tests {
             .unwrap()
             .to_owned();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut new = Gateway::start(
+        let (_new_status, new_rx) = tokio::sync::watch::channel(RustStatus::Ready);
+        let mut new = Gateway::start_rust_only(
             listener,
-            PathBuf::new(),
-            CompatHandle::unpublished(),
-            &super::OperationOwners::node_only(),
+            ServedUi::Legacy(PathBuf::new()),
+            |_| axum::Router::new(),
+            new_rx,
+            Arc::new(slice0_mount::NoHosts),
+            SignOut::EndsRuntime,
         )
         .unwrap();
         let origin = new.origin().to_owned();
@@ -2449,129 +2033,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn wildcard_requires_its_slash_boundary() {
-        for (pattern, prefix) in [
-            ("/exports/*", "/exports"),
-            ("/sources/:id/stl/*", "/sources/1/stl"),
-            ("/sources/:id/docs/*", "/sources/1/docs"),
-        ] {
-            assert!(!super::matches_path(pattern, prefix));
-            for tail in ["/", "/file", "/nested/file"] {
-                assert!(super::matches_path(pattern, &format!("{prefix}{tail}")));
-            }
-        }
-        assert!(!super::matches_path(
-            "/sources/:id/stl/*",
-            "/sources//stl/file"
-        ));
-    }
-
-    #[test]
-    fn manifest_wildcards_preserve_methods_and_aliases() {
-        let mut manifest: super::Manifest =
-            serde_json::from_str(include_str!("../operations.json")).unwrap();
-        super::sort_routes(&mut manifest.routes);
-        for method in ["GET", "HEAD"] {
-            for alias in ["", "/api/v1"] {
-                for (pattern, prefix) in [
-                    ("/exports/*", "/exports"),
-                    ("/sources/:id/stl/*", "/sources/1/stl"),
-                ] {
-                    let pattern = format!("{alias}{pattern}");
-                    let prefix = format!("{alias}{prefix}");
-                    let selected = |path: &str| {
-                        manifest.routes.iter().find(|route| {
-                            route.method == method && super::matches_path(&route.path, path)
-                        })
-                    };
-                    assert!(selected(&prefix).is_none());
-                    for tail in ["/", "/file", "/nested/file"] {
-                        assert_eq!(selected(&format!("{prefix}{tail}")).unwrap().path, pattern);
-                    }
-                }
-                let exact = format!("{alias}/sources/:id/docs");
-                let wildcard = format!("{exact}/*");
-                let exact_index = manifest
-                    .routes
-                    .iter()
-                    .position(|route| route.method == method && route.path == exact)
-                    .unwrap();
-                let wildcard_index = manifest
-                    .routes
-                    .iter()
-                    .position(|route| route.method == method && route.path == wildcard)
-                    .unwrap();
-                assert!(exact_index < wildcard_index);
-                let selected = manifest
-                    .routes
-                    .iter()
-                    .find(|route| {
-                        route.method == method
-                            && super::matches_path(&route.path, &format!("{alias}/sources/1/docs"))
-                    })
-                    .unwrap();
-                assert_eq!(selected.path, exact);
-            }
-        }
-    }
-
-    #[test]
-    fn operation_sort_preserves_exact_static_parameter_and_wildcard_priority() {
-        let mut routes: Vec<_> = ["/files/*", "/files/:id", "/files/settings", "/files"]
-            .into_iter()
-            .map(|path| super::Operation {
-                method: "GET".into(),
-                path: path.into(),
-                registry_owner: "compat".into(),
-                owner: super::Owner::Node,
-                effect: super::EffectClass::Observation,
-            })
-            .collect();
-        super::sort_routes(&mut routes);
-        for (path, expected) in [
-            ("/files", "/files"),
-            ("/files/settings", "/files/settings"),
-            ("/files/42", "/files/:id"),
-            ("/files/42/nested", "/files/*"),
-            ("/files/", "/files/*"),
-        ] {
-            let selected = routes
-                .iter()
-                .find(|route| super::matches_path(&route.path, path))
-                .unwrap();
-            assert_eq!(selected.path, expected);
-        }
-    }
-
-    #[test]
-    fn global_options_denial_remains_universal() {
-        let manifest: super::Manifest =
-            serde_json::from_str(include_str!("../operations.json")).unwrap();
-        let denied = manifest
-            .denied
-            .iter()
-            .find(|route| route.method == "OPTIONS" && route.path == "*")
-            .unwrap();
-        for path in [
-            "/",
-            "/exports",
-            "/exports/",
-            "/sources/1/stl/nested/file.stl/mesh",
-        ] {
-            assert!(super::matches_path(&denied.path, path));
-        }
-    }
-
-    #[test]
-    fn effectful_get_is_explicit() {
-        let manifest: super::Manifest =
-            serde_json::from_str(include_str!("../operations.json")).unwrap();
-        assert!(manifest.routes.iter().any(|r| r.method == "GET"
-            && r.path == "/printer-checkoff"
-            && r.effect == super::EffectClass::LocalCommit));
-    }
-
     #[tokio::test]
     async fn shutdown_request_observation_is_monotonic() {
         let token = CancellationToken::new();
@@ -2588,6 +2049,18 @@ mod tests {
 
 #[cfg(test)]
 mod ticket_t_11;
+
+#[cfg(test)]
+#[path = "tests/ticket_t_15_guards.rs"]
+mod ticket_t_15_guards;
+
+#[cfg(test)]
+#[path = "tests/ticket_t_40.rs"]
+mod ticket_t_40;
+
+#[cfg(test)]
+#[path = "tests/ticket_t_42.rs"]
+mod ticket_t_42;
 
 #[cfg(test)]
 #[path = "../../pp-storage/tests/common/cleanup.rs"]

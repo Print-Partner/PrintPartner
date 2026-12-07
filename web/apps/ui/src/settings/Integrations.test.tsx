@@ -1,8 +1,10 @@
 import type { Health } from "@print-partner/rust-client";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { redirectServers } from "../core/redirectServers.test-utils";
 import { routes } from "../routes";
 
 const json = (body: unknown, status = 200) =>
@@ -63,8 +65,8 @@ type Answer = (path: string, init?: RequestInit) => Response | Promise<Response>
  */
 function core({
   list = (): Response => json(LIST),
-  pin = (): Response => json(PINNED),
-  reset = (): Response => json({ reset: true }),
+  pin = (_init?: RequestInit): Response | Promise<Response> => json(PINNED),
+  reset = (_init?: RequestInit): Response | Promise<Response> => json({ reset: true }),
   other = (_path: string, _init?: RequestInit): Response | undefined => undefined,
 } = {}) {
   let down = false;
@@ -75,8 +77,9 @@ function core({
     if (path === "/health") return json(HEALTH);
     if (path === "/api/v2/printers") return json({ printers: [] });
     if (path === "/api/v2/integrations") return list();
-    if (path === "/api/v1/integrations/b1/tls-pin") return pin();
-    if (path === "/api/v1/integrations/b1/tls-pin/reset" && init?.method === "POST") return reset();
+    if (path === "/settings/devices") return json({ total: 0, devices: [] });
+    if (path === "/api/v1/integrations/b1/tls-pin") return pin(init);
+    if (path === "/api/v1/integrations/b1/tls-pin/reset" && init?.method === "POST") return reset(init);
     return problem(404, `unexpected ${path}`);
   };
   const fetchMock = vi.fn((path: string, init?: RequestInit) => Promise.resolve().then(() => answer(path, init)));
@@ -88,7 +91,9 @@ function renderSettings(fetchMock: ReturnType<typeof core>["fetchMock"]) {
   vi.stubGlobal("fetch", fetchMock);
   const router = createMemoryRouter(routes, { initialEntries: ["/settings"] });
   const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
+  queryClient.setDefaultOptions({
+    queries: { ...queryClient.getDefaultOptions().queries, retry: false, retryDelay: 0 },
+  });
   render(<App router={router} queryClient={queryClient} />);
   return { queryClient };
 }
@@ -232,10 +237,12 @@ describe("Spoolman settings", () => {
   it("retries only the list read after an unconfirmed add and a failed refresh", async () => {
     let writes = 0;
     let readsAfterWrite = 0;
+    let failRefresh = true;
     renderSettings(core({
       list: () => {
         if (!writes) return json({ integrations: [] });
-        if (++readsAfterWrite === 1) return problem(503, "Unavailable");
+        readsAfterWrite++;
+        if (failRefresh) return problem(503, "Unavailable");
         return json({ integrations: [{ ...spoolman, has_api_key: false }] });
       },
       other: (path, init) => {
@@ -252,11 +259,14 @@ describe("Spoolman settings", () => {
     saveSpoolman(add);
     await within(add).findByText(/The current integrations couldn't be loaded/);
     expect(within(add).queryByRole("button", { name: "Save Spoolman" })).toBeNull();
+    const readsBeforeReload = readsAfterWrite;
+    expect(readsBeforeReload).toBe(4);
+    failRefresh = false;
     fireEvent.click(within(add).getByRole("button", { name: "Reload integrations" }));
     await screen.findByText(/Print Partner couldn't confirm the change. The list is up to date/);
     expect(row("Spools")).toBeTruthy();
     expect(writes).toBe(1);
-    expect(readsAfterWrite).toBe(2);
+    expect(readsAfterWrite).toBe(readsBeforeReload + 1);
   });
 });
 
@@ -439,6 +449,27 @@ describe("Bambu certificate pin", () => {
     expect(await screen.findByText("Certificate state unavailable: The core is busy.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Reset certificate" })).toBeNull();
   });
+
+  it("after a redirected reset, refuses a redirected pin read and never says the certificate is no longer pinned", async () => {
+    const servers = await redirectServers({ pinned: false });
+    try {
+      servers.redirectWith(307);
+      let pinReads = 0;
+      renderSettings(core({
+        pin: (init) => (++pinReads === 1 ? json(PINNED) : servers.forward("/api/v1/integrations/b1/tls-pin", init)),
+        reset: (init) => servers.forward("/api/v1/integrations/b1/tls-pin/reset", init),
+      }).fetchMock);
+      await screen.findByText(/^Certificate pinned/);
+      fireEvent.click(within(row("X1C")).getByRole("button", { name: "Reset certificate" }));
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Reset certificate" }));
+      expect((await within(dialog).findByRole("alert")).textContent).toBe("The core didn't confirm the reset. Checking the current pin.");
+      expect(await within(row("X1C")).findByText(/^Certificate state unavailable: /)).toBeTruthy();
+      expect(dialog.textContent).not.toContain("no longer pinned");
+      expect(servers.first).toEqual(["POST /api/v1/integrations/b1/tls-pin/reset", "GET /api/v1/integrations/b1/tls-pin"]);
+      expect(servers.destination).toEqual([]);
+    } finally { await servers.close(); }
+  });
 });
 
 describe("SET-05 Integrations section states", () => {
@@ -473,5 +504,92 @@ describe("SET-05 Integrations section states", () => {
     fireEvent.click(reset);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(fake.resets()).toHaveLength(0);
+  });
+});
+
+describe("missing restored credentials (GRE-2168)", () => {
+  it("surfaces missing-credential cues across all restored kinds, passes axe-core, and shows no secret values", async () => {
+    const restored = [
+      view("m1", "moonraker", "Voron", { base_url: "http://192.168.1.5:7125/" }),
+      view("p1", "prusalink", "MK4", { base_url: "http://192.168.1.6/", username: "maker" }),
+      view("s1", "spoolman", "Spools", { base_url: "http://192.168.1.7:7912/" }),
+      view("b1", "bambu", "X1C"),
+      view("h1", "home_assistant", "Home Assistant"),
+      view("a1", "ai_assistant", "AI assistant"),
+      view("ss1", "slicer_sidecar", "Slicer"),
+    ];
+    renderSettings(core({ list: () => json({ integrations: restored }), pin: () => json({ pinned: false }) }).fetchMock);
+    const region = await section();
+    await within(region).findByText("Voron", { selector: "dt" });
+
+    const note = within(region).getByRole("note");
+    expect(note.className).toContain("pp-banner");
+    expect(note.getAttribute("data-kind")).toBe("attention");
+    expect(note.textContent).toContain("Whole-installation backups exclude saved keys, passwords, and webhooks");
+
+    const cue = (name: string) => row(name).querySelector('[data-credential-status="missing"]');
+    expect(cue("Voron")?.textContent).toBe("No API key saved — edit in Printers to re-enter if required after restore.");
+    expect(within(row("MK4")).getByText("User maker")).toBeTruthy();
+    expect(cue("MK4")?.textContent).toBe("Password not saved — edit in Printers to re-enter if restored from a backup.");
+    expect(cue("Spools")?.textContent).toBe("No API key saved — edit to re-enter if required after restore.");
+    for (const kept of ["X1C", "Home Assistant", "AI assistant", "Slicer"]) {
+      expect(cue(kept)?.textContent).toBe("Credentials not saved on this host — re-enter if restored from a backup.");
+    }
+    expect(document.body.textContent).not.toContain(SECRET);
+    expect(document.body.textContent).not.toContain("secret");
+
+    const results = await axe.run(region, {
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"] },
+      rules: { "color-contrast": { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it("clears the missing-credential cue and banner after saving a Spoolman API key", async () => {
+    let stored = view("s1", "spoolman", "Spools", { base_url: SPOOLMAN_URL });
+    renderSettings(core({
+      list: () => json({ integrations: [stored] }),
+      other: (path, init) => {
+        if (path !== `${SPOOLMAN_PATH}/s1` || init?.method !== "PATCH") return;
+        const patch = JSON.parse(String(init.body)) as { api_key?: string };
+        stored = { ...stored, has_api_key: Boolean(patch.api_key), revision: "v2" };
+        return json(stored);
+      },
+    }).fetchMock);
+
+    const region = await section();
+    await within(region).findByText("Spools", { selector: "dt" });
+    expect(within(region).getByRole("note")).toBeTruthy();
+    expect(row("Spools").querySelector('[data-credential-status="missing"]')?.textContent).toBe(
+      "No API key saved — edit to re-enter if required after restore.",
+    );
+
+    const dialog = await editSpoolman("Spools");
+    const hint = dialog.querySelector('[data-credential-status="missing"]');
+    expect(hint?.textContent).toBe("No API key is saved. Enter one here if required after a backup restore.");
+    fill(dialog, /API key/, SECRET);
+    saveSpoolman(dialog);
+
+    await screen.findByText("Saved Spools.");
+    expect(within(row("Spools")).getByText("API key saved")).toBeTruthy();
+    expect(row("Spools").querySelector('[data-credential-status="missing"]')).toBeNull();
+    expect(within(region).queryByRole("note")).toBeNull();
+    expect(document.body.textContent).not.toContain(SECRET);
+  });
+
+  it("shows no missing-credential cue or notice when integrations have saved credentials", async () => {
+    const saved = [
+      view("m1", "moonraker", "Voron", { base_url: "http://192.168.1.5:7125/", has_api_key: true }),
+      view("p1", "prusalink", "MK4", { base_url: "http://192.168.1.6/", username: "maker", has_password: true }),
+      view("s1", "spoolman", "Spools", { base_url: "http://192.168.1.7:7912/", has_api_key: true }),
+      view("a1", "ai_assistant", "AI assistant", { has_api_key: true }),
+    ];
+    renderSettings(core({ list: () => json({ integrations: saved }) }).fetchMock);
+    const region = await section();
+    await within(region).findByText("Voron", { selector: "dt" });
+    expect(within(region).queryByRole("note")).toBeNull();
+    expect(region.querySelectorAll('[data-credential-status="missing"]')).toHaveLength(0);
+    expect(within(row("Voron")).getByText("API key saved")).toBeTruthy();
+    expect(within(row("MK4")).getByText("User maker, Password saved")).toBeTruthy();
   });
 });

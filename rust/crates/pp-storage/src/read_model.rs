@@ -13,6 +13,8 @@ pub mod history;
 #[cfg(feature = "desktop_rebuild")]
 mod json_body;
 #[cfg(feature = "desktop_rebuild")]
+pub mod metrics;
+#[cfg(feature = "desktop_rebuild")]
 pub mod planning;
 pub use context::{CapturedContext, PlateRef, RevisionRef, UnitHistory};
 #[cfg(feature = "desktop_rebuild")]
@@ -288,11 +290,11 @@ impl ReadClient {
             Some(id) => vec![plan_id(id).map_err(WriterFailure::Internal)?],
             None => Vec::new(),
         };
-        let (policy, repos) = (self.policy, &self.repos);
+        let (policy, repos, secret_store) = (self.policy, &self.repos, self.storage.secret_store());
         self.storage.read(name, cancelled, wait, |tx| {
             let installation = crate::write::authorize(tx, &credential, policy)?;
             let tenant = installation.id();
-            let batch = read_batch(tx, tenant, Target::Profiles(ids), repos)?;
+            let batch = read_batch(tx, secret_store, tenant, Target::Profiles(ids), repos)?;
             let plan = batch
                 .builds
                 .into_iter()
@@ -417,10 +419,14 @@ pub(crate) fn owned_build<'c>(
     Ok((tx, exists.then_some((tenant, build))))
 }
 
-pub(super) fn execute(connection: &mut Connection, command: Command) -> Result<Batch> {
+pub(super) fn execute(
+    connection: &mut Connection,
+    secret_store: &crate::secret_store::SecretStore,
+    command: Command,
+) -> Result<Batch> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
     let tenant = read_tenant(&tx, &command.credential, command.policy)?;
-    let batch = read_batch(&tx, &tenant, command.target, &command.repos)?;
+    let batch = read_batch(&tx, secret_store, &tenant, command.target, &command.repos)?;
     tx.commit()?;
     Ok(batch)
 }
@@ -429,10 +435,12 @@ pub(super) fn execute(connection: &mut Connection, command: Command) -> Result<B
 /// writer thread and [`ReadClient::read_plan`] on the read seam.
 fn read_batch(
     tx: &rusqlite::Transaction<'_>,
+    secret_store: &crate::secret_store::SecretStore,
     tenant: &str,
     target: Target,
     repos: &std::path::Path,
 ) -> Result<Batch> {
+    let _ = secret_store;
     #[cfg(feature = "desktop_rebuild")]
     let stock_profile = match target {
         Target::Stock(id) => Some(id),
@@ -489,7 +497,12 @@ fn read_batch(
                 .iter()
                 .any(|b| !matches!(b.accepted, AcceptedRead::Missing)) =>
         {
-            Some(stock::read_inputs(tx, tenant, id)?)
+            Some(stock::read_inputs_with_secrets(
+                tx,
+                secret_store,
+                tenant,
+                id,
+            )?)
         }
         _ => None,
     };

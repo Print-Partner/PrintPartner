@@ -29,6 +29,9 @@ pub mod prusalink;
 pub mod rebuild_fixture;
 pub mod restore_fixture;
 pub mod settings;
+pub mod state_graph;
+
+pub use state_graph::{StateGraph, StateGraphError};
 
 /// Keep the cookie pair from a response's `Set-Cookie` header for the next request.
 pub fn session_cookie(set_cookie: &str) -> String {
@@ -569,8 +572,9 @@ fn write_owner_directory(path: &Path, owner: &str) -> io::Result<()> {
     create_new(&path.join("owner.json"))?.write_all(owner.as_bytes())
 }
 
-/// Creates one directory with mode `0o700` whatever the umask.
-fn create_private_dir(path: &Path) -> io::Result<()> {
+/// Creates one directory with mode `0o700` whatever the umask. Does nothing
+/// to mode bits on Windows.
+pub fn create_private_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -579,6 +583,60 @@ fn create_private_dir(path: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
     fs::create_dir(path)?;
     pin_mode(path, 0o700)
+}
+
+/// Creates `path` and any missing parent directories, setting each newly
+/// created directory to mode `0o700` whatever the umask. Pre-existing ancestor
+/// directories are left untouched. Does nothing to mode bits on Windows.
+pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
+    if path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let mut built = PathBuf::new();
+    for component in path.components() {
+        built.push(component);
+        if matches!(
+            component,
+            std::path::Component::CurDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+        ) {
+            continue;
+        }
+        match fs::metadata(&built) {
+            Ok(meta) if meta.is_dir() => continue,
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "path component exists and is not a directory",
+                ));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        match create_private_dir(&built) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                if !fs::metadata(&built).is_ok_and(|meta| meta.is_dir()) {
+                    return Err(err);
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+/// Writes `bytes` to `path` with mode `0o600` whatever the umask. Does nothing
+/// to mode bits on Windows.
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    pin_mode(path, 0o600)?;
+    file.write_all(bytes)
 }
 
 fn create_new(path: &Path) -> io::Result<File> {

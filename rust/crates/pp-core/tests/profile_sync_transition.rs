@@ -1,4 +1,7 @@
 #![cfg(feature = "desktop_rebuild")]
+//! GRE-437: Rust-only profile sync. `/profile-library`, the tenant-scoped
+//! `/ws/profile-sync` stream, slicer-instance reconfiguration, and synced and
+//! starter profiles across a restart.
 
 #[path = "support/desktop_http.rs"]
 mod desktop_http;
@@ -11,7 +14,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -19,205 +22,168 @@ use tokio::{
     time::timeout,
 };
 
-const PROFILE: &str = "GRE-2037 synthetic Orca process";
+const PROFILE: &str = "GRE-437 synthetic Orca process";
 const STREAM: &str = "/ws/profile-sync";
 const LIBRARY: &str = "/profile-library";
 const WAIT: Duration = Duration::from_secs(20);
+const SETTLE: Duration = Duration::from_secs(5);
+const PROC: &str = ".config/OrcaSlicer/user/default/process";
+const FIL: &str = ".config/OrcaSlicer/user/default/filament";
 
 #[tokio::test]
-async fn profile_sync_stays_with_node_across_launcher_modes() {
-    let root = tempfile::tempdir().unwrap();
-    for (mode, gate) in [("node", "0"), ("rust", "1")] {
-        let sandbox = root.path().join(mode);
-        fs::create_dir(&sandbox).unwrap();
-        let child = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "profile_sync_in_child"])
-            .env("PP_PROFILE_SYNC_PROOF", &sandbox)
-            .env("PP_DESKTOP_REBUILD", gate)
-            .kill_on_drop(true)
-            .output();
-        let output = timeout(Duration::from_secs(180), child)
-            .await
-            .unwrap()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{mode}: {stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-}
-
-#[tokio::test]
-#[ignore = "run by the launcher profile-sync proof in each runtime mode"]
-async fn profile_sync_in_child() {
-    let fixture = Fixture::create(PathBuf::from(
-        std::env::var_os("PP_PROFILE_SYNC_PROOF").unwrap(),
-    ));
-    if fixture.root.ends_with("node") {
-        node_owns_stream_and_worker(&fixture).await;
-    } else {
-        rust_refuses_legacy_stream(&fixture).await;
-    }
-}
-
-async fn node_owns_stream_and_worker(fixture: &Fixture) {
-    let first = image("2.3.2.60", "0.24");
-    fixture.save(&first);
-    let (runtime, api) = start(&fixture.data, false).await;
-    let original = api.profile_for_version("2.3.2.60").await;
-    let mut socket = api.subscribe().await;
-
-    let changed = image("2.3.2.61", "0.28");
-    fixture.save(&changed);
-    assert_event(&mut socket, "2.3.2.61").await;
-    let updated = api.profile_for_version("2.3.2.61").await;
-    assert_eq!(updated["id"], original["id"]);
-    assert_eq!(updated["importedAt"], original["importedAt"]);
-    drop(socket);
-    stop(runtime).await;
-    fixture.assert_row(&updated, "0.28");
-
-    fixture.remove_input();
-    let (runtime, api) = start(&fixture.data, false).await;
-    assert_eq!(api.profile_for_version("2.3.2.61").await, updated);
-    let mut socket = api.subscribe().await;
-    let after_restart = image("2.3.2.62", "0.32");
-    fixture.save(&after_restart);
-    assert_event(&mut socket, "2.3.2.62").await;
-    let refreshed = api.profile_for_version("2.3.2.62").await;
-    assert_eq!(refreshed["id"], original["id"]);
-    assert_eq!(refreshed["importedAt"], original["importedAt"]);
-    drop(socket);
-    stop(runtime).await;
-    fixture.assert_row(&refreshed, "0.32");
-    fixture.assert_source_and_ownership(&after_restart);
-}
-
-async fn rust_refuses_legacy_stream(fixture: &Fixture) {
-    let input = image("2.3.2.60", "0.24");
-    fixture.save(&input);
-    for auth in ["/auth/register", "/auth/login"] {
-        let (runtime, mut api) = start(&fixture.data, true).await;
-        api.sign_in(auth).await;
-        let (status, _) = api.upgrade().await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(api.get(LIBRARY).await.status(), StatusCode::NOT_FOUND);
-        stop(runtime).await;
-        fixture.assert_no_profile();
-        fixture.assert_source_and_ownership(&input);
-    }
-}
-
-struct Fixture {
-    root: PathBuf,
-    data: PathBuf,
-    profile: PathBuf,
-}
-
-impl Fixture {
-    fn create(root: PathBuf) -> Self {
-        let data = pp_storage::lease::prepare_directory(&root.join("data")).unwrap();
-        let orca = root.join("synthetic-orca");
-        let config = orca.join(".config/OrcaSlicer/user/default");
-        for kind in ["machine", "process", "filament"] {
-            fs::create_dir_all(config.join(kind)).unwrap();
-        }
-        let settings = json!({
-            "version": 1,
-            "settings": {
-                "slicer_orca_dir": orca,
-                "slicer_prusa_dir": root.join("no-prusa"),
-                "slicer_bambu_dir": root.join("no-bambu"),
-            },
-        });
-        fs::write(data.join("desktop-settings.json"), settings.to_string()).unwrap();
-        Self {
-            root,
-            data,
-            profile: config.join("process/synthetic.json"),
-        }
-    }
-
-    fn save(&self, input: &Value) {
-        fs::write(&self.profile, input.to_string()).unwrap();
-    }
-
-    fn remove_input(&self) {
-        fs::remove_file(&self.profile).unwrap();
-    }
-
-    fn assert_source_and_ownership(&self, expected: &Value) {
-        let actual: Value = serde_json::from_slice(&fs::read(&self.profile).unwrap()).unwrap();
-        assert_eq!(actual, *expected);
-        assert!(
-            !self
-                .data
-                .join(pp_gateway::ownership::cutover::CUTOVER_FILE)
-                .exists()
-        );
-    }
-
-    fn database(&self) -> rusqlite::Connection {
-        rusqlite::Connection::open_with_flags(
-            self.data.join("print-partner.db"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
+async fn profile_sync_transition_serves_rust_profile_sync() {
+    let root = pp_testkit::private_temp_dir(None).unwrap();
+    let sandbox = root.path().join("rust");
+    pp_testkit::create_private_dir(&sandbox).unwrap();
+    let child = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "profile_sync_transition_in_child"])
+        .env("PP_PROFILE_SYNC_PROOF", &sandbox)
+        .env("PP_DESKTOP_REBUILD", "1")
+        .kill_on_drop(true)
+        .output();
+    let output = timeout(Duration::from_secs(180), child)
+        .await
         .unwrap()
-    }
-
-    fn assert_row(&self, profile: &Value, layer_height: &str) {
-        let db = self.database();
-        let mut query = db.prepare(
-            "SELECT id, source_path, resolved_flat_config FROM process_profiles WHERE name = ?1",
-        ).unwrap();
-        let mut rows = query.query([PROFILE]).unwrap();
-        let row = rows.next().unwrap().unwrap();
-        assert_eq!(
-            row.get::<_, i64>(0).unwrap(),
-            profile["id"].as_i64().unwrap()
-        );
-        assert_eq!(Path::new(&row.get::<_, String>(1).unwrap()), self.profile);
-        let flat: Value = serde_json::from_str(&row.get::<_, String>(2).unwrap()).unwrap();
-        assert_eq!(flat["layer_height"], layer_height);
-        assert!(
-            rows.next().unwrap().is_none(),
-            "profile sync wrote a duplicate"
-        );
-    }
-
-    fn assert_no_profile(&self) {
-        let count: i64 = self
-            .database()
-            .query_row(
-                "SELECT count(*) FROM process_profiles WHERE name = ?1",
-                [PROFILE],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 0);
-    }
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
-fn image(version: &str, layer_height: &str) -> Value {
-    json!({
-        "from": "User",
-        "name": PROFILE,
-        "print_settings_id": PROFILE,
-        "version": version,
-        "layer_height": layer_height,
+#[tokio::test]
+#[ignore = "run by profile_sync_transition_serves_rust_profile_sync in Rust-only mode"]
+async fn profile_sync_transition_in_child() {
+    assert_eq!(std::env::var("PP_DESKTOP_REBUILD").as_deref(), Ok("1"));
+    let root = PathBuf::from(std::env::var_os("PP_PROFILE_SYNC_PROOF").unwrap());
+    let data = pp_storage::lease::prepare_directory(&root.join("data")).unwrap();
+    let (orca, instance) = (root.join("orca"), root.join("instance"));
+    let settings = json!({"version": 1, "settings": {"slicer_orca_dir": orca}});
+    fs::write(data.join("desktop-settings.json"), settings.to_string()).unwrap();
+    save(&orca, PROC, PROFILE, "2.3.2.60");
+
+    // First run: refusals, library shape, live events and reconnect.
+    let (runtime, mut api) = start(&data).await;
+    assert_eq!(api.get(LIBRARY).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        api.upgrade(&api.origin.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    api.sign_in("/auth/register").await;
+    assert_eq!(
+        api.upgrade("http://evil.example").await.0,
+        StatusCode::FORBIDDEN
+    );
+    let synced = api.entry(PROFILE).await;
+    let mut keys: Vec<_> = synced.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    let shape =
+        "id importedAt kind lastSyncedAt materialType name slicerFormat syncedFromSlicerVersion";
+    assert_eq!(keys.join(" "), shape);
+    assert_eq!(synced["kind"], "process");
+    assert_eq!(synced["slicerFormat"], "orca");
+    assert_eq!(synced["materialType"], Value::Null);
+    assert_eq!(synced["syncedFromSlicerVersion"], "2.3.2.60");
+    assert!(synced["lastSyncedAt"].as_str().unwrap().ends_with('Z'));
+
+    let (status, mut socket) = api.upgrade(&api.origin.clone()).await;
+    assert_eq!(status, StatusCode::SWITCHING_PROTOCOLS);
+    save(&orca, PROC, PROFILE, "2.4.0.1");
+    let event = next_text(&mut socket).await;
+    assert_eq!(
+        event,
+        json!({"kind": "process", "slicer": "orca", "name": PROFILE, "version": "2.4.0.1"})
+    );
+    drop(socket);
+    let (_, mut socket) = api.upgrade(&api.origin.clone()).await;
+    save(&orca, PROC, PROFILE, "2.4.0.2");
+    assert_eq!(next_text(&mut socket).await["version"], "2.4.0.2");
+
+    // A slicer instance replaces the fallback root within the settle budget.
+    save(&instance, PROC, "Instance process", "1.0");
+    let started = Instant::now();
+    write_db(
+        &data,
+        "INSERT INTO slicer_instances (id, name, kind, dialect, watch_path, created_at, updated_at) VALUES ('i1', 'Orca', 'orca', 'orca_json', ?1, 'now', 'now')",
+        &instance,
+    );
+    assert_eq!(next_text(&mut socket).await["name"], "Instance process");
+    assert!(started.elapsed() <= SETTLE, "{:?}", started.elapsed());
+    api.entry("Instance process").await;
+    let synced_id = api.entry(PROFILE).await["id"].clone();
+    stop(runtime).await;
+
+    // Second run: a starter keeps its row; synced rows keep their ids.
+    write_db(
+        &data,
+        "INSERT INTO filament_profiles (name, material_type, nozzle_temp_c, imported_at) VALUES ('Starter PLA', 'PLA', 205, ?1)",
+        Path::new("2026-01-01T00:00:00.000Z"),
+    );
+    let clash = save(&instance, FIL, "Starter PLA", "9.9");
+    let clash_bytes = fs::read(&clash).unwrap();
+    save(&instance, FIL, "Fresh PLA", "9.9");
+    let (runtime, mut api) = start(&data).await;
+    api.sign_in("/auth/login").await;
+    api.entry("Fresh PLA").await;
+    let starter = api.entry("Starter PLA").await;
+    assert_eq!(starter["lastSyncedAt"], Value::Null);
+    assert_eq!(starter["importedAt"], "2026-01-01T00:00:00.000Z");
+    assert_eq!(api.entry(PROFILE).await["id"], synced_id);
+    stop(runtime).await;
+    assert_eq!(
+        fs::read(&clash).unwrap(),
+        clash_bytes,
+        "sync never writes slicer files"
+    );
+}
+
+fn save(base: &Path, kind: &str, name: &str, version: &str) -> PathBuf {
+    let path = base.join(kind).join(format!("{name}.json"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let body = json!({"from": "User", "name": name, "version": version, "layer_height": "0.2"});
+    fs::write(&path, body.to_string()).unwrap();
+    path
+}
+
+fn write_db(data: &Path, sql: &str, value: &Path) {
+    let db = rusqlite::Connection::open(data.join("print-partner.db")).unwrap();
+    db.busy_timeout(WAIT).unwrap();
+    db.execute(sql, [value.to_string_lossy()]).unwrap();
+}
+
+/// The next text frame's JSON, skipping pings; panics after [`SETTLE`].
+async fn next_text(socket: &mut TcpStream) -> Value {
+    timeout(SETTLE, async {
+        loop {
+            let head = [
+                socket.read_u8().await.unwrap(),
+                socket.read_u8().await.unwrap(),
+            ];
+            let len = match head[1] & 0x7f {
+                126 => usize::from(socket.read_u16().await.unwrap()),
+                127 => usize::try_from(socket.read_u64().await.unwrap()).unwrap(),
+                n => usize::from(n),
+            };
+            let mut payload = vec![0; len];
+            socket.read_exact(&mut payload).await.unwrap();
+            match head[0] & 0x0f {
+                1 => return serde_json::from_slice(&payload).unwrap(),
+                8 => panic!("socket closed: {payload:?}"),
+                _ => {}
+            }
+        }
     })
+    .await
+    .expect("no profile-sync frame within the settle budget")
 }
 
-async fn start(data: &Path, rust_only: bool) -> (CoreRuntime, Api) {
+async fn start(data: &Path) -> (CoreRuntime, Api) {
     let mut input = release::launch(data.to_owned());
-    if rust_only {
-        input.bundle.node = data.join("not-a-node-executable");
-    }
+    input.bundle.node = data.join("not-a-node-executable");
     let mut runtime = CoreRuntime::start_for_launcher(input).await.unwrap();
-    assert_eq!(runtime.rust_only(), rust_only);
-    assert_eq!(runtime.handle().compat_status().is_none(), rust_only);
+    assert!(runtime.rust_only());
     let (client, cookie) = desktop_http::connect(&mut runtime, WAIT).await;
     let origin = runtime.origin().to_owned();
     let api = Api {
@@ -263,46 +229,33 @@ impl Api {
             .unwrap()
     }
 
-    async fn profile_for_version(&self, version: &str) -> Value {
-        timeout(WAIT, async {
-            loop {
-                let response = self.get(LIBRARY).await;
-                assert_eq!(response.status(), StatusCode::OK);
-                let library: Value = response.json().await.unwrap();
-                let mut matching = library["profiles"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|row| row["name"] == PROFILE);
-                if let Some(row) = matching.next() {
-                    assert!(matching.next().is_none());
-                    assert_eq!(row["kind"], "process");
-                    assert_eq!(row["slicerFormat"], "orca");
-                    assert!(row["lastSyncedAt"].is_string());
-                    if row["syncedFromSlicerVersion"] == version {
-                        return row.clone();
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+    /// The library entry named `name`, waiting up to [`SETTLE`] for it.
+    async fn entry(&self, name: &str) -> Value {
+        let start = Instant::now();
+        loop {
+            let response = self.get(LIBRARY).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: Value = response.json().await.unwrap();
+            let found = body["profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["name"] == name);
+            if let Some(found) = found {
+                return found.clone();
             }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("profile library never showed version {version}"))
+            assert!(start.elapsed() < SETTLE, "{name} missing: {body}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
-    async fn subscribe(&self) -> TcpStream {
-        let (status, socket) = self.upgrade().await;
-        assert_eq!(status, StatusCode::SWITCHING_PROTOCOLS);
-        socket
-    }
-
-    async fn upgrade(&self) -> (StatusCode, TcpStream) {
+    async fn upgrade(&self, origin: &str) -> (StatusCode, TcpStream) {
         let host = self.origin.strip_prefix("http://").unwrap();
         timeout(WAIT, async {
             let mut socket = TcpStream::connect(host).await.unwrap();
             let request = format!(
-                "GET {STREAM} HTTP/1.1\r\nHost: {host}\r\nOrigin: {}\r\nCookie: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
-                self.origin, self.cookie
+                "GET {STREAM} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nCookie: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+                self.cookie
             );
             socket.write_all(request.as_bytes()).await.unwrap();
             let mut headers = Vec::new();
@@ -315,30 +268,4 @@ impl Api {
             (StatusCode::from_bytes(code.as_bytes()).unwrap(), socket)
         }).await.expect("profile-sync upgrade timed out")
     }
-}
-
-async fn assert_event(socket: &mut TcpStream, version: &str) {
-    let event: Value = timeout(WAIT, async {
-        assert_eq!(
-            socket.read_u8().await.unwrap(),
-            0x81,
-            "expected a complete text frame"
-        );
-        let size = socket.read_u8().await.unwrap();
-        assert!(size <= 125, "expected a short unmasked profile event");
-        let mut payload = vec![0; usize::from(size)];
-        socket.read_exact(&mut payload).await.unwrap();
-        serde_json::from_slice(&payload).unwrap()
-    })
-    .await
-    .expect("profile-sync event timed out");
-    assert_eq!(
-        event,
-        json!({
-            "kind": "process",
-            "slicer": "orca",
-            "name": PROFILE,
-            "version": version,
-        })
-    );
 }

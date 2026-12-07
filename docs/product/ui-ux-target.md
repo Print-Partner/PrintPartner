@@ -44,7 +44,7 @@ Six destinations in a left rail, plus a command palette.
 
 The pulse line (printer counts by state) is on every screen. `Cmd/Ctrl+K` opens the palette; `?` opens Help, which explains how Plan changes save and lists the shortcuts.
 
-A Build workspace has tabs: **Overview, Sources, Plan, Production, Checkoff, History**. The Machine tab is parked with STEP conversion and is not part of this delivery.
+A Build workspace has tabs: **Overview, Sources, Plan, Production, Checkoff, Machine, History**. The Machine tab (`GRE-1967`) is a Build-local read-only explorer over attached Sources' Rust-converted STEP part trees paired with authoritative Build progress; it introduces no second Plan or machine lifecycle.
 
 Domain words come from [GLOSSARY.md](../../GLOSSARY.md). Build is the container; Plan is the requirements at one accepted revision.
 
@@ -139,7 +139,7 @@ Do not edit, comment on, change the status, labels, relations, assignee or miles
 
 Track missing contract work separately: task feed, batch Checkoff, match suggestions, Build history, Accept preview, restore-as-draft, domain event stream, and health module flags. Use GRE-1014 for `/ws/printers` only if its existing contract fully covers the target. Do not create a duplicate contract ticket.
 
-Machine and STEP conversion are parked. GRE-1007 stays untouched and outside this build order until Chad approves its re-entry.
+STEP part trees (`GRE-1007` / `GRE-1965`) and the read-only Build-local Machine tab (`GRE-1967`) re-entered with Chad's approval. 3D B-rep geometry tessellation (`GRE-1784`) and any duplicate machine lifecycle remain out of scope.
 
 ### A live contradiction to fix
 

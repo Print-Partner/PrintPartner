@@ -209,7 +209,6 @@ impl Launcher {
             .await
             .expect("Rust launcher did not start");
         assert!(runtime.rust_only(), "the proof requires the Rust owner");
-        assert!(runtime.handle().compat_status().is_none());
         let origin = runtime.origin().to_owned();
         let bootstrap = loopback_client()
             .build()
@@ -294,7 +293,16 @@ impl Launcher {
         let single = json!({"link_id": "link-verify", "decisions": [confirm(1, 1)]});
         for prefix in ["", "/api/v1", "/api/v2"] {
             let path = format!("{prefix}/printer-checkoff/verify");
-            self.unmounted(&path, single.clone()).await;
+            let (status, reply) = self.call(Method::POST, &path, Some(single.clone())).await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{path}: expected mounted route validation on confirmed unit, got {status}: {reply}"
+            );
+            assert_eq!(
+                reply["detail"],
+                "All decisions must target pending units on this link"
+            );
         }
         self.unmounted(&format!("/api/v1{BATCH}"), burst("transition-legacy"))
             .await;

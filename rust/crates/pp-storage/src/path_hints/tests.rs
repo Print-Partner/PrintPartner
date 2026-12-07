@@ -162,7 +162,7 @@ fn schema_55_migration_rollback_and_side_schema_validation() {
         )
     };
     exec(
-        "DROP TABLE path_hints; UPDATE app_settings SET value='54' WHERE tenant_id='default' AND key='schema_version';
+        "DROP TABLE pairing_attempts; DROP TABLE pairing_codes; DROP TABLE path_hints; ALTER TABLE build_experiments DROP COLUMN promoted_at; UPDATE app_settings SET value='54' WHERE tenant_id='default' AND key='schema_version';
          CREATE TRIGGER reject_schema55 BEFORE UPDATE OF value ON app_settings WHEN NEW.tenant_id='default' AND NEW.key='schema_version' AND NEW.value='55'
          BEGIN SELECT RAISE(ABORT, 'schema55 stamp rejected'); END;",
     );
@@ -292,4 +292,11 @@ fn source_reads_and_observation_prefer_sqlite_over_disk_yaml_and_fall_back_to_sh
             && !names.contains(&"disk_only".to_owned())
             && !names.contains(&"controller".to_owned())
     );
+}
+
+#[test]
+fn shipped_default_validates_non_empty_rules() {
+    let hints = PathHints::shipped_default();
+    hints.validate().unwrap();
+    assert!(!hints.rules.is_empty());
 }

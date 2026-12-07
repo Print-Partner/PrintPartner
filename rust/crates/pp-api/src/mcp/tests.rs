@@ -34,6 +34,8 @@ mod planning_reads;
 mod print_stats;
 #[path = "tests/progress_reads.rs"]
 mod progress_reads;
+#[path = "tests/proposal_validation.rs"]
+mod proposal_validation;
 #[path = "tests/reads.rs"]
 mod reads;
 #[path = "tests/rebuild_plan.rs"]
@@ -54,6 +56,8 @@ mod source_mutations;
 mod source_roles;
 #[path = "tests/source_uploads.rs"]
 mod source_uploads;
+#[path = "tests/ticket_t_15_guards.rs"]
+mod ticket_t_15_guards;
 #[path = "tests/web_discovery.rs"]
 mod web_reads;
 #[path = "tests/workspace_tools.rs"]

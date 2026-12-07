@@ -21,7 +21,7 @@ mod send_authority;
 
 #[tokio::test]
 async fn ticket_t_28_recovery_printer_queue_uses_one_rust_owner() {
-    let data = tempfile::tempdir().unwrap();
+    let data = pp_testkit::private_temp_dir(None).unwrap();
     run_in_child("send_queue::transition::boundary_in_child", data.path()).await;
 }
 
@@ -151,7 +151,6 @@ async fn queue_runtime(data: &Path, server: bool) -> (CoreRuntime, String) {
     };
     let mut runtime = startup.unwrap();
     assert!(runtime.rust_only());
-    assert!(runtime.handle().compat_status().is_none());
     let desktop = desktop_cookie(&mut runtime).await;
     (runtime, desktop)
 }

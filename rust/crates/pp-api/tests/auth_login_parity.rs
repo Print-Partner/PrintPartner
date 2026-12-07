@@ -138,7 +138,7 @@ async fn run_case(case: &Case, account: &Value) -> PublicResponse {
     let router = auth_router(
         AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false).unwrap(),
         auth,
-        ProviderClient::new(None, None).unwrap(),
+        ProviderClient::disabled(),
         ResetMailer::disabled(),
     );
     let (shutdown, receive) = tokio::sync::oneshot::channel();

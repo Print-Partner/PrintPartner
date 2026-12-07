@@ -8,10 +8,7 @@ use pp_storage::lease::StorageLease;
 const REFUSAL: &str = "Data directory already owned; stop the other Print Partner process before starting another instance";
 
 fn data_dir() -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix("pp-t30-")
-        .tempdir()
-        .unwrap()
+    pp_testkit::private_temp_dir(None).unwrap()
 }
 
 fn refused(result: anyhow::Result<StorageLease>) -> bool {

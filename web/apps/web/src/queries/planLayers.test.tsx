@@ -45,7 +45,9 @@ describe("Plan layer queries", () => {
       wrapper: wrapper(queryClient),
     });
 
-    await act(() => result.current.mutateAsync(11));
+    await act(() =>
+      result.current.mutateAsync({ sourceId: 11, expectedBaseProjectId: 10 }),
+    );
 
     expect(setProfileBaseLayer).toHaveBeenCalledWith(1, 11, 10);
     expect(queryClient.getQueryData(queryKeys.planLayers(1))).toEqual([baseLayer(11)]);
@@ -68,7 +70,7 @@ describe("Plan layer queries", () => {
     expect(queryClient.getQueryState(queryKeys.planLayers(2))?.isInvalidated).toBe(false);
   });
 
-  it("serializes writes for the same Plan so an older response cannot win", async () => {
+  it("serializes writes for the same Plan and keeps the captured base expectation so a stale queued write fails", async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -82,7 +84,7 @@ describe("Plan layer queries", () => {
             resolveFirst = resolve;
           }),
       )
-      .mockResolvedValueOnce([baseLayer(12)]);
+      .mockRejectedValueOnce(new Error("base_changed"));
     const { result } = renderHook(
       () => ({
         first: useSetPlanBaseLayerMutation(1),
@@ -94,8 +96,14 @@ describe("Plan layer queries", () => {
     let firstWrite: Promise<ProfileLayer[]>;
     let secondWrite: Promise<ProfileLayer[]>;
     act(() => {
-      firstWrite = result.current.first.mutateAsync(11);
-      secondWrite = result.current.second.mutateAsync(12);
+      firstWrite = result.current.first.mutateAsync({
+        sourceId: 11,
+        expectedBaseProjectId: null,
+      });
+      secondWrite = result.current.second.mutateAsync({
+        sourceId: 12,
+        expectedBaseProjectId: null,
+      });
     });
 
     await waitFor(() => expect(resolveFirst).toBeDefined());
@@ -103,12 +111,12 @@ describe("Plan layer queries", () => {
     resolveFirst?.([baseLayer(11)]);
     await act(async () => {
       await firstWrite;
-      await secondWrite;
+      await expect(secondWrite).rejects.toThrow("base_changed");
     });
 
     expect(callsBeforeFirstResolved).toBe(1);
-    expect(setProfileBaseLayer).toHaveBeenNthCalledWith(1, 1, 11, undefined);
-    expect(setProfileBaseLayer).toHaveBeenNthCalledWith(2, 1, 12, 11);
-    expect(queryClient.getQueryData(queryKeys.planLayers(1))).toEqual([baseLayer(12)]);
+    expect(setProfileBaseLayer).toHaveBeenNthCalledWith(1, 1, 11, null);
+    expect(setProfileBaseLayer).toHaveBeenNthCalledWith(2, 1, 12, null);
+    expect(queryClient.getQueryData(queryKeys.planLayers(1))).toEqual([baseLayer(11)]);
   });
 });

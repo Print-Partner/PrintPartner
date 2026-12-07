@@ -529,3 +529,81 @@ async fn set_base_guards_against_concurrent_base_changes() {
     );
     assert_eq!((base_id(), tag_of(103)), (lose_id, None));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn apply_stack_preset_guards_against_base_change_before_confirm() {
+    let (s, h) = setup_server().await;
+    let k = "expected_base_project_id";
+    let before = db_state(&s);
+
+    // Explicit stale expected_base_project_id fails at propose with zero staged actions.
+    let (bad, err) = json_call(
+        &s,
+        &h,
+        "apply_stack_preset",
+        json!({"plan_id": 3, "preset_id": "synced-preset", k: 101}),
+    )
+    .await;
+    assert!(err && bad["code"] == "base_changed", "{bad}");
+    assert!(pending(&s, &h).await.is_empty());
+    assert_eq!(db_state(&s), before);
+
+    // Standalone proposal on bare Build 3 captures expected_base_project_id: null.
+    let (prop, preset_id) = propose_ok(
+        &s,
+        &h,
+        "apply_stack_preset",
+        json!({"plan_id": 3, "preset_id": "upgrade"}),
+    )
+    .await;
+    assert_eq!(prop["action"]["params"][k], Value::Null);
+
+    // Another write sets Build 3's base before the preset proposal is confirmed.
+    let (_, base_action_id) = propose_ok(
+        &s,
+        &h,
+        "set_base",
+        json!({"plan_id": 3, "source_name": "Synced-Base", "tag": "v3.0"}),
+    )
+    .await;
+    let (base_ok, base_err) = confirm(&s, &h, &base_action_id).await;
+    assert!(!base_err && base_ok["ok"] == true, "{base_ok}");
+    let after_base = db_state(&s);
+
+    // Confirming the stale standalone preset must fail with base_changed and write nothing.
+    let (stale, stale_err) = confirm(&s, &h, &preset_id).await;
+    assert!(
+        stale_err && stale["ok"] == false && stale["code"] == "base_changed",
+        "{stale}"
+    );
+    assert_eq!(db_state(&s), after_base);
+
+    // Standalone proposal on Build 3 with base 104 captures expected_base_project_id: 104.
+    let (prop2, preset_id2) = propose_ok(
+        &s,
+        &h,
+        "apply_stack_preset",
+        json!({"plan_id": 3, "preset_id": "synced-preset"}),
+    )
+    .await;
+    assert_eq!(prop2["action"]["params"][k], 104);
+
+    // Changing Build 3's base from 104 to 101 before confirming rejects the preset cleanly.
+    let (_, move_id) = propose_ok(
+        &s,
+        &h,
+        "set_base",
+        json!({"plan_id": 3, "source_name": "PresetBase", "tag": "v1.0"}),
+    )
+    .await;
+    let (move_ok, move_err) = confirm(&s, &h, &move_id).await;
+    assert!(!move_err && move_ok["ok"] == true, "{move_ok}");
+    let after_move = db_state(&s);
+
+    let (stale2, stale_err2) = confirm(&s, &h, &preset_id2).await;
+    assert!(
+        stale_err2 && stale2["ok"] == false && stale2["code"] == "base_changed",
+        "{stale2}"
+    );
+    assert_eq!(db_state(&s), after_move);
+}

@@ -60,17 +60,17 @@ export function usePlanLayersQuery(profileId: number | null, enabled = true) {
   });
 }
 
+export interface SetPlanBaseLayerInput {
+  sourceId: number;
+  expectedBaseProjectId: number | null;
+}
+
 export function useSetPlanBaseLayerMutation(profileId: number) {
   const queryClient = useQueryClient();
   return useMutation({
     scope: planLayerMutationScope(profileId),
-    mutationFn: (sourceId: number) => {
-      const cached = queryClient.getQueryData<ProfileLayer[]>(queryKeys.planLayers(profileId));
-      const expected = cached
-        ? (cached.find((l) => l.layer_type === "base")?.project_id ?? null)
-        : undefined;
-      return setProfileBaseLayer(profileId, sourceId, expected);
-    },
+    mutationFn: ({ sourceId, expectedBaseProjectId }: SetPlanBaseLayerInput) =>
+      setProfileBaseLayer(profileId, sourceId, expectedBaseProjectId),
     onSuccess: (layers) => publishPlanLayers(queryClient, profileId, layers),
   });
 }

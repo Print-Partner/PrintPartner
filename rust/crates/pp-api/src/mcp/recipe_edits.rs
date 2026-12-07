@@ -73,13 +73,16 @@ pub(super) fn describe(catalog: &mut Value) {
     let Some(tools) = catalog["tools"].as_array_mut() else {
         return;
     };
-    if let Some(tool) = tools.iter_mut().find(|t| t["name"] == "set_base") {
-        tool["inputSchema"]["properties"]["expected_base_project_id"] = json!({
-            "type": ["integer", "null"],
-            "minimum": 1,
-            "maximum": 9_007_199_254_740_991u64,
-            "description": "Optional base Source id expected by caller (null for none); defaults to current base when proposed."
-        });
+    let expected = json!({
+        "type": ["integer", "null"],
+        "minimum": 1,
+        "maximum": 9_007_199_254_740_991u64,
+        "description": "Optional base Source id expected by caller (null for none); defaults to current base when proposed."
+    });
+    for name in ["set_base", "apply_stack_preset"] {
+        if let Some(tool) = tools.iter_mut().find(|t| t["name"] == name) {
+            tool["inputSchema"]["properties"]["expected_base_project_id"] = expected.clone();
+        }
     }
 }
 
@@ -517,9 +520,10 @@ impl ProductMcp {
             Ok(None) => return err_code(Code::InvalidInput, "plan_id and preset_id required"),
             Err(m) => return err_code(Code::InvalidInput, m),
         };
-        if let Err(err) = self.ensure_plan_owned(&presented, plan).await {
-            return err;
-        }
+        let expected_base = match self.resolve_expected_base(args, &presented, plan).await {
+            Ok(v) => v,
+            Err(err) => return err,
+        };
         let builds = self.reads.builds.clone();
         let Ok(docs) = tokio::task::spawn_blocking(move || builds.mcp_addon_documents()).await
         else {
@@ -565,7 +569,13 @@ impl ProductMcp {
             .filter(|s| !s.is_empty())
             .collect();
         let check = conflicts_for_stack(&layers, &docs);
-        let mut params = Map::from_iter([("preset_id".into(), json!(resolved))]);
+        let mut params = Map::from_iter([
+            ("preset_id".into(), json!(resolved)),
+            (
+                "expected_base_project_id".into(),
+                json!(expected_base.map(PositiveId::get)),
+            ),
+        ]);
         if let Some(tag) = &base_ref.tag {
             params.insert("base_tag".into(), json!(tag));
         } else if let Some(branch) = &base_ref.branch {
@@ -625,13 +635,14 @@ impl ProductMcp {
             return confirm_err(Code::InvalidInput, "preset_id is required");
         };
         let mut req = ApplyStackPresetRequest::new(build, preset_id);
-        if let Some(raw) = action.params.get("expected_base_project_id") {
-            let expected = match parse_expected_base(Some(raw)) {
-                Ok(v) => v,
-                Err(msg) => return confirm_err(Code::InvalidInput, msg),
-            };
-            req.expected_base = Some(expected);
-        }
+        let Some(raw) = action.params.get("expected_base_project_id") else {
+            return confirm_err(Code::InvalidInput, "expected_base_project_id is required");
+        };
+        let expected = match parse_expected_base(Some(raw)) {
+            Ok(v) => v,
+            Err(msg) => return confirm_err(Code::InvalidInput, msg),
+        };
+        req.expected_base = Some(expected);
         req.suggested_excludes = action
             .params
             .get("suggested_excludes")
@@ -704,6 +715,26 @@ impl ProductMcp {
         }
     }
 
+    async fn resolve_expected_base(
+        &self,
+        args: &Value,
+        presented: &PresentedCredential,
+        plan: PositiveId,
+    ) -> Result<Option<PositiveId>, ToolResult> {
+        let current_base = self.plan_base(presented, plan).await?;
+        match args.get("expected_base_project_id") {
+            Some(raw) => match parse_expected_base(Some(raw)) {
+                Ok(v) if v == current_base => Ok(v),
+                Ok(_) => Err(err_code(
+                    Code::BaseChanged,
+                    "The Build's base Source does not match expected_base_project_id. Reload the Build and try again.",
+                )),
+                Err(m) => Err(err_code(Code::InvalidInput, m)),
+            },
+            None => Ok(current_base),
+        }
+    }
+
     async fn propose_set_base(
         &self,
         args: &Value,
@@ -728,22 +759,9 @@ impl ProductMcp {
             Ok(v) => v,
             Err(m) => return err_code(Code::InvalidInput, m),
         };
-        let current_base = match self.plan_base(&presented, plan).await {
+        let expected_base = match self.resolve_expected_base(args, &presented, plan).await {
             Ok(v) => v,
             Err(e) => return e,
-        };
-        let expected_base = match args.get("expected_base_project_id") {
-            Some(raw) => match parse_expected_base(Some(raw)) {
-                Ok(v) if v == current_base => v,
-                Ok(_) => {
-                    return err_code(
-                        Code::BaseChanged,
-                        "The Build's base Source does not match expected_base_project_id. Reload the Build and try again.",
-                    );
-                }
-                Err(m) => return err_code(Code::InvalidInput, m),
-            },
-            None => current_base,
         };
         let sources = match self.read_sources(&presented).await {
             Ok((_, s)) => s,

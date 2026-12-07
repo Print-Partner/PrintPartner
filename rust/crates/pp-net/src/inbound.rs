@@ -61,8 +61,11 @@ fn parsed_host_tuple(
     ensure!(!raw.contains('@'), "Invalid Host");
     let raw_host = auth.host();
     if let Ok(ip) = raw_host.trim_matches(['[', ']']).parse::<IpAddr>() {
-        let ip = ip.to_canonical();
-        ensure!(!ip.is_unspecified() && !ip.is_multicast(), "Invalid Host");
+        let check = ip.to_canonical();
+        ensure!(
+            !check.is_unspecified() && !check.is_multicast(),
+            "Invalid Host"
+        );
         ensure!(
             raw == raw_host || raw.parse::<std::net::SocketAddr>().is_ok(),
             "Invalid port"

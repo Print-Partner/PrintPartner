@@ -48,8 +48,7 @@ link, then chooses a printer and presses **Send** in Bambu Connect. Staging
 does not change Checkoff or contact a printer. A repeat of the same Build,
 file type and bytes reuses the staged file. A later handoff removes Rust's
 staged files unused for 24 hours and refuses a new file if 16 are still
-retained. The Rust route does not stage for Docker or LAN clients. The
-replacement Production screen does not expose this route yet.
+retained. The Rust route does not stage for Docker or LAN clients. `BuildProduction.tsx` exposes `BambuConnectHandoff.tsx` in desktop mode; Docker/browser fallback and Checkoff fields remain outside current desktop handoff.
 
 The Rust launcher proof (GRE-2018) stages a synthetic file through
 `POST /api/v2/plans/{id}/bambu-connect-handoff`. It checks that the returned

@@ -104,48 +104,41 @@ for (const [name, dependencyPaths] of [...directDependencies].sort(([left], [rig
 }
 
 const noticesPath = join(repoRoot, "THIRD_PARTY_NOTICES.md");
-const notices = await readFile(noticesPath, "utf8");
-const tableStart = notices.indexOf("| Package | Version | License | URL |");
-const tableEnd = notices.indexOf("\n\nVersions reflect", tableStart);
-
-if (tableStart === -1 || tableEnd === -1) {
-  throw new Error("Could not find the dependency table in THIRD_PARTY_NOTICES.md");
+const label = "THIRD_PARTY_NOTICES.md";
+let notices = null;
+try {
+  notices = await readFile(noticesPath, "utf8");
+} catch (error) {
+  if (!checkOnly || error?.code !== "ENOENT") throw error;
 }
 
-const table = [
-  "| Package | Version | License | URL |",
-  "|---------|---------|---------|-----|",
-  ...rows,
-].join("\n");
-const updated = `${notices.slice(0, tableStart)}${table}${notices.slice(tableEnd)}`;
-const targets = [
-  noticesPath,
-  join(repoRoot, "web/apps/server/src/data/legal/THIRD_PARTY_NOTICES.md"),
-];
-const labels = targets.map((target) => target.slice(repoRoot.length + 1));
-
-if (checkOnly) {
-  const problems = [];
-  for (let index = 0; index < targets.length; index += 1) {
-    const label = labels[index];
-    const target = targets[index];
-    try {
-      const actual = await readFile(target, "utf8");
-      if (actual !== updated) problems.push(`${label} differs`);
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
-      problems.push(`${label} is missing`);
-    }
-  }
-  if (problems.length > 0) {
-    process.stderr.write(`Dependency notices check failed: ${problems.join("; ")}\n`);
-    process.exitCode = 1;
-  } else {
-    process.stdout.write(`Dependency notices match ${labels.join(" and ")}\n`);
-  }
+if (notices === null) {
+  process.stderr.write(`Dependency notices check failed: ${label} is missing\n`);
+  process.exitCode = 1;
 } else {
-  for (const target of targets) {
-    await writeFile(target, updated);
+  const tableStart = notices.indexOf("| Package | Version | License | URL |");
+  const tableEnd = notices.indexOf("\n\nVersions reflect", tableStart);
+
+  if (tableStart === -1 || tableEnd === -1) {
+    throw new Error("Could not find the dependency table in THIRD_PARTY_NOTICES.md");
   }
-  process.stdout.write(`Updated ${labels.join(" and ")}\n`);
+
+  const table = [
+    "| Package | Version | License | URL |",
+    "|---------|---------|---------|-----|",
+    ...rows,
+  ].join("\n");
+  const updated = `${notices.slice(0, tableStart)}${table}${notices.slice(tableEnd)}`;
+
+  if (checkOnly) {
+    if (notices !== updated) {
+      process.stderr.write(`Dependency notices check failed: ${label} differs\n`);
+      process.exitCode = 1;
+    } else {
+      process.stdout.write(`Dependency notices match ${label}\n`);
+    }
+  } else {
+    await writeFile(noticesPath, updated);
+    process.stdout.write(`Updated ${label}\n`);
+  }
 }

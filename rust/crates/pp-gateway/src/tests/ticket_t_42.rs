@@ -690,15 +690,17 @@ async fn ticket_t_42_https_self_test_explicit_and_platform_roots() {
             LEAF_D,
         )
         .unwrap();
-        let mut ca_f = tempfile::NamedTempFile::new().unwrap();
-        let mut cert_f = tempfile::NamedTempFile::new().unwrap();
-        let mut key_f = tempfile::NamedTempFile::new().unwrap();
-        io::Write::write_all(&mut ca_f, st_ca.cert_pem.as_bytes()).unwrap();
-        io::Write::write_all(&mut cert_f, st_leaf.cert_pem.as_bytes()).unwrap();
-        io::Write::write_all(&mut key_f, st_leaf.key_pem.expose().as_bytes()).unwrap();
-        io::Write::flush(&mut ca_f).unwrap();
-        io::Write::flush(&mut cert_f).unwrap();
-        io::Write::flush(&mut key_f).unwrap();
+        let wr = |s: &str| {
+            let mut f = tempfile::NamedTempFile::new().unwrap();
+            io::Write::write_all(&mut f, s.as_bytes()).unwrap();
+            io::Write::flush(&mut f).unwrap();
+            f
+        };
+        let (ca_f, cert_f, key_f) = (
+            wr(&st_ca.cert_pem),
+            wr(&st_leaf.cert_pem),
+            wr(st_leaf.key_pem.expose()),
+        );
         let out = tokio::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -735,46 +737,31 @@ async fn ticket_t_42_https_self_test_explicit_and_platform_roots() {
     let d_ca = dns_ca.cert_pem.as_str();
     let fwd = bind_https(&lan, WILDCARD, 0, dns_tls).await;
     let ip_url = format!("https://{LAN_IP}:{}", fwd.port());
-    let dns_dot_url = format!("https://bench.local.:{}", fwd.port());
-    let probe = mk(fwd);
-    let resolved = Arc::clone(&probe.resolved);
-    gw_hosts.lock().unwrap().clear();
-    let ok_dns_dot = st(&lan, probe, Some("Bench.Local."), d_ca).await;
-    assert_eq!(resolved.lock().unwrap().as_slice(), ["bench.local."]);
-    assert_eq!(
-        gw_hosts.lock().unwrap().as_slice(),
-        [format!("bench.local.:{}", fwd.port())]
-    );
-    assert_eq!(
-        ok_dns_dot.outcome,
-        LanSelfTestOutcome::Reachable {
-            url: dns_dot_url.clone()
-        }
-    );
-    assert_eq!(
-        ok_dns_dot.guidance.as_ref().map(|g| g.url.as_str()),
-        Some(dns_dot_url.as_str())
-    );
-    let dns_url = format!("https://bench.local:{}", fwd.port());
-    let probe2 = mk(fwd);
-    let resolved2 = Arc::clone(&probe2.resolved);
-    gw_hosts.lock().unwrap().clear();
-    let ok_dns = st(&lan, probe2, Some("Bench.Local"), d_ca).await;
-    assert_eq!(resolved2.lock().unwrap().as_slice(), ["bench.local"]);
-    assert_eq!(
-        gw_hosts.lock().unwrap().as_slice(),
-        [format!("bench.local:{}", fwd.port())]
-    );
-    assert_eq!(
-        ok_dns.outcome,
-        LanSelfTestOutcome::Reachable {
-            url: dns_url.clone()
-        }
-    );
-    assert_eq!(
-        ok_dns.guidance.as_ref().map(|g| g.url.as_str()),
-        Some(dns_url.as_str())
-    );
+    for (raw, canon) in [
+        ("Bench.Local.", "bench.local."),
+        ("Bench.Local", "bench.local"),
+    ] {
+        let want_url = format!("https://{canon}:{}", fwd.port());
+        let probe = mk(fwd);
+        let resolved = Arc::clone(&probe.resolved);
+        gw_hosts.lock().unwrap().clear();
+        let ok_rep = st(&lan, probe, Some(raw), d_ca).await;
+        assert_eq!(resolved.lock().unwrap().as_slice(), [canon]);
+        assert_eq!(
+            gw_hosts.lock().unwrap().as_slice(),
+            [format!("{canon}:{}", fwd.port())]
+        );
+        assert_eq!(
+            ok_rep.outcome,
+            LanSelfTestOutcome::Reachable {
+                url: want_url.clone()
+            }
+        );
+        assert_eq!(
+            ok_rep.guidance.as_ref().map(|g| g.url.as_str()),
+            Some(want_url.as_str())
+        );
+    }
     let _ = plat_fp(fwd, d_ca, "bench.local").await;
     for bad_host in [
         ".",
@@ -887,7 +874,24 @@ async fn ticket_t_42_https_self_test_explicit_and_platform_roots() {
     let (fut_o, release_o) = spawn_gated(&lan, mk(ok_fwd), true, d_ca).await;
     lan.disable().await.unwrap();
     let hold_o = std::net::TcpListener::bind((WILDCARD, ok_fwd.port())).unwrap();
-    let rot_tls = dns_tls_reissue(&dns_ca);
+    let now = SystemTime::now();
+    let dual_addrs = [
+        LanAddress::parse("bench.local").unwrap(),
+        LanAddress::parse("other.local").unwrap(),
+    ];
+    let dual_leaf = issue_leaf(d_ca, dns_ca.key_pem.expose(), &dual_addrs, now, LEAF_D).unwrap();
+    let val_dual = |sans: &[LanAddress]| {
+        validate_material(
+            LanTlsMode::PerInstallCa,
+            &dual_leaf.cert_pem,
+            dual_leaf.key_pem.expose(),
+            Some(d_ca),
+            sans,
+            now,
+        )
+        .unwrap()
+    };
+    let rot_tls = LanTlsHandle::new(val_dual(&dual_addrs)).unwrap();
     let switched_b = lan
         .enable_https(cfg_port(WILDCARD, 0), rot_tls.clone())
         .await
@@ -899,23 +903,53 @@ async fn ticket_t_42_https_self_test_explicit_and_platform_roots() {
     assert_changed(&changed_ok, switched_b);
     assert!(changed_ok.lan_address.is_none() && changed_ok.guidance.is_none());
 
-    // Hot-swapping cert mid-probe resets guidance to literal IP instead of keeping the old hostname.
+    // Hot-swapping allowlist or cert mid-probe resets guidance to literal IP instead of keeping the old hostname.
     let rot_fwd = SocketAddr::new(LOOPBACK, switched_b.actual_port.unwrap());
     let rot_ip_url = format!("https://{LAN_IP}:{}", rot_fwd.port());
+    let assert_same_ep_ip = |r: &LanSelfTestReport| {
+        assert_changed(r, switched_b);
+        assert_eq!(r.lan_address, Some(SocketAddr::new(LAN_IP, rot_fwd.port())));
+        let g = r.guidance.as_ref().unwrap();
+        assert_eq!(g.url, rot_ip_url);
+        assert!(!g.steps.iter().any(|s| s.contains("bench.local")));
+    };
+
+    let (fut_n, release_n) = spawn_gated(&lan, mk(rot_fwd), true, d_ca).await;
+    let (before_info, before_rev) = rot_tls.info_with_revision();
+    rot_tls.swap(val_dual(&dual_addrs[1..])).unwrap();
+    let (after_info, after_rev) = rot_tls.info_with_revision();
+    assert_eq!(
+        after_info.leaf_fingerprint_sha256,
+        before_info.leaf_fingerprint_sha256
+    );
+    assert_eq!(after_rev, before_rev + 1);
+    release_n.notify_one();
+    assert_same_ep_ip(&fut_n.await.unwrap());
+    let fresh_narrow = st(&lan, mk(rot_fwd), Some("bench.local"), d_ca).await;
+    assert_eq!(
+        fresh_narrow.failure(),
+        Some((
+            St::Reachability,
+            &F::HttpStatus {
+                target: SocketAddr::new(LAN_IP, rot_fwd.port()),
+                status: 403
+            }
+        ))
+    );
+    assert_eq!(
+        fresh_narrow.guidance.as_ref().map(|g| g.url.as_str()),
+        Some(rot_ip_url.as_str())
+    );
+
+    rot_tls
+        .swap(validated_signed(&dns_ca, &["bench.local"]))
+        .unwrap();
     let (fut_r, release_r) = spawn_gated(&lan, mk(rot_fwd), true, d_ca).await;
     rot_tls
         .swap(validated_signed(&dns_ca, &["other.local"]))
         .unwrap();
     release_r.notify_one();
-    let rotated = fut_r.await.unwrap();
-    assert_changed(&rotated, switched_b);
-    assert_eq!(
-        rotated.lan_address,
-        Some(SocketAddr::new(LAN_IP, rot_fwd.port()))
-    );
-    let rot_g = rotated.guidance.as_ref().unwrap();
-    assert_eq!(rot_g.url, rot_ip_url);
-    assert!(!rot_g.steps.iter().any(|s| s.contains("bench.local")));
+    assert_same_ep_ip(&fut_r.await.unwrap());
     let fresh_rot = st(&lan, mk(rot_fwd), Some("bench.local"), d_ca).await;
     fail_tls_io(&fresh_rot);
     assert_eq!(

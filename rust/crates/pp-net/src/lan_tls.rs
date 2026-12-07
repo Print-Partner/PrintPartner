@@ -772,12 +772,13 @@ impl ResolvesServerCert for FixedCertResolver {
 }
 
 struct LanTlsSnapshot {
+    revision: u64,
     info: LanTlsInfo,
     allowed_dns_names: Arc<[String]>,
     server_config: Arc<ServerConfig>,
 }
 
-fn build_snapshot(v: ValidatedLanTls) -> Result<Arc<LanTlsSnapshot>, LanTlsError> {
+fn build_snapshot(v: ValidatedLanTls) -> Result<LanTlsSnapshot, LanTlsError> {
     let mut cfg = ServerConfig::builder_with_provider(crypto_provider())
         .with_safe_default_protocol_versions()
         .map_err(|e| LanTlsError::TlsConfig(e.to_string()))?
@@ -786,11 +787,12 @@ fn build_snapshot(v: ValidatedLanTls) -> Result<Arc<LanTlsSnapshot>, LanTlsError
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     cfg.session_storage = Arc::new(NoServerSessionStorage {});
     cfg.send_tls13_tickets = 0;
-    Ok(Arc::new(LanTlsSnapshot {
+    Ok(LanTlsSnapshot {
+        revision: 0,
         info: v.info,
         allowed_dns_names: v.allowed_dns_names,
         server_config: Arc::new(cfg),
-    }))
+    })
 }
 
 /// Hot-swappable TLS acceptor state for the LAN HTTPS listener.
@@ -800,11 +802,14 @@ pub struct LanTlsHandle {
 }
 impl LanTlsHandle {
     pub fn new(validated: ValidatedLanTls) -> Result<Self, LanTlsError> {
-        let snap = Arc::new(RwLock::new(build_snapshot(validated)?));
+        let snap = Arc::new(RwLock::new(Arc::new(build_snapshot(validated)?)));
         Ok(Self { state: snap })
     }
     pub fn swap(&self, validated: ValidatedLanTls) -> Result<(), LanTlsError> {
-        *self.state.write().unwrap_or_else(PoisonError::into_inner) = build_snapshot(validated)?;
+        let mut next = build_snapshot(validated)?;
+        let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        next.revision = guard.revision.wrapping_add(1);
+        *guard = Arc::new(next);
         Ok(())
     }
     fn snap(&self) -> Arc<LanTlsSnapshot> {
@@ -815,6 +820,10 @@ impl LanTlsHandle {
     }
     pub fn info(&self) -> LanTlsInfo {
         self.snap().info.clone()
+    }
+    pub fn info_with_revision(&self) -> (LanTlsInfo, u64) {
+        let s = self.snap();
+        (s.info.clone(), s.revision)
     }
     pub fn allowed_dns_names(&self) -> Arc<[String]> {
         Arc::clone(&self.snap().allowed_dns_names)

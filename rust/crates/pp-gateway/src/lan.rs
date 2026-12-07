@@ -312,16 +312,16 @@ impl LanManager {
             .map(LanTlsHandle::info)
     }
 
-    fn snapshot_for_self_test(&self) -> (LanListenerStatus, Option<String>, u64) {
+    fn snapshot_for_self_test(&self) -> (LanListenerStatus, Option<(String, u64)>, u64) {
         let guard = self
             .snapshot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (
-            guard.status,
-            guard.tls.as_ref().map(|t| t.info().leaf_fingerprint_sha256),
-            guard.generation,
-        )
+        let tls = guard.tls.as_ref().map(|t| {
+            let (info, rev) = t.info_with_revision();
+            (info.leaf_fingerprint_sha256, rev)
+        });
+        (guard.status, tls, guard.generation)
     }
 
     fn set_snapshot(&self, status: LanListenerStatus, tls: Option<LanTlsHandle>) {
@@ -620,7 +620,8 @@ impl LanListenerControl {
         let weak = self.state.clone();
         let (h, ca) = (hostname.map(str::to_owned), ca_cert_pem.map(str::to_owned));
         let checked = self.runtime.spawn(async move {
-            let Some((s0, fp0, g0)) = weak.upgrade().map(|s| s.lan.snapshot_for_self_test()) else {
+            let Some((s0, tls0, g0)) = weak.upgrade().map(|s| s.lan.snapshot_for_self_test())
+            else {
                 return stale(LanListenerStatus::OFF, require_https).await;
             };
             let mut r = super::lan_self_test::run(
@@ -628,16 +629,16 @@ impl LanListenerControl {
                 &probe,
                 h.as_deref(),
                 ca.as_deref(),
-                fp0.as_deref(),
+                tls0.as_ref().map(|(fp, _)| fp.as_str()),
                 require_https,
             )
             .await;
-            let (s1, fp1, g1) = weak
+            let (s1, tls1, g1) = weak
                 .upgrade()
                 .map_or((LanListenerStatus::OFF, None, g0.wrapping_add(1)), |s| {
                     s.lan.snapshot_for_self_test()
                 });
-            if g1 != g0 || s1 != s0 || fp1 != fp0 {
+            if g1 != g0 || s1 != s0 || tls1 != tls0 {
                 if super::lan_self_test::bind_fails(s1, require_https) {
                     return stale(s1, require_https).await;
                 }

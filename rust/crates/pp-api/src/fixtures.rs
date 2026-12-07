@@ -4,14 +4,12 @@
 //! disposable data directory and has no outbound providers. [`Ledger`] compares
 //! the complete public response and keeps every deliberate Rust correction
 //! explicit: a declared correction must still differ from Node, must match its
-//! literal Rust response and must be used exactly once. [`StateGraph`] records
-//! every database row and every other file under the data directory, so a test
-//! can check database and file changes as well as responses.
+//! literal Rust response and must be used exactly once. `pp_testkit::StateGraph`
+//! records every database row and every other file under the data directory,
+//! so a test can check database and file changes as well as responses.
 use anyhow::{Context, Result};
-use rusqlite::{OpenFlags, types::ValueRef};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -125,111 +123,6 @@ impl Served {
 
     pub async fn stop(mut self) -> Result<()> {
         self.serving.stop().await
-    }
-}
-
-/// Every row of every table in each SQLite database under a data directory,
-/// plus the SHA-256 of every other file. Rows are JSON arrays in column order
-/// (blobs, and text that is not valid UTF-8, hex-encoded),
-/// sorted, so equal graphs compare equal regardless of physical row order.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StateGraph {
-    tables: BTreeMap<String, Vec<String>>,
-    files: BTreeMap<String, String>,
-}
-
-impl StateGraph {
-    pub fn capture(root: &Path) -> Result<Self> {
-        let mut graph = Self {
-            tables: BTreeMap::new(),
-            files: BTreeMap::new(),
-        };
-        let mut pending = vec![root.to_path_buf()];
-        while let Some(directory) = pending.pop() {
-            for entry in std::fs::read_dir(&directory)? {
-                let entry = entry?;
-                let path = entry.path();
-                let name = path
-                    .strip_prefix(root)?
-                    .to_str()
-                    .context("non-UTF-8 path")?
-                    .replace('\\', "/");
-                if entry.file_type()?.is_dir() {
-                    pending.push(path);
-                } else if name.ends_with(".db") {
-                    graph.read_database(&name, &path)?;
-                } else if !["-wal", "-shm", "-journal"]
-                    .iter()
-                    .any(|suffix| name.ends_with(&format!(".db{suffix}")))
-                {
-                    let digest = Sha256::digest(std::fs::read(&path)?);
-                    graph.files.insert(name, hex::encode(digest));
-                }
-            }
-        }
-        Ok(graph)
-    }
-
-    fn read_database(&mut self, name: &str, path: &Path) -> Result<()> {
-        let db = rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        db.busy_timeout(Duration::from_secs(5))?;
-        let tables = db
-            .prepare(
-                "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-            )?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for table in tables {
-            let mut statement =
-                db.prepare(&format!("SELECT * FROM \"{}\"", table.replace('"', "\"\"")))?;
-            let width = statement.column_count();
-            let mut rows = statement
-                .query_map([], |row| {
-                    (0..width)
-                        .map(|index| {
-                            Ok(match row.get_ref(index)? {
-                                ValueRef::Null => Value::Null,
-                                ValueRef::Integer(value) => json!(value),
-                                ValueRef::Real(value) => json!(value),
-                                ValueRef::Text(value) => match std::str::from_utf8(value) {
-                                    Ok(text) => json!(text),
-                                    Err(_) => json!({ "text": hex::encode(value) }),
-                                },
-                                ValueRef::Blob(value) => json!({ "blob": hex::encode(value) }),
-                            })
-                        })
-                        .collect::<rusqlite::Result<Vec<_>>>()
-                        .map(|cells| Value::Array(cells).to_string())
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows.sort();
-            self.tables.insert(format!("{name}/{table}"), rows);
-        }
-        Ok(())
-    }
-
-    /// Rows in `table`, named `<database file>/<table>`; `None` if it is absent.
-    pub fn rows(&self, table: &str) -> Option<usize> {
-        self.tables.get(table).map(Vec::len)
-    }
-
-    /// Names of the tables and files that differ between `self` and `after`,
-    /// sorted; a table or file that exists on only one side is included.
-    pub fn changed(&self, after: &Self) -> Vec<String> {
-        fn differing<V: PartialEq>(
-            before: &BTreeMap<String, V>,
-            after: &BTreeMap<String, V>,
-        ) -> BTreeSet<String> {
-            before
-                .keys()
-                .chain(after.keys())
-                .filter(|key| before.get(*key) != after.get(*key))
-                .cloned()
-                .collect()
-        }
-        let mut changed = differing(&self.tables, &after.tables);
-        changed.extend(differing(&self.files, &after.files));
-        changed.into_iter().collect()
     }
 }
 

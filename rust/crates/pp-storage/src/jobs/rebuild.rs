@@ -2,12 +2,17 @@
 //! subscription collection, and recovery/prune integration.
 
 use super::{
-    EffectOperation, JobFailure, JobKind, JobRecord, JobSubscriptions, Payload, PersistentState,
-    PrinterUploadResult, now, owned, proven_primary_printer_receipt, reserved_resources,
-    resources_overlap, save, subscriptions,
+    AttemptLease, AuthorityDisposition, AuthorityRefusalPhase, AuthorityRefusalReason,
+    ClaimedAttempt, CommittedRefusal, EffectOperation, JobFailure, JobKind, JobRecord,
+    JobSubscriptions, Outcome, Payload, PersistentState, PrinterUploadResult, SettingsClient,
+    TransactionDecision, auth, fail_source_unavailable, now, owned, proven_primary_printer_receipt,
+    prune, record_refusal, refusal_reason, reserved_resources, resources_overlap, save,
+    subscriptions,
 };
+use crate::auth::AuthPolicy;
 use anyhow::{Result, anyhow, ensure};
 use rusqlite::{Transaction, params};
+use std::ops::ControlFlow;
 
 pub(super) const PRUNE_HOLD: &str = crate::source_sync::PRUNE_HOLD;
 
@@ -56,6 +61,242 @@ pub(super) fn after_attempt_recovered(
 
 pub(super) fn settle_ended_uploads(tx: &Transaction<'_>) -> Result<()> {
     crate::uploads::settle_ended(tx)
+}
+
+pub(super) struct SourceReservation {
+    token: u64,
+    tenant: String,
+    id: i64,
+    client: SettingsClient,
+}
+
+pub(super) type ReservedSource = Option<SourceReservation>;
+
+pub(super) struct ClaimPlan {
+    job: JobRecord,
+    lease: AttemptLease,
+    source: ReservedSource,
+}
+
+impl ClaimPlan {
+    pub(super) fn into_claimed(self, state: &mut crate::catalog::State) -> Result<ClaimedAttempt> {
+        let source_work = self
+            .source
+            .map(|source| -> Result<_> {
+                state.activate(source.token, source.tenant, source.id);
+                let proof = state.proof(source.token)?;
+                Ok(crate::catalog::lease(source.client, proof))
+            })
+            .transpose()?;
+        Ok(ClaimedAttempt {
+            job: self.job,
+            lease: self.lease,
+            source_work,
+        })
+    }
+}
+
+enum SourceBinding {
+    None,
+    Individual(i64),
+    Wildcard,
+}
+
+/// Sync reserves each target's Source when it claims the target.
+fn source_binding(payload: &Payload) -> Result<SourceBinding> {
+    Ok(match payload {
+        Payload::ImportScan { project_id }
+        | Payload::ExtractSourceDocs { project_id }
+        | Payload::SuppliedSourceImport { project_id, .. } => {
+            SourceBinding::Individual(i64::try_from(*project_id)?)
+        }
+        Payload::CheckSourceUpdates {} => SourceBinding::Wildcard,
+        _ => SourceBinding::None,
+    })
+}
+
+pub(super) struct ClaimFilter<'a> {
+    pub(super) job_id: Option<&'a str>,
+    pub(super) kind: Option<JobKind>,
+}
+
+#[derive(Default)]
+pub(super) struct ClaimLoopState {
+    refused: bool,
+}
+
+pub(super) struct ClaimContext<'a> {
+    pub(super) filter: ClaimFilter<'a>,
+    pub(super) policy: Option<AuthPolicy>,
+    pub(super) catalog_state: &'a crate::catalog::State,
+    pub(super) storage: SettingsClient,
+}
+
+impl ClaimContext<'_> {
+    pub(super) fn accepts_kind(&self, kind: JobKind) -> bool {
+        self.filter.kind.is_none_or(|requested| requested == kind)
+    }
+
+    pub(super) fn accepts_job(&self, id: &str) -> bool {
+        self.filter.job_id.is_none_or(|target| target == id)
+    }
+
+    pub(super) fn awaits_owner_input(&self, tx: &Transaction<'_>, job: &JobRecord) -> Result<bool> {
+        Ok(self.filter.job_id.is_none() && crate::uploads::awaits_owner_input(tx, job)?)
+    }
+
+    pub(super) fn check_claim_authority(
+        &self,
+        tx: &Transaction<'_>,
+        job: &mut JobRecord,
+        state: &mut ClaimLoopState,
+    ) -> Result<ControlFlow<Option<TransactionDecision>, ()>> {
+        let refusal = match job.authority_disposition {
+            AuthorityDisposition::PhysicalOwner => None,
+            AuthorityDisposition::LegacyMissing => Some(AuthorityRefusalReason::MissingOriginal),
+            AuthorityDisposition::Original => {
+                let Some(policy) = self.policy else {
+                    if state.refused {
+                        prune(tx, 1000, 10000)?;
+                    }
+                    return Ok(ControlFlow::Break(Some(
+                        TransactionDecision::ErrorAfterCommit(
+                            auth::AuthorityFailure::PolicyRequired.into(),
+                        ),
+                    )));
+                };
+                refusal_reason(tx, job, policy)?
+            }
+        };
+        if let Some(reason) = refusal {
+            if self.filter.job_id.is_some() {
+                crate::uploads::record_targeted_authority_refusal(tx, job)?;
+            } else if job.kind == JobKind::SuppliedSourceImport {
+                crate::uploads::record_recovered_authority_refusal(tx, job)?;
+            }
+            let phase = if self.filter.job_id.is_some() {
+                AuthorityRefusalPhase::TargetedClaim
+            } else {
+                AuthorityRefusalPhase::Claim
+            };
+            if job.kind == JobKind::Sync && crate::source_sync::has_batch(tx, &job.job_id)? {
+                *job =
+                    crate::source_sync::refuse_authority(tx, job.clone(), reason.failure().into())?
+                        .job;
+            } else {
+                record_refusal(tx, job, reason, phase, None)?;
+            }
+            if self.filter.job_id.is_some() {
+                return Ok(ControlFlow::Break(Some(TransactionDecision::Refused(
+                    CommittedRefusal {
+                        job: job.clone(),
+                        failure: reason.failure(),
+                    },
+                ))));
+            }
+            state.refused |= job.state.terminal();
+            return Ok(ControlFlow::Break(None));
+        }
+        Ok(ControlFlow::Continue(()))
+    }
+
+    pub(super) fn reserve_source(
+        &self,
+        tx: &Transaction<'_>,
+        job: &mut JobRecord,
+    ) -> Result<ControlFlow<Option<TransactionDecision>, ReservedSource>> {
+        let source = match source_binding(&job.payload)? {
+            SourceBinding::Individual(id) => {
+                if crate::catalog::get(tx, &job.tenant, id)?.is_none() {
+                    fail_source_unavailable(tx, job)?;
+                    return Ok(ControlFlow::Break(None));
+                }
+                if self.catalog_state.source_busy(&job.tenant, id) {
+                    if self.filter.job_id.is_some() {
+                        return Ok(ControlFlow::Break(Some(
+                            TransactionDecision::ErrorAfterCommit(anyhow!(
+                                crate::catalog::SourceBusy
+                            )),
+                        )));
+                    }
+                    return Ok(ControlFlow::Break(None));
+                }
+                Some(SourceReservation {
+                    token: self.catalog_state.next_token()?,
+                    tenant: job.tenant.clone(),
+                    id,
+                    client: self.storage.clone(),
+                })
+            }
+            SourceBinding::None | SourceBinding::Wildcard => None,
+        };
+        Ok(ControlFlow::Continue(source))
+    }
+
+    pub(super) fn finish_claim(
+        &self,
+        tx: &Transaction<'_>,
+        job: JobRecord,
+        lease: AttemptLease,
+        source: ReservedSource,
+        state: &ClaimLoopState,
+    ) -> Result<TransactionDecision> {
+        if state.refused {
+            prune(tx, 1000, 10000)?;
+        }
+        Ok(TransactionDecision::Claimed(ClaimPlan {
+            job,
+            lease,
+            source,
+        }))
+    }
+
+    pub(super) fn finish_unclaimed(
+        &self,
+        tx: &Transaction<'_>,
+        state: &ClaimLoopState,
+    ) -> Result<TransactionDecision> {
+        if state.refused {
+            prune(tx, 1000, 10000)?;
+        }
+        Ok(TransactionDecision::Outcome(Outcome::Claimed(None)))
+    }
+}
+
+pub(super) fn claimed_source_id(payload: &Payload, source_id: Option<i64>) -> Result<i64> {
+    match source_binding(payload)? {
+        SourceBinding::Individual(id) => {
+            ensure!(
+                source_id.is_none(),
+                "Individual Source attempt uses its stored Source"
+            );
+            Ok(id)
+        }
+        SourceBinding::Wildcard => {
+            source_id.ok_or_else(|| anyhow!("Wildcard Source attempt requires Source"))
+        }
+        SourceBinding::None => Err(anyhow!("Attempt is not Source work")),
+    }
+}
+
+pub(super) fn retained_authority_resource(tx: &Transaction<'_>, job: &JobRecord) -> Option<String> {
+    if job.kind == JobKind::Sync
+        && job.state == PersistentState::ReconciliationRequired
+        && job.effects.is_empty()
+        && job.authority_refusal.as_ref().is_some_and(|refusal| {
+            refusal.phase == AuthorityRefusalPhase::SourceWriter
+                && refusal.generation == job.generation - 1
+        })
+        && let Ok(retained) = crate::source_sync::retained_authority_resource(tx, job)
+    {
+        Some(retained)
+    } else {
+        None
+    }
+}
+
+pub(super) fn is_supplied_source_import(payload: &Payload) -> bool {
+    matches!(payload, Payload::SuppliedSourceImport { .. })
 }
 
 /// Fails the printer upload `job_id` when it is queued or its outcome is

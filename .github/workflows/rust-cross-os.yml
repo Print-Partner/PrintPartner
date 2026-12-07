@@ -313,7 +313,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.21.0'
-      - name: Build the old UI and generate the measured manifest
+      - name: Build desktop assets and generate measured manifest
         env:
           VITE_PRINT_PARTNER_DESKTOP: '1'
           MANIFEST_PYTHON: python3
@@ -321,11 +321,7 @@ jobs:
           set -euo pipefail
           node_path=$(node -p process.execPath)
           echo "PP_TEST_NODE=$node_path" >> "$GITHUB_ENV"
-          # Install without @print-partner/ui and rust-client, so the manifest
-          # script skips the replacement UI build. None of these tests read it.
-          npm --prefix web ci --include-workspace-root \
-            --workspace @print-partner/contracts --workspace @print-partner/domain \
-            --workspace @print-partner/server --workspace @print-partner/web
+          npm --prefix web ci
           npm --prefix web run build
           "$MANIFEST_PYTHON" rust/scripts/build-desktop-manifest.py --web web --node "$node_path" --output rust/bundle-manifest.json --commit "$GITHUB_SHA"
       - name: Run the named Windows tests

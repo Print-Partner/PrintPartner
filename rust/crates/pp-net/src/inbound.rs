@@ -3,11 +3,36 @@ use anyhow::{Result, ensure};
 use axum::http::{Method, Request};
 use std::net::IpAddr;
 
+/// Validate the browser-visible HTTPS authority and require `https://{Host}`
+/// `Origin` on unsafe methods and upgrades. Configured `allowed_dns_names` are
+/// admitted alongside literal IPs.
+pub fn https_origin<B>(
+    request: &Request<B>,
+    allowed_dns_names: &[String],
+) -> Result<(String, String)> {
+    let validated = https_authority(request, allowed_dns_names)?;
+    require_origin_for_mutation(request)?;
+    Ok(validated)
+}
+
+/// `https_origin` without its Origin-required rule, for MCP over LAN HTTPS.
+pub fn https_authority<B>(
+    request: &Request<B>,
+    allowed_dns_names: &[String],
+) -> Result<(String, String)> {
+    validate_authority(request, "https", Some(allowed_dns_names))
+}
+
 /// Validate the browser-visible authority, including a published Docker port.
 /// DNS names and forwarded authority are outside this listener's contract.
 /// An unsafe request or an upgrade must carry the matching Origin.
 pub fn origin<B>(request: &Request<B>) -> Result<(String, String)> {
     let validated = authority(request)?;
+    require_origin_for_mutation(request)?;
+    Ok(validated)
+}
+
+fn require_origin_for_mutation<B>(request: &Request<B>) -> Result<()> {
     let reading = matches!(
         *request.method(),
         Method::GET | Method::HEAD | Method::OPTIONS
@@ -17,25 +42,53 @@ pub fn origin<B>(request: &Request<B>) -> Result<(String, String)> {
             || request.headers().contains_key("origin"),
         "Origin required"
     );
-    Ok(validated)
+    Ok(())
 }
 
 /// `origin` without its Origin-required rule, for MCP: MCP clients are not
 /// browsers and send no Origin, so the MCP key guard decides whether an unsafe
 /// request without one may continue. A presented Origin must still match.
 pub fn authority<B>(request: &Request<B>) -> Result<(String, String)> {
+    validate_authority(request, "http", None)
+}
+
+fn validate_authority<B>(
+    request: &Request<B>,
+    scheme: &str,
+    allowed_dns_names: Option<&[String]>,
+) -> Result<(String, String)> {
     let headers = request.headers();
     ensure!(headers.get_all("host").iter().count() == 1, "Invalid Host");
     let host = headers["host"].to_str()?;
-    let authority: axum::http::uri::Authority = host.parse()?;
-    let ip: IpAddr = authority.host().trim_matches(['[', ']']).parse()?;
-    let ip = ip.to_canonical();
-    ensure!(!ip.is_unspecified() && !ip.is_multicast(), "Invalid Host");
-    ensure!(
-        host == authority.host() || host.parse::<std::net::SocketAddr>().is_ok(),
-        "Invalid port"
-    );
     ensure!(!host.contains('@'), "Invalid Host");
+    let authority: axum::http::uri::Authority = host.parse()?;
+    let raw_host = authority.host();
+    if let Ok(ip) = raw_host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        let ip = ip.to_canonical();
+        ensure!(!ip.is_unspecified() && !ip.is_multicast(), "Invalid Host");
+        ensure!(
+            host == raw_host || host.parse::<std::net::SocketAddr>().is_ok(),
+            "Invalid port"
+        );
+    } else if let Some(allowed) = allowed_dns_names {
+        let dns = raw_host.strip_suffix('.').unwrap_or(raw_host);
+        ensure!(
+            !dns.is_empty()
+                && !dns.eq_ignore_ascii_case("localhost")
+                && !dns.to_ascii_lowercase().ends_with(".localhost")
+                && allowed.iter().any(|item| item.eq_ignore_ascii_case(dns)),
+            "Invalid Host"
+        );
+        ensure!(
+            host == raw_host
+                || authority
+                    .port_u16()
+                    .is_some_and(|port| host == format!("{raw_host}:{port}")),
+            "Invalid port"
+        );
+    } else {
+        anyhow::bail!("Invalid Host");
+    }
     ensure!(
         request
             .uri()
@@ -49,7 +102,7 @@ pub fn authority<B>(request: &Request<B>) -> Result<(String, String)> {
             .any(|key| key == "forwarded" || key.as_str().starts_with("x-forwarded-")),
         "Forwarded authority is unsupported"
     );
-    let origin = format!("http://{host}");
+    let origin = format!("{scheme}://{host}");
     let presented = headers.get("origin");
     ensure!(
         headers.get_all("origin").iter().count() <= 1
@@ -166,5 +219,59 @@ mod tests {
             let req = with_header(request("POST", host, None), name, value);
             assert!(authority(&req).is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn https_origin_and_authority_enforce_scheme_and_allowed_dns_sans() {
+        let allowed = vec!["bench.local".to_owned()];
+        assert_eq!(
+            https_origin(
+                &request("POST", "192.168.1.5:8443", Some("https://192.168.1.5:8443")),
+                &allowed
+            )
+            .unwrap(),
+            (
+                "https://192.168.1.5:8443".to_owned(),
+                "192.168.1.5:8443".to_owned()
+            )
+        );
+        assert_eq!(
+            https_origin(
+                &request("POST", "bench.local:8443", Some("https://bench.local:8443")),
+                &allowed
+            )
+            .unwrap(),
+            (
+                "https://bench.local:8443".to_owned(),
+                "bench.local:8443".to_owned()
+            )
+        );
+        // Reject HTTP origin on HTTPS listener and HTTPS origin on HTTP listener.
+        assert!(
+            https_origin(
+                &request("POST", "192.168.1.5:8443", Some("http://192.168.1.5:8443")),
+                &allowed
+            )
+            .is_err()
+        );
+        assert!(
+            origin(&request(
+                "POST",
+                "192.168.1.5:8443",
+                Some("https://192.168.1.5:8443")
+            ))
+            .is_err()
+        );
+        // Reject unconfigured DNS SANs and localhost even if listed.
+        assert!(https_origin(&request("GET", "other.local:8443", None), &allowed).is_err());
+        assert!(
+            https_origin(
+                &request("GET", "localhost:8443", None),
+                &["localhost".to_owned()]
+            )
+            .is_err()
+        );
+        assert!(https_origin(&request("POST", "bench.local:8443", None), &allowed).is_err());
+        assert!(https_authority(&request("POST", "bench.local:8443", None), &allowed).is_ok());
     }
 }

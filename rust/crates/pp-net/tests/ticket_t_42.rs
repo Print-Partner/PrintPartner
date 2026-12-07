@@ -11,16 +11,12 @@ use rustls::{ClientConfig, HandshakeKind};
 use std::{
     io::ErrorKind::InvalidInput,
     net::SocketAddr,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::oneshot,
     time::timeout,
 };
 
@@ -42,17 +38,16 @@ fn is_c<T>(r: &Result<T, LanTlsError>) -> bool {
 fn is_san(r: &VRes) -> bool {
     matches!(r, Err(LanTlsError::SanMismatch { .. }))
 }
-fn is_pem<T>(r: &Result<T, LanTlsError>) -> bool {
-    matches!(r, Err(LanTlsError::InvalidPem(_)))
-}
 fn is_mis<T>(r: &Result<T, LanTlsError>) -> bool {
     matches!(r, Err(LanTlsError::KeyCertificateMismatch))
 }
 fn req(m: &str, p: &str, h: &str, o: Option<&str>) -> Request<()> {
-    let mut b = Request::builder().method(m).uri(p).header("host", h);
-    if let Some(o) = o {
-        b = b.header("origin", o);
-    }
+    let b = Request::builder().method(m).uri(p).header("host", h);
+    let b = if let Some(v) = o {
+        b.header("origin", v)
+    } else {
+        b
+    };
     b.body(()).unwrap()
 }
 fn ho(m: &str, h: &str, o: Option<&str>) -> anyhow::Result<(String, String)> {
@@ -68,10 +63,9 @@ fn to_pem(lbl: &str, der: &[u8]) -> String {
         let v = (usize::from(c[0]) << 16)
             | (usize::from(*c.get(1).unwrap_or(&0)) << 8)
             | usize::from(*c.get(2).unwrap_or(&0));
-        let d = [v >> 18, v >> 12, v >> 6, v];
-        for (j, x) in d.iter().enumerate() {
-            let ch = if j <= c.len() { T[x & 63] } else { b'=' };
-            b.push(char::from(ch));
+        for (j, s) in [18, 12, 6, 0].into_iter().enumerate() {
+            let ch = T[(v >> s) & 63];
+            b.push(char::from(if j <= c.len() { ch } else { b'=' }));
         }
     }
     format!("-----BEGIN {lbl}-----\n{b}\n-----END {lbl}-----\n")
@@ -86,18 +80,30 @@ fn finish_cert(
     iss: Option<&Issuer<'_, KeyPair>>,
 ) -> (String, String, Issuer<'static, KeyPair>) {
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-    let cert = iss
-        .map_or_else(|| p.self_signed(&key), |i| p.signed_by(&key, i))
-        .unwrap();
-    let kp = to_pem("PRIVATE KEY", &key.serialize_der());
-    (to_pem("CERTIFICATE", cert.der()), kp, Issuer::new(p, key))
+    let r = iss.map_or_else(|| p.self_signed(&key), |i| p.signed_by(&key, i));
+    let kp = to_pem("PRIVATE KEY", key.serialized_der());
+    (
+        to_pem("CERTIFICATE", r.unwrap().der()),
+        kp,
+        Issuer::new(p, key),
+    )
+}
+fn mk_p(ku: &[Ku], raw: Option<(u64, &[u8])>) -> CertificateParams {
+    let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
+    p.key_usages = ku.to_vec();
+    if let Some((arc, d)) = raw {
+        let e = CustomExtension::from_oid_content(&[2, 5, 29, arc], d.to_vec());
+        p.custom_extensions.push(e);
+    }
+    p
 }
 fn sign_ca(
     iss: Option<&Issuer<'_, KeyPair>>,
     ku: &[Ku],
+    raw_ku: Option<&[u8]>,
 ) -> (String, Issuer<'static, KeyPair>, String) {
-    let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
-    (p.is_ca, p.key_usages) = (IsCa::Ca(BasicConstraints::Unconstrained), ku.to_vec());
+    let mut p = mk_p(ku, raw_ku.map(|d| (15, d)));
+    p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let (cp, kp, i) = finish_cert(p, iss);
     (cp, i, kp)
 }
@@ -106,16 +112,10 @@ fn mk_leaf(
     eku: Eku,
     ku: &[Ku],
     sans: Vec<SanType>,
-    raw: Option<&[u8]>,
+    raw: Option<(u64, &[u8])>,
 ) -> (String, String) {
-    let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
-    (p.subject_alt_names, p.extended_key_usages, p.key_usages) = (sans, vec![eku], ku.to_vec());
-    if let Some(d) = raw {
-        p.custom_extensions.push(CustomExtension::from_oid_content(
-            &[2, 5, 29, 17],
-            d.to_vec(),
-        ));
-    }
+    let mut p = mk_p(ku, raw);
+    (p.subject_alt_names, p.extended_key_usages) = (sans, vec![eku]);
     let (cp, kp, _) = finish_cert(p, Some(iss));
     (cp, kp)
 }
@@ -153,30 +153,25 @@ fn ticket_t_42_ca_and_leaf_generation_fingerprint_and_redaction() {
     assert_eq!(i.leaf_fingerprint_sha256, l.fingerprint_sha256);
     assert_eq!(i.sans, ["127.0.0.1", "::1", "bench.local"]);
     assert_eq!(v.allowed_dns_names(), ["bench.local"]);
-    let line = lk.lines().nth(1).unwrap();
     let dbg = format!("{:?} {:?}", l.key_pem, v);
-    assert!(!dbg.contains("BEGIN PRIVATE KEY") && !dbg.contains(line));
+    assert!(!dbg.contains("BEGIN PRIVATE KEY") && !dbg.contains(lk.lines().nth(1).unwrap()));
     let bad_a = "| |localhost|a.localhost|*.local|0.0.0.0|::|224.0.0.1|127.1|u@1.2.3.4";
     let bad_b = "127.0.0.1.|192.168.1.5.|0x7f000001|2130706433|[127.0.0.1]";
     for bad in bad_a.split('|').chain(bad_b.split('|')) {
-        assert!(matches!(
-            LanAddress::parse(bad),
-            Err(LanTlsError::InvalidSan(_))
-        ));
+        let r = LanAddress::parse(bad);
+        assert!(matches!(r, Err(LanTlsError::InvalidSan(_))));
     }
     assert!(cfg[0].as_ip().is_some() && cfg[2].as_dns() == Some("bench.local"));
 }
 
 #[test]
 fn ticket_t_42_validation_pem_bounds_and_chain_policy() {
-    let now = SystemTime::now();
-    let base = addrs(&["127.0.0.1", "bench.local"]);
+    let (now, base) = (SystemTime::now(), addrs(&["127.0.0.1", "bench.local"]));
     let d = DEFAULT_CA_VALIDITY_DAYS;
     let (ca1, ca2) = (generate_ca(now, d).unwrap(), generate_ca(now, d).unwrap());
     let (ca1p, ca1k) = (&ca1.cert_pem, ca1.key_pem.expose());
     let (ca2p, ca2k) = (&ca2.cert_pem, ca2.key_pem.expose());
-    let l1 = issue_leaf(ca1p, ca1k, &base, now, 30).unwrap();
-    let l2 = issue_leaf(ca1p, ca1k, &base, now, 30).unwrap();
+    let [l1, l2] = [0, 1].map(|_| issue_leaf(ca1p, ca1k, &base, now, 30).unwrap());
     let (c1, k1, k2) = (&l1.cert_pem, l1.key_pem.expose(), l2.key_pem.expose());
     let is_ca_g = |r: Result<_, LanTlsError>| matches!(r, Err(LanTlsError::CaGeneration(_)));
     assert!(is_ca_g(generate_ca(now, 0)) && is_ca_g(generate_ca(now, u32::MAX)));
@@ -184,16 +179,17 @@ fn ticket_t_42_validation_pem_bounds_and_chain_policy() {
     assert!(matches!(r, Err(LanTlsError::LeafGeneration(_))));
     assert!(is_mis(&issue_leaf(ca1p, ca2k, &base, now, 30)));
     assert!(is_c(&issue_leaf(c1, k1, &base, now, 30)));
+    assert!(explicit_root_client_config(Some(c1)).is_err());
     let sca = generate_ca(now, 2).unwrap();
     let cl = issue_leaf(&sca.cert_pem, sca.key_pem.expose(), &base, now, 365).unwrap();
-    let sc_ca = Some(sca.cert_pem.as_str());
-    let at = |t| ca_v(&cl.cert_pem, cl.key_pem.expose(), sc_ca, &base, t);
+    let (clc, clk, sc_p) = (&cl.cert_pem, cl.key_pem.expose(), &sca.cert_pem);
+    let at = |t| ca_v(clc, clk, Some(sc_p), &base, t);
     let info = at(now).unwrap().info().clone();
-    let nb = SystemTime::UNIX_EPOCH + Duration::from_secs(info.not_before_unix.cast_unsigned());
-    let na = SystemTime::UNIX_EPOCH + Duration::from_secs(info.not_after_unix.cast_unsigned());
+    let ts = |s: i64| SystemTime::UNIX_EPOCH + Duration::from_secs(s.cast_unsigned());
+    let (nb, na) = (ts(info.not_before_unix), ts(info.not_after_unix));
     let s1 = Duration::from_secs(1);
-    let nyv = at(nb - s1);
     assert!(at(nb).is_ok() && at(na - s1).is_ok());
+    let nyv = at(nb - s1);
     assert!(matches!(nyv, Err(LanTlsError::CertificateNotYetValid)));
     assert!(matches!(at(na), Err(LanTlsError::CertificateExpired)));
     let cv = |c: &str, k: &str, r: &str, a: &[LanAddress]| ca_v(c, k, Some(r), a, now);
@@ -207,7 +203,8 @@ fn ticket_t_42_validation_pem_bounds_and_chain_policy() {
         (c1, &k1.replace('\n', "\r"), ca1p),
         (c1, &*format!("{k1}\r{k2}"), ca1p),
     ] {
-        assert!(is_pem(&cv(c, k, ca, &base)));
+        let r = cv(c, k, ca, &base);
+        assert!(matches!(r, Err(LanTlsError::InvalidPem(_))));
     }
     let crlf = |s: &str| s.replace('\n', "\r\n");
     assert!(cv(&crlf(c1), &crlf(k1), &crlf(ca1p), &base).is_ok());
@@ -220,8 +217,8 @@ fn ticket_t_42_validation_pem_bounds_and_chain_policy() {
     assert_eq!(byo.allowed_dns_names(), ["bench.local"]);
     let ca_ku = &[Ku::KeyCertSign, Ku::CrlSign];
     let ds = &[Ku::DigitalSignature];
-    let (rp, r_iss, _) = sign_ca(None, ca_ku);
-    let (ip, i_iss, _) = sign_ca(Some(&r_iss), ca_ku);
+    let (rp, r_iss, _) = sign_ca(None, ca_ku, None);
+    let (ip, i_iss, _) = sign_ca(Some(&r_iss), ca_ku, None);
     let ip_san = || SanType::IpAddress("127.0.0.1".parse().unwrap());
     let d_san = SanType::DnsName("BENCH.LOCAL".try_into().unwrap());
     let sl = |i, ku, s| mk_leaf(i, Eku::ServerAuth, ku, s, None);
@@ -229,13 +226,16 @@ fn ticket_t_42_validation_pem_bounds_and_chain_policy() {
     assert!(byo_v(&format!("{sp}{ip}"), &sk, Some(&rp), &base, now).is_ok());
     assert!(is_c(&byo_v(&sp, &sk, Some(&rp), &base, now)));
     let (ip1, bl) = (addrs(&["127.0.0.1"]), addrs(&["bench.local"]));
-    let (nkp, nk_iss, npem) = sign_ca(None, ds);
-    assert!(is_c(&issue_leaf(&nkp, &npem, &ip1, now, 30)));
-    assert!(explicit_root_client_config(Some(&nkp)).is_err());
-    assert!(explicit_root_client_config(Some(c1)).is_err());
-    let (nkl_p, nkl_k) = sl(&nk_iss, ds, vec![ip_san()]);
-    assert!(is_c(&cv(&nkl_p, &nkl_k, &nkp, &ip1)));
-    let (nip, ni_iss, _) = sign_ca(Some(&r_iss), ds);
+    for (cp, c_iss, kp) in [
+        sign_ca(None, ds, None),
+        sign_ca(None, &[], Some(&[3, 2, 2, 0x04, 5, 0])),
+    ] {
+        assert!(is_c(&issue_leaf(&cp, &kp, &ip1, now, 30)));
+        assert!(explicit_root_client_config(Some(&cp)).is_err());
+        let (lp, lk) = mk_leaf(&c_iss, Eku::ServerAuth, ds, vec![ip_san()], None);
+        assert!(is_c(&cv(&lp, &lk, &cp, &ip1)));
+    }
+    let (nip, ni_iss, _) = sign_ca(Some(&r_iss), ds, None);
     let (nil_p, nil_k) = sl(&ni_iss, ds, vec![ip_san()]);
     let bad_ch = format!("{nil_p}{nip}");
     assert!(is_c(&byo_v(&bad_ch, &nil_k, Some(&rp), &ip1, now)));
@@ -258,11 +258,22 @@ fn ticket_t_42_validation_pem_bounds_and_chain_policy() {
     let mv = cv(&mp, &mk, &rp, &addrs(&["[::ffff:127.0.0.1]"])).unwrap();
     assert_eq!(mv.info().sans, vec!["::ffff:127.0.0.1"]);
     let td = [b"\x30\x0e\x82\x0c".as_slice(), b"bench.local."].concat();
-    let (tp, tk) = mk_leaf(&r_iss, Eku::ServerAuth, ds, vec![], Some(&td));
+    let (tp, tk) = mk_leaf(&r_iss, Eku::ServerAuth, ds, vec![], Some((17, &td)));
     assert!(is_san(&cv(&tp, &tk, &rp, &bl)));
     let raw_ip = [0x30, 5, 0x87, 3, 127, 0, 0];
-    let (bp, bk) = mk_leaf(&r_iss, Eku::ServerAuth, ds, vec![], Some(&raw_ip));
+    let (bp, bk) = mk_leaf(&r_iss, Eku::ServerAuth, ds, vec![], Some((17, &raw_ip)));
     assert!(is_c(&cv(&bp, &bk, &rp, &ip1)));
+    for &(ku, raw) in &[
+        (&[][..], &[3, 2, 7, 0x80, 5, 0][..]),
+        (&[], &[3, 2, 7, 0x81]),
+        (&[], &[3, 2, 8, 0x80]),
+        (&[], &[3, 0x81, 2, 7, 0x80]),
+        (&[], &[3, 1, 1]),
+        (ds, &[3, 2, 7, 0x80]),
+    ] {
+        let (p, k) = mk_leaf(&r_iss, Eku::ServerAuth, ku, vec![ip_san()], Some((15, raw)));
+        assert!(is_c(&cv(&p, &k, &rp, &ip1)));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -280,10 +291,9 @@ async fn ticket_t_42_tls_handshake_resumption_swap_and_concurrency() {
     let handle = LanTlsHandle::new(mk_v(&l1, &a1)).unwrap();
     assert!(handle.same_handle(&handle.clone()));
     assert!(!handle.same_handle(&LanTlsHandle::new(mk_v(&l1, &a1)).unwrap()));
-
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let (stop_tx, mut stop_rx) = oneshot::channel();
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel();
     let sh = handle.clone();
     let server = tokio::spawn(async move {
         let mut conns = tokio::task::JoinSet::new();
@@ -302,9 +312,8 @@ async fn ticket_t_42_tls_handshake_resumption_swap_and_concurrency() {
         }
         drain(conns).await;
     });
-
-    let s1 = timed(TcpStream::connect(addr)).await.unwrap();
     let shared = explicit_root_client_config(Some(cap)).unwrap();
+    let s1 = timed(TcpStream::connect(addr)).await.unwrap();
     let r1 = timed(connect_tls_explicit_root(s1, None, "127.0.0.1")).await;
     assert!(r1.is_err());
     let (l1p, l2p) = (&l1.fingerprint_sha256, &l2.fingerprint_sha256);
@@ -312,11 +321,11 @@ async fn ticket_t_42_tls_handshake_resumption_swap_and_concurrency() {
         assert_tls(addr, &shared, "bench.local", l1p, "bench.local").await;
     }
     let err_k = |n: &'static str| {
-        let cfg = shared.clone();
+        let c = shared.clone();
         async move {
             let s = timed(TcpStream::connect(addr)).await.unwrap();
-            let res = timed(connect_tls_with_config(s, cfg, n)).await;
-            res.unwrap_err().kind()
+            let r = timed(connect_tls_with_config(s, c, n)).await;
+            r.unwrap_err().kind()
         }
     };
     assert_ne!(err_k("wrong.local").await, InvalidInput);
@@ -328,6 +337,7 @@ async fn ticket_t_42_tls_handshake_resumption_swap_and_concurrency() {
         assert_tls(addr, &shared, sni, l2p, "bench.local,tablet.local").await;
     }
     assert_ne!(err_k("127.0.0.1").await, InvalidInput);
+    use std::sync::atomic::{AtomicBool, Ordering};
     let done = Arc::new(AtomicBool::new(false));
     let (mut swappers, mut clients) = (tokio::task::JoinSet::new(), tokio::task::JoinSet::new());
     let b = Arc::new((cap.clone(), l1.clone(), l2.clone(), a1, a2));
@@ -344,13 +354,14 @@ async fn ticket_t_42_tls_handshake_resumption_swap_and_concurrency() {
         });
     }
     for _ in 0..8 {
-        let sc = shared.clone();
-        let (fa, fb) = (l1p.clone(), l2p.clone());
+        let (sc, fa, fb) = (shared.clone(), l1p.clone(), l2p.clone());
         clients.spawn(async move {
             let (fp, _, body) = read_pair(addr, sc, "bench.local").await;
-            let a = (Some(&*fa), "bench.local");
-            let b = (Some(&*fb), "bench.local,tablet.local");
-            assert!([a, b].contains(&(fp.as_deref(), &*body)));
+            let got = (fp.as_deref(), &*body);
+            assert!(
+                got == (Some(&*fa), "bench.local")
+                    || got == (Some(&*fb), "bench.local,tablet.local")
+            );
         });
     }
     drain(clients).await;

@@ -7,9 +7,7 @@
 //! It never binds until a [`LanAuthReady`] gate reports that a LAN peer could
 //! sign in or pair (GRE-375); with no gate it stays off.
 use super::GatewayState;
-use super::lan_self_test::{
-    LanSelfTestFailure, LanSelfTestProbe, LanSelfTestReport, SystemLanProbe,
-};
+use super::lan_self_test::{LanSelfTestProbe, LanSelfTestReport, SystemLanProbe};
 use pp_net::lan_tls::{LanTlsHandle, LanTlsInfo};
 use serde::Serialize;
 use std::{
@@ -642,18 +640,8 @@ impl LanListenerControl {
             if g1 != g0 && (!s1.enabled || (require_https && !s1.https)) {
                 return stale(s1, require_https).await;
             }
-            if r.is_reachable() && (g1 != g0 || s1 != s0 || fp1 != fp0) {
-                r.listener = s1;
-                if s1.actual_port != s0.actual_port || s1.https != s0.https {
-                    r.guidance = None;
-                }
-                let target = r
-                    .lan_address
-                    .unwrap_or_else(|| SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0));
-                r.fail_reachability(LanSelfTestFailure::Io {
-                    target,
-                    error: "LAN listener changed during self-test".into(),
-                });
+            if g1 != g0 || s1 != s0 || fp1 != fp0 {
+                r.invalidate_changed(s1, s1 == s0);
             }
             r
         });

@@ -126,45 +126,71 @@ pub struct FirewallGuidance {
     pub steps: Vec<String>,
 }
 
-/// Check hostname syntax and return `(lookup_name, canonical_authority_host)`.
-fn parse_hostname(raw: &str) -> Result<Option<(String, String)>, String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParsedHost {
+    lookup: String,
+    authority_host: String,
+    sni: String,
+}
+
+/// Check hostname syntax and return lookup, URL authority host, and SNI host.
+fn parse_hostname(raw: &str, https: bool) -> Result<Option<ParsedHost>, String> {
     let t = raw.trim();
     if t.is_empty() {
         return Ok(None);
     }
-    let lower = t.to_ascii_lowercase();
-    let stripped = lower.strip_suffix('.').unwrap_or(&lower);
-    let (canon, is_v6) = match stripped
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .filter(|inner| inner.parse::<Ipv6Addr>().is_ok())
-    {
-        Some(inner) => (inner, true),
-        None => (stripped, stripped.parse::<Ipv6Addr>().is_ok()),
-    };
-    let bad = canon.is_empty()
-        || canon.ends_with('.')
-        || (lower.ends_with('.') && canon.parse::<IpAddr>().is_ok())
-        || canon.bytes().any(|b| {
-            b.is_ascii_control()
-                || b.is_ascii_whitespace()
-                || matches!(b, b'/' | b'\\' | b'?' | b'#' | b'@' | b'[' | b']')
-                || (b == b':' && !is_v6)
-        });
-    if bad {
-        Err(t.to_owned())
-    } else {
-        let canon = canon.to_owned();
-        let lookup = if is_v6 { canon.clone() } else { lower };
-        Ok(Some((lookup, canon)))
+    if let Ok(addr) = pp_net::lan_tls::LanAddress::parse(t) {
+        let sni = addr.canonical_label();
+        if let Some(ip) = addr.as_ip() {
+            let authority_host = match ip {
+                IpAddr::V4(v4) => v4.to_string(),
+                IpAddr::V6(v6) => format!("[{v6}]"),
+            };
+            return Ok(Some(ParsedHost {
+                lookup: sni.clone(),
+                authority_host,
+                sni,
+            }));
+        }
+        let host = if t.ends_with('.') {
+            format!("{sni}.")
+        } else {
+            sni.clone()
+        };
+        return Ok(Some(ParsedHost {
+            lookup: host.clone(),
+            authority_host: host,
+            sni,
+        }));
     }
+    if !https {
+        let lower = t.to_ascii_lowercase();
+        let stripped = lower.strip_suffix('.').unwrap_or(&lower);
+        let valid_lh = (stripped == "localhost" || stripped.ends_with(".localhost"))
+            && !stripped.starts_with('.')
+            && stripped.split('.').all(|l| {
+                !l.is_empty()
+                    && l.len() <= 63
+                    && !l.starts_with('-')
+                    && !l.ends_with('-')
+                    && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            });
+        if valid_lh {
+            let sni = stripped.to_owned();
+            return Ok(Some(ParsedHost {
+                lookup: lower.clone(),
+                authority_host: lower,
+                sni,
+            }));
+        }
+    }
+    Err(t.to_owned())
 }
 
-fn format_https_authority(target: SocketAddr, server_name: Option<&str>) -> String {
-    let host = match server_name.map(parse_hostname) {
-        Some(Ok(Some((_, h)))) if h.parse::<Ipv6Addr>().is_ok() => format!("[{h}]"),
-        Some(Ok(Some((_, h)))) => h,
-        _ => match target.ip() {
+fn format_https_authority(target: SocketAddr, authority_host: Option<&str>) -> String {
+    let host = match authority_host {
+        Some(h) => h.to_owned(),
+        None => match target.ip() {
             IpAddr::V4(ip) => ip.to_string(),
             IpAddr::V6(ip) => format!("[{ip}]"),
         },
@@ -177,9 +203,9 @@ fn format_https_authority(target: SocketAddr, server_name: Option<&str>) -> Stri
 }
 
 impl FirewallGuidance {
-    fn macos(listener: LanListenerStatus, lan: SocketAddr, hostname: Option<&str>) -> Self {
+    fn macos(listener: LanListenerStatus, lan: SocketAddr, authority_host: Option<&str>) -> Self {
         let url = if listener.https {
-            format!("https://{}", format_https_authority(lan, hostname))
+            format!("https://{}", format_https_authority(lan, authority_host))
         } else {
             format!("http://{lan}")
         };
@@ -264,13 +290,14 @@ pub trait LanSelfTestProbe: Send + Sync + 'static {
     fn resolve_host<'a>(&'a self, host: &'a str) -> LanProbeFuture<'a, Vec<IpAddr>>;
     /// `GET /health` at `target` with `Host: <target>`; the response status.
     fn get_health(&self, target: SocketAddr) -> LanProbeFuture<'_, u16>;
-    /// HTTPS `GET /health` at `target`, verifying `server_name` (or `target.ip()`)
-    /// against `ca_cert_pem` (or OS roots), returning `(status, peer_leaf_sha256)`.
+    /// HTTPS `GET /health` at `target`, verifying `server_name` (or `target.ip()`),
+    /// `ca_cert_pem` (or OS roots), and optional `expected_leaf_sha256` before sending HTTP.
     fn get_health_https<'a>(
         &'a self,
         _target: SocketAddr,
         _server_name: Option<&'a str>,
         _ca_cert_pem: Option<&'a str>,
+        _expected_leaf_sha256: Option<&'a str>,
     ) -> LanProbeFuture<'a, (u16, Option<String>)> {
         Box::pin(async {
             Err(io::Error::new(
@@ -328,18 +355,24 @@ impl LanSelfTestProbe for SystemLanProbe {
         target: SocketAddr,
         server_name: Option<&'a str>,
         ca_cert_pem: Option<&'a str>,
+        expected_leaf_sha256: Option<&'a str>,
     ) -> LanProbeFuture<'a, (u16, Option<String>)> {
         let ca = ca_cert_pem.map(str::to_owned);
-        let sni = match server_name.map(parse_hostname) {
+        let expected_leaf = expected_leaf_sha256.map(str::to_owned);
+        let parsed = match server_name.map(|h| parse_hostname(h, true)) {
             Some(Err(_)) => {
                 return Box::pin(async {
                     Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid name"))
                 });
             }
-            Some(Ok(Some((_, h)))) => h,
-            None | Some(Ok(None)) => target.ip().to_string(),
+            Some(Ok(opt)) => opt,
+            None => None,
         };
-        let host_header = format_https_authority(target, Some(&sni));
+        let (sni, authority_host) = match parsed {
+            Some(p) => (p.sni, Some(p.authority_host)),
+            None => (target.ip().to_string(), None),
+        };
+        let host_header = format_https_authority(target, authority_host.as_deref());
         Box::pin(async move {
             let tcp = tokio::net::TcpStream::connect(target).await?;
             let (mut tls, peer_fp) = match ca.as_deref() {
@@ -348,6 +381,14 @@ impl LanSelfTestProbe for SystemLanProbe {
                 }
                 None => pp_net::lan_tls::connect_tls_platform_root(tcp, &sni).await?,
             };
+            if expected_leaf
+                .as_deref()
+                .is_some_and(|want| peer_fp.as_deref() != Some(want))
+            {
+                return Err(io::Error::other(
+                    "TLS peer certificate does not match active listener",
+                ));
+            }
             Ok((read_health_status(&mut tls, &host_header).await?, peer_fp))
         })
     }
@@ -451,6 +492,14 @@ fn route(
     Ok(SocketAddr::new(routable(ip)?, bound.port()))
 }
 
+async fn with_optional_timeout<F: Future>(dur: Duration, fut: F) -> Result<F::Output, ()> {
+    if tokio::time::Instant::now().checked_add(dur).is_some() {
+        tokio::time::timeout(dur, fut).await.map_err(|_| ())
+    } else {
+        Ok(fut.await)
+    }
+}
+
 async fn dns(
     probe: &impl LanSelfTestProbe,
     host: &str,
@@ -460,9 +509,9 @@ async fn dns(
         host: host.to_owned(),
         error,
     };
-    let resolved = tokio::time::timeout(probe.timeout(), probe.resolve_host(host))
+    let resolved = with_optional_timeout(probe.timeout(), probe.resolve_host(host))
         .await
-        .map_err(|_| failed("timed out".to_owned()))?
+        .map_err(|()| failed("timed out".to_owned()))?
         .map_err(|error| failed(error.to_string()))?;
     let mut addresses = Vec::new();
     for ip in resolved {
@@ -504,24 +553,32 @@ async fn reachability(
     if let Some(&target) = targets.iter().find(|t| loopback_or_unspecified(t.ip())) {
         return Err(F::LoopbackTarget { target });
     }
-    let deadline = tokio::time::Instant::now() + probe.timeout();
+    let deadline = tokio::time::Instant::now().checked_add(probe.timeout());
     for &target in targets {
-        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if left.is_zero() {
-            return Err(F::Timeout { target });
-        }
-        let answered = if https {
-            tokio::time::timeout(
-                left,
-                probe.get_health_https(target, server_name, ca_cert_pem),
-            )
-            .await
-        } else {
-            tokio::time::timeout(left, probe.get_health(target))
+        let answered = if let Some(dl) = deadline {
+            let left = dl.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                return Err(F::Timeout { target });
+            }
+            if https {
+                tokio::time::timeout(
+                    left,
+                    probe.get_health_https(target, server_name, ca_cert_pem, expected_leaf_sha256),
+                )
                 .await
-                .map(|r| r.map(|s| (s, None)))
-        }
-        .map_err(|_| F::Timeout { target })?;
+            } else {
+                tokio::time::timeout(left, probe.get_health(target))
+                    .await
+                    .map(|r| r.map(|s| (s, None)))
+            }
+            .map_err(|_| F::Timeout { target })?
+        } else if https {
+            probe
+                .get_health_https(target, server_name, ca_cert_pem, expected_leaf_sha256)
+                .await
+        } else {
+            probe.get_health(target).await.map(|s| (s, None))
+        };
         match answered {
             Ok((200, fp))
                 if https && expected_leaf_sha256.is_some_and(|w| fp.as_deref() != Some(w)) =>
@@ -584,9 +641,9 @@ pub(super) async fn run(
         let lan = report.record(Route, route(probe, bound))?;
         report.lan_address = Some(lan);
         report.guidance = Some(FirewallGuidance::macos(listener, lan, None));
-        let mut verified_host = None;
+        let mut verified_host: Option<ParsedHost> = None;
         let mut targets = vec![lan];
-        match hostname.map(parse_hostname) {
+        match hostname.map(|h| parse_hostname(h, listener.https)) {
             None | Some(Ok(None)) => {}
             Some(Err(host)) => {
                 let err = LanSelfTestFailure::DnsFailed {
@@ -595,9 +652,9 @@ pub(super) async fn run(
                 };
                 report.record(Dns, Err::<(), _>(err))?;
             }
-            Some(Ok(Some((lookup, canonical)))) => {
-                let ips = report.record(Dns, dns(probe, &lookup, lan.ip()).await)?;
-                verified_host = Some(canonical);
+            Some(Ok(Some(parsed))) => {
+                let ips = report.record(Dns, dns(probe, &parsed.lookup, lan.ip()).await)?;
+                verified_host = Some(parsed);
                 if listener.https {
                     targets = ips
                         .into_iter()
@@ -606,7 +663,7 @@ pub(super) async fn run(
                     report.guidance = Some(FirewallGuidance::macos(
                         listener,
                         lan,
-                        verified_host.as_deref(),
+                        verified_host.as_ref().map(|h| h.authority_host.as_str()),
                     ));
                 }
             }
@@ -615,7 +672,7 @@ pub(super) async fn run(
             probe,
             &targets,
             listener.https,
-            verified_host.as_deref(),
+            verified_host.as_ref().map(|h| h.lookup.as_str()),
             ca_cert_pem,
             expected_leaf_sha256,
         )
@@ -624,7 +681,10 @@ pub(super) async fn run(
         let url = if listener.https {
             format!(
                 "https://{}",
-                format_https_authority(lan, verified_host.as_deref())
+                format_https_authority(
+                    lan,
+                    verified_host.as_ref().map(|h| h.authority_host.as_str())
+                )
             )
         } else {
             format!("http://{lan}")
@@ -640,7 +700,28 @@ pub(super) async fn run(
 }
 
 impl LanSelfTestReport {
-    pub(super) fn fail_reachability(&mut self, failure: LanSelfTestFailure) {
+    pub(super) fn invalidate_changed(&mut self, listener: LanListenerStatus, same_endpoint: bool) {
+        self.listener = listener;
+        let target = if same_endpoint {
+            self.lan_address
+        } else {
+            self.lan_address = None;
+            self.guidance = None;
+            None
+        }
+        .unwrap_or_else(|| SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0));
+        if let Some(step) = self
+            .steps
+            .iter_mut()
+            .find(|s| s.stage == LanSelfTestStage::Dns && s.status == LanSelfTestStatus::Failed)
+        {
+            step.status = LanSelfTestStatus::Skipped;
+            step.failure = None;
+        }
+        let failure = LanSelfTestFailure::Io {
+            target,
+            error: "LAN listener changed during self-test".into(),
+        };
         let _ = self.record::<()>(LanSelfTestStage::Reachability, Err(failure.clone()));
         self.outcome = LanSelfTestOutcome::Failed {
             stage: LanSelfTestStage::Reachability,
@@ -690,33 +771,67 @@ mod tests {
 
     #[test]
     fn parse_hostname_and_format_https_authority_handle_ipv6_default_port_and_reject_bad_hosts() {
-        assert_eq!(parse_hostname("  "), Ok(None));
+        assert_eq!(parse_hostname("  ", true), Ok(None));
         assert_eq!(
-            parse_hostname("Bench.Local."),
-            Ok(Some(("bench.local.".into(), "bench.local".into())))
+            parse_hostname("Bench.Local.", true),
+            Ok(Some(ParsedHost {
+                lookup: "bench.local.".into(),
+                authority_host: "bench.local.".into(),
+                sni: "bench.local".into(),
+            }))
         );
         assert_eq!(
-            parse_hostname("[2001:db8::55]"),
-            Ok(Some(("2001:db8::55".into(), "2001:db8::55".into())))
+            parse_hostname("Bench.Local", true),
+            Ok(Some(ParsedHost {
+                lookup: "bench.local".into(),
+                authority_host: "bench.local".into(),
+                sni: "bench.local".into(),
+            }))
+        );
+        assert_eq!(
+            parse_hostname("[2001:db8::55]", true),
+            Ok(Some(ParsedHost {
+                lookup: "2001:db8::55".into(),
+                authority_host: "[2001:db8::55]".into(),
+                sni: "2001:db8::55".into(),
+            }))
+        );
+        assert!(parse_hostname("localhost", true).is_err());
+        assert_eq!(
+            parse_hostname("localhost", false),
+            Ok(Some(ParsedHost {
+                lookup: "localhost".into(),
+                authority_host: "localhost".into(),
+                sni: "localhost".into(),
+            }))
         );
         for bad in [
             ".",
             "..",
+            "bad..local",
+            "-bad.local",
+            "*.local",
             "bench.local:8443",
             "bench.local\r\nX: 1",
             "evil/path",
             "user@bench.local",
             "[2001:db8::55",
             "2001:db8::55.",
+            "192.0.2.55.",
             "[2001:db8::55].",
+            "0.0.0.0",
         ] {
-            assert!(parse_hostname(bad).is_err(), "{bad:?}");
+            assert!(parse_hostname(bad, true).is_err(), "{bad:?}");
         }
         let v6_443 = SocketAddr::new(IpAddr::V6("2001:db8::55".parse().unwrap()), 443);
         let v6_8443 = SocketAddr::new(IpAddr::V6("2001:db8::55".parse().unwrap()), 8443);
         assert_eq!(
             format_https_authority(v6_443, Some("bench.local")),
             "bench.local"
+        );
+        assert_eq!(
+            format_https_authority(v6_443, Some("bench.local.")),
+            "bench.local."
         );
         assert_eq!(
             format_https_authority(v6_8443, Some("bench.local")),
@@ -727,5 +842,56 @@ mod tests {
             "[2001:db8::55]"
         );
         assert_eq!(format_https_authority(v6_8443, None), "[2001:db8::55]:8443");
+    }
+
+    #[tokio::test]
+    async fn oversized_probe_timeout_does_not_panic_or_misreport_listener_off() {
+        struct MaxTimeoutProbe;
+        impl LanSelfTestProbe for MaxTimeoutProbe {
+            fn route(&self, _: IpAddr) -> io::Result<IpAddr> {
+                Ok(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)))
+            }
+            fn resolve_host<'a>(&'a self, _: &'a str) -> LanProbeFuture<'a, Vec<IpAddr>> {
+                Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10))]) })
+            }
+            fn get_health(&self, _: SocketAddr) -> LanProbeFuture<'_, u16> {
+                Box::pin(async { Ok(200) })
+            }
+            fn get_health_https<'a>(
+                &'a self,
+                _: SocketAddr,
+                _: Option<&'a str>,
+                _: Option<&'a str>,
+                _: Option<&'a str>,
+            ) -> LanProbeFuture<'a, (u16, Option<String>)> {
+                Box::pin(async { Ok((200, Some("AA".into()))) })
+            }
+            fn timeout(&self) -> Duration {
+                Duration::MAX
+            }
+        }
+        let status = LanListenerStatus {
+            enabled: true,
+            https: true,
+            address: Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8443)),
+            requested_port: Some(8443),
+            actual_port: Some(8443),
+            fallback_used: false,
+        };
+        let report = super::run(
+            status,
+            &MaxTimeoutProbe,
+            Some("bench.local"),
+            None,
+            Some("AA"),
+            true,
+        )
+        .await;
+        assert_eq!(
+            report.outcome,
+            LanSelfTestOutcome::Reachable {
+                url: "https://bench.local:8443".into()
+            }
+        );
     }
 }

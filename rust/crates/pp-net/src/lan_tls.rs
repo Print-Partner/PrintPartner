@@ -41,6 +41,7 @@ use zeroize::Zeroizing;
 pub const DEFAULT_CA_VALIDITY_DAYS: u32 = 3650;
 pub const DEFAULT_LEAF_VALIDITY_DAYS: u32 = 90;
 pub const MAX_VALIDITY_DAYS: u32 = 36_500;
+pub const MAX_PEM_BYTES: usize = 64 * 1024;
 const CLOCK_SKEW_SECS: i64 = 300;
 const DAY_SECS: i64 = 86_400;
 // 9999-12-31T23:59:59Z; keeps `date_time_ymd(1970, 1, 1) + Duration` inside `time`'s range.
@@ -199,6 +200,9 @@ pub struct ValidatedLanTls {
     certified_key: Arc<CertifiedKey>,
     info: LanTlsInfo,
     allowed_dns_names: Arc<[String]>,
+    canonical_cert_chain_pem: String,
+    canonical_private_key_pem: PrivateKeyPem,
+    canonical_ca_cert_pem: Option<String>,
 }
 impl fmt::Debug for ValidatedLanTls {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -213,6 +217,15 @@ impl ValidatedLanTls {
     }
     pub fn allowed_dns_names(&self) -> &[String] {
         &self.allowed_dns_names
+    }
+    pub fn canonical_cert_chain_pem(&self) -> &str {
+        &self.canonical_cert_chain_pem
+    }
+    pub fn canonical_private_key_pem(&self) -> &PrivateKeyPem {
+        &self.canonical_private_key_pem
+    }
+    pub fn canonical_ca_cert_pem(&self) -> Option<&str> {
+        self.canonical_ca_cert_pem.as_deref()
     }
 }
 
@@ -327,6 +340,9 @@ fn decode_strict_pem_blocks<'a>(
     kind: &'static str,
 ) -> Result<Vec<PemBlock<'a>>, LanTlsError> {
     let err = || LanTlsError::InvalidPem(kind);
+    if pem.len() > MAX_PEM_BYTES {
+        return Err(err());
+    }
     let b = pem.as_bytes();
     if b.windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n') || pem.ends_with('\r') {
         return Err(err());
@@ -647,17 +663,27 @@ pub fn validate_material(
         return Err(cert_err("per-install CA mode requires a CA certificate"));
     }
     let cp = crypto_provider();
-    let (verifier, ca_fp): (Arc<dyn ServerCertVerifier>, Option<String>) = match ca_cert_pem {
+    let (verifier, ca_fp, canonical_ca_cert_pem): (
+        Arc<dyn ServerCertVerifier>,
+        Option<String>,
+        Option<String>,
+    ) = match ca_cert_pem {
         Some(pem) => {
             let der = parse_single_cert_pem(pem, "CA certificate")?;
             check_ca_cert(&der, now_unix, false)?;
+            let canonical_ca = (*encode_pem_zeroizing("CERTIFICATE", der.as_ref())).clone();
             let (mut roots, fp) = (RootCertStore::empty(), fingerprint_sha256(&der));
             roots.add(der).map_err(ce("invalid CA root"))?;
             let b = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), cp);
-            (b.build().map_err(ce("CA verifier setup failed"))?, Some(fp))
+            (
+                b.build().map_err(ce("CA verifier setup failed"))?,
+                Some(fp),
+                Some(canonical_ca),
+            )
         }
         None => (
             Arc::new(PlatformVerifier::new(cp).map_err(ce("platform verifier failed"))?),
+            None,
             None,
         ),
     };
@@ -672,6 +698,15 @@ pub fn validate_material(
             .verify_server_cert(leaf_der, &chain[1..], &sname, &[], vnow)
             .map_err(|e| cert_err(format!("trust verification failed for {addr}: {e}")))?;
     }
+    let mut canonical_cert_chain_pem = String::new();
+    for cert in &chain {
+        canonical_cert_chain_pem.push_str(&encode_pem_zeroizing("CERTIFICATE", cert.as_ref()));
+    }
+    let canonical_private_key_pem = PrivateKeyPem(match &key_der {
+        ZeroizingKeyDer::Pkcs8(der) => encode_pem_zeroizing("PRIVATE KEY", der),
+        ZeroizingKeyDer::Pkcs1(der) => encode_pem_zeroizing("RSA PRIVATE KEY", der),
+        ZeroizingKeyDer::Sec1(der) => encode_pem_zeroizing("EC PRIVATE KEY", der),
+    });
     let ck = load_matched_certified_key(chain, &key_der, ce("unsupported key/cert"))?;
     let dns: Vec<_> = required
         .iter()
@@ -690,6 +725,9 @@ pub fn validate_material(
             manual_trust_required: mode == LanTlsMode::PerInstallCa,
         },
         allowed_dns_names: dns.into(),
+        canonical_cert_chain_pem,
+        canonical_private_key_pem,
+        canonical_ca_cert_pem,
     })
 }
 
@@ -802,13 +840,17 @@ fn bad_input(e: impl fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, e.to_string())
 }
 
+fn parse_ca_root(pem: &str) -> io::Result<CertificateDer<'static>> {
+    let cert = parse_single_cert_pem(pem, "CA certificate").map_err(bad_input)?;
+    let now = unix_timestamp(SystemTime::now()).map_err(io::Error::other)?;
+    check_ca_cert(&cert, now, false).map_err(bad_input)?;
+    Ok(cert)
+}
+
 pub fn explicit_root_client_config(ca_pem: Option<&str>) -> io::Result<Arc<ClientConfig>> {
     let mut roots = RootCertStore::empty();
     if let Some(pem) = ca_pem {
-        let cert = parse_single_cert_pem(pem, "CA certificate").map_err(bad_input)?;
-        let now = unix_timestamp(SystemTime::now()).map_err(io::Error::other)?;
-        check_ca_cert(&cert, now, false).map_err(bad_input)?;
-        roots.add(cert).map_err(bad_input)?;
+        roots.add(parse_ca_root(pem)?).map_err(bad_input)?;
     }
     let cfg = ClientConfig::builder_with_provider(crypto_provider())
         .with_safe_default_protocol_versions()
@@ -816,6 +858,16 @@ pub fn explicit_root_client_config(ca_pem: Option<&str>) -> io::Result<Arc<Clien
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(Arc::new(cfg))
+}
+
+pub fn platform_root_client_config(extra_ca_pem: Option<&str>) -> io::Result<Arc<ClientConfig>> {
+    let mut extra = Vec::new();
+    if let Some(pem) = extra_ca_pem {
+        extra.push(parse_ca_root(pem)?);
+    }
+    crate::network::tls_config(extra)
+        .map(Arc::new)
+        .map_err(io::Error::other)
 }
 
 fn parse_server_name(s: &str) -> io::Result<ServerName<'static>> {
@@ -846,5 +898,13 @@ pub async fn connect_tls_explicit_root(
     server_name: &str,
 ) -> io::Result<(tokio_rustls::client::TlsStream<TcpStream>, Option<String>)> {
     let cfg = explicit_root_client_config(ca_pem)?;
+    connect_tls_with_config(stream, cfg, server_name).await
+}
+
+pub async fn connect_tls_platform_root(
+    stream: TcpStream,
+    server_name: &str,
+) -> io::Result<(tokio_rustls::client::TlsStream<TcpStream>, Option<String>)> {
+    let cfg = platform_root_client_config(None)?;
     connect_tls_with_config(stream, cfg, server_name).await
 }

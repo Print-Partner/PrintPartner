@@ -13,7 +13,7 @@ The API milestone fills in these sections:
 
 - Sign-in and sessions for a single user.
 - Device pairing with a code or a QR code. The backend is in place: see [Pairing and devices](pairing-and-devices.md).
-- Optional TLS and mDNS discovery.
+- Optional LAN HTTPS gateway and TLS primitives are in place: see [Optional LAN HTTPS (GRE-378)](#optional-lan-https-gre-378). Store wiring and mDNS discovery remain follow-up work.
 - A setting or UI that runs the firewall self-test. The backend is in place: see [LAN self-test and macOS firewall guidance](#lan-self-test-and-macos-firewall-guidance-gre-379).
 
 The Docker image does not use this setting. It requires sign-in. See [Docker image](docker.md).
@@ -162,3 +162,16 @@ Checks:
 - `cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-gateway -E 'test(csp)'` checks both policies in all three runtimes, the nonce element's placement, a fresh nonce per document, and the uncoded document for an identity-refusing client.
 - `web/apps/ui/test/browser/csp.browser.mjs` (part of `npm run test:browser`) loads the built replacement UI under the template's policy in Chromium and WebKitGTK. It requires no violation while the frame loads, the printer stream opens and the command palette's scroll lock applies, and requires a planted external script, a planted inline script and an external `fetch` to be blocked without reaching the server. A control load without the policy shows all three run.
 - `rust/tests/workflow_m0.py` and `rust/tests/gateway_product.py` run the Node-backed runtime and assert its legacy policy, with no `script-src`, `style-src`, `connect-src` or nonce.
+
+## Optional LAN HTTPS (GRE-378)
+
+`pp-gateway` can serve the LAN listener over HTTPS using `LanListenerControl::enable_https` (`enable_https_using` in tests) while leaving the loopback listener over HTTP. Both default (`desktop_rebuild`) and `--no-default-features` builds include the TLS listener and self-test changes without changing the auth or pairing model:
+
+- **Bounded PEM validation and canonical material (`pp-net::lan_tls`).** `decode_strict_pem_blocks` rejects PEM inputs larger than `MAX_PEM_BYTES` (64 KiB), and `ValidatedLanTls` exposes canonical re-encoded certificate chain, private key (`PrivateKeyPem`), and optional CA certificates alongside `platform_root_client_config` and `connect_tls_platform_root`.
+- **Gateway LAN HTTPS listener, atomic runtime snapshot, and WebSocket teardown.** `LanManager` holds one atomic `LanSnapshot` of status and `LanTlsHandle` so `GET /__runtime` reports consistent `lan.https` and `lan.tls` metadata without keys. Accepted TCP streams run `rustls` handshakes behind `TLS_HANDSHAKE_TIMEOUT` (5 s) and listener cancellation, `ServedUi::Replacement` emits `wss://<authority>/ws/printers` in `connect-src`, and `TrackedStream` carries listener-scoped cancellation and `TaskTrackerToken` tracking so `disable()` closes upgraded LAN HTTP/HTTPS WebSockets and frees per-IP permits while keeping loopback streams open.
+- **Strict HTTPS self-test.** `LanListenerControl::self_test_https` and `self_test_with_ca` require an active HTTPS listener (`LanSelfTestFailure::HttpsNotEnabled` on plaintext HTTP), reject `LanSelfTestProbe` implementations without HTTPS support (`io::ErrorKind::Unsupported`), verify DNS-only certificates against the validated hostname (SNI, `Host`, guidance URL, and reachable URL), and test explicit CA roots or platform trust.
+- **Follow-up slices.** `SecretStore`-backed `LanTlsManager`, `Secure` auth/pairing cookies over `https://` admissions, and desktop runtime wiring follow under `GRE-378`. Physical second-device LAN HTTPS manual trust and browser handshake verification (`lan-https-second-device`) is tracked in [GRE-2182](https://linear.app/greetz/issue/GRE-2182).
+
+Checks:
+
+- `cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-net -p pp-gateway -E 'test(ticket_t_42)'` covers PEM bounds/canonicalization, HTTPS enable/reconfigure guards, `/__runtime` metadata redaction, `wss://` CSP, 5 s handshake timeout expiry and fast `disable()`, upgraded LAN WebSocket closure preserving loopback sockets, DNS-only and IP HTTPS self-test probes, explicit CA and `PlatformVerifier` checks, and `HttpsNotEnabled` rejection on plaintext HTTP.

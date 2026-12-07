@@ -67,7 +67,14 @@ pub(super) fn authority<'a, B>(
     state: &'a GatewayState,
     request: &axum::http::Request<B>,
 ) -> Result<(Cow<'a, str>, Cow<'a, str>)> {
-    if state.network || request.extensions().get::<super::LanRequest>().is_some() {
+    if let Some(https) = request.extensions().get::<super::LanHttps>() {
+        let (origin, host) = if super::is_mcp(request.uri().path()) {
+            pp_net::inbound::https_authority(request, https.allowed_dns_names())?
+        } else {
+            pp_net::inbound::https_origin(request, https.allowed_dns_names())?
+        };
+        Ok((Cow::Owned(origin), Cow::Owned(host)))
+    } else if state.network || request.extensions().get::<super::LanRequest>().is_some() {
         let (origin, host) = if super::is_mcp(request.uri().path()) {
             pp_net::inbound::authority(request)?
         } else {

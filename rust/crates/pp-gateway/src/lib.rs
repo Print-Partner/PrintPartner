@@ -32,7 +32,7 @@ mod lan;
 mod lan_self_test;
 pub use assets::{AssetSnapshot, MAX_REPLACEMENT_DOCUMENT_BYTES, REPLACEMENT_DOCUMENT};
 pub use lan::{
-    DEFAULT_LAN_PORT, LAN_FALLBACK_SCAN_COUNT, LanAuthCheckError, LanAuthReady, LanError,
+    DEFAULT_LAN_PORT, LAN_FALLBACK_SCAN_COUNT, LanAuthCheckError, LanAuthReady, LanError, LanHttps,
     LanListenerConfig, LanListenerControl, LanListenerStatus, LanRequest, bind_lan_using,
 };
 pub use lan_self_test::{
@@ -40,6 +40,7 @@ pub use lan_self_test::{
     LanSelfTestOutcome, LanSelfTestProbe, LanSelfTestReport, LanSelfTestStage, LanSelfTestStatus,
     LanSelfTestStep, SystemLanProbe,
 };
+pub use pp_net::lan_tls;
 pub mod printer_host;
 mod rust_only;
 mod stall;
@@ -319,27 +320,46 @@ impl GatewayState {
     }
 }
 
-/// Serve one accepted connection until it ends or `cancelled` fires. A
-/// connection from the LAN listener carries [`LanRequest`] on each request.
-/// A `101` response's WebSocket permit moves into the transport, so it lives
-/// until the upgrade handler drops the socket.
-fn serve_connection(
+#[derive(Clone)]
+pub(crate) enum ConnectionKind {
+    Loopback,
+    LanHttp,
+    LanHttps(Arc<[String]>),
+}
+
+/// Serve one accepted transport (`TcpStream` or `LanTlsStream`) until it ends or
+/// `cancelled` fires. A connection from the LAN listener carries [`LanRequest`]
+/// (and [`LanHttps`] when TLS) on each request. A `101` response's WebSocket
+/// permit moves into the transport, so it lives until the upgrade handler
+/// drops the socket.
+pub(crate) fn serve_connection<I>(
     connections: &TaskTracker,
     state: Arc<GatewayState>,
-    (stream, peer): (tokio::net::TcpStream, std::net::SocketAddr),
+    (stream, peer): (I, std::net::SocketAddr),
     cancelled: CancellationToken,
-    lan: bool,
-) {
+    kind: ConnectionKind,
+) where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let tracked = connections.token();
     connections.spawn(async move {
         let slot = ws_limit::PermitSlot::default();
         let held = slot.clone();
         let service = hyper::service::service_fn(move |request| {
             let state = state.clone();
             let held = held.clone();
+            let kind = kind.clone();
             let mut request = request.map(Body::new);
             request.extensions_mut().insert(ConnectInfo(peer));
-            if lan {
-                request.extensions_mut().insert(LanRequest);
+            match kind {
+                ConnectionKind::Loopback => {}
+                ConnectionKind::LanHttp => {
+                    request.extensions_mut().insert(LanRequest);
+                }
+                ConnectionKind::LanHttps(dns) => {
+                    request.extensions_mut().insert(LanRequest);
+                    request.extensions_mut().insert(LanHttps::new(dns));
+                }
             }
             async move {
                 let mut response = handle(State(state), request).await;
@@ -358,7 +378,12 @@ fn serve_connection(
         http.max_buf_size(32 * 1024);
         // Lingers after the last response so an early 413 is not
         // lost to a reset; cancellation still closes at once.
-        let transport = ws_limit::TrackedStream::new(stall::StallGuard::new(stream), slot);
+        let transport = ws_limit::TrackedStream::new(
+            stall::StallGuard::new(stream),
+            slot,
+            cancelled.clone(),
+            tracked,
+        );
         let connection = pp_net::http1::serve(&http, transport, service);
         tokio::select! {
             biased;
@@ -503,7 +528,7 @@ impl Gateway {
                     gateway.clone(),
                     (stream, peer),
                     stopping.clone(),
-                    false,
+                    ConnectionKind::Loopback,
                 );
             }
             Ok(())
@@ -942,12 +967,14 @@ async fn handle(
     } else {
         None
     };
+    let lan_https = request.extensions().get::<LanHttps>().is_some();
     let mut origins = request.headers().get_all("origin").iter();
     let origin = origins.next();
     let upgrade = request.headers().contains_key("upgrade");
     let unsafe_method = !matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS");
     if origins.next().is_some()
-        || origin.is_some_and(|value| value.as_bytes() != expected_origin.as_bytes())
+        || (!lan_https
+            && origin.is_some_and(|value| value.as_bytes() != expected_origin.as_bytes()))
         || (((unsafe_method && mcp.is_none()) || upgrade) && origin.is_none())
     {
         return error(StatusCode::FORBIDDEN, "Invalid Origin");
@@ -1032,20 +1059,24 @@ async fn handle(
             "gateway": gateway,
         });
         // Reported only while the LAN listener runs; absent means off.
-        let lan = state.lan.status();
+        let (lan, tls_info) = state.lan.snapshot();
         if lan.enabled
             && let Some(body) = body.as_object_mut()
         {
-            body.insert(
-                "lan".into(),
-                serde_json::json!({
-                    "enabled": lan.enabled,
-                    "address": lan.address.map(|address| address.to_string()),
-                    "requested_port": lan.requested_port,
-                    "actual_port": lan.actual_port,
-                    "fallback_used": lan.fallback_used,
-                }),
-            );
+            let mut lan_body = serde_json::json!({
+                "enabled": lan.enabled,
+                "https": lan.https,
+                "address": lan.address.map(|address| address.to_string()),
+                "requested_port": lan.requested_port,
+                "actual_port": lan.actual_port,
+                "fallback_used": lan.fallback_used,
+            });
+            if let Some(tls) = tls_info
+                && let Some(obj) = lan_body.as_object_mut()
+            {
+                obj.insert("tls".into(), serde_json::json!(tls));
+            }
+            body.insert("lan".into(), lan_body);
         }
         return axum::Json(body).into_response();
     }
@@ -1085,10 +1116,17 @@ async fn handle(
         } else {
             path.trim_start_matches('/')
         };
+        let ws_authority = if lan_https {
+            expected_origin
+                .strip_prefix("https://")
+                .unwrap_or(&expected_host)
+        } else {
+            &expected_host
+        };
         let response = assets::serve(
             relative,
             document && spa,
-            (&state.served_ui, &expected_host),
+            (&state.served_ui, ws_authority, lan_https),
             request.method(),
             request.headers(),
         )
@@ -2012,6 +2050,10 @@ mod ticket_t_15_guards;
 #[cfg(test)]
 #[path = "tests/ticket_t_40.rs"]
 mod ticket_t_40;
+
+#[cfg(test)]
+#[path = "tests/ticket_t_42.rs"]
+mod ticket_t_42;
 
 #[cfg(test)]
 #[path = "../../pp-storage/tests/common/cleanup.rs"]

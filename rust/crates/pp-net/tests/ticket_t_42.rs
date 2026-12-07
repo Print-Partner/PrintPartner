@@ -426,3 +426,56 @@ fn ticket_t_42_https_inbound_guard_matrix() {
     let mcp = https_authority(&req("POST", "/mcp", bh, None), &bl);
     assert_eq!(mcp.unwrap().0, "https://bench.local:8443");
 }
+
+#[test]
+fn ticket_t_42_pem_size_bound_and_canonicalization() {
+    let (now, sans) = (SystemTime::now(), addrs(&["127.0.0.1"]));
+    let ca = generate_ca(now, DEFAULT_CA_VALIDITY_DAYS).unwrap();
+    let leaf = issue_leaf(
+        &ca.cert_pem,
+        ca.key_pem.expose(),
+        &sans,
+        now,
+        DEFAULT_LEAF_VALIDITY_DAYS,
+    )
+    .unwrap();
+    let pad = |s: &str| format!("{s}{}", " \n".repeat(MAX_PEM_BYTES));
+    assert!(matches!(
+        byo_v(
+            &leaf.cert_pem,
+            &pad(leaf.key_pem.expose()),
+            Some(&ca.cert_pem),
+            &sans,
+            now
+        ),
+        Err(LanTlsError::InvalidPem(_))
+    ));
+    assert!(matches!(
+        byo_v(
+            &pad(&leaf.cert_pem),
+            leaf.key_pem.expose(),
+            Some(&ca.cert_pem),
+            &sans,
+            now
+        ),
+        Err(LanTlsError::InvalidPem(_))
+    ));
+
+    let wrap = |s: &str| format!("  \t\n{s}\n \t ");
+    let val = byo_v(
+        &wrap(&leaf.cert_pem),
+        &wrap(leaf.key_pem.expose()),
+        Some(&wrap(&ca.cert_pem)),
+        &sans,
+        now,
+    )
+    .unwrap();
+    assert_eq!(val.canonical_cert_chain_pem(), leaf.cert_pem);
+    assert_eq!(
+        val.canonical_private_key_pem().expose(),
+        leaf.key_pem.expose()
+    );
+    assert_eq!(val.canonical_ca_cert_pem(), Some(ca.cert_pem.as_str()));
+    assert!(platform_root_client_config(Some(&ca.cert_pem)).is_ok());
+    assert!(platform_root_client_config(None).is_ok());
+}

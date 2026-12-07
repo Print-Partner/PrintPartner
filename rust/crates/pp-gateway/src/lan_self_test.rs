@@ -51,6 +51,8 @@ pub enum LanSelfTestFailure {
     ListenerOff,
     /// `Bind`: the listener accepts only loopback connections.
     LoopbackBind { address: SocketAddr },
+    /// `Bind`: HTTPS self-test requested while the listener runs plaintext HTTP.
+    HttpsNotEnabled,
     /// `Route`: the OS found no route from a wildcard bind to a network.
     NoRoute { error: String },
     /// `Route`: the address is loopback, unspecified, multicast or broadcast.
@@ -124,9 +126,38 @@ pub struct FirewallGuidance {
     pub steps: Vec<String>,
 }
 
+fn format_https_authority(target: SocketAddr, server_name: Option<&str>) -> String {
+    let normalized = server_name
+        .map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    if let Some(host) = normalized {
+        let host = if host.parse::<Ipv6Addr>().is_ok() {
+            format!("[{host}]")
+        } else {
+            host
+        };
+        if target.port() == 443 {
+            host
+        } else {
+            format!("{host}:{}", target.port())
+        }
+    } else if target.port() == 443 {
+        match target.ip() {
+            IpAddr::V4(ip) => ip.to_string(),
+            IpAddr::V6(ip) => format!("[{ip}]"),
+        }
+    } else {
+        target.to_string()
+    }
+}
+
 impl FirewallGuidance {
-    fn macos(listener: LanListenerStatus, lan: SocketAddr) -> Self {
-        let url = format!("http://{lan}");
+    fn macos(listener: LanListenerStatus, lan: SocketAddr, hostname: Option<&str>) -> Self {
+        let url = if listener.https {
+            format!("https://{}", format_https_authority(lan, hostname))
+        } else {
+            format!("http://{lan}")
+        };
         let port = lan.port();
         let fallback = match listener.requested_port {
             Some(requested) if listener.fallback_used => {
@@ -208,6 +239,21 @@ pub trait LanSelfTestProbe: Send + Sync + 'static {
     fn resolve_host<'a>(&'a self, host: &'a str) -> LanProbeFuture<'a, Vec<IpAddr>>;
     /// `GET /health` at `target` with `Host: <target>`; the response status.
     fn get_health(&self, target: SocketAddr) -> LanProbeFuture<'_, u16>;
+    /// HTTPS `GET /health` at `target`, verifying `server_name` (or `target.ip()`)
+    /// against `ca_cert_pem` (or OS roots).
+    fn get_health_https<'a>(
+        &'a self,
+        _target: SocketAddr,
+        _server_name: Option<&'a str>,
+        _ca_cert_pem: Option<&'a str>,
+    ) -> LanProbeFuture<'a, u16> {
+        Box::pin(async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "probe does not support HTTPS health checks",
+            ))
+        })
+    }
     /// How long `resolve_host` and `get_health` each may take.
     fn timeout(&self) -> Duration {
         LAN_SELF_TEST_TIMEOUT
@@ -248,26 +294,60 @@ impl LanSelfTestProbe for SystemLanProbe {
     fn get_health(&self, target: SocketAddr) -> LanProbeFuture<'_, u16> {
         Box::pin(async move {
             let mut stream = tokio::net::TcpStream::connect(target).await?;
-            let request = format!(
-                "GET /health HTTP/1.1\r\nHost: {target}\r\nAccept: application/json\r\n\
-                 Connection: close\r\n\r\n"
-            );
-            stream.write_all(request.as_bytes()).await?;
-            let mut head = Vec::new();
-            let mut chunk = [0; 256];
-            while !head.windows(2).any(|pair| pair == b"\r\n") {
-                if head.len() >= STATUS_LINE_LIMIT {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-                let read = stream.read(&mut chunk).await?;
-                if read == 0 {
-                    return Err(io::ErrorKind::UnexpectedEof.into());
-                }
-                head.extend_from_slice(&chunk[..read]);
-            }
-            status_code(&head).ok_or_else(|| io::ErrorKind::InvalidData.into())
+            read_health_status(&mut stream, &target.to_string()).await
         })
     }
+
+    fn get_health_https<'a>(
+        &'a self,
+        target: SocketAddr,
+        server_name: Option<&'a str>,
+        ca_cert_pem: Option<&'a str>,
+    ) -> LanProbeFuture<'a, u16> {
+        let ca = ca_cert_pem.map(str::to_owned);
+        let sni = server_name
+            .map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| target.ip().to_string());
+        let host_header = format_https_authority(target, Some(&sni));
+        Box::pin(async move {
+            let tcp = tokio::net::TcpStream::connect(target).await?;
+            let (mut tls, _) = match ca.as_deref() {
+                Some(pem) => {
+                    pp_net::lan_tls::connect_tls_explicit_root(tcp, Some(pem), &sni).await?
+                }
+                None => pp_net::lan_tls::connect_tls_platform_root(tcp, &sni).await?,
+            };
+            read_health_status(&mut tls, &host_header).await
+        })
+    }
+}
+
+async fn read_health_status<S>(stream: &mut S, host_header: &str) -> io::Result<u16>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    if host_header.bytes().any(|b| matches!(b, b'\r' | b'\n')) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let request = format!(
+        "GET /health HTTP/1.1\r\nHost: {host_header}\r\nAccept: application/json\r\n\
+         Connection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await?;
+    let mut head = Vec::new();
+    let mut chunk = [0; 256];
+    while !head.windows(2).any(|pair| pair == b"\r\n") {
+        if head.len() >= STATUS_LINE_LIMIT {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let read = stream.read(&mut chunk).await?;
+        if read == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        head.extend_from_slice(&chunk[..read]);
+    }
+    status_code(&head).ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
 /// The code from an `HTTP/1.x NNN ...` status line.
@@ -305,12 +385,17 @@ fn routable(ip: IpAddr) -> Result<IpAddr, LanSelfTestFailure> {
     Ok(ip)
 }
 
-fn bind(listener: LanListenerStatus) -> Result<SocketAddr, LanSelfTestFailure> {
+fn bind(
+    listener: LanListenerStatus,
+    require_https: bool,
+) -> Result<SocketAddr, LanSelfTestFailure> {
     match listener.address {
         Some(address) if listener.enabled => {
             let ip = address.ip().to_canonical();
             if ip.is_loopback() {
                 Err(LanSelfTestFailure::LoopbackBind { address })
+            } else if require_https && !listener.https {
+                Err(LanSelfTestFailure::HttpsNotEnabled)
             } else {
                 Ok(address)
             }
@@ -375,11 +460,19 @@ async fn dns(
 async fn reachability(
     probe: &impl LanSelfTestProbe,
     target: SocketAddr,
+    https: bool,
+    server_name: Option<&str>,
+    ca_cert_pem: Option<&str>,
 ) -> Result<(), LanSelfTestFailure> {
     if loopback_or_unspecified(target.ip()) {
         return Err(LanSelfTestFailure::LoopbackTarget { target });
     }
-    let answered = tokio::time::timeout(probe.timeout(), probe.get_health(target))
+    let fut = if https {
+        probe.get_health_https(target, server_name, ca_cert_pem)
+    } else {
+        probe.get_health(target)
+    };
+    let answered = tokio::time::timeout(probe.timeout(), fut)
         .await
         .map_err(|_| LanSelfTestFailure::Timeout { target })?;
     match answered {
@@ -408,6 +501,8 @@ pub(super) async fn run(
     listener: LanListenerStatus,
     probe: &impl LanSelfTestProbe,
     hostname: Option<&str>,
+    ca_cert_pem: Option<&str>,
+    require_https: bool,
 ) -> LanSelfTestReport {
     use LanSelfTestStage::{Bind, Dns, Reachability, Route};
     let step = |stage| LanSelfTestStep {
@@ -427,17 +522,27 @@ pub(super) async fn run(
         guidance: None,
     };
     let checked = async {
-        let bound = report.record(Bind, bind(listener))?;
+        let bound = report.record(Bind, bind(listener, require_https))?;
         let lan = report.record(Route, route(probe, bound))?;
         report.lan_address = Some(lan);
-        report.guidance = Some(FirewallGuidance::macos(listener, lan));
+        report.guidance = Some(FirewallGuidance::macos(listener, lan, None));
+        let mut verified_host = None;
         if let Some(host) = hostname.map(str::trim).filter(|host| !host.is_empty()) {
             let resolved = dns(probe, host, lan.ip()).await;
             report.record(Dns, resolved)?;
+            verified_host = Some(host);
+            if listener.https {
+                report.guidance = Some(FirewallGuidance::macos(listener, lan, verified_host));
+            }
         }
-        let reached = reachability(probe, lan).await;
+        let reached = reachability(probe, lan, listener.https, verified_host, ca_cert_pem).await;
         report.record(Reachability, reached)?;
-        Ok(format!("http://{lan}"))
+        let url = if listener.https {
+            format!("https://{}", format_https_authority(lan, verified_host))
+        } else {
+            format!("http://{lan}")
+        };
+        Ok(url)
     }
     .await;
     report.outcome = match checked {

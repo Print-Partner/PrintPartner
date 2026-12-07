@@ -10,10 +10,12 @@ import { shouldRetryReconcile } from "./builds/PlanReconcile";
 import { PLAN_HELP } from "./builds/planCopy";
 import { CoreError, RedirectedRead, RedirectedWrite } from "./core/client";
 import { RequestContractError } from "./core/rust";
+import { sendQueueQuery } from "./core/sendQueue";
 import { HEALTH_TIMEOUT_MS } from "./frame/connection";
 import { SEQUENCE_MS } from "./frame/useShortcuts";
 import { routes } from "./routes";
 import { shouldRetryBurstUndo } from "./screen/BurstUndo";
+import { integrationsQuery } from "./settings/connections";
 import { retryLostSend } from "./today/TodayScreen";
 
 const coreJson = () => new Response("{}", { headers: { "content-type": "application/json" } });
@@ -442,6 +444,38 @@ describe("direct mutation retry predicates", () => {
         }).mutate(),
       ).rejects.toBeInstanceOf(RedirectedWrite);
       expect(mutationFn).toHaveBeenCalledTimes(1);
+    },
+  );
+});
+
+describe("direct read query retry predicates", () => {
+  it.each([
+    ["sendQueueQuery", sendQueueQuery, "/api/v2/printer-send-queue"],
+    ["integrationsQuery", integrationsQuery, "/api/v2/integrations"],
+  ] as const)(
+    "%s rejects RedirectedRead directly on a plain QueryClient (1 fetch, 0 retries)",
+    async (_label, query, expectedPath) => {
+      const fetchMock = vi.fn(() =>
+        Promise.resolve(new Response(null, { status: 302, headers: { location: "/elsewhere" } })),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const plainClient = new QueryClient();
+      const observer = new QueryObserver<unknown>(plainClient, {
+        queryKey: query.queryKey,
+        queryFn: ({ signal }) => query.queryFn({ signal }),
+        retry: query.retry,
+        retryDelay: 0,
+        networkMode: "always",
+      });
+      const unsubscribe = observer.subscribe(() => {});
+      await waitFor(() => expect(observer.getCurrentResult().status).toBe("error"));
+      unsubscribe();
+      expect(observer.getCurrentResult().error).toBeInstanceOf(RedirectedRead);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]).toEqual([
+        expectedPath,
+        expect.objectContaining({ credentials: "same-origin", redirect: "manual" }),
+      ]);
     },
   );
 });

@@ -91,7 +91,9 @@ function renderSettings(fetchMock: ReturnType<typeof core>["fetchMock"]) {
   vi.stubGlobal("fetch", fetchMock);
   const router = createMemoryRouter(routes, { initialEntries: ["/settings"] });
   const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
+  queryClient.setDefaultOptions({
+    queries: { ...queryClient.getDefaultOptions().queries, retry: false, retryDelay: 0 },
+  });
   render(<App router={router} queryClient={queryClient} />);
   return { queryClient };
 }
@@ -235,10 +237,12 @@ describe("Spoolman settings", () => {
   it("retries only the list read after an unconfirmed add and a failed refresh", async () => {
     let writes = 0;
     let readsAfterWrite = 0;
+    let failRefresh = true;
     renderSettings(core({
       list: () => {
         if (!writes) return json({ integrations: [] });
-        if (++readsAfterWrite === 1) return problem(503, "Unavailable");
+        readsAfterWrite++;
+        if (failRefresh) return problem(503, "Unavailable");
         return json({ integrations: [{ ...spoolman, has_api_key: false }] });
       },
       other: (path, init) => {
@@ -255,11 +259,14 @@ describe("Spoolman settings", () => {
     saveSpoolman(add);
     await within(add).findByText(/The current integrations couldn't be loaded/);
     expect(within(add).queryByRole("button", { name: "Save Spoolman" })).toBeNull();
+    const readsBeforeReload = readsAfterWrite;
+    expect(readsBeforeReload).toBe(4);
+    failRefresh = false;
     fireEvent.click(within(add).getByRole("button", { name: "Reload integrations" }));
     await screen.findByText(/Print Partner couldn't confirm the change. The list is up to date/);
     expect(row("Spools")).toBeTruthy();
     expect(writes).toBe(1);
-    expect(readsAfterWrite).toBe(2);
+    expect(readsAfterWrite).toBe(readsBeforeReload + 1);
   });
 });
 

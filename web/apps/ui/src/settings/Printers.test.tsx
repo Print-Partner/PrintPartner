@@ -68,7 +68,9 @@ function renderPrinters(answers: Record<string, Answer>) {
   });
   vi.stubGlobal("fetch", fetchMock);
   const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
+  queryClient.setDefaultOptions({
+    queries: { ...queryClient.getDefaultOptions().queries, retry: false, retryDelay: 0 },
+  });
   render(<App router={createMemoryRouter(routes, { initialEntries: ["/settings"] })} queryClient={queryClient} />);
   return writes;
 }

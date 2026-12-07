@@ -1,4 +1,5 @@
 import type { RouteResponse } from "@print-partner/rust-client";
+import { RedirectedRead } from "../core/client";
 import { readCore } from "../core/rust";
 
 export type Integration = RouteResponse<"listIntegrations">["integrations"][number];
@@ -8,6 +9,7 @@ export const integrationsQuery = {
   queryKey: ["core", "integrations"],
   queryFn: ({ signal }: { signal: AbortSignal }) =>
     readCore("listIntegrations", {}, signal, undefined, { rejectRedirect: true }),
+  retry: (failures: number, error: Error) => !(error instanceof RedirectedRead) && failures < 3,
 } as const;
 
 export function needsCredentialReentry(integration: Integration): boolean {

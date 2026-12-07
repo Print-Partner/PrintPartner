@@ -13,7 +13,7 @@ The API milestone fills in these sections:
 
 - Sign-in and sessions for a single user.
 - Device pairing with a code or a QR code. The backend is in place: see [Pairing and devices](pairing-and-devices.md).
-- Optional LAN HTTPS gateway and TLS primitives are in place: see [Optional LAN HTTPS (GRE-378)](#optional-lan-https-gre-378). Store wiring and mDNS discovery remain follow-up work.
+- Optional LAN HTTPS gateway and TLS primitives are in place: see [Optional LAN HTTPS (GRE-378)](#optional-lan-https-gre-378). HTTPS LAN self-test, store wiring, and mDNS discovery remain follow-up work.
 - A setting or UI that runs the firewall self-test. The backend is in place: see [LAN self-test and macOS firewall guidance](#lan-self-test-and-macos-firewall-guidance-gre-379).
 
 The Docker image does not use this setting. It requires sign-in. See [Docker image](docker.md).
@@ -165,13 +165,12 @@ Checks:
 
 ## Optional LAN HTTPS (GRE-378)
 
-`pp-gateway` can serve the LAN listener over HTTPS using `LanListenerControl::enable_https` (`enable_https_using` in tests) while leaving the loopback listener over HTTP. Both default (`desktop_rebuild`) and `--no-default-features` builds include the TLS listener and self-test changes without changing the auth or pairing model:
+`pp-gateway` can serve the LAN listener over HTTPS using `LanListenerControl::enable_https` (`enable_https_using` in tests) while leaving the loopback listener over HTTP. Both default (`desktop_rebuild`) and `--no-default-features` builds include the TLS listener changes without changing the auth or pairing model:
 
 - **Bounded PEM validation and canonical material (`pp-net::lan_tls`).** `decode_strict_pem_blocks` rejects PEM inputs larger than `MAX_PEM_BYTES` (64 KiB), and `ValidatedLanTls` exposes canonical re-encoded certificate chain, private key (`PrivateKeyPem`), and optional CA certificates alongside `platform_root_client_config` and `connect_tls_platform_root`.
 - **Gateway LAN HTTPS listener, atomic runtime snapshot, and WebSocket teardown.** `LanManager` holds one atomic `LanSnapshot` of status and `LanTlsHandle` so `GET /__runtime` reports consistent `lan.https` and `lan.tls` metadata without keys. Accepted TCP streams run `rustls` handshakes behind `TLS_HANDSHAKE_TIMEOUT` (5 s) and listener cancellation, `ServedUi::Replacement` emits `wss://<authority>/ws/printers` in `connect-src`, and `TrackedStream` carries listener-scoped cancellation and `TaskTrackerToken` tracking so `disable()` closes upgraded LAN HTTP/HTTPS WebSockets and frees per-IP permits while keeping loopback streams open.
-- **Strict HTTPS self-test.** `LanListenerControl::self_test_https` and `self_test_with_ca` require an active HTTPS listener (`LanSelfTestFailure::HttpsNotEnabled` on plaintext HTTP), reject `LanSelfTestProbe` implementations without HTTPS support (`io::ErrorKind::Unsupported`), verify DNS-only certificates against the validated hostname (SNI, `Host`, guidance URL, and reachable URL), and test explicit CA roots or platform trust.
-- **Follow-up slices.** `SecretStore`-backed `LanTlsManager`, `Secure` auth/pairing cookies over `https://` admissions, and desktop runtime wiring follow under `GRE-378`. Physical second-device LAN HTTPS manual trust and browser handshake verification (`lan-https-second-device`) is tracked in [GRE-2182](https://linear.app/greetz/issue/GRE-2182).
+- **Follow-up slices.** HTTPS LAN self-test (`LanListenerControl::self_test_https` and `self_test_with_ca`), `SecretStore`-backed `LanTlsManager`, `Secure` auth/pairing cookies over `https://` admissions, and desktop runtime wiring follow under `GRE-378`. Physical second-device LAN HTTPS manual trust and browser handshake verification (`lan-https-second-device`) is tracked in [GRE-2182](https://linear.app/greetz/issue/GRE-2182).
 
 Checks:
 
-- `cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-net -p pp-gateway -E 'test(ticket_t_42)'` covers PEM bounds/canonicalization, HTTPS enable/reconfigure guards, `/__runtime` metadata redaction, `wss://` CSP, 5 s handshake timeout expiry and fast `disable()`, upgraded LAN WebSocket closure preserving loopback sockets, DNS-only and IP HTTPS self-test probes, explicit CA and `PlatformVerifier` checks, and `HttpsNotEnabled` rejection on plaintext HTTP.
+- `cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-net -p pp-gateway -E 'test(ticket_t_42)'` covers PEM bounds/canonicalization, HTTPS enable/reconfigure guards, `/__runtime` metadata redaction, platform-root verification, `wss://` CSP, 5 s handshake timeout expiry and fast `disable()`, and upgraded LAN WebSocket closure preserving loopback sockets.

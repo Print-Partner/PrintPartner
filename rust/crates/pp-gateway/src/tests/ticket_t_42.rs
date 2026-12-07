@@ -1,5 +1,5 @@
 #![cfg(test)]
-//! GRE-378: Optional LAN HTTPS gateway lifecycle, admission, CSP, and self-test.
+//! GRE-378: Optional LAN HTTPS gateway lifecycle, admission, CSP, and WebSocket shutdown.
 
 use super::*;
 use crate::slice0_mount::{NoHosts, get};
@@ -11,7 +11,7 @@ use http_body_util::{BodyExt, Empty};
 use hyper::{HeaderMap, Method, body::Bytes};
 use hyper_util::rt::TokioIo;
 use pp_net::lan_tls::{
-    DEFAULT_CA_VALIDITY_DAYS as CA_DAYS, DEFAULT_LEAF_VALIDITY_DAYS as LEAF_DAYS, GeneratedCert,
+    DEFAULT_CA_VALIDITY_DAYS as CA_D, DEFAULT_LEAF_VALIDITY_DAYS as LEAF_D, GeneratedCert,
     LanAddress, LanTlsHandle, LanTlsMode, connect_tls_explicit_root, connect_tls_with_config,
     generate_ca, issue_leaf, platform_root_client_config, validate_material,
 };
@@ -20,11 +20,10 @@ use std::{collections::BTreeMap, future::Future, io, net::*, pin::Pin, time::*};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
+    sync::Notify,
 };
 
 const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
-const WILDCARD: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
-const LAN_IP: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 55));
 
 struct AlwaysReady;
 impl LanAuthReady for AlwaysReady {
@@ -33,70 +32,7 @@ impl LanAuthReady for AlwaysReady {
     }
 }
 
-struct ForwardProbe {
-    addr: SocketAddr,
-    resolved: Arc<std::sync::Mutex<Vec<String>>>,
-}
-impl ForwardProbe {
-    fn new(addr: SocketAddr) -> Self {
-        Self {
-            addr,
-            resolved: Arc::default(),
-        }
-    }
-}
-impl LanSelfTestProbe for ForwardProbe {
-    fn route(&self, _: IpAddr) -> io::Result<IpAddr> {
-        Ok(LAN_IP)
-    }
-    fn resolve_host<'a>(&'a self, host: &'a str) -> LanProbeFuture<'a, Vec<IpAddr>> {
-        self.resolved.lock().unwrap().push(host.to_owned());
-        Box::pin(async { Ok(vec![LAN_IP]) })
-    }
-    fn get_health(&self, _: SocketAddr) -> LanProbeFuture<'_, u16> {
-        let to = self.addr;
-        Box::pin(async move { SystemLanProbe.get_health(to).await })
-    }
-    fn get_health_https<'a>(
-        &'a self,
-        _: SocketAddr,
-        server_name: Option<&'a str>,
-        ca: Option<&'a str>,
-    ) -> LanProbeFuture<'a, u16> {
-        let (to, host, ca) = (
-            self.addr,
-            server_name.map(str::to_owned),
-            ca.map(str::to_owned),
-        );
-        Box::pin(async move {
-            SystemLanProbe
-                .get_health_https(to, host.as_deref(), ca.as_deref())
-                .await
-        })
-    }
-    fn timeout(&self) -> Duration {
-        Duration::from_secs(2)
-    }
-}
-
-struct HttpOnlyProbe(SocketAddr);
-impl LanSelfTestProbe for HttpOnlyProbe {
-    fn route(&self, _: IpAddr) -> io::Result<IpAddr> {
-        Ok(LAN_IP)
-    }
-    fn resolve_host<'a>(&'a self, _: &'a str) -> LanProbeFuture<'a, Vec<IpAddr>> {
-        Box::pin(async { Ok(vec![LAN_IP]) })
-    }
-    fn get_health(&self, _: SocketAddr) -> LanProbeFuture<'_, u16> {
-        let to = self.0;
-        Box::pin(async move { SystemLanProbe.get_health(to).await })
-    }
-    fn timeout(&self) -> Duration {
-        Duration::from_secs(2)
-    }
-}
-
-async fn start_gw(block: Arc<tokio::sync::Notify>) -> Gateway {
+async fn start_gw(block: Arc<Notify>) -> Gateway {
     let l = tokio::net::TcpListener::bind((LOOPBACK, 0)).await.unwrap();
     let (_tx, st) = tokio::sync::watch::channel(RustStatus::Ready);
     let html = &b"<!doctype html><html><head><title>PP</title></head><body></body></html>"[..];
@@ -151,14 +87,14 @@ async fn ws_upgrade<S: AsyncReadExt + AsyncWriteExt + Unpin>(
         head.push(s.read_u8().await.unwrap());
     }
     let text = String::from_utf8(head).unwrap();
-    assert!(text.lines().next().unwrap().contains(" 101 "), "{text}");
+    assert!(text.starts_with("HTTP/1.1 101"), "{text}");
 }
 
 fn issue_tls(sans: &[&str]) -> (GeneratedCert, LanTlsHandle) {
     let now = SystemTime::now();
-    let ca = generate_ca(now, CA_DAYS).unwrap();
+    let ca = generate_ca(now, CA_D).unwrap();
     let addrs: Vec<_> = sans.iter().map(|s| LanAddress::parse(s).unwrap()).collect();
-    let leaf = issue_leaf(&ca.cert_pem, ca.key_pem.expose(), &addrs, now, LEAF_DAYS).unwrap();
+    let leaf = issue_leaf(&ca.cert_pem, ca.key_pem.expose(), &addrs, now, LEAF_D).unwrap();
     let v = validate_material(
         LanTlsMode::PerInstallCa,
         &leaf.cert_pem,
@@ -169,6 +105,13 @@ fn issue_tls(sans: &[&str]) -> (GeneratedCert, LanTlsHandle) {
     )
     .unwrap();
     (ca, LanTlsHandle::new(v).unwrap())
+}
+
+fn cfg(bind_ip: IpAddr) -> LanListenerConfig {
+    LanListenerConfig {
+        bind_ip,
+        preferred_port: 0,
+    }
 }
 
 struct Tls<'a>(SocketAddr, &'a str, String);
@@ -232,16 +175,18 @@ impl Tls<'_> {
     }
 }
 
-fn cfg(bind_ip: IpAddr) -> LanListenerConfig {
-    LanListenerConfig {
-        bind_ip,
-        preferred_port: 0,
-    }
+async fn plat_fp(addr: SocketAddr, ca: &str, sni: &str) -> String {
+    let cfg = platform_root_client_config(Some(ca)).unwrap();
+    connect_tls_with_config(TcpStream::connect(addr).await.unwrap(), cfg, sni)
+        .await
+        .unwrap()
+        .1
+        .unwrap()
 }
 
 #[tokio::test]
 async fn ticket_t_42_https_enable_runtime_csp_and_guards() {
-    let block = Arc::new(tokio::sync::Notify::new());
+    let block = Arc::new(Notify::new());
     let mut gw = start_gw(Arc::clone(&block)).await;
     let lan = gw.lan_control();
     let (ca, tls) = issue_tls(&["127.0.0.1", "bench.local"]);
@@ -271,6 +216,10 @@ async fn ticket_t_42_https_enable_runtime_csp_and_guards() {
     let rt: Value = serde_json::from_slice(&body).unwrap();
     assert!(rt["lan"]["enabled"] == true && rt["lan"]["https"] == true);
     assert_eq!(rt["lan"]["tls"], serde_json::to_value(tls.info()).unwrap());
+    assert_eq!(
+        plat_fp(addr, &ca.cert_pem, "127.0.0.1").await,
+        tls.info().leaf_fingerprint_sha256
+    );
 
     for (sni, h, canon) in [
         ("127.0.0.1", ip_h.as_str(), ip_h.as_str()),
@@ -363,114 +312,5 @@ async fn ticket_t_42_https_enable_runtime_csp_and_guards() {
     assert_eq!(pong, [0x8a, 0x00]);
     block.notify_one();
     drop(lb_ws);
-    gw.stop().await.unwrap();
-}
-
-async fn bind_https(lan: &LanListenerControl, tls: LanTlsHandle) -> SocketAddr {
-    SocketAddr::new(
-        LOOPBACK,
-        lan.enable_https(cfg(WILDCARD), tls)
-            .await
-            .unwrap()
-            .actual_port
-            .unwrap(),
-    )
-}
-
-async fn plat_fp(fwd: SocketAddr, ca: &str, sni: &str) -> String {
-    let c = platform_root_client_config(Some(ca)).unwrap();
-    connect_tls_with_config(TcpStream::connect(fwd).await.unwrap(), c, sni)
-        .await
-        .unwrap()
-        .1
-        .unwrap()
-}
-
-#[tokio::test]
-async fn ticket_t_42_https_self_test_explicit_and_platform_roots() {
-    let gw = start_gw(Arc::default()).await;
-    gw.set_lan_auth_ready(Arc::new(AlwaysReady));
-    let (ca, tls) = issue_tls(&["127.0.0.1", "192.0.2.55"]);
-    let (wrong_ca, _) = issue_tls(&["127.0.0.1"]);
-
-    let lan = gw.lan_control();
-    let fwd = bind_https(&lan, tls.clone()).await;
-    let url = format!("https://{LAN_IP}:{}", fwd.port());
-    let ok = lan
-        .self_test_with_ca(ForwardProbe::new(fwd), None, Some(&ca.cert_pem))
-        .await;
-    assert_eq!(
-        ok.outcome,
-        LanSelfTestOutcome::Reachable { url: url.clone() }
-    );
-    assert_eq!(
-        plat_fp(fwd, &ca.cert_pem, "127.0.0.1").await,
-        tls.info().leaf_fingerprint_sha256
-    );
-
-    let fail_reach = |r: &LanSelfTestReport| {
-        assert_eq!(
-            r.failure().map(|(s, _)| s),
-            Some(LanSelfTestStage::Reachability)
-        );
-    };
-    for ca_opt in [Some(wrong_ca.cert_pem.as_str()), None] {
-        let bad = lan
-            .self_test_with_ca(ForwardProbe::new(fwd), None, ca_opt)
-            .await;
-        fail_reach(&bad);
-        assert_eq!(
-            bad.guidance.as_ref().map(|g| g.url.as_str()),
-            Some(url.as_str())
-        );
-    }
-    fail_reach(
-        &lan.self_test_with_ca(HttpOnlyProbe(fwd), None, Some(&ca.cert_pem))
-            .await,
-    );
-
-    lan.disable().await.unwrap();
-    let (dns_ca, dns_tls) = issue_tls(&["bench.local"]);
-    let fwd = bind_https(&lan, dns_tls).await;
-    let dns_url = format!("https://bench.local:{}", fwd.port());
-    let probe = ForwardProbe::new(fwd);
-    let resolved = Arc::clone(&probe.resolved);
-    let ok_dns = lan
-        .self_test_with_ca(probe, Some("Bench.Local."), Some(&dns_ca.cert_pem))
-        .await;
-    assert_eq!(resolved.lock().unwrap().as_slice(), ["bench.local"]);
-    assert_eq!(
-        ok_dns.outcome,
-        LanSelfTestOutcome::Reachable {
-            url: dns_url.clone()
-        }
-    );
-    assert_eq!(
-        ok_dns.guidance.as_ref().map(|g| g.url.as_str()),
-        Some(dns_url.as_str())
-    );
-    let _ = plat_fp(fwd, &dns_ca.cert_pem, "bench.local").await;
-    for host in [None, Some("other.local")] {
-        fail_reach(
-            &lan.self_test_with_ca(ForwardProbe::new(fwd), host, Some(&dns_ca.cert_pem))
-                .await,
-        );
-    }
-
-    for bind_ip in [WILDCARD, LOOPBACK] {
-        lan.disable().await.unwrap();
-        let port = lan.enable(cfg(bind_ip)).await.unwrap().actual_port.unwrap();
-        let http_fwd = SocketAddr::new(LOOPBACK, port);
-        for rep in [
-            lan.self_test_https(None, None).await,
-            lan.self_test_with_ca(ForwardProbe::new(http_fwd), None, None)
-                .await,
-        ] {
-            assert_eq!(
-                rep.failure(),
-                Some((LanSelfTestStage::Bind, &LanSelfTestFailure::HttpsNotEnabled))
-            );
-        }
-    }
     gw.stop().await.unwrap();
 }

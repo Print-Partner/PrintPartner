@@ -302,10 +302,12 @@ impl LanManager {
 
     async fn disable(&self) {
         let mut running = self.running.lock().await;
-        if let Some(lan) = running.take() {
+        let lan = running.take();
+        // Publish OFF before freeing the bound socket.
+        self.set_snapshot(LanListenerStatus::OFF, None);
+        if let Some(lan) = lan {
             lan.stop().await;
         }
-        self.set_snapshot(LanListenerStatus::OFF, None);
     }
 }
 
@@ -508,18 +510,7 @@ impl LanListenerControl {
     /// Check that another device on the LAN could reach the listener, with
     /// the real network calls and optionally `hostname` (GRE-379).
     pub async fn self_test(&self, hostname: Option<&str>) -> LanSelfTestReport {
-        self.run_self_test(SystemLanProbe, hostname, None, false)
-            .await
-    }
-
-    /// `self_test` for an HTTPS LAN listener using optional explicit CA PEM.
-    pub async fn self_test_https(
-        &self,
-        hostname: Option<&str>,
-        ca_cert_pem: Option<&str>,
-    ) -> LanSelfTestReport {
-        self.run_self_test(SystemLanProbe, hostname, ca_cert_pem, true)
-            .await
+        self.self_test_with(SystemLanProbe, hostname).await
     }
 
     /// `self_test` with scripted network calls. Runs on the gateway's runtime
@@ -529,50 +520,15 @@ impl LanListenerControl {
         probe: impl LanSelfTestProbe,
         hostname: Option<&str>,
     ) -> LanSelfTestReport {
-        self.run_self_test(probe, hostname, None, false).await
-    }
-
-    /// `self_test_with` passing an optional CA PEM for HTTPS reachability probes.
-    pub async fn self_test_with_ca(
-        &self,
-        probe: impl LanSelfTestProbe,
-        hostname: Option<&str>,
-        ca_cert_pem: Option<&str>,
-    ) -> LanSelfTestReport {
-        self.run_self_test(probe, hostname, ca_cert_pem, true).await
-    }
-
-    async fn run_self_test(
-        &self,
-        probe: impl LanSelfTestProbe,
-        hostname: Option<&str>,
-        ca_cert_pem: Option<&str>,
-        require_https: bool,
-    ) -> LanSelfTestReport {
         let status = self.status();
         let hostname = hostname.map(str::to_owned);
-        let ca = ca_cert_pem.map(str::to_owned);
         let checked = self.runtime.spawn(async move {
-            super::lan_self_test::run(
-                status,
-                &probe,
-                hostname.as_deref(),
-                ca.as_deref(),
-                require_https,
-            )
-            .await
+            super::lan_self_test::run(status, &probe, hostname.as_deref()).await
         });
         match checked.await {
             Ok(report) => report,
             Err(_) => {
-                super::lan_self_test::run(
-                    LanListenerStatus::OFF,
-                    &SystemLanProbe,
-                    None,
-                    None,
-                    require_https,
-                )
-                .await
+                super::lan_self_test::run(LanListenerStatus::OFF, &SystemLanProbe, None).await
             }
         }
     }

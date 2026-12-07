@@ -220,6 +220,37 @@ impl<T: Send + 'static> TrackedStream<T> {
             _close_watcher,
         }
     }
+
+    fn poll_io<R>(
+        &mut self,
+        read: bool,
+        cx: &mut Context<'_>,
+        op: impl FnOnce(&mut T, &mut Context<'_>) -> Poll<io::Result<R>>,
+    ) -> Poll<io::Result<R>> {
+        if self.cancelled.is_cancelled() {
+            detach_shared(&self.shared, &self.slot);
+            return Poll::Ready(Err(aborted()));
+        }
+        let poll = {
+            let mut state = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(inner) = state.inner.as_mut() else {
+                return Poll::Ready(Err(aborted()));
+            };
+            op(inner, cx)
+        };
+        let cancel_slot = if read {
+            &mut self.read_cancel
+        } else {
+            &mut self.write_cancel
+        };
+        match poll {
+            Poll::Pending if poll_cancel(&self.cancelled, cancel_slot, cx) => {
+                detach_shared(&self.shared, &self.slot);
+                Poll::Ready(Err(aborted()))
+            }
+            other => other,
+        }
+    }
 }
 
 fn aborted() -> io::Error {
@@ -251,49 +282,13 @@ impl<T> Drop for TrackedStream<T> {
     }
 }
 
-fn poll_io<T: Send + 'static, R>(
-    shared: &Arc<Mutex<TrackedState<T>>>,
-    slot: &PermitSlot,
-    cancelled: &CancellationToken,
-    cancel_slot: &mut Option<Pin<Box<WaitForCancellationFutureOwned>>>,
-    cx: &mut Context<'_>,
-    op: impl FnOnce(&mut T, &mut Context<'_>) -> Poll<io::Result<R>>,
-) -> Poll<io::Result<R>> {
-    if cancelled.is_cancelled() {
-        detach_shared(shared, slot);
-        return Poll::Ready(Err(aborted()));
-    }
-    let poll = {
-        let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(inner) = state.inner.as_mut() else {
-            return Poll::Ready(Err(aborted()));
-        };
-        op(inner, cx)
-    };
-    match poll {
-        Poll::Pending if poll_cancel(cancelled, cancel_slot, cx) => {
-            detach_shared(shared, slot);
-            Poll::Ready(Err(aborted()))
-        }
-        other => other,
-    }
-}
-
 impl<T: AsyncRead + Unpin + Send + 'static> AsyncRead for TrackedStream<T> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let this = &mut *self;
-        poll_io(
-            &this.shared,
-            &this.slot,
-            &this.cancelled,
-            &mut this.read_cancel,
-            cx,
-            |s, cx| Pin::new(s).poll_read(cx, buf),
-        )
+        self.poll_io(true, cx, |s, cx| Pin::new(s).poll_read(cx, buf))
     }
 }
 
@@ -303,39 +298,15 @@ impl<T: AsyncWrite + Unpin + Send + 'static> AsyncWrite for TrackedStream<T> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let this = &mut *self;
-        poll_io(
-            &this.shared,
-            &this.slot,
-            &this.cancelled,
-            &mut this.write_cancel,
-            cx,
-            |s, cx| Pin::new(s).poll_write(cx, buf),
-        )
+        self.poll_io(false, cx, |s, cx| Pin::new(s).poll_write(cx, buf))
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let this = &mut *self;
-        poll_io(
-            &this.shared,
-            &this.slot,
-            &this.cancelled,
-            &mut this.write_cancel,
-            cx,
-            |s, cx| Pin::new(s).poll_flush(cx),
-        )
+        self.poll_io(false, cx, |s, cx| Pin::new(s).poll_flush(cx))
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let this = &mut *self;
-        poll_io(
-            &this.shared,
-            &this.slot,
-            &this.cancelled,
-            &mut this.write_cancel,
-            cx,
-            |s, cx| Pin::new(s).poll_shutdown(cx),
-        )
+        self.poll_io(false, cx, |s, cx| Pin::new(s).poll_shutdown(cx))
     }
 }
 
@@ -394,6 +365,14 @@ mod tests {
             0,
             "cancellation drops permit even before polling"
         );
+        limiter.set_cap(1).unwrap();
+        let peer: IpAddr = "10.0.0.2".parse().unwrap();
+        slot.store(UpgradePermit::new(limiter.acquire(peer, true).unwrap()));
+        assert_eq!(limiter.active(), 0, "late store into closed slot drops");
+        let held = limiter.acquire(peer, true);
+        assert!(held.is_some());
+        assert_eq!(limiter.active(), 1);
+        drop(held);
         assert_eq!(far.read(&mut [0u8; 8]).await.unwrap(), 0);
         let err = stream.read(&mut [0u8; 8]).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::ConnectionAborted);

@@ -17,7 +17,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 ## Interface
 
-The binary is `pp-desktop` (`src/main.rs`). Arguments, parsed by `LaunchArgs::parse`: `--minimized` starts hidden. Debug builds also accept `--dev-stage <dir>`, `--data <dir>`, `--test-exit-seconds <n>` and `--test-recovery-logs`; release builds reject them.
+The binary is `pp-desktop` (`src/main.rs`). Arguments, parsed by `LaunchArgs::parse`: `--minimized` starts hidden, and `--connect` starts the [Connected app](../../../docs/desktop.md#connected-app) on its address form. Debug builds also accept `--dev-stage <dir>`, `--data <dir>`, `--test-exit-seconds <n>` and `--test-recovery-logs`; release builds reject them.
 
 | Item | What it does |
 | --- | --- |
@@ -25,6 +25,7 @@ The binary is `pp-desktop` (`src/main.rs`). Arguments, parsed by `LaunchArgs::pa
 | `startup_diagnostic`, `browser_preferences_diagnostic` | Reduce errors to known categories and OS error numbers. |
 | `autostart` | `LaunchAgent` (enable, disable), `LaunchArgs`, `MINIMIZED_ARG`, `LABEL`. |
 | `browser` | `bootstrap_url` and `opener` for Open in browser. |
+| `connected` | Connected app rules: `Entry::parse` and `InstallAddress` (address and sign-in link), `Remembered` (`connected-app.json`), `Gate` (navigation), `form_url`. `src/connected_shell.rs` in the binary binds them to the window and tray. |
 | `downloads` | `DownloadPolicy::place` and `DownloadDenied`. |
 | `focus` | `FocusServer`, `request`, `owned_by_another_desktop`. |
 | `platform` (`linux`, `macos` or `windows`) | What differs by OS: the opener and its reveal arguments, the bundled stage path, whether open-at-login is offered, native dialogs, the stop signal and the focus endpoint. Shared code calls `platform::…` and names no OS. |

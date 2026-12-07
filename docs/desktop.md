@@ -9,7 +9,7 @@ macOS ships first. Windows and Linux ship before 1.0. CI will build and test the
 ## Behavior today
 
 - Closing the window hides it to the tray. The core keeps running.
-- The tray has Show Print Partner, Open in browser, the service status, View logs, Reveal log folder, Restart service, Open data folder and Quit. On macOS, Open at login sits just before Quit.
+- The tray has Show Print Partner, Open in browser, the service status, View logs, Reveal log folder, Restart service, Open data folder, Connect to another install… and Quit. On macOS, Open at login sits just before Quit. A [Connected app](#connected-app) has its own, shorter tray.
 - In the Rust-only runtime (a `desktop_rebuild` build with `PP_DESKTOP_REBUILD` set to `1` or `true`), the tray also has **Back up now** after Open data folder. It makes a full backup with the native archive writer and saves it in your Downloads folder as `print-partner-backup.tar.gz`, or `print-partner-backup (1).tar.gz` and so on when that name is taken. It never replaces a file. While it runs, the item reads *Backing up…* and is disabled. A dialog then shows the saved path, or "Backup failed" with a fixed reason. Without a Downloads folder it reports a failure. Quit chosen during a backup does not quit: it asks you to choose Quit again after the backup finishes. The Node compatibility runtime is retired; **Back up now** is shown when `CoreHandle::offline_backup()` returns `Some` in the Rust-only runtime. See [Tray backup](storage.md#tray-backup).
 - Quit waits for the core to shut down before the process exits.
 - The default data directory is `~/.print-partner`. See [Storage](storage.md).
@@ -36,9 +36,39 @@ PP_DESKTOP_STAGE=/tmp/pp-stage rust/scripts/desktop-deb.sh   # add --features de
 
 `PP_TAURI` names the Tauri CLI command and defaults to `cargo tauri`; use tauri-cli 2.12.1. The package lands in `${CARGO_TARGET_DIR:-rust/target}/release/bundle/deb`; the helper refuses `--target`, `--debug` and `--profile`, which would move it. The helper runs `tauri build --bundles deb`, then `assemble-linux-deb.py`. Tauri's deb bundler skips symlinks in `bundle.resources`, so the raw package lacks the four workspace links the bundle manifest lists (`web/node_modules/@print-partner/{contracts,domain,server,web}`), and the installed app then fails resource verification with `desktop_startup_failed: core_startup`. The assembler unpacks the `.deb`, refuses it unless its `desktop-runtime` tree equals the stage except for exactly those links (the top-level entries come from the stage's `bundle-config.json` mapping; files are compared by SHA-256 and mode, directories by mode, links by target; stage modes are first normalized the way Tauri's bundler writes them: directories 0755, files 0755 when owner-executable, else 0644), adds them with 0755 parent directories, rebuilds the `.deb` in place with root ownership, and checks the rebuilt tree equals the stage. The package installs `usr/bin/pp-desktop` and the runtime under `usr/lib/Print Partner/desktop-runtime`. Its tests run with `python3 rust/scripts/assemble-linux-deb.py --self-test`.
 
+## Connected app
+
+A Connected app is the desktop app pointed at another install, such as a Docker install ([glossary](../GLOSSARY.md)). It remembers the address and shows that install's screens. It starts no core and no Node child, opens no data directory, and holds no printers or offline copy. Installs never sync.
+
+Connect:
+
+1. Choose **Connect to another install…** in the tray, or start the app with `--connect`. The tray item waits for a running backup, saves the choice, shuts the core down and starts the app again. `--connect` always opens the address form, filled with the remembered address if there is one. It works when this computer's own install cannot start or the desktop shows no tray, and it saves nothing until an address connects.
+2. Type the install's address, for example `http://192.168.1.20:8080`. Without a scheme the app uses `http`. `https` addresses are accepted. An address with sign-in details (`user:pass@host`) is refused.
+3. The app opens a TCP connection to the address, for at most 3 seconds, and sends nothing. If something answers, it saves the address and opens the install. If not, the form says so and nothing is saved.
+
+A [Docker install](docker.md#connect-the-desktop-app) lets a new window in only through a sign-in link. Paste the whole link into the address form instead of the bare address. The app opens the link once and remembers only the address.
+
+What the app remembers is one file, `connected-app.json`, in the app's configuration folder: `~/.config/com.poitee.printpartner` on Linux (or under `XDG_CONFIG_HOME`), `~/Library/Application Support/com.poitee.printpartner` on macOS, and `%APPDATA%\com.poitee.printpartner` on Windows. It holds the address, for example `{"version":1,"address":"http://192.168.1.20:8080"}`. It never holds a sign-in link, token, cookie or password. The web view keeps the install's cookies in its own profile, as a browser does.
+
+While that file exists the app is a Connected app:
+
+- Quit and reopen: the window opens on the remembered address. The title shows it.
+- **The install is stopped or unreachable:** the app shows the address form with "Nothing answered at …". It does not open this computer's own install in its place, and it creates no data directory.
+- **The file is damaged or unreadable:** the app shows the empty address form. It does not fall back to this computer's own install.
+- Navigation stays on the install's origin, popups are denied, the web view gets no native commands, and downloads from the install land in Downloads under the [same rules](../rust/crates/pp-desktop/README.md) as the own install.
+
+The tray has Show Print Partner, **Change address…**, **Use this computer's own install** and Quit. Change address shows the form with the current address; the remembered address changes only when another one connects. Use this computer's own install deletes the file and starts the app again on its own data directory. A Connected app has no service status, logs, data folder or backup items, because it owns none of them, and no Share on network switch.
+
+Limits today:
+
+- A Docker install keeps window admission in memory and sends it as a session cookie. After the app quits or the server restarts, the window reaches the remembered address but the install answers `401 Desktop session required` until you paste a new sign-in link through **Change address…** or `--connect`. Removing that step needs a change to the Docker install's admission, which this app does not make.
+- Two Connected app windows can run at once; single-instance focus belongs to a data directory, and a Connected app has none.
+- Open at login is not offered in the Connected app's tray.
+- A Connected app writes no log file, because logs live in a data directory. Its failures go to stderr as fixed codes.
+
 ## Share on network
 
-The "Share on network" setting is off by default. When it is on, phones, tablets and other computers can use the web UI after they sign in or pair. See [Network sharing](network-sharing.md).
+The "Share on network" setting is off by default. When it is on, phones, tablets and other computers can use the web UI after they sign in or pair. See [Network sharing](network-sharing.md). A [Connected app](#connected-app) has no such setting: it shares nothing, and the install it shows decides who gets in.
 
 ## To be written
 

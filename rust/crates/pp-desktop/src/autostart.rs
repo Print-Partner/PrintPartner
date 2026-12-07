@@ -136,8 +136,9 @@ fn escape(text: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// Desktop launch arguments. Release builds accept only [`MINIMIZED_ARG`];
-/// the development and test arguments need a debug build.
+/// Desktop launch arguments. Release builds accept only [`MINIMIZED_ARG`] and
+/// [`CONNECT_ARG`](crate::connected::CONNECT_ARG); the development and test
+/// arguments need a debug build.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct LaunchArgs {
     pub stage: Option<PathBuf>,
@@ -146,6 +147,8 @@ pub struct LaunchArgs {
     pub test_recovery_logs: bool,
     /// Start with the main window hidden; the tray's Show brings it back.
     pub minimized: bool,
+    /// Start as a Connected app on its address form.
+    pub connect: bool,
 }
 
 impl LaunchArgs {
@@ -155,6 +158,7 @@ impl LaunchArgs {
         while let Some(argument) = args.next() {
             match argument.as_str() {
                 MINIMIZED_ARG => parsed.minimized = true,
+                crate::connected::CONNECT_ARG => parsed.connect = true,
                 "--dev-stage" if debug => {
                     parsed.stage = Some(PathBuf::from(
                         args.next().context("Development stage missing")?,

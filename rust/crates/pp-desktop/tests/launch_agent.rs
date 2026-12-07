@@ -179,6 +179,11 @@ fn ticket_t_31_release_launch_accepts_minimized_and_starts_hidden() {
     let plain = LaunchArgs::parse(args(&[]), false).unwrap();
     assert!(plain.window_visible());
     assert_eq!(plain, LaunchArgs::default());
+
+    // GRE-1676: a release build also accepts --connect, and nothing after it.
+    let connect = LaunchArgs::parse(args(&["--connect"]), false).unwrap();
+    assert!(connect.connect && connect.window_visible() && !plain.connect);
+    assert!(LaunchArgs::parse(args(&["--connect", "192.168.1.20:8080"]), false).is_err());
 }
 
 #[test]

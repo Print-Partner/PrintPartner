@@ -59,9 +59,13 @@ pub struct MenuExtras {
     pub open_at_login: bool,
 }
 
+/// Menu id of Connect to another install (GRE-1676), which restarts the app
+/// as a Connected app.
+pub const CONNECT: &str = "connect";
+
 #[rustfmt::skip]
-const ORDER: [&str; 10] = [
-    "show", "browser", "status", "logs", "log_folder", "recover", "data", BACKUP, OPEN_AT_LOGIN, "quit",
+const ORDER: [&str; 11] = [
+    "show", "browser", "status", "logs", "log_folder", "recover", "data", BACKUP, CONNECT, OPEN_AT_LOGIN, "quit",
 ];
 
 /// Menu item ids in display order: the defaults, plus each extra that is on.

@@ -9,6 +9,7 @@ pub mod autostart;
 pub mod bambu_connect;
 pub use autostart::LaunchArgs;
 pub mod browser;
+pub mod connected;
 pub mod downloads;
 pub mod focus;
 #[cfg(target_os = "linux")]

@@ -483,7 +483,9 @@ do not delete it merely to remove Node.
 ## Whole-runtime cutover and rollback
 
 This is the chosen model, not permission for production execution. Chad separately
-approves production cutover after a timed, versioned runbook rehearsal.
+approves production cutover after a timed, versioned runbook rehearsal; see the
+[Whole-runtime cutover runbook](cutover-runbook.md) and the
+[GRE-1110 synthetic rehearsal record](records/gre-1110-cutover-rehearsal.md).
 
 1. Inventory supported input schemas, database, managed files, secrets, pending
    jobs and external-effect evidence. Pin old/new artifacts and acceptance checks.

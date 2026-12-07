@@ -219,7 +219,7 @@ To go back to cosign v2 signing for a release, set `cosign-release: v2.6.1` in `
 
 ## Importing Node data
 
-Node and Rust never share a live data directory. Stop Node, keep that data folder, and import into a new folder. The cutover in [Architecture](architecture.md#whole-runtime-cutover-and-rollback) is the same: the pre-cutover copy stays where it is.
+Node and Rust never share a live data directory. Stop Node, keep that data folder, and import into a new folder. The cutover in [Architecture](architecture.md#whole-runtime-cutover-and-rollback) and the [Whole-runtime cutover runbook](cutover-runbook.md) is the same: the pre-cutover copy stays where it is.
 
 ```sh
 PP_DESKTOP_REBUILD=1 pp-server import --from <Node data folder or full backup> --dry-run

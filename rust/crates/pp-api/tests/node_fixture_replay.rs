@@ -2013,7 +2013,7 @@ mod ticket_t_10_fixtures {
         let fixture = seeded_fixture(
             include_str!("../../../../fixtures/parity/catalog-http/node.json"),
             "catalog-http",
-            57,
+            56,
         );
         // Node creates a GitHub Source and starts a sync job; its stub recorded
         // that start instead of cloning. Rust's catalog create starts no job.

@@ -98,6 +98,7 @@ will autosave into a draft and require an explicit Accept.
 | [Desktop app](desktop.md) | The Tauri app, its tray, and its data. |
 | [Docker image](docker.md) | The single-user headless image. |
 | [Node import](node-import.md) | The one-time import of a Node installation: the dry run, the import into a new Rust-owned folder, and the conversion inventory. |
+| [Whole-runtime cutover runbook](cutover-runbook.md) | Timed cutover, verification, and rollback steps for moving from Node to the Rust-only runtime. |
 | [Release](release.md) | How releases are built, signed, and published. |
 | [Domain](domain/README.md) | The core model and one page per product area. |
 | [Desktop rebuild flag and slice plan](desktop-rebuild.md) | The `desktop_rebuild` feature and its slices. |
@@ -156,6 +157,7 @@ These pages record an investigation, audit, or ticket's evidence at one point in
 - [D9 coverage audit](desktop-rebuild-d9-audit.md)
 - [Linear PR sync concurrency investigation](architecture/linear-pr-sync-concurrency.md)
 - [Accepted STL export timeout diagnosis](development/accepted-stl-export-diagnosis.md)
+- [GRE-1110 timed cutover rehearsal (synthetic fallback)](records/gre-1110-cutover-rehearsal.md)
 
 ## Project media
 

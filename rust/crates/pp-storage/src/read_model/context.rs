@@ -1520,7 +1520,7 @@ mod tests {
             (database, repo, tenant, mutation): (&[u8], &str, &str, &str),
             mut budget: graph::Budget,
         ) -> String {
-            let root = tempfile::tempdir().unwrap();
+            let root = pp_testkit::private_temp_dir(None).unwrap();
             std::fs::create_dir_all(root.path().join(repo)).unwrap();
             let path = root.path().join("print-partner.db");
             std::fs::write(&path, database).unwrap();

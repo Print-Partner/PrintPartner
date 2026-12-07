@@ -526,7 +526,7 @@ mod tests {
     use super::*;
     #[test]
     fn corrupt_copy_sync_failure_keeps_live_bytes() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let original = b"not json\xff";
         let store = directory.path().join(STORE_FILE);
         std::fs::write(&store, original).unwrap();
@@ -540,7 +540,7 @@ mod tests {
     }
     #[test]
     fn published_file_succeeds_when_directory_sync_fails() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let bytes = br#"{"filaments":[{"id":"published"}]}"#;
         publish_to(
             directory.path(),
@@ -557,7 +557,7 @@ mod tests {
     }
     #[test]
     fn writer_start_removes_only_stale_temporary_regular_files() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let old = directory.path().join(".custom-filaments-old");
         std::fs::write(&old, b"partial").unwrap();
         let copy = format!("{STORE_FILE}.corrupt-old");
@@ -591,7 +591,7 @@ mod tests {
     }
     #[test]
     fn interrupted_publication_preserves_previous_file() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let old = br#"{"filaments":[{"id":"keep"}]}"#;
         publish(directory.path(), old, || Ok(())).unwrap();
         assert!(

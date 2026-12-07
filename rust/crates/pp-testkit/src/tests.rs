@@ -93,6 +93,7 @@ fn assert_private_installations(umask: &str) {
     let bare = private_temp_dir(None).unwrap();
     assert_eq!(mode(bare.path()), 0o700, "private_temp_dir");
     assert_private_temp_dir_is_new();
+    assert_private_dir_and_file_helpers();
     for fixture in [Fixture::Empty, Fixture::EmptyWithLeaseLeftovers] {
         let created = Installation::create(fixture).unwrap();
         assert_private(&created, &format!("create {fixture:?}"));
@@ -144,6 +145,55 @@ fn assert_private_temp_dir_is_new() {
     }
     assert_eq!(mode(&existing), 0o755);
     assert_eq!(fs::read(&keep).unwrap(), b"x");
+}
+
+#[cfg(unix)]
+#[test]
+fn private_dir_and_file_helpers_pin_modes_and_leave_ancestors_untouched() {
+    assert_private_dir_and_file_helpers();
+}
+
+#[cfg(unix)]
+fn assert_private_dir_and_file_helpers() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+    let root = private_temp_dir(None).unwrap();
+    let existing = root.path().join("existing");
+    fs::create_dir(&existing).unwrap();
+    fs::set_permissions(&existing, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        create_private_dir(&existing).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(mode(&existing), 0o755);
+
+    let single = root.path().join("single");
+    create_private_dir(&single).unwrap();
+    assert_eq!(mode(&single), 0o700);
+
+    let nested = existing.join("a/b/c");
+    create_private_dir_all(&nested).unwrap();
+    assert_eq!(mode(&existing), 0o755);
+    for dir in [existing.join("a"), existing.join("a/b"), nested.clone()] {
+        assert_eq!(mode(&dir), 0o700, "{}", dir.display());
+    }
+    create_private_dir_all(&nested).unwrap();
+    assert_eq!(mode(&existing), 0o755);
+
+    let file = nested.join("secret.txt");
+    write_private_file(&file, b"first").unwrap();
+    assert_eq!(mode(&file), 0o600);
+    assert_eq!(fs::read(&file).unwrap(), b"first");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    write_private_file(&file, b"second").unwrap();
+    assert_eq!(mode(&file), 0o600);
+    assert_eq!(fs::read(&file).unwrap(), b"second");
+    assert_eq!(
+        create_private_dir_all(&file.join("child"))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
 }
 
 #[test]

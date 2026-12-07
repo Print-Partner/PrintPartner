@@ -128,7 +128,7 @@ impl Fixture {
             std::process::id(),
             rand::random::<u64>()
         ));
-        std::fs::create_dir_all(&path).unwrap();
+        pp_testkit::create_private_dir_all(&path).unwrap();
         std::fs::write(
             path.join("print-partner.db"),
             include_bytes!("fixtures/required-units/unchanged.db"),

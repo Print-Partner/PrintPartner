@@ -321,7 +321,7 @@ fn kdf_completion_after_owner_close_returns_stopped() {
 
 #[test]
 fn expired_reset_link_preserves_password_and_session() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = pp_testkit::private_temp_dir(None).unwrap();
     let (owner, _) = WriterOwner::open(directory.path(), Limits::default()).unwrap();
     let client = open_client(&owner);
     let email = "recovery@example.test";

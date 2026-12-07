@@ -127,7 +127,7 @@ async fn per_plan_git_ref_two_plans_pin_one_repo_at_different_refs_and_variants(
         reqwest::Url::parse(&format!("http://{address}/raw/")).unwrap(),
         Duration::from_secs(5),
     );
-    let directory = tempfile::tempdir().unwrap();
+    let directory = pp_testkit::private_temp_dir(None).unwrap();
     let root = directory.path();
     let (live, cookie) = live(root, transport, None).await;
     let app = &live.app;

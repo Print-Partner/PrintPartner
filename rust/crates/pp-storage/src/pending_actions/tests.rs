@@ -303,7 +303,7 @@ fn restore_fixture() -> (
     crate::restore::InstallationClient,
     Queue,
 ) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = pp_testkit::private_temp_dir(None).unwrap();
     let gate = crate::ownership_marker::WriterGate::SwitchOn;
     let (owner, _) =
         WriterOwner::open_with_gate(directory.path(), Limits::default(), gate).unwrap();

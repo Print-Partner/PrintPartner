@@ -5,7 +5,7 @@ const WAIT: Duration = Duration::from_secs(5);
 static IDLE: AtomicBool = AtomicBool::new(false);
 
 fn opened() -> (tempfile::TempDir, WriterOwner) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = pp_testkit::private_temp_dir(None).unwrap();
     let (owner, _) = WriterOwner::open(directory.path(), Limits::default()).unwrap();
     (directory, owner)
 }

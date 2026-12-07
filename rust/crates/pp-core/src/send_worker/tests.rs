@@ -24,7 +24,7 @@ impl Farm {
     /// A storage with one signed-in account, one Moonraker printer at `url`
     /// and the queue items `(id, start, staged)` for it.
     fn open(url: &str, items: &[(&str, bool, bool)]) -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let (owner, _) =
             WriterOwner::open_with_job_feature_admission(root.path(), Limits::default()).unwrap();
         let AuthOutcome::Session { token, .. } = owner
@@ -966,7 +966,7 @@ async fn run_next_never_claims_a_source_import() {
     };
     let farm = Farm::open("http://127.0.0.1:9", &[]);
     let supplied = farm.root.path().join("supplied");
-    std::fs::create_dir(&supplied).unwrap();
+    pp_testkit::create_private_dir(&supplied).unwrap();
     std::fs::write(supplied.join("part.stl"), b"solid part\nendsolid part\n").unwrap();
     let session = || JobCredential::Session(Secret::new(farm.token.clone()));
     let imports = SourceImports::new(&farm.owner, desktop_policy(), 64 * 1024 * 1024).unwrap();

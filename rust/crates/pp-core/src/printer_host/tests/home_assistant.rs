@@ -134,7 +134,7 @@ fn failure(reply: &HaReply) -> Option<HaFailure> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn ticket_t_60_home_assistant_routes_read_a_live_server() {
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let (owner, _) = WriterOwner::open(root.path(), Limits::default()).unwrap();
     let settings = owner.client();
     let (addr, log) = serve(ha_server).await;

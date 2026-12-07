@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn sweep_removes_only_real_working_folders() {
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let path = root.path();
         let id = |n: u8| format!("{PREFIX}{}", hex::encode([n; 16]));
         std::fs::create_dir(path.join(id(1))).unwrap();
@@ -288,7 +288,7 @@ mod tests {
 
     #[test]
     fn too_little_space_creates_nothing() {
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let dir = pp_os::Dir::open(root.path()).unwrap();
         let error = WorkingCopy::create(&dir, root.path(), u64::MAX)
             .err()
@@ -302,7 +302,7 @@ mod tests {
     /// A fresh installation, opened once and shut down, so the next open
     /// preflights a real database.
     fn installation() -> tempfile::TempDir {
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let (owner, _) = crate::WriterOwner::open(root.path(), crate::Limits::default()).unwrap();
         owner.shutdown().unwrap();
         root
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn a_working_copy_is_removed_when_it_drops() {
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let dir = pp_os::Dir::open(root.path()).unwrap();
         {
             let copy = WorkingCopy::create(&dir, root.path(), 0).unwrap();

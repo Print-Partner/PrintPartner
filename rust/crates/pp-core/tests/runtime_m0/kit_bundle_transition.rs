@@ -25,9 +25,9 @@ const WAIT: Duration = Duration::from_secs(15);
 
 #[tokio::test]
 async fn kit_bundle_aliases_and_worker_run_in_rust_only_launcher() {
-    let data = tempfile::tempdir().unwrap();
+    let data = pp_testkit::private_temp_dir(None).unwrap();
     let directory = data.path().join("rust");
-    fs::create_dir(&directory).unwrap();
+    pp_testkit::create_private_dir(&directory).unwrap();
     let output = tokio::time::timeout(
         Duration::from_secs(180),
         tokio::process::Command::new(std::env::current_exe().unwrap())

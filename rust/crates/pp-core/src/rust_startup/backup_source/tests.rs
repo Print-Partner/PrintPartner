@@ -5,12 +5,17 @@ use pp_storage::{Limits, WriterOwner, archive};
 use tempfile::TempDir;
 
 fn opened() -> (TempDir, WriterOwner, OfflineBackup, TempDir) {
-    let data = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(data.path().join("repos/source-a")).unwrap();
+    let data = pp_testkit::private_temp_dir(None).unwrap();
+    pp_testkit::create_private_dir_all(&data.path().join("repos/source-a")).unwrap();
     std::fs::write(data.path().join("repos/source-a/part.stl"), b"solid part").unwrap();
     let owner = WriterOwner::open(data.path(), Limits::default()).unwrap().0;
     let backup = OfflineBackup::new(backup_source(&owner).unwrap(), ShutdownGate::new());
-    (data, owner, backup, tempfile::tempdir().unwrap())
+    (
+        data,
+        owner,
+        backup,
+        pp_testkit::private_temp_dir(None).unwrap(),
+    )
 }
 
 #[test]

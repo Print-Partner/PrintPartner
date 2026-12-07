@@ -10,7 +10,7 @@ struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!("pp-plan-fixture-{}", rand::random::<u64>()));
-        std::fs::create_dir_all(root.join("repos/1/revisions/accepted")).unwrap();
+        pp_testkit::create_private_dir_all(&root.join("repos/1/revisions/accepted")).unwrap();
         std::fs::write(
             root.join("print-partner.db"),
             include_bytes!("fixtures/accepted-plan-node.db"),

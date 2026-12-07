@@ -20,7 +20,7 @@ fn seed(data: &std::path::Path, key: &str, value: Value) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn ticket_t_23_a_stalled_pin_write_keeps_later_tests_off_first_use() {
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let (owner, _) =
         WriterOwner::open_with_job_feature_admission(root.path(), Limits::default()).unwrap();
     let settings = owner.client();

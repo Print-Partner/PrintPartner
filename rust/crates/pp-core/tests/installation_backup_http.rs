@@ -23,10 +23,10 @@ const SOURCE: &[u8] = b"solid a\nendsolid a\n";
 
 /// A disposable data directory with one Source file, served with `flag`.
 async fn start(flag: Option<&str>) -> Server {
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let data = root.path().join("data");
     let owner = WriterOwner::open(&data, Limits::default()).unwrap().0;
-    std::fs::create_dir_all(data.join("repos/source-a")).unwrap();
+    pp_testkit::create_private_dir_all(&data.join("repos/source-a")).unwrap();
     std::fs::write(data.join("repos/source-a/part.stl"), SOURCE).unwrap();
     Server::start(owner, data, root, flag).await
 }
@@ -60,7 +60,7 @@ fn entry_bytes(archive: &[u8], name: &str) -> Vec<u8> {
 
 #[tokio::test]
 async fn routes_are_absent_when_the_rebuild_flag_is_off() {
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let owner = WriterOwner::open(root.path(), Limits::default()).unwrap().0;
     let owner = Arc::new(Mutex::new(owner));
     for flag in [None, Some("0"), Some("false"), Some("TRUE")] {

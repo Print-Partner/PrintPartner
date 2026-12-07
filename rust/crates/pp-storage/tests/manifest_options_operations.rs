@@ -138,7 +138,7 @@ impl Fixture {
             std::process::id(),
             rand::random::<u64>()
         ));
-        std::fs::create_dir_all(&root).unwrap();
+        pp_testkit::create_private_dir_all(&root).unwrap();
         let database = root.join("print-partner.db");
         std::fs::write(&database, include_bytes!("fixtures/accepted-plan-node.db")).unwrap();
         let c = Connection::open(&database).unwrap();

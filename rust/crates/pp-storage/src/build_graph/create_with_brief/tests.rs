@@ -45,7 +45,7 @@ pub(in crate::build_graph) struct Fixture {
 impl Fixture {
     /// A fresh installation with the Orders Module on.
     pub(in crate::build_graph) fn new() -> Self {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         let (owner, _) = WriterOwner::open(directory.path(), Limits::default()).unwrap();
         let token = first_session(&owner);
         seed_setting(&owner, "feature_toggles", r#"{"orders":true}"#);

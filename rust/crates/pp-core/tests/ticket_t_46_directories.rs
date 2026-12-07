@@ -17,7 +17,7 @@ fn s(p: &Path) -> String {
 
 #[test]
 fn ticket_t_46_directories_desktop_settings_roundtrip_restart_and_reconfigure() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = pp_testkit::private_temp_dir(None).unwrap();
     let r = temp.path();
     let data = prepare_directory(&r.join("data")).unwrap();
     let (orca_a, orca_b, bambu) = (r.join("orca-a"), r.join("orca-b"), r.join("bambu"));
@@ -84,7 +84,7 @@ fn ticket_t_46_directories_desktop_settings_roundtrip_restart_and_reconfigure() 
 
 #[test]
 fn ticket_t_46_directories_desktop_settings_invalid_slicer_path_rejected_without_corrupting_file() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = pp_testkit::private_temp_dir(None).unwrap();
     let r = temp.path();
     let data = prepare_directory(&r.join("data")).unwrap();
     let file = data.join("desktop-settings.json");

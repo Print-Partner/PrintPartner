@@ -37,7 +37,7 @@ impl Fixture {
     /// Seeds Build 3 with `brief` (none when `None`) and, when `files`, gives
     /// both Sources printable files.
     fn new(brief: Option<Value>, files: bool) -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let database = root.path().join("print-partner.db");
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/required-units/unchanged.db");

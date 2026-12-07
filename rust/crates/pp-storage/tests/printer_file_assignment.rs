@@ -34,7 +34,7 @@ impl Fixture {
             "pp-printer-file-assignment-{}",
             hex::encode(rand::random::<[u8; 16]>())
         ));
-        std::fs::create_dir_all(path.join("repos/1/revisions/fixture")).unwrap();
+        pp_testkit::create_private_dir_all(&path.join("repos/1/revisions/fixture")).unwrap();
         std::fs::write(path.join("print-partner.db"), DATABASE).unwrap();
         let fixture = Self(path);
         for sql in node["setup"].as_array().unwrap() {

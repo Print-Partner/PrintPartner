@@ -62,7 +62,7 @@ impl Fixture {
             "pp-checkoff-transactions-{}",
             hex::encode(rand::random::<[u8; 16]>())
         ));
-        std::fs::create_dir_all(&path).unwrap();
+        pp_testkit::create_private_dir_all(&path).unwrap();
         if database.ends_with("required-units/unchanged.db") {
             std::fs::create_dir_all(path.join("repos/1/revisions/fixture")).unwrap();
         }

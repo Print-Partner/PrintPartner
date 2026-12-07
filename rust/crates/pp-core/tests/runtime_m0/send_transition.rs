@@ -21,7 +21,7 @@ mod send_authority;
 
 #[tokio::test]
 async fn ticket_t_28_recovery_printer_queue_uses_one_rust_owner() {
-    let data = tempfile::tempdir().unwrap();
+    let data = pp_testkit::private_temp_dir(None).unwrap();
     run_in_child("send_queue::transition::boundary_in_child", data.path()).await;
 }
 

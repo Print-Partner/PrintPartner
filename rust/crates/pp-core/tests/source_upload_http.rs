@@ -49,7 +49,7 @@ impl Server {
     /// directory, with `slots` import slots. The free-space reserve is the
     /// stored setting, or 5 GiB when it has not been set.
     async fn start(slots: usize) -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let data = std::fs::canonicalize(root.path()).unwrap().join("data");
         let owner = WriterOwner::open(&data, Limits::default()).unwrap().0;
         let settings = owner.app_settings_with_policy(desktop_policy()).unwrap();

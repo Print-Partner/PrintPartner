@@ -48,10 +48,7 @@ struct Fixture {
 
 impl Fixture {
     fn open() -> Self {
-        let root = tempfile::Builder::new()
-            .prefix("pp-source-acquisition-shutdown-")
-            .tempdir()
-            .unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let data = std::fs::canonicalize(root.path()).unwrap().join("data");
         let (owner, _) = WriterOwner::open(&data, Limits::default()).unwrap();
         let imports = SourceImports::new(&owner, policy(), QUOTA).unwrap();

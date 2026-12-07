@@ -69,7 +69,7 @@ fn legacy_queue() -> Value {
 
 #[test]
 fn ticket_t_26_open_moves_a_clean_legacy_queue_into_the_table() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = pp_testkit::private_temp_dir(None).unwrap();
     open(directory.path());
     let legacy = legacy_queue();
     store(directory.path(), "default", &legacy.to_string());
@@ -152,7 +152,7 @@ fn ticket_t_26_open_leaves_an_unclean_legacy_queue_untouched() {
             "q".repeat(129)
         ),
     ] {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = pp_testkit::private_temp_dir(None).unwrap();
         open(directory.path());
         store(directory.path(), "default", &value);
         let before = queue(directory.path(), "default");
@@ -169,7 +169,7 @@ fn ticket_t_26_open_leaves_an_unclean_legacy_queue_untouched() {
 
 #[test]
 fn ticket_t_26_open_interrupts_a_stale_send_in_a_kept_setting() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = pp_testkit::private_temp_dir(None).unwrap();
     open(directory.path());
     let kept = json!([
         {"id": "q1", "filename": "a.gcode", "artifact_path": "/a.gcode", "printer_id": "p",
@@ -202,7 +202,7 @@ fn ticket_t_26_open_interrupts_a_stale_send_in_a_kept_setting() {
 
 #[test]
 fn ticket_t_26_open_interrupts_two_stale_sends_on_one_printer() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = pp_testkit::private_temp_dir(None).unwrap();
     open(directory.path());
     let stale = |id: &str| {
         json!({"id": id, "filename": "a.gcode", "artifact_path": "/a.gcode",
@@ -231,7 +231,7 @@ fn ticket_t_26_open_interrupts_two_stale_sends_on_one_printer() {
 
 #[test]
 fn ticket_t_26_a_legacy_setting_wins_over_table_rows() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = pp_testkit::private_temp_dir(None).unwrap();
     open(directory.path());
     let one = json!([{"id": "q1", "filename": "a.gcode", "artifact_path": "/a.gcode",
         "printer_id": "p", "state": "queued"}]);

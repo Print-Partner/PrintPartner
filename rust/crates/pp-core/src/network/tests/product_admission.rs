@@ -65,7 +65,7 @@ const READS: [&str; 3] = ["/auth/me", "/api/v2/plans", "/settings/update-check"]
 
 #[tokio::test]
 async fn ticket_t_15_guards_product_router_admits_a_lan_peer_only_with_network_admission() {
-    let root = tempfile::tempdir().unwrap();
+    let root = pp_testkit::private_temp_dir(None).unwrap();
     let owner = Arc::new(Mutex::new(
         WriterOwner::open(&root.path().join("data"), Limits::default())
             .unwrap()

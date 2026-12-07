@@ -66,7 +66,7 @@ struct Imports {
 
 impl Imports {
     fn open() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = pp_testkit::private_temp_dir(None).unwrap();
         let data = std::fs::canonicalize(root.path()).unwrap().join("data");
         let owner = WriterOwner::open(&data, Limits::default()).unwrap().0;
         let acquisitions = SourceAcquisitions::new(&owner, policy(), 1 << 34, 1).unwrap();

@@ -137,7 +137,7 @@ mod with_feature {
     #[tokio::test(flavor = "multi_thread")]
     async fn build_planning_read_matches_node_and_writes_nothing() {
         let golden: Value = serde_json::from_str(GOLDEN).unwrap();
-        let data = tempfile::tempdir().unwrap();
+        let data = pp_testkit::private_temp_dir(None).unwrap();
         let owner = Arc::new(Mutex::new(
             WriterOwner::open(data.path(), Limits::default()).unwrap().0,
         ));

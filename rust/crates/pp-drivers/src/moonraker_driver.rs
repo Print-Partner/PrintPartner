@@ -3,9 +3,12 @@
 //! with the start flag. File download and the camera proxy follow.
 //! Until GRE-359, redirects are not followed (a 3xx is a non-OK reply), HTTPS
 //! is refused, and replies are bounded by the guard's 2 MiB body limit.
-use crate::moonraker::{QUERY, recorded_status};
+use crate::{
+    cancel::{self, CancelOutcome, CancelRefusal},
+    moonraker::{QUERY, recorded_status},
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use pp_api_types::printer_status::PrinterHostStatus as Status;
+use pp_api_types::printer_status::{PrinterHostState as State, PrinterHostStatus as Status};
 use pp_net::outbound::{BodyDeadline, HttpGuard, PostBody, PostError, StreamReply, key_header};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -541,6 +544,76 @@ impl Driver {
             outcome_unknown,
         }
     }
+
+    /// Cancel the active print only if Moonraker still reports `Printing` or
+    /// `Paused` on `expected_filename`. Sends `POST /printer/print/cancel` at
+    /// most once and never retries it.
+    pub async fn cancel_print(&self, expected_filename: &str) -> CancelOutcome {
+        let expected = match cancel::expected_name(expected_filename) {
+            Ok(name) => name,
+            Err(outcome) => return outcome,
+        };
+        let cancel_url = match self.url("/printer/print/cancel") {
+            Ok(url) => url,
+            Err(error) => {
+                return CancelOutcome::Refused(CancelRefusal::Offline(format!("{error:#}")));
+            }
+        };
+        let reply = match self
+            .fetch("/printer/objects/query?print_stats&virtual_sdcard")
+            .await
+        {
+            Ok(reply) => reply,
+            Err(error) => {
+                return CancelOutcome::Refused(CancelRefusal::Offline(format!("{error:#}")));
+            }
+        };
+        if !reply.ok() {
+            return CancelOutcome::Refused(CancelRefusal::Offline(format!(
+                "Moonraker returned HTTP {}",
+                reply.status
+            )));
+        }
+        let (state, actual_filename, printed_seconds) =
+            match parse_cancel_status(&reply.body, &cancel_url) {
+                Ok(parsed) => parsed,
+                Err(outcome) => return outcome,
+            };
+        if let Err(outcome) = cancel::check_printing_state(&state) {
+            return outcome;
+        }
+        let filename = match cancel::check_expected_filename(expected, actual_filename) {
+            Ok(name) => name,
+            Err(outcome) => return outcome,
+        };
+        let api_key = self.api_key.as_deref().map(str::trim);
+        let result = self
+            .guard
+            .post(&cancel_url, api_key, None, START_DEADLINE)
+            .await;
+        cancel::map_write_outcome("Moonraker", filename, printed_seconds, result)
+    }
+}
+
+fn parse_cancel_status(
+    raw: &[u8],
+    base_url: &str,
+) -> std::result::Result<(State, Option<String>, Option<u64>), CancelOutcome> {
+    let body: Value = serde_json::from_slice(raw)
+        .map_err(|error| CancelOutcome::Refused(CancelRefusal::Offline(format!("{error:#}"))))?;
+    let (state, filename) = match recorded_status(raw, base_url) {
+        Ok(status) => (status.state, status.filename),
+        Err(_) => (State::Unknown, None),
+    };
+    let printed_seconds = body
+        .get("result")
+        .and_then(|v| v.get("status"))
+        .and_then(|v| v.get("print_stats"))
+        .and_then(|v| v.get("print_duration"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v.round() as u64);
+    Ok((state, filename, printed_seconds))
 }
 
 /// The `multipart/form-data` body undici's `FormData` sends: the file part, then `root`.

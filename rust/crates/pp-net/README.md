@@ -24,7 +24,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 | Module | Main items |
 | --- | --- |
-| `outbound` | `HttpGuard::new(resolver, deadline, max_body)`; `get(url, api_key)`, `request(method, url, headers, body, deadline)` for one GET or PUT, `post(url, api_key, body, deadline)` for one POST. `HttpReply`, `PostBody`, `PostError` (`Unsent`, `Unknown`, `SourceFailed`). |
+| `outbound` | `HttpGuard::new(resolver, deadline, max_body)`; `get(url, api_key)`, `request(method, url, headers, body, deadline)` for one GET, PUT or DELETE, `post(url, api_key, body, deadline)` for one POST. `HttpReply`, `PostBody`, `PostError` (`Unsent`, `Unknown`, `SourceFailed`). |
 | `outbound` | `stream(url, headers, deadline, body)`: one GET whose body is read as it arrives under a `BodyDeadline` (`Total` or `Idle`) (`StreamReply`, `ReplyBody::chunk`, `ReplyBody::prefix`, `IdleTimeout`). `with_body_limit(max_body)` up to `MAX_LISTING_BODY` (8 MiB); `MAX_BODY` (2 MiB). |
 | `outbound` | `permitted(ip)`: the address policy. `Resolver` trait and `SystemResolver`. `MAX_POST_DEADLINE` (120 s). |
 | `network` | `checked_client(dns)` and `checked_client_trusting(dns, extra_roots)` return a `reqwest::ClientBuilder`. `CheckedDns::new(resolver, policy, refusal)`; `Policy::Lan` (what `permitted` allows) and `Policy::Public` (also refuses loopback, private and unique-local addresses). `tls_config(extra_roots)`, `crypto_provider()`, `MAX_ADDRESSES` (32). reqwest skips DNS for an IP-literal host, so callers check one with `Policy::allows`. |

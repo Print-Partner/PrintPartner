@@ -308,7 +308,7 @@ impl HttpGuard {
         self.bounded(self.deadline, request).await
     }
 
-    /// One GET or PUT attempt with extra request headers and no API key.
+    /// One GET, PUT or DELETE attempt with extra request headers and no API key.
     /// `body: None` sends no body. Errors say whether the printer may have
     /// acted on the request, as for [`HttpGuard::post`].
     pub async fn request(
@@ -319,11 +319,11 @@ impl HttpGuard {
         body: Option<PostBody>,
         deadline: Duration,
     ) -> Result<HttpReply, PostError> {
-        if !matches!(method, "GET" | "PUT") {
+        if !matches!(method, "GET" | "PUT" | "DELETE") {
             return Err(PostError::Unsent(anyhow::anyhow!("Unsupported method")));
         }
-        if method == "GET" && body.is_some() {
-            return Err(PostError::Unsent(anyhow::anyhow!("GET with a body")));
+        if matches!(method, "GET" | "DELETE") && body.is_some() {
+            return Err(PostError::Unsent(anyhow::anyhow!("{method} with a body")));
         }
         // The guard owns framing and the pinned host.
         let owned = ["host", "connection", "content-length", "content-type"];
@@ -512,7 +512,7 @@ impl HttpGuard {
             builder = builder
                 .header("content-type", content_type)
                 .header("content-length", length);
-        } else if method != "GET" {
+        } else if !matches!(method, "GET" | "DELETE") {
             builder = builder.header("content-length", 0);
         }
         let request = builder.body(body)?;
@@ -1289,5 +1289,65 @@ mod tests {
         let request = server.await.unwrap();
         let body = request.split_once("\r\n\r\n").map_or("", |(_, body)| body);
         assert!(body.len() < 50, "{request:?}");
+    }
+
+    #[tokio::test]
+    async fn gre_2153_delete_sends_once_without_body_and_refuses_body() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/v1/job/42", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            while !bytes.ends_with(b"\r\n\r\n") {
+                let mut chunk = [0; 1024];
+                let count = socket.read(&mut chunk).await.unwrap();
+                assert!(count > 0);
+                bytes.extend_from_slice(&chunk[..count]);
+            }
+            socket
+                .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(150), listener.accept())
+                    .await
+                    .is_err()
+            );
+            String::from_utf8(bytes).unwrap()
+        });
+        let guard = HttpGuard::new(Arc::new(SystemResolver), Duration::from_secs(1), 100).unwrap();
+        let reply = guard
+            .request(
+                "DELETE",
+                &url,
+                &[("authorization", "Digest x")],
+                None,
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.status, 204);
+        let request = server.await.unwrap();
+        assert!(
+            request.starts_with("DELETE /api/v1/job/42 HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(
+            request.contains("\r\nauthorization: Digest x\r\n"),
+            "{request}"
+        );
+        assert!(!request.contains("content-length"), "{request}");
+
+        let body = PostBody {
+            content_type: "text/plain".into(),
+            reader: Box::pin(&b"nope"[..]),
+            length: 4,
+        };
+        let error = guard
+            .request("DELETE", &url, &[], Some(body), Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, PostError::Unsent(_)), "{error}");
+        assert!(error.to_string().contains("DELETE with a body"), "{error}");
     }
 }

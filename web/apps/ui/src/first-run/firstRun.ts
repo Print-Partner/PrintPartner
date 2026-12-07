@@ -74,7 +74,7 @@ export interface DeriveFirstRunInput {
   printers?: readonly Printer[];
 }
 
-export interface DerivedStepState {
+interface DerivedStepState {
   readonly statusLabel: string;
   readonly ready: boolean;
 }

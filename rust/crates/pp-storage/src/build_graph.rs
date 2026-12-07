@@ -8,6 +8,7 @@ mod experiments;
 pub mod history;
 pub(crate) const SCHEMA_STEP: u64 = 48;
 pub use experiments::{ExperimentBuild, ExperimentCopy};
+pub(crate) use experiments::{PROMOTION_STEP, install_promotion};
 pub mod create_with_brief;
 pub use create_with_brief::{
     CreateBuildError, CreateUrl, CreateUrlKind, CreatedBuild, InvalidNewBuild, NewBuild,
@@ -113,6 +114,11 @@ pub enum BuildCommand {
         build: PositiveId,
         name: BuildName,
     },
+    Promote {
+        build: PositiveId,
+        order_number: Option<String>,
+        expected_parent_version: Option<i64>,
+    },
     Touch {
         build: PositiveId,
     },
@@ -168,6 +174,20 @@ pub enum BuildOutcome {
         profile: Box<ProfileSummary>,
     },
     Duplicated(ExperimentCopy),
+    Promoted {
+        profile: Box<ProfileSummary>,
+        parent: Box<ProfileSummary>,
+    },
+    NotAnExperiment,
+    AlreadyPromoted,
+    BuildArchived,
+    ParentAlreadyArchived,
+    StaleParentAuthority,
+    OrderInvalid,
+    OrderConflict {
+        order_number: String,
+        builds: Vec<crate::order_authority::OrderHolder>,
+    },
     ExperimentInputsChanged,
     HasExperiments {
         builds: Vec<ExperimentBuild>,
@@ -489,6 +509,18 @@ pub(crate) fn mutation(
             })
         }
         BuildCommand::Duplicate { build, name } => experiments::duplicate(tx, tenant, *build, name),
+        BuildCommand::Promote {
+            build,
+            order_number,
+            expected_parent_version,
+        } => experiments::promote(
+            tx,
+            tenant,
+            *build,
+            order_number.as_deref(),
+            *expected_parent_version,
+            repos,
+        ),
         BuildCommand::Touch { build } => {
             let build = build.get() as i64;
             let now = auth::catalog_timestamp();
@@ -833,6 +865,11 @@ mod tests {
                 layer: build,
             },
             BuildCommand::Delete { build },
+            BuildCommand::Promote {
+                build,
+                order_number: None,
+                expected_parent_version: None,
+            },
         ] {
             let error = execute(
                 &mut connection,

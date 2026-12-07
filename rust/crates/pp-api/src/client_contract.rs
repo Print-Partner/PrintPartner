@@ -268,6 +268,13 @@ pub const CLIENT_ROUTES: &[ClientRoute] = &[
         "ExperimentCopy",
     ),
     route(
+        "promoteBuild",
+        "POST",
+        "/api/v2/plans/{id}/promote",
+        Some("PromoteBuildRequest"),
+        "PromoteBuildResponse",
+    ),
+    route(
         "readBuildWorkflow",
         "GET",
         "/api/v2/plans/{id}/workflow",
@@ -882,6 +889,14 @@ pub(crate) mod codegen {
             schemars::schema_for!(crate::builds::DuplicateBuildRequest),
         )?;
         schema("ExperimentCopy", schemars::schema_for!(ExperimentCopy))?;
+        schema(
+            "PromoteBuildRequest",
+            schemars::schema_for!(crate::builds::PromoteBuildRequest),
+        )?;
+        schema(
+            "PromoteBuildResponse",
+            schemars::schema_for!(crate::builds::PromoteBuildResponse),
+        )?;
         schema(
             "ReconcileDraftRequest",
             schemars::schema_for!(ReconciliationRequest),
@@ -1733,6 +1748,36 @@ pub(crate) mod codegen {
         ] {
             cases.push(request::<crate::builds::DuplicateBuildRequest>(
                 "DuplicateBuildRequest",
+                name,
+                value,
+            ));
+        }
+        let mut variants = summaries();
+        let parent = variants.remove(0);
+        let profile = variants.remove(0);
+        cases.push(served(
+            "PromoteBuildResponse",
+            "promoted",
+            crate::builds::PromoteBuildResponse { profile, parent },
+        )?);
+        for (name, value) in [
+            ("empty", json!({})),
+            (
+                "with-order-and-version",
+                json!({"order_number": "ORD-100", "expected_parent_version": MAX_SAFE}),
+            ),
+            (
+                "null-fields",
+                json!({"order_number": null, "expected_parent_version": null}),
+            ),
+            (
+                "extra-field",
+                json!({"order_number": "ORD-100", "force": true}),
+            ),
+            ("number-order", json!({"order_number": 7})),
+        ] {
+            cases.push(request::<crate::builds::PromoteBuildRequest>(
+                "PromoteBuildRequest",
                 name,
                 value,
             ));

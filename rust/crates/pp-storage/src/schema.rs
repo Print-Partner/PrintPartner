@@ -12,7 +12,7 @@ pub use working_copy::InsufficientSpace;
 pub(crate) use working_copy::sweep as sweep_preflight_leftovers;
 
 #[cfg(feature = "desktop_rebuild")]
-pub(crate) const CURRENT_VERSION: u64 = 56;
+pub(crate) const CURRENT_VERSION: u64 = 57;
 /// The newest step that writes its own `pre-schema{N}.db` copy. Every step
 /// from 38 does.
 ///
@@ -23,7 +23,7 @@ pub(crate) const CURRENT_VERSION: u64 = 56;
 /// whose run left `pre-schema38.db` to `pre-schema41.db` and no marker, so an
 /// open from 41 without a marker skips retention.
 #[cfg(feature = "desktop_rebuild")]
-pub(crate) const LAST_COPIED_STEP: u64 = 56;
+pub(crate) const LAST_COPIED_STEP: u64 = 57;
 #[cfg(feature = "desktop_rebuild")]
 const _: () = assert!(CURRENT_VERSION == LAST_COPIED_STEP);
 /// The last step a release without the run marker installs. Its interrupted
@@ -650,6 +650,10 @@ fn install_steps(
         (crate::kit_catalog::SCHEMA_STEP, install_kit_catalogs),
         (crate::path_hints::SCHEMA_STEP, install_path_hints),
         (56, install_pairing),
+        (
+            crate::build_graph::PROMOTION_STEP,
+            crate::build_graph::install_promotion,
+        ),
     ]) {
         if version < step {
             let target = (populated && step <= LAST_COPIED_STEP)
@@ -805,6 +809,10 @@ fn validate_side_schemas(connection: &Connection, version: u64) -> Result<()> {
             && version >= crate::spoolman_deductions::SEND_STATE_STEP
         {
             crate::spoolman_deductions::install_send_states(&expected)?;
+        }
+        if step == crate::build_graph::SCHEMA_STEP && version >= crate::build_graph::PROMOTION_STEP
+        {
+            crate::build_graph::install_promotion(&expected)?;
         }
         ensure!(actual == catalog(&expected)?, mismatch);
     }

@@ -150,6 +150,7 @@ pub fn build_router(config: BuildHttpConfig, client: BuildGraphClient) -> Router
             get(detail).delete(remove).patch(super::header::update),
         )
         .route("/plans/{id}/duplicate", post(super::header::duplicate))
+        .route("/plans/{id}/promote", post(super::header::promote))
         .route("/plans/{id}/archive", post(super::header::archive))
         .route("/plans/{id}/layers", get(list_layers).post(attach_addon))
         .route("/plans/{id}/layers/base", put(set_base))
@@ -662,6 +663,48 @@ fn present(
             json_response(StatusCode::OK, &json!(ProfileList { profiles }), head)
         }
         BuildOutcome::Duplicated(copy) => json_response(StatusCode::CREATED, &copy, head),
+        BuildOutcome::Promoted { profile, parent } => json_response(
+            StatusCode::OK,
+            &super::header::PromoteBuildResponse {
+                profile: profile_summary(*profile),
+                parent: profile_summary(*parent),
+            },
+            head,
+        ),
+        BuildOutcome::NotAnExperiment => crate::problem::coded(
+            StatusCode::CONFLICT,
+            "Build is not an experiment",
+            "not_an_experiment",
+        ),
+        BuildOutcome::AlreadyPromoted => crate::problem::coded(
+            StatusCode::CONFLICT,
+            "Experiment is already promoted",
+            "experiment_already_promoted",
+        ),
+        BuildOutcome::BuildArchived => crate::problem::coded(
+            StatusCode::CONFLICT,
+            "Experiment Build is archived",
+            crate::problem::ProblemCode::BuildArchived.as_str(),
+        ),
+        BuildOutcome::ParentAlreadyArchived => crate::problem::coded(
+            StatusCode::CONFLICT,
+            "Parent Build is already archived",
+            "parent_already_archived",
+        ),
+        BuildOutcome::StaleParentAuthority => crate::problem::coded(
+            StatusCode::CONFLICT,
+            "Parent Build changed; reload and retry",
+            "stale_parent_authority",
+        ),
+        BuildOutcome::OrderInvalid => crate::problem::coded(
+            StatusCode::BAD_REQUEST,
+            "Order number must be 1 to 4096 characters",
+            "invalid_order_number",
+        ),
+        BuildOutcome::OrderConflict {
+            order_number,
+            builds,
+        } => super::header::duplicate_order(&order_number, builds),
         BuildOutcome::ExperimentInputsChanged => crate::problem::coded(
             StatusCode::CONFLICT,
             "The Build's Source layers differ from its Accepted Plan. Reconcile them before duplicating.",

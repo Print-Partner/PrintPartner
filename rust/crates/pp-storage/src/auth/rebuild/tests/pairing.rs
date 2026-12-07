@@ -127,6 +127,7 @@ fn ticket_t_18_schema_56_keeps_existing_sessions() {
              ALTER TABLE sessions DROP COLUMN pairing_metadata; ALTER TABLE sessions DROP COLUMN paired_at;
              ALTER TABLE sessions DROP COLUMN last_seen_at; ALTER TABLE sessions DROP COLUMN created_at;
              ALTER TABLE sessions DROP COLUMN user_agent; ALTER TABLE sessions DROP COLUMN device_name;
+             ALTER TABLE build_experiments DROP COLUMN promoted_at;
              UPDATE app_settings SET value='55' WHERE tenant_id='default' AND key='schema_version'",
         )
         .unwrap();
@@ -137,7 +138,7 @@ fn ticket_t_18_schema_56_keeps_existing_sessions() {
         })
         .unwrap();
     let (owner, ready) = WriterOwner::open(&store.directory, Limits::default()).unwrap();
-    assert_eq!((ready.version, ready.previous_version), (56, 55));
+    assert_eq!((ready.version, ready.previous_version), (57, 55));
     assert!(store.directory.join("backups/pre-schema56.db").exists());
     store.client = open_client(&owner);
     store.owner = Some(owner);

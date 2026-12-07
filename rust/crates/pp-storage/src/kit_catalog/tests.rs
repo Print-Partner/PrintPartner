@@ -152,7 +152,7 @@ fn schema_54_migration_rollback_and_side_schema_validation() {
         )
     };
     exec(
-        "DROP TABLE IF EXISTS pairing_attempts; DROP TABLE IF EXISTS pairing_codes; DROP TABLE IF EXISTS path_hints; DROP TABLE kit_catalogs; UPDATE app_settings SET value='53' WHERE tenant_id='default' AND key='schema_version';
+        "DROP TABLE IF EXISTS pairing_attempts; DROP TABLE IF EXISTS pairing_codes; DROP TABLE IF EXISTS path_hints; DROP TABLE kit_catalogs; ALTER TABLE build_experiments DROP COLUMN promoted_at; UPDATE app_settings SET value='53' WHERE tenant_id='default' AND key='schema_version';
          CREATE TRIGGER reject_schema54 BEFORE UPDATE OF value ON app_settings WHEN NEW.tenant_id='default' AND NEW.key='schema_version' AND NEW.value='54'
          BEGIN SELECT RAISE(ABORT, 'schema54 stamp rejected'); END;",
     );

@@ -431,7 +431,7 @@ fn ticket_t_8_archive_retention_retry_from_unmarked_41_keeps_the_older_run_input
     let (owner, ready) = WriterOwner::open(&data, Limits::default()).unwrap();
     owner.shutdown().unwrap();
     assert_eq!(ready.previous_version, 41);
-    for step in 38..=56 {
+    for step in 38..=57 {
         assert!(
             backups.join(format!("pre-schema{step}.db")).exists(),
             "{step} {:?}",

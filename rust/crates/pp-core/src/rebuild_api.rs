@@ -1363,6 +1363,9 @@ mod tests {
         let duplicated = route.name == "duplicateBuild"
             && status == 201
             && body["parent_build_id"].as_i64().is_some();
+        // Promoting the non-experiment contract Build answers 409 not_an_experiment.
+        let promoted_non_experiment =
+            route.name == "promoteBuild" && status == 409 && body["code"] == "not_an_experiment";
         let missing_refresh_draft =
             route.name == "refreshDraft" && status == 409 && body["code"] == "draft_changed";
         let missing_proposed_draft = route.name == "stageDraftProposal"
@@ -1370,6 +1373,7 @@ mod tests {
             && body["detail"] == "Selected Working Plan not found";
         status == 200
             || duplicated
+            || promoted_non_experiment
             || missing_refresh_draft
             || missing_proposed_draft
             || handler_not_found(status, body)

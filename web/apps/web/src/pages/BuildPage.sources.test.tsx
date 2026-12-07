@@ -147,6 +147,14 @@ describe("Sources workspace", () => {
     expect(mocks.setBase).not.toHaveBeenCalled();
   });
 
+  it("passes the displayed base Source as expectedBaseProjectId when changing base", async () => {
+    renderSources();
+    fireEvent.change(screen.getByRole("combobox", { name: "Change Project 1 source" }), { target: { value: "3" } });
+    await waitFor(() =>
+      expect(mocks.setBase).toHaveBeenCalledWith({ sourceId: 3, expectedBaseProjectId: 1 }),
+    );
+  });
+
   it("syncs updated sources without treating hidden local paths as missing content", async () => {
     renderSources();
     fireEvent.click(screen.getByRole("button", { name: "Sync sources" }));

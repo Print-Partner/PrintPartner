@@ -736,6 +736,7 @@ fn describe_tools(tools: &mut Value) {
     plan_history::describe_inputs(tools);
     plan_checkoff::describe_inputs(tools);
     plan_history_changes::describe(tools);
+    recipe_edits::describe(tools);
     filament_catalog::describe(tools);
     guide::describe(tools);
     source_discovery::describe(tools);

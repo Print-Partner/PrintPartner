@@ -240,8 +240,9 @@ async fn a_create_without_credentials_or_from_another_origin_writes_nothing() {
     server.stop().await;
 }
 
-/// Creating a Build leaves `PUT /plans/{id}/layers/base` as it was: it adds
-/// the base layer, and a second PUT moves that layer to the other Source.
+/// Creating a Build leaves `PUT /plans/{id}/layers/base` requiring the
+/// expected base: it adds the base layer on `null`, and a second PUT naming the
+/// current base moves that layer to the other Source.
 #[tokio::test]
 async fn set_base_adds_then_moves_the_base_layer_of_a_created_build() {
     let server = start().await;
@@ -258,15 +259,20 @@ async fn set_base_adds_then_moves_the_base_layer_of_a_created_build() {
     let base = format!("{PLANS}/{id}/layers/base");
 
     let mut layer_ids = Vec::new();
+    let mut expected: Option<i64> = None;
     for source in &sources {
         let request = server.request(Method::PUT, &base);
-        let (status, layers) = answer(request.json(&json!({"project_id": source}))).await;
+        let (status, layers) = answer(
+            request.json(&json!({"project_id": source, "expected_base_project_id": expected})),
+        )
+        .await;
         assert_eq!(status, 200, "{layers}");
         let layers = layers["layers"].as_array().unwrap().clone();
         assert_eq!(layers.len(), 1, "{layers:?}");
         assert_eq!(layers[0]["layer_type"], "base");
         assert_eq!(layers[0]["project_id"], *source);
         layer_ids.push(layers[0]["id"].clone());
+        expected = Some(*source);
     }
     assert_eq!(layer_ids[0], layer_ids[1]);
     server.stop().await;

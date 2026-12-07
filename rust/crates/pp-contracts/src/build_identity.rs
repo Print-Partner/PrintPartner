@@ -18,6 +18,19 @@ pub struct SourceAttachmentRequest {
 }
 
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetBaseRequest {
+    pub project_id: crate::autosave::PositiveId,
+    #[serde(deserialize_with = "crate::reconciliation::required_nullable")]
+    #[cfg_attr(
+        feature = "codegen",
+        schemars(with = "crate::RequiredNullable<crate::autosave::PositiveId>")
+    )]
+    pub expected_base_project_id: Option<crate::autosave::PositiveId>,
+}
+
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize)]
 pub struct ProfileSummary {
     pub id: i64,

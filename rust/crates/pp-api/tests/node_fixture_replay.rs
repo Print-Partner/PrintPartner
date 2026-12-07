@@ -1505,12 +1505,51 @@ mod ticket_t_10_fixtures {
         })
         .await
         .unwrap();
-        let report = replay_seeded(&served, &sandbox, FIXTURE_COOKIE, &fixture.cases, vec![]).await;
+        let missing_expected = |case: &'static str| Correction {
+            case,
+            kind: CorrectionKind::Validation,
+            reason: "GRE-1866 requires expected_base_project_id on PUT /plans/{id}/layers/base (docs/gre-794-builds-http.md)",
+            rust: Exchange {
+                status: 400,
+                body: json!({"detail": "Request is invalid"}),
+                set_cookie: vec![],
+            },
+        };
+        let base_kept = |case: &'static str, layers: Value| Correction {
+            case,
+            kind: CorrectionKind::Validation,
+            reason: "set_base_flat was refused without expected_base_project_id, so Plan 1 keeps its seeded base Source",
+            rust: Exchange {
+                status: 200,
+                body: json!({"profile_id": 1, "layers": layers}),
+                set_cookie: vec![],
+            },
+        };
+        let base = json!({"id": 1, "layer_order": 0, "layer_type": "base", "project_id": 1, "project_name": "Fixture Source"});
+        let addon = json!({"id": 2, "layer_order": 1, "layer_type": "addon", "project_id": 3, "project_name": "Second Source"});
+        let corrections = vec![
+            missing_expected("set_base_flat"),
+            missing_expected("set_base_missing_source_v2"),
+            missing_expected("set_base_missing_plan_v1"),
+            missing_expected("set_base_no_source_flat"),
+            missing_expected("set_base_no_source_missing_plan_v2"),
+            missing_expected("set_base_float_source_v1"),
+            base_kept("layers_after_base_v2", json!([base, addon])),
+            base_kept("layers_after_detach_flat", json!([base])),
+        ];
+        let report = replay_seeded(
+            &served,
+            &sandbox,
+            FIXTURE_COOKIE,
+            &fixture.cases,
+            corrections,
+        )
+        .await;
         served.stop().await.unwrap();
         owner.shutdown().unwrap();
         print_report("layers-http", &report);
-        assert_eq!(report.matched, 33);
-        assert_eq!(report.corrected.len(), 0);
+        assert_eq!(report.matched, 25);
+        assert_eq!(report.corrected.len(), 8);
     }
 
     #[tokio::test]

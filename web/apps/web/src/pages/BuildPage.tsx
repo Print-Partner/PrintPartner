@@ -391,7 +391,10 @@ export default function BuildPage() {
     setLoadError(null);
     try {
       if (layer.layer_type === "base") {
-        await setBaseMutation.mutateAsync(projectId);
+        await setBaseMutation.mutateAsync({
+          sourceId: projectId,
+          expectedBaseProjectId: layer.project_id ?? null,
+        });
       } else {
         await replaceLayerMutation.mutateAsync({
           layerId: layer.id,
@@ -428,7 +431,12 @@ export default function BuildPage() {
     if (selectedProfileId == null || !pendingBaseSourceId) return;
     setLoadError(null);
     try {
-      await setBaseMutation.mutateAsync(Number(pendingBaseSourceId));
+      const expectedBaseProjectId =
+        layers.find((layer) => layer.layer_type === "base")?.project_id ?? null;
+      await setBaseMutation.mutateAsync({
+        sourceId: Number(pendingBaseSourceId),
+        expectedBaseProjectId,
+      });
       setPendingBaseSourceId("");
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : String(e));

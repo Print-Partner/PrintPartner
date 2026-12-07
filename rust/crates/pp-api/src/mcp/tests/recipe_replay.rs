@@ -336,3 +336,60 @@ async fn recipe_replay_enforces_tenant_isolation_on_propose_and_confirm() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preset_backed_apply_build_recipe_guards_concurrent_base_change() {
+    let (server, headers) = setup_server().await;
+    let cat = json!({
+        "version": 1,
+        "bases": { "voron2": { "label": "Voron 2", "source_name": "PresetBase" } },
+        "addon_categories": { "toolhead": { "rule": "pick_one", "sources": [{ "name": "Addon-Mod" }] } },
+        "stack_presets": {
+            "v2": { "label": "V2", "base": "voron2", "base_tag": "v9.9", "addon_sources": ["Addon-Mod"] }
+        }
+    });
+    execute(
+        &server,
+        &format!(
+            "INSERT INTO kit_catalogs(tenant_id,revision,catalog_json,updated_at) VALUES ('default',1,'{}','2026-11-10T10:00:00.000Z');",
+            cat.to_string().replace('\'', "''")
+        ),
+    );
+
+    let (prop, recipe_id) = propose_ok(
+        &server,
+        &headers,
+        "apply_build_recipe",
+        json!({"plan_id": 5, "source_plan_id": 3}),
+    )
+    .await;
+    let steps = prop["action"]["params"]["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["type"], "apply_stack_preset");
+    assert_eq!(steps[0]["params"]["expected_base_project_id"], json!(null));
+
+    execute(
+        &server,
+        "INSERT INTO profile_layers(tenant_id,profile_id,layer_order,layer_type,project_id) VALUES('default',5,0,'base',104);",
+    );
+
+    let (res, err) = confirm(&server, &headers, &recipe_id).await;
+    assert!(
+        err && res["ok"] == false && res["code"] == "base_changed",
+        "{res}"
+    );
+    let layers: Vec<(String, i64)> = {
+        let conn = database(&server);
+        let mut st = conn
+            .prepare("SELECT layer_type, project_id FROM profile_layers WHERE profile_id=5 ORDER BY layer_order")
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let tag_101: Option<String> = database(&server)
+        .query_row("SELECT tag FROM projects WHERE id=101", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(layers, vec![("base".to_owned(), 104)]);
+    assert_eq!(tag_101.as_deref(), Some("v1.2"));
+}

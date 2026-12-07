@@ -2,36 +2,26 @@ import type {
   Health,
   ProfileLayers,
   ProfileSummary,
-  SourceAttachmentRequest,
+  SetBaseRequest,
   SourceList,
 } from "@print-partner/rust-client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { QueryClient } from "@tanstack/react-query";
 import { App, createQueryClient } from "../App";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import { routes } from "../routes";
 import { refusalText } from "../screen/SourceSelect";
-import { forgetAllSends } from "./unconfirmedBase";
 
-// GRE-1401 slice a: a scripted core on disposable, in-memory data. It keeps Sources, Builds
-// and layers, and answers set-base as Rust does: an unknown Source is a 404 with the core's
-// wording, and a PUT on a Build that has a base moves the base to the new Source.
+// GRE-1866: a scripted core enforcing `expected_base_project_id` identically to Rust.
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 /** The core's own problem: `application/problem+json`, valid, with the answer's status. */
-const problem = (status: number, detail: string) =>
+const problem = (status: number, detail: string, code?: string) =>
   new Response(
-    JSON.stringify({ type: "urn:print-partner:problem:validation", title: "Refused", status, detail }),
+    JSON.stringify({ type: "urn:print-partner:problem:validation", title: "Refused", status, detail, ...(code ? { code } : {}) }),
     { status, headers: { "content-type": "application/problem+json" } },
   );
-/** A proxy or load balancer's own error page: not the core's problem. */
-const page = (status: number) =>
-  new Response("<html><body>Upstream trouble</body></html>", {
-    status,
-    headers: { "content-type": "text/html" },
-  });
 
 const health: Health = {
   ok: true,
@@ -122,7 +112,7 @@ function scriptedCore({
   const sources = names.map((name, i) => storedSource(i + 1, name));
   const builds = [storedBuild(1000, "Bare"), storedBuild(1001, "Second")];
   const layers = new Map<number, Layer[]>(builds.map((b) => [b.id, []]));
-  const basePuts: SourceAttachmentRequest[] = [];
+  const basePuts: SetBaseRequest[] = [];
   /** Stores `source` as the base, as the core's PUT does: added, or moved if one exists. */
   const setBase = (buildId: number, source: Source) => {
     layers.set(buildId, [
@@ -134,6 +124,20 @@ function scriptedCore({
         project_name: source.name,
       },
     ]);
+  };
+  const setBaseRoute = (buildId: number, init?: RequestInit): Response => {
+    const parsed = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    if (!Object.hasOwn(parsed, "expected_base_project_id")) return problem(400, "Request is invalid");
+    const body = parsed as unknown as SetBaseRequest;
+    basePuts.push(body);
+    const cur = layers.get(buildId)?.find((l) => l.layer_type === "base")?.project_id ?? null;
+    if (cur !== body.expected_base_project_id) {
+      return problem(409, "The Build's base Source changed. Reload the Build and try again.", "base_changed");
+    }
+    const source = sources.find((s) => s.id === body.project_id);
+    if (!source) return problem(404, "Project not found");
+    setBase(buildId, source);
+    return baseAnswer ? baseAnswer() : json({ profile_id: buildId, layers: layers.get(buildId) });
   };
   let signedIn = true;
   let setupRequired = false;
@@ -165,14 +169,7 @@ function scriptedCore({
     const rest = plan[2] ?? "";
     if (rest === "") return json(build);
     if (rest === "/layers") return json({ profile_id: build.id, layers: layers.get(build.id) });
-    if (rest === "/layers/base" && init?.method === "PUT") {
-      const body = JSON.parse(String(init.body)) as SourceAttachmentRequest;
-      basePuts.push(body);
-      const source = sources.find((s) => s.id === body.project_id);
-      if (!source) return problem(404, "Project not found");
-      setBase(build.id, source);
-      return baseAnswer ? baseAnswer() : json({ profile_id: build.id, layers: layers.get(build.id) });
-    }
+    if (rest === "/layers/base" && init?.method === "PUT") return setBaseRoute(build.id, init);
     if (rest === "/filament-shortfalls") {
       return json({ kind: "module_off", module: "spoolman", reason: "default_off" });
     }
@@ -261,7 +258,6 @@ function renderAt(path: string, fetchMock: ReturnType<typeof scriptedCore>["fetc
 
 afterEach(() => {
   cleanup();
-  forgetAllSends();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -273,8 +269,6 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 const tab = (name: string) =>
   within(screen.getByRole("navigation", { name: "Build sections" })).getByRole("link", { name });
 
-const unconfirmedPanel = () => screen.findByRole("region", { name: "Unconfirmed base Source" });
-
 /** The form once its mount-time read of the Build has finished. */
 async function readyForm() {
   const form = await screen.findByRole("form", { name: "Set base Source" });
@@ -283,7 +277,7 @@ async function readyForm() {
 }
 
 describe("UI13-03: a Build with no layers names Set base Source", () => {
-  it("offers Set base Source on the Sources tab and sends one PUT for the chosen Source", async () => {
+  it("offers Set base Source on the Sources tab and sends one PUT with expected_base_project_id: null", async () => {
     const core = scriptedCore({ sources: ["Kit A", "Kit B"] });
     renderAt("/builds/1000/sources", core.fetchMock);
     const form = await readyForm();
@@ -298,7 +292,9 @@ describe("UI13-03: a Build with no layers names Set base Source", () => {
     fireEvent.click(set);
     const table = await screen.findByRole("table", { name: "Build Sources" });
     expect(within(table).getByRole("rowheader", { name: "Kit B" })).toBeTruthy();
-    expect(core.basePuts).toEqual([{ project_id: 2 }]);
+    expect(core.basePuts).toEqual([{ project_id: 2, expected_base_project_id: null }]);
+    const [, init] = core.fetchMock.mock.calls.find(([, i]) => i?.method === "PUT")!;
+    expect(init?.redirect).toBe("manual");
   });
 
   it("Overview with no layers links to the Sources tab's form", async () => {
@@ -316,65 +312,57 @@ describe("UI13-03: a Build with no layers names Set base Source", () => {
     await screen.findByRole("heading", { level: 1, name: "Library" });
   });
 
-  it("shows no form while the Build is read again after a lost answer", async () => {
-    const core = scriptedCore({
-      sources: ["Kit A", "Kit B"],
-      baseAnswer: () => problem(502, "Bad Gateway"),
-    });
+  it("on 409 conflict, reports a base is already set and reads the Build again to show it", async () => {
+    const core = scriptedCore({ sources: ["Kit A", "Kit B"] });
     renderAt("/builds/1000/sources", core.fetchMock);
     const form = await readyForm();
     fireEvent.change(within(form).getByLabelText("Base Source"), { target: { value: "2" } });
+    core.setBaseElsewhere("Kit A");
     core.holdLayers();
     fireEvent.click(within(form).getByRole("button", { name: "Set base Source" }));
-    // The PUT committed but its answer was lost; a second one would replace Kit B.
-    const panel = await unconfirmedPanel();
-    expect(within(panel).getByText("Reading the Build again.")).toBeTruthy();
+    expect(await screen.findByText(/A base Source is already set on this Build\. Reading the Build again\./)).toBeTruthy();
     expect(screen.queryByRole("form")).toBeNull();
-
     core.releaseLayers();
-    const table = await screen.findByRole("table", { name: "Build Sources" });
-    expect(within(table).getByRole("rowheader", { name: "Kit B" })).toBeTruthy();
-    expect(core.basePuts).toHaveLength(1);
+    expect(within(await screen.findByRole("table", { name: "Build Sources" })).getByRole("rowheader", { name: "Kit A" })).toBeTruthy();
+    expect(core.basePuts).toEqual([{ project_id: 2, expected_base_project_id: null }]);
   });
 
-  it("a lost answer and a failed re-read keep the form closed until Read again", async () => {
+  it("on 409 followed by a failed re-read, shows conflict alert and Read again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const core = scriptedCore({
-      sources: ["Kit A", "Kit B"],
-      baseAnswer: () => problem(502, "Bad Gateway"),
-    });
+    const core = scriptedCore({ sources: ["Kit A", "Kit B"] });
     renderAt("/builds/1000/sources", core.fetchMock);
     const form = await readyForm();
     fireEvent.change(within(form).getByLabelText("Base Source"), { target: { value: "2" } });
+    core.setBaseElsewhere("Kit A");
     core.failLayers();
     fireEvent.click(within(form).getByRole("button", { name: "Set base Source" }));
-    // The Build read retries before it gives up.
     await vi.advanceTimersByTimeAsync(10_000);
-    const panel = await unconfirmedPanel();
-    expect(within(panel).getByRole("alert").textContent).toMatch(
-      /^Could not confirm the base Source was set: /,
-    );
-    expect(
-      await within(panel).findByText(
-        "Could not read the Build again. Press Read again to see whether the base Source was set.",
-      ),
-    ).toBeTruthy();
-    fireEvent.click(within(panel).getByRole("button", { name: "Set a base anyway" }));
-    await settle();
-    expect(screen.queryByRole("form")).toBeNull();
-    expect(core.basePuts).toHaveLength(1);
-
+    const region = await screen.findByRole("region", { name: "Base Source" });
+    expect((await within(region).findByRole("alert")).textContent).toBe("A base Source is already set on this Build.");
+    expect(within(region).getByText("Could not read the Build again. Press Read again to see whether the base Source was set.")).toBeTruthy();
     core.releaseLayers();
-    fireEvent.click(within(panel).getByRole("button", { name: "Read again" }));
-    const table = await screen.findByRole("table", { name: "Build Sources" });
-    expect(within(table).getByRole("rowheader", { name: "Kit B" })).toBeTruthy();
-    expect(core.basePuts).toHaveLength(1);
+    fireEvent.click(within(region).getByRole("button", { name: "Read again" }));
+    expect(within(await screen.findByRole("table", { name: "Build Sources" })).getByRole("rowheader", { name: "Kit A" })).toBeTruthy();
+  });
+
+  it("a delayed first write (502 at UI) blocks a second send via core 409", async () => {
+    const core = scriptedCore({ sources: ["Kit A", "Kit B"] });
+    renderAt("/builds/1000/sources", core.fetchMock);
+    const form = await readyForm();
+    fireEvent.change(within(form).getByLabelText("Base Source"), { target: { value: "1" } });
+    core.answerLate(() => problem(502, "Bad Gateway"));
+    fireEvent.click(within(form).getByRole("button", { name: "Set base Source" }));
+    const again = await screen.findByRole("form", { name: "Set base Source" });
+    expect((await within(again).findByRole("alert")).textContent).toBe("Bad Gateway");
+    core.commitLate();
+    fireEvent.change(within(again).getByLabelText("Base Source"), { target: { value: "2" } });
+    fireEvent.click(within(again).getByRole("button", { name: "Set base Source" }));
+    expect(within(await screen.findByRole("table", { name: "Build Sources" })).getByRole("rowheader", { name: "Kit A" })).toBeTruthy();
+    expect(core.basePuts).toEqual([{ project_id: 1, expected_base_project_id: null }, { project_id: 2, expected_base_project_id: null }]);
   });
 });
 
-// The council finding on #1840 at 75415f38: leaving the Sources tab and coming back while the
-// layers were being read again remounted the form on cached zero layers, and a second PUT
-// replaced the committed base.
+// Leaving the Sources tab and coming back keeps in-flight state and re-reads layers before opening the form.
 describe("Set base Source after leaving the Sources tab and coming back", () => {
   it("shows the committed base from the PUT's answer while the re-read is held", async () => {
     const core = scriptedCore({ sources: ["Kit A", "Kit B"] });
@@ -383,7 +371,7 @@ describe("Set base Source after leaving the Sources tab and coming back", () => 
     fireEvent.change(within(form).getByLabelText("Base Source"), { target: { value: "2" } });
     core.holdLayers();
     fireEvent.click(within(form).getByRole("button", { name: "Set base Source" }));
-    await waitFor(() => expect(core.basePuts).toEqual([{ project_id: 2 }]));
+    await waitFor(() => expect(core.basePuts).toEqual([{ project_id: 2, expected_base_project_id: null }]));
 
     fireEvent.click(tab("Overview"));
     expect(await screen.findByText("Kit B")).toBeTruthy();
@@ -395,37 +383,9 @@ describe("Set base Source after leaving the Sources tab and coming back", () => 
     core.releaseLayers();
     await settle();
     expect(screen.queryByRole("form", { name: "Set base Source" })).toBeNull();
-    expect(core.basePuts).toEqual([{ project_id: 2 }]);
+    expect(core.basePuts).toEqual([{ project_id: 2, expected_base_project_id: null }]);
   });
 
-  it("shows no form on return after a send with a lost answer", async () => {
-    const core = scriptedCore({
-      sources: ["Kit A", "Kit B"],
-      baseAnswer: () => problem(502, "Bad Gateway"),
-    });
-    renderAt("/builds/1000/sources", core.fetchMock);
-    const form = await readyForm();
-    fireEvent.change(within(form).getByLabelText("Base Source"), { target: { value: "2" } });
-    core.holdLayers();
-    fireEvent.click(within(form).getByRole("button", { name: "Set base Source" }));
-    await waitFor(() => expect(core.basePuts).toHaveLength(1));
-
-    fireEvent.click(tab("Overview"));
-    await screen.findByRole("link", { name: "Choose its base Source" });
-    fireEvent.click(tab("Sources"));
-    // Leaving the tab cancelled the send's re-read, so the send settled unconfirmed.
-    const panel = await unconfirmedPanel();
-    expect(within(panel).getByText("Reading the Build again.")).toBeTruthy();
-    expect(screen.queryByRole("form")).toBeNull();
-
-    core.releaseLayers();
-    const table = await screen.findByRole("table", { name: "Build Sources" });
-    expect(within(table).getByRole("rowheader", { name: "Kit B" })).toBeTruthy();
-    expect(core.basePuts).toEqual([{ project_id: 2 }]);
-  });
-
-  // The council finding on #1880 at 6aa8e537: the plain form rendered, disabled, while the
-  // first PUT was still in flight. It must not render at all until that PUT has an outcome.
   const returns: [string, (router: ReturnType<typeof renderAt>) => Promise<void>][] = [
     [
       "Overview and back",
@@ -454,38 +414,30 @@ describe("Set base Source after leaving the Sources tab and coming back", () => 
       },
     ],
   ];
-  it.each(
-    returns.flatMap(([how, go]) => [
-      [how, "200", "the base table", go] as const,
-      [how, "502", "the unconfirmed panel", go] as const,
-    ]),
-  )("with the first PUT held, %s shows no form; a %s release then shows %s", async (_, status, _shown, go) => {
-    const core = scriptedCore({ sources: ["Kit A", "Kit B"] });
-    const router = renderAt("/builds/1000/sources", core.fetchMock);
-    const form = await readyForm();
-    fireEvent.change(within(form).getByLabelText("Base Source"), { target: { value: "2" } });
-    core.holdPut();
-    fireEvent.click(within(form).getByRole("button", { name: "Set base Source" }));
-    await waitFor(() => expect(putCount(core)).toBe(1));
+  it.each(returns)(
+    "with the first PUT held, %s shows no form; a 200 release then shows the base table",
+    async (_, go) => {
+      const core = scriptedCore({ sources: ["Kit A", "Kit B"] });
+      const router = renderAt("/builds/1000/sources", core.fetchMock);
+      const form = await readyForm();
+      fireEvent.change(within(form).getByLabelText("Base Source"), { target: { value: "2" } });
+      core.holdPut();
+      fireEvent.click(within(form).getByRole("button", { name: "Set base Source" }));
+      await waitFor(() => expect(putCount(core)).toBe(1));
 
-    await go(router);
-    expect(await screen.findByText("Setting the base Source.")).toBeTruthy();
-    await settle();
-    expect(screen.queryByRole("form", { name: "Set base Source" })).toBeNull();
-    expect(screen.getByText("Setting the base Source.")).toBeTruthy();
-    expect(putCount(core)).toBe(1);
+      await go(router);
+      expect(await screen.findByText("Setting the base Source.")).toBeTruthy();
+      await settle();
+      expect(screen.queryByRole("form", { name: "Set base Source" })).toBeNull();
+      expect(screen.getByText("Setting the base Source.")).toBeTruthy();
+      expect(putCount(core)).toBe(1);
 
-    if (status === "200") {
       core.releasePut();
       const table = await screen.findByRole("table", { name: "Build Sources" });
       expect(within(table).getByRole("rowheader", { name: "Kit B" })).toBeTruthy();
-    } else {
-      core.releasePut(() => problem(502, "Bad Gateway"));
-      await within(await unconfirmedPanel()).findByText("The last read shows no base Source yet.");
-      expect(screen.queryByRole("form")).toBeNull();
-    }
-    expect(putCount(core)).toBe(1);
-  });
+      expect(putCount(core)).toBe(1);
+    },
+  );
 
   it.each(
     returns.slice(0, 2).flatMap(([how, go]) => [[how, 404, go] as const, [how, 400, go] as const]),
@@ -536,255 +488,47 @@ describe("Set base Source after leaving the Sources tab and coming back", () => 
 const putCount = (core: ReturnType<typeof scriptedCore>) =>
   core.fetchMock.mock.calls.filter(([, init]) => init?.method === "PUT").length;
 
-/** Sends Kit A to Build 1000; the UI hears `answer` and the core writes Kit A only later. */
-async function sendUnconfirmed(answer: Answer = () => problem(502, "Bad Gateway")) {
-  const core = scriptedCore({ sources: ["Kit A", "Kit B"] });
-  const router = renderAt("/builds/1000/sources", core.fetchMock);
-  const form = await readyForm();
-  fireEvent.change(within(form).getByLabelText("Base Source"), { target: { value: "1" } });
-  core.answerLate(answer);
-  fireEvent.click(within(form).getByRole("button", { name: "Set base Source" }));
-  const panel = await unconfirmedPanel();
-  await within(panel).findByText("The last read shows no base Source yet.");
-  return { core, router };
-}
-
-/** Back on Sources: no form, a read of zero layers; then Kit A lands and is kept. */
-async function lateBaseKept(core: ReturnType<typeof scriptedCore>, puts = 1) {
-  const panel = await unconfirmedPanel();
-  await within(panel).findByText("The last read shows no base Source yet.");
-  expect(screen.queryByRole("form")).toBeNull();
-  core.commitLate();
-  fireEvent.click(within(panel).getByRole("button", { name: "Read again" }));
-  const table = await screen.findByRole("table", { name: "Build Sources" });
-  expect(within(table).getByRole("rowheader", { name: "Kit A" })).toBeTruthy();
-  expect(core.basePuts).toEqual([{ project_id: 1 }]);
-  expect(putCount(core)).toBe(puts);
-}
-
-// Council findings on #1880: at 5763056, a 502 while the write was still on its way let a
-// zero-layer read reopen the form; at 96188d94, an intermediary's 408 counted as a refusal.
-// Only the core's own problem with a refusal status clears a send; every other answer keeps it.
-describe("a send the UI never saw confirmed", () => {
-  it.each<[string, Answer]>([
-    ["an intermediary's 408", () => page(408)],
-    ["an intermediary's 421", () => page(421)],
-    ["an intermediary's 425", () => page(425)],
-    ["an intermediary's 429", () => page(429)],
-    ["a proxy's 400 page", () => page(400)],
-    ["a proxy's 403 page", () => page(403)],
-    [
-      "a 404 that is not a problem document",
-      () => json({ detail: "Project not found", status: 404 }, 404),
-    ],
-    ["the core's 502", () => problem(502, "Bad Gateway")],
-    ["the core's 500", () => problem(500, "Build service unavailable")],
-    ["the core's 503 outcome unknown", () => problem(503, "Build service temporarily unavailable")],
-    ["a 200 whose body is not the contract", () => json({ layers: "none" })],
-    ["a 200 whose valid body has no layers", () => json({ profile_id: 1000, layers: [] })],
-    ["a 202 with a valid empty layer list", () => json({ profile_id: 1000, layers: [] }, 202)],
-    ["a 204", () => new Response(null, { status: 204 })],
-    ["a dropped connection", () => "drop"],
-  ])("after %s, leaving and coming back opens no form and keeps the late base", async (_, answer) => {
-    const { core } = await sendUnconfirmed(answer);
-    fireEvent.click(tab("Overview"));
-    await screen.findByRole("link", { name: "Choose its base Source" });
-    fireEvent.click(tab("Sources"));
-    expect((await unconfirmedPanel()).textContent).toMatch(
-      /^Could not confirm the base Source was set: .*The core may still set Kit A/,
-    );
-    await lateBaseKept(core);
-  });
-
-  it("sends the PUT with redirects refused", async () => {
-    const { core } = await sendUnconfirmed();
-    const [, init] = core.fetchMock.mock.calls.find(([, i]) => i?.method === "PUT")!;
-    expect(init?.redirect).toBe("manual");
-  });
-
-  describe("with real loopback redirect servers", () => {
-    let servers: Awaited<ReturnType<typeof redirectServers>>;
-    beforeAll(async () => {
-      servers = await redirectServers({
-        profile_id: 1000,
-        layers: [{ id: 10000, layer_order: 0, layer_type: "base", project_id: 1, project_name: "Kit A" }],
-      });
+describe("Set base Source with real loopback redirect servers", () => {
+  let servers: Awaited<ReturnType<typeof redirectServers>>;
+  beforeAll(async () => {
+    servers = await redirectServers({
+      profile_id: 1000,
+      layers: [{ id: 10000, layer_order: 0, layer_type: "base", project_id: 1, project_name: "Kit A" }],
     });
-    afterAll(() => servers.close());
-
-    it.each([307, 308] as const)(
-      "a %i on Set base and on the follow-up layers read stays unconfirmed and never trusts the redirected base",
-      async (status) => {
-        servers.redirectWith(status);
-        const core = scriptedCore({ sources: ["Kit A", "Kit B"] });
-        let redirectReads = false;
-        const page = vi.fn((path: string, init?: RequestInit) => {
-          if (path === "/api/v2/plans/1000/layers/base" && init?.method === "PUT") {
-            redirectReads = true;
-            return servers.forward(path, init);
-          }
-          if (redirectReads && path === "/api/v2/plans/1000/layers") return servers.forward(path, init);
-          return core.fetchMock(path, init);
-        });
-        renderAt("/builds/1000/sources", page);
-        const form = await readyForm();
-        fireEvent.change(within(form).getByLabelText("Base Source"), { target: { value: "1" } });
-        fireEvent.click(within(form).getByRole("button", { name: "Set base Source" }));
-        const panel = await unconfirmedPanel();
-        expect(await within(panel).findByText("Could not read the Build again. Press Read again to see whether the base Source was set.")).toBeTruthy();
-        expect(within(panel).getByRole("button", { name: "Set a base anyway" }).getAttribute("aria-disabled")).toBe("true");
-        expect(screen.queryByRole("table", { name: "Build Sources" })).toBeNull();
-        expect(servers.first).toEqual(["PUT /api/v2/plans/1000/layers/base", "GET /api/v2/plans/1000/layers"]);
-        expect(servers.destination).toEqual([]);
-      },
-    );
   });
+  afterAll(() => servers.close());
 
-  it("a core refusal wrote nothing, so the form stays open with the reason", async () => {
-    const core = scriptedCore({ sources: ["Kit A", "Kit B"] });
-    renderAt("/builds/1000/sources", core.fetchMock);
-    const form = await readyForm();
-    fireEvent.change(within(form).getByLabelText("Base Source"), { target: { value: "1" } });
-    core.refuseNext(() => problem(404, "Project not found"));
-    fireEvent.click(within(form).getByRole("button", { name: "Set base Source" }));
-    // The form left while the send was in flight; it is back with the reason.
-    const again = await readyForm();
-    expect(within(again).getByRole("alert").textContent).toBe(
-      "That Source is no longer in the Library. Choose another.",
-    );
-    expect(screen.queryByRole("region", { name: "Unconfirmed base Source" })).toBeNull();
-    fireEvent.change(within(again).getByLabelText("Base Source"), { target: { value: "2" } });
-    fireEvent.click(within(again).getByRole("button", { name: "Set base Source" }));
-    const table = await screen.findByRole("table", { name: "Build Sources" });
-    expect(within(table).getByRole("rowheader", { name: "Kit B" })).toBeTruthy();
-    expect(putCount(core)).toBe(2);
-  });
-
-  it("Set a base anyway states what the earlier send may do, and sends once after a new choice", async () => {
-    const { core } = await sendUnconfirmed();
-    expect(screen.queryByRole("form")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Set a base anyway" }));
-    const form = await screen.findByRole("form", { name: "Set base anyway" });
-    expect(form.textContent).toContain(
-      "The earlier send of Kit A was not confirmed. That send can still reach the core and replace the base you set now, and the base you set now can replace one it already set. Choose the Source again to set a base now.",
-    );
-    const set = within(form).getByRole("button", { name: "Set base anyway" });
-    expect(set.getAttribute("aria-disabled")).toBe("true");
-    fireEvent.click(set);
-    await settle();
-    expect(putCount(core)).toBe(1);
-
-    fireEvent.change(within(form).getByLabelText("Base Source"), { target: { value: "2" } });
-    fireEvent.click(set);
-    const table = await screen.findByRole("table", { name: "Build Sources" });
-    expect(within(table).getByRole("rowheader", { name: "Kit B" })).toBeTruthy();
-    expect(core.basePuts).toEqual([{ project_id: 2 }]);
-    expect(putCount(core)).toBe(2);
-  });
-
-  it("a refused Set a base anyway keeps the earlier send, so no plain form opens", async () => {
-    const { core } = await sendUnconfirmed();
-    fireEvent.click(screen.getByRole("button", { name: "Set a base anyway" }));
-    const form = await screen.findByRole("form", { name: "Set base anyway" });
-    fireEvent.change(within(form).getByLabelText("Base Source"), { target: { value: "2" } });
-    core.refuseNext(() => problem(404, "Project not found"));
-    fireEvent.click(within(form).getByRole("button", { name: "Set base anyway" }));
-    await waitFor(() => expect(putCount(core)).toBe(2));
-    await lateBaseKept(core, 2);
-  });
-
-  it("Cancel goes back to the panel without sending", async () => {
-    const { core } = await sendUnconfirmed(() => "drop");
-    fireEvent.click(screen.getByRole("button", { name: "Set a base anyway" }));
-    const form = await screen.findByRole("form", { name: "Set base anyway" });
-    fireEvent.change(within(form).getByLabelText("Base Source"), { target: { value: "2" } });
-    fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
-    await unconfirmedPanel();
-    expect(screen.queryByRole("form")).toBeNull();
-    expect(putCount(core)).toBe(1);
-  });
-
-  it("does not hold back another Build", async () => {
-    const { core, router } = await sendUnconfirmed();
-    await act(() => router.navigate("/builds/1001/sources"));
-    const form = await readyForm();
-    fireEvent.change(within(form).getByLabelText("Base Source"), { target: { value: "2" } });
-    fireEvent.click(within(form).getByRole("button", { name: "Set base Source" }));
-    const table = await screen.findByRole("table", { name: "Build Sources" });
-    expect(within(table).getByRole("rowheader", { name: "Kit B" })).toBeTruthy();
-    expect(putCount(core)).toBe(2);
-
-    await act(() => router.navigate("/builds/1000/sources"));
-    await unconfirmedPanel();
-    expect(screen.queryByRole("form")).toBeNull();
-  });
-});
-
-const fill = async (label: string, value: string) =>
-  fireEvent.change(await screen.findByLabelText(label), { target: { value } });
-
-// Every place the app clears or resets its query client. The record of an unconfirmed send is
-// not query-client state, so none of them may reopen the plain form.
-describe("an unconfirmed send outlives the app's cache resets", () => {
-  it("signing in again after the session ends (sign-in calls queryClient.clear())", async () => {
-    const { core } = await sendUnconfirmed();
-    core.expireSession();
-    fireEvent.click(screen.getByRole("button", { name: "Read again" }));
-    await screen.findByRole("heading", { name: "Sign in" });
-    await fill("Email", "owner@example.com");
-    await fill("Password", "password-1234");
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    await screen.findByRole("heading", { level: 1, name: "Sources" });
-    await lateBaseKept(core);
-  });
-
-  it("signing out and in again (sign-out removes every query but auth)", async () => {
-    const { core, router } = await sendUnconfirmed();
-    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-    await screen.findByRole("heading", { name: "Sign in" });
-    await fill("Email", "owner@example.com");
-    await fill("Password", "password-1234");
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    await waitFor(() => expect(router.state.location.pathname).not.toBe("/login"));
-    await act(() => router.navigate("/builds/1000/sources"));
-    await lateBaseKept(core);
-  });
-
-  it("creating the owner account (setup calls queryClient.clear())", async () => {
-    const { core, router } = await sendUnconfirmed();
-    core.requireSetup();
-    await act(() => router.navigate("/setup"));
-    await screen.findByRole("button", { name: "Create account" });
-    await fill("Email", "owner@example.com");
-    await fill("Password", "password-1234");
-    await fill("Password again", "password-1234");
-    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
-    await waitFor(() => expect(router.state.location.pathname).not.toBe("/setup"));
-    await act(() => router.navigate("/builds/1000/sources"));
-    await lateBaseKept(core);
-  });
-
-  it.each<[string, (client: QueryClient) => void]>([
-    [
-      "clearing, resetting and removing every query and mutation",
-      (client) => {
-        client.clear();
-        void client.resetQueries();
-        client.removeQueries();
-      },
-    ],
-    [
-      "History's Restore as draft (removes the Build's Plan query)",
-      // `planKey(1000)` from builds/PlanReconcile.tsx; a screen may not import another screen.
-      (client) => client.removeQueries({ queryKey: ["core", "plan", 1000] }),
-    ],
-  ])("%s", async (_, reset) => {
-    const { core, router } = await sendUnconfirmed();
-    await act(() => router.navigate("/builds/1000"));
-    act(() => reset(router.queryClient));
-    await act(() => router.navigate("/builds/1000/sources"));
-    await lateBaseKept(core);
-  });
+  it.each([307, 308] as const)(
+    "a %i on Set base and on the follow-up layers read fails closed and never trusts the redirected base",
+    async (status) => {
+      servers.redirectWith(status);
+      const core = scriptedCore({ sources: ["Kit A", "Kit B"] });
+      let redirectReads = false;
+      const page = vi.fn((path: string, init?: RequestInit) => {
+        if (path === "/api/v2/plans/1000/layers/base" && init?.method === "PUT") {
+          redirectReads = true;
+          return servers.forward(path, init);
+        }
+        if (redirectReads && path === "/api/v2/plans/1000/layers") return servers.forward(path, init);
+        return core.fetchMock(path, init);
+      });
+      renderAt("/builds/1000/sources", page);
+      const form = await readyForm();
+      fireEvent.change(within(form).getByLabelText("Base Source"), { target: { value: "1" } });
+      fireEvent.click(within(form).getByRole("button", { name: "Set base Source" }));
+      const region = await screen.findByRole("region", { name: "Base Source" });
+      expect(
+        await within(region).findByText(
+          "Could not read the Build again. Press Read again to see whether the base Source was set.",
+        ),
+      ).toBeTruthy();
+      expect(within(region).getByRole("button", { name: "Read again" })).toBeTruthy();
+      expect(screen.queryByRole("table", { name: "Build Sources" })).toBeNull();
+      expect(screen.queryByRole("form", { name: "Set base Source" })).toBeNull();
+      expect(servers.first).toEqual(["PUT /api/v2/plans/1000/layers/base", "GET /api/v2/plans/1000/layers"]);
+      expect(servers.destination).toEqual([]);
+    },
+  );
 });
 
 describe("Set base Source with a failed Source list", () => {
@@ -803,7 +547,7 @@ describe("Set base Source with a failed Source list", () => {
     fireEvent.click(retry);
     fireEvent.change(await within(form).findByLabelText("Base Source"), { target: { value: "1" } });
     fireEvent.click(within(form).getByRole("button", { name: "Set base Source" }));
-    await waitFor(() => expect(core.basePuts).toEqual([{ project_id: 1 }]));
+    await waitFor(() => expect(core.basePuts).toEqual([{ project_id: 1, expected_base_project_id: null }]));
   });
 });
 

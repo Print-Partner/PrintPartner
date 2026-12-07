@@ -9,7 +9,7 @@ pub use pp_contracts::RequiredNullable;
 pub use pp_contracts::build_identity::{
     AcceptedProgressSummary, AcceptedProgressUnavailableReason, CreateBuildRequest,
     FreshnessReasons, PlanFreshness, PlanStaleReason, PlanUntrackedReason, ProfileLayer,
-    ProfileLayers, ProfileList, ProfileSummary, SourceAttachmentRequest,
+    ProfileLayers, ProfileList, ProfileSummary, SetBaseRequest, SourceAttachmentRequest,
 };
 
 use super::{

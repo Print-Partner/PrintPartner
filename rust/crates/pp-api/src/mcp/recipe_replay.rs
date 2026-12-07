@@ -579,9 +579,10 @@ impl ProductMcp {
                 }
             },
         };
-        if let Err(err) = self.ensure_plan_owned(&presented, target_plan).await {
-            return err;
-        }
+        let target_base = match self.plan_base(&presented, target_plan).await {
+            Ok(v) => v,
+            Err(err) => return err,
+        };
         let reads: Reads = self.reads.clone();
         let cred = presented.clone();
         let fetched = tokio::task::spawn_blocking(move || {
@@ -606,12 +607,28 @@ impl ProductMcp {
             .filter(|v| !v.is_null())
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_else(KitCatalog::shipped_default);
-        let steps = recipe_to_replay_steps(&recipe, &catalog);
+        let mut steps = recipe_to_replay_steps(&recipe, &catalog);
         if steps.is_empty() {
             return err_code(
                 Code::InvalidInput,
                 "Recipe has no replayable steps (empty layers/selections).",
             );
+        }
+        let has_preset = steps.iter().any(|s| s["type"] == "apply_stack_preset");
+        let expected_key = if has_preset {
+            "apply_stack_preset"
+        } else {
+            "set_base"
+        };
+        for s in &mut steps {
+            if s["type"] == expected_key
+                && let Some(p) = s.get_mut("params").and_then(Value::as_object_mut)
+            {
+                p.insert(
+                    "expected_base_project_id".into(),
+                    json!(target_base.map(PositiveId::get)),
+                );
+            }
         }
         let plan_name = recipe["plan_name"].as_str().unwrap_or_default();
         let md: String = recipe["markdown"]
@@ -729,9 +746,24 @@ impl ProductMcp {
         let mut completed = Vec::new();
         let mut needs_sync = false;
         let mut sync_source: Option<String> = None;
+        let mut preset_base: Option<PositiveId> = None;
         for step in steps {
+            let injected;
+            let step_ref = if step["type"] == "set_base"
+                && let Some(base_id) = preset_base
+                && step["params"].get("expected_base_project_id").is_none()
+            {
+                let mut cloned = step.clone();
+                if let Some(p) = cloned.get_mut("params").and_then(Value::as_object_mut) {
+                    p.insert("expected_base_project_id".into(), json!(base_id.get()));
+                }
+                injected = cloned;
+                &injected
+            } else {
+                step
+            };
             let (stype, decision) = match self
-                .run_recipe_step(step, action.plan_id, presented.clone())
+                .run_recipe_step(step_ref, action.plan_id, presented.clone())
                 .await
             {
                 Ok(pair) => pair,
@@ -754,6 +786,13 @@ impl ProductMcp {
                 }));
             }
             let res = body.get("result").cloned().unwrap_or(Value::Null);
+            if stype == "apply_stack_preset" {
+                preset_base = res["layers"]
+                    .as_array()
+                    .and_then(|layers| layers.iter().find(|l| l["layer_type"] == "base"))
+                    .and_then(|base| base["project_id"].as_u64())
+                    .and_then(|id| PositiveId::new(id).ok());
+            }
             if res["needs_sync"].as_bool().unwrap_or(false) {
                 needs_sync = true;
                 if let Some(src) = res["source_name"].as_str() {

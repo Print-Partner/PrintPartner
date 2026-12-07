@@ -454,3 +454,20 @@ fn rolls_back_on_duplicate_attachment_and_stale_observation() {
         Some("v9")
     );
 }
+
+#[test]
+fn expected_base_mismatch_refuses_without_writing() {
+    let f = Fixture::open();
+    f.catalog("version: 1\nbases:\n  p: { source_name: PresetBase }\nstack_presets:\n  p: { base: p, base_tag: v2 }\n");
+    f.add_source(1, "PresetBase", Some("PresetBase"));
+    f.add_source(2, "OtherBase", Some("OtherBase"));
+    let build = f.build("Guarded", Some(2));
+    let mut req = ApplyStackPresetRequest::new(build, "p");
+    req.expected_base = Some(None);
+    assert!(matches!(
+        f.apply_req(req),
+        Err(StackPresetError::BaseChanged)
+    ));
+    assert_eq!(f.layer_srcs(build), vec![Some(2)]);
+    assert_eq!(f.src(1), ("main".into(), None, None));
+}

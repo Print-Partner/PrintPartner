@@ -45,7 +45,7 @@ const [encoded, filename, done] = arguments;
   upload.append('relative_paths', JSON.stringify([filename]));
   await api(`/sources/${source.id}/upload-files`, 'POST', upload);
   const plan = await api('/plans', 'POST', {name: 'WebKitGTK known mesh'});
-  await api(`/plans/${plan.id}/layers/base`, 'PUT', {project_id: source.id});
+  await api(`/plans/${plan.id}/layers/base`, 'PUT', {project_id: source.id, expected_base_project_id: null});
   const workspace = await api(`/plans/${plan.id}/drafts/recompute`, 'POST',
     {apply_manifest: true}, {'Idempotency-Key': 'webkit-smoke-prepare'});
   const draft = workspace.draft;

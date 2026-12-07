@@ -6,9 +6,9 @@ import type {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useOutletContext } from "react-router";
-import { CoreError } from "../core/client";
+import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
 import { readCore, writeCore } from "../core/rust";
-import { lostSend, newKey, reason, resendable } from "../core/writes";
+import { isAutoRetryableLostSend, lostSend, newKey, reason, resendable } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { CHECKOFF_EMPTY_HINT } from "../frame/workflowHelp";
@@ -36,9 +36,11 @@ import {
 const checkoffUnitsQuery = (id: number) => ({
   queryKey: ["core", "checkoff-units", id],
   queryFn: ({ signal }: { signal: AbortSignal }) =>
-    readCore("readBuildCheckoffUnits", { id }, signal),
+    readCore("readBuildCheckoffUnits", { id }, signal, undefined, { rejectRedirect: true }),
   retry: (failures: number, error: Error) =>
-    !(error instanceof CoreError && error.status === 404) && failures < 3,
+    !(error instanceof RedirectedRead) &&
+    !(error instanceof CoreError && error.status === 404) &&
+    failures < 3,
 });
 
 // A lost send may have landed, so only its same-key Retry may record next, and Record stays
@@ -65,6 +67,9 @@ const receiptText = (r: ManualBurstReceipt) =>
     .filter(Boolean)
     .join(", ") || "nothing changed";
 
+export const shouldRetryManualBurst = (failures: number, error: Error) =>
+  !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableLostSend(error);
+
 function useBursts(id: number, onRecorded: (sent: ManualBurstRequest) => void) {
   const client = useQueryClient();
   const [tally, setTally] = useState<Tally | null>(null);
@@ -72,7 +77,7 @@ function useBursts(id: number, onRecorded: (sent: ManualBurstRequest) => void) {
   const record = useMutation({
     mutationFn: (burst: { body: ManualBurstRequest; lines: string[] }) =>
       writeCore("recordManualCheckoffBurst", { id }, burst.body),
-    retry: (failures: number, error: Error) => failures < 2 && lostSend(error),
+    retry: shouldRetryManualBurst,
     onSuccess: (receipt, { body, lines }) => {
       setTally({ kind: "recorded", receipt, lines });
       onRecorded(body);

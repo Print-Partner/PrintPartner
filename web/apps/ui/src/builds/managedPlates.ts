@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CoreError, fetchCore } from "../core/client";
+import { CoreError, fetchCore, RedirectedRead } from "../core/client";
 import { ContractError, RequestContractError } from "../core/rust";
 
 const managedPlateSchema = z.object({
@@ -63,6 +63,7 @@ export type SlicerDelivery = z.output<typeof slicerDeliverySchema>;
 const NO_RETRY_STATUSES = new Set([401, 403, 404]);
 
 function shouldRetryCoreRead(failures: number, error: Error): boolean {
+  if (error instanceof RedirectedRead) return false;
   if (error instanceof ContractError) return false;
   if (error instanceof CoreError && NO_RETRY_STATUSES.has(error.status)) return false;
   return failures < 3;
@@ -83,7 +84,11 @@ async function readCheckedJson<T>(
   schema: z.ZodType<T>,
   signal?: AbortSignal,
 ): Promise<T> {
-  const response = await fetchCore(path, { headers: { accept: "application/json" }, signal });
+  const response = await fetchCore(
+    path,
+    { headers: { accept: "application/json" }, signal },
+    { rejectRedirect: true },
+  );
   return parseCoreJson(path, response, schema);
 }
 

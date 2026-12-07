@@ -1,12 +1,22 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { onlineManager } from "@tanstack/react-query";
+import { MutationObserver, QueryClient, QueryObserver, onlineManager } from "@tanstack/react-query";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "./App";
+import { shouldRetryManualBurst } from "./builds/BuildCheckoff";
+import { shouldRetryRestoreDraft } from "./builds/BuildHistory";
+import { shouldRetryAcceptDraft, shouldRetryDraftWrite } from "./builds/BuildPlan";
+import { shouldRetryReconcile } from "./builds/PlanReconcile";
 import { PLAN_HELP } from "./builds/planCopy";
+import { CoreError, RedirectedRead, RedirectedWrite } from "./core/client";
+import { RequestContractError } from "./core/rust";
+import { sendQueueQuery } from "./core/sendQueue";
 import { HEALTH_TIMEOUT_MS } from "./frame/connection";
 import { SEQUENCE_MS } from "./frame/useShortcuts";
 import { routes } from "./routes";
+import { shouldRetryBurstUndo } from "./screen/BurstUndo";
+import { integrationsQuery } from "./settings/connections";
+import { retryLostSend } from "./today/TodayScreen";
 
 const coreJson = () => new Response("{}", { headers: { "content-type": "application/json" } });
 
@@ -351,4 +361,121 @@ describe("FRM-04 offline frame", () => {
     expect(await screen.findByText("Offline")).toBeTruthy();
     expect(timeout).toHaveBeenCalledWith(HEALTH_TIMEOUT_MS);
   });
+});
+
+describe("the app's QueryClient", () => {
+  const send = (mutationFn: () => Promise<string>) =>
+    new MutationObserver(createQueryClient(), {
+      mutationFn,
+      retry: () => true,
+      retryDelay: 0,
+      networkMode: "always",
+    }).mutate();
+
+  it("never retries a RedirectedWrite", async () => {
+    const mutationFn = vi.fn(() =>
+      Promise.reject(new RedirectedWrite("POST", "/api/v2/plans", 307)),
+    );
+    await expect(send(mutationFn)).rejects.toBeInstanceOf(RedirectedWrite);
+    expect(mutationFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("still retries a lost answer as the mutation says", async () => {
+    const mutationFn = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue("receipt");
+    await expect(send(mutationFn)).resolves.toBe("receipt");
+    expect(mutationFn).toHaveBeenCalledTimes(3);
+  });
+
+  it("never retries a RedirectedRead", async () => {
+    const queryFn = vi.fn(() => Promise.reject(new RedirectedRead("GET", "/api/v2/integrations", 302)));
+    const observer = new QueryObserver(createQueryClient(), {
+      queryKey: ["test", "redirected-read"],
+      queryFn,
+      retryDelay: 0,
+      networkMode: "always",
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    await waitFor(() => expect(observer.getCurrentResult().status).toBe("error"));
+    unsubscribe();
+    expect(observer.getCurrentResult().error).toBeInstanceOf(RedirectedRead);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("direct mutation retry predicates", () => {
+  const redirect307 = new RedirectedWrite("POST", "/api/v2/plans", 307);
+  const redirect308 = new RedirectedWrite("PUT", "/api/v2/plans/2/drafts/header", 308);
+  const networkLost = new TypeError("Failed to fetch");
+  const core503 = new CoreError(503, "/api/v2/plans", "Service unavailable");
+  const core409 = new CoreError(409, "/api/v2/plans", "Conflict");
+  const invalidRequest = new RequestContractError("/api/v2/plans");
+
+  it.each([
+    ["BuildCheckoff record", shouldRetryManualBurst, "lost"],
+    ["TodayScreen confirm/undo", retryLostSend, "lost"],
+    ["BurstUndo", shouldRetryBurstUndo, "lost"],
+    ["BuildHistory restore", shouldRetryRestoreDraft, "lost"],
+    ["BuildPlan draft write", shouldRetryDraftWrite, "resend"],
+    ["BuildPlan accept", shouldRetryAcceptDraft, "resend"],
+    ["PlanReconcile", shouldRetryReconcile, "resend"],
+  ] as const)(
+    "%s retry predicate rejects RedirectedWrite directly even on a plain QueryClient",
+    async (_label, predicate, kind) => {
+      expect(predicate(0, redirect307)).toBe(false);
+      expect(predicate(0, redirect308)).toBe(false);
+      expect(predicate(0, networkLost)).toBe(true);
+      expect(predicate(2, networkLost)).toBe(false);
+      expect(predicate(0, core503)).toBe(kind === "resend");
+      expect(predicate(0, core409)).toBe(false);
+      expect(predicate(0, invalidRequest)).toBe(false);
+
+      const plainClient = new QueryClient();
+      const mutationFn = vi.fn(() => Promise.reject(redirect307));
+      await expect(
+        new MutationObserver(plainClient, {
+          mutationFn,
+          retry: predicate,
+          retryDelay: 0,
+          networkMode: "always",
+        }).mutate(),
+      ).rejects.toBeInstanceOf(RedirectedWrite);
+      expect(mutationFn).toHaveBeenCalledTimes(1);
+    },
+  );
+});
+
+describe("direct read query retry predicates", () => {
+  it.each([
+    ["sendQueueQuery", sendQueueQuery, "/api/v2/printer-send-queue"],
+    ["integrationsQuery", integrationsQuery, "/api/v2/integrations"],
+  ] as const)(
+    "%s rejects RedirectedRead directly on a plain QueryClient (1 fetch, 0 retries)",
+    async (_label, query, expectedPath) => {
+      const fetchMock = vi.fn(() =>
+        Promise.resolve(new Response(null, { status: 302, headers: { location: "/elsewhere" } })),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const plainClient = new QueryClient();
+      const observer = new QueryObserver<unknown>(plainClient, {
+        queryKey: query.queryKey,
+        queryFn: ({ signal }) => query.queryFn({ signal }),
+        retry: query.retry,
+        retryDelay: 0,
+        networkMode: "always",
+      });
+      const unsubscribe = observer.subscribe(() => {});
+      await waitFor(() => expect(observer.getCurrentResult().status).toBe("error"));
+      unsubscribe();
+      expect(observer.getCurrentResult().error).toBeInstanceOf(RedirectedRead);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]).toEqual([
+        expectedPath,
+        expect.objectContaining({ credentials: "same-origin", redirect: "manual" }),
+      ]);
+    },
+  );
 });

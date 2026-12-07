@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { redirectServers } from "../core/redirectServers.test-utils";
 import { routes } from "../routes";
 
 const json = (body: unknown, status = 200) =>
@@ -46,13 +47,16 @@ const ISSUED = {
 
 type Call = { path: string; method: string };
 
-function renderSettings(list: () => Response, extra: (path: string, method: string) => Response | undefined = () => undefined) {
+function renderSettings(
+  list: () => Response,
+  extra: (path: string, method: string, init?: RequestInit) => Response | Promise<Response> | undefined = () => undefined,
+) {
   const calls: Call[] = [];
   const fetchMock = vi.fn((path: string, init?: RequestInit) =>
     Promise.resolve().then(() => {
       const method = init?.method ?? "GET";
       calls.push({ path, method });
-      const answered = extra(path, method);
+      const answered = extra(path, method, init);
       if (answered) return answered;
       if (path === "/health") return json(HEALTH);
       if (path === "/api/v2/printers") return json({ printers: [] });
@@ -156,5 +160,34 @@ describe("Settings devices", () => {
       .getByRole("button", { name: "Revoke and sign out" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
     expect(writes()).toEqual([{ path: `/settings/devices/${LAPTOP.id}`, method: "DELETE" }]);
+  });
+
+  describe("redirected revoke", () => {
+    let servers: Awaited<ReturnType<typeof redirectServers>>;
+    beforeAll(async () => {
+      servers = await redirectServers({ success: true });
+    });
+    afterAll(() => servers.close());
+
+    it.each([307, 308] as const)(
+      "does not claim the device was not revoked when DELETE returns %i",
+      async (status) => {
+        servers.redirectWith(status);
+        const { writes } = renderSettings(
+          () => json({ total: 2, devices: [LAPTOP, TABLET] }),
+          (path, method, init) =>
+            method === "DELETE" ? servers.forward(path, init) : undefined,
+        );
+        await section();
+        await screen.findByText("Shop tablet", { selector: "dt" });
+        fireEvent.click(within(row("Shop tablet")).getByRole("button", { name: "Revoke Shop tablet" }));
+        const alert = await screen.findByRole("alert");
+        expect(alert.textContent).toContain("Whether the device was revoked is not confirmed:");
+        expect(alert.textContent).not.toContain("The device was not revoked");
+        expect(servers.first).toEqual([`DELETE /settings/devices/${TABLET.id}`]);
+        expect(servers.destination).toEqual([]);
+        expect(writes()).toEqual([{ path: `/settings/devices/${TABLET.id}`, method: "DELETE" }]);
+      },
+    );
   });
 });

@@ -8,8 +8,9 @@ import type {
 import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { redirectServers } from "../core/redirectServers.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
 import { DRAFT_OPEN, NO_DRAFT, PLATES_CLEARED } from "./planCopy";
@@ -2774,4 +2775,103 @@ const target = (file: string) => ({
   part_key: file,
   relative_path: `stl/${file}`,
   source_layer: "base:Kit",
+});
+
+describe("Plan writes and preview with real loopback redirect servers", () => {
+  let servers: Awaited<ReturnType<typeof redirectServers>>;
+  beforeAll(async () => {
+    servers = await redirectServers({ ok: true });
+  });
+  afterAll(() => servers.close());
+
+  it.each([307, 308] as const)(
+    "saveDraftHeader %i reaches the core once, is not followed or auto-retried, and reports Save not confirmed",
+    async (status) => {
+      servers.redirectWith(status);
+      const fetchMock = core({
+        write: (path, init) =>
+          path === "/api/v2/plans/2/drafts/header" ? servers.forward(path, init) : undefined,
+      });
+      renderAt(fetchMock);
+      const name = await screen.findByRole<HTMLInputElement>("textbox", { name: "Name" });
+      fireEvent.change(name, { target: { value: "Bracket kit v3" } });
+      fireEvent.keyDown(name, { key: "Enter" });
+      await screen.findByText(/^Save not confirmed:/);
+      expect(servers.first).toEqual(["PUT /api/v2/plans/2/drafts/header"]);
+      expect(servers.destination).toEqual([]);
+      expect(writes(fetchMock)).toHaveLength(1);
+    },
+  );
+
+  it.each([307, 308] as const)(
+    "autosaveDraft %i reaches the core once, is not followed or auto-retried, and reports Save not confirmed",
+    async (status) => {
+      servers.redirectWith(status);
+      const fetchMock = core({
+        write: (path, init) =>
+          path === "/api/v2/plans/2/drafts/save" ? servers.forward(path, init) : undefined,
+      });
+      renderAt(fetchMock);
+      const gearBox = await screen.findByRole<HTMLInputElement>("checkbox", {
+        name: "Include gear.stl",
+      });
+      fireEvent.click(gearBox);
+      await screen.findByText(/^Save not confirmed:/);
+      expect(servers.first).toEqual(["POST /api/v2/plans/2/drafts/save"]);
+      expect(servers.destination).toEqual([]);
+      expect(writes(fetchMock)).toHaveLength(1);
+    },
+  );
+
+  it.each([307, 308] as const)(
+    "acceptDraft %i reaches the core once, is not followed or auto-retried, and keeps the same key on manual Accept",
+    async (status) => {
+      servers.redirectWith(status);
+      let redirectAccept = true;
+      const fetchMock = core({
+        write: (path, init) => {
+          if (path !== "/api/v2/plans/2/drafts/9/apply") return undefined;
+          return redirectAccept ? servers.forward(path, init) : json(RECEIPT);
+        },
+      });
+      renderAt(fetchMock);
+      fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+      const gate = await screen.findByRole("dialog", { name: "Accept this draft" });
+      const acceptButton = await within(gate).findByRole("button", { name: /^Accept$/ });
+      await waitFor(() => expect(acceptButton.getAttribute("aria-disabled")).toBeNull());
+      fireEvent.click(acceptButton);
+      const alert = await within(gate).findByRole("alert");
+      expect(alert.textContent).toContain("was answered with a redirect");
+      expect(servers.first).toEqual(["POST /api/v2/plans/2/drafts/9/apply"]);
+      expect(servers.destination).toEqual([]);
+      expect(writes(fetchMock)).toHaveLength(1);
+
+      redirectAccept = false;
+      fireEvent.click(within(gate).getByRole("button", { name: /^Accept$/ }));
+      await screen.findByText(/Accepted\. The Plan is now version/);
+      const sent = writes(fetchMock);
+      expect(sent).toHaveLength(2);
+      expect(sent[1]!.key).toBe(sent[0]!.key);
+    },
+  );
+
+  it("previewDraftAccept refuses a 307 redirect and blocks Accept", async () => {
+    servers.redirectWith(307);
+    const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      if (path === "/api/v2/plans/2/drafts/9/accept-preview") {
+        return servers.forward(path, init);
+      }
+      return core()(path, init);
+    }) as unknown as ReturnType<typeof core>;
+    renderAt(fetchMock);
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    const gate = await screen.findByRole("dialog", { name: "Accept this draft" });
+    const alert = await within(gate).findByRole("alert");
+    expect(alert.textContent).toContain("was answered with a redirect");
+    expect(within(gate).getByRole("button", { name: /^Accept$/ }).getAttribute("aria-disabled")).toBe(
+      "true",
+    );
+    expect(servers.first).toEqual(["GET /api/v2/plans/2/drafts/9/accept-preview"]);
+    expect(servers.destination).toEqual([]);
+  });
 });

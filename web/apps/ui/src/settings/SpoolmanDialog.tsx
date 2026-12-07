@@ -17,22 +17,21 @@ const recoveryText: Record<Recovery, string> = {
 };
 
 const fieldNames: Record<string, string> = { "/name": "Name", "/base_url": "Base URL", "/api_key": "API key" };
-const writeOptions = { redirect: "error" } as const;
 const addressOf = (integration: IntegrationView | null) => shownAddress(integration?.base_url ?? null)?.text ?? "";
 
 function writeSpoolman(action: SpoolmanAction, form: FormData) {
-  if (action.kind === "remove") return writeCoreAnswer("deleteIntegration", { id: action.integration.id }, writeOptions);
+  if (action.kind === "remove") return writeCoreAnswer("deleteIntegration", { id: action.integration.id });
   const name = String(form.get("name") ?? "").trim();
   const address = String(form.get("base_url") ?? "");
   const apiKey = String(form.get("api_key") ?? "");
   const apiKeyPatch = form.has("clear_api_key") ? null : apiKey || undefined;
   if (action.kind === "add") {
-    return writeCoreAnswer("createIntegration", {}, writeOptions, {
+    return writeCoreAnswer("createIntegration", {}, {
       kind: "spoolman", name, base_url: address.trim(), api_key: apiKeyPatch,
     });
   }
   const savedAddress = addressOf(action.integration);
-  return writeCoreAnswer("updateIntegration", { id: action.integration.id }, writeOptions, {
+  return writeCoreAnswer("updateIntegration", { id: action.integration.id }, {
     expected_revision: action.integration.revision,
     name: name !== action.integration.name ? name : undefined,
     base_url: address === savedAddress || address.trim() === savedAddress ? undefined : address.trim(),
@@ -137,7 +136,7 @@ export function SpoolmanDialog({ action, offline, onClose, onSaved, refresh, onR
       setError("");
       try {
         const answer = await writeSpoolman(action, form);
-        if (answer.status !== 200 || answer.redirected) throw new Error("Unconfirmed integration write");
+        if (answer.status !== 200) throw new Error("Unconfirmed integration write");
         onSaved(answer.data);
       } catch (failure) {
         if (failure instanceof RequestContractError) {
@@ -145,7 +144,7 @@ export function SpoolmanDialog({ action, offline, onClose, onSaved, refresh, onR
           return;
         }
         let outcome: Recovery = "uncertain";
-        if (failure instanceof CoreError && failure.problem && !failure.redirected && failure.status < 500) {
+        if (failure instanceof CoreError && failure.problem && failure.status < 500) {
           if (failure.code === "integration_changed") {
             outcome = "changed";
           } else if (failure.code === "integration_not_found") {

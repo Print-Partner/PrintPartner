@@ -1,14 +1,74 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  type DefaultError,
+  type DefaultedQueryObserverOptions,
+  type FetchQueryOptions,
+  type QueryKey,
+  type QueryObserverOptions,
+} from "@tanstack/react-query";
 import { useEffect } from "react";
 import { RouterProvider, type createBrowserRouter } from "react-router";
 import { isAuthPath, signInFor } from "./auth/next";
 import { keepsEdits, signedOut } from "./auth/SignedOutNote";
-import { onUnauthorized } from "./core/client";
+import { onUnauthorized, RedirectedRead, RedirectedWrite } from "./core/client";
 
 type AppRouter = ReturnType<typeof createBrowserRouter>;
+type MutationOptionsAny = NonNullable<Parameters<QueryClient["defaultMutationOptions"]>[0]>;
+
+class AppQueryClient extends QueryClient {
+  override defaultQueryOptions<
+    TQueryFnData = unknown,
+    TError = DefaultError,
+    TData = TQueryFnData,
+    TQueryData = TQueryFnData,
+    TQueryKey extends QueryKey = QueryKey,
+    TPageParam = never,
+  >(
+    options:
+      | QueryObserverOptions<TQueryFnData, TError, TData, TQueryData, TQueryKey, TPageParam>
+      | DefaultedQueryObserverOptions<TQueryFnData, TError, TData, TQueryData, TQueryKey>,
+  ): DefaultedQueryObserverOptions<TQueryFnData, TError, TData, TQueryData, TQueryKey> {
+    const merged = super.defaultQueryOptions(options);
+    if (options._defaulted || merged.retry === false) return merged;
+    const retry = merged.retry ?? 3;
+    return {
+      ...merged,
+      retry: (failures: number, error: TError) =>
+        !(error instanceof RedirectedRead) &&
+        (typeof retry === "function" ? retry(failures, error) : retry === true || failures < retry),
+    };
+  }
+
+  override fetchQuery<
+    TQueryFnData,
+    TError = DefaultError,
+    TData = TQueryFnData,
+    TQueryKey extends QueryKey = QueryKey,
+    TPageParam = never,
+  >(options: FetchQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>): Promise<TData> {
+    if (options.retry !== undefined) return super.fetchQuery(options);
+    const defaultRetry = this.getDefaultOptions().queries?.retry;
+    const retry =
+      typeof defaultRetry === "boolean" || typeof defaultRetry === "number" ? defaultRetry : false;
+    return super.fetchQuery({ ...options, retry });
+  }
+
+  override defaultMutationOptions<T extends MutationOptionsAny>(options?: T): T {
+    const merged = super.defaultMutationOptions(options);
+    if (options?._defaulted || !merged.retry) return merged;
+    const retry = merged.retry;
+    return {
+      ...merged,
+      retry: (failures: number, error: Error) =>
+        !(error instanceof RedirectedWrite) &&
+        (typeof retry === "function" ? retry(failures, error) : retry === true || failures < retry),
+    };
+  }
+}
 
 export function createQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: false } } });
+  return new AppQueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: false } } });
 }
 
 /** An opted-in write (`KEEP_EDITS`) is in flight or was refused with 401: its edit is unsaved. */

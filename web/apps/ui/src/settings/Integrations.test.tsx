@@ -4,6 +4,7 @@ import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { redirectServers } from "../core/redirectServers.test-utils";
 import { routes } from "../routes";
 
 const json = (body: unknown, status = 200) =>
@@ -64,8 +65,8 @@ type Answer = (path: string, init?: RequestInit) => Response | Promise<Response>
  */
 function core({
   list = (): Response => json(LIST),
-  pin = (): Response => json(PINNED),
-  reset = (): Response => json({ reset: true }),
+  pin = (_init?: RequestInit): Response | Promise<Response> => json(PINNED),
+  reset = (_init?: RequestInit): Response | Promise<Response> => json({ reset: true }),
   other = (_path: string, _init?: RequestInit): Response | undefined => undefined,
 } = {}) {
   let down = false;
@@ -77,8 +78,8 @@ function core({
     if (path === "/api/v2/printers") return json({ printers: [] });
     if (path === "/api/v2/integrations") return list();
     if (path === "/settings/devices") return json({ total: 0, devices: [] });
-    if (path === "/api/v1/integrations/b1/tls-pin") return pin();
-    if (path === "/api/v1/integrations/b1/tls-pin/reset" && init?.method === "POST") return reset();
+    if (path === "/api/v1/integrations/b1/tls-pin") return pin(init);
+    if (path === "/api/v1/integrations/b1/tls-pin/reset" && init?.method === "POST") return reset(init);
     return problem(404, `unexpected ${path}`);
   };
   const fetchMock = vi.fn((path: string, init?: RequestInit) => Promise.resolve().then(() => answer(path, init)));
@@ -90,7 +91,9 @@ function renderSettings(fetchMock: ReturnType<typeof core>["fetchMock"]) {
   vi.stubGlobal("fetch", fetchMock);
   const router = createMemoryRouter(routes, { initialEntries: ["/settings"] });
   const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
+  queryClient.setDefaultOptions({
+    queries: { ...queryClient.getDefaultOptions().queries, retry: false, retryDelay: 0 },
+  });
   render(<App router={router} queryClient={queryClient} />);
   return { queryClient };
 }
@@ -234,10 +237,12 @@ describe("Spoolman settings", () => {
   it("retries only the list read after an unconfirmed add and a failed refresh", async () => {
     let writes = 0;
     let readsAfterWrite = 0;
+    let failRefresh = true;
     renderSettings(core({
       list: () => {
         if (!writes) return json({ integrations: [] });
-        if (++readsAfterWrite === 1) return problem(503, "Unavailable");
+        readsAfterWrite++;
+        if (failRefresh) return problem(503, "Unavailable");
         return json({ integrations: [{ ...spoolman, has_api_key: false }] });
       },
       other: (path, init) => {
@@ -254,11 +259,14 @@ describe("Spoolman settings", () => {
     saveSpoolman(add);
     await within(add).findByText(/The current integrations couldn't be loaded/);
     expect(within(add).queryByRole("button", { name: "Save Spoolman" })).toBeNull();
+    const readsBeforeReload = readsAfterWrite;
+    expect(readsBeforeReload).toBe(4);
+    failRefresh = false;
     fireEvent.click(within(add).getByRole("button", { name: "Reload integrations" }));
     await screen.findByText(/Print Partner couldn't confirm the change. The list is up to date/);
     expect(row("Spools")).toBeTruthy();
     expect(writes).toBe(1);
-    expect(readsAfterWrite).toBe(2);
+    expect(readsAfterWrite).toBe(readsBeforeReload + 1);
   });
 });
 
@@ -440,6 +448,27 @@ describe("Bambu certificate pin", () => {
     renderSettings(core({ pin: () => problem(503, "The core is busy") }).fetchMock);
     expect(await screen.findByText("Certificate state unavailable: The core is busy.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Reset certificate" })).toBeNull();
+  });
+
+  it("after a redirected reset, refuses a redirected pin read and never says the certificate is no longer pinned", async () => {
+    const servers = await redirectServers({ pinned: false });
+    try {
+      servers.redirectWith(307);
+      let pinReads = 0;
+      renderSettings(core({
+        pin: (init) => (++pinReads === 1 ? json(PINNED) : servers.forward("/api/v1/integrations/b1/tls-pin", init)),
+        reset: (init) => servers.forward("/api/v1/integrations/b1/tls-pin/reset", init),
+      }).fetchMock);
+      await screen.findByText(/^Certificate pinned/);
+      fireEvent.click(within(row("X1C")).getByRole("button", { name: "Reset certificate" }));
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Reset certificate" }));
+      expect((await within(dialog).findByRole("alert")).textContent).toBe("The core didn't confirm the reset. Checking the current pin.");
+      expect(await within(row("X1C")).findByText(/^Certificate state unavailable: /)).toBeTruthy();
+      expect(dialog.textContent).not.toContain("no longer pinned");
+      expect(servers.first).toEqual(["POST /api/v1/integrations/b1/tls-pin/reset", "GET /api/v1/integrations/b1/tls-pin"]);
+      expect(servers.destination).toEqual([]);
+    } finally { await servers.close(); }
   });
 });
 

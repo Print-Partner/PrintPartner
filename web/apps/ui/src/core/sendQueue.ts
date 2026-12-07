@@ -1,4 +1,5 @@
 import type { SendQueue } from "@print-partner/rust-client";
+import { RedirectedRead } from "./client";
 import { readCore } from "./rust";
 
 export type QueuedSend = SendQueue["items"][number];
@@ -8,7 +9,9 @@ export const SENDING_POLL_MS = 3_000;
 
 export const sendQueueQuery = {
   queryKey: ["core", "send-queue"],
-  queryFn: ({ signal }: { signal: AbortSignal }) => readCore("readSendQueue", {}, signal),
+  queryFn: ({ signal }: { signal: AbortSignal }) =>
+    readCore("readSendQueue", {}, signal, undefined, { rejectRedirect: true }),
+  retry: (failures: number, error: Error) => !(error instanceof RedirectedRead) && failures < 3,
 } as const;
 
 type SendStatus = "Not sent" | "Sending" | "Sent" | "Failed" | "Outcome unknown";

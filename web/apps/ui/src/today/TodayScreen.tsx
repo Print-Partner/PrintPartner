@@ -6,10 +6,11 @@ import type {
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { CoreError } from "../core/client";
+import { CoreError, RedirectedWrite } from "../core/client";
 import { useModule } from "../core/modules";
-import { readCore, RequestContractError, writeCore } from "../core/rust";
+import { readCore, writeCore } from "../core/rust";
 import { tasksQuery, type Task } from "../core/workflow";
+import { isAutoRetryableLostSend, lostSend, newKey, resendable } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { queryScreenState } from "../screen/queryState";
@@ -38,7 +39,8 @@ const nothingMarked = (printer: string) =>
 
 const checkoffQuery = {
   queryKey: ["core", "checkoff"],
-  queryFn: ({ signal }: { signal: AbortSignal }) => readCore("listPrinterCheckoff", {}, signal),
+  queryFn: ({ signal }: { signal: AbortSignal }) =>
+    readCore("listPrinterCheckoff", {}, signal, undefined, { rejectRedirect: true }),
   refetchInterval: REFRESH_MS,
 } as const;
 
@@ -90,17 +92,6 @@ type Tally =
   | { kind: "undone"; printer: string; units: number }
   | { kind: "replayed"; printer: string };
 
-/**
- * A new idempotency key. `crypto.randomUUID` exists only in secure contexts, and a shared
- * core may be opened over plain HTTP on the LAN, so random bytes build the key there.
- */
-const newKey = () =>
-  typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
-        b.toString(16).padStart(2, "0"),
-      ).join("");
-
 const printersOf = (undos: readonly Undo[]) => pickedPrinters(undos.flatMap((u) => u.picks));
 
 const tallyText = (t: Tally) =>
@@ -113,18 +104,11 @@ const tallyText = (t: Tally) =>
       ? nothingMarked(t.printer)
       : `Undid the ${t.printer} confirmation. ${plural(t.units, "unit")} ${t.units === 1 ? "is" : "are"} waiting again.`;
 
-// A send that never reached the core, or whose answer was lost, is resent with the same
-// key; the core answers a repeat with the first receipt and writes nothing, or with 409
-// `burst_undone:` when that burst was undone.
-// A body the client refused to send was not lost; resending it fails the same way.
-const lostSend = (error: Error) =>
-  !(error instanceof CoreError) && !(error instanceof RequestContractError);
 // The core refuses a key whose burst was undone with 409 `burst_undone:` and writes nothing.
 const burstUndone = (error: unknown) =>
   error instanceof CoreError && error.status === 409 && !!error.detail?.startsWith("burst_undone:");
-const retryLostSend = (failures: number, error: Error) => failures < 2 && lostSend(error);
-const resendable = (error: Error) =>
-  !(error instanceof RequestContractError) && !(error instanceof CoreError && error.status < 500);
+export const retryLostSend = (failures: number, error: Error) =>
+  !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableLostSend(error);
 // A resent undo whose first answer was lost finds the burst already undone.
 const ALREADY_UNDONE = "This Checkoff burst was already undone";
 

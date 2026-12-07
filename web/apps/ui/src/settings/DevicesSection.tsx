@@ -8,7 +8,7 @@ import {
   type PairingCode,
   revokeDevice,
 } from "../core/devices";
-import { reason } from "../core/writes";
+import { reason, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { encodeQr, qrPath } from "./qr";
@@ -216,7 +216,11 @@ export function DevicesSection() {
     if (device.current) setConfirming(device);
     else revoke.mutate(device);
   };
-  const failure = revoke.isError ? `The device was not revoked: ${why(revoke.error)}.` : null;
+  const failure = revoke.isError
+    ? resendable(revoke.error)
+      ? `Whether the device was revoked is not confirmed: ${why(revoke.error)}.`
+      : `The device was not revoked: ${why(revoke.error)}.`
+    : null;
   return (
     <>
       <p>

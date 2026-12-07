@@ -1,4 +1,4 @@
-import { CoreError } from "./client";
+import { CoreError, RedirectedWrite } from "./client";
 import { RequestContractError } from "./rust";
 
 /**
@@ -18,5 +18,13 @@ export const lostSend = (error: Error) =>
   !(error instanceof CoreError) && !(error instanceof RequestContractError);
 export const resendable = (error: Error) =>
   !(error instanceof RequestContractError) && !(error instanceof CoreError && error.status < 500);
+
+// Automatic mutation retries must never resend a redirected write, even outside AppQueryClient;
+// UI recovery still treats RedirectedWrite as an unconfirmed outcome via lostSend / resendable.
+export const isAutoRetryableLostSend = (error: Error) =>
+  !(error instanceof RedirectedWrite) && lostSend(error);
+export const isAutoRetryableResend = (error: Error) =>
+  !(error instanceof RedirectedWrite) && resendable(error);
+
 export const reason = (error: Error) =>
   (error instanceof CoreError && error.detail) || error.message;

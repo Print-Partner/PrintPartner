@@ -16,6 +16,7 @@ export type SendPrinter = FarmPrinterList["printers"][number];
 /** Sliced files the core takes; anything else is refused before a request. */
 export const SLICED = /\.(gcode|gco|bgcode)$/i;
 
+
 /** The farm read, fresh each time the sheet opens, for each printer's current state. */
 export const sendPrintersQuery = {
   queryKey: ["core", "printers", "send-sheet"],

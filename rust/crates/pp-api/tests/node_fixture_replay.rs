@@ -226,7 +226,7 @@ mod ticket_t_10_fixtures {
                 AuthHttpConfig::new(origin, CookieTransport::LoopbackHttp, false, None, false)
                     .unwrap(),
                 auth,
-                ProviderClient::new(None, None).unwrap(),
+                ProviderClient::disabled(),
                 ResetMailer::disabled(),
             )
         })
@@ -305,7 +305,7 @@ mod ticket_t_10_fixtures {
                     AuthHttpConfig::new(origin, CookieTransport::LoopbackHttp, true, None, false)
                         .unwrap(),
                     auth,
-                    ProviderClient::new(None, None).unwrap(),
+                    ProviderClient::disabled(),
                     ResetMailer::disabled(),
                 )
             })
@@ -644,7 +644,7 @@ mod ticket_t_10_fixtures {
                 AuthHttpConfig::new(origin, CookieTransport::LoopbackHttp, false, None, false)
                     .unwrap(),
                 auth,
-                ProviderClient::new(None, None).unwrap(),
+                ProviderClient::disabled(),
                 ResetMailer::disabled(),
             )
         })

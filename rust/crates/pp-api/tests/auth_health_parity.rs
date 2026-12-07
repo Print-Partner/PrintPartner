@@ -176,7 +176,7 @@ async fn compare(name: &str) {
     let router = auth_router(
         AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, !single, None, false).unwrap(),
         backend(&owner, single),
-        ProviderClient::new(None, None).unwrap(),
+        ProviderClient::disabled(),
         ResetMailer::disabled(),
     );
     let (shutdown, rx) = tokio::sync::oneshot::channel();

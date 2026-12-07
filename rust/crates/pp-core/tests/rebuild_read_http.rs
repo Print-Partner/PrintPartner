@@ -120,7 +120,7 @@ mod with_feature {
                 Some(Duration::from_secs(600)),
             )
             .unwrap(),
-            providers: ProviderClient::new(None, None).unwrap(),
+            providers: ProviderClient::disabled(),
             mail: ResetMailer::disabled(),
         }
     }

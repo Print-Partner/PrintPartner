@@ -72,7 +72,7 @@ async fn ticket_t_15_guards_auth_host_origin_forwarded_cross_site_and_cors() {
     let r = auth_router(
         cfg,
         auth,
-        ProviderClient::new(None, None).unwrap(),
+        ProviderClient::disabled(),
         ResetMailer::disabled(),
     );
 

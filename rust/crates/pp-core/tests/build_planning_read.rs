@@ -42,7 +42,7 @@ mod with_feature {
                 session_tenant: SessionTenantPolicy::SingleAccountDefault,
             },
             lifetimes: AuthLifetimes::shorter(Duration::from_secs(3600), None).unwrap(),
-            providers: ProviderClient::new(None, None).unwrap(),
+            providers: ProviderClient::disabled(),
             mail: ResetMailer::disabled(),
         }
     }

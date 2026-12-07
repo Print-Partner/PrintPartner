@@ -349,7 +349,7 @@ async fn jobs_list_matches_node_filters() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -537,7 +537,7 @@ async fn jobs_list_flag_off_and_wrong_tenant_are_refused() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -639,7 +639,7 @@ async fn jobs_list_refuses_wrong_tenant_api_key() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -763,7 +763,7 @@ async fn jobs_list_refuses_foreign_host_and_origin() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -948,7 +948,7 @@ async fn job_detail_aliases_match() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -1046,7 +1046,7 @@ async fn job_detail_api_key_matches_cookie() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -1130,7 +1130,7 @@ async fn job_detail_mutations_unregistered() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -1216,7 +1216,7 @@ async fn job_detail_head_has_no_body_and_keeps_status() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -1316,7 +1316,7 @@ async fn job_response_refusal_releases_permit() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -1393,7 +1393,7 @@ async fn retained_job_response_preserves_public_json() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -1500,7 +1500,7 @@ async fn job_ws_rejects_invalid_origin_or_principal() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -1608,7 +1608,7 @@ async fn job_ws_head_does_not_subscribe() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -1753,7 +1753,7 @@ async fn job_ws_delivers_initial_and_terminal_snapshot() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -1818,7 +1818,7 @@ async fn job_ws_revocation_closes_without_further_data() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -1874,7 +1874,7 @@ async fn job_ws_reconnect_returns_authoritative_snapshot() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -1943,7 +1943,7 @@ async fn job_ws_subscribe_during_commits_loses_and_repeats_nothing() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )
@@ -2071,7 +2071,7 @@ async fn jobs_router_shutdown_closes_subscriptions() {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         ),
     )

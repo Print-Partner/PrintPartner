@@ -1,12 +1,13 @@
 use anyhow::{Result, ensure};
 use pp_api::auth::{
-    AuthHttpConfig, CookieTransport, OAuthCredentials, ProviderClient, ResetMailer, SmtpConfig,
-    SmtpSecurity, auth_router,
+    AuthHttpConfig, CookieTransport, LoopbackSmtpConnector, OAuthCredentials, ProviderClient,
+    ResetMailer, SmtpConfig, SmtpSecurity, auth_router, loopback_http_client_for_tests,
 };
 use pp_storage::{
     Limits, WriterOwner,
     auth::{AuthPolicy, FirstUserTenant, RegistrationPolicy, Secret, SessionTenantPolicy},
 };
+use std::sync::Arc;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -81,28 +82,35 @@ async fn main() -> Result<()> {
         file_config.app_public_url.as_deref(),
         args.get(3).is_some_and(|arg| arg == "dev-reset"),
     )?;
-    let providers = ProviderClient::new(
-        file_config
-            .github
-            .map(ProviderConfig::credentials)
-            .transpose()?,
-        file_config
-            .discord
-            .map(ProviderConfig::credentials)
-            .transpose()?,
-    )?;
+    let github = file_config
+        .github
+        .map(ProviderConfig::credentials)
+        .transpose()?;
+    let discord = file_config
+        .discord
+        .map(ProviderConfig::credentials)
+        .transpose()?;
+    let providers = if github.is_some() || discord.is_some() {
+        ProviderClient::with_client(
+            github,
+            discord,
+            loopback_http_client_for_tests(Vec::new(), None)?,
+        )
+    } else {
+        ProviderClient::disabled()
+    };
     let mail = match file_config.smtp {
-        Some(smtp) => ResetMailer::smtp(SmtpConfig {
-            security: if smtp.start_tls {
-                SmtpSecurity::StartTls
-            } else {
-                SmtpSecurity::Tls
-            },
-            host: smtp.host,
-            port: smtp.port,
-            from: smtp.from,
-            credentials: smtp.credentials,
-        })?,
+        Some(smtp) => {
+            let security = [SmtpSecurity::Tls, SmtpSecurity::StartTls][usize::from(smtp.start_tls)];
+            let cfg = SmtpConfig {
+                security,
+                host: smtp.host,
+                port: smtp.port,
+                from: smtp.from,
+                credentials: smtp.credentials,
+            };
+            ResetMailer::with_connector(cfg, Arc::new(LoopbackSmtpConnector::empty_roots()?))?
+        }
         None => ResetMailer::disabled(),
     };
     let router = auth_router(config, auth, providers, mail.clone());

@@ -57,7 +57,7 @@ impl RuntimeServer {
             owner
                 .rebuild_auth_with_policy(policy, AuthLifetimes::default())
                 .unwrap(),
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         );
         let exports = exports_router_with_slicer(

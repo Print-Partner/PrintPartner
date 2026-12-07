@@ -60,7 +60,7 @@ impl Server {
         let app = auth_router(
             config,
             auth,
-            ProviderClient::new(None, None).unwrap(),
+            ProviderClient::disabled(),
             ResetMailer::disabled(),
         )
         .merge(router(events));

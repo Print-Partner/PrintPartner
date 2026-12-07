@@ -389,7 +389,7 @@ impl ComposedServer {
             http,
             policy,
             lifetimes,
-            providers: ProviderClient::new(None, None).unwrap(),
+            providers: ProviderClient::disabled(),
             mail: ResetMailer::disabled(),
         };
         let reads = read_router(rb, Arc::clone(&owner), auth, &origin, tenant, None)

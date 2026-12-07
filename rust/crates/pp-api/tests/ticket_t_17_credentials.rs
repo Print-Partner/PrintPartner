@@ -15,7 +15,8 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use pp_api::{
     NetworkAdmission,
     auth::{
-        AuthHttpConfig, CookieTransport, OAuthCredentials, ProviderClient, ResetMailer, auth_router,
+        AuthHttpConfig, CookieTransport, OAuthCredentials, ProviderClient, ResetMailer,
+        auth_router, loopback_http_client_for_tests,
     },
 };
 use pp_storage::{
@@ -269,18 +270,18 @@ impl Server {
 }
 
 fn no_providers() -> ProviderClient {
-    ProviderClient::new(None, None).unwrap()
+    ProviderClient::disabled()
 }
 
 fn oauth_providers() -> ProviderClient {
     let mk = |id: &str| {
         OAuthCredentials::new(id.to_owned(), Secret::new("fixture-secret".into())).unwrap()
     };
-    ProviderClient::new(
+    ProviderClient::with_client(
         Some(mk("t17-github-client")),
         Some(mk("t17-discord-client")),
+        loopback_http_client_for_tests(Vec::new(), None).unwrap(),
     )
-    .unwrap()
 }
 
 fn cookie_pair(resp: &Response) -> String {

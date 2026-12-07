@@ -24,7 +24,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 | Module | Entry points |
 | --- | --- |
-| `auth` | `auth_router(AuthHttpConfig, impl Into<AuthBackend>, ProviderClient, ResetMailer)`. `AuthBackend` is `Pool(AuthClient)` or, with `desktop_rebuild`, `Rebuild(RebuildAuthClient)`. `ResetMailer::disabled` or `ResetMailer::smtp(SmtpConfig)`; `OAuthCredentials`, `CookieTransport`, `Delivery`. |
+| `auth` | `auth_router(AuthHttpConfig, impl Into<AuthBackend>, ProviderClient, ResetMailer)`. `AuthBackend` is `Pool(AuthClient)` or, with `desktop_rebuild`, `Rebuild(RebuildAuthClient)`. `ProviderClient::disabled` or `ProviderClient::with_client(...)`; `ResetMailer::disabled` or `ResetMailer::with_connector(SmtpConfig, Arc<dyn SmtpConnector>)`; `OAuthCredentials`, `CookieTransport`, `Delivery`. |
 | `builds` | `build_router(BuildHttpConfig, BuildGraphClient)`: Plan list/detail/create/delete, layers, kit manifest. |
 | `drafts` | `draft_router(DraftHttpConfig, WorkingDraftClient, RebuildAuthClient)` and `admit_draft_routes`. |
 | `catalog` | `admit_catalog_routes(CatalogHttpConfig, Arc<Mutex<WriterOwner>>)` and `admit_catalog_routes_with_covers(..., CoverFetcher)`: Sources, bulk category updates, covers (`GET /sources/{id}/cover`), import rules, STL naming, and `GET /sources/maintenance` (501 `source_maintenance_unsupported`). Source create reads a typed `CreateSourceRequest`. `catalog::contract` holds `CLIENT_ROUTES` for `createSource`, `readJob` (`JobSnapshot`), `uploadSourceZip` (`SourceUploadAccepted`, no request DTO; the route answers 202), `listGithubBranches` (`GithubBranchList`) and `startSourceSync` (`StartSourceSyncRequest`, `SourceSyncAccepted`); with `codegen`, `client_document` adds their schemas and fixtures to the base contract. |
@@ -59,7 +59,7 @@ Binaries:
 
 ## Effects and flags
 
-- Network: inbound HTTP via routers mounted by the caller. Outbound HTTPS to the GitHub and Discord OAuth endpoints (`reqwest`, rustls, no redirects or proxy, 15 s timeout) and SMTP for reset mail (`lettre`) when configured.
+- Network: inbound HTTP via routers mounted by the caller. Outbound HTTPS to the GitHub and Discord OAuth endpoints (`reqwest` client supplied by the caller, no redirects or proxy, 15 s timeout), update check (`reqwest` client supplied on `AdminHttpConfig::with_update_client`), and SMTP for reset mail (`tokio-rustls` over caller-supplied `SmtpConnector`) when configured.
 - Tokio: handlers are async; reset mail is sent on spawned tasks; `tokio::sync::Semaphore` bounds admission.
 - Files: `fixtures::Sandbox` creates and removes a `0700` directory (`pp_testkit::StateGraph` hashes files and opens SQLite read-only in `pp-testkit`). `auth-http-fixture` opens a `WriterOwner` in its directory; `export-rust-client` writes `PATH`.
 - Env: `BuildHttpConfig::new`, `CatalogHttpConfig::new`, `JobsHttpConfig::new`, and `DraftHttpConfig::new` read `PP_DESKTOP_REBUILD`. `from_startup` takes the value as an argument instead.

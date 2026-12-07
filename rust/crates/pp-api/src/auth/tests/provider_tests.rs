@@ -164,7 +164,8 @@ impl TestServer {
             )
             .unwrap()
         };
-        let mut providers = ProviderClient::new(Some(creds()), Some(creds())).unwrap();
+        let oauth_client = crate::auth::loopback_http_client_for_tests(Vec::new(), None).unwrap();
+        let mut providers = ProviderClient::with_client(Some(creds()), Some(creds()), oauth_client);
         let inner = Arc::get_mut(&mut providers.0).unwrap();
         for (name, config) in [
             ("github", inner.github.as_mut().unwrap()),
@@ -743,4 +744,117 @@ async fn github_unverified_email_is_ignored_and_open_verified_email_links() {
         302
     );
     server.close(1, 2).await;
+}
+
+#[tokio::test]
+async fn oauth_client_ignores_crippled_process_default() {
+    if std::env::var_os("PP_API_OAUTH_CRIPPLED_TLS_CHILD").is_some() {
+        crate::auth::install_crippled_tls();
+        run_explicit_tls_oauth_checks().await;
+    }
+}
+
+#[tokio::test]
+async fn oauth_client_uses_explicit_tls_host_verification_and_refuses_dns_and_redirects() {
+    run_explicit_tls_oauth_checks().await;
+    let t = "auth::provider::tests::oauth_client_ignores_crippled_process_default";
+    crate::auth::run_crippled_tls_child(t, "PP_API_OAUTH_CRIPPLED_TLS_CHILD").await;
+}
+
+async fn run_explicit_tls_oauth_checks() {
+    use Provider::Github;
+    use axum::http::StatusCode as S;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct TestDns;
+    impl reqwest::dns::Resolve for TestDns {
+        fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            let bad = name.as_str() == "private.example.test";
+            Box::pin(async move {
+                if bad {
+                    return Err("Refused non-public address".into());
+                }
+                Ok(Box::new(std::iter::once(([127u8, 0, 0, 1], 0u16).into()))
+                    as reqwest::dns::Addrs)
+            })
+        }
+    }
+
+    let (acceptor, cert) = crate::auth::loopback_acceptor();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let seen_paths = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (port, paths) = (l.local_addr().unwrap().port(), seen_paths.clone());
+    let tls_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = l.accept().await {
+            let Ok(mut s) = acceptor.accept(stream).await else {
+                continue;
+            };
+            let mut buf = [0u8; 4096];
+            let Ok(n) = s.read(&mut buf).await else {
+                continue;
+            };
+            let raw = String::from_utf8_lossy(&buf[..n]);
+            let p = raw.split_whitespace().nth(1).unwrap_or("");
+            paths.lock().unwrap().push(p.to_owned());
+            let ok = |b: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len());
+            let rd = "HTTP/1.1 302 Found\r\nLocation: /github/token\r\n\r\n";
+            let em = r#"[{"email":"octo@example.test","verified":true,"primary":true}]"#;
+            let body = match p {
+                "/redirect" => rd.into(),
+                "/github/token" => ok(r#"{"access_token":"tok-1"}"#),
+                "/github/user" => ok(r#"{"id":123,"login":"octocat","name":"Octo Cat"}"#),
+                "/github/emails" => ok(em),
+                _ => "HTTP/1.1 404 Not Found\r\n\r\n".into(),
+            };
+            let _ = s.write_all(body.as_bytes()).await;
+            let _ = s.shutdown().await;
+        }
+    });
+
+    let dns: Arc<dyn reqwest::dns::Resolve> = Arc::new(TestDns);
+    let client = crate::auth::loopback_http_client_for_tests(vec![cert.into()], Some(dns)).unwrap();
+    let dir = crate::scratch::Scratch::new("pp-provider-tls-");
+    let owner = WriterOwner::open(&dir, Limits::default()).unwrap().0;
+    let pol = AuthPolicy {
+        registration: RegistrationPolicy::Open,
+        session_tenant: SessionTenantPolicy::AccountTenant,
+        first_user: FirstUserTenant::NewUser,
+    };
+    let auth = crate::auth::test_backend(&owner, pol);
+    let run = |host: &str, tok: &str| {
+        let cred = Some(OAuthCredentials::new("cid".into(), Secret::new("csec".into())).unwrap());
+        let mut p = ProviderClient::with_client(cred, None, client.clone());
+        let g = Arc::get_mut(&mut p.0).unwrap().github.as_mut().unwrap();
+        g.endpoints.token = format!("https://{host}:{port}{tok}");
+        g.endpoints.profile = format!("https://{host}:{port}/github/user");
+        g.endpoints.email = Some(format!("https://{host}:{port}/github/emails"));
+        let app = crate::auth::http::App::for_tests(auth.clone(), p.clone());
+        let (expires, verifier) = (Instant::now() + Duration::from_secs(60), "v".into());
+        let flow = Flow {
+            provider: Github,
+            browser: [0; 32],
+            expires,
+            verifier,
+        };
+        let cb = "http://127.0.0.1/cb";
+        async move {
+            let r = p.exchange(&app, Github, "code-1", cb, flow).await;
+            r.map_or_else(|e| e.0, |_| S::FOUND)
+        }
+    };
+
+    for (h, p, want) in [
+        ("localhost", "/github/token", S::FOUND),
+        ("other.example.test", "/github/token", S::BAD_GATEWAY),
+        ("private.example.test", "/github/token", S::BAD_GATEWAY),
+        ("localhost", "/redirect", S::UNAUTHORIZED),
+    ] {
+        assert_eq!(run(h, p).await, want, "{h}{p}");
+    }
+    let want = "/github/token /github/user /github/emails /redirect";
+    assert_eq!(seen_paths.lock().unwrap().join(" "), want);
+    let disabled = ProviderClient::disabled();
+    assert!(!disabled.configured(Github) && !disabled.configured(Provider::Discord));
+    tls_task.abort();
+    owner.shutdown().unwrap();
 }

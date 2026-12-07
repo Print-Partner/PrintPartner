@@ -3,6 +3,7 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use pp_api::auth::{
     AuthHttpConfig, CookieTransport, OAuthCredentials, ProviderClient, ResetMailer, auth_router,
+    loopback_http_client_for_tests,
 };
 use pp_storage::{Limits, WriterOwner, auth::FirstUserTenant, auth::Secret};
 use reqwest::{Client, Response, Url};
@@ -217,11 +218,11 @@ impl Server {
             OAuthCredentials::new(case.client_id.clone(), Secret::new("fixture-secret".into()))
                 .unwrap()
         };
-        let providers = ProviderClient::new(
+        let providers = ProviderClient::with_client(
             (case.enabled && case.provider == Provider::Github).then(credentials),
             (case.enabled && case.provider == Provider::Discord).then(credentials),
-        )
-        .unwrap();
+            loopback_http_client_for_tests(Vec::new(), None).unwrap(),
+        );
         let router = auth_router(
             AuthHttpConfig::new(
                 &case.origin,

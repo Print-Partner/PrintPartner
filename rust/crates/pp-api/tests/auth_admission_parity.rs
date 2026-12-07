@@ -2,8 +2,8 @@ use anyhow::{Context, Result, ensure};
 use axum::extract::ConnectInfo;
 use hyper::body::Incoming;
 use pp_api::auth::{
-    AuthHttpConfig, CookieTransport, ProviderClient, ResetMailer, SmtpConfig, SmtpSecurity,
-    auth_router,
+    AuthHttpConfig, CookieTransport, LoopbackSmtpConnector, ProviderClient, ResetMailer,
+    SmtpConfig, SmtpSecurity, auth_router,
 };
 use pp_storage::{
     Limits, WriterOwner,
@@ -761,13 +761,16 @@ impl Server {
         #[cfg(not(feature = "desktop_rebuild"))]
         let auth = owner.auth_with_policy(policy)?;
         let smtp = TcpListener::bind("127.0.0.1:0").await?;
-        let mailer = ResetMailer::smtp(SmtpConfig {
-            security: SmtpSecurity::StartTls,
-            host: "127.0.0.1".into(),
-            port: smtp.local_addr()?.port(),
-            from: "fixture@example.test".into(),
-            credentials: None,
-        })?;
+        let mailer = ResetMailer::with_connector(
+            SmtpConfig {
+                security: SmtpSecurity::StartTls,
+                host: "127.0.0.1".into(),
+                port: smtp.local_addr()?.port(),
+                from: "fixture@example.test".into(),
+                credentials: None,
+            },
+            Arc::new(LoopbackSmtpConnector::empty_roots()?),
+        )?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let origin = format!("http://{}", listener.local_addr()?);
         let router = auth_router(
@@ -779,7 +782,7 @@ impl Server {
                 false,
             )?,
             auth,
-            ProviderClient::new(None, None)?,
+            ProviderClient::disabled(),
             mailer.clone(),
         );
         let db = Connection::open(directory.join("print-partner.db"))?;

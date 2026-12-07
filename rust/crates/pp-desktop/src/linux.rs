@@ -33,6 +33,18 @@ pub fn reopen_requested(_event: &tauri::RunEvent) -> bool {
     false
 }
 
+/// Apply Linux WebKitGTK startup environment defaults before spawning threads or GTK.
+///
+/// # Safety
+/// Call only during single-threaded process startup before spawning threads or
+/// initializing GTK/WebKitGTK.
+pub unsafe fn configure_webview_env(
+    rebuild: pp_core::DesktopRebuild,
+) -> crate::webkitgtk_env::WebKitGtkEnvOutcome {
+    // SAFETY: forwarded from caller's single-threaded startup invariant.
+    unsafe { crate::webkitgtk_env::apply_for_startup(rebuild) }
+}
+
 /// A modal information dialog, run on the calling (main) thread.
 pub fn notice(text: &str) {
     use gtk::prelude::*;

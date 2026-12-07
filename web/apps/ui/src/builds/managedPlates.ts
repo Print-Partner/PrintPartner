@@ -2,6 +2,21 @@ import { z } from "zod";
 import { CoreError, fetchCore, RedirectedRead } from "../core/client";
 import { ContractError, RequestContractError } from "../core/rust";
 
+const managedPlateUnitSchema = z.object({
+  token: z.string(),
+  object_name: z.string().optional(),
+  filename: z.string().optional(),
+  x_um: z.number().int().nonnegative().optional(),
+  y_um: z.number().int().nonnegative().optional(),
+  width_um: z.number().int().positive().optional(),
+  depth_um: z.number().int().positive().optional(),
+  height_um: z.number().int().positive().optional(),
+  filament_hex: z.string().optional(),
+  placement: z.string().optional(),
+  pinned: z.boolean().optional(),
+  completed: z.boolean().optional(),
+});
+
 const managedPlateSchema = z.object({
   plate_id: z.string().min(1),
   ordinal: z.number().int().positive(),
@@ -9,8 +24,12 @@ const managedPlateSchema = z.object({
     id: z.string(),
     name: z.string(),
     model: z.string(),
+    bed_width_um: z.number().int().positive().optional(),
+    bed_depth_um: z.number().int().positive().optional(),
+    bed_height_um: z.number().int().positive().optional(),
+    margin_um: z.number().int().nonnegative().optional(),
   }),
-  units: z.array(z.object({ token: z.string() })),
+  units: z.array(managedPlateUnitSchema),
 });
 
 const plateWorkspaceSchema = z.discriminatedUnion("kind", [
@@ -52,6 +71,7 @@ const slicerDeliverySchema = z.object({
   already_delivered: z.boolean(),
 });
 
+export type ManagedPlateUnit = z.output<typeof managedPlateUnitSchema>;
 export type ManagedPlate = z.output<typeof managedPlateSchema>;
 type ManagedPlateWorkspace = z.output<typeof plateWorkspaceSchema>;
 export type ReadyPlateWorkspace = Extract<ManagedPlateWorkspace, { kind: "ready" }>;

@@ -29,6 +29,7 @@ The binary is `pp-desktop` (`src/main.rs`). Arguments, parsed by `LaunchArgs::pa
 | `focus` | `FocusServer`, `request`, `owned_by_another_desktop`. |
 | `platform` (`linux`, `macos` or `windows`) | What differs by OS: the opener and its reveal arguments, the bundled stage path, whether open-at-login is offered, native dialogs, the stop signal and the focus endpoint. Shared code calls `platform::…` and names no OS. |
 | `tray` | Status text and badge (`status`, `badge`, `Tone`), menu IDs, `toggle_open_at_login`. |
+| `webkitgtk_env` | Linux startup default for `WEBKIT_DISABLE_DMABUF_RENDERER=1` when `desktop_rebuild` and `PP_DESKTOP_REBUILD` are on and the user did not set it, with redacted `core.log` recording (GRE-1112). |
 | `native_actions` (`desktop_rebuild`) | `SponsorAction` and the `open_sponsor` command. |
 | `bambu_connect` (`desktop_rebuild`) | `open_bambu_connect` opens only an import link for an existing file in the local Rust staging area. |
 | `origin_change` (`desktop_rebuild`) | `OriginBridge`, `user_notice`, `require_fresh_bootstrap`, and the `sync_portable_settings` command. |
@@ -47,7 +48,7 @@ Tauri commands: `main.rs` calls `invoke_handler` only with `desktop_rebuild`. Co
 - Child processes: `xdg-open`, `/usr/bin/open` or `rundll32` for browser handoff and the log folder. The Sponsor launcher has a five-second timeout.
 - One multi-thread Tokio runtime, shared with Tauri. Native dialogs use GTK on Linux and `rfd` elsewhere.
 - Stop signals: Ctrl+C everywhere, SIGTERM on Linux and macOS, Ctrl+Break and a console close on Windows. Each starts the same core shutdown.
-- Env: with `desktop_rebuild`, `PP_DESKTOP_REBUILD` (through `pp_core::DesktopRebuild::from_env`) and, when it is on, `PP_PORTABLE_DIR`, `APPDATA`, `LOCALAPPDATA` and `XDG_*_HOME` (through `pp_core::layout::LayoutEnvironment`). With `desktop-e2e`, `PP_DESKTOP_E2E_MARKER`.
+- Env: with `desktop_rebuild`, `PP_DESKTOP_REBUILD` (through `pp_core::DesktopRebuild::from_env`) and, when it is on, `PP_PORTABLE_DIR`, `APPDATA`, `LOCALAPPDATA`, `XDG_*_HOME` (through `pp_core::layout::LayoutEnvironment`), and on Linux `WEBKIT_DISABLE_DMABUF_RENDERER` (defaulted to `1` only when unset). With `desktop-e2e`, `PP_DESKTOP_E2E_MARKER`.
 - Build: `pp-core`'s build script embeds `PP_DESKTOP_RELEASE_MANIFEST`, defaulting to `rust/bundle-manifest.json`. The build fails when neither exists.
 - Windows MSVC builds link the Visual C++ runtime dynamically: `build.rs` turns off tauri-build's static runtime, whose stub `msvcrt.lib` on the link search path broke every workspace doctest link. A Windows installer must ship the VC++ redistributable or build the whole binary with `+crt-static`.
 

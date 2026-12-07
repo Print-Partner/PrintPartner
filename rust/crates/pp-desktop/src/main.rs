@@ -33,6 +33,9 @@ fn main() -> std::process::ExitCode {
     if !core_log.install() {
         eprintln!("core_log_unavailable: subscriber_already_installed");
     }
+    // SAFETY: single-threaded startup before Tokio or GTK/WebKitGTK initializes.
+    let _ =
+        unsafe { pp_desktop::platform::configure_webview_env(pp_core::DesktopRebuild::from_env()) };
     match run(&core_log) {
         Ok(code) => std::process::ExitCode::from(code),
         Err(error) => {

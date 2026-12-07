@@ -11,7 +11,6 @@ import { join } from "node:path";
 import { URL } from "node:url";
 import { compare, exportDocument, generate, packageSource, verifyIntegrity, writeGenerated } from "./client.mjs";
 import * as client from "../../packages/rust-client/src/index.ts";
-import { parseBuildWorkflowWorkspace } from "../../packages/contracts/src/build-workflow.ts";
 
 const { dtoSchemas, routePath, routes } = client;
 
@@ -89,10 +88,10 @@ test("proposal decisions use text IDs and staging uses the reviewed draft route"
   assert.equal(routePath("stageDraftProposal", { id: 7, draft_id: 11 }), "/api/v2/plans/7/drafts/11/propose");
 });
 
-test("the web UI's workflow contract parses every Rust BuildWorkflow fixture", () => {
+test("every Rust BuildWorkflow fixture parses and round-trips through dtoSchemas.BuildWorkflow", () => {
   const workflows = document.fixtures.filter((fixture) => fixture.dto === "BuildWorkflow" && fixture.rust_accepts);
   assert(workflows.length > 0);
-  for (const fixture of workflows) assert.deepEqual(parseBuildWorkflowWorkspace(fixture.value), fixture.value, fixture.name);
+  for (const fixture of workflows) assert.deepEqual(dtoSchemas.BuildWorkflow.parse(fixture.value), fixture.value, fixture.name);
 });
 
 test("descriptor tables hold Rust's rows, parse with their DTO and cover the key enum", () => {

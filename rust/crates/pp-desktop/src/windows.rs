@@ -371,6 +371,3 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 0);
     }
 }
-
-// GRE-1681 probe: reverted in the next commit.
-compile_error!("GRE-1681 deliberate Windows desktop compile failure");

@@ -55,32 +55,28 @@ pub fn authority<B>(request: &Request<B>) -> Result<(String, String)> {
 fn whatwg_ipv6(v6: std::net::Ipv6Addr) -> String {
     use std::fmt::Write as _;
     let segs = v6.segments();
-    let (mut best_start, mut best_len, mut i) = (None, 1usize, 0usize);
+    let (mut best, mut i) = ((None, 1usize), 0usize);
     while i < 8 {
-        if segs[i] == 0 {
-            let start = i;
-            while i < 8 && segs[i] == 0 {
-                i += 1;
-            }
-            if i - start > best_len {
-                (best_start, best_len) = (Some(start), i - start);
-            }
-        } else {
+        let s = i;
+        while i < 8 && segs[i] == 0 {
             i += 1;
         }
+        if i - s > best.1 {
+            best = (Some(s), i - s);
+        }
+        i += usize::from(i == s);
     }
-    let (mut out, mut ignore0) = (String::from("["), false);
+    let (mut out, mut skip) = (String::from("["), false);
     for (idx, &seg) in segs.iter().enumerate() {
-        if ignore0 && seg == 0 {
+        if skip && seg == 0 {
             continue;
         }
-        ignore0 = false;
-        if best_start == Some(idx) {
+        skip = best.0 == Some(idx);
+        if skip {
             out.push_str(if idx == 0 { "::" } else { ":" });
-            ignore0 = true;
-            continue;
+        } else {
+            let _ = write!(out, "{seg:x}{}", if idx == 7 { "" } else { ":" });
         }
-        let _ = write!(out, "{seg:x}{}", if idx == 7 { "" } else { ":" });
     }
     out.push(']');
     out
@@ -94,14 +90,10 @@ fn parsed_host_tuple(
 ) -> Result<(String, u16)> {
     ensure!(!raw.contains('@'), "Invalid Host");
     let raw_host = auth.host();
-    let bracketed = raw_host.starts_with('[') && raw_host.ends_with(']');
-    let ip_text = if bracketed {
-        &raw_host[1..raw_host.len() - 1]
-    } else {
-        raw_host
-    };
-    if let Ok(ip) = ip_text.parse::<IpAddr>() {
-        ensure!(bracketed == ip.is_ipv6(), "Invalid Host");
+    let port = auth.port_u16().unwrap_or(default_port);
+    let bracket = raw_host.strip_prefix('[').and_then(|s| s.strip_suffix(']'));
+    if let Ok(ip) = bracket.unwrap_or(raw_host).parse::<IpAddr>() {
+        ensure!(bracket.is_some() == ip.is_ipv6(), "Invalid Host");
         let check = ip.to_canonical();
         ensure!(
             !check.is_unspecified() && !check.is_multicast(),
@@ -115,7 +107,7 @@ fn parsed_host_tuple(
             IpAddr::V4(v4) => v4.to_string(),
             IpAddr::V6(v6) => whatwg_ipv6(v6),
         };
-        return Ok((canon_ip, auth.port_u16().unwrap_or(default_port)));
+        return Ok((canon_ip, port));
     }
     let Some(allowed) = allowed_dns else {
         anyhow::bail!("Invalid Host");
@@ -135,10 +127,7 @@ fn parsed_host_tuple(
                 .is_some_and(|p| raw == format!("{raw_host}:{p}")),
         "Invalid port"
     );
-    Ok((
-        raw_host.to_ascii_lowercase(),
-        auth.port_u16().unwrap_or(default_port),
-    ))
+    Ok((raw_host.to_ascii_lowercase(), port))
 }
 
 fn validate_authority<B>(
@@ -153,13 +142,11 @@ fn validate_authority<B>(
     let https = scheme == "https";
     let expected_tuple = parsed_host_tuple(host, &auth, allowed_dns, if https { 443 } else { 80 })?;
     if let Some(uri_auth) = request.uri().authority() {
-        ensure!(
-            request
-                .uri()
-                .scheme_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(scheme)),
-            "Invalid scheme"
-        );
+        let s_ok = request
+            .uri()
+            .scheme_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case(scheme));
+        ensure!(s_ok, "Invalid scheme");
         if https {
             let uri_tuple = parsed_host_tuple(uri_auth.as_str(), uri_auth, allowed_dns, 443)?;
             ensure!(uri_tuple == expected_tuple, "Invalid authority");
@@ -169,31 +156,28 @@ fn validate_authority<B>(
     } else {
         ensure!(request.uri().scheme().is_none(), "Invalid scheme");
     }
-    ensure!(
-        !hdrs
-            .keys()
-            .any(|k| k == "forwarded" || k.as_str().starts_with("x-forwarded-")),
-        "Forwarded authority is unsupported"
-    );
+    let fwd = hdrs
+        .keys()
+        .any(|k| k == "forwarded" || k.as_str().starts_with("x-forwarded-"));
+    ensure!(!fwd, "Forwarded authority is unsupported");
     ensure!(hdrs.get_all("origin").iter().count() <= 1, "Invalid Origin");
     let origin = if https {
         let (canon_host, port) = expected_tuple;
-        let canonical = if port == 443 {
-            format!("https://{canon_host}")
+        let p = if port == 443 {
+            String::new()
         } else {
-            format!("https://{canon_host}:{port}")
+            format!(":{port}")
         };
+        let canonical = format!("https://{canon_host}{p}");
         if let Some(presented) = hdrs.get("origin") {
             let raw = presented.to_str()?;
             let rest = raw
                 .strip_prefix("https://")
                 .ok_or_else(|| anyhow::anyhow!("Invalid Origin"))?;
-            ensure!(
-                !rest.is_empty()
-                    && !rest.contains(['/', '?', '#'])
-                    && !rest.chars().any(char::is_whitespace),
-                "Invalid Origin"
-            );
+            let bad = rest.is_empty()
+                || rest.contains(['/', '?', '#'])
+                || rest.chars().any(char::is_whitespace);
+            ensure!(!bad, "Invalid Origin");
             let orig_auth: axum::http::uri::Authority = rest.parse()?;
             ensure!(
                 parsed_host_tuple(rest, &orig_auth, allowed_dns, 443)? == (canon_host, port),

@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fmt, io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv6Addr},
     pin::Pin,
     sync::{Arc, PoisonError, RwLock},
     task::{Context, Poll},
@@ -35,7 +35,7 @@ use tokio::{
     net::TcpStream,
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
-use x509_parser::extensions::GeneralName;
+use x509_parser::{certificate::X509Certificate, extensions::GeneralName};
 use zeroize::Zeroizing;
 
 pub const DEFAULT_CA_VALIDITY_DAYS: u32 = 3650;
@@ -112,15 +112,10 @@ impl LanAddress {
         if trimmed.is_empty() || trimmed.contains('@') || trimmed.chars().any(char::is_whitespace) {
             return Err(LanTlsError::InvalidSan(raw.to_owned()));
         }
-        let bracketed = trimmed.starts_with('[') && trimmed.ends_with(']');
-        let candidate = if bracketed {
-            &trimmed[1..trimmed.len() - 1]
-        } else {
-            trimmed
-        };
-        if let Ok(ip) = candidate.parse::<IpAddr>() {
+        let inner = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']'));
+        if let Ok(ip) = inner.unwrap_or(trimmed).parse::<IpAddr>() {
             let check = ip.to_canonical();
-            return ((!bracketed || ip.is_ipv6())
+            return ((inner.is_none() || ip.is_ipv6())
                 && !check.is_unspecified()
                 && !check.is_multicast())
             .then_some(Self(LanAddressInner::Ip(ip)))
@@ -245,9 +240,7 @@ fn encode_pem_zeroizing(label: &str, der: &[u8]) -> Zeroizing<String> {
     let b64_len = der.len().div_ceil(3) * 4;
     let cap = 32 + 2 * label.len() + b64_len + b64_len.div_ceil(64);
     let mut out = Zeroizing::new(String::with_capacity(cap));
-    out.push_str("-----BEGIN ");
-    out.push_str(label);
-    out.push_str("-----\n");
+    let _ = fmt::Write::write_fmt(&mut *out, format_args!("-----BEGIN {label}-----\n"));
     for (i, c) in der.chunks(3).enumerate() {
         if i > 0 && i.is_multiple_of(16) {
             out.push('\n');
@@ -256,28 +249,26 @@ fn encode_pem_zeroizing(label: &str, der: &[u8]) -> Zeroizing<String> {
             | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
             | u32::from(*c.get(2).unwrap_or(&0));
         for (sh, ok) in [(18, true), (12, true), (6, c.len() > 1), (0, c.len() > 2)] {
-            out.push(char::from(if ok {
+            let b = if ok {
                 TABLE[(t >> sh) as usize & 63]
             } else {
                 b'='
-            }));
+            };
+            out.push(char::from(b));
         }
     }
     if b64_len > 0 {
         out.push('\n');
     }
-    out.push_str("-----END ");
-    out.push_str(label);
-    out.push_str("-----\n");
+    let _ = fmt::Write::write_fmt(&mut *out, format_args!("-----END {label}-----\n"));
     out
 }
 
 fn pack_generated(cert_der: &[u8], key: &KeyPair) -> GeneratedCert {
     let key_der = Zeroizing::new(key.serialize_der());
-    let key_pem = encode_pem_zeroizing("PRIVATE KEY", &key_der);
     GeneratedCert {
         cert_pem: (*encode_pem_zeroizing("CERTIFICATE", cert_der)).clone(),
-        key_pem: PrivateKeyPem(key_pem),
+        key_pem: PrivateKeyPem(encode_pem_zeroizing("PRIVATE KEY", &key_der)),
         fingerprint_sha256: fingerprint_sha256(cert_der),
     }
 }
@@ -305,30 +296,26 @@ fn decode_base64_zeroizing(
     let mut out = Zeroizing::new(Vec::with_capacity((total / 4) * 3));
     let mut iter = lines.iter().flat_map(|l| l.as_bytes().iter().copied());
     let mut q = Zeroizing::new([0u8; 4]);
-    let quads = total / 4;
-    for idx in 0..quads {
+    let v = |b| b64_val(b).ok_or_else(err);
+    for idx in 0..total / 4 {
         for slot in &mut *q {
             *slot = iter.next().ok_or_else(err)?;
         }
-        let last = idx + 1 == quads;
-        let (v0, v1) = (
-            b64_val(q[0]).ok_or_else(err)?,
-            b64_val(q[1]).ok_or_else(err)?,
-        );
+        let last = idx + 1 == total / 4;
+        let (v0, v1) = (v(q[0])?, v(q[1])?);
         out.push((v0 << 2) | (v1 >> 4));
         match (q[2], q[3]) {
             (b'=', b'=') if last && (v1 & 0x0f) == 0 => {}
             (c2, b'=') if last && c2 != b'=' => {
-                let v2 = b64_val(c2).ok_or_else(err)?;
+                let v2 = v(c2)?;
                 if (v2 & 0x03) != 0 {
                     return Err(err());
                 }
                 out.push((v1 << 4) | (v2 >> 2));
             }
             (c2, c3) if c2 != b'=' && c3 != b'=' => {
-                let (v2, v3) = (b64_val(c2).ok_or_else(err)?, b64_val(c3).ok_or_else(err)?);
-                out.push((v1 << 4) | (v2 >> 2));
-                out.push((v2 << 6) | v3);
+                let (v2, v3) = (v(c2)?, v(c3)?);
+                out.extend([(v1 << 4) | (v2 >> 2), (v2 << 6) | v3]);
             }
             _ => return Err(err()),
         }
@@ -345,43 +332,39 @@ fn decode_strict_pem_blocks<'a>(
     allowed: &[&str],
     kind: &'static str,
 ) -> Result<Vec<PemBlock<'a>>, LanTlsError> {
-    let bytes = pem.as_bytes();
-    if bytes.windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n') || pem.ends_with('\r') {
-        return Err(LanTlsError::InvalidPem(kind));
+    let err = || LanTlsError::InvalidPem(kind);
+    let b = pem.as_bytes();
+    if b.windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n') || pem.ends_with('\r') {
+        return Err(err());
     }
-    let (mut blocks, mut active_lbl, mut body_lines) = (Vec::new(), None, Vec::new());
-    for raw_line in pem.split('\n') {
-        let line = raw_line
+    let (mut blocks, mut active, mut body) = (Vec::new(), None, Vec::new());
+    for raw in pem.split('\n') {
+        let line = raw
             .strip_suffix('\r')
-            .unwrap_or(raw_line)
+            .unwrap_or(raw)
             .trim_matches([' ', '\t']);
-        if let Some(lbl) = active_lbl {
-            if let Some(elbl) = line
+        if let Some(lbl) = active {
+            let end = line
                 .strip_prefix("-----END ")
-                .and_then(|s| s.strip_suffix("-----"))
-            {
-                if elbl != lbl {
-                    return Err(LanTlsError::InvalidPem(kind));
-                }
-                blocks.push((lbl, decode_base64_zeroizing(&body_lines, kind)?));
-                body_lines.clear();
-                active_lbl = None;
+                .and_then(|s| s.strip_suffix("-----"));
+            if end == Some(lbl) {
+                blocks.push((lbl, decode_base64_zeroizing(&body, kind)?));
+                body.clear();
+                active = None;
             } else if line.is_empty() || line.starts_with("-----") {
-                return Err(LanTlsError::InvalidPem(kind));
+                return Err(err());
             } else {
-                body_lines.push(line);
+                body.push(line);
             }
         } else if !line.is_empty() {
             let lbl = line
                 .strip_prefix("-----BEGIN ")
-                .and_then(|s| s.strip_suffix("-----"))
-                .filter(|l| allowed.contains(l))
-                .ok_or(LanTlsError::InvalidPem(kind))?;
-            active_lbl = Some(lbl);
+                .and_then(|s| s.strip_suffix("-----"));
+            active = Some(lbl.filter(|l| allowed.contains(l)).ok_or_else(err)?);
         }
     }
-    if active_lbl.is_some() || blocks.is_empty() {
-        return Err(LanTlsError::InvalidPem(kind));
+    if active.is_some() || blocks.is_empty() {
+        return Err(err());
     }
     Ok(blocks)
 }
@@ -421,10 +404,9 @@ fn decode_certs(
     pem: &str,
     kind: &'static str,
 ) -> Result<Vec<CertificateDer<'static>>, LanTlsError> {
-    let mut bs = decode_strict_pem_blocks(pem, &["CERTIFICATE"], kind)?;
-    Ok(bs
-        .iter_mut()
-        .map(|(_, d)| CertificateDer::from(std::mem::take(&mut **d)))
+    Ok(decode_strict_pem_blocks(pem, &["CERTIFICATE"], kind)?
+        .into_iter()
+        .map(|(_, mut d)| CertificateDer::from(std::mem::take(&mut *d)))
         .collect())
 }
 
@@ -433,23 +415,20 @@ fn parse_single_cert_pem(
     kind: &'static str,
 ) -> Result<CertificateDer<'static>, LanTlsError> {
     let mut cs = decode_certs(pem, kind)?;
-    if cs.len() != 1 {
-        return Err(LanTlsError::InvalidPem(kind));
-    }
-    Ok(cs.swap_remove(0))
+    (cs.len() == 1)
+        .then(|| cs.swap_remove(0))
+        .ok_or(LanTlsError::InvalidPem(kind))
 }
 
 fn parse_single_private_key_pem(pem: &str) -> Result<ZeroizingKeyDer, LanTlsError> {
     let kinds = ["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY"];
     let mut blocks = decode_strict_pem_blocks(pem, &kinds, "private key")?;
-    if blocks.len() != 1 {
-        return Err(LanTlsError::InvalidPem("private key"));
-    }
-    match blocks.pop().ok_or(LanTlsError::InvalidPem("private key"))? {
-        ("PRIVATE KEY", der) => Ok(ZeroizingKeyDer::Pkcs8(der)),
-        ("RSA PRIVATE KEY", der) => Ok(ZeroizingKeyDer::Pkcs1(der)),
-        ("EC PRIVATE KEY", der) => Ok(ZeroizingKeyDer::Sec1(der)),
-        _ => Err(LanTlsError::InvalidPem("private key")),
+    let err = || LanTlsError::InvalidPem("private key");
+    match (blocks.len() == 1).then(|| blocks.swap_remove(0)) {
+        Some(("PRIVATE KEY", der)) => Ok(ZeroizingKeyDer::Pkcs8(der)),
+        Some(("RSA PRIVATE KEY", der)) => Ok(ZeroizingKeyDer::Pkcs1(der)),
+        Some(("EC PRIVATE KEY", der)) => Ok(ZeroizingKeyDer::Sec1(der)),
+        _ => Err(err()),
     }
 }
 
@@ -470,13 +449,10 @@ fn validity_window(now: SystemTime, days: u32) -> Result<(i64, i64, i64), &'stat
 
 fn build_cert_params(cn: &str, nb: i64, na: i64) -> Result<CertificateParams, LanTlsError> {
     if !(0..=MAX_CERT_UNIX).contains(&nb) || !(0..=MAX_CERT_UNIX).contains(&na) || nb >= na {
-        return Err(LanTlsError::LeafGeneration(
-            "certificate validity out of range".to_owned(),
-        ));
+        return Err(leaf_err("certificate validity out of range"));
     }
     let base = date_time_ymd(1970, 1, 1);
-    let mut params = CertificateParams::new(Vec::<String>::new())
-        .map_err(|e| LanTlsError::LeafGeneration(e.to_string()))?;
+    let mut params = CertificateParams::new(Vec::<String>::new()).map_err(leaf_err)?;
     params.distinguished_name = rcgen::DistinguishedName::new();
     params.distinguished_name.push(DnType::CommonName, cn);
     params.not_before = base + Duration::from_secs(nb.cast_unsigned());
@@ -484,58 +460,66 @@ fn build_cert_params(cn: &str, nb: i64, na: i64) -> Result<CertificateParams, La
     Ok(params)
 }
 
-fn check_validity(nb: i64, na: i64, now_unix: i64) -> Result<(), LanTlsError> {
-    if now_unix < nb {
-        Err(LanTlsError::CertificateNotYetValid)
-    } else if now_unix >= na {
-        Err(LanTlsError::CertificateExpired)
-    } else {
-        Ok(())
+fn check_validity(nb: i64, na: i64, now: i64) -> Result<(), LanTlsError> {
+    if now < nb {
+        return Err(LanTlsError::CertificateNotYetValid);
     }
+    (now < na)
+        .then_some(())
+        .ok_or(LanTlsError::CertificateExpired)
 }
 
 fn cert_err(msg: impl Into<String>) -> LanTlsError {
     LanTlsError::InvalidCertificate(msg.into())
 }
+fn ce<E: fmt::Display>(ctx: &'static str) -> impl FnOnce(E) -> LanTlsError {
+    move |e| cert_err(format!("{ctx}: {e}"))
+}
+fn ca_err(e: impl fmt::Display) -> LanTlsError {
+    LanTlsError::CaGeneration(e.to_string())
+}
+fn leaf_err(e: impl fmt::Display) -> LanTlsError {
+    LanTlsError::LeafGeneration(e.to_string())
+}
 
-fn check_ca_cert(
-    der: &CertificateDer<'_>,
-    now: i64,
-    d_err: &str,
-    c_err: &str,
-) -> Result<(i64, i64), LanTlsError> {
+fn check_ku(c: &X509Certificate<'_>, ca: bool) -> Result<(), LanTlsError> {
+    let (ok, err) = match c.key_usage() {
+        Ok(Some(e)) if ca => (e.value.key_cert_sign(), "CA keyUsage forbids keyCertSign"),
+        Ok(Some(e)) => (
+            e.value.digital_signature(),
+            "leaf keyUsage forbids digitalSignature",
+        ),
+        Ok(None) => return Ok(()),
+        Err(_) => return Err(cert_err("invalid keyUsage extension")),
+    };
+    ok.then_some(()).ok_or_else(|| cert_err(err))
+}
+
+fn check_ca_cert(der: &CertificateDer<'_>, now: i64, sub: bool) -> Result<(i64, i64), LanTlsError> {
+    let (d_err, c_err) = if sub {
+        ("malformed intermediate DER", "intermediate missing CA flag")
+    } else {
+        ("malformed CA DER", "CA flag missing")
+    };
     let (_, ca) = x509_parser::parse_x509_certificate(der).map_err(|_| cert_err(d_err))?;
     if !ca.is_ca() {
         return Err(cert_err(c_err));
     }
-    match ca.key_usage() {
-        Ok(Some(ext)) if !ext.value.key_cert_sign() => {
-            return Err(cert_err("CA keyUsage forbids keyCertSign"));
-        }
-        Ok(_) => {}
-        Err(_) => return Err(cert_err("invalid CA keyUsage extension")),
-    }
-    let (nb, na) = (
-        ca.validity().not_before.timestamp(),
-        ca.validity().not_after.timestamp(),
-    );
+    check_ku(&ca, true)?;
+    let v = ca.validity();
+    let (nb, na) = (v.not_before.timestamp(), v.not_after.timestamp());
     check_validity(nb, na, now)?;
     Ok((nb, na))
 }
 
 pub fn generate_ca(now: SystemTime, validity_days: u32) -> Result<GeneratedCert, LanTlsError> {
-    let (_, nb, na) =
-        validity_window(now, validity_days).map_err(|e| LanTlsError::CaGeneration(e.to_owned()))?;
+    let (_, nb, na) = validity_window(now, validity_days).map_err(ca_err)?;
     // `rcgen::KeyPair` retains internal PKCS#8 bytes inside `rcgen 0.14.10`; `pp-net` copies use `Zeroizing`.
-    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
-        .map_err(|e| LanTlsError::CaGeneration(e.to_string()))?;
-    let mut params = build_cert_params("Print Partner Local CA", nb, na)
-        .map_err(|e| LanTlsError::CaGeneration(e.to_string()))?;
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(ca_err)?;
+    let mut params = build_cert_params("Print Partner Local CA", nb, na).map_err(ca_err)?;
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    let cert = params
-        .self_signed(&key)
-        .map_err(|e| LanTlsError::CaGeneration(e.to_string()))?;
+    let cert = params.self_signed(&key).map_err(ca_err)?;
     Ok(pack_generated(cert.der(), &key))
 }
 
@@ -547,52 +531,41 @@ pub fn issue_leaf(
     validity_days: u32,
 ) -> Result<GeneratedCert, LanTlsError> {
     let deduped = dedupe_addresses(addresses)?;
-    let (now_unix, req_nb, req_na) = validity_window(now, validity_days)
-        .map_err(|e| LanTlsError::LeafGeneration(e.to_owned()))?;
+    let (now_unix, req_nb, req_na) = validity_window(now, validity_days).map_err(leaf_err)?;
     let ca_cert = parse_single_cert_pem(ca_cert_pem, "CA certificate")?;
     let ca_key_der = parse_single_private_key_pem(ca_key_pem)?;
-    let (ca_nb, ca_na) = check_ca_cert(&ca_cert, now_unix, "malformed CA DER", "CA flag missing")?;
-    let _ = load_matched_certified_key(
-        vec![ca_cert.clone()],
-        &ca_key_der,
-        LanTlsError::CaGeneration,
-    )?;
-    let ca_key = KeyPair::from_der_and_sign_algo(&ca_key_der.as_der(), &PKCS_ECDSA_P256_SHA256)
-        .map_err(|e| LanTlsError::CaGeneration(e.to_string()))?;
-    let issuer = Issuer::from_ca_cert_der(&ca_cert, ca_key)
-        .map_err(|e| LanTlsError::CaGeneration(e.to_string()))?;
+    let (ca_nb, ca_na) = check_ca_cert(&ca_cert, now_unix, false)?;
+    load_matched_certified_key(vec![ca_cert.clone()], &ca_key_der, ca_err)?;
+    let alg = &PKCS_ECDSA_P256_SHA256;
+    let ca_key = KeyPair::from_der_and_sign_algo(&ca_key_der.as_der(), alg).map_err(ca_err)?;
+    let issuer = Issuer::from_ca_cert_der(&ca_cert, ca_key).map_err(ca_err)?;
 
     let (leaf_nb, leaf_na) = (req_nb.max(ca_nb), req_na.min(ca_na));
     if leaf_nb >= leaf_na || now_unix >= leaf_na {
         return Err(LanTlsError::CertificateExpired);
     }
-    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
-        .map_err(|e| LanTlsError::LeafGeneration(e.to_string()))?;
+    let key = KeyPair::generate_for(alg).map_err(leaf_err)?;
     let mut params = build_cert_params(&deduped[0].canonical_label(), leaf_nb, leaf_na)?;
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    params.subject_alt_names = deduped
-        .iter()
-        .map(|a| match &a.0 {
-            LanAddressInner::Ip(ip) => Ok(SanType::IpAddress(*ip)),
-            LanAddressInner::Dns(dns) => dns
-                .as_str()
-                .try_into()
-                .map(SanType::DnsName)
-                .map_err(|e: rcgen::Error| LanTlsError::InvalidSan(e.to_string())),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let leaf = params
-        .signed_by(&key, &issuer)
-        .map_err(|e| LanTlsError::LeafGeneration(e.to_string()))?;
+    let to_san = |a: &LanAddress| match &a.0 {
+        LanAddressInner::Ip(ip) => Ok(SanType::IpAddress(*ip)),
+        LanAddressInner::Dns(d) => d
+            .as_str()
+            .try_into()
+            .map(SanType::DnsName)
+            .map_err(|e: rcgen::Error| LanTlsError::InvalidSan(e.to_string())),
+    };
+    params.subject_alt_names = deduped.iter().map(to_san).collect::<Result<_, _>>()?;
+    let leaf = params.signed_by(&key, &issuer).map_err(leaf_err)?;
     Ok(pack_generated(leaf.der(), &key))
 }
 
-fn dedupe_addresses(addresses: &[LanAddress]) -> Result<Vec<LanAddress>, LanTlsError> {
-    if addresses.is_empty() {
+fn dedupe_addresses(addrs: &[LanAddress]) -> Result<Vec<LanAddress>, LanTlsError> {
+    if addrs.is_empty() {
         return Err(LanTlsError::NoSanAddresses);
     }
-    Ok(addresses
+    Ok(addrs
         .iter()
         .cloned()
         .collect::<BTreeSet<_>>()
@@ -618,12 +591,10 @@ fn collect_x509_sans(names: &[GeneralName<'_>]) -> Result<BTreeSet<LanAddress>, 
                 }
             }
             GeneralName::IPAddress(b) => {
-                let ip = match <[u8; 4]>::try_from(*b) {
-                    Ok(a) => IpAddr::V4(Ipv4Addr::from(a)),
-                    Err(_) => <[u8; 16]>::try_from(*b)
-                        .map(|a| IpAddr::V6(Ipv6Addr::from(a)))
-                        .map_err(|_| cert_err("malformed IP SAN length"))?,
-                };
+                let ip = <[u8; 4]>::try_from(*b)
+                    .map(IpAddr::from)
+                    .or_else(|_| <[u8; 16]>::try_from(*b).map(IpAddr::from))
+                    .map_err(|_| cert_err("malformed IP SAN length"))?;
                 let canon = ip.to_canonical();
                 if !canon.is_unspecified() && !canon.is_multicast() {
                     present.insert(LanAddress(LanAddressInner::Ip(ip)));
@@ -646,36 +617,29 @@ pub fn validate_material(
     let required = dedupe_addresses(required_addresses)?;
     let chain = decode_certs(cert_chain_pem, "certificate chain")?;
     let (leaf_der, key_der) = (&chain[0], parse_single_private_key_pem(private_key_pem)?);
-    let leaf_fingerprint_sha256 = fingerprint_sha256(leaf_der);
+    let leaf_fp = fingerprint_sha256(leaf_der);
     let now_unix = unix_timestamp(now).map_err(cert_err)?;
     let (_, parsed) =
         x509_parser::parse_x509_certificate(leaf_der).map_err(|_| cert_err("malformed DER"))?;
     if parsed.is_ca() {
         return Err(cert_err("leaf certificate must not be a CA"));
     }
-    let (nb, na) = (
-        parsed.validity().not_before.timestamp(),
-        parsed.validity().not_after.timestamp(),
-    );
-    let (not_before_unix, not_after_unix) = (nb, na);
-    check_validity(not_before_unix, not_after_unix, now_unix)?;
+    check_ku(&parsed, false)?;
+    let v = parsed.validity();
+    let (nb, na) = (v.not_before.timestamp(), v.not_after.timestamp());
+    check_validity(nb, na, now_unix)?;
     for inter in &chain[1..] {
-        check_ca_cert(
-            inter,
-            now_unix,
-            "malformed intermediate DER",
-            "intermediate missing CA flag",
-        )?;
+        check_ca_cert(inter, now_unix, true)?;
     }
 
     let san_ext = parsed
         .subject_alternative_name()
         .map_err(|_| cert_err("invalid SAN extension"))?
         .ok_or_else(|| cert_err("missing SAN extension"))?;
-    let present_sans = collect_x509_sans(&san_ext.value.general_names)?;
+    let present = collect_x509_sans(&san_ext.value.general_names)?;
     let missing: Vec<_> = required
         .iter()
-        .filter(|a| !present_sans.contains(a))
+        .filter(|a| !present.contains(a))
         .map(LanAddress::canonical_label)
         .collect();
     if !missing.is_empty() {
@@ -685,29 +649,22 @@ pub fn validate_material(
     if mode == LanTlsMode::PerInstallCa && ca_cert_pem.is_none() {
         return Err(cert_err("per-install CA mode requires a CA certificate"));
     }
-    let (verifier, ca_fingerprint_sha256): (Arc<dyn ServerCertVerifier>, Option<String>) =
-        match ca_cert_pem {
-            Some(pem) => {
-                let der = parse_single_cert_pem(pem, "CA certificate")?;
-                check_ca_cert(&der, now_unix, "malformed CA DER", "CA flag missing")?;
-                let (mut roots, fp) = (RootCertStore::empty(), fingerprint_sha256(&der));
-                roots
-                    .add(der)
-                    .map_err(|e| cert_err(format!("invalid CA root: {e}")))?;
-                let v =
-                    WebPkiServerVerifier::builder_with_provider(Arc::new(roots), crypto_provider())
-                        .build()
-                        .map_err(|e| cert_err(format!("CA verifier setup failed: {e}")))?;
-                (v, Some(fp))
-            }
-            None => {
-                let v = PlatformVerifier::new(crypto_provider())
-                    .map_err(|e| cert_err(format!("platform verifier failed: {e}")))?;
-                (Arc::new(v), None)
-            }
-        };
-    let verify_now =
-        UnixTime::since_unix_epoch(Duration::from_secs(now_unix.max(0).cast_unsigned()));
+    let cp = crypto_provider();
+    let (verifier, ca_fp): (Arc<dyn ServerCertVerifier>, Option<String>) = match ca_cert_pem {
+        Some(pem) => {
+            let der = parse_single_cert_pem(pem, "CA certificate")?;
+            check_ca_cert(&der, now_unix, false)?;
+            let (mut roots, fp) = (RootCertStore::empty(), fingerprint_sha256(&der));
+            roots.add(der).map_err(ce("invalid CA root"))?;
+            let b = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), cp);
+            (b.build().map_err(ce("CA verifier setup failed"))?, Some(fp))
+        }
+        None => (
+            Arc::new(PlatformVerifier::new(cp).map_err(ce("platform verifier failed"))?),
+            None,
+        ),
+    };
+    let vnow = UnixTime::since_unix_epoch(Duration::from_secs(now_unix.max(0).cast_unsigned()));
     for addr in &required {
         let sname = match &addr.0 {
             LanAddressInner::Ip(ip) => ServerName::from(*ip),
@@ -715,33 +672,28 @@ pub fn validate_material(
                 .map_err(|e| LanTlsError::InvalidSan(e.to_string()))?,
         };
         verifier
-            .verify_server_cert(leaf_der, &chain[1..], &sname, &[], verify_now)
+            .verify_server_cert(leaf_der, &chain[1..], &sname, &[], vnow)
             .map_err(|e| cert_err(format!("trust verification failed for {addr}: {e}")))?;
     }
 
-    let certified_key = load_matched_certified_key(chain, &key_der, |m| {
-        cert_err(format!("unsupported key/cert: {m}"))
-    })?;
-    let allowed_dns_names = required
+    let ck = load_matched_certified_key(chain, &key_der, ce("unsupported key/cert"))?;
+    let dns: Vec<_> = required
         .iter()
         .filter_map(|a| a.as_dns().map(str::to_owned))
-        .collect::<Vec<_>>()
-        .into();
+        .collect();
+    let sans = present.iter().map(LanAddress::canonical_label).collect();
     Ok(ValidatedLanTls {
-        certified_key: Arc::new(certified_key),
+        certified_key: Arc::new(ck),
         info: LanTlsInfo {
             mode,
-            ca_fingerprint_sha256,
-            leaf_fingerprint_sha256,
-            sans: present_sans
-                .iter()
-                .map(LanAddress::canonical_label)
-                .collect(),
-            not_before_unix,
-            not_after_unix,
+            ca_fingerprint_sha256: ca_fp,
+            leaf_fingerprint_sha256: leaf_fp,
+            sans,
+            not_before_unix: nb,
+            not_after_unix: na,
             manual_trust_required: mode == LanTlsMode::PerInstallCa,
         },
-        allowed_dns_names,
+        allowed_dns_names: dns.into(),
     })
 }
 
@@ -853,17 +805,17 @@ impl AsyncWrite for LanTlsStream {
     }
 }
 
+fn bad_input(e: impl fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, e.to_string())
+}
+
 pub fn explicit_root_client_config(ca_pem: Option<&str>) -> io::Result<Arc<ClientConfig>> {
     let mut roots = RootCertStore::empty();
     if let Some(pem) = ca_pem {
-        let cert = parse_single_cert_pem(pem, "CA certificate")
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let cert = parse_single_cert_pem(pem, "CA certificate").map_err(bad_input)?;
         let now = unix_timestamp(SystemTime::now()).map_err(io::Error::other)?;
-        check_ca_cert(&cert, now, "malformed CA DER", "CA flag missing")
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        roots
-            .add(cert)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        check_ca_cert(&cert, now, false).map_err(bad_input)?;
+        roots.add(cert).map_err(bad_input)?;
     }
     let cfg = ClientConfig::builder_with_provider(crypto_provider())
         .with_safe_default_protocol_versions()
@@ -873,18 +825,14 @@ pub fn explicit_root_client_config(ca_pem: Option<&str>) -> io::Result<Arc<Clien
     Ok(Arc::new(cfg))
 }
 
-fn parse_server_name(server_name: &str) -> io::Result<ServerName<'static>> {
-    let bad = || io::Error::new(io::ErrorKind::InvalidInput, "bad server name");
-    if let Some(inner) = server_name
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-    {
+fn parse_server_name(s: &str) -> io::Result<ServerName<'static>> {
+    if let Some(inner) = s.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
         return inner
             .parse::<Ipv6Addr>()
             .map(|v6| ServerName::from(IpAddr::V6(v6)))
-            .map_err(|_| bad());
+            .map_err(|_| bad_input("bad server name"));
     }
-    ServerName::try_from(server_name.to_owned()).map_err(|_| bad())
+    ServerName::try_from(s.to_owned()).map_err(|_| bad_input("bad server name"))
 }
 
 pub async fn connect_tls_with_config(
@@ -892,14 +840,11 @@ pub async fn connect_tls_with_config(
     config: Arc<ClientConfig>,
     server_name: &str,
 ) -> io::Result<(tokio_rustls::client::TlsStream<TcpStream>, Option<String>)> {
-    let sn = parse_server_name(server_name)?;
-    let tls = TlsConnector::from(config).connect(sn, stream).await?;
-    let fp = tls
-        .get_ref()
-        .1
-        .peer_certificates()
-        .and_then(|c| c.first())
-        .map(|c| fingerprint_sha256(c));
+    let tls = TlsConnector::from(config)
+        .connect(parse_server_name(server_name)?, stream)
+        .await?;
+    let certs = tls.get_ref().1.peer_certificates();
+    let fp = certs.and_then(|c| c.first()).map(|c| fingerprint_sha256(c));
     Ok((tls, fp))
 }
 

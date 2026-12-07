@@ -83,11 +83,18 @@ enum LanAddressInner {
 pub struct LanAddress(LanAddressInner);
 
 fn valid_lan_dns_name(lower: &str) -> bool {
+    let last_is_num = lower.rsplit('.').next().is_some_and(|last| {
+        last.bytes().all(|b| b.is_ascii_digit())
+            || last
+                .strip_prefix("0x")
+                .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    });
     !lower.is_empty()
         && lower.len() <= 253
         && lower != "localhost"
         && !lower.ends_with(".localhost")
         && !lower.contains('*')
+        && !last_is_num
         && lower.parse::<IpAddr>().is_err()
         && DnsName::try_from(lower).is_ok()
         && lower.split('.').all(|l| {
@@ -105,15 +112,19 @@ impl LanAddress {
         if trimmed.is_empty() || trimmed.contains('@') || trimmed.chars().any(char::is_whitespace) {
             return Err(LanTlsError::InvalidSan(raw.to_owned()));
         }
-        let unbracketed = trimmed
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or(trimmed);
-        if let Ok(ip) = unbracketed.parse::<IpAddr>() {
-            let ip = ip.to_canonical();
-            return (!ip.is_unspecified() && !ip.is_multicast())
-                .then_some(Self(LanAddressInner::Ip(ip)))
-                .ok_or_else(|| LanTlsError::InvalidSan(raw.to_owned()));
+        let bracketed = trimmed.starts_with('[') && trimmed.ends_with(']');
+        let candidate = if bracketed {
+            &trimmed[1..trimmed.len() - 1]
+        } else {
+            trimmed
+        };
+        if let Ok(ip) = candidate.parse::<IpAddr>() {
+            let check = ip.to_canonical();
+            return ((!bracketed || ip.is_ipv6())
+                && !check.is_unspecified()
+                && !check.is_multicast())
+            .then_some(Self(LanAddressInner::Ip(ip)))
+            .ok_or_else(|| LanTlsError::InvalidSan(raw.to_owned()));
         }
         let dns = trimmed
             .strip_suffix('.')
@@ -590,7 +601,7 @@ fn dedupe_addresses(addresses: &[LanAddress]) -> Result<Vec<LanAddress>, LanTlsE
 }
 
 fn parse_x509_dns_san(raw: &str) -> Option<LanAddress> {
-    if raw.ends_with('.') || raw.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() {
+    if raw.ends_with('.') {
         return None;
     }
     let lower = raw.to_ascii_lowercase();
@@ -846,6 +857,9 @@ pub fn explicit_root_client_config(ca_pem: Option<&str>) -> io::Result<Arc<Clien
     let mut roots = RootCertStore::empty();
     if let Some(pem) = ca_pem {
         let cert = parse_single_cert_pem(pem, "CA certificate")
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let now = unix_timestamp(SystemTime::now()).map_err(io::Error::other)?;
+        check_ca_cert(&cert, now, "malformed CA DER", "CA flag missing")
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         roots
             .add(cert)

@@ -150,42 +150,23 @@ fn ticket_t_42_ca_and_leaf_generation_fingerprint_and_redaction() {
     let ca = generate_ca(now, DEFAULT_CA_VALIDITY_DAYS).unwrap();
     let cfg = addrs(&["127.0.0.1", "::1", "bench.local"]);
     let d = DEFAULT_LEAF_VALIDITY_DAYS;
-    let leaf = issue_leaf(&ca.cert_pem, ca.key_pem.expose(), &cfg, now, d).unwrap();
-    let v = ca_v(
-        &leaf.cert_pem,
-        leaf.key_pem.expose(),
-        Some(&ca.cert_pem),
-        &cfg,
-        now,
-    )
-    .unwrap();
+    let l = issue_leaf(&ca.cert_pem, ca.key_pem.expose(), &cfg, now, d).unwrap();
+    let (lc, lk) = (&l.cert_pem, l.key_pem.expose());
+    let v = ca_v(lc, lk, Some(&ca.cert_pem), &cfg, now).unwrap();
     let i = v.info();
     assert!((i.mode, i.manual_trust_required) == (LanTlsMode::PerInstallCa, true));
     assert!(i.ca_fingerprint_sha256.as_deref() == Some(ca.fingerprint_sha256.as_str()));
-    assert_eq!(i.leaf_fingerprint_sha256, leaf.fingerprint_sha256);
+    assert_eq!(i.leaf_fingerprint_sha256, l.fingerprint_sha256);
     assert_eq!(i.sans, ["127.0.0.1", "::1", "bench.local"]);
     assert_eq!(v.allowed_dns_names(), ["bench.local"]);
-    let line = leaf.key_pem.expose().lines().nth(1).unwrap();
-    let dbg = format!("{:?} {:?}", leaf.key_pem, v);
+    let line = lk.lines().nth(1).unwrap();
+    let dbg = format!("{:?} {:?}", l.key_pem, v);
     assert!(!dbg.contains("BEGIN PRIVATE KEY") && !dbg.contains(line));
-    let bad = [
-        "",
-        " ",
-        "localhost",
-        "a.localhost",
-        "*.local",
-        "0.0.0.0",
-        "::",
-        "224.0.0.1",
-    ];
-    for s in bad
-        .into_iter()
-        .chain(["u@1.2.3.4", "127.0.0.1.", "192.168.1.5."])
-    {
-        assert!(
-            matches!(LanAddress::parse(s), Err(LanTlsError::InvalidSan(_))),
-            "{s}"
-        );
+    let a = "| |localhost|a.localhost|*.local|0.0.0.0|::|224.0.0.1|127.1|u@1.2.3.4";
+    let b = "127.0.0.1.|192.168.1.5.|0x7f000001|2130706433|[127.0.0.1]";
+    let inv_san = |s| matches!(LanAddress::parse(s), Err(LanTlsError::InvalidSan(_)));
+    for s in a.split('|').chain(b.split('|')) {
+        assert!(inv_san(s), "{s}");
     }
     assert!(cfg[0].as_ip().is_some() && cfg[2].as_dns() == Some("bench.local"));
 }
@@ -230,20 +211,29 @@ fn ticket_t_42_validation_pem_bounds_and_chain_policy() {
     assert!(matches!(cv(na), Err(LanTlsError::CertificateExpired)));
 
     let (g, dk, dca) = (
-        format!("{c1}\ntrailing\n"),
+        format!("{c1}\ntrail"),
         format!("{k1}{k2}"),
         format!("{ca1p}{ca2p}"),
     );
     let end = "-----END CERTIFICATE-----";
     let sm = c1.replace(end, &format!("{end}\rtrailing\n{end}"));
-    let (bk, crk) = (k1.replace('\n', "\r"), format!("{k1}\r{k2}"));
-    let (cs, cas) = (c1.as_str(), ca1p.as_str());
-    for (c, k, ca) in [(&*g, k1, cas), (cs, &*dk, cas), (cs, k1, &*dca)] {
-        assert!(is_pem(&ca_v(c, k, Some(ca), &base, now)));
+    let (bk, crk, cs, cas) = (
+        k1.replace('\n', "\r"),
+        format!("{k1}\r{k2}"),
+        &**c1,
+        &**ca1p,
+    );
+    let chk = |c, k, ca| assert!(is_pem(&ca_v(c, k, Some(ca), &base, now)));
+    for t in [
+        (&*g, k1, cas),
+        (cs, &*dk, cas),
+        (cs, k1, &*dca),
+        (&*sm, k1, cas),
+    ] {
+        chk(t.0, t.1, t.2);
     }
-    for (c, k, ca) in [(&*sm, k1, cas), (cs, &*bk, cas), (cs, &*crk, cas)] {
-        assert!(is_pem(&ca_v(c, k, Some(ca), &base, now)));
-    }
+    chk(cs, &bk, cas);
+    chk(cs, &crk, cas);
     let crlf = |s: &str| s.replace('\n', "\r\n");
     assert!(ca_v(&crlf(c1), &crlf(k1), Some(&crlf(ca1p)), &base, now).is_ok());
     assert!(is_mismatch(&ca_v(c1, k2, Some(ca1p), &base, now)));
@@ -268,18 +258,27 @@ fn ticket_t_42_validation_pem_bounds_and_chain_policy() {
     let (ip1, bl) = (addrs(&["127.0.0.1"]), addrs(&["bench.local"]));
     let (nkp, nk_iss, npem) = sign_ca(None, bad_ku);
     assert!(is_bad_cert(&issue_leaf(&nkp, &npem, &ip1, now, 30)));
+    assert!(explicit_root_client_config(Some(&nkp)).is_err());
+    assert!(explicit_root_client_config(Some(c1)).is_err());
     let (nkl_p, nkl_k) = sign_leaf(&nk_iss, Eku::ServerAuth, vec![ip_san()], None);
     assert!(is_bad_cert(&ca_v(&nkl_p, &nkl_k, Some(&nkp), &ip1, now)));
     let (nip, ni_iss, _) = sign_ca(Some(&r_iss), bad_ku);
     let (nil_p, nil_k) = sign_leaf(&ni_iss, Eku::ServerAuth, vec![ip_san()], None);
     let bad_ch = format!("{nil_p}{nip}");
     assert!(is_bad_cert(&byo_v(&bad_ch, &nil_k, Some(&rp), &ip1, now)));
+    let m6 = addrs(&["[::ffff:192.168.1.5]"]);
+    assert!(m6[0].as_ip().is_some_and(|ip| ip.is_ipv6()));
+    let ml = issue_leaf(ca1p, ca1k, &m6, now, 30).unwrap();
+    let (mlc, mlk, m4) = (&ml.cert_pem, ml.key_pem.expose(), addrs(&["192.168.1.5"]));
+    assert!(ca_v(mlc, mlk, Some(ca1p), &m6, now).is_ok());
+    assert!(is_bad_san(&ca_v(mlc, mlk, Some(ca1p), &m4, now)));
     let (cp, ck) = sign_leaf(&r_iss, Eku::ClientAuth, vec![ip_san()], None);
     assert!(is_bad_cert(&ca_v(&cp, &ck, Some(&rp), &ip1, now)));
     let ip6 = SanType::IpAddress("::ffff:127.0.0.1".parse().unwrap());
     let ip4d = SanType::DnsName("127.0.0.1".try_into().unwrap());
     let (mp, mk) = sign_leaf(&r_iss, Eku::ServerAuth, vec![ip6, ip4d], None);
     assert!(is_bad_san(&ca_v(&mp, &mk, Some(&rp), &ip1, now)));
+    assert!(ca_v(&mp, &mk, Some(&rp), &addrs(&["[::ffff:127.0.0.1]"]), now).is_ok());
     let mut td = vec![0x30, 14, 0x82, 12];
     td.extend_from_slice(b"bench.local.");
     let (tp, tk) = sign_leaf(&r_iss, Eku::ServerAuth, vec![], Some(td));
@@ -404,6 +403,9 @@ fn ticket_t_42_https_inbound_guard_matrix() {
         ("POST", "bench.local.", Some("https://bench.local")),
         ("POST", iph, Some("https://[::ffff:192.168.1.5]:8443")),
         ("POST", m6h, Some("https://192.168.1.5:8443")),
+        ("POST", "[192.168.1.5]", Some("https://192.168.1.5")),
+        ("POST", "192.168.1.5", Some("https://[192.168.1.5]")),
+        ("GET", "[127.0.0.1]", None),
         ("POST", iph, Some("http://192.168.1.5:8443")),
         ("GET", "evil.local:8443", None),
         ("POST", bh, None),
@@ -412,18 +414,18 @@ fn ticket_t_42_https_inbound_guard_matrix() {
     }
     let lh = req("GET", "/a", "localhost:8443", None);
     assert!(https_origin(&lh, &["localhost".into()]).is_err());
-    let mut ws = req("GET", "/ws/printers", bh, None);
-    ws.headers_mut()
-        .insert("upgrade", "websocket".parse().unwrap());
-    assert!(https_origin(&ws, &bl).is_err());
+    let with_hdr = |m, o, k: &'static str, v: &str| {
+        let mut r = req(m, "/a", bh, o);
+        r.headers_mut().insert(k, v.parse().unwrap());
+        assert!(https_origin(&r, &bl).is_err(), "{k}");
+    };
+    with_hdr("GET", None, "upgrade", "websocket");
     for (h, v) in [
         ("forwarded", "for=192.0.2.1"),
         ("x-forwarded-host", iph),
         ("sec-fetch-site", "cross-site"),
     ] {
-        let mut r = req("POST", "/a", bh, Some("https://bench.local:8443"));
-        r.headers_mut().insert(h, v.parse().unwrap());
-        assert!(https_origin(&r, &bl).is_err(), "{h}");
+        with_hdr("POST", Some("https://bench.local:8443"), h, v);
     }
     let mcp = https_authority(&req("POST", "/mcp", bh, None), &bl);
     assert_eq!(mcp.unwrap().0, "https://bench.local:8443");

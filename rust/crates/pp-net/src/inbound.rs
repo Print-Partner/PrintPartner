@@ -60,7 +60,14 @@ fn parsed_host_tuple(
 ) -> Result<(String, u16)> {
     ensure!(!raw.contains('@'), "Invalid Host");
     let raw_host = auth.host();
-    if let Ok(ip) = raw_host.trim_matches(['[', ']']).parse::<IpAddr>() {
+    let bracketed = raw_host.starts_with('[') && raw_host.ends_with(']');
+    let ip_text = if bracketed {
+        &raw_host[1..raw_host.len() - 1]
+    } else {
+        raw_host
+    };
+    if let Ok(ip) = ip_text.parse::<IpAddr>() {
+        ensure!(bracketed == ip.is_ipv6(), "Invalid Host");
         let check = ip.to_canonical();
         ensure!(
             !check.is_unspecified() && !check.is_multicast(),

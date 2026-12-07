@@ -32,8 +32,9 @@ mod lan;
 mod lan_self_test;
 pub use assets::{AssetSnapshot, MAX_REPLACEMENT_DOCUMENT_BYTES, REPLACEMENT_DOCUMENT};
 pub use lan::{
-    DEFAULT_LAN_PORT, LAN_FALLBACK_SCAN_COUNT, LanAuthCheckError, LanAuthReady, LanError, LanHttps,
-    LanListenerConfig, LanListenerControl, LanListenerStatus, LanRequest, bind_lan_using,
+    DEFAULT_LAN_PORT, DEFAULT_MAX_PENDING_TLS_HANDSHAKES, LAN_FALLBACK_SCAN_COUNT,
+    LanAuthCheckError, LanAuthReady, LanError, LanHttps, LanListenerConfig, LanListenerControl,
+    LanListenerStatus, LanRequest, bind_lan_using,
 };
 pub use lan_self_test::{
     FirewallGuidance, LAN_SELF_TEST_TIMEOUT, LanProbeFuture, LanSelfTestFailure,
@@ -561,6 +562,14 @@ impl Gateway {
     /// higher one is refused.
     pub fn set_max_ws_per_ip(&self, cap: usize) -> Result<()> {
         self.state.ws.set_cap(cap)
+    }
+    #[cfg(test)]
+    pub(crate) fn set_max_pending_tls_handshakes(&self, cap: usize) {
+        self.state.lan.set_max_pending_tls_handshakes(cap);
+    }
+    #[cfg(test)]
+    pub(crate) fn last_tls_handshake_available_permits(&self) -> Option<usize> {
+        self.state.lan.last_tls_handshake_available_permits()
     }
     pub fn monitoring_control(&self) -> MonitoringControl {
         MonitoringControl(self.state.clone())

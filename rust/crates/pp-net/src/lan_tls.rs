@@ -268,12 +268,21 @@ fn encode_pem_zeroizing(label: &str, der: &[u8]) -> Zeroizing<String> {
     out
 }
 
-fn pack_generated(cert_der: &[u8], key: &KeyPair) -> GeneratedCert {
-    GeneratedCert {
-        cert_pem: (*encode_pem_zeroizing("CERTIFICATE", cert_der)).clone(),
-        key_pem: PrivateKeyPem(encode_pem_zeroizing("PRIVATE KEY", key.serialized_der())),
-        fingerprint_sha256: fingerprint_sha256(cert_der),
+fn pack_generated(
+    cert_der: &[u8],
+    key: &KeyPair,
+    on_err: impl FnOnce(&'static str) -> LanTlsError,
+) -> Result<GeneratedCert, LanTlsError> {
+    let cert_pem = (*encode_pem_zeroizing("CERTIFICATE", cert_der)).clone();
+    let key_pem = encode_pem_zeroizing("PRIVATE KEY", key.serialized_der());
+    if cert_pem.len() > MAX_PEM_BYTES || key_pem.len() > MAX_PEM_BYTES {
+        return Err(on_err("generated PEM exceeds 64 KiB limit"));
     }
+    Ok(GeneratedCert {
+        cert_pem,
+        key_pem: PrivateKeyPem(key_pem),
+        fingerprint_sha256: fingerprint_sha256(cert_der),
+    })
 }
 
 fn b64_val(b: u8) -> Option<u8> {
@@ -554,7 +563,7 @@ pub fn generate_ca(now: SystemTime, validity_days: u32) -> Result<GeneratedCert,
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     let cert = params.self_signed(&*key).map_err(ca_err)?;
-    Ok(pack_generated(cert.der(), &key))
+    pack_generated(cert.der(), &key, ca_err)
 }
 
 pub fn issue_leaf(
@@ -565,6 +574,14 @@ pub fn issue_leaf(
     validity_days: u32,
 ) -> Result<GeneratedCert, LanTlsError> {
     let deduped = dedupe_addresses(addresses)?;
+    if deduped
+        .iter()
+        .map(|a| a.canonical_label().len() + 2)
+        .sum::<usize>()
+        > MAX_PEM_BYTES
+    {
+        return Err(leaf_err("SAN list exceeds 64 KiB PEM limit"));
+    }
     let (now_unix, req_nb, req_na) = validity_window(now, validity_days).map_err(leaf_err)?;
     let ca_cert = parse_single_cert_pem(ca_cert_pem, "CA certificate")?;
     let ca_key_der = parse_single_private_key_pem(ca_key_pem)?;
@@ -592,7 +609,7 @@ pub fn issue_leaf(
     };
     params.subject_alt_names = deduped.iter().map(to_san).collect::<Result<_, _>>()?;
     let leaf = params.signed_by(&*key, &issuer).map_err(leaf_err)?;
-    Ok(pack_generated(leaf.der(), &key))
+    pack_generated(leaf.der(), &key, leaf_err)
 }
 
 fn dedupe_addresses(addrs: &[LanAddress]) -> Result<Vec<LanAddress>, LanTlsError> {

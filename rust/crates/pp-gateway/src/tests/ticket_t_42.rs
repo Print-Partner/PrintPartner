@@ -12,8 +12,9 @@ use hyper::{HeaderMap, Method, body::Bytes};
 use hyper_util::rt::TokioIo;
 use pp_net::lan_tls::{
     DEFAULT_CA_VALIDITY_DAYS as CA_D, DEFAULT_LEAF_VALIDITY_DAYS as LEAF_D, GeneratedCert,
-    LanAddress, LanTlsHandle, LanTlsMode, connect_tls_explicit_root, connect_tls_with_config,
-    generate_ca, issue_leaf, platform_root_client_config, validate_material,
+    LanAddress, LanTlsHandle, LanTlsMode, connect_tls_explicit_root, connect_tls_platform_root,
+    connect_tls_with_config, generate_ca, issue_leaf, platform_root_client_config,
+    validate_material,
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, future::Future, io, net::*, pin::Pin, time::*};
@@ -185,9 +186,28 @@ async fn plat_fp(addr: SocketAddr, ca: &str, sni: &str) -> String {
 }
 
 #[tokio::test]
+async fn platform_root_child() {
+    let Ok(addr_str) = std::env::var("PP_T42_PLATFORM_ADDR") else {
+        return;
+    };
+    let addr: SocketAddr = addr_str.parse().unwrap();
+    let want_fp = std::env::var("PP_T42_PLATFORM_FP").unwrap();
+    let (_, fp) = connect_tls_platform_root(TcpStream::connect(addr).await.unwrap(), "bench.local")
+        .await
+        .unwrap();
+    assert_eq!(fp.as_deref(), Some(want_fp.as_str()));
+    assert!(
+        connect_tls_platform_root(TcpStream::connect(addr).await.unwrap(), "wrong.local")
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn ticket_t_42_https_enable_runtime_csp_and_guards() {
     let block = Arc::new(Notify::new());
     let mut gw = start_gw(Arc::clone(&block)).await;
+    gw.set_max_pending_tls_handshakes(2);
     let lan = gw.lan_control();
     let (ca, tls) = issue_tls(&["127.0.0.1", "bench.local"]);
     let res = lan.enable_https(cfg(LOOPBACK), tls.clone()).await;
@@ -203,7 +223,7 @@ async fn ticket_t_42_https_enable_runtime_csp_and_guards() {
     );
     let r1 = lan.enable(cfg(LOOPBACK)).await;
     assert!(matches!(r1, Err(LanError::Reconfigure { current }) if current == on));
-    let (_ca2, other) = issue_tls(&["127.0.0.1"]);
+    let (other_ca, other) = issue_tls(&["127.0.0.1"]);
     let r2 = lan.enable_https(cfg(LOOPBACK), other).await;
     assert!(matches!(r2, Err(LanError::Reconfigure { current }) if current == on));
 
@@ -220,6 +240,38 @@ async fn ticket_t_42_https_enable_runtime_csp_and_guards() {
         plat_fp(addr, &ca.cert_pem, "127.0.0.1").await,
         tls.info().leaf_fingerprint_sha256
     );
+    assert!(
+        connect_tls_platform_root(TcpStream::connect(addr).await.unwrap(), "127.0.0.1")
+            .await
+            .is_err()
+    );
+    for (bad_ca, sni) in [
+        (Some(ca.cert_pem.as_str()), "wrong.local"),
+        (Some(other_ca.cert_pem.as_str()), "127.0.0.1"),
+    ] {
+        let bad_cfg = platform_root_client_config(bad_ca).unwrap();
+        assert!(
+            connect_tls_with_config(TcpStream::connect(addr).await.unwrap(), bad_cfg, sni)
+                .await
+                .is_err()
+        );
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut ca_file = tempfile::NamedTempFile::new().unwrap();
+        io::Write::write_all(&mut ca_file, ca.cert_pem.as_bytes()).unwrap();
+        io::Write::flush(&mut ca_file).unwrap();
+        let status = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "ticket_t_42::platform_root_child", "--nocapture"])
+            .env("SSL_CERT_FILE", ca_file.path())
+            .env_remove("SSL_CERT_DIR")
+            .env("PP_T42_PLATFORM_ADDR", addr.to_string())
+            .env("PP_T42_PLATFORM_FP", tls.info().leaf_fingerprint_sha256)
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+    }
 
     for (sni, h, canon) in [
         ("127.0.0.1", ip_h.as_str(), ip_h.as_str()),
@@ -274,20 +326,41 @@ async fn ticket_t_42_https_enable_runtime_csp_and_guards() {
     );
 
     let (started, mut buf) = (Instant::now(), [0u8; 8]);
-    let mut stalled_to = TcpStream::connect(addr).await.unwrap();
-    assert_eq!(t.ip("/health", None).await.0, StatusCode::OK);
-    assert!(tmo(3000, stalled_to.read(&mut buf)).await.is_err());
+    let mut stalled_a = TcpStream::connect(addr).await.unwrap();
+    let mut stalled_b = TcpStream::connect(addr).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(gw.last_tls_handshake_available_permits(), Some(0));
+    let mut overflow = TcpStream::connect(addr).await.unwrap();
+    assert!(eof(tmo(500, overflow.read(&mut buf)).await));
+    lb_ws.write_all(&[0x89, 0x80, 0, 0, 0, 0]).await.unwrap();
+    let mut pong = [0u8; 2];
+    tmo(1000, lb_ws.read_exact(&mut pong))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pong, [0x8a, 0x00]);
+    assert!(tmo(3000, stalled_a.read(&mut buf)).await.is_err());
     assert!(
-        eof(tmo(4000, stalled_to.read(&mut buf)).await)
+        eof(tmo(4000, stalled_a.read(&mut buf)).await)
+            && eof(tmo(1000, stalled_b.read(&mut buf)).await)
             && started.elapsed() >= Duration::from_secs(4)
     );
-    let mut stalled_cancel = TcpStream::connect(addr).await.unwrap();
+    assert_eq!(gw.last_tls_handshake_available_permits(), Some(2));
+    assert_eq!(t.ip("/health", None).await.0, StatusCode::OK);
+
+    let mut cancel_a = TcpStream::connect(addr).await.unwrap();
+    let mut cancel_b = TcpStream::connect(addr).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(gw.last_tls_handshake_available_permits(), Some(0));
+    let mut overflow2 = TcpStream::connect(addr).await.unwrap();
+    assert!(eof(tmo(500, overflow2.read(&mut buf)).await));
     tmo(500, lan.disable()).await.expect("fast").unwrap();
     assert!(
-        eof(tmo(1000, stalled_cancel.read(&mut buf)).await)
+        eof(tmo(1000, cancel_a.read(&mut buf)).await)
+            && eof(tmo(1000, cancel_b.read(&mut buf)).await)
             && eof(tmo(1000, lan_ws.read(&mut buf)).await)
     );
+    assert_eq!(gw.last_tls_handshake_available_permits(), Some(2));
     assert_eq!(
         (lan.status(), lan.tls_info()),
         (LanListenerStatus::OFF, None)
@@ -303,13 +376,6 @@ async fn ticket_t_42_https_enable_runtime_csp_and_guards() {
         rt.get("lan").is_none() && rt["gateway"]["active_upgrades"] == 1,
         "{rt}"
     );
-    lb_ws.write_all(&[0x89, 0x80, 0, 0, 0, 0]).await.unwrap();
-    let mut pong = [0u8; 2];
-    tmo(1000, lb_ws.read_exact(&mut pong))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(pong, [0x8a, 0x00]);
     block.notify_one();
     drop(lb_ws);
     gw.stop().await.unwrap();

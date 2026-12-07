@@ -23,6 +23,8 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 /// The port the LAN listener asks for first.
 pub const DEFAULT_LAN_PORT: u16 = 8080;
+/// Maximum simultaneous unauthenticated TLS handshakes on the LAN listener.
+pub const DEFAULT_MAX_PENDING_TLS_HANDSHAKES: usize = 32;
 /// How many ports after the preferred one are tried before the OS picks one.
 pub const LAN_FALLBACK_SCAN_COUNT: u16 = 10;
 const JOIN_BOUND: Duration = Duration::from_secs(1);
@@ -223,6 +225,9 @@ pub(super) struct LanManager {
     running: tokio::sync::Mutex<Option<RunningLan>>,
     snapshot: std::sync::Mutex<LanSnapshot>,
     closed: std::sync::atomic::AtomicBool,
+    max_pending_tls: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    last_tls_permits: std::sync::Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// `None` refuses every enable: the listener fails closed.
     auth: std::sync::Mutex<Option<Arc<dyn LanAuthReady>>>,
 }
@@ -236,8 +241,27 @@ impl LanManager {
                 tls: None,
             }),
             closed: std::sync::atomic::AtomicBool::new(false),
+            max_pending_tls: std::sync::atomic::AtomicUsize::new(
+                DEFAULT_MAX_PENDING_TLS_HANDSHAKES,
+            ),
+            #[cfg(test)]
+            last_tls_permits: std::sync::Mutex::new(None),
             auth: std::sync::Mutex::new(None),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_max_pending_tls_handshakes(&self, cap: usize) {
+        self.max_pending_tls.store(cap.max(1), Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_tls_handshake_available_permits(&self) -> Option<usize> {
+        self.last_tls_permits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|sem| sem.available_permits())
     }
 
     pub(super) fn set_auth_ready(&self, gate: Arc<dyn LanAuthReady>) {
@@ -350,6 +374,17 @@ async fn enable(
     let address = listener.local_addr().map_err(LanError::Bind)?;
     let stop = CancellationToken::new();
     let connections = TaskTracker::new();
+    let pending_tls = https.then(|| {
+        let cap = manager.max_pending_tls.load(Ordering::Relaxed).max(1);
+        Arc::new(tokio::sync::Semaphore::new(cap))
+    });
+    #[cfg(test)]
+    {
+        *manager
+            .last_tls_permits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = pending_tls.clone();
+    }
     let accept_task = {
         let (stop, connections, state, tls) = (
             stop.clone(),
@@ -357,7 +392,7 @@ async fn enable(
             Arc::downgrade(&state),
             tls.clone(),
         );
-        tokio::spawn(accept(listener, state, stop, connections, tls))
+        tokio::spawn(accept(listener, state, stop, connections, tls, pending_tls))
     };
     let status = LanListenerStatus::bound(config, address, https);
     *running = Some(RunningLan {
@@ -378,6 +413,7 @@ async fn accept(
     stop: CancellationToken,
     connections: TaskTracker,
     tls: Option<LanTlsHandle>,
+    pending_tls: Option<Arc<tokio::sync::Semaphore>>,
 ) -> anyhow::Result<()> {
     loop {
         let (stream, peer) = tokio::select! {
@@ -386,16 +422,23 @@ async fn accept(
             next = axum::serve::Listener::accept(&mut listener) => next,
         };
         let Some(state) = state.upgrade() else { break };
-        if let Some(handle) = tls.as_ref() {
+        if let (Some(handle), Some(pending)) = (tls.as_ref(), pending_tls.as_ref()) {
+            let Ok(permit) = Arc::clone(pending).try_acquire_owned() else {
+                drop(stream);
+                continue;
+            };
             let acceptor = handle.acceptor();
             let dns = acceptor.allowed_dns_names();
             let stop_conn = stop.clone();
             let conns = connections.clone();
             connections.spawn(async move {
-                let accepted = tokio::select! {
-                    biased;
-                    _ = stop_conn.cancelled() => return,
-                    res = tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)) => res,
+                let accepted = {
+                    let _permit = permit;
+                    tokio::select! {
+                        biased;
+                        _ = stop_conn.cancelled() => return,
+                        res = tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)) => res,
+                    }
                 };
                 let Ok(Ok(tls_stream)) = accepted else {
                     return;

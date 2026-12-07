@@ -521,4 +521,13 @@ fn ticket_t_42_pem_size_bound_and_canonicalization() {
         )
         .is_ok()
     );
+
+    let seg = "a".repeat(60);
+    let oversized_sans: Vec<_> = (0..260)
+        .map(|i| LanAddress::parse(&format!("h{i:04}.{seg}.{seg}.{seg}.local")).unwrap())
+        .collect();
+    assert!(matches!(
+        issue_leaf(&ca.cert_pem, ca.key_pem.expose(), &oversized_sans, now, 90),
+        Err(LanTlsError::LeafGeneration(_))
+    ));
 }

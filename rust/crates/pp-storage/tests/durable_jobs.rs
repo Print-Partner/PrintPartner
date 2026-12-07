@@ -17,7 +17,7 @@ use std::{
 };
 
 const CURRENT_SCHEMA: u64 = if cfg!(feature = "desktop_rebuild") {
-    56
+    57
 } else {
     35
 };

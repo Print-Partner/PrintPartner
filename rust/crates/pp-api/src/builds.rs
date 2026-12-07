@@ -9,7 +9,7 @@ pub mod recipe;
 pub mod stack_preset;
 mod variants;
 
-pub use header::DuplicateBuildRequest;
+pub use header::{DuplicateBuildRequest, PromoteBuildRequest, PromoteBuildResponse};
 pub use http::{BuildHttpConfig, build_router};
 pub use kit_import::kit_import_router;
 pub use recipe::recipe_router;

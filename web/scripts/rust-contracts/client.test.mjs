@@ -140,6 +140,8 @@ const optionalMembers = {
   CreateIntegrationRequest: new Set(["enabled", "username", "api_key", "password"]),
   // Build create needs only a name; a base Source is optional.
   CreateBuildRequest: new Set(["base_project_id"]),
+  // Build promote takes optional order_number and expected_parent_version.
+  PromoteBuildRequest: new Set(["order_number", "expected_parent_version"]),
   // Source create needs only a name; the core stores defaults for the rest (GRE-1490).
   CreateSourceRequest: new Set(["url", "branch", "tag", "source_kind", "role", "metadata"]),
   UpdateIntegrationRequest: new Set(["expected_revision", "name", "base_url", "enabled", "username", "api_key", "password"]),

@@ -42,10 +42,21 @@ pub fn holders(
     order: &str,
     except: i64,
 ) -> Result<Vec<OrderHolder>> {
+    holders_except(tx, tenant, order, &[except])
+}
+
+/// Every unarchived Build of `tenant` not in `except` whose order number
+/// normalizes to `order`, by id.
+pub fn holders_except(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    order: &str,
+    except: &[i64],
+) -> Result<Vec<OrderHolder>> {
     let mut statement = tx.prepare(
-        "SELECT id,name,order_number FROM build_profiles WHERE tenant_id=?1 AND id<>?2 AND archived_at IS NULL AND order_number IS NOT NULL ORDER BY id",
+        "SELECT id,name,order_number FROM build_profiles WHERE tenant_id=?1 AND archived_at IS NULL AND order_number IS NOT NULL ORDER BY id",
     )?;
-    let rows = statement.query_map(params![tenant, except], |row| {
+    let rows = statement.query_map(params![tenant], |row| {
         Ok(OrderHolder {
             profile_id: row.get(0)?,
             name: row.get(1)?,
@@ -55,7 +66,9 @@ pub fn holders(
     let mut found = Vec::new();
     for holder in rows {
         let holder = holder?;
-        if normalize(&holder.order_number).as_deref() == Some(order) {
+        if !except.contains(&holder.profile_id)
+            && normalize(&holder.order_number).as_deref() == Some(order)
+        {
             found.push(holder);
         }
     }
@@ -149,5 +162,16 @@ mod tests {
         assert_eq!(claim(6, None, None), Ok(()));
         // An existing duplicate keeps its order, in any spelling.
         assert_eq!(claim(1, Some("PO-7"), Some("po-7")), Ok(()));
+
+        // Excluding both parent and child ignores their own order while catching a third holder.
+        let both = |except: &[i64]| {
+            holders_except(&tx, "default", "po-7", except)
+                .unwrap()
+                .into_iter()
+                .map(|holder| holder.profile_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(both(&[1, 6]), [2]);
+        assert!(both(&[1, 2]).is_empty());
     }
 }

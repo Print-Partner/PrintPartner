@@ -218,6 +218,27 @@ fn outcome(client: &SourceCatalogClient, request: Request) -> Value {
     }
 }
 
+fn assert_snapshot_eq(mut actual: Value, mut expected: Value, context: &str) {
+    let normalize_schema_version = |snapshot: &mut Value| -> Option<String> {
+        let mut found = None;
+        for row in snapshot["settings"].as_array_mut().unwrap() {
+            if row["tenant_id"] == "default" && row["key"] == "schema_version" {
+                found = row["value"].as_str().map(str::to_owned);
+                row["value"] = json!("@RUST_SCHEMA@");
+            }
+        }
+        found
+    };
+    let actual_version = normalize_schema_version(&mut actual);
+    assert_eq!(
+        actual_version.as_deref(),
+        Some(pp_storage::versions::RUST_SCHEMA.to_string().as_str()),
+        "{context}: Rust schema_version row"
+    );
+    normalize_schema_version(&mut expected);
+    assert_eq!(actual, expected, "{context}");
+}
+
 #[test]
 fn node_catalog_metadata_mutations_match_public_client_and_reopen() {
     let transcript: Transcript = serde_json::from_str(include_str!(
@@ -232,10 +253,10 @@ fn node_catalog_metadata_mutations_match_public_client_and_reopen() {
     let fixture = Fixture::new();
     let mut owner = fixture.open();
     fixture.seed(&transcript.seed_sql);
-    assert_eq!(
+    assert_snapshot_eq(
         fixture.snapshot(),
         transcript.initial,
-        "initial persistent rows"
+        "initial persistent rows",
     );
     for step in transcript.steps {
         if step.reopen {
@@ -262,11 +283,10 @@ fn node_catalog_metadata_mutations_match_public_client_and_reopen() {
             "{}: complete command outcome",
             step.name
         );
-        assert_eq!(
+        assert_snapshot_eq(
             fixture.snapshot(),
             step.snapshot,
-            "{}: complete persistent rows",
-            step.name
+            &format!("{}: complete persistent rows", step.name),
         );
     }
     owner.shutdown().unwrap();
@@ -404,10 +424,10 @@ fn catalog_metadata_stale_fixture_matches_node() {
     let fixture = Fixture::new();
     let mut owner = fixture.open();
     fixture.seed(&transcript.seed_sql);
-    assert_eq!(
+    assert_snapshot_eq(
         fixture.snapshot(),
         transcript.initial,
-        "initial persistent rows"
+        "initial persistent rows",
     );
     for step in transcript.steps {
         if step.reopen {
@@ -430,11 +450,10 @@ fn catalog_metadata_stale_fixture_matches_node() {
             "{}: complete command outcome",
             step.name
         );
-        assert_eq!(
+        assert_snapshot_eq(
             fixture.snapshot(),
             step.snapshot,
-            "{}: complete persistent rows",
-            step.name
+            &format!("{}: complete persistent rows", step.name),
         );
     }
     owner.shutdown().unwrap();

@@ -87,6 +87,7 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
         "probePrinter",
         || json!({"kind": "unsupported", "address": "http://fixture.invalid"}),
     ),
+    ("promoteBuild", || json!({})),
     (
         "reconcileDraft",
         || json!({"expected_snapshot_digest": "0".repeat(64), "decisions": []}),

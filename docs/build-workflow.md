@@ -236,7 +236,14 @@ before arranging Plates. Role filament defaults remain available when recompute
 finds new Parts.
 The parent's immutable IDs, Accepted history and open drafts stay unchanged.
 An experiment can Accept its choices, but preview and Accept refuse an order
-number with `experiment_order_requires_promotion` until promotion is implemented.
+number with `experiment_order_requires_promotion` until it is promoted.
+
+`POST /api/v2/plans/{id}/promote` (generated client key `promoteBuild`, also mounted at `/plans/{id}/promote`; `/api/v1` refuses it with `409 Conflict`) promotes an experiment and retires its parent in one `BEGIN IMMEDIATE` transaction (ORD-03, GRE-1389):
+
+- Request body: `{}` (or empty body) or `{"order_number": "...", "expected_parent_version": n}` (both fields optional; `expected_parent_version` checks the parent's `accepted_plan_version`).
+- Clears `order_number` on the parent and sets `archived_at` on the parent, preserving the parent row and its `build_experiments` lineage link.
+- Assigns the parent's order number (or the validated replacement `order_number`, checked for uniqueness across unarchived Builds other than the parent and child) to the experiment, and stamps `build_experiments.promoted_at` (Schema 57). Order-free parents promote cleanly with `order_number: null`.
+- Answers `200 OK` with `{profile, parent}` (`ProfileSummary` for both the promoted experiment and retired parent). Unblocks Accept and preview order publication on the promoted experiment while unpromoted siblings stay blocked (`experiment_order_requires_promotion`) and fail promotion once the parent is archived (`parent_already_archived`).
 
 The generated client calls this route `duplicateBuild` (GRE-1258). The
 replacement UI's Accept gate offers it beside a held order: under **Duplicate
@@ -263,7 +270,7 @@ remove the parent. Delete also removes the Build's kit manifest and other
 per-Build settings. Archive keeps its existing rules and does not affect ancestry.
 This follows the coordinator call on GRE-1284 (2026-11-10).
 
-Promotion and its injected-failure rollback verification are tracked in
+Promotion and its injected-failure rollback verification are implemented in
 [GRE-1389](https://linear.app/greetz/issue/GRE-1389/promote-an-experiment-and-retire-its-parent-atomically),
-which carries ORD-03 verbatim. It must transfer authority and retire the parent
-in one transaction, keeping the parent row and ancestry link.
+which carries ORD-03 verbatim: it transfers order authority and retires the parent
+in one transaction, keeping the parent row and `build_experiments` ancestry link.

@@ -472,6 +472,7 @@ fn schema_51_keeps_a_schema_50_database_and_a_failed_step_leaves_it_there() {
          DROP TABLE notification_webhooks;
          DROP TABLE plan_revision_spoolman_colors;
          DROP TABLE pending_actions;
+         ALTER TABLE build_experiments DROP COLUMN promoted_at;
          UPDATE app_settings SET value='50' WHERE tenant_id='default' AND key='schema_version';
          CREATE TRIGGER reject_schema51 BEFORE UPDATE OF value ON app_settings
          WHEN NEW.tenant_id = 'default' AND NEW.key = 'schema_version' AND NEW.value = '51'
@@ -494,8 +495,8 @@ fn schema_51_keeps_a_schema_50_database_and_a_failed_step_leaves_it_there() {
 
     sql(path, "DROP TRIGGER reject_schema51");
     let (owner, ready) = WriterOwner::open(path, Limits::default()).unwrap();
-    assert_eq!((ready.version, ready.previous_version), (56, 50));
-    assert_eq!(version(&database), "56");
+    assert_eq!((ready.version, ready.previous_version), (57, 50));
+    assert_eq!(version(&database), "57");
     assert_eq!(users(path), kept);
     let queue = Queue::with(&owner, session);
     queue.stage("a", &[]).unwrap();

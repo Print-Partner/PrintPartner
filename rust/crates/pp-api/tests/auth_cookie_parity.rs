@@ -8,8 +8,7 @@ use pp_storage::{
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{net::SocketAddr, path::PathBuf, time::Duration};
-use tokio::process::Command;
+use std::{net::SocketAddr, time::Duration};
 
 #[path = "../../pp-storage/tests/common/scratch.rs"]
 mod scratch;
@@ -407,33 +406,6 @@ async fn observe(case: &Case, account: &Account) -> NodeCookie {
     };
     server.stop().await;
     actual
-}
-
-#[tokio::test]
-async fn node_cookie_fixture_is_current() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let node = std::env::var_os("PP_SCHEMA_PARITY_NODE")
-        .or_else(|| std::env::var_os("PP_TEST_NODE"))
-        .unwrap_or_else(|| "node".into());
-    let generator = root.join("fixtures/parity/auth-cookie/generate.mjs");
-    let output = Command::new(&node)
-        .arg(&generator)
-        .arg("--check")
-        .current_dir(&root)
-        .output()
-        .await
-        .unwrap_or_else(|error| {
-            panic!(
-                "Cannot run {node:?} {generator:?} --check: {error}. Install Node 22 and web dependencies. Set PP_SCHEMA_PARITY_NODE or PP_TEST_NODE to select Node."
-            )
-        });
-    assert!(
-        output.status.success(),
-        "Auth cookie fixture freshness check failed with {}. Install Node 22 and web dependencies. If node.json is out of date, regenerate it with {node:?} {generator:?}.\nstdout:\n{}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
 }
 
 #[test]

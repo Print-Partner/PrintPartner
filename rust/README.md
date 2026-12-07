@@ -43,35 +43,30 @@ The Python proofs expect `/usr/bin/node` and the built server binary. They creat
 
 ## Run pp-api health parity tests
 
-`cargo test -p pp-api` also runs a Node health snapshot freshness check.
-Use Node 22.x and npm 10 or later, as declared by `web/package.json`, and install
-the web workspace dependencies first. From the repository root:
+`auth_health_parity` replays the recorded `fixtures/parity/auth-health/node.json`
+snapshot in Rust without Node, `npm --prefix web ci`, a web build, or a
+desktop bundle manifest (the live-Node `node_health_snapshot_is_current`
+freshness check is retired). From the repository root, run the suite with
+`umask 0022` and a private `0700` `TMPDIR` ([Sandbox test environment](AGENTS.md#sandbox-test-environment)):
 
 ```sh
-npm --prefix web ci
-"${PP_TEST_NODE:-node}" --conditions=development fixtures/parity/auth-health/generate.mjs --check
 CARGO_BUILD_JOBS=3 cargo test --manifest-path rust/Cargo.toml --locked -p pp-api --test auth_health_parity
-CARGO_BUILD_JOBS=3 cargo test --manifest-path rust/Cargo.toml --locked -p pp-api --test auth_health_parity --features desktop_rebuild
 ```
 
-The generator loads the registered Node handlers through `tsx` and uses native
-SQLite modules from the web installation. Keep the Node runtime used for
-`npm ci` and the tests consistent. If `node` on PATH differs, export `PP_TEST_NODE`
-as that runtime's executable before running the checks above. The standalone
-check and Rust commands both honor this selection. This suite needs no web
-build or desktop bundle manifest. It uses temporary databases and test sessions.
+It uses temporary databases and test sessions. See the
+[health fixture contract](../fixtures/parity/auth-health/README.md) for
+intentional differences and
+[Check health parity fixtures](../docs/release.md#check-health-parity-fixtures)
+for release checks.
 
-See the [health fixture contract](../fixtures/parity/auth-health/README.md) for
-intentional differences and the [release maintenance checks](../docs/release.md#check-health-parity-fixtures)
-for snapshot regeneration after version changes.
-
-The health test currently includes `pp-storage/tests/common/process.rs` through
-a cross-crate `#[path]`. That helper only wraps `std::process::Command::new`.
-A move or rename in pp-storage therefore also affects pp-api tests. A shared
-dev-dependency test-support crate would make that dependency explicit, but a
-new crate for this one-function helper adds little value today. Reassess that
-interface when the helper next changes or more crates need it, together with
-its callers and process-lint rules.
+`pp-api`'s `tests/catalog_http.rs` (under `desktop_rebuild`) still includes
+`pp-storage/tests/common/process.rs` through a cross-crate `#[path]` (the auth
+parity tests no longer do). That helper wraps `std::process::Command::new` and
+resolves workspace binary env vars. A move or rename in pp-storage therefore
+still affects pp-api tests. A shared dev-dependency test-support crate would
+make that dependency explicit, but a new crate for this small helper adds
+little value today. Reassess that interface when the helper next changes or
+more crates need it, together with its callers and process-lint rules.
 
 ## Runtime details
 

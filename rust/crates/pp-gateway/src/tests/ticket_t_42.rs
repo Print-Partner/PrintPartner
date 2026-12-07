@@ -34,12 +34,12 @@ impl LanAuthReady for AlwaysReady {
 }
 
 async fn start_gw(block: Arc<Notify>) -> Gateway {
-    start_gw_with_health_hits(block, Arc::default()).await
+    start_gw_with_health_hosts(block, Arc::default()).await
 }
 
-async fn start_gw_with_health_hits(
+async fn start_gw_with_health_hosts(
     block: Arc<Notify>,
-    health_hits: Arc<std::sync::atomic::AtomicUsize>,
+    health_hosts: Arc<std::sync::Mutex<Vec<String>>>,
 ) -> Gateway {
     let l = tokio::net::TcpListener::bind((LOOPBACK, 0)).await.unwrap();
     let (_tx, st) = tokio::sync::watch::channel(RustStatus::Ready);
@@ -67,10 +67,15 @@ async fn start_gw_with_health_hits(
             })
         }
     });
-    let health = route_get(move || {
-        let hits = Arc::clone(&health_hits);
+    let health = route_get(move |headers: HeaderMap| {
+        let hosts = Arc::clone(&health_hosts);
         async move {
-            hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let host = headers
+                .get("host")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned();
+            hosts.lock().unwrap().push(host);
             "ok"
         }
     });
@@ -490,6 +495,7 @@ impl LanSelfTestProbe for TestProbe {
                 .get_health_https(to?, Some(&verify), ca.as_deref(), expected_leaf.as_deref())
                 .await;
             if let Some((e, g)) = post_gate {
+                assert!(matches!(res, Ok((200, Some(_)))), "{res:?}");
                 e.notify_one();
                 g.notified().await;
             }
@@ -590,7 +596,8 @@ async fn platform_root_self_test_child() {
 async fn ticket_t_42_https_self_test_explicit_and_platform_roots() {
     use LanSelfTestFailure as F;
     use LanSelfTestStage as St;
-    let gw = start_gw(Arc::default()).await;
+    let gw_hosts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let gw = start_gw_with_health_hosts(Arc::default(), Arc::clone(&gw_hosts)).await;
     gw.set_lan_auth_ready(Arc::new(AlwaysReady));
     // SAN lists only LAN_IP (no 127.0.0.1) so TestProbe must verify 192.0.2.55.
     let (ca, tls) = issue_tls(&["192.0.2.55"]);
@@ -695,11 +702,17 @@ async fn ticket_t_42_https_self_test_explicit_and_platform_roots() {
     let (dns_ca, dns_tls) = issue_tls(&["bench.local"]);
     let d_ca = dns_ca.cert_pem.as_str();
     let fwd = bind_https(&lan, WILDCARD, 0, dns_tls).await;
+    let ip_url = format!("https://{LAN_IP}:{}", fwd.port());
     let dns_dot_url = format!("https://bench.local.:{}", fwd.port());
     let probe = mk(fwd);
     let resolved = Arc::clone(&probe.resolved);
+    gw_hosts.lock().unwrap().clear();
     let ok_dns_dot = st(&lan, probe, Some("Bench.Local."), d_ca).await;
     assert_eq!(resolved.lock().unwrap().as_slice(), ["bench.local."]);
+    assert_eq!(
+        gw_hosts.lock().unwrap().as_slice(),
+        [format!("bench.local.:{}", fwd.port())]
+    );
     assert_eq!(
         ok_dns_dot.outcome,
         LanSelfTestOutcome::Reachable {
@@ -713,8 +726,13 @@ async fn ticket_t_42_https_self_test_explicit_and_platform_roots() {
     let dns_url = format!("https://bench.local:{}", fwd.port());
     let probe2 = mk(fwd);
     let resolved2 = Arc::clone(&probe2.resolved);
+    gw_hosts.lock().unwrap().clear();
     let ok_dns = st(&lan, probe2, Some("Bench.Local"), d_ca).await;
     assert_eq!(resolved2.lock().unwrap().as_slice(), ["bench.local"]);
+    assert_eq!(
+        gw_hosts.lock().unwrap().as_slice(),
+        [format!("bench.local:{}", fwd.port())]
+    );
     assert_eq!(
         ok_dns.outcome,
         LanSelfTestOutcome::Reachable {
@@ -745,7 +763,12 @@ async fn ticket_t_42_https_self_test_explicit_and_platform_roots() {
         assert!(asked_names.lock().unwrap().is_empty(), "{bad_host:?}");
     }
     for host in [None, Some("other.local")] {
-        fail_reach(&st(&lan, mk(fwd), host, d_ca).await);
+        let rep = st(&lan, mk(fwd), host, d_ca).await;
+        fail_reach(&rep);
+        assert_eq!(
+            rep.guidance.as_ref().map(|g| g.url.as_str()),
+            Some(ip_url.as_str())
+        );
     }
 
     let mut multi = mk(fwd);
@@ -762,12 +785,17 @@ async fn ticket_t_42_https_self_test_explicit_and_platform_roots() {
             Some((St::Reachability, &F::LoopbackTarget { target: lb_tgt })),
             "{pair:?}"
         );
+        assert_eq!(
+            lb_rep.guidance.as_ref().map(|g| g.url.as_str()),
+            Some(ip_url.as_str()),
+            "{pair:?}"
+        );
         assert!(asked.lock().unwrap().is_empty(), "{pair:?}");
     }
 
     // Same-CA different leaf fails fingerprint check before writing HTTP; disabling mid-probe fails Bind/ListenerOff.
-    let gw2_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let gw2 = start_gw_with_health_hits(Arc::default(), Arc::clone(&gw2_hits)).await;
+    let gw2_hosts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let gw2 = start_gw_with_health_hosts(Arc::default(), Arc::clone(&gw2_hosts)).await;
     gw2.set_lan_auth_ready(Arc::new(AlwaysReady));
     let other_leaf = issue_signed(&dns_ca, &["bench.local"]);
     let other_fwd = bind_https(&gw2.lan_control(), LOOPBACK, 0, other_leaf.clone()).await;
@@ -780,7 +808,7 @@ async fn ticket_t_42_https_self_test_explicit_and_platform_roots() {
         ),
         "{fp_rep:?}"
     );
-    assert_eq!(gw2_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(gw2_hosts.lock().unwrap().is_empty());
     gw2.lan_control().disable().await.unwrap();
 
     let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));

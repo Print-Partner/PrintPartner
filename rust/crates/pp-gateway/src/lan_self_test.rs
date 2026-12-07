@@ -133,58 +133,37 @@ struct ParsedHost {
     sni: String,
 }
 
-/// Check hostname syntax and return lookup, URL authority host, and SNI host.
-fn parse_hostname(raw: &str, https: bool) -> Result<Option<ParsedHost>, String> {
+/// Validate an HTTPS hostname via `LanAddress::parse` and preserve trailing-dot semantics.
+fn parse_https_hostname(raw: &str) -> Result<Option<ParsedHost>, String> {
     let t = raw.trim();
     if t.is_empty() {
         return Ok(None);
     }
-    if let Ok(addr) = pp_net::lan_tls::LanAddress::parse(t) {
-        let sni = addr.canonical_label();
-        if let Some(ip) = addr.as_ip() {
-            let authority_host = match ip {
-                IpAddr::V4(v4) => v4.to_string(),
-                IpAddr::V6(v6) => format!("[{v6}]"),
-            };
-            return Ok(Some(ParsedHost {
-                lookup: sni.clone(),
-                authority_host,
-                sni,
-            }));
-        }
-        let host = if t.ends_with('.') {
-            format!("{sni}.")
-        } else {
-            sni.clone()
+    let Ok(addr) = pp_net::lan_tls::LanAddress::parse(t) else {
+        return Err(t.to_owned());
+    };
+    let sni = addr.canonical_label();
+    if let Some(ip) = addr.as_ip() {
+        let authority_host = match ip {
+            IpAddr::V4(v4) => v4.to_string(),
+            IpAddr::V6(v6) => format!("[{v6}]"),
         };
         return Ok(Some(ParsedHost {
-            lookup: host.clone(),
-            authority_host: host,
+            lookup: sni.clone(),
+            authority_host,
             sni,
         }));
     }
-    if !https {
-        let lower = t.to_ascii_lowercase();
-        let stripped = lower.strip_suffix('.').unwrap_or(&lower);
-        let valid_lh = (stripped == "localhost" || stripped.ends_with(".localhost"))
-            && !stripped.starts_with('.')
-            && stripped.split('.').all(|l| {
-                !l.is_empty()
-                    && l.len() <= 63
-                    && !l.starts_with('-')
-                    && !l.ends_with('-')
-                    && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            });
-        if valid_lh {
-            let sni = stripped.to_owned();
-            return Ok(Some(ParsedHost {
-                lookup: lower.clone(),
-                authority_host: lower,
-                sni,
-            }));
-        }
-    }
-    Err(t.to_owned())
+    let host = if t.ends_with('.') {
+        format!("{sni}.")
+    } else {
+        sni.clone()
+    };
+    Ok(Some(ParsedHost {
+        lookup: host.clone(),
+        authority_host: host,
+        sni,
+    }))
 }
 
 fn format_https_authority(target: SocketAddr, authority_host: Option<&str>) -> String {
@@ -359,7 +338,7 @@ impl LanSelfTestProbe for SystemLanProbe {
     ) -> LanProbeFuture<'a, (u16, Option<String>)> {
         let ca = ca_cert_pem.map(str::to_owned);
         let expected_leaf = expected_leaf_sha256.map(str::to_owned);
-        let parsed = match server_name.map(|h| parse_hostname(h, true)) {
+        let parsed = match server_name.map(parse_https_hostname) {
             Some(Err(_)) => {
                 return Box::pin(async {
                     Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid name"))
@@ -643,30 +622,27 @@ pub(super) async fn run(
         report.guidance = Some(FirewallGuidance::macos(listener, lan, None));
         let mut verified_host: Option<ParsedHost> = None;
         let mut targets = vec![lan];
-        match hostname.map(|h| parse_hostname(h, listener.https)) {
-            None | Some(Ok(None)) => {}
-            Some(Err(host)) => {
-                let err = LanSelfTestFailure::DnsFailed {
-                    host,
-                    error: "invalid hostname".into(),
-                };
-                report.record(Dns, Err::<(), _>(err))?;
-            }
-            Some(Ok(Some(parsed))) => {
-                let ips = report.record(Dns, dns(probe, &parsed.lookup, lan.ip()).await)?;
-                verified_host = Some(parsed);
-                if listener.https {
+        if listener.https {
+            match hostname.map(parse_https_hostname) {
+                None | Some(Ok(None)) => {}
+                Some(Err(host)) => {
+                    let err = LanSelfTestFailure::DnsFailed {
+                        host,
+                        error: "invalid hostname".into(),
+                    };
+                    report.record(Dns, Err::<(), _>(err))?;
+                }
+                Some(Ok(Some(parsed))) => {
+                    let ips = report.record(Dns, dns(probe, &parsed.lookup, lan.ip()).await)?;
+                    verified_host = Some(parsed);
                     targets = ips
                         .into_iter()
                         .map(|ip| SocketAddr::new(ip, lan.port()))
                         .collect();
-                    report.guidance = Some(FirewallGuidance::macos(
-                        listener,
-                        lan,
-                        verified_host.as_ref().map(|h| h.authority_host.as_str()),
-                    ));
                 }
             }
+        } else if let Some(host) = hostname.map(str::trim).filter(|host| !host.is_empty()) {
+            let _ = report.record(Dns, dns(probe, host, lan.ip()).await)?;
         }
         let reached = reachability(
             probe,
@@ -678,6 +654,13 @@ pub(super) async fn run(
         )
         .await;
         report.record(Reachability, reached)?;
+        if let Some(host) = verified_host.as_ref().filter(|_| listener.https) {
+            report.guidance = Some(FirewallGuidance::macos(
+                listener,
+                lan,
+                Some(host.authority_host.as_str()),
+            ));
+        }
         let url = if listener.https {
             format!(
                 "https://{}",
@@ -710,23 +693,68 @@ impl LanSelfTestReport {
             None
         }
         .unwrap_or_else(|| SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0));
-        if let Some(step) = self
+        let err = || "LAN listener changed during self-test".to_owned();
+        let failed_stage = self
             .steps
-            .iter_mut()
-            .find(|s| s.stage == LanSelfTestStage::Dns && s.status == LanSelfTestStatus::Failed)
-        {
-            step.status = LanSelfTestStatus::Skipped;
-            step.failure = None;
-        }
-        let failure = LanSelfTestFailure::Io {
-            target,
-            error: "LAN listener changed during self-test".into(),
+            .iter()
+            .find(|s| s.status == LanSelfTestStatus::Failed)
+            .map(|s| s.stage);
+        let (stage, failure) = match failed_stage {
+            Some(LanSelfTestStage::Bind | LanSelfTestStage::Route) => {
+                for s in &mut self.steps {
+                    if s.stage == LanSelfTestStage::Bind {
+                        s.status = LanSelfTestStatus::Passed;
+                        s.failure = None;
+                    } else if matches!(
+                        s.stage,
+                        LanSelfTestStage::Dns | LanSelfTestStage::Reachability
+                    ) {
+                        s.status = LanSelfTestStatus::Skipped;
+                        s.failure = None;
+                    }
+                }
+                (
+                    LanSelfTestStage::Route,
+                    LanSelfTestFailure::NoRoute { error: err() },
+                )
+            }
+            Some(LanSelfTestStage::Dns) => {
+                let host = self
+                    .steps
+                    .iter()
+                    .find(|s| s.stage == LanSelfTestStage::Dns)
+                    .and_then(|s| s.failure.as_ref())
+                    .and_then(|f| match f {
+                        LanSelfTestFailure::DnsFailed { host, .. }
+                        | LanSelfTestFailure::DnsEmpty { host }
+                        | LanSelfTestFailure::DnsLoopbackOnly { host, .. }
+                        | LanSelfTestFailure::DnsMismatch { host, .. } => Some(host.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                if let Some(r) = self
+                    .steps
+                    .iter_mut()
+                    .find(|s| s.stage == LanSelfTestStage::Reachability)
+                {
+                    r.status = LanSelfTestStatus::Skipped;
+                    r.failure = None;
+                }
+                (
+                    LanSelfTestStage::Dns,
+                    LanSelfTestFailure::DnsFailed { host, error: err() },
+                )
+            }
+            Some(LanSelfTestStage::Reachability) | None => (
+                LanSelfTestStage::Reachability,
+                LanSelfTestFailure::Io {
+                    target,
+                    error: err(),
+                },
+            ),
         };
-        let _ = self.record::<()>(LanSelfTestStage::Reachability, Err(failure.clone()));
-        self.outcome = LanSelfTestOutcome::Failed {
-            stage: LanSelfTestStage::Reachability,
-            failure,
-        };
+        let _ = self.record::<()>(stage, Err(failure.clone()));
+        self.outcome = LanSelfTestOutcome::Failed { stage, failure };
     }
 
     /// Mark `stage` passed or failed; a failure carries its stage onward.
@@ -771,9 +799,9 @@ mod tests {
 
     #[test]
     fn parse_hostname_and_format_https_authority_handle_ipv6_default_port_and_reject_bad_hosts() {
-        assert_eq!(parse_hostname("  ", true), Ok(None));
+        assert_eq!(parse_https_hostname("  "), Ok(None));
         assert_eq!(
-            parse_hostname("Bench.Local.", true),
+            parse_https_hostname("Bench.Local."),
             Ok(Some(ParsedHost {
                 lookup: "bench.local.".into(),
                 authority_host: "bench.local.".into(),
@@ -781,7 +809,7 @@ mod tests {
             }))
         );
         assert_eq!(
-            parse_hostname("Bench.Local", true),
+            parse_https_hostname("Bench.Local"),
             Ok(Some(ParsedHost {
                 lookup: "bench.local".into(),
                 authority_host: "bench.local".into(),
@@ -789,20 +817,11 @@ mod tests {
             }))
         );
         assert_eq!(
-            parse_hostname("[2001:db8::55]", true),
+            parse_https_hostname("[2001:db8::55]"),
             Ok(Some(ParsedHost {
                 lookup: "2001:db8::55".into(),
                 authority_host: "[2001:db8::55]".into(),
                 sni: "2001:db8::55".into(),
-            }))
-        );
-        assert!(parse_hostname("localhost", true).is_err());
-        assert_eq!(
-            parse_hostname("localhost", false),
-            Ok(Some(ParsedHost {
-                lookup: "localhost".into(),
-                authority_host: "localhost".into(),
-                sni: "localhost".into(),
             }))
         );
         for bad in [
@@ -811,6 +830,8 @@ mod tests {
             "bad..local",
             "-bad.local",
             "*.local",
+            "localhost",
+            "0xc000020a",
             "bench.local:8443",
             "bench.local\r\nX: 1",
             "evil/path",
@@ -821,7 +842,7 @@ mod tests {
             "[2001:db8::55].",
             "0.0.0.0",
         ] {
-            assert!(parse_hostname(bad, true).is_err(), "{bad:?}");
+            assert!(parse_https_hostname(bad).is_err(), "{bad:?}");
         }
         let v6_443 = SocketAddr::new(IpAddr::V6("2001:db8::55".parse().unwrap()), 443);
         let v6_8443 = SocketAddr::new(IpAddr::V6("2001:db8::55".parse().unwrap()), 8443);
@@ -842,6 +863,127 @@ mod tests {
             "[2001:db8::55]"
         );
         assert_eq!(format_https_authority(v6_8443, None), "[2001:db8::55]:8443");
+    }
+
+    #[tokio::test]
+    async fn http_self_test_keeps_trimmed_resolver_input_like_hex_ipv4() {
+        struct HttpProbe(std::sync::Mutex<Vec<String>>);
+        impl LanSelfTestProbe for HttpProbe {
+            fn route(&self, _: IpAddr) -> io::Result<IpAddr> {
+                Ok(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)))
+            }
+            fn resolve_host<'a>(&'a self, host: &'a str) -> LanProbeFuture<'a, Vec<IpAddr>> {
+                self.0.lock().unwrap().push(host.to_owned());
+                Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10))]) })
+            }
+            fn get_health(&self, _: SocketAddr) -> LanProbeFuture<'_, u16> {
+                Box::pin(async { Ok(200) })
+            }
+        }
+        let status = LanListenerStatus {
+            enabled: true,
+            https: false,
+            address: Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080)),
+            requested_port: Some(8080),
+            actual_port: Some(8080),
+            fallback_used: false,
+        };
+        let probe = HttpProbe(std::sync::Mutex::default());
+        let report = super::run(status, &probe, Some("  0xc000020a  "), None, None, false).await;
+        assert_eq!(probe.0.lock().unwrap().as_slice(), ["0xc000020a"]);
+        assert_eq!(
+            report.outcome,
+            LanSelfTestOutcome::Reachable {
+                url: "http://192.0.2.10:8080".into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn invalidate_changed_preserves_single_failed_stage_for_route_and_dns() {
+        struct FailProbe {
+            route_err: bool,
+        }
+        impl LanSelfTestProbe for FailProbe {
+            fn route(&self, _: IpAddr) -> io::Result<IpAddr> {
+                if self.route_err {
+                    Err(io::Error::from(io::ErrorKind::NetworkUnreachable))
+                } else {
+                    Ok(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)))
+                }
+            }
+            fn resolve_host<'a>(&'a self, _: &'a str) -> LanProbeFuture<'a, Vec<IpAddr>> {
+                Box::pin(async { Err(io::Error::from(io::ErrorKind::NotFound)) })
+            }
+            fn get_health(&self, _: SocketAddr) -> LanProbeFuture<'_, u16> {
+                Box::pin(async { Ok(200) })
+            }
+        }
+        let s0 = LanListenerStatus {
+            enabled: true,
+            https: true,
+            address: Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8443)),
+            requested_port: Some(8443),
+            actual_port: Some(8443),
+            fallback_used: false,
+        };
+        let switched = LanListenerStatus {
+            enabled: true,
+            https: true,
+            address: Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8444)),
+            requested_port: Some(8444),
+            actual_port: Some(8444),
+            fallback_used: false,
+        };
+
+        let mut route_rep = super::run(
+            s0,
+            &FailProbe { route_err: true },
+            Some("bench.local"),
+            None,
+            None,
+            true,
+        )
+        .await;
+        route_rep.invalidate_changed(switched, false);
+        let failed_route: Vec<_> = route_rep
+            .steps
+            .iter()
+            .filter(|s| s.status == LanSelfTestStatus::Failed)
+            .map(|s| s.stage)
+            .collect();
+        assert_eq!(failed_route, [LanSelfTestStage::Route]);
+        assert!(route_rep.lan_address.is_none() && route_rep.guidance.is_none());
+        assert_eq!(
+            route_rep
+                .step(LanSelfTestStage::Reachability)
+                .unwrap()
+                .status,
+            LanSelfTestStatus::Skipped
+        );
+
+        let mut dns_rep = super::run(
+            s0,
+            &FailProbe { route_err: false },
+            Some("bench.local"),
+            None,
+            None,
+            true,
+        )
+        .await;
+        dns_rep.invalidate_changed(switched, false);
+        let failed_dns: Vec<_> = dns_rep
+            .steps
+            .iter()
+            .filter(|s| s.status == LanSelfTestStatus::Failed)
+            .map(|s| s.stage)
+            .collect();
+        assert_eq!(failed_dns, [LanSelfTestStage::Dns]);
+        assert!(dns_rep.lan_address.is_none() && dns_rep.guidance.is_none());
+        assert_eq!(
+            dns_rep.step(LanSelfTestStage::Reachability).unwrap().status,
+            LanSelfTestStatus::Skipped
+        );
     }
 
     #[tokio::test]

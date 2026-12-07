@@ -15,6 +15,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
+    sync::Notify,
     task::JoinHandle,
 };
 
@@ -90,7 +91,7 @@ async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Option<Recorde
 enum Action {
     Respond(u16, String),
     DropSocket,
-    Stall,
+    Stall(Arc<Notify>),
 }
 
 impl Action {
@@ -138,7 +139,8 @@ impl MoonrakerSim {
                             let _ = socket.write_all(response.as_bytes()).await;
                         }
                         Action::DropSocket => {}
-                        Action::Stall => {
+                        Action::Stall(notify) => {
+                            notify.notify_one();
                             std::future::pending::<()>().await;
                         }
                     }
@@ -330,7 +332,7 @@ async fn moonraker_cancel_refuses_without_sending_post_on_mismatch_idle_empty_or
 
 #[tokio::test]
 async fn moonraker_cancel_handles_rejected_4xx_and_never_retries_500_or_drop() {
-    for status in [400, 404, 409, 422] {
+    for status in [400, 401, 403, 404, 409, 422] {
         let sim = MoonrakerSim::start(
             moonraker_print_stats("printing", Some("benchy.gcode"), Some(42.0)),
             Action::Respond(status, "cannot cancel".into()),
@@ -374,19 +376,21 @@ async fn moonraker_cancel_handles_rejected_4xx_and_never_retries_500_or_drop() {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn moonraker_cancel_timeout_on_post_is_unknown_and_never_retries() {
+    let stalled = Arc::new(Notify::new());
     let sim = MoonrakerSim::start(
         moonraker_print_stats("printing", Some("benchy.gcode"), Some(12.0)),
-        Action::Stall,
+        Action::Stall(stalled.clone()),
     )
     .await;
     let driver = moonraker_driver::Driver::new(guard(), &sim.origin, None);
     let task = tokio::spawn(async move { driver.cancel_print("benchy.gcode").await });
-    // Let the GET succeed and the POST enter its 15s timeout wait.
-    for _ in 0..32 {
-        tokio::task::yield_now().await;
-    }
+    // Wait for the GET to succeed and the stalled POST to arrive before pausing time.
+    tokio::time::timeout(Duration::from_secs(10), stalled.notified())
+        .await
+        .expect("cancel POST did not reach stalled simulator");
+    tokio::time::pause();
     tokio::time::advance(Duration::from_secs(16)).await;
     let outcome = task.await.unwrap();
     assert!(
@@ -524,7 +528,8 @@ impl PrusaSim {
                             let _ = socket.write_all(response.as_bytes()).await;
                         }
                         Action::DropSocket => {}
-                        Action::Stall => {
+                        Action::Stall(notify) => {
+                            notify.notify_one();
                             std::future::pending::<()>().await;
                         }
                     }
@@ -754,7 +759,7 @@ async fn prusalink_cancel_refuses_empty_offline_and_probe_drop_without_delete() 
 #[tokio::test]
 async fn prusalink_cancel_handles_404_409_and_never_retries_authenticated_delete_on_500_drop_or_401()
  {
-    for status in [404, 409] {
+    for status in [400, 403, 404, 409, 422] {
         let sim = PrusaSim::start(PrusaConfig {
             auth: PrusaAuthMode::DigestAll,
             accepted_nonce: NONCE_1,
@@ -829,22 +834,25 @@ async fn prusalink_cancel_handles_404_409_and_never_retries_authenticated_delete
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn prusalink_cancel_timeout_on_delete_is_unknown_and_never_retries() {
+    let stalled = Arc::new(Notify::new());
     let sim = PrusaSim::start(PrusaConfig {
         auth: PrusaAuthMode::DigestAll,
         accepted_nonce: NONCE_1,
         status_action: Action::json(200, json!({"printer": {"state": "PAUSED"}})),
         job_action: prusa_printing_job(42, "bracket.bgcode", 88),
-        delete_action: Action::Stall,
+        delete_action: Action::Stall(stalled.clone()),
         drop_delete_probe: false,
     })
     .await;
     let driver = prusa_driver(&sim.origin, Some(PASSWORD));
     let task = tokio::spawn(async move { driver.cancel_print("bracket.bgcode").await });
-    for _ in 0..64 {
-        tokio::task::yield_now().await;
-    }
+    // Wait for Digest status/job reads and the authenticated DELETE to stall before pausing time.
+    tokio::time::timeout(Duration::from_secs(10), stalled.notified())
+        .await
+        .expect("cancel DELETE did not reach stalled simulator");
+    tokio::time::pause();
     tokio::time::advance(Duration::from_secs(16)).await;
     let outcome = task.await.unwrap();
     assert!(

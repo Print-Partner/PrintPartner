@@ -820,13 +820,7 @@ impl Driver {
             Ok(result) => result,
             Err(outcome) => return outcome,
         };
-        cancel::map_write_outcome(
-            "PrusaLink",
-            target.filename,
-            target.printed_seconds,
-            &[400, 401, 403, 404, 409, 422],
-            result,
-        )
+        cancel::map_write_outcome("PrusaLink", target.filename, target.printed_seconds, result)
     }
 
     async fn delete_once(

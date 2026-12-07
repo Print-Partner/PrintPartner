@@ -591,13 +591,7 @@ impl Driver {
             .guard
             .post(&cancel_url, api_key, None, START_DEADLINE)
             .await;
-        cancel::map_write_outcome(
-            "Moonraker",
-            filename,
-            printed_seconds,
-            &[400, 404, 409, 422],
-            result,
-        )
+        cancel::map_write_outcome("Moonraker", filename, printed_seconds, result)
     }
 }
 

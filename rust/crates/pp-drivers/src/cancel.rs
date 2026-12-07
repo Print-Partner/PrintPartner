@@ -79,11 +79,12 @@ pub(crate) fn check_expected_filename(
         .to_owned())
 }
 
+const REJECTED_STATUSES: &[u16] = &[400, 401, 403, 404, 409, 422];
+
 pub(crate) fn map_write_outcome(
     driver: &str,
     filename: String,
     printed_seconds: Option<u64>,
-    rejected_statuses: &[u16],
     result: Result<HttpReply, PostError>,
 ) -> CancelOutcome {
     match result {
@@ -99,7 +100,7 @@ pub(crate) fn map_write_outcome(
             filename,
             printed_seconds,
         },
-        Ok(reply) if rejected_statuses.contains(&reply.status) => {
+        Ok(reply) if REJECTED_STATUSES.contains(&reply.status) => {
             CancelOutcome::Refused(CancelRefusal::Rejected(format!(
                 "{driver} rejected cancel (HTTP {}){}",
                 reply.status,

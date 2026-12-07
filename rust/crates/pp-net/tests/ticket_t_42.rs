@@ -426,3 +426,131 @@ fn ticket_t_42_https_inbound_guard_matrix() {
     let mcp = https_authority(&req("POST", "/mcp", bh, None), &bl);
     assert_eq!(mcp.unwrap().0, "https://bench.local:8443");
 }
+
+#[test]
+fn ticket_t_42_pem_size_bound_and_canonicalization() {
+    let (now, sans) = (SystemTime::now(), addrs(&["127.0.0.1"]));
+    let ca = generate_ca(now, DEFAULT_CA_VALIDITY_DAYS).unwrap();
+    let leaf = issue_leaf(
+        &ca.cert_pem,
+        ca.key_pem.expose(),
+        &sans,
+        now,
+        DEFAULT_LEAF_VALIDITY_DAYS,
+    )
+    .unwrap();
+    let pad = |s: &str| format!("{s}{}", " \n".repeat(MAX_PEM_BYTES));
+    assert!(matches!(
+        byo_v(
+            &leaf.cert_pem,
+            &pad(leaf.key_pem.expose()),
+            Some(&ca.cert_pem),
+            &sans,
+            now
+        ),
+        Err(LanTlsError::InvalidPem(_))
+    ));
+    assert!(matches!(
+        byo_v(
+            &pad(&leaf.cert_pem),
+            leaf.key_pem.expose(),
+            Some(&ca.cert_pem),
+            &sans,
+            now
+        ),
+        Err(LanTlsError::InvalidPem(_))
+    ));
+
+    let wrap = |s: &str| format!("  \t\n{s}\n \t ");
+    let val = byo_v(
+        &wrap(&leaf.cert_pem),
+        &wrap(leaf.key_pem.expose()),
+        Some(&wrap(&ca.cert_pem)),
+        &sans,
+        now,
+    )
+    .unwrap();
+    assert_eq!(val.canonical_cert_chain_pem(), leaf.cert_pem);
+    assert_eq!(
+        val.canonical_private_key_pem().expose(),
+        leaf.key_pem.expose()
+    );
+    assert_eq!(val.canonical_ca_cert_pem(), Some(ca.cert_pem.as_str()));
+    assert!(platform_root_client_config(Some(&ca.cert_pem)).is_ok());
+    assert!(platform_root_client_config(None).is_ok());
+
+    let (ca2_pem, ca2_iss, _) = sign_ca(None, &[Ku::KeyCertSign], None);
+    let unwrap_pem = |pem: &str| -> String {
+        let mut lines = pem.lines();
+        let begin = lines.next().unwrap();
+        let rest: Vec<_> = lines.collect();
+        let (end, body) = rest.split_last().unwrap();
+        format!("{begin}\n{}\n{end}\n", body.concat())
+    };
+    let mk_sized = |n: usize| -> (String, String) {
+        let mut p = mk_p(&[Ku::DigitalSignature], None);
+        p.custom_extensions.push(CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 55555, 1],
+            vec![0xaa; n],
+        ));
+        p.subject_alt_names = vec![SanType::IpAddress("127.0.0.1".parse().unwrap())];
+        p.extended_key_usages = vec![Eku::ServerAuth];
+        let (c, k, _) = finish_cert(p, Some(&ca2_iss));
+        (c, k)
+    };
+    let (over_canon, over_key) = mk_sized(48_000);
+    let over_unwrapped = unwrap_pem(&over_canon);
+    assert!(over_unwrapped.len() <= MAX_PEM_BYTES && over_canon.len() > MAX_PEM_BYTES);
+    assert!(matches!(
+        byo_v(&over_unwrapped, &over_key, Some(&ca2_pem), &sans, now),
+        Err(LanTlsError::InvalidPem("certificate chain"))
+    ));
+
+    let (ok_canon, ok_key) = mk_sized(47_600);
+    let ok_unwrapped = unwrap_pem(&ok_canon);
+    assert!(ok_canon.len() <= MAX_PEM_BYTES && ok_canon.len() > MAX_PEM_BYTES - 2048);
+    let ok_val = byo_v(&ok_unwrapped, &ok_key, Some(&ca2_pem), &sans, now).unwrap();
+    assert_eq!(ok_val.canonical_cert_chain_pem(), ok_canon);
+    assert!(
+        byo_v(
+            ok_val.canonical_cert_chain_pem(),
+            &ok_key,
+            Some(&ca2_pem),
+            &sans,
+            now
+        )
+        .is_ok()
+    );
+
+    let seg = "a".repeat(60);
+    let oversized_sans: Vec<_> = (0..260)
+        .map(|i| LanAddress::parse(&format!("h{i:04}.{seg}.{seg}.{seg}.local")).unwrap())
+        .collect();
+    assert!(matches!(
+        issue_leaf(&ca.cert_pem, ca.key_pem.expose(), &oversized_sans, now, 90),
+        Err(LanTlsError::LeafGeneration(_))
+    ));
+    let ipv6_sans: Vec<_> = (0x1000u16..(0x1000 + 1600))
+        .map(|i| LanAddress::parse(&format!("fd00:1111:2222:3333:4444:5555:6666:{i:04x}")).unwrap())
+        .collect();
+    let ipv6_leaf = issue_leaf(&ca.cert_pem, ca.key_pem.expose(), &ipv6_sans, now, 90).unwrap();
+    assert!(ipv6_leaf.cert_pem.len() <= MAX_PEM_BYTES);
+    assert!(
+        validate_material(
+            LanTlsMode::PerInstallCa,
+            &ipv6_leaf.cert_pem,
+            ipv6_leaf.key_pem.expose(),
+            Some(&ca.cert_pem),
+            &ipv6_sans,
+            now
+        )
+        .is_ok()
+    );
+    let borderline_sans: Vec<_> = (0..245)
+        .map(|i| LanAddress::parse(&format!("h{i:04}.{seg}.{seg}.{seg}.local")).unwrap())
+        .collect();
+    assert!(matches!(
+        issue_leaf(&ca.cert_pem, ca.key_pem.expose(), &borderline_sans, now, 90),
+        Err(LanTlsError::LeafGeneration(_))
+    ));
+}

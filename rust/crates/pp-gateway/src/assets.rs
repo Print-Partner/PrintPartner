@@ -177,19 +177,20 @@ impl super::ServedUi {
 
     /// `nonce` is set only on a replacement document; other responses allow
     /// no inline style at all. `authority` is the admitted `host:port`: the
-    /// desktop listener's, or the literal-IP Host an explicit listener
-    /// validated, so a LAN browser gets its own WebSocket origin.
-    fn header(&self, nonce: Option<&str>, authority: &str) -> axum::http::HeaderValue {
+    /// desktop listener's, or the literal-IP / SAN authority an explicit or
+    /// LAN listener validated, so a LAN browser gets its own WebSocket origin.
+    fn header(&self, nonce: Option<&str>, authority: &str, https: bool) -> axum::http::HeaderValue {
         match self {
             Self::Legacy(_) => axum::http::HeaderValue::from_static(LEGACY_POLICY),
             Self::Replacement(_) => {
                 let template = REPLACEMENT_POLICY.trim_end();
+                let ws_scheme = if https { "wss" } else { "ws" };
                 let policy = match nonce {
                     Some(nonce) => template.replace("{nonce}", nonce),
                     None => template.replace(" 'nonce-{nonce}'", ""),
                 }
-                .replace("{ws_origin}", &format!("ws://{authority}"));
-                // The template and an admitted IP authority are plain ASCII; if
+                .replace("{ws_origin}", &format!("{ws_scheme}://{authority}"));
+                // The template and an admitted IP/SAN authority are plain ASCII; if
                 // that ever fails, fail closed with a policy that allows nothing.
                 axum::http::HeaderValue::from_str(&policy)
                     .unwrap_or_else(|_| axum::http::HeaderValue::from_static("default-src 'none'"))
@@ -247,7 +248,7 @@ fn nonce_position(html: &[u8]) -> usize {
 pub(super) async fn serve(
     relative: &str,
     document: bool,
-    (policy, authority): (&super::ServedUi, &str),
+    (policy, authority, https): (&super::ServedUi, &str, bool),
     method: &Method,
     request_headers: &HeaderMap,
 ) -> Response<Body> {
@@ -266,7 +267,7 @@ pub(super) async fn serve(
                 files,
                 relative,
                 document,
-                (policy, authority),
+                (policy, authority, https),
                 method,
                 request_headers,
             );
@@ -305,7 +306,7 @@ pub(super) async fn serve(
         body,
         length,
         mime,
-        (policy, authority),
+        (policy, authority, https),
         None,
         content_encoding,
     )
@@ -315,7 +316,7 @@ fn asset_response(
     body: Body,
     length: u64,
     mime: &'static str,
-    (policy, authority): (&super::ServedUi, &str),
+    (policy, authority, https): (&super::ServedUi, &str, bool),
     nonce: Option<&str>,
     content_encoding: Option<&'static str>,
 ) -> Response<Body> {
@@ -345,7 +346,10 @@ fn asset_response(
         "x-content-type-options",
         axum::http::HeaderValue::from_static("nosniff"),
     );
-    headers.insert("content-security-policy", policy.header(nonce, authority));
+    headers.insert(
+        "content-security-policy",
+        policy.header(nonce, authority, https),
+    );
     response
 }
 
@@ -370,7 +374,7 @@ fn serve_snapshot(
     files: &AssetSnapshot,
     relative: &str,
     document: bool,
-    (policy, authority): (&super::ServedUi, &str),
+    (policy, authority, https): (&super::ServedUi, &str, bool),
     method: &Method,
     headers: &HeaderMap,
 ) -> Response<Body> {
@@ -397,7 +401,7 @@ fn serve_snapshot(
         body,
         length,
         content_type(Path::new(relative), relative),
-        (policy, authority),
+        (policy, authority, https),
         nonce.as_deref(),
         None,
     )

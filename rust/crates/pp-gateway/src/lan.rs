@@ -8,6 +8,7 @@
 //! sign in or pair (GRE-375); with no gate it stays off.
 use super::GatewayState;
 use super::lan_self_test::{LanSelfTestProbe, LanSelfTestReport, SystemLanProbe};
+use pp_net::lan_tls::{LanTlsHandle, LanTlsInfo};
 use serde::Serialize;
 use std::{
     future::Future,
@@ -22,9 +23,12 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 /// The port the LAN listener asks for first.
 pub const DEFAULT_LAN_PORT: u16 = 8080;
+/// Maximum simultaneous unauthenticated TLS handshakes on the LAN listener.
+pub const DEFAULT_MAX_PENDING_TLS_HANDSHAKES: usize = 32;
 /// How many ports after the preferred one are tried before the OS picks one.
 pub const LAN_FALLBACK_SCAN_COUNT: u16 = 10;
 const JOIN_BOUND: Duration = Duration::from_secs(1);
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Where the LAN listener binds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +51,7 @@ impl Default for LanListenerConfig {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct LanListenerStatus {
     pub enabled: bool,
+    pub https: bool,
     pub address: Option<SocketAddr>,
     pub requested_port: Option<u16>,
     pub actual_port: Option<u16>,
@@ -57,20 +62,39 @@ impl LanListenerStatus {
     /// The listener is off: no socket, no task.
     pub const OFF: Self = Self {
         enabled: false,
+        https: false,
         address: None,
         requested_port: None,
         actual_port: None,
         fallback_used: false,
     };
 
-    fn bound(config: LanListenerConfig, address: SocketAddr) -> Self {
+    fn bound(config: LanListenerConfig, address: SocketAddr, https: bool) -> Self {
         Self {
             enabled: true,
+            https,
             address: Some(address),
             requested_port: Some(config.preferred_port),
             actual_port: Some(address.port()),
             fallback_used: config.preferred_port != 0 && address.port() != config.preferred_port,
         }
+    }
+}
+
+/// Request extension inserted on every request accepted over the LAN HTTPS
+/// listener, carrying the configured DNS SANs admitted alongside literal IPs.
+#[derive(Clone, Debug)]
+pub struct LanHttps {
+    allowed_dns_names: Arc<[String]>,
+}
+
+impl LanHttps {
+    pub(super) fn new(allowed_dns_names: Arc<[String]>) -> Self {
+        Self { allowed_dns_names }
+    }
+
+    pub fn allowed_dns_names(&self) -> &[String] {
+        &self.allowed_dns_names
     }
 }
 
@@ -165,6 +189,7 @@ pub fn bind_lan_using<L>(
 
 struct RunningLan {
     config: LanListenerConfig,
+    tls: Option<LanTlsHandle>,
     stop: CancellationToken,
     accept_task: JoinHandle<anyhow::Result<()>>,
     connections: TaskTracker,
@@ -189,12 +214,20 @@ impl RunningLan {
     }
 }
 
+struct LanSnapshot {
+    status: LanListenerStatus,
+    tls: Option<LanTlsHandle>,
+}
+
 /// Owned by `GatewayState`. Enable and disable are serialized by `running`;
-/// `status` answers synchronous reads.
+/// `status` and `tls_info` read from one atomic `snapshot`.
 pub(super) struct LanManager {
     running: tokio::sync::Mutex<Option<RunningLan>>,
-    status: std::sync::Mutex<LanListenerStatus>,
+    snapshot: std::sync::Mutex<LanSnapshot>,
     closed: std::sync::atomic::AtomicBool,
+    max_pending_tls: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    last_tls_permits: std::sync::Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// `None` refuses every enable: the listener fails closed.
     auth: std::sync::Mutex<Option<Arc<dyn LanAuthReady>>>,
 }
@@ -203,10 +236,32 @@ impl LanManager {
     pub(super) fn new() -> Self {
         Self {
             running: tokio::sync::Mutex::new(None),
-            status: std::sync::Mutex::new(LanListenerStatus::OFF),
+            snapshot: std::sync::Mutex::new(LanSnapshot {
+                status: LanListenerStatus::OFF,
+                tls: None,
+            }),
             closed: std::sync::atomic::AtomicBool::new(false),
+            max_pending_tls: std::sync::atomic::AtomicUsize::new(
+                DEFAULT_MAX_PENDING_TLS_HANDSHAKES,
+            ),
+            #[cfg(test)]
+            last_tls_permits: std::sync::Mutex::new(None),
             auth: std::sync::Mutex::new(None),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_max_pending_tls_handshakes(&self, cap: usize) {
+        self.max_pending_tls.store(cap.max(1), Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_tls_handshake_available_permits(&self) -> Option<usize> {
+        self.last_tls_permits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|sem| sem.available_permits())
     }
 
     pub(super) fn set_auth_ready(&self, gate: Arc<dyn LanAuthReady>) {
@@ -231,18 +286,35 @@ impl LanManager {
         }
     }
 
-    pub(super) fn status(&self) -> LanListenerStatus {
-        *self
-            .status
+    pub(super) fn snapshot(&self) -> (LanListenerStatus, Option<LanTlsInfo>) {
+        let guard = self
+            .snapshot
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (guard.status, guard.tls.as_ref().map(LanTlsHandle::info))
     }
 
-    fn set_status(&self, status: LanListenerStatus) {
-        *self
-            .status
+    pub(super) fn status(&self) -> LanListenerStatus {
+        self.snapshot
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .status
+    }
+
+    pub(super) fn tls_info(&self) -> Option<LanTlsInfo> {
+        self.snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tls
+            .as_ref()
+            .map(LanTlsHandle::info)
+    }
+
+    fn set_snapshot(&self, status: LanListenerStatus, tls: Option<LanTlsHandle>) {
+        *self
+            .snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = LanSnapshot { status, tls };
     }
 
     /// Refuse later enables and stop the listener. `Gateway::stop` calls this
@@ -254,16 +326,27 @@ impl LanManager {
 
     async fn disable(&self) {
         let mut running = self.running.lock().await;
-        if let Some(lan) = running.take() {
+        let lan = running.take();
+        // Publish OFF before freeing the bound socket.
+        self.set_snapshot(LanListenerStatus::OFF, None);
+        if let Some(lan) = lan {
             lan.stop().await;
         }
-        self.set_status(LanListenerStatus::OFF);
+    }
+}
+
+fn same_tls(current: &Option<LanTlsHandle>, next: &Option<LanTlsHandle>) -> bool {
+    match (current, next) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.same_handle(b),
+        _ => false,
     }
 }
 
 async fn enable(
     state: Arc<GatewayState>,
     config: LanListenerConfig,
+    tls: Option<LanTlsHandle>,
     bind: impl FnMut(SocketAddr) -> io::Result<std::net::TcpListener>,
 ) -> Result<LanListenerStatus, LanError> {
     let manager = &state.lan;
@@ -273,12 +356,13 @@ async fn enable(
     }
     if let Some(current) = running.as_ref() {
         let status = manager.status();
-        return if current.config == config {
+        return if current.config == config && same_tls(&current.tls, &tls) {
             Ok(status)
         } else {
             Err(LanError::Reconfigure { current: status })
         };
     }
+    let https = tls.is_some();
     // Fail closed before any socket exists.
     manager.require_auth().await?;
     let listener = bind_lan_using(config, bind)
@@ -290,19 +374,35 @@ async fn enable(
     let address = listener.local_addr().map_err(LanError::Bind)?;
     let stop = CancellationToken::new();
     let connections = TaskTracker::new();
+    let pending_tls = https.then(|| {
+        let cap = manager.max_pending_tls.load(Ordering::Relaxed).max(1);
+        Arc::new(tokio::sync::Semaphore::new(cap))
+    });
+    #[cfg(test)]
+    {
+        *manager
+            .last_tls_permits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = pending_tls.clone();
+    }
     let accept_task = {
-        let (stop, connections, state) =
-            (stop.clone(), connections.clone(), Arc::downgrade(&state));
-        tokio::spawn(accept(listener, state, stop, connections))
+        let (stop, connections, state, tls) = (
+            stop.clone(),
+            connections.clone(),
+            Arc::downgrade(&state),
+            tls.clone(),
+        );
+        tokio::spawn(accept(listener, state, stop, connections, tls, pending_tls))
     };
-    let status = LanListenerStatus::bound(config, address);
+    let status = LanListenerStatus::bound(config, address, https);
     *running = Some(RunningLan {
         config,
+        tls: tls.clone(),
         stop,
         accept_task,
         connections,
     });
-    manager.set_status(status);
+    manager.set_snapshot(status, tls);
     eprintln!("LAN listener on {address}");
     Ok(status)
 }
@@ -312,6 +412,8 @@ async fn accept(
     state: Weak<GatewayState>,
     stop: CancellationToken,
     connections: TaskTracker,
+    tls: Option<LanTlsHandle>,
+    pending_tls: Option<Arc<tokio::sync::Semaphore>>,
 ) -> anyhow::Result<()> {
     loop {
         let (stream, peer) = tokio::select! {
@@ -320,7 +422,47 @@ async fn accept(
             next = axum::serve::Listener::accept(&mut listener) => next,
         };
         let Some(state) = state.upgrade() else { break };
-        super::serve_connection(&connections, state, (stream, peer), stop.clone(), true);
+        if let (Some(handle), Some(pending)) = (tls.as_ref(), pending_tls.as_ref()) {
+            let Ok(permit) = Arc::clone(pending).try_acquire_owned() else {
+                drop(stream);
+                continue;
+            };
+            let acceptor = handle.acceptor();
+            let dns = acceptor.allowed_dns_names();
+            let stop_conn = stop.clone();
+            let conns = connections.clone();
+            connections.spawn(async move {
+                let accepted = {
+                    let _permit = permit;
+                    tokio::select! {
+                        biased;
+                        _ = stop_conn.cancelled() => return,
+                        res = tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)) => res,
+                    }
+                };
+                let Ok(Ok(tls_stream)) = accepted else {
+                    return;
+                };
+                if stop_conn.is_cancelled() {
+                    return;
+                }
+                super::serve_connection(
+                    &conns,
+                    state,
+                    (tls_stream, peer),
+                    stop_conn,
+                    super::ConnectionKind::LanHttps(dns),
+                );
+            });
+        } else {
+            super::serve_connection(
+                &connections,
+                state,
+                (stream, peer),
+                stop.clone(),
+                super::ConnectionKind::LanHttp,
+            );
+        }
     }
     Ok(())
 }
@@ -355,9 +497,38 @@ impl LanListenerControl {
     ) -> Result<LanListenerStatus, LanError> {
         let state = self.state.upgrade().ok_or(LanError::Unavailable)?;
         self.runtime
-            .spawn(enable(state, config, bind))
+            .spawn(enable(state, config, None, bind))
             .await
             .map_err(|_| LanError::Unavailable)?
+    }
+
+    /// Bind and start the LAN HTTPS listener with `tls`.
+    pub async fn enable_https(
+        &self,
+        config: LanListenerConfig,
+        tls: LanTlsHandle,
+    ) -> Result<LanListenerStatus, LanError> {
+        self.enable_https_using(config, tls, std::net::TcpListener::bind)
+            .await
+    }
+
+    /// `enable_https` with a scripted socket call, for tests of the port fallback.
+    pub async fn enable_https_using(
+        &self,
+        config: LanListenerConfig,
+        tls: LanTlsHandle,
+        bind: impl FnMut(SocketAddr) -> io::Result<std::net::TcpListener> + Send + 'static,
+    ) -> Result<LanListenerStatus, LanError> {
+        let state = self.state.upgrade().ok_or(LanError::Unavailable)?;
+        self.runtime
+            .spawn(enable(state, config, Some(tls), bind))
+            .await
+            .map_err(|_| LanError::Unavailable)?
+    }
+
+    /// Live TLS certificate fingerprints, SANs, and validity when HTTPS is active.
+    pub fn tls_info(&self) -> Option<LanTlsInfo> {
+        self.state.upgrade().and_then(|state| state.lan.tls_info())
     }
 
     /// Stop the LAN listener and its connections. The loopback listener,

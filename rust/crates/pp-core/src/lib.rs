@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+mod backup;
 mod desktop_settings;
 mod drain;
 mod logs;
@@ -26,6 +27,7 @@ pub mod rust_release;
 mod rust_startup;
 mod state_file;
 
+pub use backup::{BackupFailure, OfflineBackup};
 pub use desktop_settings::{DesktopSetting, DesktopSettings};
 pub use origin::OriginChange;
 pub use preferences::{BrowserPreference, BrowserPreferences, PrinterPollInterval, Theme};
@@ -184,6 +186,7 @@ pub struct CoreHandle {
     bootstrap: pp_gateway::BootstrapMinter,
     gate: ShutdownGate,
     preferences: preferences::Client,
+    backup: Option<Arc<dyn backup::Export>>,
 }
 impl CoreHandle {
     pub async fn browser_preferences(&self) -> Result<BrowserPreferences> {
@@ -233,6 +236,12 @@ impl CoreHandle {
     pub fn track_shutdown_work(&self) -> Result<TrackedShutdownWork, &'static str> {
         self.gate.track()
     }
+
+    /// The tray's Back up now: `None` unless the Rust writer owns the data.
+    pub fn offline_backup(&self) -> Option<OfflineBackup> {
+        let export = self.backup.clone()?;
+        Some(OfflineBackup::new(export, self.gate.clone()))
+    }
 }
 
 pub struct CoreRuntime {
@@ -263,6 +272,7 @@ struct Resources {
     ); 5],
     imports: Arc<source_acquisition::SourceAcquisitions>,
     profile_sync: profile_sync::ProfileSync,
+    backup: Arc<dyn backup::Export>,
 }
 
 /// Which runtimes a start may choose between.
@@ -440,6 +450,7 @@ async fn start_rust_resources(
         .with_revocations(revocations.clone());
     let lan_auth = network::StoredLanAuthReady::new(&writer)?;
     let (profile_sync, profile_routes) = profile_sync::ProfileSync::start(&writer, &origin)?;
+    let backup = rust_startup::backup_source(&writer)?;
     let writer = Arc::new(std::sync::Mutex::new(writer));
     let (imports, upload_service, uploads) = start_imports(&writer, &origin).await?;
     // MCP is composed before the gateway starts the watchers; it reads them
@@ -522,6 +533,7 @@ async fn start_rust_resources(
         workers: [sends, syncs, deductions, notification_handle, kit_bundles],
         imports,
         profile_sync,
+        backup,
     })
 }
 
@@ -651,6 +663,7 @@ impl CoreRuntime {
                                     bootstrap: resources.gateway.bootstrap_minter(),
                                     gate: resources.gate.clone(),
                                     preferences,
+                                    backup: Some(Arc::clone(&resources.backup)),
                                 },
                                 launch,
                                 requested_by_adapter,

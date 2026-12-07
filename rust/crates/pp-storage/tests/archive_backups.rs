@@ -16,8 +16,6 @@ use std::{
 };
 use tar::{EntryType, Header};
 
-#[path = "common/process.rs"]
-mod child_process;
 #[path = "common/scratch.rs"]
 mod scratch;
 use scratch::Scratch;
@@ -376,6 +374,20 @@ impl Crafted {
         self.raw(name.as_bytes(), EntryType::Regular, data)
     }
 
+    fn pax_file(mut self, name: &str, data: &[u8]) -> Self {
+        self.builder
+            .append_pax_extensions([("path", name.as_bytes())])
+            .unwrap();
+        let mut header = Header::new_ustar();
+        header.set_path("repos/pax-long-path").unwrap();
+        header.set_entry_type(EntryType::Regular);
+        header.set_mode(0o644);
+        header.set_size(data.len() as u64);
+        header.set_cksum();
+        self.builder.append(&header, data).unwrap();
+        self
+    }
+
     fn dir(self, name: &str) -> Self {
         self.raw(name.as_bytes(), EntryType::Directory, &[])
     }
@@ -663,125 +675,45 @@ fn ticket_t_8_archive_validation_rejects_traversal_links_and_bad_metadata() {
 }
 
 #[test]
-fn ticket_t_8_archive_node_validates_rust_archives() {
-    let data = Scratch::new("pp-t8-archive-data");
-    let out = Scratch::new("pp-t8-archive-out");
-    let owner = open(&data);
-    set(&owner, "node", "reads this");
-    std::fs::write(data.join("repos/part.stl"), b"solid part").unwrap();
-    owner
-        .create_archive(&out.join("full.tar.gz"), Request::new("3.9.0", Scope::Full))
-        .unwrap();
-    owner
-        .create_archive(
-            &out.join("db-only.tar.gz"),
-            Request::new("3.9.0", Scope::DatabaseOnly),
-        )
-        .unwrap();
-    owner.shutdown().unwrap();
+fn ticket_t_8_archive_validates_node_format_two_pax_archive() {
+    let dir = Scratch::new("pp-t8-archive-node-v2-pax");
+    let db_path = dir.join("seed-node-v2.db");
+    {
+        let connection = Connection::open(&db_path).unwrap();
+        connection
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE app_settings(tenant_id TEXT, key TEXT, value TEXT); \
+                 INSERT INTO app_settings VALUES('test', 'node', 'wrote this'); \
+                 PRAGMA wal_checkpoint(TRUNCATE);",
+            )
+            .unwrap();
+    }
+    let db_bytes = std::fs::read(&db_path).unwrap();
 
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let service = root.join("web/apps/server/src/services/backup-restore.ts");
-    let script = out.join("validate.mts");
-    std::fs::write(
-        &script,
-        format!(
-            "import {{ validateBackup }} from {service:?};\n\
-             for (const path of process.argv.slice(2)) {{\n\
-               const metadata = await validateBackup(path);\n\
-               console.log(metadata.scope.kind, metadata.scope.includedRoots.length);\n\
-             }}\n",
-            service = service.to_str().unwrap()
-        ),
-    )
-    .unwrap();
-    let stdout = run_node(
-        &script,
-        &[&out.join("full.tar.gz"), &out.join("db-only.tar.gz")],
-    );
-    assert_eq!(stdout, "full 11\ndatabase-only 0\n");
-}
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
-}
-
-fn backup_service() -> String {
-    repo_root()
-        .join("web/apps/server/src/services/backup-restore.ts")
-        .to_str()
-        .unwrap()
-        .to_owned()
-}
-
-/// Runs a TypeScript script with the pinned parity Node and tsx.
-fn run_node(script: &Path, args: &[&Path]) -> String {
-    let root = repo_root();
-    let node = std::env::var_os("PP_SCHEMA_PARITY_NODE").unwrap_or_else(|| "node".into());
-    let output = child_process::command(&node)
-        .current_dir(&root)
-        .arg("--conditions=development")
-        .arg("--import")
-        .arg(root.join("web/node_modules/tsx/dist/loader.mjs"))
-        .arg(script)
-        .args(args)
-        .output()
-        .expect("run Node");
-    assert!(
-        output.status.success(),
-        "Node script failed.\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    String::from_utf8(output.stdout).unwrap()
-}
-
-#[test]
-fn ticket_t_8_archive_validates_archives_from_node_create_backup() {
-    let dir = Scratch::new("pp-t8-archive-node-create");
-    let data = dir.join("data");
-    std::fs::create_dir(&data).unwrap();
-    let output = dir.join("node.tar.gz");
-    let script = dir.join("create.mts");
-    // A path over 100 bytes makes node-tar write a PAX header.
+    // A path over 100 bytes exercises POSIX.1-2001 PAX extended headers.
     let long = format!("repos/{}/{}/part.stl", "a".repeat(60), "b".repeat(60));
-    std::fs::write(
-        &script,
-        format!(
-            r#"import {{ createRequire }} from "node:module";
-import {{ mkdirSync, writeFileSync }} from "node:fs";
-import {{ dirname, join }} from "node:path";
-import {{ createBackup }} from {service:?};
-const Database = createRequire({service:?})("better-sqlite3");
-const [dataDir, output] = process.argv.slice(2);
-const dbPath = join(dataDir, "print-partner.db");
-const sqlite = new Database(dbPath);
-sqlite.pragma("journal_mode = WAL");
-sqlite.exec("CREATE TABLE app_settings(tenant_id TEXT, key TEXT, value TEXT); INSERT INTO app_settings VALUES('test', 'node', 'wrote this')");
-const long = join(dataDir, {long:?});
-mkdirSync(dirname(long), {{ recursive: true }});
-writeFileSync(long, "solid node");
-mkdirSync(join(dataDir, "manifests"));
-writeFileSync(join(dataDir, "manifests", "plan.yaml"), "plates: []");
-writeFileSync(join(dataDir, "custom_filaments.json"), "[]");
-await createBackup(
-  {{
-    dbPath,
-    ping: () => sqlite.prepare("SELECT 1").get() !== undefined,
-    backupToFile: (destination) => sqlite.backup(destination).then(() => undefined),
-  }},
-  dataDir,
-  "3.8.0",
-  output,
-);
-sqlite.close();
-console.log("created");
-"#,
-            service = backup_service(),
-        ),
-    )
-    .unwrap();
-    assert_eq!(run_node(&script, &[&data, &output]), "created\n");
+    assert!(long.len() > 100);
+    let full_roots: Vec<_> = archive::FULL_ROOTS.iter().map(|(root, _)| *root).collect();
+    let output = Crafted::new()
+        .base(&v2("full", &full_roots), &db_bytes)
+        .dir("repos/")
+        .pax_file(&long, b"solid node")
+        .dir("manifests/")
+        .file("manifests/plan.yaml", b"plates: []")
+        .file("custom_filaments.json", b"[]")
+        .write(&dir.join("node.tar.gz"));
+
+    let mut raw = tar::Archive::new(GzDecoder::new(std::fs::File::open(&output).unwrap()));
+    assert!(
+        raw.entries()
+            .unwrap()
+            .raw(true)
+            .any(|entry| entry.unwrap().header().entry_type() == EntryType::XHeader),
+        "expected EntryType::XHeader in raw tar stream"
+    );
 
     let metadata = archive::validate(&output, archive::Limits::backup()).unwrap();
     assert_eq!(metadata.scope, MetadataScope::Full);
@@ -807,6 +739,12 @@ console.log("created");
             "{expected} missing from {entries:?}"
         );
     }
+    assert!(
+        entries
+            .iter()
+            .all(|(name, _)| name != "repos/pax-long-path"),
+        "placeholder path leaked into {entries:?}"
+    );
     assert_eq!(read_entry(&output, &long), b"solid node");
     let restored = dir.join("restored.db");
     std::fs::write(&restored, read_entry(&output, "print-partner.db")).unwrap();

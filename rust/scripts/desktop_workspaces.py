@@ -6,6 +6,9 @@ import pathlib
 # The workspace builds the desktop measures and ships. stage-desktop.py copies these paths.
 ARTIFACTS = {'frontend': 'apps/web/dist', 'backend': 'apps/server/dist/current',
              'contracts': 'packages/contracts/dist/current', 'domain': 'packages/domain/dist/current'}
+# The replacement UI's static build. It is not a Node workspace the runtime resolves, so it has
+# no node_modules alias; stage-desktop.py ships it when it was built.
+REPLACEMENT_UI = 'apps/ui/dist'
 
 
 def shipped_workspaces(web):

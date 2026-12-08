@@ -8,6 +8,8 @@ import time
 DISPLAY_SIZE = "1280x1024x24"
 # The Build name must be page content (the Builds table link or cell), not only window chrome.
 CONTENT_ROLES = ("link", "table cell", "cell")
+# AT-SPI 2.52 (Ubuntu 24.04) names a button "push button"; later releases say "button".
+BUTTON_ROLES = ("push button", "button")
 WALK_LIMIT = 50000
 
 
@@ -209,7 +211,7 @@ class LinuxUI:
                 continue
             if role in ("entry", "password text") and name in labels:
                 fields[name] = node
-            elif role == "push button" and name == button_name:
+            elif role in BUTTON_ROLES and name == button_name:
                 button = node
         return (fields, button) if button is not None and len(fields) == len(labels) else None
 
@@ -224,7 +226,7 @@ class LinuxUI:
 
     def press(self, pids, button_name):
         for node, role, name, path in walk(pids):
-            if "document web" in path and role in ("push button", "link") and name == button_name:
+            if "document web" in path and role in (*BUTTON_ROLES, "link") and name == button_name:
                 try:
                     node.get_action_iface().do_action(0)
                 except Exception:

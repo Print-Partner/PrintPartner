@@ -12,10 +12,39 @@ macOS ships first. Windows and Linux ship before 1.0. CI will build and test the
 - The tray has Show Print Partner, Open in browser, the service status, View logs, Reveal log folder, Restart service, Open data folder, Connect to another install… and Quit. On macOS, Open at login sits just before Quit. A [Connected app](#connected-app) has its own, shorter tray.
 - In the Rust-only runtime (a `desktop_rebuild` build with `PP_DESKTOP_REBUILD` set to `1` or `true`), the tray also has **Back up now** after Open data folder. It makes a full backup with the native archive writer and saves it in your Downloads folder as `print-partner-backup.tar.gz`, or `print-partner-backup (1).tar.gz` and so on when that name is taken. It never replaces a file. While it runs, the item reads *Backing up…* and is disabled. A dialog then shows the saved path, or "Backup failed" with a fixed reason. Without a Downloads folder it reports a failure. Quit chosen during a backup does not quit: it asks you to choose Quit again after the backup finishes. The Node compatibility runtime is retired; **Back up now** is shown when `CoreHandle::offline_backup()` returns `Some` in the Rust-only runtime. See [Tray backup](storage.md#tray-backup).
 - Quit waits for the core to shut down before the process exits.
-- The default data directory is `~/.print-partner`. See [Storage](storage.md).
+- The default data directory is `~/.print-partner`. See [Storage](storage.md) and [Own install](#own-install).
 - The web view gets no native commands. Navigation stays on the core's loopback origin, and popups are denied.
 
 [pp-desktop/README.md](../rust/crates/pp-desktop/README.md) describes how to run the development app. [ADR 0005](adr/0005-desktop-product-identity.md) records the product identity.
+
+## Own install
+
+An own install is the desktop app with its own data directory on that computer. It is not a [Connected app](#connected-app): it has no `connected-app.json`, so it remembers no other install's address, and it does not need a Docker install to be running. GRE-1678 covers macOS and Linux; Windows is M7.
+
+- **Runtime.** The app starts the Rust core in the same process (`CoreRuntime::start_for_launcher`). It needs a `desktop_rebuild` build and `PP_DESKTOP_REBUILD=1` in the environment; without either it shows "Print Partner could not start". No Node process runs. The bundle still ships Node and the compatibility server, because the stage measures them.
+- **Screens.** `rust/scripts/stage-desktop.py` ships the replacement UI when `web/apps/ui/dist` is built (`npm --prefix web run build --workspace @print-partner/ui`), and the core serves it. Its output reports `"replacement_ui": true`. A stage built without it serves the old UI.
+- **Data.** `~/.print-partner` holds the database, files, logs and the `.pp-rust-owned.json` marker. A new or empty directory starts a new library. The app refuses a Node-era directory that has no marker ([Storage](storage.md#ownership-marker-decision)).
+- **First run.** A new library shows "Set up Print Partner". Enter an email and a password, choose Create account, and Today opens. After Quit and a second launch the same library opens at Today, or at sign-in if the session ended.
+- **Network.** The core listens on loopback only. Share on network is a separate switch, off by default (GRE-1679).
+- **Printers.** A new library has no printers, so nothing can be sent. A send always needs an explicit user action.
+
+Run it from a checkout, on macOS or Linux, with Node 24.21.0 and `npm --prefix web ci` done:
+
+```sh
+mkdir -p "$HOME/pp-own-install"
+PP_DEV_NODE="$(node -p process.execPath)" PP_DEV_DATA="$HOME/pp-own-install" bash rust/scripts/desktop-dev.sh
+```
+
+That is a debug build with its data in `PP_DEV_DATA`. Quit from the tray and run the command again to reopen the same library. For the packaged app, build the stage with the replacement UI, package with `--features desktop_rebuild` ([Linux package](#linux-package); `rust/scripts/desktop-bundle.sh` on macOS), and launch it with the switch set. The packaged app uses `~/.print-partner`:
+
+```sh
+PP_DESKTOP_REBUILD=1 "rust/target/release/bundle/macos/Print Partner.app/Contents/MacOS/pp-desktop"   # macOS
+PP_DESKTOP_REBUILD=1 pp-desktop                                                                       # Linux, .deb installed
+```
+
+A double-click launch has no `PP_DESKTOP_REBUILD` and does not start. Turning the switch on for the desktop app is a separate decision ([Desktop rebuild flag](desktop-rebuild.md)); signing and installers are out of scope for GRE-1678.
+
+The packaged smoke's `own-install` scenario checks this on Linux and macOS: no data directory, the owner account, Today, quit, reopen, Today again with the same marker and owner account, and no `connected-app.json` after either launch ([Packaged-app smoke](development/packaged-smoke.md#scenarios)).
 
 ## Linux WebKitGTK
 
@@ -30,6 +59,7 @@ CI runs Linux WebKitGTK checks under `xvfb-run` with software rendering (`libgl1
 `rust/scripts/desktop-deb.sh` builds the Linux `.deb` from a completed stage, the way `desktop-bundle.sh` builds the macOS app. Both take `PP_TAURI` for the Tauri CLI command and pass extra arguments such as `--features desktop_rebuild` to `tauri build`:
 
 ```sh
+npm --prefix web run build --workspace @print-partner/ui   # optional: the stage then ships the replacement UI
 python3 rust/scripts/stage-desktop.py --web web --node /path/to/node-v24.21.0 --output /tmp/pp-stage --commit "$(git rev-parse HEAD)"
 PP_DESKTOP_STAGE=/tmp/pp-stage rust/scripts/desktop-deb.sh   # add --features desktop_rebuild for the rebuild build
 ```

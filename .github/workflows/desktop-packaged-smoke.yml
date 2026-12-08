@@ -3,7 +3,9 @@ name: Desktop packaged smoke
 # Builds the Linux .deb and the macOS app, installs each into a disposable
 # location and launches the installed app on a schema 31 database: a native window titled Print Partner,
 # the fixture's Build in the accessibility tree, a clean shutdown and
-# unchanged Plan and Plate rows after migration. Not a required check.
+# unchanged Plan and Plate rows after migration. The rebuild jobs also launch
+# it with no data directory (own-install): first-run owner account, Today,
+# quit, reopen, the same library. Not a required check.
 # docs/development/packaged-smoke.md explains each step.
 
 # Packaged smoke stays off pull requests, main, and the nightly schedule until
@@ -73,6 +75,7 @@ jobs:
             scenarios: |
               refuse-unmarked --rebuild --expect-refusal
               migrate-rust-owned --rebuild --rust-owned
+              own-install --own-install
     env:
       VITE_PRINT_PARTNER_DESKTOP: '1'
       CARGO_INCREMENTAL: '0'
@@ -130,6 +133,8 @@ jobs:
           set -euo pipefail
           npm --prefix web ci
           npm --prefix web run build
+          # The stage ships the replacement UI when it is built; own-install needs it.
+          npm --prefix web run build --workspace @print-partner/ui
           python3 rust/scripts/stage-desktop.py --web web --node "$(command -v node)" \
             --output "$RUNNER_TEMP/desktop-stage" --commit "$GITHUB_SHA"
       - name: Build the .deb with rust/scripts/desktop-deb.sh
@@ -201,6 +206,7 @@ jobs:
             scenarios: |
               refuse-unmarked --rebuild --expect-refusal
               migrate-rust-owned --rebuild --rust-owned
+              own-install --own-install
     env:
       VITE_PRINT_PARTNER_DESKTOP: '1'
       CARGO_INCREMENTAL: '0'
@@ -260,6 +266,8 @@ jobs:
           export npm_config_nodedir
           npm --prefix web ci
           npm --prefix web run build
+          # The stage ships the replacement UI when it is built; own-install needs it.
+          npm --prefix web run build --workspace @print-partner/ui
           python3 rust/scripts/stage-desktop.py --web web --node "$(command -v node)" \
             --output "$RUNNER_TEMP/desktop-stage" --commit "$GITHUB_SHA"
       - name: Build Print Partner.app with rust/scripts/desktop-bundle.sh

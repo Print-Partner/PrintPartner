@@ -1,23 +1,30 @@
 //! Share on network (GRE-1679): the own install's switch over the runtime LAN
-//! listener. It is off until the user turns it on, and the choice is kept in
-//! `share-on-network.json` in the data directory so the next start restores
-//! it. Only the desktop launcher restores it; a server (Docker) start never
-//! reads the file. Sign-in, pairing and admission stay as the listener
-//! defines them: see docs/network-sharing.md#share-on-network-switch-gre-1679.
+//! listener. It is off until the owner turns it on, after agreeing that it is
+//! plain HTTP on the home network ([`PlainHttpApproved`]). It binds only this
+//! computer's private home-network address, never every interface, and the
+//! choice is kept in `share-on-network.json` in the data directory so the
+//! next start restores it. Only the macOS and Linux desktop launcher has the
+//! switch; a server (Docker) start never reads the file. Sign-in, pairing and
+//! admission stay as the listener defines them: see
+//! docs/network-sharing.md#share-on-network-switch-gre-1679.
 use crate::{preferences, state_file};
 use anyhow::{Context, Result, ensure};
 use pp_gateway::{
-    LanError, LanListenerConfig, LanListenerControl, LanListenerStatus, LanSelfTestProbe,
+    DEFAULT_LAN_PORT, LanError, LanListenerConfig, LanListenerControl, LanListenerStatus,
+    LanSelfTestProbe,
 };
 use pp_storage::lease::StorageLease;
 use serde::{Deserialize, Serialize};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
 const FILE: &str = "share-on-network.json";
+
+/// The switch exists on these systems only; Windows is M7 (GRE-1680).
+pub(crate) const HAS_SWITCH: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -41,24 +48,78 @@ pub(crate) fn read(owner: &StorageLease) -> Result<bool> {
 }
 
 pub(crate) fn write(owner: &StorageLease, enabled: bool) -> Result<()> {
+    write_with(owner, enabled, |_| Ok(()))
+}
+
+/// `write` with a hook at each publication step, so tests can fail one.
+pub(crate) fn write_with(
+    owner: &StorageLease,
+    enabled: bool,
+    boundary: impl FnMut(state_file::Boundary) -> Result<()>,
+) -> Result<()> {
     let previous = state_file::read(owner, FILE)?;
     let bytes = serde_json::to_vec(&Document {
         version: 1,
         enabled,
     })?;
-    state_file::publish(owner, FILE, &bytes, previous.as_ref())
+    state_file::publish_with(owner, FILE, &bytes, previous.as_ref(), boundary)
+}
+
+/// A private IPv4 address (10/8, 172.16/12, 192.168/16): what a home network
+/// hands out. Public, carrier-grade NAT, link-local and IPv6 addresses are
+/// not treated as the home network.
+fn home_address(ip: IpAddr) -> Option<Ipv4Addr> {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) if ip.is_private() => Some(ip),
+        _ => None,
+    }
+}
+
+/// Whether a peer the LAN listener accepted is inside the home network: a
+/// private IPv4 address, or this computer itself. A connection that a router
+/// forwarded from the internet keeps its public source address and fails.
+pub(crate) fn is_home_peer(peer: IpAddr) -> bool {
+    peer.to_canonical().is_loopback() || home_address(peer).is_some()
+}
+
+/// Where the switch binds, given the address the OS routes from: that one
+/// private address on [`DEFAULT_LAN_PORT`], or a refusal. Never a wildcard.
+fn home_config(routed: std::io::Result<IpAddr>) -> Result<LanListenerConfig, ShareFailure> {
+    let ip = routed
+        .ok()
+        .and_then(home_address)
+        .ok_or(ShareFailure::NoHomeNetwork)?;
+    Ok(LanListenerConfig {
+        bind_ip: IpAddr::V4(ip),
+        preferred_port: DEFAULT_LAN_PORT,
+    })
+}
+
+/// Answers where to bind at the moment the switch turns on.
+pub(crate) type Bind = Arc<dyn Fn() -> Result<LanListenerConfig, ShareFailure> + Send + Sync>;
+
+/// The shipped answer: the address the OS would send from. The route lookup
+/// connects a UDP socket and sends no packet.
+pub(crate) fn home_bind() -> Bind {
+    Arc::new(|| home_config(pp_gateway::SystemLanProbe.route(Ipv4Addr::UNSPECIFIED.into())))
 }
 
 /// Whether the LAN listener is serving. First-run status reads it, so the
 /// app never says "loopback only" while it is shared.
 pub(crate) type SharingFlag = Arc<AtomicBool>;
 
+/// The owner's informed approval of an insecure LAN option, which
+/// docs/architecture.md requires before one opens: they were told that
+/// sharing is plain HTTP, without encryption, on the home network, and
+/// agreed. Construct it only where that was shown and accepted.
+#[derive(Clone, Copy, Debug)]
+pub struct PlainHttpApproved;
+
 /// Where another device opens this install while sharing is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shared {
-    /// `http://<LAN address>:<port>`, or `None` when this computer has no
-    /// network address to offer. Never loopback for a wildcard bind.
-    pub url: Option<String>,
+    /// `http://<home-network address>:<port>`: the one address bound.
+    pub url: String,
     pub port: u16,
     /// The port asked for first, when it was in use and another was bound.
     pub fallback_from: Option<u16>,
@@ -69,10 +130,14 @@ pub struct Shared {
 pub enum ShareFailure {
     /// Nobody could sign in or pair from the network yet; sharing stays off.
     NeedsSignIn,
+    /// This computer has no private home-network address; sharing stays off.
+    NoHomeNetwork,
     /// No port could be opened; sharing stays off.
     NoPort,
-    /// The choice could not be saved. Sharing is off for this run.
-    NotSaved,
+    /// The choice could not be saved. Sharing is off now. What the next start
+    /// does follows the file as it reads after the failure: `Some(true)`
+    /// shares again, `Some(false)` does not, `None` could not be read back.
+    NotSaved { shares_at_next_start: Option<bool> },
     /// The runtime is stopping or could not check sign-in; sharing stays off.
     Unavailable,
 }
@@ -95,8 +160,10 @@ impl From<LanError> for ShareFailure {
 pub struct ShareOnNetwork {
     lan: LanListenerControl,
     preferences: preferences::Client,
-    config: LanListenerConfig,
+    bind: Bind,
     on: SharingFlag,
+    /// The saved choice as last read or written; `None` when unreadable.
+    saved: Arc<Mutex<Option<bool>>>,
     /// One change at a time, so two clicks cannot interleave.
     turn: Arc<tokio::sync::Mutex<()>>,
 }
@@ -105,14 +172,15 @@ impl ShareOnNetwork {
     pub(crate) fn new(
         lan: LanListenerControl,
         preferences: preferences::Client,
-        config: LanListenerConfig,
+        bind: Bind,
         on: SharingFlag,
     ) -> Self {
         Self {
             lan,
             preferences,
-            config,
+            bind,
             on,
+            saved: Arc::default(),
             turn: Arc::default(),
         }
     }
@@ -122,32 +190,66 @@ impl ShareOnNetwork {
         shared(self.lan.status())
     }
 
-    /// Open the LAN listener, then save the choice. The listener refuses to
-    /// open until a password, a live pairing code or a live paired device
-    /// exists. If the choice cannot be saved the listener closes again.
-    pub async fn turn_on(&self) -> Result<Shared, ShareFailure> {
+    /// Whether the next start will share: the saved choice, which can differ
+    /// from what is live after a failed save or a start with no home network.
+    /// `None` when the saved choice could not be read.
+    pub fn shares_at_next_start(&self) -> Option<bool> {
+        *self.saved.lock().unwrap_or_else(|lock| lock.into_inner())
+    }
+
+    fn remember(&self, saved: Option<bool>) -> Option<bool> {
+        *self.saved.lock().unwrap_or_else(|lock| lock.into_inner()) = saved;
+        saved
+    }
+
+    /// Save the choice and return what the file holds afterwards. A failed
+    /// save is read back, because it can fail before or after the new file
+    /// was published.
+    async fn save(&self, enabled: bool) -> Option<bool> {
+        let saved = match self.preferences.set_sharing(enabled).await {
+            Ok(()) => Some(enabled),
+            Err(error) => {
+                tracing::error!(error = %format!("{error:#}"), "share_on_network_not_saved");
+                self.preferences.sharing().await.ok()
+            }
+        };
+        self.remember(saved)
+    }
+
+    /// Open the LAN listener on this computer's home-network address, then
+    /// save the choice. The listener refuses to open until a password, a live
+    /// pairing code or a live paired device exists. Sharing stays on only if
+    /// the saved choice reads on afterwards; otherwise the listener closes.
+    pub async fn turn_on(&self, _approved: PlainHttpApproved) -> Result<Shared, ShareFailure> {
         let _turn = self.turn.lock().await;
-        let status = self.lan.enable(self.config).await?;
-        if let Err(error) = self.preferences.set_sharing(true).await {
-            tracing::error!(error = %format!("{error:#}"), "share_on_network_not_saved");
+        let status = match self.lan.status() {
+            status if status.enabled => status,
+            _ => self.lan.enable((self.bind)()?).await?,
+        };
+        let saved = self.save(true).await;
+        if saved != Some(true) {
             let _ = self.lan.disable().await;
-            self.on.store(false, Ordering::Release);
-            return Err(ShareFailure::NotSaved);
+            self.on.store(self.lan.status().enabled, Ordering::Release);
+            return Err(ShareFailure::NotSaved {
+                shares_at_next_start: saved,
+            });
         }
         self.on.store(true, Ordering::Release);
         shared(status).ok_or(ShareFailure::Unavailable)
     }
 
     /// Save the choice, then close the LAN listener and its connections. The
-    /// listener closes even when the choice cannot be saved.
+    /// listener closes even when the choice cannot be saved; the failure then
+    /// says whether the next start would share again.
     pub async fn turn_off(&self) -> Result<(), ShareFailure> {
         let _turn = self.turn.lock().await;
-        let saved = self.preferences.set_sharing(false).await;
+        let saved = self.save(false).await;
         let closed = self.lan.disable().await;
         self.on.store(self.lan.status().enabled, Ordering::Release);
-        if let Err(error) = saved {
-            tracing::error!(error = %format!("{error:#}"), "share_on_network_not_saved");
-            return Err(ShareFailure::NotSaved);
+        if saved != Some(false) {
+            return Err(ShareFailure::NotSaved {
+                shares_at_next_start: saved,
+            });
         }
         closed.map_err(ShareFailure::from)
     }
@@ -158,41 +260,39 @@ impl ShareOnNetwork {
     pub(crate) async fn restore(&self, saved: Result<bool>) {
         let _turn = self.turn.lock().await;
         match saved {
-            Ok(false) => {}
-            Ok(true) => match self.lan.enable(self.config).await {
-                Ok(_) => self.on.store(true, Ordering::Release),
-                Err(error) => tracing::warn!(%error, "share_on_network_not_restored"),
-            },
+            Ok(saved) => {
+                self.remember(Some(saved));
+                if !saved {
+                    return;
+                }
+                let opened = match (self.bind)() {
+                    Ok(config) => self.lan.enable(config).await.map_err(ShareFailure::from),
+                    Err(failure) => Err(failure),
+                };
+                match opened {
+                    Ok(_) => self.on.store(true, Ordering::Release),
+                    Err(failure) => tracing::warn!(?failure, "share_on_network_not_restored"),
+                }
+            }
             Err(error) => {
+                self.remember(None);
                 tracing::warn!(error = %format!("{error:#}"), "share_on_network_unreadable");
             }
         }
     }
 }
 
+/// The bound address. The switch never binds a wildcard, so a wildcard
+/// listener is reported as not shared rather than guessed at.
 fn shared(status: LanListenerStatus) -> Option<Shared> {
-    // The address the OS would send from; a UDP connect sends no packet.
-    shared_at(status, |bind| pp_gateway::SystemLanProbe.route(bind))
-}
-
-/// `route` answers which local address reaches the network for a wildcard
-/// bind. Loopback is never offered for one: it would not work on another
-/// device.
-fn shared_at(
-    status: LanListenerStatus,
-    route: impl FnOnce(IpAddr) -> std::io::Result<IpAddr>,
-) -> Option<Shared> {
-    let address = status.address.filter(|_| status.enabled)?;
-    let ip = if address.ip().is_unspecified() {
-        route(address.ip())
-            .ok()
-            .map(|ip| ip.to_canonical())
-            .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
-    } else {
-        Some(address.ip())
-    };
+    let address = status
+        .address
+        .filter(|address| status.enabled && !address.ip().is_unspecified())?;
     Some(Shared {
-        url: ip.map(|ip| format!("http://{}", SocketAddr::new(ip, address.port()))),
+        url: format!(
+            "http://{}",
+            SocketAddr::new(address.ip().to_canonical(), address.port())
+        ),
         port: address.port(),
         fallback_from: status.requested_port.filter(|_| status.fallback_used),
     })
@@ -215,44 +315,63 @@ mod tests {
     }
 
     #[test]
-    fn ticket_gre_1679_shared_address_is_the_lan_address_never_loopback() {
-        let unused = |_| -> std::io::Result<IpAddr> { panic!("an explicit bind needs no route") };
-        assert_eq!(shared_at(LanListenerStatus::OFF, unused), None);
-        // A wildcard bind is shown at the address the OS routes from.
-        let lan = |_| Ok("192.0.2.20".parse().unwrap());
+    fn ticket_gre_1679_the_switch_binds_one_private_home_address_never_a_wildcard() {
+        let config = |ip: &str| home_config(Ok(ip.parse().unwrap()));
+        for home in "192.168.1.20 10.0.0.7 172.16.4.2 172.31.255.254".split(' ') {
+            let bound = LanListenerConfig {
+                bind_ip: home.parse().unwrap(),
+                preferred_port: DEFAULT_LAN_PORT,
+            };
+            assert_eq!(config(home), Ok(bound), "{home}");
+        }
+        // Public, carrier-grade NAT, link-local, documentation, loopback,
+        // unspecified and IPv6 addresses are not the home network.
+        let others = "203.0.113.9 8.8.8.8 100.64.0.5 169.254.10.1 192.0.2.20 172.32.0.1 \
+                      127.0.0.1 0.0.0.0 2001:db8::20 fd00::20 fe80::1 ::";
+        for other in others.split(' ') {
+            assert_eq!(config(other), Err(ShareFailure::NoHomeNetwork), "{other}");
+        }
+        let mapped = config("::ffff:192.168.1.20").unwrap().bind_ip;
+        assert_eq!(mapped.to_string(), "192.168.1.20");
+        let unreachable = std::io::ErrorKind::NetworkUnreachable.into();
+        let refused = home_config(Err(unreachable));
+        assert_eq!(refused, Err(ShareFailure::NoHomeNetwork));
+    }
+
+    #[test]
+    fn ticket_gre_1679_only_home_network_peers_are_admitted() {
+        for peer in "192.168.1.44 10.1.2.3 172.20.0.9 127.0.0.1 ::1 ::ffff:10.0.0.2".split(' ') {
+            assert!(is_home_peer(peer.parse().unwrap()), "{peer}");
+        }
+        let outside =
+            "203.0.113.9 8.8.8.8 100.64.0.5 169.254.1.1 2001:db8::1 fd00::1 ::ffff:8.8.8.8";
+        for peer in outside.split(' ') {
+            assert!(!is_home_peer(peer.parse().unwrap()), "{peer}");
+        }
+    }
+
+    #[test]
+    fn ticket_gre_1679_shared_address_is_the_bound_address() {
+        assert_eq!(shared(LanListenerStatus::OFF), None);
         assert_eq!(
-            shared_at(bound("0.0.0.0:8080", 8080), lan),
+            shared(bound("192.168.1.20:8080", 8080)),
             Some(Shared {
-                url: Some("http://192.0.2.20:8080".into()),
+                url: "http://192.168.1.20:8080".into(),
                 port: 8080,
                 fallback_from: None,
             })
         );
         // After a port fallback it names the port that was bound.
         assert_eq!(
-            shared_at(bound("0.0.0.0:8083", 8080), lan),
+            shared(bound("192.168.1.20:8083", 8080)),
             Some(Shared {
-                url: Some("http://192.0.2.20:8083".into()),
+                url: "http://192.168.1.20:8083".into(),
                 port: 8083,
                 fallback_from: Some(8080),
             })
         );
-        let v6 = |_| Ok("2001:db8::20".parse().unwrap());
-        let shared = shared_at(bound("[::]:8080", 8080), v6).unwrap();
-        assert_eq!(shared.url.as_deref(), Some("http://[2001:db8::20]:8080"));
-        // No route, or only loopback: the port is still reported, no address.
-        let offline: [fn(IpAddr) -> std::io::Result<IpAddr>; 4] = [
-            |_| Err(std::io::ErrorKind::NetworkUnreachable.into()),
-            |_| Ok("127.0.0.1".parse().unwrap()),
-            |_| Ok("::ffff:127.0.0.1".parse().unwrap()),
-            |_| Ok("0.0.0.0".parse().unwrap()),
-        ];
-        for route in offline {
-            let shared = shared_at(bound("0.0.0.0:8080", 8080), route).unwrap();
-            assert_eq!((shared.url, shared.port), (None, 8080));
-        }
-        // An explicit bind is shown as bound.
-        let shared = shared_at(bound("192.0.2.7:9000", 9000), unused).unwrap();
-        assert_eq!(shared.url.as_deref(), Some("http://192.0.2.7:9000"));
+        // A wildcard listener is not something this switch opened.
+        assert_eq!(shared(bound("0.0.0.0:8080", 8080)), None);
+        assert_eq!(shared(bound("[::]:8080", 8080)), None);
     }
 }

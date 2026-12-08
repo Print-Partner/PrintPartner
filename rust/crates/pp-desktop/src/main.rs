@@ -467,7 +467,12 @@ fn build_tray(
     let share_status = MenuItem::with_id(
         app,
         pp_desktop::tray::SHARE_STATUS,
-        pp_desktop::tray::share_status(shared.as_ref()),
+        pp_desktop::tray::share_status(
+            shared.as_ref(),
+            sharing
+                .as_ref()
+                .map_or(Some(false), |switch| switch.shares_at_next_start()),
+        ),
         false,
         None::<&str>,
     )?;

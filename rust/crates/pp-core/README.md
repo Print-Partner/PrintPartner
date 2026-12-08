@@ -36,7 +36,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `rust_release` | Rust-only release verification: `snapshot_rust_only_release` (verifies identity, exact `replacement_frontend` inventory with `index.html` at most 1 MiB, and community manifests), `verify_rust_only_release`, `verify_rust_only_legacy_release` (verifies `frontend` when replacement assets are absent), `release_measures_replacement`, and re-exported snapshot types from `pp-gateway`. |
 | `DesktopRebuild` | `from_env` reads the runtime switch once at start. |
 | `BrowserPreference(s)`, `Theme`, `PrinterPollInterval`, `DesktopSetting(s)`, `OriginChange` | Preference and settings types. |
-| `ShareOnNetwork`, `Shared`, `ShareFailure` | The [Share on network switch](../../../docs/network-sharing.md#share-on-network-switch-gre-1679) from `CoreHandle::share_on_network()`: `turn_on`, `turn_off`, `shared`. `None` on a server start. |
+| `ShareOnNetwork`, `Shared`, `ShareFailure`, `PlainHttpApproved` | The [Share on network switch](../../../docs/network-sharing.md#share-on-network-switch-gre-1679) from `CoreHandle::share_on_network()`: `turn_on(PlainHttpApproved)`, `turn_off`, `shared` (live) and `shares_at_next_start` (saved). It binds one private home-network address. `None` on a server start and on Windows. |
 | Log and redaction exports | `CoreLog`, `redact`, `log_folder`, `recent_diagnostics`, `recent_logs`; `pp_gateway::MUTATION_DRAIN`. |
 | `perf_launch`, `perf_seed` | `capture_run`, `with_ready_app`, `write_capture`; `seed_printers` with `SimulatedPrinters`. |
 

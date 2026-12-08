@@ -47,16 +47,26 @@ pub(super) fn for_desktop_lan(routes: Router) -> Router {
     routes.layer(axum::middleware::from_fn(desktop_lan_admission))
 }
 
+/// Share on network stays inside the home network (GRE-1679): a request the
+/// LAN listener accepted is refused unless its TCP peer, as the gateway
+/// recorded it, is a private home-network address or this computer. Headers
+/// never change that address. Then the explicit-listener admission applies.
 async fn desktop_lan_admission(request: Request, next: Next) -> Response {
     if request
         .extensions()
         .get::<pp_gateway::LanRequest>()
-        .is_some()
+        .is_none()
     {
-        network_admission(request, next).await
-    } else {
-        next.run(request).await
+        return next.run(request).await;
     }
+    let home = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .is_some_and(|peer| crate::sharing::is_home_peer(peer.0.ip()));
+    if !home {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    network_admission(request, next).await
 }
 
 /// The LAN listener's readiness gate over storage (GRE-375): it reports

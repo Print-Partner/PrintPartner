@@ -1,6 +1,6 @@
 # Network sharing
 
-**Share on network** is a switch in the desktop app's tray, on an own install on macOS and Linux (GRE-1679). It is off by default. While it is on, phones, tablets and other computers on the local network open this install's screens after they sign in or pair. They see the same library as the desktop window, not a copy. Desktop startup keeps the Rust gateway on loopback; the switch opens a second listener for the network. The Docker launcher sets an explicit listener instead and has no switch; see [Docker image](docker.md#run).
+**Share on network** is a switch in the desktop app's tray, on an own install on macOS and Linux (GRE-1679). It is off by default. While it is on, phones, tablets and other computers on the home network open this install's screens over plain HTTP after they sign in or pair. They see the same library as the desktop window, not a copy. Desktop startup keeps the Rust gateway on loopback; the switch opens a second listener on this computer's home-network address, after the owner agrees to share over plain HTTP. The Docker launcher sets an explicit listener instead and has no switch; see [Docker image](docker.md#run).
 
 ## Rules
 
@@ -10,22 +10,31 @@
 
 ## Share on network switch (GRE-1679)
 
-Code: [`pp-core/src/sharing.rs`](../rust/crates/pp-core/src/sharing.rs), [`pp-desktop/src/share.rs`](../rust/crates/pp-desktop/src/share.rs), `share_status`, `shared_message` and `share_failed_message` in [`pp-desktop/src/tray.rs`](../rust/crates/pp-desktop/src/tray.rs).
+Code: [`pp-core/src/sharing.rs`](../rust/crates/pp-core/src/sharing.rs), [`pp-desktop/src/share.rs`](../rust/crates/pp-desktop/src/share.rs), `share_status`, `SHARE_CONSENT`, `shared_message` and `share_failed_message` in [`pp-desktop/src/tray.rs`](../rust/crates/pp-desktop/src/tray.rs).
 
 Turn it on:
 
 1. Open the desktop app on its own install and set a password (first run does this), or make a pairing code in Settings -> Sharing and devices.
-2. In the tray, choose **Share on network**. The item shows a check mark and the line under it reads `Shared at http://<this computer's address>:8080`. A dialog shows the same address.
-3. On the other device, open that address. Sign in with the account's email and password, or enter a six-digit pairing code on the sign-in page.
+2. In the tray, choose **Share on network**. A question titled `Share on your home network?` says that sharing is plain HTTP, that nothing is encrypted and anyone on the network can read what is sent, including a password, and that it is for a trusted network and never public Wi-Fi. Cancel is the default. Nothing is bound or saved until you choose **Share over plain HTTP**.
+3. The item shows a check mark and the line under it reads `Shared at http://<this computer's home-network address>:8080`. A dialog shows the same address.
+4. On the other device, open that address. Sign in with the account's email and password, or enter a six-digit pairing code on the sign-in page.
 
 Choose **Share on network** again to turn it off. The line reads `Not shared on the network`.
 
-- **Where it is.** Only the tray of an own install has the switch. A [Connected app](desktop.md#connected-app) has none: it shares nothing. A Docker install has none: `CoreHandle::share_on_network()` returns `None` on a server start, and that start never reads the saved choice. Windows is M7 (GRE-1680).
+- **Where it is.** Only the tray of an own install on macOS and Linux has the switch. A [Connected app](desktop.md#connected-app) has none: it shares nothing. A Docker install has none: `CoreHandle::share_on_network()` returns `None` on a server start. It also returns `None` on Windows, which is M7 (GRE-1680), whichever runtime path the Windows build takes. A start without the switch never reads the saved choice.
 - **Off.** A fresh install has no `share-on-network.json` and opens no network socket. Another device gets a refused connection.
-- **On.** The switch calls `LanListenerControl::enable` with the default `0.0.0.0:8080`. [Port fallback](#runtime-lan-listener-toggle-and-port-fallback-gre-374) applies: the tray line and the dialog name the port that was bound, and the dialog says which port was in use. The address shown is the one the OS routes from, never `127.0.0.1`. With no network, the line reads `Shared on port <port>; no network address found`.
+- **Owner approval.** [Architecture](architecture.md#authentication-lan-and-mcp) requires informed owner approval before an insecure LAN option opens. The tray question is that approval. `ShareOnNetwork::turn_on` takes a `PlainHttpApproved` value, which the tray makes only after **Share over plain HTTP** is chosen. The next start reopens the listener on that earlier approval; turning the switch off withdraws it.
+- **Home network only.** The switch never binds `0.0.0.0`. It asks the OS which address it routes from and binds that one address on port 8080, only if it is a private IPv4 address: `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`. A computer whose routed address is public, carrier-grade NAT (`100.64.0.0/10`), link-local or IPv6, or that has no network, gets `This computer has no home-network address` and nothing is bound or saved. Other interfaces on the computer, such as a VPN or a second network, do not get the listener.
+- **Peers.** A request the LAN listener accepted is answered `403` unless its TCP peer is a private IPv4 address or this computer. The peer is the address the gateway recorded for the connection; `Forwarded` and `X-Forwarded-For` headers do not change it. A connection that a router forwards from the internet keeps its public source address and is refused. This cannot see a peer that a NAT in front of this computer rewrites to a private address, so do not forward a router port to the shared address.
+- **On.** [Port fallback](#runtime-lan-listener-toggle-and-port-fallback-gre-374) applies: the tray line and the dialog name the port that was bound, and the dialog says which port was in use. The address shown is the address bound, never `127.0.0.1`.
 - **Nobody could sign in.** With no password, no live pairing code and no live paired device, the listener [refuses before it binds](#lan-requires-auth-gre-375). The dialog says to set a password or make a pairing code; sharing stays off and nothing is saved.
-- **Saved choice.** `share-on-network.json` in the data directory holds `{"version":1,"enabled":true}` or `false`. Turning on opens the listener, then saves; if the save fails the listener closes again. Turning off saves, then closes the listener and its connections; the listener closes even if the save fails. The loopback listener, the desktop window and the printer watchers keep running either way.
-- **Next start.** The desktop launcher reads the file after the gateway is serving and reopens the listener when it says on. If the listener cannot open (nobody could sign in, no port), or the file is unreadable or from another version, sharing is off for that run and the file is left as it is.
+- **Saved choice.** `share-on-network.json` in the data directory holds `{"version":1,"enabled":true}` or `false`. Turning on opens the listener, then saves. Turning off saves, then closes the listener and its connections. The loopback listener, the desktop window and the printer watchers keep running either way.
+- **A save that fails.** A save can fail before the new file is in place or after it (the directory sync follows publication), so after any failed save the switch reads the file back and acts on what it holds.
+  - Turning on: if the file reads on, sharing stays on. Otherwise the listener closes.
+  - Turning off: the listener always closes. If the file still reads on, the dialog `Share on network was not saved` says sharing is off now and that Print Partner will share again the next time it starts, and the tray line reads `Not shared now; shares again at next start`. Turn the switch on and off again to retry the save.
+  - If the file cannot be read back, the dialog says so and the line reads `Not shared now; saved choice unreadable`.
+  - `ShareFailure::NotSaved { shares_at_next_start }` and `ShareOnNetwork::shares_at_next_start()` carry the saved state; `shared()` is the live state.
+- **Next start.** The desktop launcher reads the file after the gateway is serving and reopens the listener when it says on. If the listener cannot open (nobody could sign in, no home-network address, no port), or the file is unreadable or from another version, sharing is off for that run and the file is left as it is. The tray line then says what the next start will do.
 - **Backups.** The file is not a backup root, so a backup restored on another computer does not turn sharing on there.
 - **What a network device gets.** The admission in [LAN requires auth](#lan-requires-auth-gre-375), [LAN WebSocket and rebinding](#lan-websocket-and-rebinding-gre-376) and the [inbound guard](#inbound-guard-contract-gre-454) is unchanged: a literal-IP `Host`, a matching `Origin`, the sign-in page until a session exists, and no trust from the address. Devices and sessions are listed and revoked in Settings -> Sharing and devices ([Pairing and devices](pairing-and-devices.md)).
 - **First-run status.** `GET /api/v2/first-run` reports `sharing_off: false` while the listener serves.
@@ -33,11 +42,17 @@ Choose **Share on network** again to turn it off. The line reads `Not shared on 
 
 Checks:
 
-- `cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(ticket_gre_1679)'` runs `pp-core`'s `network/tests/share_on_network.rs` (off on a fresh install, refusal with nobody able to sign in, a signed-in LAN peer reading the same library, wrong-Origin and keyless MCP refusals, off closing the socket, the next start, bad files), `sharing::tests` (the address shown), `pp-core/tests/share_on_network_runtime.rs` (a real launcher start has the switch and starts off; a server start has none) and `pp-desktop/tests/tray_status_badge.rs` (menu order and texts). These tests bind `127.0.0.1` only.
+- `cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(ticket_gre_1679)'` runs:
+  - `pp-core`'s `network/tests/share_on_network.rs`: off on a fresh install, refusal with nobody able to sign in, a signed-in LAN peer reading the same library, wrong-Origin and keyless MCP refusals, off closing the socket, the next start, bad files, binding only the home address or nothing, `403` for a LAN request from a public peer with or without a forged forwarding header, and a save of On or Off that fails before and after publication.
+  - `sharing::tests`: which addresses count as the home network, and the address shown.
+  - `pp-core/tests/share_on_network_runtime.rs`: a real launcher start on macOS or Linux has the switch and starts off; a Windows launcher start and a server start have none.
+  - `pp-desktop/tests/tray_status_badge.rs`: menu order, the consent question, and the texts for each failure.
+  
+  These tests bind `127.0.0.1` only; the bind answer is injected.
 
 Not built yet:
 
-- HTTPS for the switch. The listener and TLS primitives exist ([Optional LAN HTTPS (GRE-378)](#optional-lan-https-gre-378)); the switch serves plain HTTP inside the home network.
+- HTTPS for the switch. The listener and TLS primitives exist ([Optional LAN HTTPS (GRE-378)](#optional-lan-https-gre-378)); the switch serves plain HTTP inside the home network, which is why it asks first.
 - mDNS discovery, and a control that runs the [firewall self-test](#lan-self-test-and-macos-firewall-guidance-gre-379). If the page does not open, allow Print Partner through the computer's firewall by hand; that section lists the macOS steps.
 - A switch inside Settings (GRE-1339) and the phone bench (GRE-1104).
 

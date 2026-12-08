@@ -32,7 +32,7 @@ pub use backup::{BackupFailure, OfflineBackup};
 pub use desktop_settings::{DesktopSetting, DesktopSettings};
 pub use origin::OriginChange;
 pub use preferences::{BrowserPreference, BrowserPreferences, PrinterPollInterval, Theme};
-pub use sharing::{ShareFailure, ShareOnNetwork, Shared};
+pub use sharing::{PlainHttpApproved, ShareFailure, ShareOnNetwork, Shared};
 
 #[cfg(feature = "desktop_rebuild")]
 pub mod layout;
@@ -192,8 +192,9 @@ pub struct CoreHandle {
     sharing: Option<ShareOnNetwork>,
 }
 impl CoreHandle {
-    /// The Share on network switch. `None` on a server (Docker) start, which
-    /// is always on the network and has no such switch.
+    /// The Share on network switch of an own install on macOS or Linux.
+    /// `None` on Windows (M7), and on a server (Docker) start, which is
+    /// always on the network and has no such switch.
     pub fn share_on_network(&self) -> Option<ShareOnNetwork> {
         self.sharing.clone()
     }
@@ -666,15 +667,18 @@ impl CoreRuntime {
                         let (preferences, mut commands) = preferences::Client::channel();
                         let runtime_dir =
                             with_lease(&resources.writer, |lease| lease.runtime_dir().to_owned());
-                        // Only the desktop's own install has the switch.
+                        // Only the desktop's own install has the switch, and
+                        // only on macOS and Linux (Windows is M7).
                         let sharing = match selection {
-                            Selection::Launcher => Some(sharing::ShareOnNetwork::new(
-                                resources.gateway.lan_control(),
-                                preferences.clone(),
-                                pp_gateway::LanListenerConfig::default(),
-                                Arc::clone(&resources.sharing),
-                            )),
-                            Selection::Server(_) => None,
+                            Selection::Launcher if sharing::HAS_SWITCH => {
+                                Some(sharing::ShareOnNetwork::new(
+                                    resources.gateway.lan_control(),
+                                    preferences.clone(),
+                                    sharing::home_bind(),
+                                    Arc::clone(&resources.sharing),
+                                ))
+                            }
+                            Selection::Launcher | Selection::Server(_) => None,
                         };
                         if let Some(sharing) = &sharing {
                             let saved = with_lease(&resources.writer, sharing::read)

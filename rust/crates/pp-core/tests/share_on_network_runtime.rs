@@ -1,5 +1,5 @@
 //! GRE-1679: which runtime has the Share on network switch, on a real start.
-//! The desktop launcher has it and starts with it off; the standalone server
+//! The desktop launcher on macOS and Linux has it and starts with it off; the standalone server
 //! (the Docker install) has none and never reads the saved choice. No test
 //! here opens a network socket: with nobody able to sign in, the LAN listener
 //! refuses before it binds.
@@ -10,13 +10,15 @@ mod desktop_http;
 #[path = "support/release.rs"]
 mod release;
 
-use pp_core::{CoreRuntime, ShareFailure};
+use pp_core::{CoreRuntime, PlainHttpApproved, ShareFailure};
 use reqwest::{StatusCode, header};
 use serde_json::Value;
 use std::{path::Path, time::Duration};
 
 const WAIT: Duration = Duration::from_secs(15);
 const FILE: &str = "share-on-network.json";
+/// The systems whose launcher has the switch; Windows is M7 (GRE-1680).
+const HAS_SWITCH: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 
 #[tokio::test]
 async fn ticket_gre_1679_only_the_desktop_own_install_has_the_share_switch() {
@@ -88,17 +90,36 @@ async fn share_switch_in_child() {
 
     // A fresh own install: the switch exists, is off, and nothing is saved.
     let mut desktop = start(&data, Start::Desktop).await;
-    let switch = desktop
-        .handle()
-        .share_on_network()
-        .expect("the desktop's own install has the switch");
+    let switch = desktop.handle().share_on_network();
+    assert_eq!(switch.is_some(), HAS_SWITCH, "only macOS and Linux");
+    let Some(switch) = switch else {
+        // Windows has no switch until M7 (GRE-1680): nothing to turn on, and
+        // a saved "on" opens nothing.
+        stop(desktop).await;
+        std::fs::write(data.join(FILE), br#"{"version":1,"enabled":true}"#).unwrap();
+        let mut desktop = start(&data, Start::Desktop).await;
+        assert!(desktop.handle().share_on_network().is_none());
+        assert!(!desktop.lan_control().status().enabled);
+        assert!(runtime_report(&mut desktop).await.get("lan").is_none());
+        stop(desktop).await;
+        return;
+    };
     assert_eq!(switch.shared(), None);
+    assert_eq!(switch.shares_at_next_start(), Some(false));
     assert!(!desktop.lan_control().status().enabled);
     assert!(!data.join(FILE).exists());
     assert!(runtime_report(&mut desktop).await.get("lan").is_none());
     // No account exists yet, so nothing on the network could sign in: the
-    // switch refuses before any socket is bound and saves nothing.
-    assert_eq!(switch.turn_on().await, Err(ShareFailure::NeedsSignIn));
+    // switch refuses before any socket is bound and saves nothing. A machine
+    // with no home-network address is refused for that reason first.
+    let refused = switch.turn_on(PlainHttpApproved).await;
+    assert!(
+        matches!(
+            refused,
+            Err(ShareFailure::NeedsSignIn | ShareFailure::NoHomeNetwork)
+        ),
+        "{refused:?}"
+    );
     assert_eq!(switch.shared(), None);
     assert!(!data.join(FILE).exists());
     drop(switch);
@@ -109,7 +130,10 @@ async fn share_switch_in_child() {
     let saved = br#"{"version":1,"enabled":true}"#;
     std::fs::write(data.join(FILE), saved).unwrap();
     let mut desktop = start(&data, Start::Desktop).await;
-    assert_eq!(desktop.handle().share_on_network().unwrap().shared(), None);
+    let switch = desktop.handle().share_on_network().unwrap();
+    assert_eq!(switch.shared(), None);
+    assert_eq!(switch.shares_at_next_start(), Some(true));
+    drop(switch);
     assert!(runtime_report(&mut desktop).await.get("lan").is_none());
     stop(desktop).await;
     assert_eq!(std::fs::read(data.join(FILE)).unwrap(), saved);

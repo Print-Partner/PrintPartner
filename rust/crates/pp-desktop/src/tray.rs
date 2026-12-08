@@ -107,29 +107,33 @@ pub fn backup_message(saved: &Result<PathBuf, BackupFailure>) -> (&'static str, 
     ("Backup failed", format!("{reason} No backup was saved."))
 }
 
-/// The tray line under Share on network: the address other devices open.
-pub fn share_status(shared: Option<&Shared>) -> String {
-    match shared {
-        None => "Not shared on the network".to_owned(),
-        Some(Shared { url: Some(url), .. }) => format!("Shared at {url}"),
-        Some(Shared {
-            url: None, port, ..
-        }) => {
-            format!("Shared on port {port}; no network address found")
-        }
+/// The tray line under Share on network: the address other devices open,
+/// or that nothing is shared now. `next_start` is the saved choice
+/// (`ShareOnNetwork::shares_at_next_start`); the line says so when it differs
+/// from what is live.
+pub fn share_status(shared: Option<&Shared>, next_start: Option<bool>) -> String {
+    match (shared, next_start) {
+        (Some(shared), _) => format!("Shared at {}", shared.url),
+        (None, Some(false)) => "Not shared on the network".to_owned(),
+        (None, Some(true)) => "Not shared now; shares again at next start".to_owned(),
+        (None, None) => "Not shared now; saved choice unreadable".to_owned(),
     }
 }
 
+/// The question the tray asks before Share on network turns on. Sharing is
+/// plain HTTP, so docs/architecture.md requires the owner's informed approval
+/// first; nothing is bound until [`SHARE_CONSENT_ACTION`] is chosen.
+pub const SHARE_CONSENT_TITLE: &str = "Share on your home network?";
+pub const SHARE_CONSENT: &str = "Other devices on your home network will open Print Partner at \
+    this computer's home-network address, over plain HTTP. Nothing is encrypted: anyone on that \
+    network can read what is sent, including a password typed to sign in. Turn this on only on a \
+    network you trust, never on public Wi-Fi. A device still has to sign in or pair. Print \
+    Partner listens only on the home-network address, refuses devices from outside the home \
+    network, and shares again each time it starts until you turn this off.";
+pub const SHARE_CONSENT_ACTION: &str = "Share over plain HTTP";
+
 /// The dialog after Share on network turns on.
 pub fn shared_message(shared: &Shared) -> (&'static str, String) {
-    let open = match &shared.url {
-        Some(url) => format!("On another device on this network, open {url}"),
-        None => format!(
-            "This computer has no network address yet. Once it joins a network, open \
-             http://<this computer's address>:{} on another device",
-            shared.port
-        ),
-    };
     let fallback = shared.fallback_from.map_or_else(String::new, |asked| {
         format!(
             " Port {asked} was in use, so Print Partner chose {}.",
@@ -139,29 +143,57 @@ pub fn shared_message(shared: &Shared) -> (&'static str, String) {
     (
         "Share on network is on",
         format!(
-            "{open} and sign in, or pair it with a code from Settings.{fallback} If the page \
-             does not open, allow Print Partner through this computer's firewall. Print Partner \
-             shares again each time it starts, until you turn this off."
+            "On another device on your home network, open {} and sign in, or pair it with a \
+             code from Settings.{fallback} The connection is plain HTTP, not encrypted. If the \
+             page does not open, allow Print Partner through this computer's firewall. Print \
+             Partner shares again each time it starts, until you turn this off.",
+            shared.url
         ),
     )
 }
 
-/// The dialog when the switch did not change: fixed text, no path or address.
+/// The dialog when the switch failed: fixed text, no path or address. A
+/// failed save says what is live now and what the next start will do.
 pub fn share_failed_message(failure: ShareFailure) -> (&'static str, String) {
+    const NOT_SAVED: &str = "The choice could not be saved in the data folder. Sharing is off now";
     let reason = match failure {
         ShareFailure::NeedsSignIn => {
             "Set a password or make a pairing code first, so a device on the network can get in. \
              Sharing is off."
+                .to_owned()
         }
-        ShareFailure::NoPort => "No network port could be opened on this computer. Sharing is off.",
-        ShareFailure::NotSaved => {
-            "The choice could not be saved in the data folder. Sharing is off."
+        ShareFailure::NoHomeNetwork => {
+            "This computer has no home-network address (192.168.x.x, 10.x.x.x or 172.16.x.x to \
+             172.31.x.x). Print Partner shares only on a private home network. Sharing is off."
+                .to_owned()
         }
+        ShareFailure::NoPort => {
+            "No network port could be opened on this computer. Sharing is off.".to_owned()
+        }
+        ShareFailure::NotSaved {
+            shares_at_next_start: Some(false),
+        } => format!("{NOT_SAVED}, and stays off at the next start."),
+        ShareFailure::NotSaved {
+            shares_at_next_start: Some(true),
+        } => format!(
+            "{NOT_SAVED}, but the saved choice is still on: Print Partner will share again the \
+             next time it starts. To stop that, turn Share on network on and then off again."
+        ),
+        ShareFailure::NotSaved {
+            shares_at_next_start: None,
+        } => format!(
+            "{NOT_SAVED}. The saved choice could not be read back, so Print Partner cannot say \
+             whether it will share at the next start. The tray shows the answer after that start."
+        ),
         ShareFailure::Unavailable => {
-            "Print Partner is starting or shutting down. Try again in a moment."
+            "Print Partner is starting or shutting down. Try again in a moment.".to_owned()
         }
     };
-    ("Share on network did not change", reason.to_owned())
+    let title = match failure {
+        ShareFailure::NotSaved { .. } => "Share on network was not saved",
+        _ => "Share on network did not change",
+    };
+    (title, reason)
 }
 
 /// Turns open-at-login off when this app's agent is installed, otherwise on,

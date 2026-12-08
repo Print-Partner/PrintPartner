@@ -124,6 +124,8 @@ pub(super) enum Command {
     UpdateDesktop(DesktopSetting, oneshot::Sender<Result<DesktopSettings>>),
     /// Save the Share on network choice.
     SetSharing(bool, oneshot::Sender<Result<()>>),
+    /// Read the saved Share on network choice.
+    ReadSharing(oneshot::Sender<Result<bool>>),
 }
 
 impl Command {
@@ -143,6 +145,9 @@ impl Command {
             }
             Self::SetSharing(enabled, reply) => {
                 let _ = reply.send(crate::sharing::write(owner, enabled));
+            }
+            Self::ReadSharing(reply) => {
+                let _ = reply.send(crate::sharing::read(owner));
             }
         }
     }
@@ -188,6 +193,15 @@ impl Client {
         let (reply, result) = oneshot::channel();
         self.0
             .send(Command::UpdateDesktop(field, reply))
+            .await
+            .context("Core owner stopped")?;
+        result.await.context("Core owner stopped")?
+    }
+
+    pub(super) async fn sharing(&self) -> Result<bool> {
+        let (reply, result) = oneshot::channel();
+        self.0
+            .send(Command::ReadSharing(reply))
             .await
             .context("Core owner stopped")?;
         result.await.context("Core owner stopped")?

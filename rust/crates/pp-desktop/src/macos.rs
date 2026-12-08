@@ -1,6 +1,6 @@
 //! macOS: rfd dialogs, `open`, Reopen, and the Unix focus socket and SIGTERM.
 
-pub use crate::rfd_dialogs::{message, notice, startup_error};
+pub use crate::rfd_dialogs::{confirm, message, notice, startup_error};
 pub(crate) use crate::unix::{FocusListener, exchange};
 pub use crate::unix::{SOCKET, terminate};
 use std::process::Command;

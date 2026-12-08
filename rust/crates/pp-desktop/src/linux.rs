@@ -78,6 +78,36 @@ pub fn startup_error(title: &str, description: &str) {
     }
 }
 
+/// A warning with Cancel and one named action. `answered` gets whether the
+/// action was chosen; Cancel is the default, and closing the dialog cancels.
+pub fn confirm(
+    title: &str,
+    text: &str,
+    action: &str,
+    answered: impl FnOnce(bool) + Send + 'static,
+) {
+    use gtk::prelude::*;
+    let dialog = gtk::MessageDialog::builder()
+        .title(title)
+        .text(title)
+        .secondary_text(text)
+        .message_type(gtk::MessageType::Warning)
+        .buttons(gtk::ButtonsType::None)
+        .modal(true)
+        .build();
+    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    dialog.add_button(action, gtk::ResponseType::Accept);
+    dialog.set_default_response(gtk::ResponseType::Cancel);
+    let answered = std::cell::Cell::new(Some(answered));
+    dialog.connect_response(move |dialog, response| {
+        if let Some(answered) = answered.take() {
+            answered(response == gtk::ResponseType::Accept);
+        }
+        dialog.close();
+    });
+    dialog.show_all();
+}
+
 /// A scrollable read-only text dialog; `closed` runs when it closes.
 pub fn message(title: &str, text: &str, closed: impl Fn() + Send + 'static) {
     use gtk::prelude::*;

@@ -241,6 +241,10 @@ class OwnInstallTest(unittest.TestCase):
         )
         self.assertIn("signedIn", receipt)
 
+    def test_sign_in_asked_after_the_owner_form_fails(self):
+        with self.assertRaisesRegex(smoke.SmokeFailure, smoke.SIGNED_OUT_AFTER_SETUP):
+            self.today(["setup", "sign-in", "today"], first=True)
+
     def test_first_run_form_on_reopen_fails(self):
         with self.assertRaisesRegex(smoke.SmokeFailure, "did not persist"):
             self.today(["setup", "today"], first=False)
@@ -307,13 +311,9 @@ class MigratedReplacementUITest(unittest.TestCase):
         self.assertEqual(values["Password"], values["Password again"])
         self.assertEqual((ui.pressed, "buildsOpened" in receipt), ([], False))
 
-    def test_sign_in_asked_after_the_owner_form_uses_the_same_password(self):
-        ui, receipt = self.usable(["setup", "sign-in", "Parity Build"])
-        self.assertEqual(
-            [button for button, _ in ui.typed], [smoke.OWNER_BUTTON, smoke.SIGN_IN_BUTTON]
-        )
-        self.assertEqual(ui.typed[1][1]["Password"], ui.typed[0][1]["Password"])
-        self.assertEqual((ui.pressed, "signedIn" in receipt), ([], True))
+    def test_sign_in_asked_after_the_owner_form_fails(self):
+        with self.assertRaisesRegex(smoke.SmokeFailure, smoke.SIGNED_OUT_AFTER_SETUP):
+            self.usable(["setup", "sign-in", "Parity Build"])
 
     def test_build_missing_from_today_is_found_under_builds(self):
         ui, receipt = self.usable(["setup", "today", "Parity Build"])

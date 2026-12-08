@@ -207,6 +207,9 @@ export function SetupScreen() {
   const status = useAuthStatus();
   const problemId = useId();
   const [mismatch, setMismatch] = useState(false);
+  // Set once the owner exists. Route changes commit in a transition, so this screen can
+  // render again before Today replaces it, and its status read then finds the new owner.
+  const created = useRef(false);
   const submit = useSubmit(async (form) => {
     const password = text(form, "password");
     if (password !== text(form, "confirm")) {
@@ -225,11 +228,13 @@ export function SetupScreen() {
         throw status?.setup_required === false ? new OwnerExists() : error;
       },
     );
+    created.current = true;
     queryClient.clear();
     await navigate(HOME, { replace: true });
   }, (error) => (error instanceof Error && error.message === MISMATCH ? MISMATCH : setupProblem(error)));
 
-  if (status.data?.setup_required === false) {
+  // Sign-in is for an owner who set up earlier, not the one this screen just created.
+  if (status.data?.setup_required === false && !created.current) {
     return <Navigate to={`${SIGN_IN}${location.search}`} replace />;
   }
   return (

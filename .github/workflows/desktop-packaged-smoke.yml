@@ -5,7 +5,9 @@ name: Desktop packaged smoke
 # the fixture's Build in the accessibility tree, a clean shutdown and
 # unchanged Plan and Plate rows after migration. The rebuild jobs also launch
 # it with no data directory (own-install): first-run owner account, Today,
-# quit, reopen, the same library. Not a required check.
+# quit, reopen, the same library. The default jobs build without
+# desktop_rebuild; since the Node runtime was retired that build must refuse
+# to start and leave the data directory unchanged. Not a required check.
 # docs/development/packaged-smoke.md explains each step.
 
 # Packaged smoke stays off pull requests, main, and the nightly schedule until
@@ -66,10 +68,11 @@ jobs:
       matrix:
         include:
           # One scenario per line: a name, then smoke.py flags.
+          # Without desktop_rebuild the app fails closed (GRE-2189 follow-up).
           - mode: default
             features: ''
             scenarios: |
-              migrate
+              refuse-node-retired --expect-refusal
           - mode: desktop_rebuild
             features: desktop_rebuild
             scenarios: |
@@ -199,13 +202,13 @@ jobs:
           - mode: default
             features: ''
             scenarios: |
-              migrate
-              migrate-tray-quit --quit tray
+              refuse-node-retired --expect-refusal
           - mode: desktop_rebuild
             features: desktop_rebuild
             scenarios: |
               refuse-unmarked --rebuild --expect-refusal
               migrate-rust-owned --rebuild --rust-owned
+              migrate-rust-owned-tray-quit --rebuild --rust-owned --quit tray
               own-install --own-install
     env:
       VITE_PRINT_PARTNER_DESKTOP: '1'

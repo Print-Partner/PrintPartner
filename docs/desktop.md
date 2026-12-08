@@ -62,7 +62,7 @@ The tray has Show Print Partner, **Change address…**, **Use this computer's ow
 Limits today:
 
 - A Docker install keeps window admission in memory and sends it as a session cookie. After the app quits or the server restarts, the window reaches the remembered address but the install answers `401 Desktop session required` until you paste a new sign-in link through **Change address…** or `--connect`. Removing that step needs a change to the Docker install's admission, which this app does not make.
-- Two Connected app windows can run at once; single-instance focus belongs to a data directory, and a Connected app has none.
+- Two Connected app windows can run at once; single-instance focus belongs to a data directory, and a Connected app has none. If both save an address at the same moment, the file holds one of the two whole addresses: the one saved last.
 - Open at login is not offered in the Connected app's tray.
 - A Connected app writes no log file, because logs live in a data directory. Its failures go to stderr as fixed codes.
 

@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -178,20 +178,47 @@ impl Remembered {
     }
 
     /// Remembers `address`, or with `None` that this is a Connected app that
-    /// has no address yet. The file is written to a temporary name and renamed.
+    /// has no address yet.
+    ///
+    /// Each call writes its own temporary file and renames it over [`FILE`],
+    /// so two windows saving at once cannot mix their bytes: the file always
+    /// holds one writer's whole address, and the last rename wins. A failed
+    /// save leaves the remembered address as it was.
     pub fn save(&self, address: Option<&InstallAddress>) -> Result<()> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let directory = self.path.parent().context("Configuration folder missing")?;
         fs::create_dir_all(directory).context("Create configuration folder")?;
-        let stored = Stored {
+        let bytes = serde_json::to_vec(&Stored {
             version: VERSION,
             address: address.map(InstallAddress::as_str),
+        })?;
+        // The process ID keeps two apps apart and the counter two saves in
+        // one app. `create_new` refuses a name left behind by an earlier
+        // process that had the same ID, and the next counter value is tried.
+        let (temp, mut file) = loop {
+            let temp = directory.join(format!(
+                ".{FILE}.{}.{}.tmp",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::File::create_new(&temp) {
+                Ok(file) => break (temp, file),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error).context("Write connected address"),
+            }
         };
-        let temp = directory.join(format!(".{FILE}.tmp"));
-        let mut file = fs::File::create(&temp).context("Write connected address")?;
-        file.write_all(&serde_json::to_vec(&stored)?)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, &self.path).context("Publish connected address")
+        let published = file
+            .write_all(&bytes)
+            .and_then(|()| file.sync_all())
+            .context("Write connected address")
+            .and_then(|()| {
+                drop(file);
+                fs::rename(&temp, &self.path).context("Publish connected address")
+            });
+        if published.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        published
     }
 
     /// Forgets the address, so the next launch runs this computer's own install.
@@ -462,6 +489,59 @@ mod tests {
         reopened.forget().unwrap();
         reopened.forget().unwrap();
         assert_eq!(reopened.load(), Mode::OwnInstall);
+    }
+
+    /// Codex's probe on #2169: with one shared temporary file, a save could
+    /// publish the other writer's bytes or fail after the other renamed it.
+    #[test]
+    fn simultaneous_saves_leave_one_writers_whole_address() {
+        const WRITERS: usize = 8;
+        let scratch = tempfile::tempdir().unwrap();
+        let store = Remembered::in_config_dir(scratch.path());
+        let addresses: Vec<InstallAddress> = (0..WRITERS)
+            .map(|writer| address(&format!("http://192.168.1.{}:8080", writer + 1)))
+            .collect();
+        for round in 0..200 {
+            let start = std::sync::Barrier::new(WRITERS);
+            let saved: Vec<bool> = std::thread::scope(|scope| {
+                let writers: Vec<_> = addresses
+                    .iter()
+                    .map(|address| {
+                        scope.spawn(|| {
+                            start.wait();
+                            store.save(Some(address)).is_ok()
+                        })
+                    })
+                    .collect();
+                writers
+                    .into_iter()
+                    .map(|writer| writer.join().unwrap())
+                    .collect()
+            });
+            // Windows may refuse a rename while another writer replaces the
+            // same file. Such a save reports failure and publishes nothing.
+            if cfg!(unix) {
+                assert!(saved.iter().all(|saved| *saved), "round {round}: {saved:?}");
+            }
+            let Mode::Connected(Some(left)) = store.load() else {
+                panic!("round {round}: no whole address left");
+            };
+            let writer = addresses.iter().position(|address| *address == left);
+            assert!(
+                writer.is_some_and(|writer| saved[writer]),
+                "round {round}: {} is not from a save that succeeded",
+                left.as_str()
+            );
+            assert_eq!(
+                fs::read_to_string(store.path()).unwrap(),
+                format!(r#"{{"version":1,"address":"{}"}}"#, left.as_str())
+            );
+            let files: Vec<_> = fs::read_dir(scratch.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(files, [FILE], "round {round}: temporary files left");
+        }
     }
 
     #[test]

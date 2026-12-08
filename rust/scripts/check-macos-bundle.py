@@ -19,7 +19,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from desktop_workspaces import ARTIFACTS, shipped_workspaces
+from desktop_workspaces import ARTIFACTS, REPLACEMENT_UI, shipped_workspaces
 from macos_addon_slices import better_sqlite3_addon_path, select_better_sqlite3_prebuild
 
 WEB = 'Resources/desktop-runtime/web'
@@ -159,6 +159,11 @@ def verify_resources(root, manifest, arch):
     for key, suffix in ARTIFACTS.items():
         hash_map(manifest.get(key))
         require(measured_files(root, web / suffix) == manifest[key], 'Changed or missing '+key+' inventory')
+    # The replacement UI ships only when the stage measured it, and then byte for byte.
+    replacement = manifest.get('replacement_frontend') or {}
+    if replacement or (web / REPLACEMENT_UI).exists():
+        require(measured_files(root, web / REPLACEMENT_UI) == replacement,
+                'Changed or missing replacement_frontend inventory')
     require('desktop-resolution.js' in manifest['backend'], 'Measured preload missing')
     hash_map(manifest.get('metadata'))
     expected_metadata = {'package.json', 'package-lock.json', 'apps/server/package.json',
@@ -1099,6 +1104,25 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(stage.root, root.resolve(strict=True))
             self.assertEqual(set(stage.native_files),
                              {'MacOS/printpartner-node', 'Frameworks/fixture.node'})
+
+    def test_replacement_ui_passes_only_when_measured_byte_for_byte(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary).resolve()
+            manifest, _, _, web, _, assembly = self.completed_stage_fixture(root)
+            page = web / REPLACEMENT_UI / 'index.html'
+            page.parent.mkdir(parents=True)
+            page.write_text('replacement UI')
+            # Staged but not measured: neither checker accepts it.
+            with self.assertRaisesRegex(ValueError, 'replacement_frontend'):
+                assembly.completed_stage(root)
+            manifest['replacement_frontend'] = measured_files(root, web / REPLACEMENT_UI)
+            (root / 'bundle-manifest.json').write_text(json.dumps(manifest))
+            self.assertIn(WEB+'/'+REPLACEMENT_UI+'/index.html',
+                          assembly.completed_stage(root).runtime_files)
+            verify_resources(root, manifest, 'arm64')
+            page.write_text('changed')
+            with self.assertRaisesRegex(ValueError, 'replacement_frontend'):
+                verify_resources(root, manifest, 'arm64')
 
     def test_staged_metadata_passes_completed_stage_and_rejects_changed_or_missing_closure(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -278,6 +278,41 @@ class OwnInstallTest(unittest.TestCase):
                 smoke.main(["--app", "x", "--output", "y", *flags])
 
 
+class MigratedReplacementUITest(unittest.TestCase):
+    """expect_usable on a stage that serves the replacement UI."""
+
+    def usable(self, screens):
+        ui, receipt = FakeOwnInstallUI(screens), {"expectText": "Parity Build"}
+        ui.pressed = []
+        find = ui.find_content
+        ui.find_content = lambda pids, needle: (
+            {"role": "link"} if ui.screens[0] == needle else find(pids, needle)
+        )
+        ui.press = lambda pids, name: (
+            ui.pressed.append(name) or ui.screens.pop(0) == "today"
+        )
+        restore = smoke.expect_clean_quit, smoke.verify_database
+        smoke.expect_clean_quit = lambda launch, receipt, screenshot: None
+        smoke.verify_database = lambda database, fixture: {}
+        try:
+            smoke.expect_usable(FakeLaunch(ui), receipt, {}, None)
+        finally:
+            smoke.expect_clean_quit, smoke.verify_database = restore
+        return ui, receipt
+
+    def test_owner_form_then_the_build_on_today(self):
+        ui, receipt = self.usable(["setup", "Parity Build"])
+        self.assertEqual([button for button, _ in ui.typed], [smoke.OWNER_BUTTON])
+        values = ui.typed[0][1]
+        self.assertEqual(values["Password"], values["Password again"])
+        self.assertEqual((ui.pressed, "buildsOpened" in receipt), ([], False))
+
+    def test_build_missing_from_today_is_found_under_builds(self):
+        ui, receipt = self.usable(["setup", "today", "Parity Build"])
+        self.assertEqual(ui.pressed, [smoke.BUILDS])
+        self.assertIn("buildsOpened", receipt)
+
+
 class InstallTreeTest(unittest.TestCase):
     stage = {
         "web": ("dir", None),

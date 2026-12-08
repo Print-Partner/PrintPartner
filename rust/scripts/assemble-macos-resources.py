@@ -76,6 +76,8 @@ def completed_stage(path):
     expected = {RUNTIME+'/release.json': inventory.digest(root / RUNTIME / 'release.json')}
     for group, suffix in inventory.ARTIFACTS.items():
         expected.update({inventory.WEB+'/'+suffix+'/'+name: digest for name, digest in manifest[group].items()})
+    expected.update({inventory.WEB+'/'+inventory.REPLACEMENT_UI+'/'+name: digest
+                     for name, digest in manifest.get('replacement_frontend', {}).items()})
     expected.update({inventory.WEB+'/'+name: digest for name, digest in manifest['metadata'].items()})
     for name, digest in manifest['dependencies']['files'].items():
         if name.startswith(inventory.WEB+'/'):

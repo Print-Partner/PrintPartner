@@ -20,6 +20,14 @@ With --expect-refusal it instead requires the startup error dialog and a data
 directory whose entries and bytes did not change. The rebuild build refuses an
 existing installation that has no .pp-rust-owned.json marker (docs/storage.md).
 
+With --own-install it ignores the fixture. It launches the rebuild build with a
+HOME that has no data directory, creates the owner account on the replacement
+UI's first-run form and requires Today. It quits, launches again with the same
+HOME and requires Today for the same account: the form must not come back, and
+the data directory under that HOME must hold the same ownership marker and
+owner account. No launch may leave a Connected app's connected-app.json under
+that HOME. Nothing is sent to a printer: the library has none.
+
 On Linux, run it inside "dbus-run-session" so the accessibility bus is private
 to the run; it starts its own Xvfb display (linux_ui.py). On macOS it uses the
 logged-in session and ax_probe.swift (macos_ui.py).
@@ -50,6 +58,17 @@ SETUP_FIELDS = ("Display name", "Email", "Password")
 SETUP_BUTTON = "Create administrator"
 CONTINUE_BUTTON = "Continue to Print Partner"
 TRAY_QUIT = "Quit Print Partner"
+# The replacement UI's first-run and sign-in forms and its Today destination
+# (web/apps/ui/src/auth/AuthScreens.tsx, web/apps/ui/src/frame).
+OWNER_FIELDS = ("Email", "Password", "Password again")
+OWNER_BUTTON = "Create account"
+SIGN_IN_FIELDS = ("Email", "Password")
+SIGN_IN_BUTTON = "Sign in"
+TODAY = "Today"
+OWNER_EMAIL = "own-install@example.invalid"
+# The file a Connected app writes to remember another install's address
+# (pp_desktop::connected::FILE, docs/desktop.md). An own install has none.
+CONNECTED_FILE = "connected-app.json"
 
 
 class SmokeFailure(Exception):
@@ -181,11 +200,11 @@ def last_json_line(path):
 class Launch:
     """One app process with the processes it started."""
 
-    def __init__(self, args, ui, home):
+    def __init__(self, args, ui, home, label=""):
         self.args, self.ui = args, ui
         self.started = time.monotonic()
-        self.stdout = args.output / "app-stdout.log"
-        self.stderr = args.output / "app-stderr.log"
+        self.stdout = args.output / f"app-stdout{label}.log"
+        self.stderr = args.output / f"app-stderr{label}.log"
         with self.stdout.open("wb") as out, self.stderr.open("wb") as err:
             self.app = subprocess.Popen(
                 [str(args.app)],
@@ -231,15 +250,45 @@ class Launch:
                 pass
 
 
-def expect_usable(launch, receipt, fixture, database):
-    needle = receipt["expectText"]
-
+def expect_window(launch, receipt):
     def main_window():
         window = launch.main_window()
         return window if window and window["width"] >= 900 and window["height"] >= 650 else None
 
     receipt["window"] = launch.wait("the native window", main_window)
     receipt["windowSeconds"] = launch.elapsed()
+
+
+def expect_clean_quit(launch, receipt, screenshot):
+    """Require a painted page, then quit and require a complete shutdown."""
+    receipt["screenshotColors"] = launch.wait(
+        "the page to paint", lambda: launch.screenshot(launch.main_window(), screenshot), 60
+    )
+    launch.pids()
+    receipt["ownedProcesses"] = len(launch.owned)
+    request_quit = None
+    if launch.args.quit == "tray":
+
+        def request_quit():
+            # The exit code and shutdown receipt decide; the probe's report is
+            # evidence, since pressing Quit can race the app's own teardown.
+            receipt["trayQuit"] = launch.ui.tray_quit(launch.app.pid, TRAY_QUIT)
+
+    receipt["quit"] = launch.args.quit
+    code, survivors = stop(launch.ui, launch.app, launch.owned, 60, request_quit)
+    receipt.update(exitCode=code, survivors=survivors)
+    receipt["shutdownReceipt"] = shutdown = last_json_line(launch.stdout)
+    if code != 0:
+        raise SmokeFailure(f"the app exited with {code} after the {launch.args.quit} quit")
+    if not shutdown or shutdown.get("errors") or shutdown.get("storage_released") is not True:
+        raise SmokeFailure(f"incomplete shutdown receipt: {shutdown}")
+    if survivors:
+        raise SmokeFailure(f"child processes survived shutdown: {survivors}")
+
+
+def expect_usable(launch, receipt, fixture, database):
+    needle = receipt["expectText"]
+    expect_window(launch, receipt)
 
     def content():
         result = launch.ui.find_content(launch.pids(), needle)
@@ -264,30 +313,81 @@ def expect_usable(launch, receipt, fixture, database):
 
     receipt["content"] = launch.wait(f"{needle!r} in the accessibility tree", content)
     receipt["contentSeconds"] = launch.elapsed()
-    receipt["screenshotColors"] = launch.wait(
-        "the page to paint", lambda: launch.screenshot(launch.main_window(), "window.png"), 60
-    )
-    launch.pids()
-    receipt["ownedProcesses"] = len(launch.owned)
-    request_quit = None
-    if launch.args.quit == "tray":
-
-        def request_quit():
-            # The exit code and shutdown receipt decide; the probe's report is
-            # evidence, since pressing Quit can race the app's own teardown.
-            receipt["trayQuit"] = launch.ui.tray_quit(launch.app.pid, TRAY_QUIT)
-
-    receipt["quit"] = launch.args.quit
-    code, survivors = stop(launch.ui, launch.app, launch.owned, 60, request_quit)
-    receipt.update(exitCode=code, survivors=survivors)
-    receipt["shutdownReceipt"] = shutdown = last_json_line(launch.stdout)
-    if code != 0:
-        raise SmokeFailure(f"the app exited with {code} after the {launch.args.quit} quit")
-    if not shutdown or shutdown.get("errors") or shutdown.get("storage_released") is not True:
-        raise SmokeFailure(f"incomplete shutdown receipt: {shutdown}")
-    if survivors:
-        raise SmokeFailure(f"child processes survived shutdown: {survivors}")
+    expect_clean_quit(launch, receipt, "window.png")
     receipt["database"] = verify_database(database, fixture)
+
+
+def library_identity(home):
+    """What makes the library under home this library: its marker and owner account.
+
+    The library is this computer's own: the launch must not have remembered
+    another install's address anywhere under home.
+    """
+    remembered = sorted(path.relative_to(home).as_posix() for path in home.rglob(CONNECTED_FILE))
+    if remembered:
+        raise SmokeFailure(f"the app remembered another install's address: {remembered}")
+    data = home / ".print-partner"
+    database = data / "print-partner.db"
+    marker = data / ".pp-rust-owned.json"
+    if not database.is_file() or not marker.is_file():
+        raise SmokeFailure(f"no Rust-owned library in {data.name} under the launch HOME")
+    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    try:
+        owners = connection.execute(
+            "SELECT id, email, created_at FROM users WHERE password_hash IS NOT NULL ORDER BY id"
+        ).fetchall()
+    finally:
+        connection.close()
+    if [email for _, email, _ in owners] != [OWNER_EMAIL]:
+        raise SmokeFailure(f"expected one owner account, found {len(owners)}")
+    return {
+        "marker": hashlib.sha256(marker.read_bytes()).hexdigest(),
+        "owner": hashlib.sha256(json.dumps(owners).encode()).hexdigest(),
+    }
+
+
+def expect_today(launch, receipt, password, first, screenshot):
+    """Reach Today: through the first-run form on the first launch, never on the second."""
+    expect_window(launch, receipt)
+    values = {"Email": OWNER_EMAIL, "Password": password, "Password again": password}
+
+    def today():
+        pids = launch.pids()
+        result = launch.ui.find_content(pids, TODAY)
+        if result:
+            return result
+        setup = launch.ui.setup_form(pids, OWNER_FIELDS, OWNER_BUTTON)
+        if setup and not first:
+            raise SmokeFailure("the first-run form came back: the library did not persist")
+        # The sign-in form's fields are a subset of the first-run form's; its
+        # button is not on that form.
+        form = setup or launch.ui.setup_form(pids, SIGN_IN_FIELDS, SIGN_IN_BUTTON)
+        step = "ownerCreated" if setup else "signedIn"
+        if form and step not in receipt:
+            typed = {name: values[name] for name in form[0]}
+            receipt["formTyping"] = launch.ui.complete_setup(receipt["window"], form, typed)
+            receipt[step] = launch.elapsed()
+        return None
+
+    receipt["content"] = launch.wait(f"{TODAY!r} in the accessibility tree", today)
+    receipt["contentSeconds"] = launch.elapsed()
+    if first and "ownerCreated" not in receipt:
+        raise SmokeFailure("Today opened on a new data directory without the first-run form")
+    expect_clean_quit(launch, receipt, screenshot)
+
+
+def expect_own_install(args, ui, home, receipt, launches):
+    """Set a password on a new data directory, quit, reopen: the same library."""
+    password = secrets.token_urlsafe(18)
+    for label in ("first", "reopen"):
+        step = receipt[label] = {}
+        launch = Launch(args, ui, home, label=f"-{label}")
+        launches.append(launch)
+        expect_today(launch, step, password, label == "first", f"today-{label}.png")
+        step["library"] = library_identity(home)
+        step["seconds"] = launch.elapsed()
+    if receipt["first"]["library"] != receipt["reopen"]["library"]:
+        raise SmokeFailure("the reopened library is not the one the first launch created")
 
 
 def expect_refusal(launch, receipt, data, before):
@@ -326,49 +426,55 @@ def expect_refusal(launch, receipt, data, before):
 
 
 def run(args):
-    fixture = json.loads((args.fixture / "fixture.json").read_text())
     args.output.mkdir(parents=True, exist_ok=True)
     root = pathlib.Path(tempfile.mkdtemp(prefix="pp-packaged-smoke-"))
     home = root / "home"
     data = home / ".print-partner"
-    prepare_data(data, args.fixture, args.rust_owned)
-    before = directory_state(data)
-    receipt = {
-        "app": str(args.app),
-        "rebuild": args.rebuild,
-        "rustOwned": args.rust_owned,
-        "expect": "refusal" if args.expect_refusal else "usable",
-        "fixture": fixture["derivedSha256"],
-        "startingVersionStamp": fixture["startingVersionStamp"],
-        "expectText": args.expect_text or fixture["builds"][0],
-    }
+    receipt = {"app": str(args.app), "rebuild": args.rebuild, "rustOwned": args.rust_owned}
+    if args.own_install:
+        home.mkdir(mode=0o700)
+        receipt["expect"] = "own-install"
+    else:
+        fixture = json.loads((args.fixture / "fixture.json").read_text())
+        prepare_data(data, args.fixture, args.rust_owned)
+        before = directory_state(data)
+        receipt.update(
+            expect="refusal" if args.expect_refusal else "usable",
+            fixture=fixture["derivedSha256"],
+            startingVersionStamp=fixture["startingVersionStamp"],
+            expectText=args.expect_text or fixture["builds"][0],
+        )
     ui = platform_ui()
-    launch = None
+    launches = []
     try:
         ui.start()
         if ui.startup_error(set(), STARTUP_ERROR_TITLE):
             ui.evidence_screenshot(args.output / "failure.png")
             raise SmokeFailure(f"{STARTUP_ERROR_TITLE!r} is already showing before the launch")
-        launch = Launch(args, ui, home)
-        if args.expect_refusal:
-            expect_refusal(launch, receipt, data, before)
+        started = time.monotonic()
+        if args.own_install:
+            expect_own_install(args, ui, home, receipt, launches)
         else:
-            expect_usable(launch, receipt, fixture, data / "print-partner.db")
-        receipt["seconds"] = launch.elapsed()
+            launches.append(Launch(args, ui, home))
+            if args.expect_refusal:
+                expect_refusal(launches[0], receipt, data, before)
+            else:
+                expect_usable(launches[0], receipt, fixture, data / "print-partner.db")
+        receipt["seconds"] = round(time.monotonic() - started, 1)
         receipt["status"] = "passed"
         return 0
     except Exception as failure:
         if not isinstance(failure, SmokeFailure):
             failure = f"{type(failure).__name__}: {failure}"
         receipt.update(status="failed", failure=str(failure))
-        if launch is not None:
+        if launches:
             ui.evidence_screenshot(args.output / "failure.png")
-            if launch.app.poll() is None:
-                ui.snapshot(launch.pids(), args.output / "accessibility.json")
+            if launches[-1].app.poll() is None:
+                ui.snapshot(launches[-1].pids(), args.output / "accessibility.json")
         print(f"packaged smoke failed: {failure}", file=sys.stderr)
         return 1
     finally:
-        if launch is not None:
+        for launch in launches:
             launch.close()
         ui.stop()
         shutil.rmtree(root, ignore_errors=True)
@@ -382,9 +488,7 @@ def main(argv):
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--app", type=pathlib.Path, required=True, help="installed executable")
-    parser.add_argument(
-        "--fixture", type=pathlib.Path, required=True, help="legacy_fixture.py output"
-    )
+    parser.add_argument("--fixture", type=pathlib.Path, help="legacy_fixture.py output")
     parser.add_argument("--output", type=pathlib.Path, required=True, help="evidence directory")
     parser.add_argument("--rebuild", action="store_true", help="launch with PP_DESKTOP_REBUILD=1")
     parser.add_argument(
@@ -398,6 +502,11 @@ def main(argv):
         help="require the startup error dialog and an unchanged data directory",
     )
     parser.add_argument(
+        "--own-install",
+        action="store_true",
+        help="no data directory: create the owner, reach Today, reopen, same library",
+    )
+    parser.add_argument(
         "--expect-text", help="text to find instead of the fixture's first Build name"
     )
     parser.add_argument(
@@ -407,7 +516,14 @@ def main(argv):
         help="quit with SIGTERM, or with the tray menu's Quit item (macOS)",
     )
     parser.add_argument("--timeout", type=int, default=180)
-    return run(parser.parse_args(argv))
+    args = parser.parse_args(argv)
+    if args.own_install:
+        if args.rust_owned or args.expect_refusal or args.expect_text:
+            parser.error("--own-install starts without a data directory: no fixture expectation")
+        args.rebuild = True
+    elif not args.fixture:
+        parser.error("--fixture is required without --own-install")
+    return run(args)
 
 
 if __name__ == "__main__":

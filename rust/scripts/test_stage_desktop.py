@@ -196,6 +196,26 @@ class StageWorkspaceLinkTests(unittest.TestCase):
         self.assertEqual(measured["replacement_frontend"],
                          {"index.html": hashlib.sha256(b"built").hexdigest()})
 
+    def test_replacement_ui_staged_after_dependencies_ships_without_its_alias(self):
+        # stage-desktop.py copies apps/ui/dist only after the dependencies, so
+        # the apps/ui link is skipped as for a stage without the replacement UI.
+        script = SCRIPT.read_text()
+        self.assertLess(script.index("stage_locked_dependencies(source, web"),
+                        script.index("shutil.copytree(source / REPLACEMENT_UI"))
+        skipped = stage_locked_dependencies(self.source, self.web, self.lock)
+        write(self.web / "apps/ui/dist/index.html", "<!doctype html>")
+        self.assertEqual(skipped, ["node_modules/@print-partner/ui"])
+        result = self.build_manifest()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        measured = json.loads((self.root / "manifest.json").read_text())
+        self.assertEqual(measured["replacement_frontend"],
+                         {"index.html": hashlib.sha256(b"<!doctype html>").hexdigest()})
+        self.assertEqual(measured["dependencies"]["links"],
+                         {"web/node_modules/@print-partner/contracts": "../../packages/contracts"})
+        self.assertEqual(measured["dependencies"]["unshipped_links"], [])
+        self.assertFalse([path for path in measured["dependencies"]["files"]
+                          if path.startswith("web/apps/ui/")])
+
     def test_dangling_workspace_link_fails_the_manifest(self):
         stage_locked_dependencies(self.source, self.web, self.lock)
         (self.web / "node_modules/@print-partner/ui").symlink_to("../../apps/ui")

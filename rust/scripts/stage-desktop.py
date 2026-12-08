@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 
-from desktop_workspaces import ARTIFACTS
+from desktop_workspaces import ARTIFACTS, REPLACEMENT_UI
 from stage_dependencies import stage_locked_dependencies
 
 NATIVE_NODE_HEADERS = frozenset({
@@ -83,6 +83,17 @@ for path in ['package.json', 'package-lock.json', 'apps/server/package.json',
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source / path, target)
 skipped_links = stage_locked_dependencies(source, web, json.loads((source / 'package-lock.json').read_text()))
+# The Rust-only runtime serves the replacement UI when it is installed and
+# measured, and the old UI otherwise. Ship it when it was built
+# (npm --prefix web run build --workspace @print-partner/ui);
+# build-desktop-manifest.py measures it below as replacement_frontend. It is
+# static files, not a workspace the runtime resolves, so it is copied after the
+# dependencies: stage_locked_dependencies links a workspace only when its
+# directory is already staged, and the bundle checkers refuse a
+# node_modules/@print-partner/ui link.
+replacement_ui = (source / REPLACEMENT_UI / 'index.html').is_file()
+if replacement_ui:
+    shutil.copytree(source / REPLACEMENT_UI, web / REPLACEMENT_UI)
 for name, relative in [('contracts', 'packages/contracts'), ('domain', 'packages/domain')]:
     alias = web / 'node_modules/@print-partner' / name
     if not alias.exists():
@@ -134,5 +145,5 @@ subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name('build-desk
     '--web', str(web), '--node', str(node), '--package-root', str(stage), '--output', str(manifest),
     '--commit', args.commit], check=True)
 print(json.dumps({'stage': str(stage), 'release': release, 'sqlite_answer': 42,
-                  'signed': False, 'manifest': str(manifest),
+                  'signed': False, 'manifest': str(manifest), 'replacement_ui': replacement_ui,
                   'skipped_workspace_links': skipped_links}))

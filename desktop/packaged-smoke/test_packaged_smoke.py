@@ -1,5 +1,7 @@
 """Unit tests for the packaged-smoke helpers. They need no display and no app."""
 
+import contextlib
+import io
 import json
 import pathlib
 import sqlite3
@@ -137,6 +139,143 @@ class DataDirectoryTest(unittest.TestCase):
         self.assertNotEqual(before, nested)
         (data / "print-partner.db").chmod(0o600)
         self.assertNotEqual(nested, smoke.directory_state(data))
+
+
+def library(home, owners=((smoke.OWNER_EMAIL, "hash"),), marker=smoke.RUST_OWNED_MARKER):
+    """A data directory under home shaped like the one the rebuild build creates."""
+    data = home / ".print-partner"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / ".pp-rust-owned.json").write_bytes(marker)
+    connection = sqlite3.connect(data / "print-partner.db")
+    connection.execute("CREATE TABLE users(id TEXT, email TEXT, password_hash TEXT, created_at TEXT)")
+    for index, (email, password_hash) in enumerate(owners):
+        connection.execute(
+            "INSERT INTO users VALUES(?,?,?,'2026-12-07T00:00:00.000Z')",
+            (f"user-{index}", email, password_hash),
+        )
+    connection.commit()
+    connection.close()
+
+
+class FakeOwnInstallUI:
+    """Shows each screen in turn; records what was typed into which form."""
+
+    def __init__(self, screens):
+        self.screens, self.typed = list(screens), []
+
+    def find_content(self, pids, needle):
+        return {"role": "link"} if self.screens[0] == "today" and needle == smoke.TODAY else None
+
+    def setup_form(self, pids, labels, button):
+        shown = {"setup": smoke.OWNER_BUTTON, "sign-in": smoke.SIGN_IN_BUTTON}.get(self.screens[0])
+        return ({name: name for name in labels}, button) if shown == button else None
+
+    def complete_setup(self, window, form, values):
+        self.typed.append((form[1], values))
+        self.screens.pop(0)
+
+
+class FakeLaunch:
+    def __init__(self, ui):
+        self.ui = ui
+
+    def main_window(self):
+        return {"title": smoke.WINDOW_TITLE, "visible": True, "width": 1280, "height": 850}
+
+    def wait(self, description, probe, timeout=None):
+        for _ in range(5):
+            result = probe()
+            if result:
+                return result
+        raise smoke.SmokeFailure(f"timed out waiting for {description}")
+
+    def pids(self):
+        return {1}
+
+    def elapsed(self):
+        return 0.0
+
+
+class OwnInstallTest(unittest.TestCase):
+    def setUp(self):
+        self.home = pathlib.Path(tempfile.mkdtemp())
+        self.restore = smoke.expect_clean_quit
+        smoke.expect_clean_quit = lambda launch, receipt, screenshot: None
+
+    def tearDown(self):
+        smoke.expect_clean_quit = self.restore
+
+    def today(self, screens, first):
+        ui, receipt = FakeOwnInstallUI(screens), {}
+        smoke.expect_today(FakeLaunch(ui), receipt, "secret-password", first, "today.png")
+        return ui, receipt
+
+    def test_first_launch_creates_the_owner_then_reaches_today(self):
+        ui, receipt = self.today(["setup", "today"], first=True)
+        self.assertEqual(
+            ui.typed,
+            [
+                (
+                    smoke.OWNER_BUTTON,
+                    {
+                        "Email": smoke.OWNER_EMAIL,
+                        "Password": "secret-password",
+                        "Password again": "secret-password",
+                    },
+                )
+            ],
+        )
+        self.assertIn("ownerCreated", receipt)
+
+    def test_today_on_a_new_directory_without_the_form_fails(self):
+        with self.assertRaisesRegex(smoke.SmokeFailure, "without the first-run form"):
+            self.today(["today"], first=True)
+
+    def test_reopen_reaches_today_with_or_without_sign_in(self):
+        ui, receipt = self.today(["today"], first=False)
+        self.assertEqual((ui.typed, "signedIn" in receipt), ([], False))
+        ui, receipt = self.today(["sign-in", "today"], first=False)
+        self.assertEqual(
+            ui.typed,
+            [(smoke.SIGN_IN_BUTTON, {"Email": smoke.OWNER_EMAIL, "Password": "secret-password"})],
+        )
+        self.assertIn("signedIn", receipt)
+
+    def test_first_run_form_on_reopen_fails(self):
+        with self.assertRaisesRegex(smoke.SmokeFailure, "did not persist"):
+            self.today(["setup", "today"], first=False)
+
+    def test_library_identity_is_the_marker_and_the_owner(self):
+        library(self.home)
+        identity = smoke.library_identity(self.home)
+        self.assertEqual(identity, smoke.library_identity(self.home))
+        (self.home / ".print-partner" / ".pp-rust-owned.json").write_bytes(b"{}")
+        self.assertNotEqual(identity["marker"], smoke.library_identity(self.home)["marker"])
+
+    def test_library_without_a_marker_or_with_another_owner_fails(self):
+        with self.assertRaisesRegex(smoke.SmokeFailure, "no Rust-owned library"):
+            smoke.library_identity(self.home)
+        library(self.home, owners=((smoke.OWNER_EMAIL, "hash"), ("other@example.invalid", "hash")))
+        with self.assertRaisesRegex(smoke.SmokeFailure, "expected one owner account, found 2"):
+            smoke.library_identity(self.home)
+
+    def test_a_remembered_address_is_not_an_own_install(self):
+        library(self.home)
+        remembered = self.home / ".config" / "com.poitee.printpartner" / smoke.CONNECTED_FILE
+        remembered.parent.mkdir(parents=True)
+        remembered.write_text('{"version":1,"address":"http://192.168.1.20:8080"}')
+        with self.assertRaisesRegex(smoke.SmokeFailure, "remembered another install"):
+            smoke.library_identity(self.home)
+
+    def test_connected_file_name_matches_the_desktop_crate(self):
+        source = pathlib.Path(__file__).resolve().parents[2]
+        connected = (source / "rust/crates/pp-desktop/src/connected.rs").read_text()
+        self.assertIn(f'pub const FILE: &str = "{smoke.CONNECTED_FILE}";', connected)
+
+    def test_own_install_takes_no_fixture_expectation(self):
+        for flags in (["--own-install", "--rust-owned"], ["--own-install", "--expect-refusal"], []):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                smoke.main(["--app", "x", "--output", "y", *flags])
 
 
 class InstallTreeTest(unittest.TestCase):

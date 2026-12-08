@@ -1,0 +1,48 @@
+head 1490af3dd1ae2875c57a8682b9cef61fe1569878
+PASS own install starts and exports its tray menu
+own-install tray: ['Show Print Partner', 'Open in browser', 'Service ready', 'View logs', 'Reveal log folder', 'Restart service', 'Open data folder', 'Back up now', 'Share on network', 'Not shared on the network', 'Connect to another install…', 'Quit Print Partner']
+PASS fresh install: Share on network exists, unchecked, 'Not shared on the network'
+PASS fresh install: no share-on-network.json
+PASS switch off: a peer at 192.168.77.20:8080 gets no connection
+PASS a click on the switch opens the plain-HTTP question
+PASS question open: unchecked, nothing saved, no socket
+PASS Cancel closes the question
+PASS Cancel: sharing stays off, nothing saved, no socket, no further dialog
+PASS the question again; Share over plain HTTP is chosen
+PASS no account yet: the dialog 'Share on network did not change' appears
+PASS no account yet: the switch refuses, stays off, saves nothing, opens no socket
+PASS Quit exits 0
+PASS owner account created on the same data directory (pp-server, loopback)
+PASS a server start opens no LAN socket and writes no share-on-network.json
+PASS second launch: still off
+PASS the question; Share over plain HTTP is chosen
+PASS switch on: checked, tray line reads 'Shared at http://192.168.77.20:8080'
+PASS choice saved as enabled
+PASS the only socket on port 8080 is ['192.168.77.20:8080']: the home address, not 0.0.0.0
+PASS the LAN listener does not answer on 127.0.0.1:8080
+PASS LAN peer without a session: 303 to /login
+PASS LAN peer without a session: API and /__runtime answer 401
+PASS wrong Origin on the LAN listener: 403
+PASS LAN peer reaches /health
+PASS MCP without a key on the LAN listener: 401
+PASS MCP without a key on loopback: 401
+PASS LAN peer signs in with the password
+PASS signed-in LAN peer is the owner account of this library
+PASS signed-in LAN peer reads this install's plans
+PASS first-run status reports sharing_off: false
+PASS a second device pairs with a six-digit code over LAN and reads the library
+PASS revoking the paired device ends its session
+PASS Quit exits 0 while shared
+PASS after Quit nothing listens on the LAN port
+PASS third launch: sharing restored from the saved choice
+PASS the LAN peer's session still reads the same library after the restart
+PASS save of Off fails: the dialog 'Share on network was not saved' appears
+PASS failed save of Off: unchecked, tray line reads 'Not shared now; shares again at next start'
+PASS failed save of Off: the LAN socket is closed now and the file still reads on
+PASS Quit exits 0
+PASS fourth launch: shares again, as the dialog said
+PASS switch off: unchecked, 'Not shared on the network', choice saved as off
+PASS switch off: the LAN peer gets no connection
+PASS switch off: the desktop's own loopback listener still answers (401 without the window's session)
+PASS Quit exits 0
+result: ALL PASS (45/45)

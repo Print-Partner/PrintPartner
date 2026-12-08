@@ -31,7 +31,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `CoreRuntime` methods | `origin`, `handle`, `take_launch_target`, `shutdown_requested`, `shutdown`, `origin_change`, `runtime_dir`, `desktop_rebuild`. |
 | `DesktopLaunch`, `VerifiedBundle`, `CoreStatus` | Launch input (`data_dir`, `bundle`, `assets`) and legacy child status enum. |
 | `RuntimeStatus`, `StatusReceiver`, `RustStatus` | What `CoreHandle::subscribe` returns: the Rust-only runtime's `RustStatus` (no child `generation` or `pid`). |
-| `CoreHandle` | Clonable adapter handle: preferences and desktop settings, `suspend_monitoring`/`resume_monitoring`, `browser_launch_target`, `subscribe`, `recover_compat` (fails closed), `track_shutdown_work`. |
+| `CoreHandle` | Clonable adapter handle: preferences and desktop settings, `suspend_monitoring`/`resume_monitoring`, `browser_launch_target`, `subscribe`, `recover_compat` (fails closed), `track_shutdown_work`, `share_on_network`. |
 | `ShutdownReceipt`, `ShutdownGate`, `TrackedShutdownWork` | Shutdown evidence (`complete()`) and work that must finish before stop. |
 | `rust_release` | Rust-only release verification: `snapshot_rust_only_release` (verifies identity, exact `replacement_frontend` inventory with `index.html` at most 1 MiB, and community manifests), `verify_rust_only_release`, `verify_rust_only_legacy_release` (verifies `frontend` when replacement assets are absent), `release_measures_replacement`, and re-exported snapshot types from `pp-gateway`. |
 | `DesktopRebuild` | `from_env` reads the runtime switch once at start. |

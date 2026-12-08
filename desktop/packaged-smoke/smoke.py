@@ -52,8 +52,9 @@ import legacy_fixture
 WINDOW_TITLE = "Print Partner"
 STARTUP_ERROR_TITLE = "Print Partner could not start"
 PAINTED_COLORS = 64
-# The first-run administrator form the rebuild build shows when the migrated
-# installation has no account (web/apps/web/src/pages/LoginPage.tsx).
+# The old UI's first-run administrator form, shown when the stage has no
+# replacement UI and the migrated installation has no account
+# (web/apps/web/src/pages/LoginPage.tsx).
 SETUP_FIELDS = ("Display name", "Email", "Password")
 SETUP_BUTTON = "Create administrator"
 CONTINUE_BUTTON = "Continue to Print Partner"
@@ -65,6 +66,7 @@ OWNER_BUTTON = "Create account"
 SIGN_IN_FIELDS = ("Email", "Password")
 SIGN_IN_BUTTON = "Sign in"
 TODAY = "Today"
+BUILDS = "Builds"
 OWNER_EMAIL = "own-install@example.invalid"
 # The file a Connected app writes to remember another install's address
 # (pp_desktop::connected::FILE, docs/desktop.md). An own install has none.
@@ -291,9 +293,22 @@ def expect_usable(launch, receipt, fixture, database):
     expect_window(launch, receipt)
 
     def content():
-        result = launch.ui.find_content(launch.pids(), needle)
+        pids = launch.pids()
+        result = launch.ui.find_content(pids, needle)
         if result:
             return result
+        if "ownerCreated" in receipt:
+            # The replacement UI lands on Today; the fixture's Build is listed under Builds.
+            if "buildsOpened" not in receipt and launch.ui.press(pids, BUILDS):
+                receipt["buildsOpened"] = launch.elapsed()
+            return None
+        owner = launch.ui.setup_form(pids, OWNER_FIELDS, OWNER_BUTTON)
+        if owner:
+            password = secrets.token_urlsafe(18)
+            values = {"Email": OWNER_EMAIL, "Password": password, "Password again": password}
+            receipt["setupTyping"] = launch.ui.complete_setup(receipt["window"], owner, values)
+            receipt["ownerCreated"] = launch.elapsed()
+            return None
         if receipt.get("setupCompleted"):
             if not receipt.get("setupContinued") and launch.ui.press(
                 launch.pids(), CONTINUE_BUTTON

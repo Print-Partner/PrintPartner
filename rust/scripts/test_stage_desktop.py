@@ -14,7 +14,7 @@ MANIFEST = pathlib.Path(__file__).with_name("build-desktop-manifest.py")
 COMMIT = "a" * 40
 REJECTED = (
     "supply the native pinned Node 24.21.0 ABI 137 runtime "
-    "(Linux ELF or macOS Mach-O), not a dispatcher script:"
+    "(Linux ELF, macOS Mach-O or Windows node.exe), not a dispatcher script:"
 )
 FLEET_DISPATCHER = pathlib.Path("/opt/agent-fleet/bin/node")
 
@@ -91,6 +91,23 @@ class StageNodeTests(unittest.TestCase):
         node = self.root / "node"
         node.write_bytes(b"\x7fELF" + b"\x00" * 32)
         node.chmod(0o755)
+        result = run_stage(node, self.output, self.web)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("dispatcher script", result.stderr)
+        self.assertFalse(self.output.exists(), result.stderr)
+
+    @unittest.skipIf(sys.platform == "win32", "a Windows host accepts node.exe")
+    def test_windows_node_exe_is_refused_off_windows(self):
+        # GRE-1680: the PE header is accepted only on a Windows host.
+        node = self.root / "node.exe"
+        node.write_bytes(b"MZ" + b"\x00" * 62)
+        node.chmod(0o755)
+        self.assert_refused(run_stage(node, self.output, self.web, self.env))
+
+    @unittest.skipUnless(sys.platform == "win32", "needs a Windows host")
+    def test_windows_node_exe_is_not_rejected_as_a_dispatcher_on_windows(self):
+        node = self.root / "node.exe"
+        node.write_bytes(b"MZ" + b"\x00" * 62)
         result = run_stage(node, self.output, self.web)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("dispatcher script", result.stderr)

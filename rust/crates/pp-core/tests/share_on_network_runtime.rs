@@ -1,6 +1,7 @@
 //! GRE-1679: which runtime has the Share on network switch, on a real start.
-//! The desktop launcher on macOS and Linux has it and starts with it off; the standalone server
-//! (the Docker install) has none and never reads the saved choice. No test
+//! The desktop launcher on macOS, Linux and Windows (GRE-1680) has it and
+//! starts with it off; the standalone server (the Docker install) has none
+//! and never reads the saved choice. No test
 //! here opens a network socket: with nobody able to sign in, the LAN listener
 //! refuses before it binds.
 #![cfg(feature = "desktop_rebuild")]
@@ -17,8 +18,13 @@ use std::{path::Path, time::Duration};
 
 const WAIT: Duration = Duration::from_secs(15);
 const FILE: &str = "share-on-network.json";
-/// The systems whose launcher has the switch; Windows is M7 (GRE-1680).
-const HAS_SWITCH: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+/// The systems whose launcher has the switch: macOS and Linux (GRE-1679)
+/// and Windows (GRE-1680).
+const HAS_SWITCH: bool = cfg!(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "windows"
+));
 
 #[tokio::test]
 async fn ticket_gre_1679_only_the_desktop_own_install_has_the_share_switch() {
@@ -91,10 +97,10 @@ async fn share_switch_in_child() {
     // A fresh own install: the switch exists, is off, and nothing is saved.
     let mut desktop = start(&data, Start::Desktop).await;
     let switch = desktop.handle().share_on_network();
-    assert_eq!(switch.is_some(), HAS_SWITCH, "only macOS and Linux");
+    assert_eq!(switch.is_some(), HAS_SWITCH, "macOS, Linux and Windows");
     let Some(switch) = switch else {
-        // Windows has no switch until M7 (GRE-1680): nothing to turn on, and
-        // a saved "on" opens nothing.
+        // A system without the switch: nothing to turn on, and a saved "on"
+        // opens nothing.
         stop(desktop).await;
         std::fs::write(data.join(FILE), br#"{"version":1,"enabled":true}"#).unwrap();
         let mut desktop = start(&data, Start::Desktop).await;

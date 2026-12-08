@@ -283,10 +283,12 @@ jobs:
       - name: Build the workspace
         run: cargo build --manifest-path rust/Cargo.toml --locked --workspace
 
-  # Not a required check. Runs the Windows tests named in GRE-1796 and
-  # GRE-1799, each in its own nextest call, and writes one result row per
-  # call to the job summary. A test that is renamed away fails its call
-  # (--no-tests=fail) instead of passing with nothing run.
+  # Not a required check. Runs the Windows tests named in GRE-1796,
+  # GRE-1799 and GRE-1680, each in its own nextest call, and writes one
+  # result row per call to the job summary. A test that is renamed away fails
+  # its call (--no-tests=fail) instead of passing with nothing run. It then
+  # stages the desktop with this Windows Node and launches the own install
+  # twice on a new data directory (GRE-1680), as docs/desktop.md documents.
   rust-windows-tests:
     name: rust (windows tests)
     needs: changes
@@ -342,7 +344,19 @@ jobs:
           on=(-p pp-gateway -p pp-server)
           run_tests GRE-1796 on 'package(pp-gateway) & test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)' "${on[@]}"
           run_tests GRE-1799 on 'package(pp-server) & kind(bin) & test(/^health::tests::/)' "${on[@]}"
+          run_tests GRE-1680 on 'package(pp-core) & test(/ticket_gre_1679/)' -p pp-core
+          run_tests GRE-1680 on 'package(pp-gateway) & test(/ticket_gre_1679|ticket_gre_1680|ticket_t_38_/)' -p pp-gateway
+          run_tests GRE-1680 off 'package(pp-desktop) & test(/ticket_gre_1679|ticket_gre_1680/)' -p pp-desktop
           exit "$failed"
+      - name: Stage the desktop and launch the own install twice
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/pp-stage"
+          python3 rust/scripts/stage-desktop.py --web web --node "$PP_TEST_NODE" --output "$stage" --commit "$GITHUB_SHA"
+          PP_DESKTOP_RELEASE_MANIFEST="$stage/bundle-manifest.json" \
+            cargo build --manifest-path rust/Cargo.toml --locked -p pp-desktop --features desktop_rebuild
+          python3 rust/scripts/own-install-launch.py --binary rust/target/debug/pp-desktop.exe \
+            --stage "$stage" --data "$RUNNER_TEMP/pp-own-install"
 
   alert-macos-main:
     needs: rust-nightly

@@ -30,7 +30,10 @@ pub fn message(title: &str, text: &str, closed: impl Fn() + Send + 'static) {
 }
 
 /// A warning with Cancel and one named action. `answered` gets whether the
-/// action was chosen; closing the dialog cancels.
+/// action was chosen; closing the dialog cancels. macOS only: without
+/// rfd's `common-controls-v6` feature, Windows shows OK and Cancel with OK
+/// the default, so `windows::confirm` replaces this there.
+#[cfg(target_os = "macos")]
 pub fn confirm(
     title: &str,
     text: &str,

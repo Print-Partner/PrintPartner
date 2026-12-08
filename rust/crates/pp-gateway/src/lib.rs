@@ -34,7 +34,7 @@ pub use assets::{AssetSnapshot, MAX_REPLACEMENT_DOCUMENT_BYTES, REPLACEMENT_DOCU
 pub use lan::{
     DEFAULT_LAN_PORT, DEFAULT_MAX_PENDING_TLS_HANDSHAKES, LAN_FALLBACK_SCAN_COUNT,
     LanAuthCheckError, LanAuthReady, LanError, LanHttps, LanListenerConfig, LanListenerControl,
-    LanListenerStatus, LanRequest, bind_lan_using, home_address, is_home_peer,
+    LanListenerStatus, LanRequest, bind_lan_using, home_address, is_home_peer, lan_port_taken,
 };
 pub use lan_self_test::{
     FirewallGuidance, LAN_SELF_TEST_TIMEOUT, LanProbeFuture, LanSelfTestFailure,

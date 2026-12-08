@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 from desktop_workspaces import ARTIFACTS, REPLACEMENT_UI
-from stage_dependencies import stage_locked_dependencies
+from stage_dependencies import link_directory, stage_locked_dependencies
 
 NATIVE_NODE_HEADERS = frozenset({
     b'\x7fELF',
@@ -21,6 +21,11 @@ NATIVE_NODE_HEADERS = frozenset({
     b'\xca\xfe\xba\xbf',
     b'\xbf\xba\xfe\xca',
 })
+# A Windows executable (PE) starts with the DOS header 'MZ'. It is accepted
+# only on a Windows host, where it can run; the target check below still
+# requires the Node to match this host (GRE-1680).
+WINDOWS_NODE_HEADER = b'MZ'
+HOST_SYSTEMS = {'darwin': 'macos', 'linux': 'linux', 'win32': 'windows'}
 
 if '--self-test' in sys.argv[1:]:
     import unittest
@@ -45,7 +50,7 @@ if stage.exists():
 def reject_node(path):
     parser.error(
         'supply the native pinned Node 24.21.0 ABI 137 runtime '
-        '(Linux ELF or macOS Mach-O), not a dispatcher script: ' + str(path))
+        '(Linux ELF, macOS Mach-O or Windows node.exe), not a dispatcher script: ' + str(path))
 
 def native_node_binary(path):
     try:
@@ -56,7 +61,8 @@ def native_node_binary(path):
         reject_node(path)
     with resolved.open('rb') as handle:
         header = handle.read(4)
-    if header not in NATIVE_NODE_HEADERS:
+    windows_node = sys.platform == 'win32' and header[:2] == WINDOWS_NODE_HEADER
+    if header not in NATIVE_NODE_HEADERS and not windows_node:
         reject_node(path)
     return resolved
 
@@ -65,12 +71,12 @@ node_identity = json.loads(subprocess.check_output([str(node_binary), '-p',
     'JSON.stringify({version:process.version,abi:process.versions.modules,os:process.platform,arch:process.arch})'], text=True))
 if node_identity['version'] != 'v24.21.0' or node_identity['abi'] != '137':
     parser.error('Node 24.21.0 ABI 137 is required')
-system = {'darwin': 'macos', 'linux': 'linux'}.get(node_identity['os'])
+system = HOST_SYSTEMS.get(node_identity['os'])
 arch = {'x64': 'x86_64', 'arm64': 'aarch64'}.get(node_identity['arch'])
-if not system or not arch or system != ('macos' if sys.platform == 'darwin' else sys.platform):
+if not system or not arch or system != HOST_SYSTEMS.get(sys.platform):
     parser.error('Stage requires the target-native Node runtime')
 web_relative = pathlib.Path('Resources/desktop-runtime/web' if system == 'macos' else 'web')
-node_relative = pathlib.Path('MacOS/printpartner-node' if system == 'macos' else 'bin/node')
+node_relative = pathlib.Path({'macos': 'MacOS/printpartner-node', 'windows': 'bin/node.exe'}.get(system, 'bin/node'))
 web = stage / web_relative
 node = stage / node_relative
 node.parent.mkdir(parents=True)
@@ -98,7 +104,7 @@ for name, relative in [('contracts', 'packages/contracts'), ('domain', 'packages
     alias = web / 'node_modules/@print-partner' / name
     if not alias.exists():
         alias.parent.mkdir(parents=True, exist_ok=True)
-        alias.symlink_to(os.path.relpath(web / relative, alias.parent))
+        link_directory(alias, os.path.relpath(web / relative, alias.parent))
 if system == 'macos':
     from macos_addon_slices import normalize_addon, select_better_sqlite3_prebuild
     target_architecture = {'aarch64': 'arm64', 'x86_64': 'x86_64'}[arch]

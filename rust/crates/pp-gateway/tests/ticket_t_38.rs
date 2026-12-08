@@ -11,7 +11,7 @@ use hyper_util::rt::TokioIo;
 use pp_gateway::{
     Gateway, HostReadError, LAN_FALLBACK_SCAN_COUNT, LanAuthCheckError, LanAuthReady, LanError,
     LanListenerConfig, LanListenerStatus, MoonrakerHost, MoonrakerHosts, RustStatus, ServedUi,
-    SignOut, bind_lan_using,
+    SignOut, bind_lan_using, lan_port_taken,
 };
 use std::{
     io,
@@ -341,21 +341,49 @@ fn ticket_t_38_scan_stops_at_the_last_port() {
     assert_eq!(asked, [0]);
 }
 
+/// GRE-1680: Windows answers `WSAEACCES` (`PermissionDenied`) for a port in
+/// a range Hyper-V, WSL or Docker Desktop reserved, so there it moves on to
+/// the next port like `AddrInUse`. Elsewhere it ends the search.
+#[test]
+fn ticket_gre_1680_a_reserved_port_on_windows_moves_to_the_next_port() {
+    let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+    assert!(lan_port_taken(&in_use(), false) && lan_port_taken(&in_use(), true));
+    assert!(lan_port_taken(&denied, true) && !lan_port_taken(&denied, false));
+    let unavailable = io::Error::from(io::ErrorKind::AddrNotAvailable);
+    assert!(!lan_port_taken(&unavailable, true) && !lan_port_taken(&unavailable, false));
+
+    let mut asked = Vec::new();
+    let result = bind_lan_using(loopback(8080), |address| {
+        asked.push(address.port());
+        match address.port() {
+            8080 => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            _ => Ok(address.port()),
+        }
+    });
+    if cfg!(windows) {
+        assert_eq!(result.unwrap(), 8081);
+        assert_eq!(asked, [8080, 8081]);
+    } else {
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(asked, [8080]);
+    }
+}
+
 #[tokio::test]
 async fn ticket_t_38_bind_failures_leave_lan_off() {
     let gateway = gateway().await;
     let lan = gateway.lan_control();
-    // A non-AddrInUse error ends the search at once.
+    // An error that is not a taken port ends the search at once.
     let asked = Arc::new(Mutex::new(Vec::new()));
     let log = asked.clone();
     let denied = lan
         .enable_using(loopback(40000), move |address| {
             log.lock().unwrap().push(address.port());
-            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            Err(io::Error::from(io::ErrorKind::AddrNotAvailable))
         })
         .await;
     assert!(
-        matches!(denied, Err(LanError::Bind(ref error)) if error.kind() == io::ErrorKind::PermissionDenied)
+        matches!(denied, Err(LanError::Bind(ref error)) if error.kind() == io::ErrorKind::AddrNotAvailable)
     );
     assert_eq!(*asked.lock().unwrap(), [40000]);
     assert_eq!(lan.status(), LanListenerStatus::OFF);

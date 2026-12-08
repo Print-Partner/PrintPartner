@@ -300,3 +300,48 @@ fn ticket_gre_1679_a_failed_save_names_the_live_state_and_the_next_start() {
         "Not shared now; next start not confirmed"
     );
 }
+
+/// GRE-1680: a Windows message box shows OK and Cancel, not the action's
+/// name, so its text says what OK does.
+#[test]
+fn ticket_gre_1680_the_windows_consent_text_says_what_ok_does() {
+    use pp_desktop::tray::{SHARE_CONSENT, SHARE_CONSENT_ACTION, ok_cancel_text};
+    let text = ok_cancel_text(SHARE_CONSENT, SHARE_CONSENT_ACTION);
+    assert!(text.starts_with(SHARE_CONSENT), "{text}");
+    assert!(
+        text.ends_with("\n\nChoose OK to share over plain HTTP. Cancel changes nothing."),
+        "{text}"
+    );
+    assert_eq!(
+        ok_cancel_text("Go?", ""),
+        "Go?\n\nChoose OK to . Cancel changes nothing."
+    );
+}
+
+/// GRE-1680: on Windows the dialog after sharing turns on names the Windows
+/// Security prompt and the Private network setting; elsewhere it keeps the
+/// general firewall line.
+#[test]
+fn ticket_gre_1680_the_shared_dialog_names_this_systems_firewall_step() {
+    use pp_core::Shared;
+    use pp_desktop::tray::{firewall_hint, shared_message};
+    let windows = firewall_hint(true);
+    for said in [
+        "If Windows Security asks, allow Print Partner on private networks.",
+        "set this network to Private in Settings > Network & internet",
+        "Windows Defender Firewall",
+    ] {
+        assert!(windows.contains(said), "{said}");
+    }
+    assert_eq!(
+        firewall_hint(false),
+        "If the page does not open, allow Print Partner through this computer's firewall."
+    );
+    let (_, text) = shared_message(&Shared {
+        url: "http://192.168.1.20:8080".into(),
+        port: 8080,
+        fallback_from: None,
+    });
+    assert!(text.contains(firewall_hint(cfg!(windows))), "{text}");
+    assert!(!text.contains("  "), "{text}");
+}

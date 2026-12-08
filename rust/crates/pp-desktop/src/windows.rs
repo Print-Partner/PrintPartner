@@ -1,8 +1,8 @@
-//! Windows: rfd dialogs, the URL protocol handler, Ctrl+Break and console
-//! close, and a private named pipe for focus.
+//! Windows: rfd dialogs, a native confirm, the URL protocol handler,
+//! Ctrl+Break and console close, and a private named pipe for focus.
 
 use crate::focus::{Focus, Identity, LIMIT, TIMEOUT, answer};
-pub use crate::rfd_dialogs::{confirm, message, notice, startup_error};
+pub use crate::rfd_dialogs::{message, notice, startup_error};
 use anyhow::{Context, Result};
 use pp_os::windows_security::{CurrentUser, PrivateDescriptor, SE_FILE_OBJECT};
 use std::{
@@ -23,6 +23,40 @@ use windows_sys::Win32::{
     Storage::FileSystem::{SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT},
     System::Pipes::WaitNamedPipeW,
 };
+
+/// A warning with OK and Cancel, Cancel the default; `answered` gets whether
+/// OK was chosen. A Windows message box cannot name its buttons, and rfd's
+/// fallback makes OK the default, so Enter would agree (GRE-1680). The text
+/// says what OK does ([`crate::tray::ok_cancel_text`]); Enter, Escape and
+/// closing the box cancel.
+pub fn confirm(
+    title: &str,
+    text: &str,
+    action: &str,
+    answered: impl FnOnce(bool) + Send + 'static,
+) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, MB_SETFOREGROUND, MessageBoxW,
+    };
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (title, text) = (
+        wide(title),
+        wide(&crate::tray::ok_cancel_text(text, action)),
+    );
+    std::thread::spawn(move || {
+        // SAFETY: both strings are NUL-terminated UTF-16 that outlive the
+        // call, and a null owner is allowed.
+        let chosen = unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND,
+            )
+        };
+        answered(chosen == IDOK);
+    });
+}
 
 #[cfg(feature = "desktop_rebuild")]
 pub(crate) const HOST: pp_core::layout::Platform = pp_core::layout::Platform::Windows;

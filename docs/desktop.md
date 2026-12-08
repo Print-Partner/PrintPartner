@@ -19,11 +19,11 @@ macOS ships first. Windows and Linux ship before 1.0. CI will build and test the
 
 ## Own install
 
-An own install is the desktop app with its own data directory on that computer. It is not a [Connected app](#connected-app): it has no `connected-app.json`, so it remembers no other install's address, and it does not need a Docker install to be running. GRE-1678 covers macOS and Linux; Windows is M7.
+An own install is the desktop app with its own data directory on that computer. It is not a [Connected app](#connected-app): it has no `connected-app.json`, so it remembers no other install's address, and it does not need a Docker install to be running. GRE-1678 covers macOS and Linux; GRE-1680 covers Windows.
 
 - **Runtime.** The app starts the Rust core in the same process (`CoreRuntime::start_for_launcher`). It needs a `desktop_rebuild` build and `PP_DESKTOP_REBUILD=1` in the environment; without either it shows "Print Partner could not start". No Node process runs. The bundle still ships Node and the compatibility server, because the stage measures them.
 - **Screens.** `rust/scripts/stage-desktop.py` ships the replacement UI when `web/apps/ui/dist` is built (`npm --prefix web run build --workspace @print-partner/ui`), and the core serves it. Its output reports `"replacement_ui": true`. A stage built without it serves the old UI.
-- **Data.** `~/.print-partner` holds the database, files, logs and the `.pp-rust-owned.json` marker. A new or empty directory starts a new library. The app refuses a Node-era directory that has no marker ([Storage](storage.md#ownership-marker-decision)).
+- **Data.** `~/.print-partner` (`%USERPROFILE%\.print-partner` on Windows) holds the database, files, logs and the `.pp-rust-owned.json` marker. A new or empty directory starts a new library. The app refuses a Node-era directory that has no marker ([Storage](storage.md#ownership-marker-decision)).
 - **First run.** A new library shows "Set up Print Partner". Enter an email and a password, choose Create account, and Today opens. After Quit and a second launch the same library opens at Today, or at sign-in if the session ended.
 - **Network.** The core listens on loopback only. [Share on network](#share-on-network) is a separate switch in the tray, off by default.
 - **Printers.** A new library has no printers, so nothing can be sent. A send always needs an explicit user action.
@@ -42,7 +42,25 @@ PP_DESKTOP_REBUILD=1 "rust/target/release/bundle/macos/Print Partner.app/Content
 PP_DESKTOP_REBUILD=1 pp-desktop                                                                       # Linux, .deb installed
 ```
 
-A double-click launch has no `PP_DESKTOP_REBUILD` and does not start. Turning the switch on for the desktop app is a separate decision ([Desktop rebuild flag](desktop-rebuild.md)); signing and installers are out of scope for GRE-1678.
+On Windows, run the same steps as `desktop-dev.sh` from PowerShell at the checkout root, with Node 24.21.0 and Python 3 on `PATH`:
+
+```powershell
+npm --prefix web ci
+$env:VITE_PRINT_PARTNER_DESKTOP = '1'; npm --prefix web run build; Remove-Item Env:VITE_PRINT_PARTNER_DESKTOP
+npm --prefix web run build --workspace '@print-partner/ui'
+$stage = Join-Path $env:TEMP 'pp-stage\runtime'
+python rust/scripts/stage-desktop.py --web web --node (Get-Command node).Source --output $stage --commit (git rev-parse HEAD)
+$env:PP_DESKTOP_RELEASE_MANIFEST = Join-Path $stage 'bundle-manifest.json'
+cargo build --manifest-path rust/Cargo.toml --locked -p pp-desktop --features desktop_rebuild
+$env:PP_DESKTOP_REBUILD = '1'
+rust\target\debug\pp-desktop.exe --dev-stage $stage --data (Join-Path $HOME 'pp-own-install')
+```
+
+`stage-desktop.py` takes the official Windows `node.exe` (a PE executable) only on a Windows host and stages it as `bin\node.exe`. npm's workspace links on Windows are junctions; the stage recreates each as a relative directory symlink, or as a junction when Windows refuses symlinks without Developer Mode.
+
+CI builds the Windows binary (`desktop (windows)`). `rust (windows tests)` runs the own install's launcher start and the Share on network tests on Windows (GRE-1680 rows). It then stages with the runner's Node 24.21.0, builds `pp-desktop` against that stage, and runs `rust/scripts/own-install-launch.py`. That script launches the own install twice on a new data directory with `--test-exit-seconds`. Each launch must hide the window to the tray, show it again, and exit 0 with a clean shutdown proof. The second launch must find the first launch's ownership marker, and no `share-on-network.json` may be written. Creating the owner account and reaching Today need a person, since there is no Windows packaged smoke yet, so that step is still a manual check on a real Windows computer.
+
+A double-click launch has no `PP_DESKTOP_REBUILD` and does not start. Turning the switch on for the desktop app is a separate decision ([Desktop rebuild flag](desktop-rebuild.md)); signing and installers are out of scope for GRE-1678 and GRE-1680. If an unsigned Windows build will not launch, that is a signing decision (GRE-1108), not a workaround to choose here.
 
 The packaged smoke's `own-install` scenario checks this on Linux and macOS: no data directory, the owner account, Today, quit, reopen, Today again with the same marker and owner account, and no `connected-app.json` after either launch ([Packaged-app smoke](development/packaged-smoke.md#scenarios)).
 
@@ -98,9 +116,11 @@ Limits today:
 
 ## Share on network
 
-**Share on network** is a check item in the tray of an own install on macOS and Linux. It is off on a new install, and no other device can reach the app. Choose it to share: the app first asks `Share on your home network?`, because sharing is plain HTTP with no encryption, and does nothing unless you choose **Share over plain HTTP**. The line under the item then reads `Shared at http://<this computer's home-network address>:8080`, and a phone, tablet or other computer on the same home network opens that address and signs in or enters a pairing code. It shows this install's own library. Choose it again to stop; the line reads `Not shared on the network`.
+**Share on network** is a check item in the tray of an own install on macOS, Linux and Windows. It is off on a new install, and no other device can reach the app. Choose it to share: the app first asks `Share on your home network?`, because sharing is plain HTTP with no encryption, and does nothing unless you choose **Share over plain HTTP**. The line under the item then reads `Shared at http://<this computer's home-network address>:8080`, and a phone, tablet or other computer on the same home network opens that address and signs in or enters a pairing code. It shows this install's own library. Choose it again to stop; the line reads `Not shared on the network`.
 
-The app listens only on this computer's private home-network address (`192.168.x.x`, `10.x.x.x` or `172.16.x.x` to `172.31.x.x`) and refuses devices from outside the home network. A computer with no such address cannot share. The app remembers the choice in `share-on-network.json` in the data directory and shares again at the next start. If the choice cannot be saved, the dialog and the tray line say whether the next start will share. It refuses to share until a password or a pairing code exists. See [Network sharing](network-sharing.md#share-on-network-switch-gre-1679) for ports, failures and what a network device is allowed to do. A [Connected app](#connected-app) has no such switch: it shares nothing, and the install it shows decides who gets in.
+The app listens only on this computer's private home-network address (`192.168.x.x`, `10.x.x.x` or `172.16.x.x` to `172.31.x.x`) and refuses devices from outside the home network. A computer with no such address cannot share. The app remembers the choice in `share-on-network.json` in the data directory and shares again at the next start. If the choice cannot be saved, the dialog and the tray line say whether the next start will share. It refuses to share until a password or a pairing code exists.
+
+On Windows (GRE-1680) the question is a Windows message box with **OK** and **Cancel**, because a message box cannot name its buttons; its last line reads `Choose OK to share over plain HTTP. Cancel changes nothing.` Cancel is the default, so Enter and Escape both cancel. The first time Print Partner listens, Windows Security may ask whether to allow it: allow it on private networks. Windows Defender Firewall blocks it on a network Windows calls Public, so set the home network to Private in Settings > Network & internet. The dialog after sharing turns on says both. See [Network sharing](network-sharing.md#share-on-network-switch-gre-1679) for ports, failures and what a network device is allowed to do. A [Connected app](#connected-app) has no such switch: it shares nothing, and the install it shows decides who gets in.
 
 ## To be written
 

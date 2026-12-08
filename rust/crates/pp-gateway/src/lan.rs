@@ -179,10 +179,10 @@ impl std::error::Error for LanError {
     }
 }
 
-/// Bind the preferred port, then on `AddrInUse` each of the next
-/// [`LAN_FALLBACK_SCAN_COUNT`] ports (stopping at `u16::MAX`), then an OS
-/// port. Any other error ends the search. `bind` is the socket call, so tests
-/// can script each attempt.
+/// Bind the preferred port, then, while the port is taken
+/// ([`lan_port_taken`]), each of the next [`LAN_FALLBACK_SCAN_COUNT`] ports
+/// (stopping at `u16::MAX`), then an OS port. Any other error ends the
+/// search. `bind` is the socket call, so tests can script each attempt.
 pub fn bind_lan_using<L>(
     config: LanListenerConfig,
     mut bind: impl FnMut(SocketAddr) -> io::Result<L>,
@@ -197,11 +197,26 @@ pub fn bind_lan_using<L>(
         .map_while(|port| port);
     for port in candidates {
         match bind(at(port)) {
-            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
+            Err(error) if lan_port_taken(&error, cfg!(windows)) => {}
             other => return other,
         }
     }
     bind(at(0))
+}
+
+/// Whether a bind error means another program holds or reserves the port,
+/// so the next port is worth trying. `AddrInUse` everywhere. On Windows also
+/// `PermissionDenied` (`WSAEACCES`): Windows answers that for a port inside a
+/// range Hyper-V, WSL or Docker Desktop reserved (`netsh interface ipv4 show
+/// excludedportrange protocol=tcp`), and for one another program holds with
+/// `SO_EXCLUSIVEADDRUSE` (GRE-1680). Elsewhere it means a privileged port,
+/// which the next port does not fix.
+pub fn lan_port_taken(error: &io::Error, windows: bool) -> bool {
+    match error.kind() {
+        io::ErrorKind::AddrInUse => true,
+        io::ErrorKind::PermissionDenied => windows,
+        _ => false,
+    }
 }
 
 struct RunningLan {

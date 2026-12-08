@@ -283,9 +283,9 @@ jobs:
       - name: Build the workspace
         run: cargo build --manifest-path rust/Cargo.toml --locked --workspace
 
-  # Not a required check. Runs the Windows tests named in GRE-1796 and
-  # GRE-1799, each in its own nextest call, and writes one result row per
-  # call to the job summary. A test that is renamed away fails its call
+  # Not a required check. Runs the Windows tests named in GRE-1796,
+  # GRE-1799 and GRE-1680, each in its own nextest call, and writes one
+  # result row per call to the job summary. A test that is renamed away fails its call
   # (--no-tests=fail) instead of passing with nothing run.
   rust-windows-tests:
     name: rust (windows tests)
@@ -342,6 +342,9 @@ jobs:
           on=(-p pp-gateway -p pp-server)
           run_tests GRE-1796 on 'package(pp-gateway) & test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)' "${on[@]}"
           run_tests GRE-1799 on 'package(pp-server) & kind(bin) & test(/^health::tests::/)' "${on[@]}"
+          run_tests GRE-1680 on 'package(pp-core) & test(/ticket_gre_1679/)' -p pp-core
+          run_tests GRE-1680 on 'package(pp-gateway) & test(/ticket_gre_1679|ticket_gre_1680|ticket_t_38_/)' -p pp-gateway
+          run_tests GRE-1680 off 'package(pp-desktop) & test(/ticket_gre_1679|ticket_gre_1680/)' -p pp-desktop
           exit "$failed"
 
   alert-macos-main:

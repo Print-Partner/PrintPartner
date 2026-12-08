@@ -3,8 +3,8 @@
 //! plain HTTP on the home network ([`PlainHttpApproved`]). It binds only this
 //! computer's private home-network address, never every interface, and the
 //! choice is kept in `share-on-network.json` in the data directory so the
-//! next start restores it. Only the macOS and Linux desktop launcher has the
-//! switch; a server (Docker) start never reads the file. Sign-in, pairing and
+//! next start restores it. Only the desktop launcher on macOS, Linux and
+//! Windows has the switch; a server (Docker) start never reads the file. Sign-in, pairing and
 //! admission stay as the listener defines them: see
 //! docs/network-sharing.md#share-on-network-switch-gre-1679.
 use crate::{preferences, state_file};
@@ -23,8 +23,13 @@ use std::sync::{
 
 const FILE: &str = "share-on-network.json";
 
-/// The switch exists on these systems only; Windows is M7 (GRE-1680).
-pub(crate) const HAS_SWITCH: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+/// The systems whose desktop launcher has the switch: macOS and Linux
+/// (GRE-1679) and Windows (GRE-1680).
+pub(crate) const HAS_SWITCH: bool = cfg!(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "windows"
+));
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

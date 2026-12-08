@@ -132,6 +132,16 @@ pub const SHARE_CONSENT: &str = "Other devices on your home network will open Pr
     network, and shares again each time it starts until you turn this off.";
 pub const SHARE_CONSENT_ACTION: &str = "Share over plain HTTP";
 
+/// The question for a dialog whose buttons are OK and Cancel, as on Windows
+/// (GRE-1680): `text`, then what OK does, named by the action's own words.
+pub fn ok_cancel_text(text: &str, action: &str) -> String {
+    let mut chars = action.chars();
+    let action = chars.next().map_or_else(String::new, |first| {
+        first.to_lowercase().chain(chars).collect()
+    });
+    format!("{text}\n\nChoose OK to {action}. Cancel changes nothing.")
+}
+
 /// The dialog after Share on network turns on.
 pub fn shared_message(shared: &Shared) -> (&'static str, String) {
     let fallback = shared.fallback_from.map_or_else(String::new, |asked| {
@@ -144,12 +154,25 @@ pub fn shared_message(shared: &Shared) -> (&'static str, String) {
         "Share on network is on",
         format!(
             "On another device on your home network, open {} and sign in, or pair it with a \
-             code from Settings.{fallback} The connection is plain HTTP, not encrypted. If the \
-             page does not open, allow Print Partner through this computer's firewall. Print \
-             Partner shares again each time it starts, until you turn this off.",
-            shared.url
+             code from Settings.{fallback} The connection is plain HTTP, not encrypted. {} \
+             Print Partner shares again each time it starts, until you turn this off.",
+            shared.url,
+            firewall_hint(cfg!(windows)),
         ),
     )
+}
+
+/// What to do when another device cannot open the shared address. Windows
+/// Defender Firewall asks once when Print Partner first listens, and blocks
+/// it on a network Windows calls Public whatever was answered (GRE-1680).
+pub fn firewall_hint(windows: bool) -> &'static str {
+    if windows {
+        "If Windows Security asks, allow Print Partner on private networks. If the page does not \
+         open, set this network to Private in Settings > Network & internet, or allow Print \
+         Partner through Windows Defender Firewall."
+    } else {
+        "If the page does not open, allow Print Partner through this computer's firewall."
+    }
 }
 
 /// The dialog when the switch failed: fixed text, no path or address. A

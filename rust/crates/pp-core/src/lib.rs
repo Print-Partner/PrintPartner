@@ -192,9 +192,9 @@ pub struct CoreHandle {
     sharing: Option<ShareOnNetwork>,
 }
 impl CoreHandle {
-    /// The Share on network switch of an own install on macOS or Linux.
-    /// `None` on Windows (M7), and on a server (Docker) start, which is
-    /// always on the network and has no such switch.
+    /// The Share on network switch of an own install on macOS, Linux or
+    /// Windows. `None` on a server (Docker) start, which is always on the
+    /// network and has no such switch.
     pub fn share_on_network(&self) -> Option<ShareOnNetwork> {
         self.sharing.clone()
     }
@@ -667,8 +667,8 @@ impl CoreRuntime {
                         let (preferences, mut commands) = preferences::Client::channel();
                         let runtime_dir =
                             with_lease(&resources.writer, |lease| lease.runtime_dir().to_owned());
-                        // Only the desktop's own install has the switch, and
-                        // only on macOS and Linux (Windows is M7).
+                        // Only the desktop's own install has the switch, on
+                        // the systems in `sharing::HAS_SWITCH`.
                         let sharing = match selection {
                             Selection::Launcher if sharing::HAS_SWITCH => {
                                 Some(sharing::ShareOnNetwork::new(

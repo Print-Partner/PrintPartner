@@ -92,6 +92,16 @@ The command prints `http://127.0.0.1:<port>/__desktop/bootstrap?token=<64 hex di
 - **No server running.** The command exits 1, prints `bootstrap-url: No pp-server is running on /data` to stderr, and changes nothing. If minting fails for another reason, the command says `pp-server could not create a sign-in URL; its stderr says why`, and `pp-server` writes the reason, never a URL, to its stderr.
 - **The socket.** Only a Rust-only start (`PP_DESKTOP_REBUILD=1`, as in this image) creates it, after startup, and removes it on shutdown. A socket left by a crashed server is replaced at the next start. If something else exists at that name, `pp-server` leaves it, prints `pp-server bootstrap-url is unavailable` to stderr, and serves without headless sign-in. The same happens when the socket path is too long for a Unix socket name: 107 bytes on Linux, 103 on macOS. `/data` is far below either.
 
+## Connect the desktop app
+
+The desktop app can show this install as a [Connected app](desktop.md#connected-app). It holds no data: everything stays in `/data` here.
+
+1. Publish the port on an address the desktop computer can reach, for example `-p 192.168.1.20:8080:8080`. The listener serves plain HTTP and accepts literal IP addresses only, so keep it on the home network.
+2. Get a sign-in link as in [Sign in](#sign-in) and replace its host and port with that address.
+3. In the desktop app, choose **Connect to another install…** and paste the link within 60 seconds.
+
+The app remembers `http://192.168.1.20:8080`, never the link. A window that has quit, or a restarted container, needs a new link: paste it through **Change address…**. This install has no Share on network switch; it is always on the network and always asks for sign-in.
+
 ## Connect an MCP client
 
 MCP answers at `/mcp` and `/api/v1/mcp` on the published port, for example `http://127.0.0.1:8080/api/v1/mcp`. Every MCP request needs an API key; the sign-in cookie is not one. A valid key is admitted from any address the listener admits, a LAN peer included, through the same key guard as a desktop loopback start. No address is trusted without a key.

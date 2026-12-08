@@ -12,6 +12,7 @@ use tauri::{
     webview::{DownloadEvent, NewWindowResponse},
 };
 mod backup;
+mod connected_shell;
 mod recovery;
 
 #[cfg(all(not(debug_assertions), feature = "desktop-e2e"))]
@@ -89,8 +90,36 @@ fn run(core_log: &pp_core::CoreLog) -> Result<u8> {
         data,
         test_exit,
         test_recovery_logs,
+        connect,
         ..
     } = launch_args;
+    // A Connected app (GRE-1676) shows another install. It returns before the
+    // stage, the data directory and the core are touched.
+    let remembered = pp_desktop::connected::Remembered::in_config_dir(
+        &app.path()
+            .app_config_dir()
+            .context("Desktop home directory unavailable")?,
+    );
+    let address = match remembered.load() {
+        pp_desktop::connected::Mode::Connected(address) => Some(address),
+        pp_desktop::connected::Mode::OwnInstall if connect => Some(None),
+        pp_desktop::connected::Mode::OwnInstall => None,
+    };
+    if let Some(address) = address {
+        let (code, own_install) = connected_shell::run(
+            &runtime,
+            app,
+            remembered,
+            address,
+            connect,
+            window_visible,
+            test_exit,
+        )?;
+        if own_install {
+            relaunch();
+        }
+        return Ok(code);
+    }
     let stage = match stage {
         Some(stage) => stage,
         None => pp_desktop::platform::bundled_stage(&app.path().resource_dir()?)?,
@@ -120,6 +149,7 @@ fn run(core_log: &pp_core::CoreLog) -> Result<u8> {
         }
     };
     let focus_data = data.clone();
+    let connect_requested = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     // Core startup admitted the data directory; flush the held rows and
     // record tracing and panics in its logs folder, telemetry or not.
     if let Err(error) = core_log.attach(&data) {
@@ -254,8 +284,15 @@ fn run(core_log: &pp_core::CoreLog) -> Result<u8> {
                 let _ = hide.hide();
             }
         });
-        let watch = build_tray(&app, core.handle(), browser_origin, data)
-            .context("Native tray initialization failed")?;
+        let watch = build_tray(
+            &app,
+            core.handle(),
+            browser_origin,
+            data,
+            remembered,
+            connect_requested.clone(),
+        )
+        .context("Native tray initialization failed")?;
         Ok((window, watch, origin_notice))
     })();
     let (window, status_watch, origin_notice) = match setup {
@@ -357,7 +394,24 @@ fn run(core_log: &pp_core::CoreLog) -> Result<u8> {
     let receipt = runtime.block_on(core.shutdown());
     println!("{}", serde_json::to_string(&receipt)?);
     ensure!(receipt.complete(), "Desktop shutdown incomplete");
+    // The core has released the data directory; start again as a Connected app.
+    if connect_requested.load(std::sync::atomic::Ordering::Acquire) {
+        relaunch();
+    }
     Ok(u8::try_from(exit_code).unwrap_or(1))
+}
+
+/// Starts the app again in its other mode. The caller is about to exit.
+fn relaunch() {
+    let args = pp_desktop::connected::relaunch_args(std::env::args().skip(1));
+    let started =
+        std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(args).spawn());
+    if let Err(error) = started {
+        eprintln!(
+            "desktop_relaunch_failed: os_error={}",
+            error.raw_os_error().unwrap_or_default()
+        );
+    }
 }
 
 const TRAY_ID: &str = "printpartner";
@@ -377,6 +431,8 @@ fn build_tray(
     handle: CoreHandle,
     origin: AllowedOrigin,
     data: PathBuf,
+    remembered: pp_desktop::connected::Remembered,
+    connect_requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<tauri::async_runtime::JoinHandle<()>> {
     let show = MenuItem::with_id(app, "show", "Show Print Partner", true, None::<&str>)?;
     let browser = MenuItem::with_id(app, "browser", "Open in browser", true, None::<&str>)?;
@@ -387,6 +443,13 @@ fn build_tray(
     let log_folder = MenuItem::with_id(app, "log_folder", "Reveal log folder", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Print Partner", true, None::<&str>)?;
     let backup_item = MenuItem::with_id(app, BACKUP, backup::LABEL, true, None::<&str>)?;
+    let connect = MenuItem::with_id(
+        app,
+        pp_desktop::tray::CONNECT,
+        "Connect to another install…",
+        true,
+        None::<&str>,
+    )?;
     let tray_backup = backup::TrayBackup::new(
         handle.offline_backup().map(|offline| -> backup::Effect {
             std::sync::Arc::new(move |folder: &Path| offline.create_in(folder))
@@ -410,7 +473,7 @@ fn build_tray(
         login_agent.as_ref().is_some_and(|agent| agent.is_enabled()),
         None::<&str>,
     )?;
-    let all: [&dyn IsMenuItem<tauri::Wry>; 10] = [
+    let all: [&dyn IsMenuItem<tauri::Wry>; 11] = [
         &show,
         &browser,
         &status,
@@ -419,6 +482,7 @@ fn build_tray(
         &recover,
         &folder,
         &backup_item,
+        &connect,
         &open_at_login,
         &quit,
     ];
@@ -465,12 +529,23 @@ fn build_tray(
             "logs" => diagnostics.view_logs(app),
             "data" => diagnostics.open_data(app),
             "log_folder" => diagnostics.reveal_logs(app),
-            "quit" if tray_backup.is_running() => pp_desktop::platform::message(
-                "Backup in progress",
-                "Print Partner is still saving a backup. Choose Quit again after it finishes.",
-                || {},
-            ),
+            "quit" | pp_desktop::tray::CONNECT if tray_backup.is_running() => {
+                pp_desktop::platform::message(
+                    "Backup in progress",
+                    "Print Partner is still saving a backup. Choose Quit again after it finishes.",
+                    || {},
+                )
+            }
             "quit" => app.exit(0),
+            // Remember that this is now a Connected app, then quit as Quit
+            // does. `run` starts it again once the core has shut down.
+            pp_desktop::tray::CONNECT => match remembered.save(None) {
+                Ok(()) => {
+                    connect_requested.store(true, std::sync::atomic::Ordering::Release);
+                    app.exit(0);
+                }
+                Err(error) => tracing::error!("connected_mode_not_saved: {error:#}"),
+            },
             id if id == pp_desktop::tray::OPEN_AT_LOGIN => {
                 if let Some(agent) = &login_agent {
                     let on =

@@ -43,15 +43,24 @@ impl DownloadDenied {
 }
 
 pub struct DownloadPolicy {
-    origin: AllowedOrigin,
+    origin: Box<dyn Fn(&Url) -> bool + Send + Sync>,
     directory: Option<PathBuf>,
     reserved: Mutex<HashSet<PathBuf>>,
 }
 
 impl DownloadPolicy {
     pub fn new(origin: AllowedOrigin, directory: Option<PathBuf>) -> Self {
+        Self::admitting(move |url| origin.admits(url), directory)
+    }
+
+    /// A policy whose bound origin is whatever `origin` admits when asked. A
+    /// Connected app uses it, because its install can change while it runs.
+    pub fn admitting(
+        origin: impl Fn(&Url) -> bool + Send + Sync + 'static,
+        directory: Option<PathBuf>,
+    ) -> Self {
         Self {
-            origin,
+            origin: Box::new(origin),
             directory: directory.filter(|path| path.is_absolute()),
             reserved: Mutex::new(HashSet::new()),
         }
@@ -91,9 +100,9 @@ impl DownloadPolicy {
     fn admits(&self, url: &Url) -> bool {
         if url.scheme() == "blob" {
             // `blob:` URLs have an opaque origin; the creator's URL is the path.
-            return Url::parse(url.path()).is_ok_and(|inner| self.origin.admits(&inner));
+            return Url::parse(url.path()).is_ok_and(|inner| (self.origin)(&inner));
         }
-        self.origin.admits(url)
+        (self.origin)(url)
     }
 }
 

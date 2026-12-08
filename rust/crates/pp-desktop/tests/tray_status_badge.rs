@@ -125,6 +125,7 @@ fn ticket_t_29_tray_menu_offers_status_logs_restart_data_and_quit_by_default() {
             "log_folder",
             "recover",
             "data",
+            "connect",
             "quit"
         ]
     );
@@ -137,10 +138,13 @@ fn ticket_t_29_tray_menu_puts_backup_between_open_data_folder_and_quit() {
         open_at_login,
     };
     let ids = menu_ids(extras(false));
-    assert_eq!(&ids[ids.len() - 3..], ["data", BACKUP, "quit"]);
+    assert_eq!(&ids[ids.len() - 4..], ["data", BACKUP, "connect", "quit"]);
     let both = menu_ids(extras(true));
-    assert_eq!(&both[both.len() - 3..], ["backup", "open_at_login", "quit"]);
-    assert_eq!(both.len(), 10);
+    assert_eq!(
+        &both[both.len() - 4..],
+        ["backup", "connect", "open_at_login", "quit"]
+    );
+    assert_eq!(both.len(), 11);
 }
 
 #[test]

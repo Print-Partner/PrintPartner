@@ -292,21 +292,31 @@ def expect_usable(launch, receipt, fixture, database):
     needle = receipt["expectText"]
     expect_window(launch, receipt)
 
+    password = secrets.token_urlsafe(18)
+    owner_values = {"Email": OWNER_EMAIL, "Password": password, "Password again": password}
+
     def content():
         pids = launch.pids()
         result = launch.ui.find_content(pids, needle)
         if result:
             return result
         if "ownerCreated" in receipt:
-            # The replacement UI lands on Today; the fixture's Build is listed under Builds.
-            if "buildsOpened" not in receipt and launch.ui.press(pids, BUILDS):
+            # The replacement UI can ask the new owner to sign in before Today.
+            form = launch.ui.setup_form(pids, SIGN_IN_FIELDS, SIGN_IN_BUTTON)
+            if form:
+                if "signedIn" not in receipt:
+                    typed = {name: owner_values[name] for name in SIGN_IN_FIELDS}
+                    launch.ui.complete_setup(receipt["window"], form, typed)
+                    receipt["signedIn"] = launch.elapsed()
+            # It lands on Today; the fixture's Build is listed under Builds.
+            elif "buildsOpened" not in receipt and launch.ui.press(pids, BUILDS):
                 receipt["buildsOpened"] = launch.elapsed()
             return None
         owner = launch.ui.setup_form(pids, OWNER_FIELDS, OWNER_BUTTON)
         if owner:
-            password = secrets.token_urlsafe(18)
-            values = {"Email": OWNER_EMAIL, "Password": password, "Password again": password}
-            receipt["setupTyping"] = launch.ui.complete_setup(receipt["window"], owner, values)
+            receipt["setupTyping"] = launch.ui.complete_setup(
+                receipt["window"], owner, owner_values
+            )
             receipt["ownerCreated"] = launch.elapsed()
             return None
         if receipt.get("setupCompleted"):

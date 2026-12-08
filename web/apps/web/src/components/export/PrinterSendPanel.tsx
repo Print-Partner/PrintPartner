@@ -1,13 +1,8 @@
-import { useBambuWorkflowAccess } from "../../hooks/useBambuWorkflowAccess";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PrinterMachine } from "../../api/endpoints/printers";
-import {
-  bambuConnectDownloadUrl,
-  startBambuConnectHandoff,
-  startPrinterUpload,
-} from "../../api/endpoints/productionSend";
+import { startPrinterUpload } from "../../api/endpoints/productionSend";
 import type { ReviewPart } from "../../api/endpoints/planManifests";
 import { useJobRunner } from "../../hooks/useJobRunner";
 import {
@@ -21,7 +16,6 @@ import {
 } from "../../lib/proposeCheckoffFromObjects";
 import { printerHostTypeLabel, type LiveStripHostType } from "../../lib/printerLiveStrip";
 import {
-  isAllowedBambuConnectFile,
   isAllowedGcode,
   partitionPrinterSendFleet,
   printerSendStatusLabel,
@@ -51,7 +45,6 @@ import { useIntegrationsQuery, usePrintersQuery } from "../../queries/printerFle
 
 const PRINTER_ID_STORAGE_KEY = "pp-export-printer-id";
 const NO_PRINTERS: PrinterMachine[] = [];
-const BAMBU_PRINTER_ID_STORAGE_KEY = "pp-export-bambu-printer-id";
 
 /** A recoverable send failure. Retry reruns the send with the same file. */
 export type PrinterSendFailure = Readonly<{ message: string; retry: () => void }>;
@@ -77,7 +70,6 @@ export default function PrinterSendPanel({
   onSlicedFileChange,
   onFailure,
 }: Props) {
-  const bambuAccess = useBambuWorkflowAccess({ profileId, engineReady });
   const printerUploadJob = useJobRunner("printer-upload");
   const planBind = sendPlanBindCopy(planName ?? null);
 
@@ -90,21 +82,16 @@ export default function PrinterSendPanel({
     [printersQuery.data, integrationsQuery.data],
   );
   const linkedPrinters = fleet?.sendPrinters ?? NO_PRINTERS;
-  const bambuPrinters = bambuAccess.canHandoff ? fleet?.bambuPrinters ?? NO_PRINTERS : NO_PRINTERS;
   const hostTypeByPrinterId: Record<string, LiveStripHostType> = fleet?.hostTypeByPrinterId ?? {};
   const printersLoading = printersQuery.isPending || integrationsQuery.isPending;
   const [selectedPrinterId, setSelectedPrinterId] = useState(
     () => readStickyId(PRINTER_ID_STORAGE_KEY),
-  );
-  const [selectedBambuPrinterId, setSelectedBambuPrinterId] = useState(
-    () => readStickyId(BAMBU_PRINTER_ID_STORAGE_KEY),
   );
   const [chosenFile, setChosenFileState] = useState<File | null>(null);
   const [sendFailure, setSendFailureState] = useState<PrinterSendFailure | null>(null);
   const [objectParse, setObjectParse] = useState<ParseSlicedObjectsResult | null>(null);
   const [objectPropose, setObjectPropose] = useState<ProposeCheckoffResult | null>(null);
   const [parseBusy, setParseBusy] = useState(false);
-  const [bambuBusy, setBambuBusy] = useState(false);
 
   /**
    * The sliced file is the work package's handoff back from the slicer, so the
@@ -125,7 +112,6 @@ export default function PrinterSendPanel({
   };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const bambuFileInputRef = useRef<HTMLInputElement>(null);
   const pendingActionRef = useRef<"send" | "start" | null>(null);
   const parseGenRef = useRef(0);
 
@@ -134,14 +120,13 @@ export default function PrinterSendPanel({
   }, []);
 
   const hasLinked = linkedPrinters.length > 0;
-  const hasBambuLinked = bambuPrinters.length > 0;
-  const busy = printerUploadJob.busy || bambuBusy || parseBusy;
+  const busy = printerUploadJob.busy || parseBusy;
   const statusIntegrationIds = useMemo(
-    () => [...linkedPrinters, ...(bambuAccess.canPollStatus ? bambuPrinters : NO_PRINTERS)].flatMap((printer) => {
+    () => linkedPrinters.flatMap((printer) => {
       const integrationId = printer.integration_id?.trim();
       return integrationId ? [integrationId] : [];
     }),
-    [bambuAccess.canPollStatus, bambuPrinters, linkedPrinters],
+    [linkedPrinters],
   );
   const { statusByIntegration: hostStatusByIntegration } = usePrinterStatuses(
     statusIntegrationIds,
@@ -151,12 +136,8 @@ export default function PrinterSendPanel({
   useEffect(() => {
     if (!fleet) return;
     const stickySend = readStickyId(PRINTER_ID_STORAGE_KEY);
-    const stickyBambu = readStickyId(BAMBU_PRINTER_ID_STORAGE_KEY);
     setSelectedPrinterId((prev) =>
       resolveStickyPrinterId(fleet.sendPrinters, stickySend, prev),
-    );
-    setSelectedBambuPrinterId((prev) =>
-      resolveStickyPrinterId(fleet.bambuPrinters, stickyBambu, prev),
     );
   }, [fleet]);
 
@@ -197,11 +178,6 @@ export default function PrinterSendPanel({
   const onPrinterChange = (id: string) => {
     setSelectedPrinterId(id);
     writeStickyId(PRINTER_ID_STORAGE_KEY, id);
-  };
-
-  const onBambuPrinterChange = (id: string) => {
-    setSelectedBambuPrinterId(id);
-    writeStickyId(BAMBU_PRINTER_ID_STORAGE_KEY, id);
   };
 
   /** `Shop Printer · Moonraker` when the integration type is known. */
@@ -354,93 +330,6 @@ export default function PrinterSendPanel({
         }
         // Unlabeled / empty propose may proceed without checkoff units.
         runUpload(file, pending === "start");
-      }
-    })();
-  };
-
-  const onBambuFileChosen = (fileList: FileList | null) => {
-    const attempt = bambuAccess.beginHandoff();
-    if (!attempt) return;
-    const file = fileList?.[0];
-    if (bambuFileInputRef.current) bambuFileInputRef.current.value = "";
-    if (!file) return;
-    if (!isAllowedBambuConnectFile(file.name)) {
-      toast.error("Wrong file type", {
-        description: "Choose a sliced .3mf or .gcode file for Bambu Connect.",
-      });
-      return;
-    }
-    if (!selectedBambuPrinterId) {
-      toast.error("No linked Bambu printer", {
-        description: "Add a Bambu host in Settings, then link it to a machine.",
-      });
-      return;
-    }
-    if (!planBind.canSend || profileId == null) {
-      toast.error("Pick a plan to bind this send.");
-      return;
-    }
-    setChosenFile(file);
-    const gen = ++parseGenRef.current;
-    void (async () => {
-      let handoffUnits: typeof proposedUnits | undefined;
-      try {
-        const parsed = await parseSlicedObjectsFile(file);
-        if (gen !== parseGenRef.current || !attempt.isCurrent()) return;
-        setObjectParse(parsed);
-        const proposed = proposeCheckoffFromObjects(parsed.names, remainingParts);
-        setObjectPropose(proposed);
-        if (proposed.units.length > 0) {
-          handoffUnits = proposed.units;
-        }
-      } catch {
-        if (gen !== parseGenRef.current || !attempt.isCurrent()) return;
-        setObjectParse({ objects: [], names: [], format: "unknown", unlabeled: true });
-        setObjectPropose({ units: [], matches: [], unmatchedNames: [] });
-      }
-
-      if (!attempt.isCurrent()) return;
-      setBambuBusy(true);
-      try {
-        const result = await startBambuConnectHandoff({
-          file,
-          printer_id: selectedBambuPrinterId,
-          profile_id: profileId,
-          checkoff_units: handoffUnits,
-        });
-        if (gen !== parseGenRef.current || !attempt.isCurrent()) return;
-        if (result.launched) {
-          toast.success(result.message, {
-            description: result.checkoff_link_id
-              ? "Checkoff verification will wait for this print to finish on the linked Bambu."
-              : "Confirm the import in Bambu Connect. Does not start a print from here.",
-          });
-        } else {
-          toast.message(result.message, {
-            description: "Copy the Connect URL or download the staged file.",
-            action: {
-              label: "Copy URL",
-              onClick: () => {
-                void navigator.clipboard.writeText(result.connect_url);
-              },
-            },
-          });
-          if (result.in_container && result.download_path) {
-            window.open(bambuConnectDownloadUrl(result.download_path), "_blank");
-          }
-        }
-        if (!result.launched && !result.in_container) {
-          try {
-            window.location.href = result.connect_url;
-          } catch {
-            /* custom scheme may be blocked in some browsers */
-          }
-        }
-      } catch (e) {
-        if (gen !== parseGenRef.current || !attempt.isCurrent()) return;
-        toast.error(e instanceof Error ? e.message : String(e));
-      } finally {
-        if (gen === parseGenRef.current) setBambuBusy(false);
       }
     })();
   };
@@ -629,74 +518,11 @@ export default function PrinterSendPanel({
               <Button size="sm" variant="outline" asChild className="w-fit">
                 <Link to={settingsPrintersRoute()}>Add printers in Settings</Link>
               </Button>
-              {bambuAccess.canHandoff && !hasBambuLinked ? (
-                <p className="text-micro leading-relaxed text-muted-foreground">
-                  Bambu Connect is available after you link a Bambu host. It never starts a
-                  print from here.
-                </p>
-              ) : null}
             </div>
           )}
         </CardContent>
       </Card>
 
-      {hasBambuLinked ? (
-        <Card className="border-border shadow-sm">
-          <CardHeader className="space-y-1.5 pb-2">
-            <CardTitle className="text-sm font-semibold leading-snug">
-              Bambu Connect
-            </CardTitle>
-            <CardDescription className="text-xs leading-relaxed">
-              Does not start a print from here.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2.5 pt-1">
-            <input
-              ref={bambuFileInputRef}
-              type="file"
-              accept=".3mf,.gcode,.gco,application/octet-stream"
-              className="hidden"
-              onChange={(e) => onBambuFileChosen(e.target.files)}
-            />
-            <select
-              className="min-h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
-              value={selectedBambuPrinterId}
-              disabled={busy}
-              aria-label="Bambu printer for Connect handoff"
-              onChange={(e) => onBambuPrinterChange(e.target.value)}
-            >
-              {bambuPrinters.map((p) => {
-                const integrationId = p.integration_id?.trim() ?? "";
-                const label = printerSendStatusLabel(hostStatusByIntegration[integrationId]);
-                return (
-                  <option key={p.id} value={p.id}>
-                    {printerLabel(p)}{bambuAccess.canPollStatus ? ` · ${label}` : ""}
-                  </option>
-                );
-              })}
-            </select>
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={busy || !selectedBambuPrinterId || !planBind.canSend}
-              title={
-                !planBind.canSend
-                  ? planBind.line
-                  : "Stages the file and opens bambu-connect:// when possible"
-              }
-              onClick={() => bambuFileInputRef.current?.click()}
-            >
-              {bambuBusy ? "Handing off…" : "Open in Bambu Connect"}
-            </Button>
-            <p className="text-micro leading-relaxed text-muted-foreground">
-              {planBind.line}
-            </p>
-            <p className="text-micro leading-relaxed text-muted-foreground">
-              Opens Bambu Connect with the sliced file. Does not start a print from here.
-            </p>
-          </CardContent>
-        </Card>
-      ) : null}
     </div>
   );
 }

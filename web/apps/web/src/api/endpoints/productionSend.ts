@@ -2,22 +2,7 @@ import type {
   PrinterCheckoffUnit,
   PrinterSendQueueItem,
 } from "@print-partner/contracts";
-import { resolveEngineUrl } from "../contractRequest";
 import { engineFetch, engineFetchMultipart } from "../engineTransport";
-
-type BambuConnectHandoffResult = {
-  handoff_id: string;
-  filename: string;
-  absolute_path: string;
-  connect_url: string;
-  launched: boolean;
-  launch_error?: string;
-  in_container: boolean;
-  download_path: string;
-  checkoff_link_id?: string;
-  checkoff_units?: number;
-  message: string;
-};
 
 function appendCheckoffFields(
   form: FormData,
@@ -61,31 +46,6 @@ export async function drainPrinterSendQueue(options?: {
 
 export async function cancelPrinterSendQueueItem(id: string): Promise<{ item: PrinterSendQueueItem }> {
   return engineFetch(`/printer-send-queue/${encodeURIComponent(id)}`, { method: "DELETE" });
-}
-
-/** Stage a sliced 3MF/G-code and hand off via official bambu-connect:// URL scheme. */
-export async function startBambuConnectHandoff(options: {
-  file: File;
-  printer_id?: string;
-  launch?: boolean;
-  profile_id?: number;
-  checkoff_units?: PrinterCheckoffUnit[];
-}): Promise<BambuConnectHandoffResult> {
-  const form = new FormData();
-  if (options.printer_id) form.append("printer_id", options.printer_id);
-  if (options.launch === false) form.append("launch", "0");
-  else if (options.launch === true) form.append("launch", "1");
-  appendCheckoffFields(form, options);
-  form.append("file", options.file);
-  return engineFetchMultipart<BambuConnectHandoffResult>({
-    path: "/bambu-connect/handoff",
-    form,
-    failureMessage: "Bambu Connect handoff failed",
-  });
-}
-
-export function bambuConnectDownloadUrl(downloadPath: string): string {
-  return resolveEngineUrl(downloadPath);
 }
 
 export async function startPrinterUpload(options: {

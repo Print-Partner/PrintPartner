@@ -9,23 +9,12 @@ const SEND_HOST_TYPES = new Set<SendHostType>(["moonraker", "prusalink"]);
 
 type PrinterSendFleet = {
   sendPrinters: PrinterMachine[];
-  bambuPrinters: PrinterMachine[];
-  hostTypeByPrinterId: Record<string, SendHostType | "bambu">;
+  hostTypeByPrinterId: Record<string, SendHostType>;
 };
 
 export function isAllowedGcode(name: string): boolean {
   const lower = name.toLowerCase();
   return lower.endsWith(".gcode") || lower.endsWith(".bgcode") || lower.endsWith(".gco");
-}
-
-export function isAllowedBambuConnectFile(name: string): boolean {
-  const lower = name.toLowerCase();
-  return (
-    lower.endsWith(".gcode.3mf") ||
-    lower.endsWith(".3mf") ||
-    lower.endsWith(".gcode") ||
-    lower.endsWith(".gco")
-  );
 }
 
 export function partitionPrinterSendFleet(
@@ -34,8 +23,7 @@ export function partitionPrinterSendFleet(
 ): PrinterSendFleet {
   const byId = new Map<string, IntegrationSummary>(integrations.map((integration) => [integration.id, integration]));
   const sendPrinters: PrinterMachine[] = [];
-  const bambuPrinters: PrinterMachine[] = [];
-  const hostTypeByPrinterId: Record<string, SendHostType | "bambu"> = {};
+  const hostTypeByPrinterId: Record<string, SendHostType> = {};
 
   for (const printer of printers) {
     const integrationId = printer.integration_id?.trim();
@@ -45,13 +33,10 @@ export function partitionPrinterSendFleet(
     if (SEND_HOST_TYPES.has(host.type as SendHostType)) {
       sendPrinters.push(printer);
       hostTypeByPrinterId[printer.id] = host.type as SendHostType;
-    } else if (host.type === "bambu") {
-      bambuPrinters.push(printer);
-      hostTypeByPrinterId[printer.id] = "bambu";
     }
   }
 
-  return { sendPrinters, bambuPrinters, hostTypeByPrinterId };
+  return { sendPrinters, hostTypeByPrinterId };
 }
 
 export function printerSendStatusLabel(status: PrinterHostStatus | undefined): string {

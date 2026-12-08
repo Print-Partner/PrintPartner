@@ -294,7 +294,7 @@ export default function PrintersPage() {
                         </Button>
                       ) : hostType === "bambu" ? (
                         <p className="text-micro leading-relaxed text-muted-foreground">
-                          Use Bambu Connect from Production.
+                          Send to Bambu printers from Bambu Connect.
                         </p>
                       ) : null}
                     </div>

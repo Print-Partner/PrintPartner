@@ -43,7 +43,6 @@ const API_PREFIXES = [
   "printer-checkoff",
   "printer-outcomes",
   "printer-send-queue",
-  "bambu-connect",
   "legal",
   "help",
   "auth",

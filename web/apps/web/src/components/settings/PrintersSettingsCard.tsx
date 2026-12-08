@@ -354,7 +354,7 @@ export default function PrintersSettingsCard({ engineReady }: Props) {
       setConnectingId(null);
       setMessage(
         hostType === "bambu"
-          ? `Connection added to ${printer.name}. Use Bambu Connect from Production.`
+          ? `Connection added to ${printer.name}. Send to it from Bambu Connect.`
           : `Connection added to ${printer.name}. Send from Production when it is idle.`,
       );
       await refresh();

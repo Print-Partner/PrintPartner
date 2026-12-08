@@ -177,27 +177,6 @@
       "authRequired": true
     },
     {
-      "method": "POST",
-      "path": "/api/v1/bambu-connect/handoff",
-      "owner": "web/apps/server/src/routes/bambu-connect.ts",
-      "websocket": false,
-      "authRequired": true
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/bambu-connect/handoff/:id/file",
-      "owner": "web/apps/server/src/routes/bambu-connect.ts",
-      "websocket": false,
-      "authRequired": true
-    },
-    {
-      "method": "HEAD",
-      "path": "/api/v1/bambu-connect/handoff/:id/file",
-      "owner": "web/apps/server/src/routes/bambu-connect.ts",
-      "websocket": false,
-      "authRequired": true
-    },
-    {
       "method": "DELETE",
       "path": "/api/v1/board/comments/:id",
       "owner": "web/apps/server/src/routes/board.ts",
@@ -3861,27 +3840,6 @@
       "method": "POST",
       "path": "/backups/validate",
       "owner": "web/apps/server/src/routes/backups.ts",
-      "websocket": false,
-      "authRequired": true
-    },
-    {
-      "method": "POST",
-      "path": "/bambu-connect/handoff",
-      "owner": "web/apps/server/src/routes/bambu-connect.ts",
-      "websocket": false,
-      "authRequired": true
-    },
-    {
-      "method": "GET",
-      "path": "/bambu-connect/handoff/:id/file",
-      "owner": "web/apps/server/src/routes/bambu-connect.ts",
-      "websocket": false,
-      "authRequired": true
-    },
-    {
-      "method": "HEAD",
-      "path": "/bambu-connect/handoff/:id/file",
-      "owner": "web/apps/server/src/routes/bambu-connect.ts",
       "websocket": false,
       "authRequired": true
     },

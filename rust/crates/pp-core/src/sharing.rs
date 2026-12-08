@@ -65,29 +65,12 @@ pub(crate) fn write_with(
     state_file::publish_with(owner, FILE, &bytes, previous.as_ref(), boundary)
 }
 
-/// A private IPv4 address (10/8, 172.16/12, 192.168/16): what a home network
-/// hands out. Public, carrier-grade NAT, link-local and IPv6 addresses are
-/// not treated as the home network.
-fn home_address(ip: IpAddr) -> Option<Ipv4Addr> {
-    match ip.to_canonical() {
-        IpAddr::V4(ip) if ip.is_private() => Some(ip),
-        _ => None,
-    }
-}
-
-/// Whether a peer the LAN listener accepted is inside the home network: a
-/// private IPv4 address, or this computer itself. A connection that a router
-/// forwarded from the internet keeps its public source address and fails.
-pub(crate) fn is_home_peer(peer: IpAddr) -> bool {
-    peer.to_canonical().is_loopback() || home_address(peer).is_some()
-}
-
 /// Where the switch binds, given the address the OS routes from: that one
 /// private address on [`DEFAULT_LAN_PORT`], or a refusal. Never a wildcard.
 fn home_config(routed: std::io::Result<IpAddr>) -> Result<LanListenerConfig, ShareFailure> {
     let ip = routed
         .ok()
-        .and_then(home_address)
+        .and_then(pp_gateway::home_address)
         .ok_or(ShareFailure::NoHomeNetwork)?;
     Ok(LanListenerConfig {
         bind_ip: IpAddr::V4(ip),
@@ -135,8 +118,9 @@ pub enum ShareFailure {
     /// No port could be opened; sharing stays off.
     NoPort,
     /// The choice could not be saved. Sharing is off now. What the next start
-    /// does follows the file as it reads after the failure: `Some(true)`
-    /// shares again, `Some(false)` does not, `None` could not be read back.
+    /// does: `Some(true)` shares again, `Some(false)` does not, `None` is not
+    /// known, because the file could not be read back or a save of "off"
+    /// reads back but the data folder did not confirm it.
     NotSaved { shares_at_next_start: Option<bool> },
     /// The runtime is stopping or could not check sign-in; sharing stays off.
     Unavailable,
@@ -162,7 +146,7 @@ pub struct ShareOnNetwork {
     preferences: preferences::Client,
     bind: Bind,
     on: SharingFlag,
-    /// The saved choice as last read or written; `None` when unreadable.
+    /// What the next start will do; `None` when unreadable or unconfirmed.
     saved: Arc<Mutex<Option<bool>>>,
     /// One change at a time, so two clicks cannot interleave.
     turn: Arc<tokio::sync::Mutex<()>>,
@@ -192,7 +176,8 @@ impl ShareOnNetwork {
 
     /// Whether the next start will share: the saved choice, which can differ
     /// from what is live after a failed save or a start with no home network.
-    /// `None` when the saved choice could not be read.
+    /// `None` when it is not known: the saved choice could not be read, or a
+    /// save of "off" was not confirmed by the data folder.
     pub fn shares_at_next_start(&self) -> Option<bool> {
         *self.saved.lock().unwrap_or_else(|lock| lock.into_inner())
     }
@@ -202,15 +187,18 @@ impl ShareOnNetwork {
         saved
     }
 
-    /// Save the choice and return what the file holds afterwards. A failed
-    /// save is read back, because it can fail before or after the new file
-    /// was published.
+    /// Save the choice and return what the next start will do, or `None`
+    /// when that is not known. A failed save is read back, because it can
+    /// fail before or after the new file was published. An "off" that reads
+    /// back after a failure is still `None`: the directory was not synced, so
+    /// a crash could bring the earlier "on" back.
     async fn save(&self, enabled: bool) -> Option<bool> {
         let saved = match self.preferences.set_sharing(enabled).await {
             Ok(()) => Some(enabled),
             Err(error) => {
                 tracing::error!(error = %format!("{error:#}"), "share_on_network_not_saved");
-                self.preferences.sharing().await.ok()
+                let read = self.preferences.sharing().await.ok();
+                read.filter(|on| *on || enabled)
             }
         };
         self.remember(saved)
@@ -239,8 +227,8 @@ impl ShareOnNetwork {
     }
 
     /// Save the choice, then close the LAN listener and its connections. The
-    /// listener closes even when the choice cannot be saved; the failure then
-    /// says whether the next start would share again.
+    /// listener closes even when the choice cannot be saved or confirmed; the
+    /// failure then says whether the next start would share again.
     pub async fn turn_off(&self) -> Result<(), ShareFailure> {
         let _turn = self.turn.lock().await;
         let saved = self.save(false).await;
@@ -336,18 +324,6 @@ mod tests {
         let unreachable = std::io::ErrorKind::NetworkUnreachable.into();
         let refused = home_config(Err(unreachable));
         assert_eq!(refused, Err(ShareFailure::NoHomeNetwork));
-    }
-
-    #[test]
-    fn ticket_gre_1679_only_home_network_peers_are_admitted() {
-        for peer in "192.168.1.44 10.1.2.3 172.20.0.9 127.0.0.1 ::1 ::ffff:10.0.0.2".split(' ') {
-            assert!(is_home_peer(peer.parse().unwrap()), "{peer}");
-        }
-        let outside =
-            "203.0.113.9 8.8.8.8 100.64.0.5 169.254.1.1 2001:db8::1 fd00::1 ::ffff:8.8.8.8";
-        for peer in outside.split(' ') {
-            assert!(!is_home_peer(peer.parse().unwrap()), "{peer}");
-        }
     }
 
     #[test]

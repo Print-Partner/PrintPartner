@@ -331,61 +331,6 @@ async fn ticket_gre_1679_the_switch_binds_only_the_home_address_or_nothing() {
     install.stop().await;
 }
 
-/// Codex on #2173, finding 1: a request the LAN listener accepted is served
-/// only to a peer inside the home network. The peer is the TCP address the
-/// gateway recorded; a header cannot change it.
-#[tokio::test]
-async fn ticket_gre_1679_lan_requests_from_outside_the_home_network_are_refused() {
-    use axum::extract::ConnectInfo;
-    use tower::ServiceExt as _;
-    let routes = super::for_desktop_lan(
-        axum::Router::new().route("/api/v1/plans", axum::routing::get(|| async { "served" })),
-    );
-    let ask = |peer: Option<&str>, lan: bool, forwarded: Option<&str>| {
-        let mut request = axum::http::Request::builder()
-            .uri("/api/v1/plans")
-            .header("host", "192.168.1.20:8080");
-        if let Some(forwarded) = forwarded {
-            request = request
-                .header("x-forwarded-for", forwarded)
-                .header("forwarded", format!("for={forwarded}"));
-        }
-        if let Some(peer) = peer {
-            request = request.extension(ConnectInfo(peer.parse::<std::net::SocketAddr>().unwrap()));
-        }
-        if lan {
-            request = request.extension(pp_gateway::LanRequest);
-        }
-        let routes = routes.clone();
-        async move {
-            routes
-                .oneshot(request.body(axum::body::Body::empty()).unwrap())
-                .await
-                .unwrap()
-                .status()
-        }
-    };
-    for home in "192.168.1.44:50000 10.0.0.9:50000 172.16.5.5:50000 127.0.0.1:50000".split(' ') {
-        assert_eq!(ask(Some(home), true, None).await, StatusCode::OK, "{home}");
-    }
-    let outside =
-        "203.0.113.9:50000 8.8.8.8:443 100.64.0.5:50000 169.254.7.7:50000 [2001:db8::9]:50000";
-    for peer in outside.split(' ') {
-        let refused = ask(Some(peer), true, None).await;
-        assert_eq!(refused, StatusCode::FORBIDDEN, "{peer}");
-        // A home address in a forwarding header changes nothing.
-        let spoofed = ask(Some(peer), true, Some("192.168.1.44")).await;
-        assert_eq!(spoofed, StatusCode::FORBIDDEN, "{peer} spoofed");
-    }
-    // A LAN request with no recorded peer fails closed.
-    assert_eq!(ask(None, true, None).await, StatusCode::FORBIDDEN);
-    // The loopback listener's requests carry no LAN marker and are unchanged.
-    assert_eq!(
-        ask(Some("127.0.0.1:50000"), false, None).await,
-        StatusCode::OK
-    );
-}
-
 /// What a failed save reports, given what the file holds afterwards.
 fn not_saved(shares_at_next_start: Option<bool>) -> Result<(), ShareFailure> {
     Err(ShareFailure::NotSaved {
@@ -481,9 +426,17 @@ async fn ticket_gre_1679_a_failed_save_of_off_closes_now_and_names_the_next_star
     next.restore(install.read_saved()).await;
     assert_eq!(install.state(&next), (true, Some(true), Some(true)));
 
-    // After publication: the file reads off, so this is a plain success and
-    // the next start stays off.
+    // After publication, with the directory sync failing: the file reads off
+    // now, but a crash could bring the earlier "on" back. That is not a
+    // success: the next start is reported as not known until a save lands.
     install.fail_at(Some(Boundary::DirectorySync));
+    assert_eq!(next.turn_off().await, not_saved(None));
+    assert_eq!(install.state(&next), (false, Some(false), None));
+    // The same answer when the switch is already off: still unconfirmed.
+    assert_eq!(next.turn_off().await, not_saved(None));
+    assert_eq!(install.state(&next), (false, Some(false), None));
+    // A save that lands confirms it.
+    install.fail_at(None);
     assert_eq!(next.turn_off().await, Ok(()));
     assert_eq!(install.state(&next), (false, Some(false), Some(false)));
     next.restore(install.read_saved()).await;
@@ -491,7 +444,6 @@ async fn ticket_gre_1679_a_failed_save_of_off_closes_now_and_names_the_next_star
 
     // A failed save over a file that cannot be read back: off now, next
     // start unknown.
-    install.fail_at(None);
     next.turn_on(PlainHttpApproved).await.unwrap();
     std::fs::write(install.root.path().join(FILE), "not json").unwrap();
     install.fail_at(Some(Boundary::FileSync));

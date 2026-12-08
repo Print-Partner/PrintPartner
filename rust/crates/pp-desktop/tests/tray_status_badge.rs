@@ -286,7 +286,10 @@ fn ticket_gre_1679_a_failed_save_names_the_live_state_and_the_next_start() {
     assert!(still_on.contains("the saved choice is still on"));
     assert!(still_on.contains("will share again the next time it starts"));
     assert!(still_on.contains("turn Share on network on and then off again"));
-    assert!(message(None).contains("could not be read back"));
+    let unconfirmed = message(None);
+    assert!(unconfirmed.contains("did not confirm the saved choice"));
+    assert!(unconfirmed.contains("could share again at the next start"));
+    assert!(unconfirmed.contains("turn Share on network on and then off again"));
 
     assert_eq!(
         share_status(None, Some(true)),
@@ -294,6 +297,6 @@ fn ticket_gre_1679_a_failed_save_names_the_live_state_and_the_next_start() {
     );
     assert_eq!(
         share_status(None, None),
-        "Not shared now; saved choice unreadable"
+        "Not shared now; next start not confirmed"
     );
 }

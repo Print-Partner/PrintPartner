@@ -116,7 +116,7 @@ pub fn share_status(shared: Option<&Shared>, next_start: Option<bool>) -> String
         (Some(shared), _) => format!("Shared at {}", shared.url),
         (None, Some(false)) => "Not shared on the network".to_owned(),
         (None, Some(true)) => "Not shared now; shares again at next start".to_owned(),
-        (None, None) => "Not shared now; saved choice unreadable".to_owned(),
+        (None, None) => "Not shared now; next start not confirmed".to_owned(),
     }
 }
 
@@ -182,8 +182,9 @@ pub fn share_failed_message(failure: ShareFailure) -> (&'static str, String) {
         ShareFailure::NotSaved {
             shares_at_next_start: None,
         } => format!(
-            "{NOT_SAVED}. The saved choice could not be read back, so Print Partner cannot say \
-             whether it will share at the next start. The tray shows the answer after that start."
+            "{NOT_SAVED}. The data folder did not confirm the saved choice, so after a crash or \
+             power loss Print Partner could share again at the next start. To save it again, \
+             turn Share on network on and then off again."
         ),
         ShareFailure::Unavailable => {
             "Print Partner is starting or shutting down. Try again in a moment.".to_owned()

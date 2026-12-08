@@ -475,3 +475,75 @@ async fn ticket_t_40_lan_socket_holds_its_place_until_the_websocket_closes() {
     assert!(status.contains(" 101 "), "{status}");
     fixture.gateway.lan_control().disable().await.unwrap();
 }
+
+/// GRE-1679 (Codex on #2173): the LAN listener answers only home-network
+/// peers, and the check runs before the gateway serves anything itself: the
+/// document, a static asset, `/health`, `/__runtime` and a product route.
+#[tokio::test]
+async fn ticket_gre_1679_lan_listener_refuses_peers_outside_the_home_network_before_any_route() {
+    let fixture = Fixture::start(false, 2).await;
+    let ask = |target: &'static str, peer: Option<&'static str>, lan: bool, spoof: bool| {
+        let mut request = Request::builder()
+            .uri(target)
+            .header("host", "192.168.1.20:8080")
+            .header("accept", "text/html");
+        if spoof {
+            request = request
+                .header("x-forwarded-for", "192.168.1.44")
+                .header("forwarded", "for=192.168.1.44");
+        }
+        let mut request = request.body(Body::empty()).unwrap();
+        if let Some(peer) = peer {
+            let peer = ConnectInfo(peer.parse::<SocketAddr>().unwrap());
+            request.extensions_mut().insert(peer);
+        }
+        if lan {
+            request.extensions_mut().insert(crate::LanRequest);
+        }
+        let gateway = &fixture.gateway;
+        async move { gateway.respond(request).await }
+    };
+    let outside =
+        "203.0.113.9:50000 8.8.8.8:443 100.64.0.5:50000 169.254.7.7:50000 [2001:db8::9]:50000";
+    let served = ["/", "/login", "/index.html", "/favicon.ico", "/health"];
+    for target in served.into_iter().chain(["/__runtime", "/ws/refuse"]) {
+        for peer in outside.split(' ') {
+            for spoof in [false, true] {
+                let refused = ask(target, Some(peer), true, spoof).await;
+                assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{target} {peer}");
+                let body = refused.into_body().collect().await.unwrap().to_bytes();
+                assert_eq!(&body[..], br#"{"detail":"Outside the home network"}"#);
+            }
+        }
+        // A LAN request with no recorded peer fails closed.
+        let unknown = ask(target, None, true, false).await;
+        assert_eq!(unknown.status(), StatusCode::FORBIDDEN, "{target}");
+    }
+    assert_eq!(fixture.calls(), 0, "no product route ran");
+    // A home-network peer gets what the gateway serves; so does this computer.
+    for peer in "192.168.1.44:50000 10.0.0.9:50000 172.16.5.5:50000 127.0.0.1:50000".split(' ') {
+        for target in served {
+            let status = ask(target, Some(peer), true, false).await.status();
+            assert_ne!(status, StatusCode::FORBIDDEN, "{target} {peer}");
+        }
+        let document = ask("/", Some(peer), true, false).await;
+        assert!(document.status().is_success() || document.status().is_redirection());
+    }
+    // The rule belongs to the LAN listener: a request without its marker is
+    // not judged by its peer (here it only lacks the desktop session).
+    let unmarked = fixture.respond("GET", "/health", &[], "203.0.113.9").await;
+    assert_eq!(unmarked.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[test]
+fn ticket_gre_1679_home_network_peers_are_private_ipv4_or_this_computer() {
+    use crate::is_home_peer;
+    for peer in "192.168.1.44 10.1.2.3 172.20.0.9 127.0.0.1 ::1 ::ffff:10.0.0.2".split(' ') {
+        assert!(is_home_peer(peer.parse().unwrap()), "{peer}");
+    }
+    let outside =
+        "203.0.113.9 8.8.8.8 100.64.0.5 169.254.1.1 172.32.0.1 2001:db8::1 fd00::1 ::ffff:8.8.8.8";
+    for peer in outside.split(' ') {
+        assert!(!is_home_peer(peer.parse().unwrap()), "{peer}");
+    }
+}

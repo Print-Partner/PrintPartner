@@ -34,7 +34,7 @@ pub use assets::{AssetSnapshot, MAX_REPLACEMENT_DOCUMENT_BYTES, REPLACEMENT_DOCU
 pub use lan::{
     DEFAULT_LAN_PORT, DEFAULT_MAX_PENDING_TLS_HANDSHAKES, LAN_FALLBACK_SCAN_COUNT,
     LanAuthCheckError, LanAuthReady, LanError, LanHttps, LanListenerConfig, LanListenerControl,
-    LanListenerStatus, LanRequest, bind_lan_using,
+    LanListenerStatus, LanRequest, bind_lan_using, home_address, is_home_peer,
 };
 pub use lan_self_test::{
     FirewallGuidance, LAN_SELF_TEST_TIMEOUT, LanProbeFuture, LanSelfTestFailure,
@@ -948,6 +948,18 @@ async fn handle(
     State(state): State<Arc<GatewayState>>,
     mut request: Request<Body>,
 ) -> Response<Body> {
+    // The LAN listener serves the home network only (GRE-1679). This runs
+    // before any route, so documents, assets, health and product routes are
+    // all refused to a peer outside it. The peer is the TCP address recorded
+    // at accept; no header changes it, and a missing one fails closed.
+    if request.extensions().get::<LanRequest>().is_some()
+        && !request
+            .extensions()
+            .get::<ConnectInfo<std::net::SocketAddr>>()
+            .is_some_and(|peer| is_home_peer(peer.0.ip()))
+    {
+        return error(StatusCode::FORBIDDEN, "Outside the home network");
+    }
     let (expected_origin, expected_host) = match rust_only::authority(&state, &request) {
         Ok(value) => value,
         Err(_) => return error(StatusCode::FORBIDDEN, "Invalid network authority"),

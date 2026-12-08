@@ -56,7 +56,9 @@ $env:PP_DESKTOP_REBUILD = '1'
 rust\target\debug\pp-desktop.exe --dev-stage $stage --data (Join-Path $HOME 'pp-own-install')
 ```
 
-CI builds the Windows binary (`desktop (windows)`) and runs the own install's launcher start and the Share on network tests on Windows (`rust (windows tests)`, GRE-1680 rows). It has no Windows packaged smoke, so a first run on a real Windows computer is still a manual check.
+`stage-desktop.py` takes the official Windows `node.exe` (a PE executable) only on a Windows host and stages it as `bin\node.exe`. npm's workspace links on Windows are junctions; the stage recreates each as a relative directory symlink, or as a junction when Windows refuses symlinks without Developer Mode.
+
+CI builds the Windows binary (`desktop (windows)`). `rust (windows tests)` runs the own install's launcher start and the Share on network tests on Windows (GRE-1680 rows). It then stages with the runner's Node 24.21.0, builds `pp-desktop` against that stage, and runs `rust/scripts/own-install-launch.py`. That script launches the own install twice on a new data directory with `--test-exit-seconds`. Each launch must hide the window to the tray, show it again, and exit 0 with a clean shutdown proof. The second launch must find the first launch's ownership marker, and no `share-on-network.json` may be written. Creating the owner account and reaching Today need a person, since there is no Windows packaged smoke yet, so that step is still a manual check on a real Windows computer.
 
 A double-click launch has no `PP_DESKTOP_REBUILD` and does not start. Turning the switch on for the desktop app is a separate decision ([Desktop rebuild flag](desktop-rebuild.md)); signing and installers are out of scope for GRE-1678 and GRE-1680. If an unsigned Windows build will not launch, that is a signing decision (GRE-1108), not a workaround to choose here.
 

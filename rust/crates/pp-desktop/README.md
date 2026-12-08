@@ -29,7 +29,7 @@ The binary is `pp-desktop` (`src/main.rs`). Arguments, parsed by `LaunchArgs::pa
 | `downloads` | `DownloadPolicy::place` and `DownloadDenied`. |
 | `focus` | `FocusServer`, `request`, `owned_by_another_desktop`. |
 | `platform` (`linux`, `macos` or `windows`) | What differs by OS: the opener and its reveal arguments, the bundled stage path, whether open-at-login is offered, native dialogs, the stop signal and the focus endpoint. Shared code calls `platform::…` and names no OS. |
-| `tray` | Status text and badge (`status`, `badge`, `Tone`), menu IDs, `toggle_open_at_login`. |
+| `tray` | Status text and badge (`status`, `badge`, `Tone`), menu IDs, `toggle_open_at_login`, and the Share on network texts (`share_status`, `shared_message`, `share_failed_message`). `src/share.rs` in the binary binds the switch to the tray. |
 | `webkitgtk_env` | Linux startup default for `WEBKIT_DISABLE_DMABUF_RENDERER=1` when `desktop_rebuild` and `PP_DESKTOP_REBUILD` are on and the user did not set it, with redacted `core.log` recording (GRE-1112). |
 | `native_actions` (`desktop_rebuild`) | `SponsorAction` and the `open_sponsor` command. |
 | `bambu_connect` (`desktop_rebuild`) | `open_bambu_connect` opens only an import link for an existing file in the local Rust staging area. |

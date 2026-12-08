@@ -684,7 +684,9 @@ mod tests {
         let own = crate::tray::menu_ids(crate::tray::MenuExtras {
             backup: true,
             open_at_login: true,
+            share: true,
         });
+        // Share on network belongs to an own install (GRE-1679), never here.
         for id in [
             "browser",
             "status",
@@ -693,10 +695,12 @@ mod tests {
             "recover",
             "data",
             "backup",
+            "share",
+            "share_status",
         ] {
             assert!(own.contains(&id) && !TRAY.contains(&id), "{id}");
         }
-        assert!(TRAY.iter().chain(&own).all(|id| !id.contains("share")));
+        assert!(TRAY.iter().all(|id| !id.contains("share")));
     }
 
     #[test]

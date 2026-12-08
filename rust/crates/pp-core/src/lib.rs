@@ -25,12 +25,14 @@ pub mod redact;
 pub mod rust_release;
 #[cfg(feature = "desktop_rebuild")]
 mod rust_startup;
+mod sharing;
 mod state_file;
 
 pub use backup::{BackupFailure, OfflineBackup};
 pub use desktop_settings::{DesktopSetting, DesktopSettings};
 pub use origin::OriginChange;
 pub use preferences::{BrowserPreference, BrowserPreferences, PrinterPollInterval, Theme};
+pub use sharing::{ShareFailure, ShareOnNetwork, Shared};
 
 #[cfg(feature = "desktop_rebuild")]
 pub mod layout;
@@ -187,8 +189,15 @@ pub struct CoreHandle {
     gate: ShutdownGate,
     preferences: preferences::Client,
     backup: Option<Arc<dyn backup::Export>>,
+    sharing: Option<ShareOnNetwork>,
 }
 impl CoreHandle {
+    /// The Share on network switch. `None` on a server (Docker) start, which
+    /// is always on the network and has no such switch.
+    pub fn share_on_network(&self) -> Option<ShareOnNetwork> {
+        self.sharing.clone()
+    }
+
     pub async fn browser_preferences(&self) -> Result<BrowserPreferences> {
         self.preferences.read().await
     }
@@ -273,6 +282,7 @@ struct Resources {
     imports: Arc<source_acquisition::SourceAcquisitions>,
     profile_sync: profile_sync::ProfileSync,
     backup: Arc<dyn backup::Export>,
+    sharing: sharing::SharingFlag,
 }
 
 /// Which runtimes a start may choose between.
@@ -449,6 +459,7 @@ async fn start_rust_resources(
     let status_routes = printer_status::StatusRoutes::new(&writer, &origin, send_worker.waker())?
         .with_revocations(revocations.clone());
     let lan_auth = network::StoredLanAuthReady::new(&writer)?;
+    let sharing = sharing::SharingFlag::default();
     let (profile_sync, profile_routes) = profile_sync::ProfileSync::start(&writer, &origin)?;
     let backup = rust_startup::backup_source(&writer)?;
     let writer = Arc::new(std::sync::Mutex::new(writer));
@@ -464,7 +475,8 @@ async fn start_rust_resources(
         rebuild_api::RuntimeInputs::running(selection, &farm)?
             .with_kit_wake(kit_bundle_worker.waker())
             .with_source_uploads(upload_service)
-            .with_revocations(revocations),
+            .with_revocations(revocations)
+            .with_sharing(Arc::clone(&sharing)),
     )?
     .context("Rust product routes need the rebuild setting")?
     .merge(uploads)
@@ -534,6 +546,7 @@ async fn start_rust_resources(
         imports,
         profile_sync,
         backup,
+        sharing,
     })
 }
 
@@ -653,6 +666,23 @@ impl CoreRuntime {
                         let (preferences, mut commands) = preferences::Client::channel();
                         let runtime_dir =
                             with_lease(&resources.writer, |lease| lease.runtime_dir().to_owned());
+                        // Only the desktop's own install has the switch.
+                        let sharing = match selection {
+                            Selection::Launcher => Some(sharing::ShareOnNetwork::new(
+                                resources.gateway.lan_control(),
+                                preferences.clone(),
+                                pp_gateway::LanListenerConfig::default(),
+                                Arc::clone(&resources.sharing),
+                            )),
+                            Selection::Server(_) => None,
+                        };
+                        if let Some(sharing) = &sharing {
+                            let saved = with_lease(&resources.writer, sharing::read)
+                                .unwrap_or_else(|| {
+                                    Err(anyhow::anyhow!("Storage lease unavailable"))
+                                });
+                            sharing.restore(saved).await;
+                        }
                         let public = resources.gateway.take_launch_target().and_then(|launch| {
                             let runtime_dir = runtime_dir.context("Storage lease unavailable")?;
                             Ok((
@@ -664,6 +694,7 @@ impl CoreRuntime {
                                     gate: resources.gate.clone(),
                                     preferences,
                                     backup: Some(Arc::clone(&resources.backup)),
+                                    sharing,
                                 },
                                 launch,
                                 requested_by_adapter,

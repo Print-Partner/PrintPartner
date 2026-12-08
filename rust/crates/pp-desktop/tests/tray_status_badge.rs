@@ -136,6 +136,7 @@ fn ticket_t_29_tray_menu_puts_backup_between_open_data_folder_and_quit() {
     let extras = |open_at_login| MenuExtras {
         backup: true,
         open_at_login,
+        share: false,
     };
     let ids = menu_ids(extras(false));
     assert_eq!(&ids[ids.len() - 4..], ["data", BACKUP, "connect", "quit"]);
@@ -172,4 +173,87 @@ fn ticket_t_29_tray_backup_reports_the_saved_path_or_a_fixed_failure() {
             failed("It could not be made or saved in Downloads."),
         ]
     );
+}
+
+#[test]
+fn ticket_gre_1679_share_switch_and_its_status_sit_between_backup_and_connect() {
+    use pp_desktop::tray::{SHARE, SHARE_STATUS};
+    let defaults = menu_ids(MenuExtras::default());
+    assert!(!defaults.contains(&SHARE) && !defaults.contains(&SHARE_STATUS));
+    let ids = menu_ids(MenuExtras {
+        backup: true,
+        open_at_login: false,
+        share: true,
+    });
+    assert_eq!(
+        &ids[ids.len() - 6..],
+        ["data", BACKUP, SHARE, SHARE_STATUS, "connect", "quit"]
+    );
+    let without: Vec<_> = menu_ids(MenuExtras {
+        share: true,
+        ..Default::default()
+    })
+    .into_iter()
+    .filter(|id| ![SHARE, SHARE_STATUS].contains(id))
+    .collect();
+    assert_eq!(without, defaults, "the default order is unchanged");
+}
+
+#[test]
+fn ticket_gre_1679_share_texts_name_the_lan_address_and_fixed_reasons() {
+    use pp_core::{ShareFailure, Shared};
+    use pp_desktop::tray::{share_failed_message, share_status, shared_message};
+    assert_eq!(share_status(None), "Not shared on the network");
+    let shared = Shared {
+        url: Some("http://192.0.2.20:8080".into()),
+        port: 8080,
+        fallback_from: None,
+    };
+    assert_eq!(
+        share_status(Some(&shared)),
+        "Shared at http://192.0.2.20:8080"
+    );
+    let (title, text) = shared_message(&shared);
+    assert_eq!(title, "Share on network is on");
+    assert!(text.starts_with(
+        "On another device on this network, open http://192.0.2.20:8080 and sign in, or pair"
+    ));
+    assert!(!text.contains("was in use"), "{text}");
+
+    let moved = Shared {
+        url: Some("http://192.0.2.20:8083".into()),
+        port: 8083,
+        fallback_from: Some(8080),
+    };
+    let (_, text) = shared_message(&moved);
+    assert!(text.contains("Port 8080 was in use, so Print Partner chose 8083."));
+
+    let offline = Shared {
+        url: None,
+        port: 8080,
+        fallback_from: None,
+    };
+    assert_eq!(
+        share_status(Some(&offline)),
+        "Shared on port 8080; no network address found"
+    );
+    let (_, text) = shared_message(&offline);
+    assert!(
+        text.contains("http://<this computer's address>:8080"),
+        "{text}"
+    );
+    assert!(!text.contains("127.0.0.1") && !text.contains("localhost"));
+
+    for failure in [
+        ShareFailure::NeedsSignIn,
+        ShareFailure::NoPort,
+        ShareFailure::NotSaved,
+        ShareFailure::Unavailable,
+    ] {
+        let (title, text) = share_failed_message(failure);
+        assert_eq!(title, "Share on network did not change");
+        assert!(!text.is_empty() && !text.contains('/') && !text.contains('\\'));
+    }
+    let (_, text) = share_failed_message(ShareFailure::NeedsSignIn);
+    assert!(text.contains("password") && text.contains("pairing code"));
 }

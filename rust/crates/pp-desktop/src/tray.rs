@@ -1,7 +1,7 @@
 //! Tray status model: menu text and icon badge color per core status.
 use crate::autostart::LaunchAgent;
 use anyhow::Result;
-use pp_core::{BackupFailure, CoreStatus, RuntimeStatus, RustStatus};
+use pp_core::{BackupFailure, CoreStatus, RuntimeStatus, RustStatus, ShareFailure, Shared};
 use std::path::PathBuf;
 
 /// Menu id of the macOS "Open at login" check item (T-31).
@@ -57,15 +57,24 @@ pub const BACKUP: &str = "backup";
 pub struct MenuExtras {
     pub backup: bool,
     pub open_at_login: bool,
+    /// The Share on network switch and its status line (GRE-1679).
+    pub share: bool,
 }
+
+/// Menu id of the Share on network check item (GRE-1679). Only this
+/// computer's own install has it.
+pub const SHARE: &str = "share";
+/// Menu id of the disabled line under it that shows the shared address.
+pub const SHARE_STATUS: &str = "share_status";
 
 /// Menu id of Connect to another install (GRE-1676), which restarts the app
 /// as a Connected app.
 pub const CONNECT: &str = "connect";
 
 #[rustfmt::skip]
-const ORDER: [&str; 11] = [
-    "show", "browser", "status", "logs", "log_folder", "recover", "data", BACKUP, CONNECT, OPEN_AT_LOGIN, "quit",
+const ORDER: [&str; 13] = [
+    "show", "browser", "status", "logs", "log_folder", "recover", "data", BACKUP, SHARE, SHARE_STATUS, CONNECT,
+    OPEN_AT_LOGIN, "quit",
 ];
 
 /// Menu item ids in display order: the defaults, plus each extra that is on.
@@ -75,6 +84,7 @@ pub fn menu_ids(extras: MenuExtras) -> Vec<&'static str> {
         .filter(|id| match *id {
             BACKUP => extras.backup,
             OPEN_AT_LOGIN => extras.open_at_login,
+            SHARE | SHARE_STATUS => extras.share,
             _ => true,
         })
         .collect()
@@ -95,6 +105,63 @@ pub fn backup_message(saved: &Result<PathBuf, BackupFailure>) -> (&'static str, 
         Err(BackupFailure::Failed) => "It could not be made or saved in Downloads.",
     };
     ("Backup failed", format!("{reason} No backup was saved."))
+}
+
+/// The tray line under Share on network: the address other devices open.
+pub fn share_status(shared: Option<&Shared>) -> String {
+    match shared {
+        None => "Not shared on the network".to_owned(),
+        Some(Shared { url: Some(url), .. }) => format!("Shared at {url}"),
+        Some(Shared {
+            url: None, port, ..
+        }) => {
+            format!("Shared on port {port}; no network address found")
+        }
+    }
+}
+
+/// The dialog after Share on network turns on.
+pub fn shared_message(shared: &Shared) -> (&'static str, String) {
+    let open = match &shared.url {
+        Some(url) => format!("On another device on this network, open {url}"),
+        None => format!(
+            "This computer has no network address yet. Once it joins a network, open \
+             http://<this computer's address>:{} on another device",
+            shared.port
+        ),
+    };
+    let fallback = shared.fallback_from.map_or_else(String::new, |asked| {
+        format!(
+            " Port {asked} was in use, so Print Partner chose {}.",
+            shared.port
+        )
+    });
+    (
+        "Share on network is on",
+        format!(
+            "{open} and sign in, or pair it with a code from Settings.{fallback} If the page \
+             does not open, allow Print Partner through this computer's firewall. Print Partner \
+             shares again each time it starts, until you turn this off."
+        ),
+    )
+}
+
+/// The dialog when the switch did not change: fixed text, no path or address.
+pub fn share_failed_message(failure: ShareFailure) -> (&'static str, String) {
+    let reason = match failure {
+        ShareFailure::NeedsSignIn => {
+            "Set a password or make a pairing code first, so a device on the network can get in. \
+             Sharing is off."
+        }
+        ShareFailure::NoPort => "No network port could be opened on this computer. Sharing is off.",
+        ShareFailure::NotSaved => {
+            "The choice could not be saved in the data folder. Sharing is off."
+        }
+        ShareFailure::Unavailable => {
+            "Print Partner is starting or shutting down. Try again in a moment."
+        }
+    };
+    ("Share on network did not change", reason.to_owned())
 }
 
 /// Turns open-at-login off when this app's agent is installed, otherwise on,

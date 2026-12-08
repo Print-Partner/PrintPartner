@@ -9,7 +9,7 @@ macOS ships first. Windows and Linux ship before 1.0. CI will build and test the
 ## Behavior today
 
 - Closing the window hides it to the tray. The core keeps running.
-- The tray has Show Print Partner, Open in browser, the service status, View logs, Reveal log folder, Restart service, Open data folder, Connect to another install… and Quit. On macOS, Open at login sits just before Quit. A [Connected app](#connected-app) has its own, shorter tray.
+- The tray has Show Print Partner, Open in browser, the service status, View logs, Reveal log folder, Restart service, Open data folder, **Share on network** with the line that shows the shared address, Connect to another install… and Quit. On macOS, Open at login sits just before Quit. A [Connected app](#connected-app) has its own, shorter tray.
 - In the Rust-only runtime (a `desktop_rebuild` build with `PP_DESKTOP_REBUILD` set to `1` or `true`), the tray also has **Back up now** after Open data folder. It makes a full backup with the native archive writer and saves it in your Downloads folder as `print-partner-backup.tar.gz`, or `print-partner-backup (1).tar.gz` and so on when that name is taken. It never replaces a file. While it runs, the item reads *Backing up…* and is disabled. A dialog then shows the saved path, or "Backup failed" with a fixed reason. Without a Downloads folder it reports a failure. Quit chosen during a backup does not quit: it asks you to choose Quit again after the backup finishes. The Node compatibility runtime is retired; **Back up now** is shown when `CoreHandle::offline_backup()` returns `Some` in the Rust-only runtime. See [Tray backup](storage.md#tray-backup).
 - Quit waits for the core to shut down before the process exits.
 - The default data directory is `~/.print-partner`. See [Storage](storage.md) and [Own install](#own-install).
@@ -25,7 +25,7 @@ An own install is the desktop app with its own data directory on that computer. 
 - **Screens.** `rust/scripts/stage-desktop.py` ships the replacement UI when `web/apps/ui/dist` is built (`npm --prefix web run build --workspace @print-partner/ui`), and the core serves it. Its output reports `"replacement_ui": true`. A stage built without it serves the old UI.
 - **Data.** `~/.print-partner` holds the database, files, logs and the `.pp-rust-owned.json` marker. A new or empty directory starts a new library. The app refuses a Node-era directory that has no marker ([Storage](storage.md#ownership-marker-decision)).
 - **First run.** A new library shows "Set up Print Partner". Enter an email and a password, choose Create account, and Today opens. After Quit and a second launch the same library opens at Today, or at sign-in if the session ended.
-- **Network.** The core listens on loopback only. Share on network is a separate switch, off by default (GRE-1679).
+- **Network.** The core listens on loopback only. [Share on network](#share-on-network) is a separate switch in the tray, off by default.
 - **Printers.** A new library has no printers, so nothing can be sent. A send always needs an explicit user action.
 
 Run it from a checkout, on macOS or Linux, with Node 24.21.0 and `npm --prefix web ci` done:
@@ -98,7 +98,9 @@ Limits today:
 
 ## Share on network
 
-The "Share on network" setting is off by default. When it is on, phones, tablets and other computers can use the web UI after they sign in or pair. See [Network sharing](network-sharing.md). A [Connected app](#connected-app) has no such setting: it shares nothing, and the install it shows decides who gets in.
+**Share on network** is a check item in the tray of an own install on macOS and Linux. It is off on a new install, and no other device can reach the app. Choose it to share: the line under it then reads `Shared at http://<this computer's address>:8080`, and a phone, tablet or other computer on the same network opens that address and signs in or enters a pairing code. It shows this install's own library. Choose it again to stop; the line reads `Not shared on the network`.
+
+The app remembers the choice in `share-on-network.json` in the data directory and shares again at the next start. It refuses to share until a password or a pairing code exists. See [Network sharing](network-sharing.md#share-on-network-switch-gre-1679) for ports, failures and what a network device is allowed to do. A [Connected app](#connected-app) has no such switch: it shares nothing, and the install it shows decides who gets in.
 
 ## To be written
 

@@ -14,6 +14,7 @@ use tauri::{
 mod backup;
 mod connected_shell;
 mod recovery;
+mod share;
 
 #[cfg(all(not(debug_assertions), feature = "desktop-e2e"))]
 compile_error!("the desktop-e2e feature is not part of a release build");
@@ -420,6 +421,8 @@ struct TrayStatusItems {
     status: MenuItem<tauri::Wry>,
     recover: MenuItem<tauri::Wry>,
     backup: MenuItem<tauri::Wry>,
+    share: CheckMenuItem<tauri::Wry>,
+    share_status: MenuItem<tauri::Wry>,
 }
 
 /// Taken on RunEvent::Exit so the items drop on the main thread even if a
@@ -450,6 +453,24 @@ fn build_tray(
         true,
         None::<&str>,
     )?;
+    // Off unless the saved choice reopened the listener at startup.
+    let sharing = handle.share_on_network();
+    let shared = sharing.as_ref().and_then(|switch| switch.shared());
+    let share_item = CheckMenuItem::with_id(
+        app,
+        pp_desktop::tray::SHARE,
+        share::LABEL,
+        true,
+        shared.is_some(),
+        None::<&str>,
+    )?;
+    let share_status = MenuItem::with_id(
+        app,
+        pp_desktop::tray::SHARE_STATUS,
+        pp_desktop::tray::share_status(shared.as_ref()),
+        false,
+        None::<&str>,
+    )?;
     let tray_backup = backup::TrayBackup::new(
         handle.offline_backup().map(|offline| -> backup::Effect {
             std::sync::Arc::new(move |folder: &Path| offline.create_in(folder))
@@ -473,7 +494,7 @@ fn build_tray(
         login_agent.as_ref().is_some_and(|agent| agent.is_enabled()),
         None::<&str>,
     )?;
-    let all: [&dyn IsMenuItem<tauri::Wry>; 11] = [
+    let all: [&dyn IsMenuItem<tauri::Wry>; 13] = [
         &show,
         &browser,
         &status,
@@ -482,6 +503,8 @@ fn build_tray(
         &recover,
         &folder,
         &backup_item,
+        &share_item,
+        &share_status,
         &connect,
         &open_at_login,
         &quit,
@@ -489,6 +512,7 @@ fn build_tray(
     let ids = pp_desktop::tray::menu_ids(pp_desktop::tray::MenuExtras {
         backup: tray_backup.is_available(),
         open_at_login: login_agent.is_some(),
+        share: sharing.is_some(),
     });
     let items = ids
         .iter()
@@ -556,6 +580,11 @@ fn build_tray(
                     let _ = open_at_login.set_checked(on);
                 }
             }
+            pp_desktop::tray::SHARE => {
+                if let Some(switch) = &sharing {
+                    share::toggle(app, switch.clone());
+                }
+            }
             id => {
                 if let Some(run) = tray_backup.begin(id) {
                     backup::start(app, run);
@@ -570,6 +599,8 @@ fn build_tray(
         status,
         recover,
         backup: backup_item,
+        share: share_item,
+        share_status,
     })));
     let app_handle = app.handle().clone();
     let watch = tauri::async_runtime::spawn(async move {

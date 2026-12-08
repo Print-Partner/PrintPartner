@@ -293,6 +293,8 @@ pub(crate) struct RuntimeInputs {
     pub(crate) migrate_secrets: bool,
     /// Shared with `/ws/printers`, so a revoked session's socket closes at once.
     pub(crate) revocations: pp_api::printer_stream::SessionRevocations,
+    /// Set while the desktop's Share on network listener serves (GRE-1679).
+    pub(crate) sharing: crate::sharing::SharingFlag,
 }
 
 impl RuntimeInputs {
@@ -317,7 +319,13 @@ impl RuntimeInputs {
             http_metrics: pp_api::diagnostics::HttpMetrics::default(),
             migrate_secrets: true,
             revocations: Default::default(),
+            sharing: Default::default(),
         })
+    }
+
+    pub(crate) fn with_sharing(mut self, sharing: crate::sharing::SharingFlag) -> Self {
+        self.sharing = sharing;
+        self
     }
 
     pub(crate) fn with_revocations(
@@ -354,6 +362,7 @@ impl RuntimeInputs {
             http_metrics: pp_api::diagnostics::HttpMetrics::default(),
             migrate_secrets: false,
             revocations: Default::default(),
+            sharing: Default::default(),
         }
     }
 }
@@ -381,6 +390,7 @@ fn mcp_farm(
 struct LocalFirstRun {
     data_dir: std::path::PathBuf,
     explicit_listener: bool,
+    sharing: crate::sharing::SharingFlag,
 }
 
 impl FirstRunPort for LocalFirstRun {
@@ -412,7 +422,7 @@ impl FirstRunPort for LocalFirstRun {
         Ok(FirstRunStatus {
             data_state,
             import_summary,
-            sharing_off: true,
+            sharing_off: !self.sharing.load(std::sync::atomic::Ordering::Acquire),
             explicit_listener: self.explicit_listener,
         })
     }
@@ -431,7 +441,7 @@ fn admin_routes(
         pp_storage::filaments::FilamentClient,
         pp_storage::app_settings::AppSettingsClient,
     ),
-    server: ServerOptions,
+    (server, sharing): (ServerOptions, crate::sharing::SharingFlag),
 ) -> Result<Router> {
     let data_dir = files.data_directory().into();
     let admin = admin_router(config.clone(), reads.clone(), files);
@@ -443,6 +453,7 @@ fn admin_routes(
         Arc::new(LocalFirstRun {
             data_dir,
             explicit_listener: server.explicit_listener,
+            sharing,
         }),
     );
     let mut config = config.with_server_update_checks(server.update_checks);
@@ -595,7 +606,7 @@ fn read_router_with_updates(
         &accepted_client,
         admin_files.clone(),
         (filament_client.clone(), app_settings),
-        runtime.server,
+        (runtime.server, Arc::clone(&runtime.sharing)),
     )?;
     let modules = setup_routes(&owner, policy, config.clone(), features)?;
     let handoff = if runtime.local_desktop {

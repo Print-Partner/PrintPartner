@@ -118,6 +118,10 @@ mod trust_classes_tests;
 mod product_admission_tests;
 
 #[cfg(test)]
+#[path = "network/tests/share_on_network.rs"]
+mod share_on_network_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use axum::{body::Body, extract::ConnectInfo, http::Request};
@@ -775,6 +779,13 @@ mod ticket_t_39_tests {
     /// status routes sharing one revocation notifier, the desktop LAN
     /// admission, and the stored LAN auth gate.
     pub(super) async fn desktop() -> (Gateway, Arc<Mutex<WriterOwner>>, tempfile::TempDir) {
+        desktop_sharing(Default::default()).await
+    }
+
+    /// `desktop` with the Share on network flag first-run status reads.
+    pub(super) async fn desktop_sharing(
+        sharing: crate::sharing::SharingFlag,
+    ) -> (Gateway, Arc<Mutex<WriterOwner>>, tempfile::TempDir) {
         let root = pp_testkit::private_temp_dir(None).unwrap();
         let writer = WriterOwner::open(&root.path().join("data"), Limits::default())
             .unwrap()
@@ -799,7 +810,9 @@ mod ticket_t_39_tests {
             owner.clone(),
             &origin,
             None,
-            crate::rebuild_api::RuntimeInputs::detached().with_revocations(revocations),
+            crate::rebuild_api::RuntimeInputs::detached()
+                .with_revocations(revocations)
+                .with_sharing(sharing),
         )
         .unwrap()
         .unwrap();

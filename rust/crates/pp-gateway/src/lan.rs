@@ -98,6 +98,23 @@ impl LanHttps {
     }
 }
 
+/// A private IPv4 address (10/8, 172.16/12, 192.168/16): what a home network
+/// hands out. Public, carrier-grade NAT, link-local and IPv6 addresses are
+/// not treated as the home network.
+pub fn home_address(ip: IpAddr) -> Option<Ipv4Addr> {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) if ip.is_private() => Some(ip),
+        _ => None,
+    }
+}
+
+/// Whether a peer the LAN listener accepted is inside the home network: a
+/// private IPv4 address, or this computer itself. A connection that a router
+/// forwarded from the internet keeps its public source address and fails.
+pub fn is_home_peer(peer: IpAddr) -> bool {
+    peer.to_canonical().is_loopback() || home_address(peer).is_some()
+}
+
 /// Request extension the gateway inserts on every request the LAN listener
 /// accepted. Composition layers read it to apply network admission; it is
 /// never derived from anything the client sends.

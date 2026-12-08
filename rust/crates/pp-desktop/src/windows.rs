@@ -2,7 +2,7 @@
 //! close, and a private named pipe for focus.
 
 use crate::focus::{Focus, Identity, LIMIT, TIMEOUT, answer};
-pub use crate::rfd_dialogs::{message, notice, startup_error};
+pub use crate::rfd_dialogs::{confirm, message, notice, startup_error};
 use anyhow::{Context, Result};
 use pp_os::windows_security::{CurrentUser, PrivateDescriptor, SE_FILE_OBJECT};
 use std::{

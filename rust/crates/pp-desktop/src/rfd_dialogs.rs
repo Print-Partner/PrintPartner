@@ -28,3 +28,30 @@ pub fn message(title: &str, text: &str, closed: impl Fn() + Send + 'static) {
         closed();
     });
 }
+
+/// A warning with Cancel and one named action. `answered` gets whether the
+/// action was chosen; closing the dialog cancels.
+pub fn confirm(
+    title: &str,
+    text: &str,
+    action: &str,
+    answered: impl FnOnce(bool) + Send + 'static,
+) {
+    let action = action.to_owned();
+    let dialog = rfd::AsyncMessageDialog::new()
+        .set_title(title)
+        .set_description(text)
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+            action.clone(),
+            "Cancel".to_owned(),
+        ));
+    tauri::async_runtime::spawn(async move {
+        let chosen = match dialog.show().await {
+            rfd::MessageDialogResult::Ok => true,
+            rfd::MessageDialogResult::Custom(label) => label == action,
+            _ => false,
+        };
+        answered(chosen);
+    });
+}

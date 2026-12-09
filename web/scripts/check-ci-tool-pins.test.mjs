@@ -559,6 +559,8 @@ for (const filename of ['desktop-runtime.yml', 'desktop-native-macos.yml']) {
     ['missing setup', text => text.replace('uses: actions/setup-node@', 'uses: example/other@'), 'INVALID_DESKTOP_NODE_SETUP'],
     ['late assertion', text => text.replace('      - name: Verify Node runtime', '      - run: npm ci\n      - name: Verify Node runtime'), 'MISSING_DESKTOP_NODE_VERIFICATION'],
   ]) {
+    // desktop-runtime.yml pins only Node 24 since its runtime job was retired (GRE-1115).
+    if (label === 'floating Node 22' && !source.includes("node-version: '22.23.3'")) continue;
     test(`reject ${filename} ${label}`, t => {
       const result = run(t, mutate(source), [], filename);
       assert.equal(result.status, 1, result.stdout);
@@ -605,7 +607,11 @@ for (const filename of ['desktop-runtime.yml', 'desktop-native-macos.yml']) {
 for (const [filename, lane] of [['desktop-runtime.yml', 'source-artifacts'], ['desktop-native-macos.yml', 'linux-precheck']]) {
   const original = YAML.parse(readFileSync(fileURLToPath(new URL(`../../.github/workflows/${filename}`, import.meta.url)), 'utf8'));
   for (const [label, mutate, diagnostic] of [
-    ['missing lane', data => delete data.jobs[lane], 'INVALID_DESKTOP_NODE_SETUP'],
+    ['missing lane', data => {
+      delete data.jobs[lane];
+      // Keep the jobs mapping nonempty so the lane check, not the shape check, rejects it.
+      data.jobs.other ??= { 'runs-on': 'ubuntu-24.04', steps: [{ run: 'true' }] };
+    }, 'INVALID_DESKTOP_NODE_SETUP'],
     ['duplicate setup', data => {
       const steps = data.jobs[lane].steps;
       steps.push(steps.find(step => step.uses?.startsWith('actions/setup-node@')));
@@ -617,6 +623,8 @@ for (const [filename, lane] of [['desktop-runtime.yml', 'source-artifacts'], ['d
       steps[index + 1].run = 'test "$(node --version)" = "v24.21.1"';
     }, 'MISMATCHED_DESKTOP_NODE'],
   ]) {
+    // A single-lane workflow has no second setup to disagree with; a uniform bump is accepted above.
+    if (label === 'inconsistent patch' && Object.keys(original.jobs).length === 1) continue;
     test(`reject ${filename} ${label}`, t => {
       const data = JSON.parse(JSON.stringify(original));
       mutate(data);

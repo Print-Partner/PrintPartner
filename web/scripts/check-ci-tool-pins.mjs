@@ -30,9 +30,7 @@ const desktopNodeLanes = [
 ];
 const desktopNodeSetups = {
   'desktop-runtime': {
-    runtime: [22, 24],
     'source-artifacts': [24],
-    'rust-verify': [24],
   },
   'desktop-native-macos': {
     'linux-precheck': [24],

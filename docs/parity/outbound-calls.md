@@ -2,6 +2,8 @@
 
 Static inventory for GRE-563, inspected at `af7c984` (the source revision in this worktree). Paths and line numbers below refer to that revision, except the password-reset row, which GRE-864 updated to the current lines. This document adds no runtime changes or live offline-test results.
 
+The `apps/web` rows and [Browser-to-engine calls](#browser-to-engine-calls) describe the old UI, which GRE-1115 deleted.
+
 Scope: application TypeScript HTTP/MQTT call sites, including SDK calls, shared wrappers, and slicer Docker CLI invocations, for GitHub sync, update checks, search, guide fetch, slicers, and printers. Other outbound features found by the same search are included separately. Tests, build scripts, Rust/Python implementations, ordinary external navigation links (OAuth authorization redirects are included as a required login stage), and database connections are excluded. Browser-to-engine transports are grouped separately rather than listing every API endpoint that delegates to them.
 
 Classification describes the effect on the requested operation, not the entire app:

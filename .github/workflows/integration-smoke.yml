@@ -93,7 +93,6 @@ jobs:
           NODE_ENV: production
           HOST: 127.0.0.1
           PORT: "18765"
-          STATIC_DIR: ${{ github.workspace }}/web/apps/web/dist
         run: |
           node apps/server/dist/current/index.js >"${RUNNER_TEMP}/postgres-server.log" 2>&1 &
           COOKIE_JAR="${RUNNER_TEMP}/postgres-smoke.cookies"

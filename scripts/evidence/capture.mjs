@@ -19,7 +19,7 @@ installReport();
 const config = JSON.parse(process.argv[2]);
 const { root, coreOrigin, uiOrigin, shots, steps, outDir, fullPage, display } = config;
 const { chromium } = createRequire(resolve(root, "web/package.json"))("playwright-core");
-const resolver = pathToFileURL(resolve(root, "web/apps/web/test/browser/browserExecutable.mjs"));
+const resolver = pathToFileURL(resolve(root, "web/scripts/browserExecutable.mjs"));
 const { browserExecutable } = await import(resolver.href);
 
 const credentialFile = process.env.CREDENTIAL_FILE;

@@ -6,8 +6,7 @@ TypeScript monorepo for the browser-hosted Print Partner.
 
 | Package | Path | Role |
 |---------|------|------|
-| `@print-partner/web` | `apps/web` | Vite + React SPA |
-| `@print-partner/ui` | `apps/ui` | Replacement UI, Rust core only. See [its README](apps/ui/README.md) |
+| `@print-partner/ui` | `apps/ui` | React UI, Rust core only. See [its README](apps/ui/README.md) |
 | `@print-partner/server` | `apps/server` | Fastify API |
 | `@print-partner/contracts` | `packages/contracts` | Shared API types |
 | `@print-partner/domain` | `packages/domain` | Domain logic |
@@ -21,7 +20,8 @@ npm run dev
 ```
 
 - **API** `http://127.0.0.1:18765` (`/health`)
-- **UI** `http://127.0.0.1:5173`
+
+`npm run dev` starts only the Node API. The UI runs against the Rust core; see [its README](apps/ui/README.md).
 
 ## Deploy modes
 

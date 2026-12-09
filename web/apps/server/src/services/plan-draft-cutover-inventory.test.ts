@@ -25,7 +25,6 @@ function productionTypeScriptFiles(root: string): string[] {
 function productionMatches(pattern: RegExp): string[] {
   return [
     join(webRoot, "apps/server/src"),
-    join(webRoot, "apps/web/src"),
     join(webRoot, "packages/contracts/src"),
   ]
     .flatMap(productionTypeScriptFiles)

@@ -1,6 +1,6 @@
 # Working on Print Partner
 
-Print Partner plans and tracks layered STL kit builds for one user. The backend is moving from Node to one Rust core, served to a Tauri 2 desktop window and a headless Docker image. The old React UI in `web/apps/web` is frozen to correctness and data-safety fixes. The replacement UI in `web/apps/ui` talks only to Rust.
+Print Partner plans and tracks layered STL kit builds for one user. The backend is moving from Node to one Rust core, served to a Tauri 2 desktop window and a headless Docker image. The React UI in `web/apps/ui` talks only to Rust; the old UI (`web/apps/web`) was deleted in GRE-1115.
 
 - When choosing Rust parity work, follow the [cutover order](docs/development/contributing.md#pick-a-ticket).
 - When changing Rust crates, follow [Rust core rules](rust/AGENTS.md) for typed errors, `ast-grep`, and sandbox setup.
@@ -13,7 +13,6 @@ Print Partner plans and tracks layered STL kit builds for one user. The backend 
 | --- | --- |
 | `rust/crates/pp-*` | Rust workspace. `pp-server` is the gateway/headless binary, `pp-desktop` the Tauri app; the rest are libraries. |
 | `web/apps/ui` | Replacement React UI (Vite). Built only against the Rust API through `web/packages/rust-client`. New UI work goes here. |
-| `web/apps/web` | Old React UI (Vite). Frozen: correctness and data-safety fixes only. Desktop, Docker, and browsers load it until cutover. |
 | `web/apps/server` | Node compatibility server. Rust is replacing it; maintain it, don't grow it. |
 | `web/packages` | Shared TypeScript contracts and domain code, and the generated Rust client `rust-client`. Run its generator; don't hand-edit it. |
 | `slicer-sidecar` | Legacy Python slicer integration. Change only to maintain it. |

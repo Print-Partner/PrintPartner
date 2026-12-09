@@ -3,11 +3,8 @@
  * shop wall, so it must not follow the app's light/dark chrome or its brand.
  *
  * This is the source of truth for anything that renders a sheet outside the
- * browser's CSS — today that is the server's HTML checklist export. The web
- * app reads the same values as `--paper-*` custom properties in
- * `apps/web/src/index.css`; `paper-palette.test.ts` asserts the two agree, so
- * the server export cannot silently keep an old brand the way it did when it
- * carried its own warm-brass literals.
+ * browser's CSS — today that is the server's HTML checklist export, which
+ * names them with the `--paper-*` custom properties in `PAPER_CSS_VARIABLES`.
  */
 export const PAPER = {
   bg: "#ffffff",

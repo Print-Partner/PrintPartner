@@ -159,7 +159,6 @@ Run the unit checks from the repository root:
 ```sh
 PP_DESKTOP_RELEASE_MANIFEST=/absolute/path/to/stage/bundle-manifest.json \
   cargo test --locked --manifest-path rust/Cargo.toml -p pp-desktop --features desktop_rebuild --lib
-npm --prefix web run test -w @print-partner/web -- src/lib/supportLinks.test.ts
 ```
 
 On Linux with WebKitWebDriver and Xvfb available, run the native click and denial verifier against a freshly built binary and stage:

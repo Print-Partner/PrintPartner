@@ -15,8 +15,8 @@ level-two heading; fenced output can be included as evidence.
 
 ## Screenshots and video
 
-A PR that changes `web/apps/web/src/`, `web/apps/web/public/`,
-`web/apps/web/index.html` or `rust/crates/pp-desktop/` needs visual evidence:
+A PR that changes `web/apps/ui/src/`, `web/apps/ui/index.html` or
+`rust/crates/pp-desktop/` needs visual evidence:
 an HTTPS image or video under Evidence. Tests and Markdown files in those paths
 do not count as UI changes. Any of these forms passes:
 

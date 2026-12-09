@@ -562,7 +562,7 @@ class AffectedFilterTests(unittest.TestCase):
         self.assertIn(expression, output)
 
     def test_shared_inputs_force_all(self):
-        for path in ["rust/Cargo.lock", "web/apps/web/src/main.tsx", "fixtures/http/a.json",
+        for path in ["rust/Cargo.lock", "web/apps/future/src/main.tsx", "fixtures/http/a.json",
                      "scripts/ci-affected-nextest-filter.py"]:
             with self.subTest(path=path):
                 expression, _, _ = self.filter_for({

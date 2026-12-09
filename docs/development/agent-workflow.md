@@ -233,7 +233,7 @@ Run the real app at the PR head and look at the change. Mocked tests passing doe
 
 - `web/apps/server` owns Node compatibility behavior.
 - `rust/crates/pp-server` owns only the operations already migrated to Rust.
-- `web/apps/web` is shared. Pick the server that owns the operation under test.
+- `web/apps/ui` is the only web UI. It talks only to the Rust core.
 - `rust/crates/pp-desktop` needs native execution for window, tray, protocol, and OS behavior. Browser evidence is not native acceptance.
 - `slicer-sidecar` uses a synthetic slicer in tests. Never send a real print.
 
@@ -241,52 +241,21 @@ Before launching, write down the exact HEAD, operation owner, fixture, expected 
 
 ### Web UI
 
-The helper drives the Node server and the shared React UI. Give each run its own state, evidence, and data folders and two free loopback ports:
-
-```sh
-(
-  set -eu
-  : "${API_PORT:?pick a free loopback port}" "${UI_PORT:?pick a different free port}"
-  ROOT="$(mktemp -d)"
-  export PP_VERIFY_STATE_DIR="$ROOT/state" PP_VERIFY_EVIDENCE_DIR="$ROOT/evidence"
-  trap 'node scripts/verify-print-partner/control-print-partner.mjs cleanup' 0
-  node scripts/verify-print-partner/control-print-partner.mjs launch \
-    --mode npm --data-dir "$ROOT/data" --api-port "$API_PORT" --ui-port "$UI_PORT"
-  node scripts/verify-print-partner/control-print-partner.mjs doctor
-  node scripts/verify-print-partner/control-print-partner.mjs screenshot \
-    --path /builds --out "$ROOT/evidence/builds.png" --wait 1500
-)
-```
-
-Screenshot each screen the change affects, in both themes (`--theme dark`) if styling changed. The launcher waits for readiness. Its state is `$PP_VERIFY_STATE_DIR/state.json`, and the service log is `$PP_VERIFY_STATE_DIR/<project>/npm-dev.log`, where `project` comes from that state. Keep those variables unchanged through cleanup, and read only the log lines you need.
+The web UI is `web/apps/ui`, and the Rust gateway serves it. Use the [Rust gateway](#rust-gateway) recipe, with [Replacement UI on a Rust-only core](#replacement-ui-on-a-rust-only-core) for a seeded library. The Node-and-old-UI helper (`scripts/verify-print-partner`) was retired with the old UI in GRE-1115.
 
 ### Dialogs and other client-only state
 
-The helper opens a fresh browser for each command, so chaining its `click` and `screenshot` commands loses an open dialog, menu, or dropdown. Interact and capture in one Playwright program instead. Save it outside the checkout, then run it inside the launch block above, after the `doctor` line, as `ROOT="$ROOT" UI_PORT="$UI_PORT" node /path/to/capture.mjs`. It loads Playwright from `web/node_modules`, so run it from the repository root after `npm --prefix web ci`:
+A dialog, menu, or dropdown lives only in one page. Open it and capture it in the same Playwright program, and don't reload between the interaction and the capture. Save the program outside the checkout and run it as the `CAPTURE` program in the [Rust gateway](#rust-gateway) block, after its sign-in steps. It loads Playwright from `web/node_modules`, so run it from the repository root after `npm --prefix web ci`. This sketch shows only the interaction; `page` and `origin` come from the capture program below:
 
 ```js
-import { createRequire } from "node:module";
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-
-const { chromium } = createRequire(resolve("web/package.json"))("playwright-core");
-const resolver = pathToFileURL(resolve("web/apps/web/test/browser/browserExecutable.mjs")).href;
-const { browserExecutable } = await import(resolver);
-const browser = await chromium.launch({ headless: true, executablePath: browserExecutable() });
-try {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto(`http://127.0.0.1:${process.env.UI_PORT}/library`);
-  // Replace these two steps with the interaction your change needs.
-  // An empty Library has a second "Add source" button, so target the menu trigger.
-  await page.locator('button[aria-haspopup="menu"]').filter({ hasText: "Add source" }).click();
-  await page.getByRole("menu").waitFor();
-  await page.screenshot({ path: `${process.env.ROOT}/evidence/add-source-menu.png` });
-} finally {
-  await browser.close();
-}
+// Replace these two steps with the interaction your change needs.
+await page.goto(`${origin}/library`);
+await page.getByRole("button", { name: "Add source" }).first().click();
+await page.getByRole("menu").waitFor();
+await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/add-source-menu.png` });
 ```
 
-`playwright-core` does not download a browser. Both programs call `browserExecutable()` from `web/apps/web/test/browser/browserExecutable.mjs`, the resolver the browser tests use. It tries `PLAYWRIGHT_CHROMIUM_EXECUTABLE`, then a Chromium that Playwright downloaded, then the usual Chrome and Chromium install paths, and throws if it finds none. The development container sets the variable. On other machines, set it to your Chrome or Chromium binary, for example on Windows, or run `npx --prefix web playwright install chromium` first. Don't reload between the interaction and the capture.
+`playwright-core` does not download a browser. Capture programs call `browserExecutable()` from `web/scripts/browserExecutable.mjs`. It tries `PLAYWRIGHT_CHROMIUM_EXECUTABLE`, then a Chromium that Playwright downloaded, then the usual Chrome and Chromium install paths, and throws if it finds none. The development container sets the variable. On other machines, set it to your Chrome or Chromium binary, for example on Windows, or run `npx --prefix web playwright install chromium` first.
 
 ### Rust gateway
 
@@ -332,7 +301,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const { chromium } = createRequire(resolve("web/package.json"))("playwright-core");
-const resolver = pathToFileURL(resolve("web/apps/web/test/browser/browserExecutable.mjs")).href;
+const resolver = pathToFileURL(resolve("web/scripts/browserExecutable.mjs")).href;
 const { browserExecutable } = await import(resolver);
 const { bootstrap_url: bootstrapUrl } = JSON.parse(readFileSync(process.env.CREDENTIAL_FILE, "utf8"));
 rmSync(process.env.CREDENTIAL_FILE);
@@ -375,14 +344,9 @@ PP_DESKTOP_REBUILD=1 python3 scripts/verify-rust-gateway/verify.py launch \
 
 `--binary` needs the `rust/bundle-manifest.json` and web build that the binary was built against; see `build()` in `verify.py`. `--seed` refuses a directory without `SYNTHETIC-DATASET.json`, copies it into the launcher's private temporary data directory, and, when `PP_DESKTOP_REBUILD` is `1` or `true`, writes the Rust [ownership marker](../storage.md#ownership-marker-format) into that copy in the compact form. Rust-only startup refuses a non-empty directory without one. The helper's own build includes `desktop_rebuild`, so `--seed` with `PP_DESKTOP_REBUILD` set can use that build. Pass `--binary` only to start a binary you already built. A binary from `--no-default-features` lacks the feature and refuses the marked copy. The seed is never changed, and the copy is removed at shutdown.
 
-The gateway serves the old `apps/web` build, not `apps/ui`. Serve the built replacement UI with Vite's preview server, which forwards `/api`, `/ws` and `/health` to the core:
+The gateway serves the built replacement UI (`web/apps/ui/dist`, measured in `rust/bundle-manifest.json`), so build it before the binary: `npm --prefix web run build --workspace @print-partner/ui`.
 
-```sh
-npm --prefix web run build --workspace @print-partner/ui
-(cd web/apps/ui && PP_UI_CORE_URL="$PP_SERVER_URL" npx vite preview)   # http://127.0.0.1:4174
-```
-
-The Rust routes need a Rust session as well as the desktop cookie. After the bootstrap redirect, the capture program registers the single account on the disposable data with a `POST /auth/register` from `page.request`, sending `Origin` equal to `PP_SERVER_URL` and a JSON body with an email and a random password it never prints. Cookies are scoped to the host, not the port, so the same browser context then reads `http://127.0.0.1:4174/builds` with both cookies.
+The Rust routes need a Rust session as well as the desktop cookie. After the bootstrap redirect, the capture program registers the single account on the disposable data with a `POST /auth/register` from `page.request`, sending `Origin` equal to `PP_SERVER_URL` and a JSON body with an email and a random password it never prints. The same browser context then reads `/builds` on `PP_SERVER_URL` with both cookies.
 
 ### Desktop app
 

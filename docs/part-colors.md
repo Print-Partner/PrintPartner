@@ -17,4 +17,4 @@ If saving fails, the dialog keeps your selection. Retry **Save part color** or s
 
 ## Verify the behavior
 
-From `web/`, run `npm run build`, then `npm run test:browser:part-color -w @print-partner/web`. The check starts an isolated app and tests Build colors, catalog colors, custom colors, failed-save retry, reload persistence, unchanged peers, and the mobile dialog.
+The browser check for this dialog (`test:browser:part-color`) drove the old UI and was removed with it in GRE-1115.

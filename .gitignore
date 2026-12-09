@@ -4,8 +4,6 @@ __pycache__/
 *.py[cod]
 dist/
 build/
-!web/apps/web/src/components/build/
-!web/apps/web/src/components/build/**
 .DS_Store
 # Local IDE / editor metadata (never ship in releases)
 .cursor/
@@ -17,7 +15,6 @@ AGENTS.md
 !/rust/AGENTS.md
 !/web/apps/server/AGENTS.md
 !/web/apps/ui/AGENTS.md
-!/web/apps/web/AGENTS.md
 *.db
 .env
 .env.*

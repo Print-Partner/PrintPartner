@@ -19,7 +19,7 @@ class CiPathFilterTests(unittest.TestCase):
     def test_ui_and_web_inputs(self):
         for kind, paths in {
             "ui": ["web/apps/ui/src/App.tsx", "web/packages/rust-client/src/client.ts"],
-            "web": ["web/apps/web/src/App.tsx", "web/apps/server/src/app.ts",
+            "web": ["web/apps/future/src/App.tsx", "web/apps/server/src/app.ts",
                     "web/apps/ui/src/App.tsx", "web/packages/rust-client/src/client.ts",
                     "slicer-sidecar/main.py", "Dockerfile", ".dockerignore", "Caddyfile",
                     "docker-compose.hosted.yml", "pp-compose.yml", "rust/Cargo.lock",
@@ -28,8 +28,8 @@ class CiPathFilterTests(unittest.TestCase):
                     "ATTRIBUTION.md", "THIRD_PARTY_NOTICES.md",
                     "README.md", "docs/README.md", "docs/INSTALL.md", "docs/index.html",
                     "docs/scripts/capture-screenshots.mjs", "docs/scripts/nested/README.md",
-                    "docs/design-system.md", "docs/product/ui-tokens.md",
-                    "web/apps/ui/src/content.md", "web/apps/web/src/content.md",
+                    "docs/product/ui-tokens.md",
+                    "web/apps/ui/src/content.md", "web/apps/future/src/content.md",
                     "web/apps/future/src/nested/content.md",
                     "docs/records/navigation/count.py", "root-helper.py",
                     "web/apps/server/src/test-fixtures/kit-workspace/assistant-domain/sources/Example-Probe/workflow.md",
@@ -70,7 +70,7 @@ class CiPathFilterTests(unittest.TestCase):
 
     def test_web_test_inputs_do_not_select_ui(self):
         for path in ("README.md", "docs/README.md", "docs/INSTALL.md", "docs/index.html",
-                     "docs/scripts/capture-screenshots.mjs", "docs/design-system.md",
+                     "docs/scripts/capture-screenshots.mjs",
                      "docs/product/ui-tokens.md", "docs/records/navigation/count.py"):
             self.assertFalse(ci_filter.relevant(path, "ui"), path)
 
@@ -85,8 +85,8 @@ class CiPathFilterTests(unittest.TestCase):
     def test_rust_image_and_governance_script_filters(self):
         for path in ("Dockerfile.rust", ".dockerignore", "rust/crates/pp-server/src/main.rs",
                      "web/apps/ui/src/App.tsx", "web/packages/rust-client/src/client.ts",
-                     "web/apps/web/src/App.tsx", "web/apps/web/vite.config.ts",
-                     "web/apps/web/package.json", "web/apps/server/src/app.ts",
+                     "web/apps/future/src/App.tsx", "web/apps/future/vite.config.ts",
+                     "web/apps/future/package.json", "web/apps/server/src/app.ts",
                      "web/apps/server/src/config.ts", "web/apps/server/package.json",
                      "web/apps/server/tsconfig.build.json", "web/DEPLOY.md",
                      "fixtures/parity/jobs-model/jobs-model.json",
@@ -163,8 +163,8 @@ class CiPathFilterTests(unittest.TestCase):
                     ([".github/workflows/web-ci.yml"], "false"),
                     (["docs/x.md", "README.md", "scripts/agent-guard.py",
                       ".github/workflows/actionlint.yml"], "false"),
-                    (["web/apps/web/src/App.tsx"], "true"),
-                    (["web/apps/web/vite.config.ts"], "true"),
+                    (["web/apps/future/src/App.tsx"], "true"),
+                    (["web/apps/future/vite.config.ts"], "true"),
                     (["web/apps/server/src/app.ts"], "true"),
                     (["web/apps/server/src/config.ts"], "true"),
                     (["new-top-level/file.txt"], "true"),
@@ -185,7 +185,7 @@ class CiPathFilterTests(unittest.TestCase):
     def test_rust_inputs(self):
         for path in ["rust/Cargo.lock", "rust/crates/pp-storage/src/lib.rs",
                      "rust-toolchain.toml", "web/package.json", "web/package-lock.json",
-                     "web/apps/web/src/App.tsx", "web/packages/contracts/src/a.ts",
+                     "web/apps/future/src/App.tsx", "web/packages/contracts/src/a.ts",
                      ".github/workflows/rust-cross-os.yml", "scripts/ci-path-filter.py",
                      "scripts/ci-affected-nextest-filter.py",
                      "scripts/test_ci_affected_nextest_filter.py",
@@ -201,7 +201,7 @@ class CiPathFilterTests(unittest.TestCase):
                      "web/apps/server/src/data/legal/ATTRIBUTION.md", "fixtures/parity/README.md"]:
             with self.subTest(path=path):
                 self.assertTrue(ci_filter.relevant(path, "rust"))
-        for path in ["docs/ci.md", "README.md", "rust/crates/pp-api/README.md", "web/apps/web/README.md",
+        for path in ["docs/ci.md", "README.md", "rust/crates/pp-api/README.md", "web/apps/future/README.md",
                      "web/packages/contracts/README.md", "web/scripts/tool.mjs",
                      "web/package-data/file.json", ".github/workflows/web-ci.yml"]:
             with self.subTest(path=path):
@@ -212,7 +212,7 @@ class CiPathFilterTests(unittest.TestCase):
                 # Round 1: the three inputs the first selector missed.
                 "web/package-lock.json", "web/apps/server/package.json",
                 # Round 2: nested Markdown, workspace, cargo, toolchain, npm and git files.
-                "web/apps/web/AGENTS.md", "web/packages/contracts/README.md", "web/apps/web/public/new.md",
+                "web/apps/future/AGENTS.md", "web/packages/contracts/README.md", "web/apps/future/public/new.md",
                 "rust/crates/pp-desktop/Cargo.toml", "web/.npmrc", "rust/.cargo/config.toml",
                 "rust/rust-toolchain", "fixtures/parity/yaml-flow-properties/node.json",
                 # Round 3: the skipped workspaces, now covered whole.
@@ -273,7 +273,7 @@ class CiPathFilterTests(unittest.TestCase):
                     (["npm-shrinkwrap.json"], "true"),
                     ([".nvmrc"], "true"),
                     (["new-top-level/file.txt"], "true"),
-                    (["web/apps/web/AGENTS.md"], "true"),
+                    (["web/apps/future/AGENTS.md"], "true"),
                     (["LICENSE-SUMMARY.md"], "true"),
                     ([".github/workflows/rust-cross-os.yml"], "true")):
                 with self.subTest(paths=paths):
@@ -307,7 +307,7 @@ class CiPathFilterTests(unittest.TestCase):
                 ".github/actions/linux-gui-deps/action.yml", ".github/workflows/desktop-linux.yml",
                 ".github/workflows/desktop-native-macos.yml", "scripts/ci-path-filter.py"):
             self.assertTrue(ci_filter.relevant(path, "desktop-linux"), path)
-        for path in ("docs/development/ci.md", "web/apps/web/src/App.tsx",
+        for path in ("docs/development/ci.md", "web/apps/future/src/App.tsx",
                      ".github/workflows/web-ci.yml"):
             self.assertFalse(ci_filter.relevant(path, "desktop-linux"), path)
         self.assertFalse(ci_filter.select("merge_group", "", "", "desktop-linux"))
@@ -330,7 +330,7 @@ class CiPathFilterTests(unittest.TestCase):
                 ".github/workflows/desktop-windows.yml", ".github/workflows/desktop-linux.yml",
                 "scripts/ci-path-filter.py"):
             self.assertTrue(ci_filter.relevant(path, "desktop-windows"), path)
-        for path in ("docs/development/ci.md", "web/apps/web/src/App.tsx",
+        for path in ("docs/development/ci.md", "web/apps/future/src/App.tsx",
                      ".github/workflows/web-ci.yml", ".github/workflows/rust-cross-os.yml",
                      # Linux-only: the GUI packages and the nextest profile.
                      ".github/actions/linux-gui-deps/action.yml", "rust/.config/nextest.toml"):

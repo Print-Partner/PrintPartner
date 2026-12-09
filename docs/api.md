@@ -54,7 +54,7 @@ Print Partner contains three route families:
 | `/api/v1` | Integration API, MCP, job discovery, and legacy Plan summary shapes |
 | `/api/v2` | Current typed Plan summary contract |
 
-Some operations are available both unprefixed and under `/api/v1` because the browser application predates the versioned API. Use the typed endpoint definitions in `web/apps/web/src/api/endpoints` when adding browser calls. External integrations should prefer `/api/v1` or `/api/v2` and consult OpenAPI.
+Some operations are available both unprefixed and under `/api/v1` because the old browser application predated the versioned API. The UI in `web/apps/ui` calls the Rust API through the generated client in `web/packages/rust-client`. External integrations should prefer `/api/v1` or `/api/v2` and consult OpenAPI.
 
 ## Main resources
 

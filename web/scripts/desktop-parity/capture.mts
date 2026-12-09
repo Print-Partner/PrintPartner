@@ -12,7 +12,7 @@ import { AppRepository } from "../../apps/server/src/db/repository.js";
 import { registerPlanDraftRoutes } from "../../apps/server/src/routes/plan-drafts.js";
 import { registerPlanRoutes } from "../../apps/server/src/routes/plans.js";
 import { acceptPlanForTest } from "../../apps/server/src/test/accept-plan.js";
-import { parsePlanReview } from "../../apps/web/src/api/planReview.js";
+import { parsePlanReview } from "./planReview.js";
 import { canonical, digest, json, normalize, object, policy, type Json } from "./model.mjs";
 import { schemaCases } from "./schemas.mjs";
 

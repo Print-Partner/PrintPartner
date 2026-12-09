@@ -71,7 +71,7 @@ class DevcontainerTests(unittest.TestCase):
         self.assertNotIn("build-desktop-manifest.py", smoke)
         self.assertIn("-p pp-domain --lib", smoke)
         self.assertIn("--features desktop_rebuild", smoke)
-        self.assertIn("vitest run src/lib/supportLinks.test.ts", smoke)
+        self.assertIn("-w @print-partner/ui -- vitest run test/boundary.test.ts", smoke)
         self.assertNotIn("--passWithNoTests", smoke)
         self.assertIn("vitest run src/services/gcode-object-parser.test.ts", smoke)
         self.assertIn("-m unittest test_sidecar.py test_shutdown.py", smoke)

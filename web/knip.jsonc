@@ -48,19 +48,6 @@
         "*.ts"
       ]
     },
-    "apps/web": {
-      "entry": [
-        "src/**/*.test.{ts,tsx}",
-        "test/**/*.{mjs,ts,tsx}"
-      ],
-      "project": [
-        "src/**/*.{ts,tsx}",
-        "test/**"
-      ],
-      "ignore": [
-        "src/components/ui/**"
-      ]
-    },
     "packages/contracts": {
       "entry": [
         "src/**/*.test.ts"

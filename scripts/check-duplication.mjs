@@ -15,11 +15,14 @@ const BASELINE_PATH = join(SCRIPT_DIR, "duplication-baseline.json");
 // pp-desktop and the libraries they share.
 export const AREAS = {
   "web/apps/server": "web/apps/server",
-  "web/apps/web": "web/apps/web",
   "web/packages": "web/packages",
   rust: "rust/crates",
   "slicer-sidecar": "slicer-sidecar",
 };
+
+// Areas deleted from the tree (the old UI, GRE-1115). A base ref's baseline may
+// still list them; their counts are ignored.
+const RETIRED_AREAS = new Set(["web/apps/web"]);
 
 // Generated and recorded files repeat by design; their generators are the source of truth.
 const IGNORED = [
@@ -154,14 +157,14 @@ export function parseBaseline(text) {
   const legacy = parsed !== null && typeof parsed === "object" && !("counts" in parsed);
   const { method = null, counts } = legacy ? { counts: parsed } : (parsed ?? {});
   if (!legacy && (typeof method !== "string" || method === "")) throw new Error("baseline method must be a nonempty string");
-  const keys = Object.keys(counts ?? {}).sort();
+  const keys = Object.keys(counts ?? {}).filter((area) => !RETIRED_AREAS.has(area)).sort();
   if (JSON.stringify(keys) !== JSON.stringify(Object.keys(AREAS).sort())) {
     throw new Error(`baseline must list exactly these areas: ${Object.keys(AREAS).join(", ")}`);
   }
   for (const [area, count] of Object.entries(counts)) {
     if (!Number.isInteger(count) || count < 0) throw new Error(`baseline for ${area} must be a nonnegative integer`);
   }
-  return { method, counts };
+  return { method, counts: Object.fromEntries(Object.entries(counts).filter(([area]) => !RETIRED_AREAS.has(area))) };
 }
 
 export function compare(current, baseline) {

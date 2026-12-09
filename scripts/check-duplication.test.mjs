@@ -34,6 +34,12 @@ test("baseline must list every area with a nonnegative integer", () => {
   }
 });
 
+test("a base baseline may still list the retired old UI area, which is dropped", () => {
+  const withOldUi = baseline({ ...zero(), "web/apps/web": 32984 });
+  assert.deepEqual(parseBaseline(JSON.stringify(withOldUi)), baseline(zero()));
+  assert.throws(() => parseBaseline(JSON.stringify(baseline({ ...zero(), "web/apps/old": 0 }))));
+});
+
 test("formatter config fingerprint ignores checkout line-ending changes", () => {
   assert.equal(hashPrettierInputs("config\nvalue\n", "ignored\npath\n"), hashPrettierInputs("config\r\nvalue\r\n", "ignored\r\npath\r\n"));
 });
@@ -146,12 +152,12 @@ test("real jscpd finds a copied block and ignores fixtures", (t) => {
   assert.equal(scan(root)["web/packages"].duplicatedTokens, found.duplicatedTokens, "line wrapping must not change the baseline");
   assert.equal(scan(root).rust.duplicatedTokens, 0);
   // UI tests live outside src/ and are often plain JavaScript.
-  const before = scan(root)["web/apps/web"].duplicatedTokens;
-  mkdirSync(join(root, "web/apps/web/test"), { recursive: true });
+  const before = scan(root)["web/apps/server"].duplicatedTokens;
+  mkdirSync(join(root, "web/apps/server/test"), { recursive: true });
   const js = (name) => fn(name).replace(/: number\[\]/g, "");
-  writeFileSync(join(root, "web/apps/web/test/a.browser.mjs"), js("first"));
-  writeFileSync(join(root, "web/apps/web/test/b.browser.mjs"), js("second"));
-  assert.ok(scan(root)["web/apps/web"].duplicatedTokens >= before + 50, "copied UI test JavaScript must count");
+  writeFileSync(join(root, "web/apps/server/test/a.browser.mjs"), js("first"));
+  writeFileSync(join(root, "web/apps/server/test/b.browser.mjs"), js("second"));
+  assert.ok(scan(root)["web/apps/server"].duplicatedTokens >= before + 50, "copied UI test JavaScript must count");
 });
 
 test("formatting a copied block with Prettier does not change the count", (t) => {

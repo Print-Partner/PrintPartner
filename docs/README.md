@@ -19,7 +19,7 @@ When two pages disagree, the authority below wins. Goals and decisions in flight
 | One crate's or package's interface, effects, flags and tests | Its README, linked from [Architecture](architecture.md#crates-and-allowed-edges) |
 | `desktop_rebuild` feature and `PP_DESKTOP_REBUILD` switch | [Desktop rebuild flag and slice plan](desktop-rebuild.md) |
 | Data directory, single-writer lock, migrations | [Storage](storage.md) |
-| Visual tokens and components | [UI and UX target](product/ui-ux-target.md) and [Replacement UI tokens](product/ui-tokens.md) for the replacement UI; [Design system](design-system.md) for the existing UI |
+| Visual tokens and components | [UI and UX target](product/ui-ux-target.md) and [Replacement UI tokens](product/ui-tokens.md) for the replacement UI |
 | Manifest format | [Manifest format](../manifests/README.md) |
 | Agent and contributor rules | [AGENTS.md](../AGENTS.md), [Agent and contributor workflow](development/agent-workflow.md) |
 | Merge bar and review policy | [Definition of done](development/definition-of-done.md) |
@@ -114,7 +114,6 @@ will autosave into a draft and require an explicit Accept.
 - [Printer send queue storage](send-queue.md)
 - [Accepted Plate 3MF validation](3MF_EXPORT_VALIDATION.md)
 - [Replacement UI tokens](product/ui-tokens.md): tokens, themes and the contrast gate for the replacement UI
-- [Design system](design-system.md): tokens and components for the existing UI
 - [API-key HTTP parity](parity/auth-key.md) and [password-reset request parity](parity/auth-reset.md)
 - [Plan publication client parity cases](parity/plan-publication-clients.md)
 - [TypeScript outbound calls and offline behavior](parity/outbound-calls.md)

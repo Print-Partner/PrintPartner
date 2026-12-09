@@ -246,9 +246,9 @@ Two limits remain:
   carries no header version. Whatever routes Save to Rust must add a
   client-observed version first.
 - **Old web client.** `applyPlanDraft` in the old UI
-  (`web/apps/web/src/api/endpoints/planDrafts.ts`) sends no
-  `expected_header_version`, so its Accept of a draft that has a header row
-  answers `draft_changed`. The replacement UI's Plan tab creates header rows
+  (`web/apps/web/src/api/endpoints/planDrafts.ts`, deleted in GRE-1115) sent no
+  `expected_header_version`, so its Accept of a draft that had a header row
+  answered `draft_changed`. The replacement UI's Plan tab creates header rows
   and accepts them through the gate ([The Plan tab](#the-plan-tab-gre-1120)).
 
 ## Order authority (GRE-1095)

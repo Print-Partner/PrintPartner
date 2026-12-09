@@ -3,8 +3,9 @@ the UI that runtime serves drives it, and appends raw samples (milliseconds)
 to `out[name]`. An operation a runtime has no route for records nothing for
 that runtime; the report marks it "not available".
 
-Node runtime: the old web app (web/apps/web). Rust-only runtime: the
-replacement UI's generated client routes (pp-api client_contract.rs).
+Node runtime: the old web app's routes (that UI was removed in GRE-1115).
+Rust-only runtime: the replacement UI's generated client routes (pp-api
+client_contract.rs).
 Where both serve the same path, the request is the same on both."""
 
 import json

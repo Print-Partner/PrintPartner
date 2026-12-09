@@ -16,7 +16,7 @@ import { getDb, SqliteDatabase } from "../../apps/server/src/db/client.js";
 import { AppRepository } from "../../apps/server/src/db/repository.js";
 import { registerPlanDraftRoutes } from "../../apps/server/src/routes/plan-drafts.js";
 import { registerPlanRoutes } from "../../apps/server/src/routes/plans.js";
-import { parsePlanReview, type PlanReview } from "../../apps/web/src/api/planReview.js";
+import { parsePlanReview, type PlanReview } from "./planReview.js";
 import { digest, json, normalize, object, policy, type Json } from "./model.mjs";
 
 export async function replayGre487(): Promise<Json> {

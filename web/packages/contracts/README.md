@@ -6,7 +6,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 ## Purpose
 
-- Owns the request, response and settings shapes that `web/apps/web` and `web/apps/server` both import, plus small pure helpers over them.
+- Owns the request, response and settings shapes that `web/apps/server` imports, plus small pure helpers over them.
 - `@print-partner/domain` imports it for shared types.
 - It is the hand-maintained contracts mirror that [Architecture](../../../docs/architecture.md#http-and-generated-typescript-contracts) plans to retire. Types for Rust routes are generated into `@print-partner/rust-client`, which the replacement UI imports instead. Nothing in `web/apps` imports `rust-client` yet.
 

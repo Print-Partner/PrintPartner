@@ -22,7 +22,7 @@ pub fn manifest_path() -> PathBuf {
 pub fn launch_from_manifest(data: PathBuf, manifest: &Path) -> DesktopLaunch {
     let inventory: serde_json::Value =
         serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
-    let (web, release) = if inventory["dependencies"]["web_path"] == "." {
+    let (web, release) = if inventory["web_path"] == "." {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../..")
             .canonicalize()

@@ -126,10 +126,9 @@ STEPS = [
          ("rust-deps-weekly.yml#Check unused Rust dependencies",),
          requires=(("python3", None), ("cargo", None), ("cargo-machete", MACHETE_VERSION))),
     Step("web-assets", "desktop web assets and rust/bundle-manifest.json",
-         ("node_path=$(node -p process.execPath)",
-          "npm --prefix web ci",
+         ("npm --prefix web ci",
           "npm --prefix web run build",
-          '"$MANIFEST_PYTHON" rust/scripts/build-desktop-manifest.py --web web --node "$node_path" '
+          '"$MANIFEST_PYTHON" rust/scripts/build-desktop-manifest.py --web web '
           '--output rust/bundle-manifest.json --commit "$GITHUB_SHA"'),
          (CROSS_OS + "Build desktop assets and generate measured manifest",),
          requires=(("node", "v24.21.0"), ("npm", None), ("python3", None)),
@@ -392,9 +391,6 @@ def run_bash(step_id, script, cwd, env):
 
 def base_env(env):
     env = dict(os.environ if env is None else env)
-    node = shutil.which("node", path=env.get("PATH", ""))
-    if node:
-        env.setdefault("PP_TEST_NODE", os.path.realpath(node))
     if "GITHUB_SHA" not in env:
         sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
         env["GITHUB_SHA"] = sha.stdout.strip()

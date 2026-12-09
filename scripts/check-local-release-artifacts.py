@@ -19,7 +19,7 @@ def fresh(root, env, run=subprocess.run):
             measured = Path(scratch) / "manifest.json"
             result = run(
                 [sys.executable, str(root / "rust/scripts/build-desktop-manifest.py"),
-                 "--web", str(root / "web"), "--node", env["PP_TEST_NODE"],
+                 "--web", str(root / "web"),
                  "--output", str(measured), "--commit", env["GITHUB_SHA"]],
                 cwd=root, env=env, capture_output=True, text=True,
             )
@@ -40,9 +40,8 @@ def main():
     if fresh(ROOT, os.environ):
         print("Release artifacts match rust/bundle-manifest.json")
         return 0
-    print(f"Missing or mismatched rust/bundle-manifest.json, web assets, or runtime Node; nextest was not started. "
-          f"Rebuild with Node 24.21.0: {REBUILD}. "
-          "Ensure PP_TEST_NODE matches the Node used by web-assets.", file=sys.stderr)
+    print(f"Missing or mismatched rust/bundle-manifest.json or web assets; nextest was not started. "
+          f"Rebuild with Node 24.21.0: {REBUILD}.", file=sys.stderr)
     return 1
 
 

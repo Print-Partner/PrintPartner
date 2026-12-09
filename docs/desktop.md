@@ -49,16 +49,16 @@ npm --prefix web ci
 $env:VITE_PRINT_PARTNER_DESKTOP = '1'; npm --prefix web run build; Remove-Item Env:VITE_PRINT_PARTNER_DESKTOP
 npm --prefix web run build --workspace '@print-partner/ui'
 $stage = Join-Path $env:TEMP 'pp-stage\runtime'
-python rust/scripts/stage-desktop.py --web web --node (Get-Command node).Source --output $stage --commit (git rev-parse HEAD)
+python rust/scripts/stage-desktop.py --web web --output $stage --commit (git rev-parse HEAD)
 $env:PP_DESKTOP_RELEASE_MANIFEST = Join-Path $stage 'bundle-manifest.json'
 cargo build --manifest-path rust/Cargo.toml --locked -p pp-desktop --features desktop_rebuild
 $env:PP_DESKTOP_REBUILD = '1'
 rust\target\debug\pp-desktop.exe --dev-stage $stage --data (Join-Path $HOME 'pp-own-install')
 ```
 
-`stage-desktop.py` takes the official Windows `node.exe` (a PE executable) only on a Windows host and stages it as `bin\node.exe`. npm's workspace links on Windows are junctions; the stage recreates each as a relative directory symlink, or as a junction when Windows refuses symlinks without Developer Mode.
+The stage holds only static files and `release.json`, with no Node runtime or `node_modules`, so it has no links to recreate on Windows. Node 24.21.0 only builds the web assets.
 
-CI builds the Windows binary (`desktop (windows)`). `rust (windows tests)` runs the own install's launcher start and the Share on network tests on Windows (GRE-1680 rows). It then stages with the runner's Node 24.21.0, builds `pp-desktop` against that stage, and runs `rust/scripts/own-install-launch.py`. That script launches the own install twice on a new data directory with `--test-exit-seconds`. Each launch must hide the window to the tray, show it again, and exit 0 with a clean shutdown proof. The second launch must find the first launch's ownership marker, and no `share-on-network.json` may be written. Creating the owner account and reaching Today need a person, since there is no Windows packaged smoke yet, so that step is still a manual check on a real Windows computer.
+CI builds the Windows binary (`desktop (windows)`). `rust (windows tests)` runs the own install's launcher start and the Share on network tests on Windows (GRE-1680 rows). It then stages the desktop, builds `pp-desktop` against that stage, and runs `rust/scripts/own-install-launch.py`. That script launches the own install twice on a new data directory with `--test-exit-seconds`. Each launch must hide the window to the tray, show it again, and exit 0 with a clean shutdown proof. The second launch must find the first launch's ownership marker, and no `share-on-network.json` may be written. Creating the owner account and reaching Today need a person, since there is no Windows packaged smoke yet, so that step is still a manual check on a real Windows computer.
 
 A double-click launch has no `PP_DESKTOP_REBUILD` and does not start. Turning the switch on for the desktop app is a separate decision ([Desktop rebuild flag](desktop-rebuild.md)); signing and installers are out of scope for GRE-1678 and GRE-1680. If an unsigned Windows build will not launch, that is a signing decision (GRE-1108), not a workaround to choose here.
 
@@ -78,11 +78,11 @@ CI runs Linux WebKitGTK checks under `xvfb-run` with software rendering (`libgl1
 
 ```sh
 npm --prefix web run build --workspace @print-partner/ui   # optional: the stage then ships the replacement UI
-python3 rust/scripts/stage-desktop.py --web web --node /path/to/node-v24.21.0 --output /tmp/pp-stage --commit "$(git rev-parse HEAD)"
+python3 rust/scripts/stage-desktop.py --web web --output /tmp/pp-stage --commit "$(git rev-parse HEAD)"
 PP_DESKTOP_STAGE=/tmp/pp-stage rust/scripts/desktop-deb.sh   # add --features desktop_rebuild for the rebuild build
 ```
 
-`PP_TAURI` names the Tauri CLI command and defaults to `cargo tauri`; use tauri-cli 2.12.1. The package lands in `${CARGO_TARGET_DIR:-rust/target}/release/bundle/deb`; the helper refuses `--target`, `--debug` and `--profile`, which would move it. The helper runs `tauri build --bundles deb`, then `assemble-linux-deb.py`. Tauri's deb bundler skips symlinks in `bundle.resources`, so the raw package lacks the four workspace links the bundle manifest lists (`web/node_modules/@print-partner/{contracts,domain,server,web}`), and the installed app then fails resource verification with `desktop_startup_failed: core_startup`. The assembler unpacks the `.deb`, refuses it unless its `desktop-runtime` tree equals the stage except for exactly those links (the top-level entries come from the stage's `bundle-config.json` mapping; files are compared by SHA-256 and mode, directories by mode, links by target; stage modes are first normalized the way Tauri's bundler writes them: directories 0755, files 0755 when owner-executable, else 0644), adds them with 0755 parent directories, rebuilds the `.deb` in place with root ownership, and checks the rebuilt tree equals the stage. The package installs `usr/bin/pp-desktop` and the runtime under `usr/lib/Print Partner/desktop-runtime`. Its tests run with `python3 rust/scripts/assemble-linux-deb.py --self-test`.
+`PP_TAURI` names the Tauri CLI command and defaults to `cargo tauri`; use tauri-cli 2.12.1. The package lands in `${CARGO_TARGET_DIR:-rust/target}/release/bundle/deb`; the helper refuses `--target`, `--debug` and `--profile`, which would move it. The helper runs `tauri build --bundles deb`, then `assemble-linux-deb.py`. The stage has no symlinks, which Tauri's deb bundler would skip, so the package needs no repair. The checker unpacks the `.deb` and refuses it unless its `desktop-runtime` tree equals the stage (the top-level entries come from the stage's `bundle-config.json` mapping; files are compared by SHA-256 and mode, directories by mode; stage modes are first normalized the way Tauri's bundler writes them: directories 0755, files 0755 when owner-executable, else 0644). It also refuses a stage that holds a link. It does not change the `.deb`. The package installs `usr/bin/pp-desktop` and the runtime under `usr/lib/Print Partner/desktop-runtime`. Its tests run with `python3 rust/scripts/assemble-linux-deb.py --self-test`.
 
 ## Connected app
 

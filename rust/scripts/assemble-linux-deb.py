@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
-"""Put the measured runtime's symlinks back into the Linux .deb.
+"""Check that the Linux .deb ships exactly the staged desktop runtime.
 
 tauri build --bundles deb (tauri-cli 2.12.1) copies bundle.resources but skips
-symlinks. The stage that stage-desktop.py writes has the workspace links the
-bundle manifest lists under dependencies.links, and the installed app refuses
-to start without them because resource verification finds a different file
-inventory. This helper unpacks the .deb, checks that its desktop-runtime tree
-is the stage's tree minus exactly those links, adds them, rebuilds the .deb in
-place and checks the rebuilt tree is identical to the stage.
+symlinks. The stage that stage-desktop.py writes holds only static files and
+release.json, with no Node runtime or node_modules links, so the .deb needs no
+repair. This helper unpacks the .deb and refuses it unless its desktop-runtime
+tree equals the stage's, file by file, with the modes Tauri writes. A link in
+the stage is refused too, since the .deb would drop it.
 """
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -64,27 +62,17 @@ def inventory(root, names, mode=lambda path: path.stat().st_mode & 0o7777):
     return entries
 
 
-def dropped_links(stage, packaged, links):
-    """Return the manifest links the package lacks; refuse any other difference."""
-    missing = set(stage) - set(packaged)
-    for name, target in links.items():
-        if stage.get(name) != ("link", target):
-            raise SystemExit(f"stage link {name} differs from the bundle manifest")
-    explained = {name for name in missing if name in links}
-    for name in missing - explained:
-        inside = [other for other in stage if other.startswith(name + "/")]
-        if stage[name][0] == "dir" and inside and all(other in explained or (
-                other in missing and stage[other][0] == "dir") for other in inside):
-            explained.add(name)
+def differences(stage, packaged):
+    """Refuse a packaged runtime that differs from the stage, or a stage holding a link."""
     problems = {
+        "links": sorted(name for name, entry in stage.items() if entry[0] == "link"),
         "extra": sorted(set(packaged) - set(stage)),
         "changed": sorted(name for name in set(stage) & set(packaged) if stage[name] != packaged[name]),
-        "missing": sorted(missing - explained),
+        "missing": sorted(set(stage) - set(packaged)),
     }
     if any(problems.values()):
         raise SystemExit(json.dumps({"error": "the .deb runtime differs from the stage",
                                      **{key: value[:20] for key, value in problems.items()}}))
-    return sorted(name for name in missing if name in links)
 
 
 def runtime_of(root):
@@ -95,33 +83,14 @@ def runtime_of(root):
 
 
 def assemble(stage, deb):
-    links = json.loads((stage / "bundle-manifest.json").read_text())["dependencies"]["links"]
     names = runtime_entries(stage)
     expected = inventory(stage, names, bundled_mode)
-    with tempfile.TemporaryDirectory(prefix=".deb-assembly-", dir=deb.parent) as temporary:
+    with tempfile.TemporaryDirectory(prefix=".deb-check-", dir=deb.parent) as temporary:
         work = Path(temporary) / "package"
-        subprocess.run(["dpkg-deb", "-R", str(deb), str(work)], check=True)
-        runtime = runtime_of(work)
-        added = dropped_links(expected, inventory(runtime, names), links)
-        for name in added:
-            for parent in reversed(Path(name).parents[:-1]):
-                directory = runtime / parent
-                if not directory.exists():
-                    directory.mkdir()
-                    directory.chmod(0o755)
-            (runtime / name).symlink_to(links[name])
-        if inventory(runtime, names) != expected:
-            raise SystemExit("the assembled runtime differs from the stage")
-        rebuilt = Path(temporary) / deb.name
-        subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(work), str(rebuilt)],
-                       check=True, stdout=subprocess.DEVNULL)
-        check = Path(temporary) / "check"
-        subprocess.run(["dpkg-deb", "-x", str(rebuilt), str(check)], check=True)
-        if inventory(runtime_of(check), names) != expected:
-            raise SystemExit("the rebuilt .deb runtime differs from the stage")
-        shutil.move(rebuilt, deb)
+        subprocess.run(["dpkg-deb", "-x", str(deb), str(work)], check=True)
+        differences(expected, inventory(runtime_of(work), names))
     return {"deb": str(deb), "sha256": hashlib.sha256(deb.read_bytes()).hexdigest(),
-            "runtime_entries": len(expected), "restored_links": added}
+            "runtime_entries": len(expected)}
 
 
 def main(argv):
@@ -134,7 +103,7 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--stage", type=Path, required=True, help="stage-desktop.py output")
-    parser.add_argument("--deb", type=Path, required=True, help="the .deb tauri built, rebuilt in place")
+    parser.add_argument("--deb", type=Path, required=True, help="the .deb tauri built")
     args = parser.parse_args(argv)
     print(json.dumps(assemble(args.stage.resolve(strict=True), args.deb.resolve(strict=True)), sort_keys=True))
     return 0

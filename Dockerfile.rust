@@ -27,7 +27,7 @@ ENV VITE_PRINT_PARTNER_DESKTOP=1
 # and measures canonical manifests/ into web/dist/manifests as community_manifests.
 # pp-server serves the replacement UI only when the copy below matches that inventory.
 RUN npm --prefix web run build && \
-    python3 rust/scripts/build-desktop-manifest.py --web web --node "$(node -p process.execPath)" \
+    python3 rust/scripts/build-desktop-manifest.py --web web \
       --output /out/bundle-manifest.json --commit "$PP_COMMIT" && \
     { test -f web/apps/ui/dist/index.html || { echo "replacement UI build missing: web/apps/ui/dist" >&2; exit 1; }; } && \
     { test -f web/dist/manifests/registry-index.yaml || { echo "community manifests build missing: web/dist/manifests" >&2; exit 1; }; } && \

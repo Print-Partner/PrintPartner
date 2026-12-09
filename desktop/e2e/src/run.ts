@@ -69,9 +69,8 @@ async function main(): Promise<number> {
   const output = process.env.GRE492_OUTPUT;
   const binary = process.env.GRE492_APP_BINARY;
   const stage = process.env.GRE492_STAGE;
-  const stagedNode = process.env.GRE492_STAGED_NODE;
-  if (!output || !binary || !stage || !stagedNode) {
-    throw new Error("GRE492_OUTPUT, GRE492_APP_BINARY, GRE492_STAGE, and GRE492_STAGED_NODE are required");
+  if (!output || !binary || !stage) {
+    throw new Error("GRE492_OUTPUT, GRE492_APP_BINARY, and GRE492_STAGE are required");
   }
   if (process.env.DISPLAY === ":99") {
     throw new Error("DISPLAY=:99 is the shared fleet display");
@@ -177,7 +176,6 @@ async function main(): Promise<number> {
       homeStoreUnchanged: homeBefore === homeAfter,
       binarySha256: existsSync(binary) ? sha256File(binary) : null,
       stageReleaseSha256: sha256File(join(stage, "release.json")),
-      stagedNodeSha256: sha256File(stagedNode),
     };
     writeFileSync(join(output, "run.json"), `${JSON.stringify(summary, null, 2)}\n`);
     if (homeBefore !== homeAfter) {

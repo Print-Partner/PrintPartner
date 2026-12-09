@@ -52,7 +52,7 @@ jobs:
         run: |
           npm --prefix web ci
           npm --prefix web run build
-          python3 rust/scripts/stage-desktop.py --web web --node "$(command -v node)" \
+          python3 rust/scripts/stage-desktop.py --web web \
             --output "$RUNNER_TEMP/webkit-stage" --commit "$GITHUB_SHA"
       - name: Build pp-desktop
         env:

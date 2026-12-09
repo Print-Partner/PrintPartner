@@ -28,7 +28,7 @@ Use Rust 1.99.0 and Node 24.21.0. From the repository root:
 ```sh
 npm --prefix web ci
 VITE_PRINT_PARTNER_DESKTOP=1 npm --prefix web run build
-python3 rust/scripts/build-desktop-manifest.py --web web --node /usr/bin/node --output rust/bundle-manifest.json --commit "$(git rev-parse HEAD)"
+python3 rust/scripts/build-desktop-manifest.py --web web --output rust/bundle-manifest.json --commit "$(git rev-parse HEAD)"
 cargo build --manifest-path rust/Cargo.toml --locked -p pp-server
 cargo test --manifest-path rust/Cargo.toml --locked -p pp-core --test runtime_m0 -- --nocapture
 python3 rust/scripts/check-boundaries.py --self-test
@@ -37,7 +37,7 @@ cargo fmt --manifest-path rust/Cargo.toml --all --check
 cargo clippy --manifest-path rust/Cargo.toml --locked --workspace --all-targets -- -D warnings
 ```
 
-The Python proofs expect `/usr/bin/node` and the built server binary. They create fresh temporary directories and retain redacted receipts and databases for inspection. The local STL fixture is copied from the accepted Plate export baseline fixture. They never configure a printer or import production data. `runtime_m0` includes real Node children, actual 61-second bootstrap expiry, persisted-origin reuse, failed bind, wrong release, copied-artifact tampering, cleanup failure, Drop after caller runtime teardown and the crash guard. It needs the built Node server and React assets first.
+`runtime_m0` covers actual 61-second bootstrap expiry, persisted-origin reuse, failed bind, wrong release, copied-artifact tampering, cleanup failure, Drop after caller runtime teardown and the crash guard. It needs the built React assets and `rust/bundle-manifest.json` first. It starts no Node, configures no printer and imports no production data.
 
 ## Run pp-api health parity tests
 

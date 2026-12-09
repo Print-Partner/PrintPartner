@@ -138,7 +138,7 @@ jobs:
           npm --prefix web run build
           # The stage ships the replacement UI when it is built; own-install needs it.
           npm --prefix web run build --workspace @print-partner/ui
-          python3 rust/scripts/stage-desktop.py --web web --node "$(command -v node)" \
+          python3 rust/scripts/stage-desktop.py --web web \
             --output "$RUNNER_TEMP/desktop-stage" --commit "$GITHUB_SHA"
       - name: Build the .deb with rust/scripts/desktop-deb.sh
         env:
@@ -271,7 +271,7 @@ jobs:
           npm --prefix web run build
           # The stage ships the replacement UI when it is built; own-install needs it.
           npm --prefix web run build --workspace @print-partner/ui
-          python3 rust/scripts/stage-desktop.py --web web --node "$(command -v node)" \
+          python3 rust/scripts/stage-desktop.py --web web \
             --output "$RUNNER_TEMP/desktop-stage" --commit "$GITHUB_SHA"
       - name: Build Print Partner.app with rust/scripts/desktop-bundle.sh
         env:

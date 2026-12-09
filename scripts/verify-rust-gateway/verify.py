@@ -343,7 +343,7 @@ def checkout(root):
 def build(root, node, commit):
     run(root, "npm", "--prefix", "web", "ci")
     run(root, "npm", "--prefix", "web", "run", "build", env=dict(os.environ, VITE_PRINT_PARTNER_DESKTOP="1"))
-    run(root, sys.executable, "rust/scripts/build-desktop-manifest.py", "--web", "web", "--node", node,
+    run(root, sys.executable, "rust/scripts/build-desktop-manifest.py", "--web", "web",
         "--output", "rust/bundle-manifest.json", "--commit", commit)
     build = run(root, "cargo", "build", "--manifest-path", "rust/Cargo.toml", "--locked", "-p", "pp-server",
                 "--message-format=json", stdout=subprocess.PIPE)

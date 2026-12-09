@@ -9,7 +9,7 @@ Build the web assets, the bundle manifest and a release `pp-server` with the reb
 ```sh
 npm --prefix web ci
 VITE_PRINT_PARTNER_DESKTOP=1 npm --prefix web run build
-python3 rust/scripts/build-desktop-manifest.py --web web --node "$(command -v node)" \
+python3 rust/scripts/build-desktop-manifest.py --web web \
   --output rust/bundle-manifest.json --commit "$(git rev-parse HEAD)"
 cargo build --manifest-path rust/Cargo.toml --locked --release -p pp-server
 python3 scripts/perf-baseline/baseline.py --binary rust/target/release/pp-server --out /tmp/pp-baseline
@@ -379,7 +379,7 @@ export PATH="$HOME/.nvm/versions/node/v24.21.0/bin:$PATH"
 export PP_SCHEMA_PARITY_NODE="$HOME/.nvm/versions/node/v22.23.3/bin/node"
 NODE="$HOME/.nvm/versions/node/v24.21.0/bin/node"
 VITE_PRINT_PARTNER_DESKTOP=1 npm --prefix web run build
-python3 rust/scripts/build-desktop-manifest.py --web web --node "$NODE" \
+python3 rust/scripts/build-desktop-manifest.py --web web \
   --output rust/bundle-manifest.json --commit "$(git rev-parse HEAD)"
 cargo build --manifest-path rust/Cargo.toml --locked --release -p pp-server \
   --features desktop_rebuild

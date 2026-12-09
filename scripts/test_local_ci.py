@@ -46,15 +46,15 @@ class LocalReleaseArtifactTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.manifest = self.root / "rust/bundle-manifest.json"
         self.manifest.parent.mkdir()
-        self.stored = {"backend": {"entry.js": "original"}, "dependencies": {"files": {}}}
+        self.stored = {"frontend": {"index.html": "original"}, "community_manifests": {}}
         self.manifest.write_text(json.dumps(self.stored))
-        self.env = {"PP_TEST_NODE": "/pinned/node", "GITHUB_SHA": "a" * 40}
+        self.env = {"GITHUB_SHA": "a" * 40}
 
     def measure(self, value, code=0):
         def run(command, **kwargs):
             output = Path(command[command.index("--output") + 1])
             output.write_text(json.dumps(value))
-            self.assertEqual(command[command.index("--node") + 1], "/pinned/node")
+            self.assertNotIn("--node", command)
             return artifacts.subprocess.CompletedProcess(command, code)
         return run
 
@@ -63,9 +63,9 @@ class LocalReleaseArtifactTests(unittest.TestCase):
         self.assertTrue(artifacts.fresh(self.root, self.env, self.measure(self.stored)))
         self.assertEqual(self.manifest.read_bytes(), before)
 
-    def test_changed_assets_and_dependency_inventory_fail(self):
-        for measured in [{"backend": {"entry.js": "changed"}, "dependencies": {"files": {}}},
-                         {**self.stored, "dependencies": {"files": {"added.js": "new"}}}]:
+    def test_changed_assets_and_manifest_inventory_fail(self):
+        for measured in [{**self.stored, "frontend": {"index.html": "changed"}},
+                         {**self.stored, "community_manifests": {"added.yaml": "new"}}]:
             with self.subTest(measured=measured):
                 self.assertFalse(artifacts.fresh(self.root, self.env, self.measure(measured)))
 
@@ -73,14 +73,6 @@ class LocalReleaseArtifactTests(unittest.TestCase):
         self.manifest.write_text(json.dumps({**self.stored, "commit": "b" * 40}))
         measured = {**self.stored, "commit": self.env["GITHUB_SHA"]}
         self.assertTrue(artifacts.fresh(self.root, self.env, self.measure(measured)))
-
-    def test_a_different_runtime_node_still_requires_matching_assets(self):
-        original = {**self.stored, "node_version": "v24.21.0", "node_sha256": "original"}
-        self.manifest.write_text(json.dumps(original))
-        for changed in [{**original, "node_sha256": "different"},
-                        {**original, "node_version": "v22.23.3"}]:
-            with self.subTest(changed=changed):
-                self.assertFalse(artifacts.fresh(self.root, self.env, self.measure(changed)))
 
     def test_missing_invalid_manifest_or_generator_failure_fails(self):
         self.assertFalse(artifacts.fresh(self.root, self.env, self.measure(self.stored, code=1)))

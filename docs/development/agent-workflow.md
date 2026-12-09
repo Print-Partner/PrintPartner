@@ -95,7 +95,7 @@ printf '{}' > "$TMPDIR/pp-manifest.json"
 export PP_DESKTOP_RELEASE_MANIFEST="$TMPDIR/pp-manifest.json"
 ```
 
-Remove the temporary manifest file after the run. Runtime tests that launch Node or verify release bytes need the real `rust/bundle-manifest.json` and `PP_TEST_NODE` from [Run a job locally](ci.md#run-a-job-locally) instead of `{}`.
+Remove the temporary manifest file after the run. Runtime tests that verify release bytes need the real `rust/bundle-manifest.json` from [Run a job locally](ci.md#run-a-job-locally) instead of `{}`.
 
 Every Rust PR also checks workspace edges and the ast-grep ratchet ([Ast-grep ratchet](../../rust/AGENTS.md#ast-grep-ratchet)):
 

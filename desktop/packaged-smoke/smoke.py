@@ -68,6 +68,8 @@ SIGN_IN_BUTTON = "Sign in"
 TODAY = "Today"
 BUILDS = "Builds"
 OWNER_EMAIL = "own-install@example.invalid"
+# The first-run form signs the new owner in (GRE-2189); a sign-in form after it is a bug.
+SIGNED_OUT_AFTER_SETUP = "the app asked the owner it just created to sign in"
 # The file a Connected app writes to remember another install's address
 # (pp_desktop::connected::FILE, docs/desktop.md). An own install has none.
 CONNECTED_FILE = "connected-app.json"
@@ -288,6 +290,25 @@ def expect_clean_quit(launch, receipt, screenshot):
         raise SmokeFailure(f"child processes survived shutdown: {survivors}")
 
 
+FORM_TRIES = 3
+
+
+def submitted(launch, receipt, form, values, report_key):
+    """Fill and submit a form; True once every field and the button reported success.
+
+    macOS reports each step and fails one whose element moved because the page
+    re-rendered; the next probe then finds the form again. Linux reports None.
+    """
+    report = launch.ui.complete_setup(receipt["window"], form, values)
+    receipt[report_key] = report
+    if report is None or all(step and step.get("pressed", True) for step in report.values()):
+        return True
+    receipt["formRetries"] = receipt.get("formRetries", 0) + 1
+    if receipt["formRetries"] >= FORM_TRIES:
+        raise SmokeFailure(f"the form was not filled after {FORM_TRIES} tries: {report}")
+    return False
+
+
 def expect_usable(launch, receipt, fixture, database):
     needle = receipt["expectText"]
     expect_window(launch, receipt)
@@ -301,23 +322,16 @@ def expect_usable(launch, receipt, fixture, database):
         if result:
             return result
         if "ownerCreated" in receipt:
-            # The replacement UI can ask the new owner to sign in before Today.
-            form = launch.ui.setup_form(pids, SIGN_IN_FIELDS, SIGN_IN_BUTTON)
-            if form:
-                if "signedIn" not in receipt:
-                    typed = {name: owner_values[name] for name in SIGN_IN_FIELDS}
-                    launch.ui.complete_setup(receipt["window"], form, typed)
-                    receipt["signedIn"] = launch.elapsed()
+            if launch.ui.setup_form(pids, SIGN_IN_FIELDS, SIGN_IN_BUTTON):
+                raise SmokeFailure(SIGNED_OUT_AFTER_SETUP)
             # It lands on Today; the fixture's Build is listed under Builds.
-            elif "buildsOpened" not in receipt and launch.ui.press(pids, BUILDS):
+            if "buildsOpened" not in receipt and launch.ui.press(pids, BUILDS):
                 receipt["buildsOpened"] = launch.elapsed()
             return None
         owner = launch.ui.setup_form(pids, OWNER_FIELDS, OWNER_BUTTON)
         if owner:
-            receipt["setupTyping"] = launch.ui.complete_setup(
-                receipt["window"], owner, owner_values
-            )
-            receipt["ownerCreated"] = launch.elapsed()
+            if submitted(launch, receipt, owner, owner_values, "setupTyping"):
+                receipt["ownerCreated"] = launch.elapsed()
             return None
         if receipt.get("setupCompleted"):
             if not receipt.get("setupContinued") and launch.ui.press(
@@ -386,12 +400,15 @@ def expect_today(launch, receipt, password, first, screenshot):
             raise SmokeFailure("the first-run form came back: the library did not persist")
         # The sign-in form's fields are a subset of the first-run form's; its
         # button is not on that form.
-        form = setup or launch.ui.setup_form(pids, SIGN_IN_FIELDS, SIGN_IN_BUTTON)
+        sign_in = not setup and launch.ui.setup_form(pids, SIGN_IN_FIELDS, SIGN_IN_BUTTON)
+        if sign_in and "ownerCreated" in receipt:
+            raise SmokeFailure(SIGNED_OUT_AFTER_SETUP)
+        form = setup or sign_in
         step = "ownerCreated" if setup else "signedIn"
         if form and step not in receipt:
             typed = {name: values[name] for name in form[0]}
-            receipt["formTyping"] = launch.ui.complete_setup(receipt["window"], form, typed)
-            receipt[step] = launch.elapsed()
+            if submitted(launch, receipt, form, typed, "formTyping"):
+                receipt[step] = launch.elapsed()
         return None
 
     receipt["content"] = launch.wait(f"{TODAY!r} in the accessibility tree", today)

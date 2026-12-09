@@ -135,6 +135,8 @@ case "type":
     let element = resolve(pid, args[3])
     NSRunningApplication(processIdentifier: pid)?.activate()
     let focused = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    // Empty the field first, so typing again after a failed try does not append.
+    _ = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, "" as CFString)
     usleep(300_000)
     let source = CGEventSource(stateID: .hidSystemState)
     for unit in args[4].utf16 {

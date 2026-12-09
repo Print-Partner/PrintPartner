@@ -9,7 +9,7 @@ import stat
 import subprocess
 import sys
 
-from desktop_workspaces import ARTIFACTS, REPLACEMENT_UI
+from desktop_workspaces import ARTIFACTS
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--web', type=pathlib.Path)
@@ -256,30 +256,23 @@ def community_manifests():
     return inventory(staged)
 
 
-# Full source installs link rust-client; the Docker partial install does not.
-# Build the replacement only where its workspace dependencies are available.
-replacement = web / REPLACEMENT_UI
+# Full source installs link rust-client: build the replacement UI there. A
+# partial install, such as the Docker image's, must have built it already.
+replacement = web / ARTIFACTS['replacement_frontend']
 if ((web / 'node_modules/@print-partner/rust-client/package.json').is_file()
         and (web / 'apps/ui/package.json').is_file()):
     npm = 'npm.cmd' if os.name == 'nt' else 'npm'
     subprocess.run([npm, '--prefix', str(web), 'run', 'build', '--workspace', '@print-partner/ui'], check=True)
-frontend = web / ARTIFACTS['frontend']
-desktop = json.loads((frontend / 'desktop-build.json').read_text())
-if desktop['mode'] != 'desktop' or desktop['service_worker'] is not False:
-    raise ValueError('Expected desktop frontend build')
+if not (replacement / 'index.html').is_file():
+    raise ValueError('The replacement UI is not built: npm --prefix web run build --workspace @print-partner/ui')
 version = json.loads((web / 'package.json').read_text())['version']
-if desktop['version'] != version:
-    raise ValueError('Frontend version mismatch')
-subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name('precompress-spa.py')),
-                str(frontend), '--boundary', str(web)], check=True, stdout=subprocess.DEVNULL)
-# Only what the Rust runtime verifies: no Node, backend, workspace packages or node_modules.
+# Only what the Rust runtime verifies: the replacement UI and the community manifests.
 manifest = {
     'schema': 1,
     'runtime_version': version + '-web',
     'commit': args.commit,
     'web_path': web_path,
-    'frontend': inventory(frontend),
-    'replacement_frontend': inventory(replacement) if replacement.exists() else {},
+    'replacement_frontend': inventory(replacement),
     'community_manifests': community_manifests(),
 }
 encoded = (json.dumps(manifest, sort_keys=True, separators=(',', ':')) + '\n').encode()
@@ -287,6 +280,5 @@ args.output.parent.mkdir(parents=True, exist_ok=True)
 args.output.write_bytes(encoded)
 print(json.dumps({
     'manifest_sha256': hashlib.sha256(encoded).hexdigest(),
-    'measured_files': sum(len(manifest[key]) for key in (
-        'frontend', 'replacement_frontend', 'community_manifests')),
+    'measured_files': sum(len(manifest[key]) for key in ('replacement_frontend', 'community_manifests')),
 }))

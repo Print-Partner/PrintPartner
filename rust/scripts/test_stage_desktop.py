@@ -24,9 +24,7 @@ def files_and_links(root):
 
 def write_web(web):
     write(web / "package.json", json.dumps({"version": "3.3.0", "workspaces": ["apps/*", "packages/*"]}))
-    write(web / "apps/web/dist/index.html", "<!doctype html>")
-    write(web / "apps/web/dist/desktop-build.json",
-          json.dumps({"mode": "desktop", "version": "3.3.0", "service_worker": False}))
+    write(web / "apps/ui/dist/index.html", "<!doctype html>")
 
 
 class StageTests(unittest.TestCase):
@@ -51,12 +49,13 @@ class StageTests(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == "darwin", "macOS stages under Resources/desktop-runtime")
     def test_stage_ships_only_static_files_and_identity(self):
-        write(self.source / "apps/ui/dist/index.html", "<!doctype html>")
+        # The old UI's build is not shipped even when a checkout still has it.
+        write(self.source / "apps/web/dist/index.html", "<!doctype html>")
         result = self.stage()
         self.assertEqual(result.returncode, 0, result.stderr)
         listed = files_and_links(self.output / "web")
-        self.assertIn("apps/web/dist/index.html", listed)
         self.assertIn("apps/ui/dist/index.html", listed)
+        self.assertNotIn("apps/web/dist/index.html", listed)
         self.assertIn("package.json", listed)
         self.assertFalse([path for path in listed if path.startswith(("apps/server/", "packages/", "node_modules/"))])
         self.assertFalse((self.output / "bin").exists())
@@ -64,12 +63,19 @@ class StageTests(unittest.TestCase):
         self.assertEqual(set(release), {"runtime_version", "commit", "web", "os", "arch"})
         self.assertEqual(release["runtime_version"], "3.3.0-web")
         manifest = json.loads((self.output / "bundle-manifest.json").read_text())
-        self.assertEqual(set(manifest), {"schema", "runtime_version", "commit", "web_path", "frontend",
+        self.assertEqual(set(manifest), {"schema", "runtime_version", "commit", "web_path",
                                          "replacement_frontend", "community_manifests"})
         self.assertEqual(manifest["web_path"], "web")
         self.assertIn("index.html", manifest["replacement_frontend"])
         resources = json.loads((self.output / "bundle-config.json").read_text())["bundle"]["resources"]
         self.assertEqual(sorted(resources.values()), ["desktop-runtime/release.json", "desktop-runtime/web"])
+
+    def test_stage_refuses_a_missing_replacement_ui(self):
+        (self.source / "apps/ui/dist/index.html").unlink()
+        result = self.stage()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Build the replacement UI first", result.stderr)
+        self.assertFalse(self.output.exists())
 
     def test_node_option_is_refused(self):
         result = self.stage("--node", "/usr/bin/node")
@@ -110,10 +116,16 @@ class ManifestTests(unittest.TestCase):
         result = self.build_manifest()
         self.assertEqual(result.returncode, 0, result.stderr)
         measured = json.loads((self.root / "manifest.json").read_text())
-        self.assertEqual(set(measured), {"schema", "runtime_version", "commit", "web_path", "frontend",
+        self.assertEqual(set(measured), {"schema", "runtime_version", "commit", "web_path",
                                          "replacement_frontend", "community_manifests"})
-        self.assertIn("desktop-build.json", measured["frontend"])
-        self.assertEqual(measured["replacement_frontend"], {})
+        self.assertEqual(measured["replacement_frontend"],
+                         {"index.html": hashlib.sha256(b"<!doctype html>").hexdigest()})
+
+    def test_manifest_refuses_a_missing_replacement_ui(self):
+        (self.web / "apps/ui/dist/index.html").unlink()
+        result = self.build_manifest()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("The replacement UI is not built", result.stderr)
 
     @unittest.skipIf(sys.platform == "win32", "the npm stub is a shell script")
     def test_source_manifest_builds_replacement_with_its_client_installed(self):
@@ -123,11 +135,12 @@ class ManifestTests(unittest.TestCase):
         write(npm, '#!/bin/sh\nmkdir -p "$2/apps/ui/dist"\nprintf built > "$2/apps/ui/dist/index.html"\n')
         npm.chmod(0o755)
         env = {**os.environ, "PATH": str(tools) + os.pathsep + os.environ.get("PATH", "")}
-        # The partial workspace install leaves the replacement unbuilt.
+        # The partial workspace install measures the replacement it was given.
         result = self.build_manifest(env)
         self.assertEqual(result.returncode, 0, result.stderr)
         measured = json.loads((self.root / "manifest.json").read_text())
-        self.assertEqual(measured["replacement_frontend"], {})
+        self.assertEqual(measured["replacement_frontend"],
+                         {"index.html": hashlib.sha256(b"<!doctype html>").hexdigest()})
         write(self.web / "node_modules/@print-partner/rust-client/package.json", "{}")
         result = self.build_manifest(env)
         self.assertEqual(result.returncode, 0, result.stderr)

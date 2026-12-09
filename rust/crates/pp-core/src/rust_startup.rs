@@ -3,7 +3,7 @@
 //! [`admit`] opens the storage writer, which takes the directory lease and
 //! applies the marker decision (`pp_storage::ownership_marker`) before any
 //! schema write. Only an accepted directory reaches the release check
-//! (`crate::rust_release::snapshot_rust_only_release` or legacy verification).
+//! (`crate::rust_release::snapshot_rust_only_release`).
 //! A refused directory does not reach it and stays as it was. A failure after
 //! the marker decision shuts the writer down, which releases the lease; the
 //! marker and schema stay, because Rust now owns the directory.
@@ -71,23 +71,16 @@ async fn release(writer: WriterOwner) {
 
 /// The replacement build's own path components below the bundle's web root.
 const REPLACEMENT_COMPONENTS: [&str; 3] = ["apps", "ui", "dist"];
-/// How many leading components the legacy build (`apps/web/dist`) shares.
+/// How many leading components (`apps`) belong to the install location.
 const SHARED_COMPONENTS: usize = 1;
 
-/// Select a replacement only when installed; a linked root is never absence.
-/// `apps/ui` and `apps/ui/dist` must each be a real directory or absent: a link
-/// at either, dangling or not, refuses startup. `apps`, which the legacy build
-/// shares, and the web root with its ancestors are the install location the
-/// launcher resolved; they are not checked here, and release verification
-/// canonicalizes through them for both builds.
-/// It prints nothing: the caller reports the legacy fallback only after the
-/// data directory is admitted, so a refused start prints only its refusal.
-pub(crate) fn select_frontend(
-    bundle: &crate::VerifiedBundle,
-    legacy: PathBuf,
-) -> Result<(PathBuf, bool)> {
+/// The replacement UI the release serves; it is the only UI, so it must be
+/// installed. `apps/ui` and `apps/ui/dist` must each be a real directory: a
+/// link at either, dangling or not, refuses startup. `apps` and the web root
+/// with its ancestors are the install location the launcher resolved; they are
+/// not checked here, and release verification canonicalizes through them.
+pub(crate) fn replacement_assets(bundle: &crate::VerifiedBundle) -> Result<PathBuf> {
     let mut replacement = bundle.web_root.clone();
-    let mut present = true;
     for (index, component) in REPLACEMENT_COMPONENTS.into_iter().enumerate() {
         replacement.push(component);
         match std::fs::symlink_metadata(&replacement) {
@@ -96,14 +89,12 @@ pub(crate) fn select_frontend(
                 "Release inventory contains a symlink"
             ),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                present = false;
-                break;
+                anyhow::bail!("Replacement UI bundle missing")
             }
             Err(error) => return Err(error.into()),
         }
     }
-    let assets = if present { replacement } else { legacy }
+    replacement
         .canonicalize()
-        .context("React assets unavailable")?;
-    Ok((assets, present))
+        .context("React assets unavailable")
 }

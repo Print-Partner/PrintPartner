@@ -210,7 +210,7 @@ class CiPathFilterTests(unittest.TestCase):
     def test_windows_tests_runs_unless_every_path_is_skipped(self):
         for path in [
                 # Round 1: the three inputs the first selector missed.
-                "rust/scripts/precompress-spa.py", "web/package-lock.json", "web/apps/server/package.json",
+                "web/package-lock.json", "web/apps/server/package.json",
                 # Round 2: nested Markdown, workspace, cargo, toolchain, npm and git files.
                 "web/apps/web/AGENTS.md", "web/packages/contracts/README.md", "web/apps/web/public/new.md",
                 "rust/crates/pp-desktop/Cargo.toml", "web/.npmrc", "rust/.cargo/config.toml",

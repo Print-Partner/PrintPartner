@@ -90,7 +90,7 @@ DESKTOP_INPUTS = {
     "rust/scripts/assemble-linux-deb.py", "rust/scripts/assemble-macos-resources.py",
     "rust/scripts/build-desktop-manifest.py", "rust/scripts/check-macos-bundle.py",
     "rust/scripts/desktop_workspaces.py",
-    "rust/scripts/precompress-spa.py", "rust/scripts/stage-desktop.py",
+    "rust/scripts/stage-desktop.py",
     "web/package.json", "web/package-lock.json", "web/tsconfig.base.json",
     "web/apps/server/package.json", "web/packages/contracts/package.json",
     "web/packages/domain/package.json",

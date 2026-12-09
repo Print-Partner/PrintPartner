@@ -39,11 +39,11 @@ BUILT_FILES = (BINARY, ROOT / "rust/bundle-manifest.json", ROOT / "web/apps/ui/d
 # Inputs whose changes need a rebuild of the server, its bundle or the replacement UI.
 BUILD_INPUTS = ("web/apps", "web/packages", "web/package.json", "web/package-lock.json",
                 "rust/crates", "rust/Cargo.toml", "rust/Cargo.lock", "rust/scripts")
-# What the core verifies at start (pp-compat release.rs, verify_bundle) against the manifest
+# What the core verifies at start (pp-core rust_release.rs) against the manifest
 # embedded in pp-server: these build directories under web/ file by file, by name and
 # sha256. Same map as rust/scripts/desktop_workspaces.py ARTIFACTS; test_run.py checks
 # they agree.
-RELEASE_DIRS = {"frontend": "apps/web/dist"}
+RELEASE_DIRS = {"replacement_frontend": "apps/ui/dist"}
 READY_SECS = 300
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 CAPTURE_SECS = 900
@@ -122,7 +122,6 @@ def build(rebuild):
     if not (ROOT / "web/node_modules").is_dir():
         raise SystemExit("web/node_modules is missing; run npm --prefix web ci first")
     commit = git("rev-parse", "HEAD").decode().strip()
-    run("npm", "--prefix", "web", "run", "build", env=dict(os.environ, VITE_PRINT_PARTNER_DESKTOP="1"))
     run("npm", "--prefix", "web", "run", "build", "--workspace", "@print-partner/ui")
     run(sys.executable, "rust/scripts/build-desktop-manifest.py", "--web", "web",
         "--output", "rust/bundle-manifest.json", "--commit", commit)

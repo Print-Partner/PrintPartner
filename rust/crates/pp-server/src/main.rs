@@ -263,7 +263,6 @@ async fn serve(args: Vec<String>) -> Result<()> {
     let mut runtime = CoreRuntime::start_for_server(
         DesktopLaunch {
             data_dir: data.clone(),
-            assets: web.join("apps/web/dist"),
             bundle,
         },
         listen,

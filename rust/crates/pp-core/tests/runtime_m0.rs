@@ -218,7 +218,6 @@ fn identity_manifest_selects_staged_paths_and_current_version() {
         .unwrap();
         let selected = launch_from_manifest(root.join("data"), &manifest);
         assert_eq!(selected.bundle.web_root, root.join(web));
-        assert_eq!(selected.assets, root.join(web).join("apps/web/dist"));
         assert_eq!(selected.bundle.runtime_version, "4.2.1-web");
         assert_eq!(
             selected.bundle.commit,

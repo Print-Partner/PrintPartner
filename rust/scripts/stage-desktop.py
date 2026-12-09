@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 
-from desktop_workspaces import ARTIFACTS, REPLACEMENT_UI
+from desktop_workspaces import ARTIFACTS
 
 HOST_SYSTEMS = {'darwin': 'macos', 'linux': 'linux', 'win32': 'windows'}
 HOST_ARCHES = {'x86_64': 'x86_64', 'amd64': 'x86_64', 'arm64': 'aarch64', 'aarch64': 'aarch64'}
@@ -38,15 +38,14 @@ if not system or not arch:
     parser.error('Unsupported host for a desktop stage')
 web_relative = pathlib.Path('Resources/desktop-runtime/web' if system == 'macos' else 'web')
 web = stage / web_relative
-# The Rust runtime serves only static files: the old UI's desktop build, the
-# replacement UI when it was built (npm --prefix web run build --workspace
-# @print-partner/ui), and package.json for the version. It runs no Node, so the
-# stage ships no Node, backend, workspace packages or node_modules.
+# The Rust runtime serves only static files: the replacement UI (npm --prefix
+# web run build --workspace @print-partner/ui) and package.json for the version.
+# It runs no Node, so the stage ships no Node, backend, workspace packages,
+# node_modules or old UI.
 for path in ARTIFACTS.values():
+    if not (source / path / 'index.html').is_file():
+        parser.error('Build the replacement UI first: ' + path + '/index.html is missing')
     shutil.copytree(source / path, web / path)
-replacement_ui = (source / REPLACEMENT_UI / 'index.html').is_file()
-if replacement_ui:
-    shutil.copytree(source / REPLACEMENT_UI, web / REPLACEMENT_UI)
 shutil.copy2(source / 'package.json', web / 'package.json')
 package = json.loads((web / 'package.json').read_text())
 release = {'runtime_version': package['version']+'-web', 'commit': args.commit,
@@ -68,4 +67,4 @@ subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name('build-desk
     '--web', str(web), '--package-root', str(stage), '--output', str(manifest),
     '--commit', args.commit], check=True)
 print(json.dumps({'stage': str(stage), 'release': release,
-                  'signed': False, 'manifest': str(manifest), 'replacement_ui': replacement_ui}))
+                  'signed': False, 'manifest': str(manifest)}))

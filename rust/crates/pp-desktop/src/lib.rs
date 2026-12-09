@@ -231,7 +231,6 @@ impl ResourceLayout {
         let web = contained(&self.root, &self.release.web)?;
         Ok(DesktopLaunch {
             data_dir,
-            assets: web.join(native("apps/web/dist")),
             bundle: VerifiedBundle {
                 web_root: web,
                 runtime_version: self.release.runtime_version,

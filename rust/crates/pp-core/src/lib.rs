@@ -100,7 +100,6 @@ pub use pp_gateway::MUTATION_DRAIN;
 pub struct DesktopLaunch {
     pub data_dir: PathBuf,
     pub bundle: VerifiedBundle,
-    pub assets: PathBuf,
 }
 
 static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -392,9 +391,8 @@ async fn start_rust_resources(
     }
 
     first_run::admit_folder(&input.data_dir)?;
-    let (assets, replacement_present) = rust_startup::select_frontend(&input.bundle, input.assets)?;
+    let assets = rust_startup::replacement_assets(&input.bundle)?;
     let data_dir = prepare_data_dir(&input.data_dir)?;
-    let verified_assets = assets.clone();
     let bundle = input.bundle;
     let rust_startup::Admitted {
         writer,
@@ -409,24 +407,13 @@ async fn start_rust_resources(
             .map(|(writer, _)| writer)
         },
         // Rust-only mode runs no Node child, so only what Rust serves or reads is
-        // measured: the frontend and the community manifests.
+        // measured: the replacement UI and the community manifests.
         move || {
-            let snapshot = if replacement_present {
-                Some(rust_release::snapshot_rust_only_release(
-                    &bundle,
-                    &verified_assets,
-                )?)
-            } else {
-                rust_release::verify_rust_only_legacy_release(&bundle, &verified_assets)?;
-                None
-            };
+            let snapshot = rust_release::snapshot_rust_only_release(&bundle, &assets)?;
             Ok((bundle, snapshot))
         },
     )
     .await?;
-    if !replacement_present {
-        eprintln!("Replacement UI bundle absent");
-    }
     let community_manifests = bundle.community_manifests_dir();
     let (listener, origin_change, origin) = network::bind(listen, writer.lease()).await?;
     let hosts = Arc::new(printer_status::StoredMoonrakerHosts::new(writer.client()));
@@ -487,10 +474,7 @@ async fn start_rust_resources(
         farm.bind(status.clone());
         network::for_listener(product.merge(status_routes.mount(status)), listen)
     };
-    let served = match snapshot {
-        Some(files) => pp_gateway::ServedUi::Replacement(files),
-        None => pp_gateway::ServedUi::Legacy(assets),
-    };
+    let served = pp_gateway::ServedUi::Replacement(snapshot);
     let sign_out = if server_updates {
         pp_gateway::SignOut::KeepsServing
     } else {

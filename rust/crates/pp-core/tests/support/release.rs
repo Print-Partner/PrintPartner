@@ -41,7 +41,6 @@ pub fn launch_from_manifest(data: PathBuf, manifest: &Path) -> DesktopLaunch {
     };
     DesktopLaunch {
         data_dir: data,
-        assets: web.join("apps/web/dist"),
         bundle: VerifiedBundle {
             web_root: web,
             runtime_version: release["runtime_version"].as_str().unwrap().into(),

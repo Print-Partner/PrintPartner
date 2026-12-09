@@ -299,18 +299,18 @@ class ReleaseMatches(unittest.TestCase):
         self.assertTrue(self.matches())
 
     def test_a_rebuilt_web_dist_does_not_match(self):
-        (self.web / "apps/web/dist/index.js").write_bytes(b"a plain npm run build")
+        (self.web / "apps/ui/dist/index.js").write_bytes(b"a plain npm run build")
         self.assertFalse(self.matches())
 
     def test_an_extra_or_missing_file_does_not_match(self):
-        (self.web / "apps/web/dist/extra.js").write_bytes(b"x")
+        (self.web / "apps/ui/dist/extra.js").write_bytes(b"x")
         self.assertFalse(self.matches())
-        (self.web / "apps/web/dist/extra.js").unlink()
-        (self.web / "apps/web/dist/index.js").unlink()
+        (self.web / "apps/ui/dist/extra.js").unlink()
+        (self.web / "apps/ui/dist/index.js").unlink()
         self.assertFalse(self.matches())
 
     def test_a_symlink_inside_a_build_does_not_match(self):
-        (self.web / "apps/web/dist/link.js").symlink_to(self.web / "package.json")
+        (self.web / "apps/ui/dist/link.js").symlink_to(self.web / "package.json")
         self.assertFalse(self.matches())
 
     def test_a_missing_or_broken_manifest_does_not_match(self):

@@ -2,6 +2,13 @@
 
 **First time with Docker?** See the beginner install guide: [docs/INSTALL.md](../docs/INSTALL.md).
 
+> **The Docker image no longer runs this Node server.** Since GRE-1115 the
+> released image is `Dockerfile.rust`, which runs `pp-server`. Install and run it
+> with [docs/INSTALL.md](../docs/INSTALL.md) and [docs/docker.md](../docs/docker.md).
+> The Node server sections below are pre-cutover reference until GRE-1115 removes
+> `web/apps/server`; its source stays at the commit in
+> [Historical archives](../docs/history/README.md#pre-cutover-node-reference).
+
 ## Self-host (default)
 
 ### Docker Compose
@@ -12,7 +19,7 @@ From the repository root:
 docker compose pull && docker compose up -d
 ```
 
-Open [http://localhost:8080](http://localhost:8080), or `http://<this-computer>:8080` from another machine on the LAN. Compose publishes `8080` on every host interface. Set `PP_BIND_ADDRESS=127.0.0.1` to keep it on this computer, and enable authentication on an untrusted network. Data persists in the `print-partner-data` volume (`/data` in the container). To build from source instead of pulling, use `docker compose up --build`.
+Compose publishes `8080` on this computer's loopback address. Set `PP_BIND_ADDRESS` to a LAN IP address to open it from other computers. Data persists in the `pp-data` volume (`/data` in the container). To build from source instead of pulling, use `docker compose up --build`. Sign-in and the upgrade from the Node image's `print-partner-data` volume are in [docs/INSTALL.md](../docs/INSTALL.md).
 
 ### Published images
 
@@ -21,22 +28,18 @@ Release images are published to GitHub Container Registry:
 
 | Image | Tags | Platforms |
 |-------|------|-----------|
-| `ghcr.io/poitee/print-partner` | `latest`, `X.Y.Z` (one per release, e.g. `3.3.0`) | `linux/amd64`, `linux/arm64` |
+| `ghcr.io/print-partner/print-partner` | `latest`, `X.Y.Z` (one per release) | `linux/amd64`, `linux/arm64` |
 
-Each image bakes the release version, peeled Git commit, tag, and build date into
-its runtime identity. `GET /health` reports those values, and the in-app update
-checker compares the runtime version with GitHub Releases. Compose defaults to
-the prepared `3.3.0` image tag. Set `PRINT_PARTNER_VERSION` to another release
-explicitly. The compose files keep a `build:` section as a fallback, so
-`docker compose up --build` always works without the registry.
+Compose defaults to the prepared `3.3.0` image tag. Set `PRINT_PARTNER_VERSION`
+to another release explicitly. The Compose file keeps a `build:` section as a
+fallback, so `docker compose up --build` always works without the registry.
+[Release image](../docs/docker.md#release-image) describes how a release is built,
+smoke-tested and signed.
 
 **Pull failures:** Package visibility is managed once in GitHub Packages, not
 during a release. If `docker compose pull` returns `denied` or `unauthorized`,
 use `docker compose up --build` instead, or `docker login ghcr.io` with a token
-that has `read:packages`. See
-[docs/INSTALL.md](../docs/INSTALL.md#the-image-pull-is-denied).
-
-The app service has a healthcheck that polls `GET /health` every 30s using Node's built-in `fetch` (the `node:22-bookworm-slim` runtime image ships no curl/wget). `docker ps` shows the container as `healthy` once the server responds.
+that has `read:packages`.
 
 ### Environment variables (self-host)
 
@@ -44,7 +47,7 @@ The app service has a healthcheck that polls `GET /health` every 30s using Node'
 |----------|---------|-------------|
 | `PRINT_PARTNER_DATA_DIR` | `./data` | SQLite DB, repos, exports, thumbs |
 | `HOST` | `127.0.0.1` | Bind address |
-| `PP_BIND_ADDRESS` | `0.0.0.0` | Compose published-port interface. Set `127.0.0.1` to keep 8080 on this computer. |
+| `PP_BIND_ADDRESS` | `127.0.0.1` | Compose published-port address. Set a LAN IP address to open 8080 from other computers. |
 | `PORT` | `18765` (dev) / `8080` (Docker) | HTTP port |
 | `STATIC_DIR` | unset | When set, serve built SPA from this directory |
 | `DEPLOY_MODE` | `self-host` | `self-host` or `saas` |
@@ -155,7 +158,7 @@ run, and commit the result:
 NEXT_VERSION=X.Y.Z
 node scripts/release.mjs prepare "$NEXT_VERSION" --dry-run
 node scripts/release.mjs prepare "$NEXT_VERSION"
-git add CHANGELOG.md Dockerfile README.md OPERATIONS.md docker-compose.yml web/package.json web/package-lock.json web/DEPLOY.md
+git add CHANGELOG.md Dockerfile.rust README.md OPERATIONS.md docker-compose.yml web/package.json web/package-lock.json web/DEPLOY.md
 git commit -m "chore(release): prepare v${NEXT_VERSION}"
 node scripts/release.mjs check
 git tag -a "v${NEXT_VERSION}" -m "Release v${NEXT_VERSION}"
@@ -163,15 +166,16 @@ git push origin main
 git push origin "v${NEXT_VERSION}"
 ```
 
-The `release.yml` workflow first requires the complete web quality suite,
-high-severity dependency audit, production Docker smoke test, and manifest
-schema/drift validation. It peels the annotated tag to its commit, checks every
-version sink, and builds a multi-arch candidate image (`linux/amd64` and
-`linux/arm64`) with matching OCI metadata. CI then attaches a digest-pinned
-`release-identity.json` to the GitHub Release, creates or verifies the immutable
-`:X.Y.Z` alias, verifies the public identity, and moves `:latest` last as a
-convenience alias. A conflicting existing candidate, release asset, or version
-alias fails instead of being overwritten.
+The `release.yml` workflow first requires the web quality suite and the
+manifest schema and drift validation. It peels the annotated tag to its commit
+and checks every version sink. It then builds `Dockerfile.rust` on native amd64
+and arm64 runners, smoke-tests each image, and publishes the signed multi-arch
+image as `ghcr.io/print-partner/pp-server` and `ghcr.io/print-partner/print-partner`
+with one digest. CI attaches a digest-pinned `release-identity.json` to the
+GitHub Release, creates or verifies the immutable `:X.Y.Z` alias, verifies the
+public identity, and moves `:latest` last as a convenience alias. A conflicting
+existing candidate, release asset, or version alias fails instead of being
+overwritten. [Release image](../docs/docker.md#release-image) has the details.
 
 GHCR package visibility is a one-time package setting, not a release step. The
 historical `v3.1.0` tag points to disconnected history and its workflow pushed
@@ -207,17 +211,8 @@ File blobs (repos, exports, thumbs) stay on disk under `SAAS_DATA_DIR`.
 
 ### Quick local SaaS stack
 
-```bash
-docker compose -f docker-compose.saas.yml up --build
-```
-
-Includes Postgres 16 and the app with `SAAS_ALLOW_ANONYMOUS=1` and `MULTI_USER=0` for easy dev.
-
-The Compose credentials are explicitly development-only defaults. Before using
-the stack on any shared network, set strong values for
-`PP_DEV_POSTGRES_PASSWORD` and `PP_DEV_SESSION_SECRET`. Ports bind to
-`127.0.0.1` by default. Set `PP_BIND_ADDRESS` explicitly only when a firewall
-and authentication protect the shared interface.
+Retired under GRE-1115 with the Node image. `docker-compose.saas.yml` is at the
+pre-cutover commit in [Historical archives](../docs/history/README.md#pre-cutover-node-reference).
 
 ### SaaS environment variables
 
@@ -244,35 +239,11 @@ and authentication protect the shared interface.
 
 ### Invite-beta hosted planning
 
-The public invite host is Library, Builds, Sources, Plan, Production export, and Checkoff. It does not talk to printers on a LAN. `DEPLOY_MODE=saas` denies LAN adapters even if a tenant uses curl.
-
-`docker-compose.saas.yml` stays a development stack. It turns on `SAAS_ALLOW_ANONYMOUS=1` and Postgres. Production hosted planning refuses to start with anonymous access. Do not use that file for the invite host.
-
-#### Checklist
-
-1. Copy `hosted-planning.env.example` to `hosted-planning.env`.
-2. Set `DEPLOY_MODE=saas` (already pinned in `docker-compose.hosted.yml`).
-3. Set `MULTI_USER=1` (already pinned).
-4. Leave `SAAS_ALLOW_ANONYMOUS` unset.
-5. Leave `DATABASE_URL` and `POSTGRES_EXPERIMENTAL` unset. SQLite on the volume is the database.
-6. Generate a strong `SESSION_SECRET`.
-7. Pin `ALLOWED_ORIGINS` to the public HTTPS origin. Do not use `true`.
-8. Put HTTPS in front. Terminate TLS at Caddy, nginx, or a load balancer. Proxy to `127.0.0.1:8080`.
-9. Keep `SESSION_COOKIE_SECURE=1` and `TRUST_PROXY=1` (already pinned).
-10. Leave `REGISTRATION_OPEN=1` while you create invite accounts. Set `REGISTRATION_OPEN=0` and recreate the container after the list is done. Existing accounts still log in.
-11. Back up the `print-partner-hosted-data` volume. HTTP `/backups` is off on this host. Tenants cannot restore the instance.
-
-```bash
-cp hosted-planning.env.example hosted-planning.env
-# edit SESSION_SECRET and ALLOWED_ORIGINS
-docker compose --env-file hosted-planning.env -f docker-compose.hosted.yml up -d
-```
-
-Health should advertise `hosted_planning` and `invite_board`. It omits `mcp_http`, `backups`, and `plan_sharing`. GitHub and Discord buttons appear only when health lists `github_oauth` or `discord_oauth`. Leave Discord unset.
-
-Signed-in invitees share on the Board at `/board`. A post stores a frozen `printpartner-reference-share` Build snapshot. Later edits to the author's Build do not change the post. Comments are a flat list. Add to my Builds maps each reference to a Library Source the invitee already has and creates a Build only when every included file is Ready. Kit inbox, send-to-user copies, and `.print-partner-kit` export are 403 on this host. `GET /plans/:id/reference-share` stays available for the post preview.
-
-Volume backup from the Docker host:
+Retired under GRE-1115 with the Node image. `docker-compose.hosted.yml`,
+`hosted-planning.env.example` and this checklist are at the pre-cutover commit
+in [Historical archives](../docs/history/README.md#pre-cutover-node-reference).
+The Rust image has no hosted or multi-user mode. An existing invite host keeps
+its `print-partner-hosted-data` volume; back it up from the Docker host:
 
 ```bash
 docker run --rm \
@@ -281,8 +252,6 @@ docker run --rm \
   alpine:3.21.3 \
   tar czf /backup/print-partner-hosted-$(date -u +%Y%m%d).tar.gz -C /data .
 ```
-
-The operator still owns DNS, the certificate, the invite list, closing registration, and storing that archive off the live volume. This cut does not add a local relay, Prusa Connect, Moonraker cloud, a native app, or Postgres.
 
 The following claim-path note is for self-host `MULTI_USER` upgrades. Hosted planning starts empty and does not claim the `default` tenant.
 

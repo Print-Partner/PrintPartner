@@ -21,7 +21,9 @@ const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
 const VERSIONED_DOCS = ["README.md", "web/DEPLOY.md", "OPERATIONS.md"];
-const COMPOSE_FILES = ["docker-compose.yml", "docker-compose.hosted.yml"];
+const COMPOSE_FILES = ["docker-compose.yml"];
+// The released image's Dockerfile. Its PP_APP_VERSION default tracks web/package.json.
+const DOCKERFILE = "Dockerfile.rust";
 const VERSION_TOKEN = /(?<![\d.])\d+\.\d+\.\d+(?![\d.])/g;
 
 function fail(message) {
@@ -175,7 +177,7 @@ export function planRelease({ repoRoot, nextVersion, date }) {
   lockJson.packages[""].version = validatedNextVersion;
   add(lockPath, lockContents, formatJson(lockJson));
 
-  const dockerPath = "Dockerfile";
+  const dockerPath = DOCKERFILE;
   const dockerContents = read(repoRoot, dockerPath);
   const dockerPattern = new RegExp(`^ARG PP_APP_VERSION=${currentVersion.replaceAll(".", "\\.")}$`, "m");
   if (!dockerPattern.test(dockerContents)) {
@@ -257,10 +259,10 @@ function inspectWorkspace(repoRoot) {
     fail(`web/package-lock.json root versions do not match ${version}`);
   }
   const dockerVersions = [
-    ...read(repoRoot, "Dockerfile").matchAll(/^ARG PP_APP_VERSION=(\S+)$/gm),
+    ...read(repoRoot, DOCKERFILE).matchAll(/^ARG PP_APP_VERSION=(\S+)$/gm),
   ].map((match) => match[1]);
   if (dockerVersions.length !== 1 || dockerVersions[0] !== version) {
-    fail(`Dockerfile PP_APP_VERSION does not match ${version}`);
+    fail(`${DOCKERFILE} PP_APP_VERSION does not match ${version}`);
   }
   for (const composePath of COMPOSE_FILES) {
     const composeVersions = [

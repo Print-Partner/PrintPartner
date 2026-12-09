@@ -84,10 +84,37 @@ class ReleaseImageTest(unittest.TestCase):
     def setUp(self):
         self.jobs = load("release.yml")["jobs"]
 
-    def test_the_node_release_does_not_wait_on_the_rust_image(self):
+    def test_the_release_is_published_after_the_rust_image(self):
         self.assertEqual(self.jobs["release"]["needs"], ["quality", "manifests"])
         self.assertEqual(self.jobs["rust-image"]["needs"], "release")
         self.assertEqual(self.jobs["rust-image-publish"]["needs"], ["release", "rust-image"])
+        self.assertEqual(self.jobs["publish"]["needs"], ["release", "rust-image-publish"])
+
+    def test_no_job_builds_the_retired_node_image(self):
+        for name, job in self.jobs.items():
+            for step in job.get("steps", []):
+                if builds(step):
+                    self.assertEqual(step["with"].get("file"), "Dockerfile.rust", name)
+        self.assertNotIn("build-push-action", json.dumps(self.jobs["publish"]))
+
+    def test_product_image_is_the_verified_pp_server_digest(self):
+        job = self.jobs["publish"]
+        self.assertEqual(job["env"]["IMAGE"], "ghcr.io/print-partner/print-partner")
+        self.assertEqual(job["env"]["SOURCE"], "ghcr.io/print-partner/pp-server")
+        self.assertEqual(self.jobs["rust-image-publish"]["outputs"]["digest"], "${{ steps.image.outputs.digest }}")
+        steps = job["steps"]
+        copy = step_index(steps, lambda s: '"$SOURCE@$DIGEST"' in s.get("run", ""), "copies the verified index")
+        sign = step_index(steps, lambda s: "cosign sign " in s.get("run", ""), "signs")
+        release = step_index(steps, lambda s: "gh release create" in s.get("run", ""), "creates the release")
+        latest = step_index(steps, lambda s: '"$IMAGE:latest"' in s.get("run", ""), "moves latest")
+        self.assertLess(copy, sign)
+        self.assertLess(sign, release)
+        self.assertLess(release, latest)
+        self.assertIn('= "$DIGEST"', steps[copy]["run"])
+        for step in steps:
+            for value in step.get("env", {}).values():
+                if "DIGEST" in str(value) or "digest" in str(value):
+                    self.assertEqual(value, "${{ needs.rust-image-publish.outputs.digest }}")
 
     def test_each_architecture_is_smoke_tested_before_its_attested_push(self):
         job = self.jobs["rust-image"]
@@ -139,6 +166,8 @@ class ReleaseImageTest(unittest.TestCase):
                          "an inspect that hides its error treats a registry failure as a missing tag")
         checks = [run for run in runs if "scripts/registry-tag-state.sh" in run]
         self.assertEqual(len(checks), 3)
+        publish = [step.get("run", "") for step in self.jobs["publish"]["steps"]]
+        self.assertTrue(any("scripts/registry-tag-state.sh" in run for run in publish))
         self.assertNotIn(":latest", json.dumps(self.jobs["rust-image"]))
 
 

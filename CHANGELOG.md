@@ -39,6 +39,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Docker image is Rust** - `ghcr.io/print-partner/print-partner` is now built
+  from `Dockerfile.rust` and runs `pp-server`; it is the same signed image as
+  `ghcr.io/print-partner/pp-server`. `docker-compose.yml` runs it as uid 1000
+  with a read-only root filesystem on a new `pp-data` volume, published on
+  `127.0.0.1:8080` unless `PP_BIND_ADDRESS` names a LAN IP address. Sign in
+  with `pp-server bootstrap-url`. The Node data in `print-partner-data` is not
+  opened or changed: import it before the first start, as in
+  [docs/INSTALL.md](docs/INSTALL.md#upgrade-from-the-node-image).
 - **Upgrade floor** - This release upgrades databases from v3.3.0 (schema 31)
   or newer. Startup refuses an older SQLite or Postgres database without
   changing it. Install v3.3.0, start it once so it migrates the database, then
@@ -50,6 +58,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Removed
 
+- **Node Docker image** - `Dockerfile`, `docker-entrypoint.sh`,
+  `docker-compose.saas.yml`, `docker-compose.hosted.yml` and
+  `hosted-planning.env.example` are removed, and releases no longer build the
+  Node image. Their source is at the pre-cutover commit in
+  [docs/history/README.md](docs/history/README.md#pre-cutover-node-reference).
 - **S3 storage** - `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, and
   `S3_FORCE_PATH_STYLE` are no longer read. Blobs were always written to local
   disk, so `GET /health` no longer reports `deployment.artifact_store`. The

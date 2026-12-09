@@ -4,13 +4,13 @@ This page will describe how Print Partner builds, signs and publishes each relea
 
 ## Today
 
-A tag that matches `v*.*.*` starts `.github/workflows/release.yml`. The workflow runs the web quality checks and the manifest validation. Then it builds the Node Docker image, pushes it to `ghcr.io/print-partner/print-partner` and creates the GitHub Release. [Release history](../CHANGELOG.md) lists past releases. [Operations](../OPERATIONS.md) describes upgrades.
+A tag that matches `v*.*.*` starts `.github/workflows/release.yml`. The workflow runs the web quality checks and the manifest validation. Then it builds `Dockerfile.rust` on native amd64 and arm64 runners, smoke-tests each image, publishes the signed image as `ghcr.io/print-partner/pp-server` and `ghcr.io/print-partner/print-partner` with one digest, and creates the GitHub Release ([Release image](docker.md#release-image)). The Node image is no longer built (GRE-1115). [Release history](../CHANGELOG.md) lists past releases. [Operations](../OPERATIONS.md) describes upgrades.
 
 ### Image location after the organization move
 
 Releases up to 3.3.0 are at `ghcr.io/poitee/print-partner`. Container packages belong to an account and did not move with the repository on 2026-11-07, so the release workflow publishes the next release to `ghcr.io/print-partner/print-partner`, with `org.opencontainers.image.source` set to `https://github.com/Print-Partner/PrintPartner` so GHCR links the new package to this repository. The workflow's `GITHUB_TOKEN` keeps `packages: write`; no new secret is needed. Old tags stay pullable at the old path.
 
-Until that release, the Compose files, `README.md`, `web/DEPLOY.md` and `OPERATIONS.md` still name the old path, because 3.3.0 exists only there. `node scripts/release.mjs prepare` rewrites them to the new path along with the version. `scripts/verify-print-partner/compose.verify.yml` is not a release sink and stays pinned to 3.3.0 at the old path.
+Until that release, `docker-compose.yml` names the new path for the Rust image, which no published tag holds yet, so `docker compose up --build` builds it. `README.md`, `web/DEPLOY.md` and `OPERATIONS.md` still name the old path, because 3.3.0 exists only there. `node scripts/release.mjs prepare` rewrites them to the new path along with the version. `scripts/verify-print-partner/compose.verify.yml` is not a release sink and stays pinned to 3.3.0 at the old path.
 
 The first push creates the organization package, so Chad checks two settings before the next tag:
 

@@ -290,6 +290,25 @@ def expect_clean_quit(launch, receipt, screenshot):
         raise SmokeFailure(f"child processes survived shutdown: {survivors}")
 
 
+FORM_TRIES = 3
+
+
+def submitted(launch, receipt, form, values, report_key):
+    """Fill and submit a form; True once every field and the button reported success.
+
+    macOS reports each step and fails one whose element moved because the page
+    re-rendered; the next probe then finds the form again. Linux reports None.
+    """
+    report = launch.ui.complete_setup(receipt["window"], form, values)
+    receipt[report_key] = report
+    if report is None or all(step and step.get("pressed", True) for step in report.values()):
+        return True
+    receipt["formRetries"] = receipt.get("formRetries", 0) + 1
+    if receipt["formRetries"] >= FORM_TRIES:
+        raise SmokeFailure(f"the form was not filled after {FORM_TRIES} tries: {report}")
+    return False
+
+
 def expect_usable(launch, receipt, fixture, database):
     needle = receipt["expectText"]
     expect_window(launch, receipt)
@@ -311,10 +330,8 @@ def expect_usable(launch, receipt, fixture, database):
             return None
         owner = launch.ui.setup_form(pids, OWNER_FIELDS, OWNER_BUTTON)
         if owner:
-            receipt["setupTyping"] = launch.ui.complete_setup(
-                receipt["window"], owner, owner_values
-            )
-            receipt["ownerCreated"] = launch.elapsed()
+            if submitted(launch, receipt, owner, owner_values, "setupTyping"):
+                receipt["ownerCreated"] = launch.elapsed()
             return None
         if receipt.get("setupCompleted"):
             if not receipt.get("setupContinued") and launch.ui.press(
@@ -390,8 +407,8 @@ def expect_today(launch, receipt, password, first, screenshot):
         step = "ownerCreated" if setup else "signedIn"
         if form and step not in receipt:
             typed = {name: values[name] for name in form[0]}
-            receipt["formTyping"] = launch.ui.complete_setup(receipt["window"], form, typed)
-            receipt[step] = launch.elapsed()
+            if submitted(launch, receipt, form, typed, "formTyping"):
+                receipt[step] = launch.elapsed()
         return None
 
     receipt["content"] = launch.wait(f"{TODAY!r} in the accessibility tree", today)

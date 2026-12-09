@@ -245,6 +245,30 @@ class OwnInstallTest(unittest.TestCase):
         with self.assertRaisesRegex(smoke.SmokeFailure, smoke.SIGNED_OUT_AFTER_SETUP):
             self.today(["setup", "sign-in", "today"], first=True)
 
+    def test_a_form_filled_only_in_part_is_filled_again(self):
+        ui = FakeOwnInstallUI(["setup", "setup", "today"])
+        reports = iter([{"Email": {"typed": 27}, "Password": None, "submit": None}, None])
+        complete = ui.complete_setup
+
+        def partly(window, form, values):
+            report = next(reports)
+            if report is None:
+                return complete(window, form, values)
+            ui.screens.pop(0)
+            return report
+
+        ui.complete_setup = partly
+        receipt = {}
+        smoke.expect_today(FakeLaunch(ui), receipt, "secret-password", True, "today.png")
+        self.assertEqual((receipt["formRetries"], len(ui.typed)), (1, 1))
+        self.assertIn("ownerCreated", receipt)
+
+    def test_a_form_that_never_fills_fails(self):
+        ui = FakeOwnInstallUI(["setup"] * 5)
+        ui.complete_setup = lambda window, form, values: {"submit": {"pressed": False}}
+        with self.assertRaisesRegex(smoke.SmokeFailure, "not filled after 3 tries"):
+            smoke.expect_today(FakeLaunch(ui), {}, "secret-password", True, "today.png")
+
     def test_first_run_form_on_reopen_fails(self):
         with self.assertRaisesRegex(smoke.SmokeFailure, "did not persist"):
             self.today(["setup", "today"], first=False)

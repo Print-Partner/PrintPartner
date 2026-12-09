@@ -1,13 +1,20 @@
 # SourcePath property corpus and Node replay
 
-Build the Node snapshot module using the source-artifacts CI job's commands,
-then run from the repository root with the pinned Node 24.21.0:
+The Node side is the pre-cutover server at commit
+`4acbe1a9fbf478aafcbc2d7c13e9c08f3ca247f0`, not the working tree
+([Historical archives](../../../docs/history/README.md)). Build it the way the
+source-artifacts CI job does, then run from the repository root with the
+pinned Node 24.21.0:
 
 ```sh
+git worktree add --detach node-oracle 4acbe1a9fbf478aafcbc2d7c13e9c08f3ca247f0
+npm --prefix node-oracle/web ci
+for w in contracts domain server; do npm --prefix node-oracle/web run build -w @print-partner/$w; done
+snapshot=node-oracle/web/apps/server/dist/current/services/local-source-snapshot.js
 cargo nextest run --manifest-path rust/Cargo.toml --locked -p pp-source
 cargo run --manifest-path rust/Cargo.toml --locked -q -p pp-source --example source_path_corpus > corpus.json
-node --test rust/tests/source-artifacts/source-path-replay.test.mjs
-node rust/tests/source-artifacts/source-path-replay.mjs web/apps/server/dist/current/services/local-source-snapshot.js corpus.json report.json
+PP_NODE_ORACLE_SNAPSHOT=$snapshot node --test rust/tests/source-artifacts/source-path-replay.test.mjs
+node rust/tests/source-artifacts/source-path-replay.mjs "$snapshot" corpus.json report.json
 ```
 
 The corpus combines 54 path fixtures, 408 Unicode version probes, and 20,000 deterministic proptest inputs. The

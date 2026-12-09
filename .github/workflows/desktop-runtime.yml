@@ -208,27 +208,36 @@ jobs:
           rustup toolchain install 1.99.0 --profile minimal
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends strace time
+      # The Node oracle is the pre-cutover server, not the working tree
+      # (GRE-1115). Keep this ref equal to PRE_RETIREMENT_NODE_COMMIT in
+      # rust/crates/pp-storage/src/tests.rs and docs/history/README.md.
+      - name: Check out the pre-cutover Node oracle
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 4acbe1a9fbf478aafcbc2d7c13e9c08f3ca247f0
+          path: node-oracle
+          persist-credentials: false
       - name: Build Node and Rust snapshot implementations
         id: source_artifacts_build
         run: |
-          npm --prefix web ci
-          npm --prefix web run build -w @print-partner/contracts
-          npm --prefix web run build -w @print-partner/domain
-          npm --prefix web run build -w @print-partner/server
+          npm --prefix node-oracle/web ci
+          npm --prefix node-oracle/web run build -w @print-partner/contracts
+          npm --prefix node-oracle/web run build -w @print-partner/domain
+          npm --prefix node-oracle/web run build -w @print-partner/server
           cargo build --manifest-path rust/Cargo.toml --locked -p pp-source
       - name: Verify source artifact compatibility and crash recovery
         run: |
           python3 rust/tests/source-artifacts/verify.py \
             --output "$RUNNER_TEMP/source-artifacts-evidence" \
             --node "$(command -v node)" \
-            --node-snapshot web/apps/server/dist/current/services/local-source-snapshot.js \
+            --node-snapshot node-oracle/web/apps/server/dist/current/services/local-source-snapshot.js \
             --binary rust/target/debug/pp-source
       - name: Verify source archive extraction, limits and crash recovery
         run: |
           python3 rust/tests/source-archive/verify.py \
             --output "$RUNNER_TEMP/source-archive-evidence" \
             --node "$(command -v node)" \
-            --node-archive web/apps/server/dist/current/services/archive-import.js \
+            --node-archive node-oracle/web/apps/server/dist/current/services/archive-import.js \
             --binary rust/target/debug/pp-source-archive
       - name: Replay SourcePath corpus through Node
         if: ${{ !cancelled() && steps.source_artifacts_build.outcome == 'success' }}
@@ -237,10 +246,11 @@ jobs:
           cargo run --manifest-path rust/Cargo.toml --locked -q -p pp-source --example source_path_corpus \
             > "$RUNNER_TEMP/source-artifacts-evidence/source-path-corpus.json"
           node rust/tests/source-artifacts/source-path-replay.mjs \
-            web/apps/server/dist/current/services/local-source-snapshot.js \
+            node-oracle/web/apps/server/dist/current/services/local-source-snapshot.js \
             "$RUNNER_TEMP/source-artifacts-evidence/source-path-corpus.json" \
             "$RUNNER_TEMP/source-artifacts-evidence/source-path-replay.json"
-          node --test rust/tests/source-artifacts/source-path-replay.test.mjs
+          PP_NODE_ORACLE_SNAPSHOT=node-oracle/web/apps/server/dist/current/services/local-source-snapshot.js \
+            node --test rust/tests/source-artifacts/source-path-replay.test.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

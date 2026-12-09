@@ -1625,7 +1625,7 @@ fn ticket_t_7_migrations() {
     let bytes = std::fs::read(&node).unwrap();
     let node_hash = hex::encode(Sha256::digest(&bytes));
     let root = directory("schema-parity-fixtures");
-    let web = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../web");
+    let web = materialize_pinned_node_web("schema-parity-node-web").join("web");
     let output = std::process::Command::new(&node)
         .current_dir(&web)
         .args([
@@ -2507,6 +2507,71 @@ fn pinned_archive_text(commit: &str, path: &str, sha256: &str) -> String {
     panic!("missing {path} in pinned Node archive {commit}");
 }
 
+/// Workspace packages the pinned Node server imports. They come from the same
+/// commit as the server, never from the working tree.
+const PINNED_NODE_WORKSPACE_PACKAGES: &[&str] = &[
+    "web/packages/contracts/package.json",
+    "web/packages/contracts/src",
+    "web/packages/domain/package.json",
+    "web/packages/domain/src",
+];
+
+/// The Node storage-fixture generator and the server source it imports.
+const PINNED_NODE_FIXTURE_PATHS: &[&str] = &[
+    "web/apps/server/package.json",
+    "web/apps/server/src",
+    "web/scripts/storage-fixtures",
+    "fixtures/contracts/desktop/autosave-v1.json",
+];
+
+/// Extract the Node storage-fixture generator from `PRE_RETIREMENT_NODE_COMMIT`
+/// so the schema oracle does not read `web/apps/server` from the working tree
+/// (GRE-1115). Returns the extraction root; its `web/` mirrors the repo's.
+fn materialize_pinned_node_web(dir_name: &str) -> PathBuf {
+    let root = directory(dir_name);
+    for paths in [PINNED_NODE_FIXTURE_PATHS, PINNED_NODE_WORKSPACE_PACKAGES] {
+        tar::Archive::new(git_archive_tar(PRE_RETIREMENT_NODE_COMMIT, paths).as_slice())
+            .unpack(&root)
+            .unwrap();
+    }
+    link_pinned_node_modules(&root.join("web"));
+    root
+}
+
+/// Give a pinned `web/` a `node_modules` that takes third-party packages from
+/// the working tree's install and `@print-partner/*` from the pinned source.
+fn link_pinned_node_modules(web: &Path) {
+    #[cfg(unix)]
+    fn link(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+    #[cfg(windows)]
+    fn link(target: &Path, link: &Path) {
+        if target.is_dir() {
+            std::os::windows::fs::symlink_dir(target, link).unwrap();
+        } else {
+            std::os::windows::fs::symlink_file(target, link).unwrap();
+        }
+    }
+
+    let modules = web.join("node_modules");
+    let scope = modules.join("@print-partner");
+    std::fs::create_dir_all(&scope).unwrap();
+    for entry in std::fs::read_dir(repo_root().join("web/node_modules")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() != "@print-partner" {
+            link(&entry.path(), &modules.join(entry.file_name()));
+        }
+    }
+    for (name, package) in [
+        ("contracts", "packages/contracts"),
+        ("domain", "packages/domain"),
+        ("server", "apps/server"),
+    ] {
+        link(&web.join(package), &scope.join(name));
+    }
+}
+
 fn assert_pinned_node_app_hooks() {
     let app = pinned_archive_text(
         PRE_RETIREMENT_NODE_COMMIT,
@@ -3063,11 +3128,10 @@ fn materialize_node_driver(
         expected_client_sha256,
         "{commit}:web/apps/server/src/db/client.ts"
     );
-    std::os::unix::fs::symlink(
-        repo_root().join("web/node_modules"),
-        root.join("node_modules"),
-    )
-    .unwrap();
+    tar::Archive::new(git_archive_tar(commit, PINNED_NODE_WORKSPACE_PACKAGES).as_slice())
+        .unpack(&root)
+        .unwrap();
+    link_pinned_node_modules(&root.join("web"));
     std::fs::write(
         root.join("drive.mts"),
         "import { SqliteDatabase } from \"./web/apps/server/src/db/client.ts\";\nconst database = new SqliteDatabase(process.argv[2]);\ndatabase.connect();\ndatabase.close();\n",

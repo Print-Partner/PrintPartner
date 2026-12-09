@@ -1,50 +1,29 @@
+# Print Partner: the Rust-only image built from Dockerfile.rust.
+# Install: docs/INSTALL.md. Image details: docs/docker.md.
+# Upgrading from the Node image (3.3.0 and earlier): its data stays in the
+# print-partner-data volume. Import it into pp-data before the first start;
+# see "Upgrade from the Node image" in docs/INSTALL.md.
 services:
   print-partner:
-    image: ghcr.io/poitee/print-partner:${PRINT_PARTNER_VERSION:-3.3.0}
+    image: ghcr.io/print-partner/print-partner:${PRINT_PARTNER_VERSION:-3.3.0}
     # Fallback for building from source: docker compose up --build
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.rust
     ports:
-      # Publish 8080 on every host interface so other machines on the LAN can
-      # open the app. Set PP_BIND_ADDRESS=127.0.0.1 to keep it on this computer.
-      # Enable MULTI_USER or SINGLE_USER_AUTH on an untrusted network.
-      - "${PP_BIND_ADDRESS:-0.0.0.0}:8080:8080"
-    # Reach host services (e.g. native Ollama) via host.docker.internal on Linux too.
-    # Docker Desktop (Mac/Windows) already provides this; host-gateway is a no-op there.
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    environment:
-      HOST: "0.0.0.0"
-      PORT: "8080"
-      PRINT_PARTNER_DATA_DIR: "/data"
-      STATIC_DIR: "/app/web/apps/web/dist"
-      DEPLOY_MODE: "self-host"
-      MULTI_USER: "${MULTI_USER:-0}"
-      SINGLE_USER_AUTH: "${SINGLE_USER_AUTH:-0}"
-      SESSION_SECRET: "${SESSION_SECRET:-}"
-      SESSION_COOKIE_SECURE: "${SESSION_COOKIE_SECURE:-0}"
-      # Optional: require API key for /api/v1 automation (slicers, scripts)
-      # PRINT_PARTNER_API_KEY: "change-me-to-a-long-random-secret"
-      # Optional: expose Swagger UI at /api/v1/docs in production (useful for integrations and MCP tool testing)
-      # OPENAPI_UI: "1"
-      # Optional server-side Ollama runtime (the former in-app advisor UI is removed).
-      # AI_ENABLED: "1"
-      # AI_PROVIDER: "ollama"
-      # AI_MODEL: "llama3.1:latest"
-      # OLLAMA_URL: "http://host.docker.internal:11434"
+      # Loopback only. Set PP_BIND_ADDRESS to this computer's LAN IP address to
+      # open it from other computers; the listener accepts literal IP addresses only.
+      - "${PP_BIND_ADDRESS:-127.0.0.1}:8080:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
-      - print-partner-data:/data
-    # Entrypoint starts as root, chowns /data for named volumes, then drops to ppuser.
-    # Do not set user: here — that would skip the chown and break fresh volumes.
-    healthcheck:
-      # node:22-bookworm-slim has no curl/wget; use node's built-in fetch.
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 15s
+      - pp-data:/data
     restart: unless-stopped
 
 volumes:
-  print-partner-data:
+  pp-data:

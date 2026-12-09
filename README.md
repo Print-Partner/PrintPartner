@@ -182,11 +182,11 @@ The default self-host setup uses SQLite and local storage. Common variables are:
 | `HOST` | `127.0.0.1` or `0.0.0.0` in Docker | Server bind address |
 | `PORT` | `18765` or `8080` in Docker | HTTP port |
 | `PRINT_PARTNER_API_KEY` | unset | Protects API and remote MCP access |
-| `PP_BIND_ADDRESS` | `0.0.0.0` (Compose) | Host interface for the published `8080` port. Set `127.0.0.1` for this computer only. |
+| `PP_BIND_ADDRESS` | `127.0.0.1` (Compose) | Host address for the published `8080` port. Set a LAN IP address to open it from other computers. |
 | `GITHUB_REPO` | `Print-Partner/PrintPartner` | Repository used for update checks |
 | `PRINT_PARTNER_UPDATE_CHECK` | enabled | Set to `0` to disable release checks |
 
-See [deployment reference](web/DEPLOY.md) for authentication, CORS, OAuth, email, and experimental SaaS settings. The private invite host is [Invite-beta hosted planning](web/DEPLOY.md#invite-beta-hosted-planning). See [operations](OPERATIONS.md) for backups, metrics, API keys, and recovery.
+See [Docker image](docs/docker.md) for sign-in, MCP keys, and volumes. The Node image and its invite host were retired; see [deployment reference](web/DEPLOY.md). See [operations](OPERATIONS.md) for backups, metrics, API keys, and recovery.
 
 ## Local development
 

@@ -33,16 +33,11 @@ function fixture(context) {
     "web/package-lock.json",
     '{\n  "version": "3.1.0",\n  "packages": { "": { "version": "3.1.0" }, "node_modules/example": { "version": "1.0.0" } }\n}\n',
   );
-  write(root, "Dockerfile", "ARG PP_APP_VERSION=3.1.0\n");
+  write(root, "Dockerfile.rust", "ARG PP_APP_VERSION=3.1.0\n");
   write(
     root,
     "docker-compose.yml",
-    "image: example:${PRINT_PARTNER_VERSION:-3.1.0}\n# historical example: 3.1.0\n",
-  );
-  write(
-    root,
-    "docker-compose.hosted.yml",
-    "image: ghcr.io/poitee/print-partner:${PRINT_PARTNER_VERSION:-3.1.0}\n",
+    "image: ghcr.io/poitee/print-partner:${PRINT_PARTNER_VERSION:-3.1.0}\n# historical example: 3.1.0\n",
   );
   const versioned = (text) =>
     `<!-- release-version:start -->\n${text}\n<!-- release-version:end -->\n`;
@@ -84,9 +79,8 @@ test("release dry-run plan updates every current sink without writing", (context
     [
       "web/package.json",
       "web/package-lock.json",
-      "Dockerfile",
+      "Dockerfile.rust",
       "docker-compose.yml",
-      "docker-compose.hosted.yml",
       "README.md",
       "web/DEPLOY.md",
       "OPERATIONS.md",
@@ -112,13 +106,9 @@ test("applying a release plan preserves private dependency versions and changelo
   assert.equal(lock.version, "3.2.0");
   assert.equal(lock.packages[""].version, "3.2.0");
   assert.equal(lock.packages["node_modules/example"].version, "1.0.0");
-  assert.match(
-    readFileSync(join(root, "docker-compose.yml"), "utf8"),
-    /historical example: 3\.1\.0/,
-  );
   assert.equal(
-    readFileSync(join(root, "docker-compose.hosted.yml"), "utf8"),
-    "image: ghcr.io/print-partner/print-partner:${PRINT_PARTNER_VERSION:-3.2.0}\n",
+    readFileSync(join(root, "docker-compose.yml"), "utf8"),
+    "image: ghcr.io/print-partner/print-partner:${PRINT_PARTNER_VERSION:-3.2.0}\n# historical example: 3.1.0\n",
   );
   assert.match(
     readFileSync(join(root, "OPERATIONS.md"), "utf8"),
@@ -215,14 +205,14 @@ test("release check rejects a dirty worktree", (context) => {
 
 test("release check ignores commented versions and validates the active Docker argument", (context) => {
   const root = fixture(context);
-  write(root, "Dockerfile", "# ARG PP_APP_VERSION=3.1.0\nARG PP_APP_VERSION=3.0.0\n");
+  write(root, "Dockerfile.rust", "# ARG PP_APP_VERSION=3.1.0\nARG PP_APP_VERSION=3.0.0\n");
   execFileSync("git", ["init", "-q"], { cwd: root });
   execFileSync("git", ["config", "user.email", "release-test@example.test"], { cwd: root });
   execFileSync("git", ["config", "user.name", "Release Test"], { cwd: root });
   execFileSync("git", ["add", "."], { cwd: root });
   execFileSync("git", ["commit", "-qm", "fixture"], { cwd: root });
 
-  assert.throws(() => checkRelease({ repoRoot: root }), /Dockerfile PP_APP_VERSION/);
+  assert.throws(() => checkRelease({ repoRoot: root }), /Dockerfile\.rust PP_APP_VERSION/);
 });
 
 const ROOT_NOTICE = "THIRD_PARTY_NOTICES.md";

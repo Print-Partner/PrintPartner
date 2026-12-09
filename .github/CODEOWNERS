@@ -27,5 +27,4 @@
 /scripts/linear/ @poitee
 /scripts/release.mjs @poitee
 /web/scripts/atomic-package-build.mjs @poitee
-/Dockerfile @poitee
-/docker-entrypoint.sh @poitee
+/Dockerfile.rust @poitee

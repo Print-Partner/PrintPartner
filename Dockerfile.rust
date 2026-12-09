@@ -1,4 +1,5 @@
-# Print Partner Rust-only image. pp-server's default features include
+# Print Partner image, published as ghcr.io/print-partner/print-partner and
+# ghcr.io/print-partner/pp-server. pp-server's default features include
 # desktop_rebuild. The process still reads PP_DESKTOP_REBUILD, so this image
 # sets it to 1. It serves the measured replacement UI (web/apps/ui). The
 # old UI (web/apps/web) still ships beside it. The runtime stage has no
@@ -55,11 +56,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # Stage 3: the runtime.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 ARG PP_COMMIT=0000000000000000000000000000000000000000
-ARG PP_APP_VERSION=
+# Release builds override these with the validated, peeled tag identity.
+# scripts/release.mjs keeps PP_APP_VERSION equal to web/package.json.
+ARG PP_APP_VERSION=3.3.0
+ARG PP_TAG=
 ARG PP_BUILD_DATE=unknown
 LABEL org.opencontainers.image.source="https://github.com/Print-Partner/PrintPartner" \
       org.opencontainers.image.version="${PP_APP_VERSION}" \
       org.opencontainers.image.revision="${PP_COMMIT}" \
+      org.opencontainers.image.ref.name="${PP_TAG}" \
       org.opencontainers.image.created="${PP_BUILD_DATE}" \
       org.opencontainers.image.title="Print Partner (Rust-only pp-server)"
 

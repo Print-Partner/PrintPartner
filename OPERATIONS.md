@@ -2,7 +2,7 @@
 
 This guide covers the supported self-host Docker deployment. See [Install](docs/INSTALL.md) for first-time setup and [Deployment reference](web/DEPLOY.md) for all environment variables.
 
-The private invite host uses `docker-compose.hosted.yml`. HTTP `/backups` is off there. Back up the `print-partner-hosted-data` volume instead. See [Invite-beta hosted planning](web/DEPLOY.md#invite-beta-hosted-planning).
+The Docker image runs `pp-server` from `Dockerfile.rust` ([Docker image](docs/docker.md)). Releases up to 3.3.0 ran a Node image; its data stays in the `print-partner-data` volume until you import it, as in [Upgrade from the Node image](docs/INSTALL.md#upgrade-from-the-node-image). The Node invite host was retired with the Node image; see [Invite-beta hosted planning](web/DEPLOY.md#invite-beta-hosted-planning) to back up its volume.
 
 ## Check the service
 
@@ -315,7 +315,7 @@ Monitor at least:
 docker compose exec print-partner du -sh /data
 ```
 
-Compose prefixes named volumes with the project name, so `docker volume inspect print-partner-data` often misses the real volume.
+Compose prefixes named volumes with the project name, so `docker volume inspect pp-data` often misses the real volume. `docker volume ls` lists it.
 
 The Settings backup panel shows the server-side breakdown and estimated backup
 contents. Large consumers are usually immutable Source revisions, Working
@@ -324,7 +324,7 @@ automatically delete Source revisions, exports, or stored backups. Download old
 backups before deleting their server-side copies, and do not remove revision or
 export files directly from `/data`.
 
-The default image prepares `/data` as root, then runs Node as uid 1000. Do not add a fixed `user:` setting unless a bind mount has already been prepared for that uid.
+The image runs `pp-server` as uid 1000 and never starts as root, so `/data` must be writable by uid 1000. A new named volume already is; prepare a bind mount as in [Volume ownership](docs/docker.md#volume-ownership).
 
 Verify the app process:
 

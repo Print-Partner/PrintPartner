@@ -1,11 +1,8 @@
 # Docker image
 
-Two images exist:
+The image is built from `Dockerfile.rust`. It runs `pp-server` with the `desktop_rebuild` feature compiled in and `PP_DESKTOP_REBUILD=1`. A version tag publishes the same signed image under two names, `ghcr.io/print-partner/print-partner` and `ghcr.io/print-partner/pp-server` ([Release image](#release-image)). [Install](INSTALL.md) runs it with Docker Compose. The [limits below](#what-the-rust-only-image-cannot-do-yet) apply.
 
-- The **Node image** (`Dockerfile`) is the released image. It runs the Node server. [Install](INSTALL.md) describes it.
-- The **Rust-only image** (`Dockerfile.rust`) runs `pp-server` with the `desktop_rebuild` feature compiled in and `PP_DESKTOP_REBUILD=1`. A version tag publishes it as `ghcr.io/print-partner/pp-server` ([Release image](#release-image)). It is a try-it build, and the [limits below](#what-the-rust-only-image-cannot-do-yet) apply.
-
-The rest of this page describes the Rust-only image.
+The Node image (`Dockerfile`) was retired under GRE-1115. Releases up to 3.3.0 published it. Its source is at the pre-cutover commit in [Historical archives](history/README.md#pre-cutover-node-reference). Its data imports into this image: see [Importing Node data](#importing-node-data).
 
 ## Scope
 
@@ -27,7 +24,7 @@ The build has three stages:
 2. `rust` (Rust 1.99.0): `cargo build --release -p pp-server`. That crate's default features include `desktop_rebuild`. The manifest is embedded through `PP_DESKTOP_RELEASE_MANIFEST`. The process still reads `PP_DESKTOP_REBUILD`, and the runtime stage sets it to `1`.
 3. `runtime` (Debian bookworm-slim): the `pp-server` binary, the measured replacement UI (`apps/ui/dist`, which it serves), the measured old frontend (`apps/web/dist`, still shipped), the community manifests (`dist/manifests`), `web/package.json` for the version, `ca-certificates`, `tini`, and the license and notice files in `/usr/share/doc/print-partner/`.
 
-The runtime stage has no Node, npm, npx, Python, GUI or slicer. `scripts/docker-rust-smoke.py` checks this. Every base image is pinned by tag and digest. Release builds of the Node image pass `PP_APP_VERSION` and `PP_BUILD_DATE` the same way, and the Rust-only image takes the same build arguments for its OCI labels.
+The runtime stage has no Node, npm, npx, Python, GUI or slicer. `scripts/docker-rust-smoke.py` checks this. Every base image is pinned by tag and digest. Release builds pass `PP_APP_VERSION`, `PP_TAG` and `PP_BUILD_DATE` for the OCI labels. `scripts/release.mjs` keeps the `PP_APP_VERSION` default equal to `web/package.json`.
 
 ### Release check without Node
 
@@ -202,7 +199,7 @@ In `.github/workflows/rust-image.yml`, every push to `main` and every merge grou
 
 ### Release image
 
-A version tag (`v*.*.*`) runs `.github/workflows/release.yml`. After the Node release job passes, the `rust-image` jobs build `Dockerfile.rust` on the same two native runners, without the GitHub Actions cache. Each job:
+A version tag (`v*.*.*`) runs `.github/workflows/release.yml`. After the web quality checks and the manifest validation pass, the `release` job checks the tag identity. The `rust-image` jobs then build `Dockerfile.rust` on the same two native runners, without the GitHub Actions cache. Each job:
 
 1. Builds and loads the image for its architecture, then runs `scripts/docker-rust-smoke.py` on it.
 2. Pushes the same build by digest, with no tag, with an SPDX SBOM (`sbom: true`) and SLSA provenance (`provenance: mode=max`) attestation.
@@ -210,12 +207,15 @@ A version tag (`v*.*.*`) runs `.github/workflows/release.yml`. After the Node re
 
 A rerun skips an architecture whose tag exists, because only a verified image gets that tag.
 
-`rust-image-publish` then joins the two into `:commit-<commit>` with the release's OCI annotations. It checks that the index holds exactly one amd64 and one arm64 image, each with an attestation manifest, and that each has an SPDX SBOM and provenance that records the release commit. It then signs the index by digest with the release key, as the Node image is signed, and adds the immutable `:<version>` alias. It never moves `latest`. A rerun reuses a candidate that already exists. `scripts/registry-tag-state.sh` decides whether a tag exists: only buildx's not-found error for that reference counts as absent, and any other registry error fails the job, so an unreadable `:<version>` is never overwritten. The Node image and its `release-identity.json` are unchanged and do not wait for this image.
+`rust-image-publish` then joins the two into `:commit-<commit>` with the release's OCI annotations. It checks that the index holds exactly one amd64 and one arm64 image, each with an attestation manifest, and that each has an SPDX SBOM and provenance that records the release commit. It then signs the index by digest with the release key and adds the immutable `:<version>` alias. It never moves `latest`. A rerun reuses a candidate that already exists. `scripts/registry-tag-state.sh` decides whether a tag exists: only buildx's not-found error for that reference counts as absent, and any other registry error fails the job, so an unreadable `:<version>` is never overwritten.
+
+The `publish` job copies that signed index unchanged to `ghcr.io/print-partner/print-partner:commit-<commit>` and checks that the copy has the same digest. It signs it under that name, writes and signs `release-identity.json` with that digest, creates or verifies the GitHub Release, adds `:<version>`, and moves `:latest` when GitHub marks this tag as the latest release. Both names therefore hold one smoke-tested image.
 
 Verify a release by digest:
 
 ```sh
-DIGEST="$(docker buildx imagetools inspect ghcr.io/print-partner/pp-server:<version> | awk '/^Digest:/ { print $2; exit }')"
+DIGEST="$(docker buildx imagetools inspect ghcr.io/print-partner/print-partner:<version> | awk '/^Digest:/ { print $2; exit }')"
+cosign verify --key cosign.pub "ghcr.io/print-partner/print-partner@$DIGEST"
 cosign verify --key cosign.pub "ghcr.io/print-partner/pp-server@$DIGEST"
 docker buildx imagetools inspect "ghcr.io/print-partner/pp-server@$DIGEST" --format '{{ json (index .SBOM "linux/arm64") }}'
 docker buildx imagetools inspect "ghcr.io/print-partner/pp-server@$DIGEST" --format '{{ json (index .Provenance "linux/arm64") }}'
@@ -242,5 +242,4 @@ The import's last line says what `--data` now holds, for example `destination: a
 
 ## To be written
 
-- `docker compose` file for the Rust-only image.
-- Upgrade, backup and restore.
+- Backup and restore for the image.

@@ -168,13 +168,14 @@ class Session:
 
 
 def copy_dataset(seed, target, node):
-    """Copies a synthetic installation with the repository's copy script, which
-    rebases each Source onto the copy. Refuses anything without the synthetic
+    """Copies a synthetic installation with the copy script from the pinned
+    Node commit (web/scripts/pinned-node.mjs), which rebases each Source onto
+    the copy. Refuses anything without the synthetic
     manifest, so no customer directory is copied."""
     if not (Path(seed) / SEED_MANIFEST).is_file():
         raise SystemExit(f"{seed} is not a synthetic dataset (no {SEED_MANIFEST})")
     subprocess.run(
-        [node, "--conditions=development", "--import", "tsx",
+        [node, "scripts/pinned-node.mjs",
          "scripts/synthetic-dataset/copy.mts", str(seed), str(target)],
         cwd=ROOT / "web", check=True, stdout=subprocess.DEVNULL)
     # Lease files a stopped seeding run left behind belong to that run.

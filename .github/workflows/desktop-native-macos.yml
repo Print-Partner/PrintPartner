@@ -432,7 +432,6 @@ jobs:
           cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage
           cargo build --locked --manifest-path rust/Cargo.toml -p pp-server
           PP_TEST_REAL_SERVER="$GITHUB_WORKSPACE/rust/target/debug/pp-server" python3 -m unittest discover -s scripts/verify-rust-gateway -p test_launch.py -k ForceKillTest
-          npm --prefix web run test -w @print-partner/server -- src/desktop-context.test.ts
 
   alert-macos-main:
     needs: [changes, linux-precheck, server-smoke, bundle, bundle-intel, macos-storage-gate]

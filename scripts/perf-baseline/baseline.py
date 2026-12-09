@@ -150,7 +150,7 @@ def metadata(binary, node, commit, args):
                      "checkout_dirty": bool(sh("git", "status", "--porcelain"))},
         "toolchain": {"rustc": sh("rustc", "--version"), "node": sh(node, "--version"),
                       "python": platform.python_version()},
-        "dataset": {"generator": "web/scripts/synthetic-dataset/generate.mts", "seed": SEED,
+        "dataset": {"generator": "web/scripts/synthetic-dataset/generate.mts@4acbe1a9fbf478aafcbc2d7c13e9c08f3ca247f0", "seed": SEED,
                     "simulated_printers": PRINTERS},
         "method": {"runs_per_runtime": args.runs,
                    "order": "interleaved; odd rounds Node first, even rounds Rust first",

@@ -146,7 +146,7 @@ for (const tracked of [false, true, 'symlink']) {
     copyFileSync(cli, join(directory, 'web/scripts/check-ci-tool-pins.mjs'));
     symlinkSync(fileURLToPath(new URL('../node_modules', import.meta.url)), join(directory, 'web/node_modules'));
     writeFileSync(join(directory, '.github/workflows/web-ci.yml'), JSON.stringify(webCI));
-    for (const name of ['integration-smoke', 'desktop-e2e', 'desktop-webkit', 'desktop-runtime', 'desktop-native-macos']) {
+    for (const name of ['desktop-e2e', 'desktop-webkit', 'desktop-runtime', 'desktop-native-macos']) {
       copyFileSync(fileURLToPath(new URL(`../../.github/workflows/${name}.yml`, import.meta.url)), join(directory, `.github/workflows/${name}.yml`));
     }
     const contracts = join(directory, '.github/workflows/desktop-contracts.yml');
@@ -154,7 +154,7 @@ for (const tracked of [false, true, 'symlink']) {
     else writeFileSync(contracts, desktop());
     for (const args of [
       ['init', '-q'],
-      ['add', '.github/workflows/web-ci.yml', '.github/workflows/integration-smoke.yml', '.github/workflows/desktop-e2e.yml', '.github/workflows/desktop-webkit.yml', '.github/workflows/desktop-runtime.yml', '.github/workflows/desktop-native-macos.yml'],
+      ['add', '.github/workflows/web-ci.yml', '.github/workflows/desktop-e2e.yml', '.github/workflows/desktop-webkit.yml', '.github/workflows/desktop-runtime.yml', '.github/workflows/desktop-native-macos.yml'],
       ['add', tracked ? '.github/workflows/desktop-contracts.yml' : 'web/scripts/check-ci-tool-pins.mjs'],
       ['-c', 'user.name=CI test', '-c', 'user.email=ci@example.invalid', 'commit', '-qm', 'fixture'],
     ]) {
@@ -463,14 +463,12 @@ test('repository Web CI has exact matching Node pins and runtime checks', t => {
   assert.equal(result.stdout, summary(0, 0, 0));
 });
 
-for (const [filename, name, code, optional, major = 22] of [
-  ['integration-smoke.yml', 'postgres', 'INTEGRATION', true],
-  ['desktop-e2e.yml', 'linux-smoke', 'E2E', false],
-  ['desktop-webkit.yml', 'webkit-stl', 'WEBKIT', false, 24],
+for (const [filename, name, code, major = 22] of [
+  ['desktop-e2e.yml', 'linux-smoke', 'E2E'],
+  ['desktop-webkit.yml', 'webkit-stl', 'WEBKIT', 24],
 ]) {
   const source = () => ({ jobs: { [name]: {
-    ...(optional ? { if: "github.event_name != 'workflow_dispatch' || inputs.postgres" }
-      : ['E2E', 'WEBKIT'].includes(code) ? { if: "github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:desktop-smoke')" } : {}),
+    if: "github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:desktop-smoke')",
     steps: JSON.parse(JSON.stringify(webCI.jobs.ui.steps).replaceAll('24.21.0', `${major}.21.0`)),
   } } });
   for (const extension of ['yml', 'yaml', 'YML']) {
@@ -501,14 +499,14 @@ for (const [filename, name, code, optional, major = 22] of [
     ['renamed lane', data => { data.jobs.other = data.jobs[name]; delete data.jobs[name]; }, `INVALID_${code}_NODE_SETUP`],
     ['matrix override', data => { data.jobs[name].strategy = { matrix: { node: ['22'] } }; }, `INVALID_${code}_NODE_SETUP`],
     ['tolerated lane', data => { data.jobs[name]['continue-on-error'] = true; }, `INVALID_${code}_NODE_SETUP`],
-    ...((optional || ['E2E', 'WEBKIT'].includes(code)) ? [false, true, 'false', '${{ false }}', 'inputs.postgres', undefined].map(condition => [
+    ...[false, true, 'false', '${{ false }}', 'inputs.postgres', undefined].map(condition => [
       `unexpected smoke condition ${condition}`, data => {
         if (condition === undefined) delete data.jobs[name].if;
         else data.jobs[name].if = condition;
       }, `INVALID_${code}_NODE_SETUP`,
-    ]) : []),
+    ]),
     ['dependent lane', data => { data.jobs[name].needs = ['skipped']; }, `INVALID_${code}_NODE_SETUP`],
-    ...(!optional ? [['conditional lane', data => { data.jobs[name].if = false; }, `INVALID_${code}_NODE_SETUP`]] : []),
+    ['conditional lane', data => { data.jobs[name].if = false; }, `INVALID_${code}_NODE_SETUP`],
     ['missing setup', data => data.jobs[name].steps.shift(), `INVALID_${code}_NODE_SETUP`],
     ['duplicate setup', data => data.jobs[name].steps.push(data.jobs[name].steps[0]), `INVALID_${code}_NODE_SETUP`],
     ['version file', data => { data.jobs[name].steps[0].with['node-version-file'] = '.nvmrc'; }, `UNPINNED_${code}_NODE`],

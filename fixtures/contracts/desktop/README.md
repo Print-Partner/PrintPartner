@@ -2,22 +2,7 @@
 
 `autosave-v1.json` captures the current Node authority. It contains 41 input/output parser cases and 18 actual save/review route cases with raw responses, parsed receipts/reviews and complete recorded database/file states. It is a migration prerequisite, not proof of Rust or native parity.
 
-From `web/`, after installing dependencies and rebuilding `better-sqlite3` for the active Node runtime:
-
-```sh
-node --conditions=development --import tsx scripts/desktop-parity/verify.mts
-```
-
-The verifier creates two fresh temporary SQLite captures, compares them against each other and this golden, and runs comparator drift tests. It cleans up its own data. One save binds a real localhost HTTP server. All Sources are local STL fixtures; no real printer or integration is contacted. The temporary Node authority runtime is Node 24.21.0.
-
-For individual captures and comparisons:
-
-```sh
-node --conditions=development --import tsx scripts/desktop-parity/capture.mts /tmp/capture.json
-node --conditions=development --import tsx scripts/desktop-parity/compare.mts ../fixtures/contracts/desktop/autosave-v1.json /tmp/capture.json
-npx tsc -p scripts/desktop-parity/tsconfig.json --noEmit
-npx eslint scripts/desktop-parity/
-```
+This corpus is frozen. The Node capture and verifier scripts (`web/scripts/desktop-parity`) were removed with the Node server (GRE-1115); they remain at the pinned commit `4acbe1a9fbf478aafcbc2d7c13e9c08f3ca247f0` listed in [History](../../../docs/history/README.md). The Rust tests in `pp-api-types`, `pp-contracts` and `pp-storage` still read `autosave-v1.json`. Don't edit it by hand.
 
 The `format` field versions the corpus. `schema_cases` name the actual exported parser, input/output direction, exact input and accepted parsed result or rejected Zod issues. Strict fields, discriminator branches, base/draft custom refinements, no number coercion, quantity 1..10000 bounds, duplicate fields and omitted versus nullable values are represented explicitly. Runtime Zod refinements are authority; a generated JSON Schema alone cannot replace these cases.
 

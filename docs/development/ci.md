@@ -383,8 +383,7 @@ measurement from the existing release generator. Commit metadata is ignored: a n
 Git commit alone does not require a rebuild. A mismatch stops the run before
 nextest, with one message naming `just ci --only web-assets` (Node 24.21.0).
 An explicit `--skip web-assets` avoids the build but still checks freshness; stale
-assets fail rather than launching tests. This matters after `node-fixtures`, which
-reinstalls dependencies for Node 22. The
+assets fail rather than launching tests. The
 freshness check measures the built frontends and community manifests; the automatic build also
 covers source edits that have not been compiled. Direct `cargo nextest` commands
 do not run this preparation or check.
@@ -395,7 +394,7 @@ Normal PRs run the fast set instead, and data-loss changes, as [Who merges](defi
 PP_SCHEMA_PARITY_NODE=/path/to/node-v22.23.3 just ci --fast
 ```
 
-`--fast` leaves out `nextest` and dual-feature `clippy-limits`, runs `nextest-affected` in place of `nextest`, and skips unaffected heavy steps (`ast-grep`, `boundaries`, `historical-schema`, `fmt`, `rust-deps`, `clippy`, `nextest-affected`, `web-assets`, `ui-package`, `workaround-ratchet`, `duplication`, `node-fixtures`) when the diff from `git merge-base origin/main HEAD` to the working tree plus untracked files does not touch their inputs (GRE-1892). Skipped steps are printed as `SKIP` with `unaffected by branch diff (--fast)` and do not fail `--fail-on-skip`. Explicit `--only` runs the named steps regardless of the diff; an empty diff, missing merge base, or filter error fails closed and runs every fast step. For Rust changes, `nextest-affected` uses the rules in `scripts/ci-affected-nextest-filter.py`; shared inputs such as `rust/Cargo.lock`, `web/`, `fixtures/` and the filter script force `all()`, as in CI. Fetch `origin` first so the merge base is current. `just ci --fast --list` prints the fast step ids, and `--only` and `--skip` take them.
+`--fast` leaves out `nextest` and dual-feature `clippy-limits`, runs `nextest-affected` in place of `nextest`, and skips unaffected heavy steps (`ast-grep`, `boundaries`, `historical-schema`, `fmt`, `rust-deps`, `clippy`, `nextest-affected`, `web-assets`, `ui-package`, `workaround-ratchet`, `duplication`) when the diff from `git merge-base origin/main HEAD` to the working tree plus untracked files does not touch their inputs (GRE-1892). Skipped steps are printed as `SKIP` with `unaffected by branch diff (--fast)` and do not fail `--fail-on-skip`. Explicit `--only` runs the named steps regardless of the diff; an empty diff, missing merge base, or filter error fails closed and runs every fast step. For Rust changes, `nextest-affected` uses the rules in `scripts/ci-affected-nextest-filter.py`; shared inputs such as `rust/Cargo.lock`, `web/`, `fixtures/` and the filter script force `all()`, as in CI. Fetch `origin` first so the merge base is current. `just ci --fast --list` prints the fast step ids, and `--only` and `--skip` take them.
 
 If `sccache` is on `PATH`, or at `/opt/agent-fleet/bin/sccache`, both the full and the fast run set `RUSTC_WRAPPER` to it and `CARGO_INCREMENTAL=0`, unless `RUSTC_WRAPPER` is already in the environment. Set it empty (`RUSTC_WRAPPER= just ci`) to build without a wrapper. The command prints the wrapper it sets. Without sccache, it sets neither.
 
@@ -420,7 +419,6 @@ If `sccache` is on `PATH`, or at `/opt/agent-fleet/bin/sccache`, both the full a
 | `duplication` | jscpd negative controls and the five-area duplicated-token baseline, on Node 22.23.3 | None. Local only; there is no hosted duplication job. |
 | `clippy`, `nextest` | Clippy and nextest on the default build, with the Linux `--workspace` scope | `rust (linux)` (required) |
 | `clippy-limits` | Clippy complexity negative controls and baseline check, with both feature modes on Linux | None. Local only. The feature-off pass is not a pull-request job. |
-| `node-fixtures` | The `--check` mode of each Node parity fixture generator, and the HTTP route inventory diff, on Node 22.23.3 | `desktop-contracts.yml` |
 
 The `ast-grep` step counts `cfg(..desktop_rebuild..)` and `cfg_attr`
 attributes across every crate, including tests. It recursively inspects
@@ -486,19 +484,18 @@ allowance.
 
 Except where noted below, each step runs the command lines of its workflow step without changes. The script sets the same environment that CI sets: `NEXTEST_FILTER`, `VITE_PRINT_PARTNER_DESKTOP`, and `RUNNER_TEMP`. The cargo steps also get `INSTA_UPDATE=no`, so a snapshot mismatch fails the step instead of writing a `.snap.new` file. `RUNNER_TEMP` is under `$CARGO_TARGET_DIR/local-ci`, or under `rust/target/local-ci` if `CARGO_TARGET_DIR` is not set. The local command differs from CI in these ways:
 
-- It does not install tools. If a tool is not on `PATH`, or if its version is not the version that CI pins, the step is reported as `SKIP` with the reason. The pinned versions are Node 24.21.0, ast-grep 0.50.0, actionlint 1.7.12 and zizmor 1.31.1. The `workaround-ratchet` and `node-fixtures` steps are also skipped when `PP_SCHEMA_PARITY_NODE` does not point to Node 22.23.3.
+- It does not install tools. If a tool is not on `PATH`, or if its version is not the version that CI pins, the step is reported as `SKIP` with the reason. The pinned versions are Node 24.21.0, ast-grep 0.50.0, actionlint 1.7.12 and zizmor 1.31.1. The `workaround-ratchet` and `duplication` steps are also skipped when `PP_SCHEMA_PARITY_NODE` does not point to Node 22.23.3.
 - `ast-grep` fetches `origin/main` without `--depth=1`, because a shallow fetch would make a full clone shallow.
 - It does not set the CI-only `CARGO_PROFILE_*_DEBUG` and mold `RUSTFLAGS` values. They change debug info and the linker, not test results, and setting them would invalidate your local build cache.
 - `nextest` always runs. Use `--skip nextest` for a shorter run. `--fast` runs `nextest-affected` instead.
 - The nextest profile is `default` unless you set `NEXTEST_PROFILE`. CI uses `default`.
-- `node-fixtures` runs `npm ci` with Node 22, so `web/node_modules` ends with Node 22 native modules. The next run's `web-assets` step installs them again with Node 24.
 
 The command does not cover these checks:
 
 - `rust (windows)` and `rust (macos)`. They need Windows and macOS runners. The command reports both as `SKIP`. The nightly job builds the workspace on those runners and does not run nextest.
 - `rust (windows tests)`. It needs a Windows runner, and the command does not list it. See [Windows tests on pull requests](#windows-tests-on-pull-requests).
 - `cargo deny check` (`desktop-deny.yml`). It starts only from a manual dispatch. To run it locally, use `cargo deny --manifest-path rust/Cargo.toml --all-features check`. The workflow also runs `cargo deny --manifest-path rust/fuzz/Cargo.toml --all-features --locked check`.
-- The desktop workflows, which start only from `workflow_dispatch`, and the `contracts:verify` and `test:desktop-parity` steps of `desktop-contracts.yml`. The Rust image smoke is `python3 scripts/docker-rust-smoke.py` after `docker build -f Dockerfile.rust`.
+- The desktop workflows, which start only from `workflow_dispatch`, and the `contracts:verify` step of `desktop-contracts.yml`. The Rust image smoke is `python3 scripts/docker-rust-smoke.py` after `docker build -f Dockerfile.rust`.
 
 ## Maintainability report
 

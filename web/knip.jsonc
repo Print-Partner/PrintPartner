@@ -1,24 +1,16 @@
 {
   "$schema": "https://unpkg.com/knip@6.41.0/schema-jsonc.json",
-  "ignoreBinaries": [
-    "mkfifo" // FIFO fixtures in server tests
-  ],
   "workspaces": {
     ".": {
       "entry": [
-        "scripts/*.{mjs,mts,ts}",
-        "scripts/desktop-parity/verify.mts",
-        "scripts/desktop-parity/capture.mts",
-        "scripts/desktop-parity/gre487.mts",
-        "scripts/desktop-parity/compare.mts"
+        "scripts/*.{mjs,mts,ts}"
       ],
       "project": [
         "scripts/**"
       ],
       "ignoreDependencies": [
         "jscpd", // scripts/check-duplication.mjs resolves this CLI from the repo root
-        "fflate",
-        "@print-partner/domain"
+        "fflate"
       ]
     },
     "apps/server": {
@@ -64,11 +56,5 @@
         "src/**/*.ts"
       ]
     }
-  },
-  "ignoreUnresolved": [
-    "../apps/server/dist/current/db/client-postgres.js",
-    "../apps/server/dist/current/app.js",
-    "../apps/server/dist/current/config.js",
-    "../apps/server/dist/current/lib/tenant-disk-quota.js"
-  ]
+  }
 }

@@ -56,5 +56,11 @@
         "src/**/*.ts"
       ]
     }
-  }
+  },
+  // scripts/verify-source-upload-candidates.mjs loads the built server; it goes with web/apps/server.
+  "ignoreUnresolved": [
+    "../apps/server/dist/current/app.js",
+    "../apps/server/dist/current/config.js",
+    "../apps/server/dist/current/lib/tenant-disk-quota.js"
+  ]
 }

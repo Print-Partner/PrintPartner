@@ -208,8 +208,6 @@ fn web_root() -> (tempfile::TempDir, crate::VerifiedBundle, std::path::PathBuf) 
     let legacy = web_root.join("apps/web/dist");
     std::fs::create_dir_all(&legacy).unwrap();
     let bundle = crate::VerifiedBundle {
-        node: temporary.path().join("node"),
-        entry: web_root.join("apps/server/dist/current/desktop.js"),
         web_root,
         runtime_version: "0.0.0".into(),
         commit: "0".repeat(40),

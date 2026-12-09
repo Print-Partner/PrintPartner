@@ -61,8 +61,7 @@ struct RustOnly {
 
 impl RustOnly {
     async fn open(data: &Path, start: u32) -> (CoreRuntime, Self) {
-        let mut input = launch(data.to_owned());
-        input.bundle.node = data.join("no-node-executable");
+        let input = launch(data.to_owned());
         let mut runtime = CoreRuntime::start_for_launcher(input).await.unwrap();
         assert!(runtime.rust_only());
         let origin = runtime.origin().to_owned();

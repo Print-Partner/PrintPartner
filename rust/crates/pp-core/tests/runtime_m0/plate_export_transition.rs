@@ -154,8 +154,7 @@ struct RuntimeApi {
 
 impl RuntimeApi {
     async fn start(data: &Path, mode: Mode) -> (CoreRuntime, Self) {
-        let mut input = launch(data.to_owned());
-        input.bundle.node = data.join("no-node-executable");
+        let input = launch(data.to_owned());
         let runtime = match mode {
             Mode::Desktop => CoreRuntime::start_for_launcher(input).await,
             Mode::Server => CoreRuntime::start_for_server(input, None).await,

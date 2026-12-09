@@ -129,8 +129,7 @@ struct Session {
 
 impl Session {
     async fn open(data: &Path) -> (CoreRuntime, Self) {
-        let mut launch = release::launch(data.to_owned());
-        launch.bundle.node = data.join("no-node-executable");
+        let launch = release::launch(data.to_owned());
         let mut runtime = CoreRuntime::start_for_launcher(launch).await.unwrap();
         assert!(runtime.rust_only());
         let client = Client::builder()

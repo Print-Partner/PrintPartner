@@ -9,8 +9,6 @@ fn ticket_t_10_draftreads_bundle_names_community_manifests() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let web = root.join("web");
     let bundle = VerifiedBundle {
-        node: "/runtime/node".into(),
-        entry: "/absent/apps/server/dist/current/desktop.js".into(),
         web_root: web.clone(),
         runtime_version: "test".into(),
         commit: "test".into(),

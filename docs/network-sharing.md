@@ -210,7 +210,6 @@ Checks:
 
 - `cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-gateway -E 'test(csp)'` checks both policies in all three runtimes, the nonce element's placement, a fresh nonce per document, and the uncoded document for an identity-refusing client.
 - `web/apps/ui/test/browser/csp.browser.mjs` (part of `npm run test:browser`) loads the built replacement UI under the template's policy in Chromium and WebKitGTK. It requires no violation while the frame loads, the printer stream opens and the command palette's scroll lock applies, and requires a planted external script, a planted inline script and an external `fetch` to be blocked without reaching the server. A control load without the policy shows all three run.
-- `rust/tests/workflow_m0.py` and `rust/tests/gateway_product.py` run the Node-backed runtime and assert its legacy policy, with no `script-src`, `style-src`, `connect-src` or nonce.
 
 ## Optional LAN HTTPS (GRE-378)
 

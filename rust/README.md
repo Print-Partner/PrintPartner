@@ -31,8 +31,6 @@ VITE_PRINT_PARTNER_DESKTOP=1 npm --prefix web run build
 python3 rust/scripts/build-desktop-manifest.py --web web --node /usr/bin/node --output rust/bundle-manifest.json --commit "$(git rev-parse HEAD)"
 cargo build --manifest-path rust/Cargo.toml --locked -p pp-server
 cargo test --manifest-path rust/Cargo.toml --locked -p pp-core --test runtime_m0 -- --nocapture
-python3 rust/tests/workflow_m0.py
-python3 rust/tests/lifecycle_m0.py
 python3 rust/scripts/check-boundaries.py --self-test
 python3 rust/scripts/check-domain-deps.py --self-test
 cargo fmt --manifest-path rust/Cargo.toml --all --check

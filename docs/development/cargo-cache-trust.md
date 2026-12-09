@@ -35,8 +35,8 @@ lockfile updates for `/rust`. Those updates can introduce new dependency code.
 `ubuntu-24.04`, hardcoded in their `runs-on` lines. Embedded-driver smoke and WebKit smoke run `Swatinem/rust-cache` on every runner; Rust cross-OS skips it
 only when the runner kind is pp-local (`PP_RUNNER_KIND`). Hosted runners and the shared Rust steps on macOS and Windows retain that action.
 
-[Desktop runtime and source-artifact jobs](../../.github/workflows/desktop-runtime.yml)
-run Cargo on hosted `ubuntu-24.04`. More generally, any local job can modify a cache
+[Desktop runtime's source-artifact job](../../.github/workflows/desktop-runtime.yml)
+runs Cargo on hosted `ubuntu-24.04`. More generally, any local job can modify a cache
 if the host exposes that cache writable, even if its normal steps do not use Cargo.
 
 [The existing CI documentation](ci.md#ephemeral-pr-runners) records the runner

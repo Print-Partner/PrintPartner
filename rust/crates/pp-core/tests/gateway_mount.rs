@@ -48,8 +48,6 @@ mod with_feature {
     fn bundle(root: &Path) -> VerifiedBundle {
         let web = root.join("web");
         VerifiedBundle {
-            node: root.join("node"),
-            entry: web.join("apps/server/dist/current/desktop.js"),
             web_root: web,
             runtime_version: "0.0.0-web".into(),
             commit: "0".repeat(40),

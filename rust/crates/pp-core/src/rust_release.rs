@@ -19,8 +19,6 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 pub struct Bundle {
-    pub node: PathBuf,
-    pub entry: PathBuf,
     pub web_root: PathBuf,
     pub runtime_version: String,
     pub commit: String,
@@ -344,8 +342,6 @@ mod tests {
         ));
         let assets = root.join("web/apps/ui/dist");
         let bundle = Bundle {
-            node: root.join("absent/node"),
-            entry: root.join("web/apps/server/dist/current/desktop.js"),
             web_root: root.join("web"),
             runtime_version: "1.0.0-web".into(),
             commit: "abc".into(),

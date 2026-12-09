@@ -101,12 +101,9 @@ pub fn startup_diagnostic(error: &anyhow::Error) -> String {
             "storage_lease_marker_invalid" => Some("storage_lease_marker_invalid"),
             "Persisted desktop origin is unavailable" => Some("persisted_origin_unavailable"),
             "Release artifact missing" | "Release root missing" => Some("release_missing"),
-            "Release artifact content mismatch" | "Node executable content mismatch" => {
-                Some("release_content_mismatch")
-            }
+            "Release artifact content mismatch" => Some("release_content_mismatch"),
             "Release file inventory mismatch" => Some("release_inventory_mismatch"),
             "Desktop architecture mismatch" => Some("architecture_mismatch"),
-            "Desktop Node identity mismatch" => Some("node_identity_mismatch"),
             "Desktop commit identity missing" => Some("commit_identity_missing"),
             "Unsupported desktop launch argument" => Some("unsupported_argument"),
             _ => None,
@@ -194,12 +191,9 @@ impl AllowedOrigin {
 struct ReleaseIdentity {
     runtime_version: String,
     commit: String,
-    node: PathBuf,
     web: PathBuf,
     os: String,
     arch: String,
-    node_version: String,
-    node_abi: String,
 }
 
 pub struct ResourceLayout {
@@ -223,10 +217,6 @@ impl ResourceLayout {
             "Desktop architecture mismatch"
         );
         ensure!(
-            release.node_version == "v24.21.0" && release.node_abi == "137",
-            "Desktop Node identity mismatch"
-        );
-        ensure!(
             release.commit.len() == 40
                 && release
                     .commit
@@ -234,19 +224,15 @@ impl ResourceLayout {
                     .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
             "Desktop commit identity missing"
         );
-        contained(&root, &release.node)?;
         contained(&root, &release.web)?;
         Ok(Self { root, release })
     }
     pub fn into_launch(self, data_dir: PathBuf) -> Result<DesktopLaunch> {
         let web = contained(&self.root, &self.release.web)?;
-        let node = contained(&self.root, &self.release.node)?;
         Ok(DesktopLaunch {
             data_dir,
             assets: web.join(native("apps/web/dist")),
             bundle: VerifiedBundle {
-                node,
-                entry: web.join(native("apps/server/dist/current/desktop.js")),
                 web_root: web,
                 runtime_version: self.release.runtime_version,
                 commit: self.release.commit,
@@ -562,20 +548,15 @@ mod tests {
         let fixture = root.join(native("linked/fixture"));
         std::fs::create_dir_all(&fixture).unwrap();
         let fixture = fixture.canonicalize().unwrap();
-        std::fs::create_dir_all(fixture.join("bin")).unwrap();
         std::fs::create_dir_all(fixture.join("web")).unwrap();
         std::fs::create_dir_all(fixture.join(native("home/.print-partner"))).unwrap();
-        std::fs::write(fixture.join(native("bin/node")), b"node").unwrap();
         let data = fixture.join(native("home/.print-partner"));
         let release = serde_json::json!({
             "runtime_version": "3.3.0-web",
             "commit": "f00471f13d2f0e69631d3130e594b9244f93e01d",
-            "node": "bin/node",
             "web": "web",
             "os": std::env::consts::OS,
-            "arch": std::env::consts::ARCH,
-            "node_version": "v24.21.0",
-            "node_abi": "137"
+            "arch": std::env::consts::ARCH
         });
         std::fs::write(fixture.join("release.json"), release.to_string()).unwrap();
         let launch = ResourceLayout::read(&fixture)
@@ -588,11 +569,7 @@ mod tests {
             "f00471f13d2f0e69631d3130e594b9244f93e01d"
         );
         assert_eq!(launch.bundle.runtime_version, "3.3.0-web");
-        assert_eq!(launch.bundle.node, fixture.join(native("bin/node")));
-        assert_eq!(
-            launch.bundle.entry,
-            fixture.join(native("web/apps/server/dist/current/desktop.js"))
-        );
+        assert_eq!(launch.bundle.web_root, fixture.join("web"));
         let mut invalid = release;
         invalid["commit"] = serde_json::json!("Print Partner");
         std::fs::write(fixture.join("release.json"), invalid.to_string()).unwrap();
@@ -604,11 +581,11 @@ mod tests {
 
     #[test]
     fn release_layout_accepts_macos_resource_paths_and_current_version() {
+        // An identity staged before Node left the package still carries Node
+        // fields; the layout ignores them and needs no Node file.
         let scratch = crate::scratch::Scratch::new("pp-macos-layout-");
         let root = scratch.to_path_buf();
-        std::fs::create_dir_all(root.join("MacOS")).unwrap();
         std::fs::create_dir_all(root.join(native("Resources/desktop-runtime/web"))).unwrap();
-        std::fs::write(root.join(native("MacOS/printpartner-node")), b"fixture").unwrap();
         let root = root.canonicalize().unwrap();
         std::fs::write(
             root.join(native("Resources/desktop-runtime/release.json")),
@@ -629,10 +606,6 @@ mod tests {
             .unwrap()
             .into_launch(root.join("data"))
             .unwrap();
-        assert_eq!(
-            launch.bundle.node,
-            root.join(native("MacOS/printpartner-node"))
-        );
         assert_eq!(
             launch.bundle.web_root,
             root.join(native("Resources/desktop-runtime/web"))

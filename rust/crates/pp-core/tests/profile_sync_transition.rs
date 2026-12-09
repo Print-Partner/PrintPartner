@@ -180,8 +180,7 @@ async fn next_text(socket: &mut TcpStream) -> Value {
 }
 
 async fn start(data: &Path) -> (CoreRuntime, Api) {
-    let mut input = release::launch(data.to_owned());
-    input.bundle.node = data.join("not-a-node-executable");
+    let input = release::launch(data.to_owned());
     let mut runtime = CoreRuntime::start_for_launcher(input).await.unwrap();
     assert!(runtime.rust_only());
     let (client, cookie) = desktop_http::connect(&mut runtime, WAIT).await;

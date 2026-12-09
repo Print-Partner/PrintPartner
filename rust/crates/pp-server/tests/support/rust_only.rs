@@ -45,7 +45,7 @@ pub struct Server {
 }
 
 impl Server {
-    /// Start without `--node` on `<root>/data`, keeping `<root>/status.json`,
+    /// Start on `<root>/data`, keeping `<root>/status.json`,
     /// and wait until the status file says ready. Stdout and stderr are captured.
     pub fn start(root: &Path) -> Self {
         Self::start_with_listener(root, None, None)

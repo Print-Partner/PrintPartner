@@ -1,4 +1,4 @@
-//! A Rust-only `pp-server` starts without `--node`, keeps its status file, and
+//! A Rust-only `pp-server` starts, keeps its status file, and
 //! `pp-server healthcheck` reads it: live and ready while serving, gone after
 //! SIGTERM. This is the start the Docker image makes.
 #![cfg(all(unix, feature = "desktop_rebuild"))]

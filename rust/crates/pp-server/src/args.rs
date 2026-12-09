@@ -5,7 +5,6 @@ use std::path::PathBuf;
 pub(crate) struct Arguments {
     pub(crate) data: Option<PathBuf>,
     pub(crate) web: Option<PathBuf>,
-    pub(crate) node: Option<PathBuf>,
     pub(crate) commit: Option<String>,
     pub(crate) credential_file: Option<PathBuf>,
     pub(crate) status_file: Option<PathBuf>,
@@ -18,7 +17,6 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Arguments>
         match arg.as_str() {
             "--data" => parsed.data = Some(PathBuf::from(value)),
             "--web" => parsed.web = Some(PathBuf::from(value)),
-            "--node" => parsed.node = Some(PathBuf::from(value)),
             "--commit" => parsed.commit = Some(value),
             "--test-credential-file" => parsed.credential_file = Some(PathBuf::from(value)),
             "--status-file" => parsed.status_file = Some(PathBuf::from(value)),
@@ -43,8 +41,6 @@ mod tests {
             "test-data",
             "--web",
             "test-web",
-            "--node",
-            "test-node",
             "--commit",
             "test-commit",
             "--test-credential-file",
@@ -55,7 +51,6 @@ mod tests {
         .expect("valid arguments");
         assert_eq!(parsed.data, Some(PathBuf::from("test-data")));
         assert_eq!(parsed.web, Some(PathBuf::from("test-web")));
-        assert_eq!(parsed.node, Some(PathBuf::from("test-node")));
         assert_eq!(parsed.commit.as_deref(), Some("test-commit"));
         assert_eq!(parsed.credential_file, Some(PathBuf::from("test-receipt")));
         assert_eq!(parsed.status_file, Some(PathBuf::from("test-status")));
@@ -66,7 +61,6 @@ mod tests {
         let parsed = parse_args(&[]).expect("empty input");
         assert!(parsed.data.is_none());
         assert!(parsed.web.is_none());
-        assert!(parsed.node.is_none());
         assert!(parsed.commit.is_none());
         assert!(parsed.credential_file.is_none());
         assert!(parsed.status_file.is_none());
@@ -88,6 +82,12 @@ mod tests {
     #[test]
     fn unknown_option_is_rejected() {
         let error = parse_args(&["--unknown", "value"]).expect_err("unknown option");
+        assert_eq!(error.to_string(), "Unknown argument");
+    }
+
+    #[test]
+    fn retired_node_option_is_rejected() {
+        let error = parse_args(&["--node", "/usr/bin/node"]).expect_err("retired option");
         assert_eq!(error.to_string(), "Unknown argument");
     }
 }

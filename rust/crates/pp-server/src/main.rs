@@ -1,5 +1,5 @@
-use anyhow::{Context, Result, bail};
-use pp_core::{CoreRuntime, DesktopLaunch, DesktopRebuild, IncompatibleSchema, VerifiedBundle};
+use anyhow::{Context, Result};
+use pp_core::{CoreRuntime, DesktopLaunch, IncompatibleSchema, VerifiedBundle};
 use std::io::Write;
 
 mod args;
@@ -180,7 +180,7 @@ fn bootstrap_url(args: impl Iterator<Item = String>) -> Result<()> {
 
 #[cfg(windows)]
 fn bootstrap_url(_: impl Iterator<Item = String>) -> Result<()> {
-    bail!("pp-server bootstrap-url needs a Unix socket and is not available on Windows")
+    anyhow::bail!("pp-server bootstrap-url needs a Unix socket and is not available on Windows")
 }
 
 /// `pp-server import`: the one-time import of a Node installation.
@@ -191,7 +191,7 @@ fn import(args: impl Iterator<Item = String>) -> Result<()> {
 
 #[cfg(not(feature = "desktop_rebuild"))]
 fn import(_: impl Iterator<Item = String>) -> Result<()> {
-    bail!("pp-server import needs a build with the desktop_rebuild feature")
+    anyhow::bail!("pp-server import needs a build with the desktop_rebuild feature")
 }
 
 /// `pp-server mcp-stdio`: MCP on stdio, forwarded to the running core.
@@ -242,7 +242,6 @@ async fn serve(args: Vec<String>) -> Result<()> {
     let args::Arguments {
         data,
         web,
-        node,
         commit,
         credential_file,
         status_file,
@@ -254,17 +253,8 @@ async fn serve(args: Vec<String>) -> Result<()> {
     let version = package["version"]
         .as_str()
         .context("Package version missing")?;
-    // A Rust-only start runs no Node child and does not measure Node, so the
-    // Docker image ships none and omits --node.
-    let node = match node {
-        Some(node) => node.canonicalize()?,
-        None if DesktopRebuild::from_env().enabled() => std::path::PathBuf::new(),
-        None => bail!("--node is required"),
-    };
     let status = status_file.map(health::StatusFile::create).transpose()?;
     let bundle = VerifiedBundle {
-        node,
-        entry: web.join("apps/server/dist/current/desktop.js"),
         web_root: web.clone(),
         runtime_version: format!("{version}-web"),
         commit: commit.context("--commit is required")?,

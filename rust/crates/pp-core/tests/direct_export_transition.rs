@@ -159,8 +159,7 @@ struct Api {
 
 impl Api {
     async fn start(data: &Path, mode: Runtime) -> (CoreRuntime, Self) {
-        let mut input = release::launch(data.to_owned());
-        input.bundle.node = data.join("not-a-node-executable");
+        let input = release::launch(data.to_owned());
         let mut runtime = match mode {
             Runtime::Desktop => CoreRuntime::start_for_launcher(input).await,
             Runtime::Server => CoreRuntime::start_for_server(input, None).await,

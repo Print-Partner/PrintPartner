@@ -1,6 +1,4 @@
 // Generates web/packages/rust-client/src from pp-api's client contract.
-// Separate from generate.mjs so rust-wire.generated.ts, whose header pins
-// generate.mjs's hash, stays byte-identical.
 import process from "node:process";
 import console from "node:console";
 import assert from "node:assert/strict";

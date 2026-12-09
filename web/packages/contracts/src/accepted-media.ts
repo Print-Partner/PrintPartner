@@ -1,1 +1,0 @@
-export const THUMBNAIL_RENDERER_VERSION = "3";

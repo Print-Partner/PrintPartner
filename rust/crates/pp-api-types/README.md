@@ -7,7 +7,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 ## Purpose
 
 - Owns the autosave DTOs (`SavePlanChoicesRequest`, `ApplyPlanDraftReceipt`, `PlanDraftIdentity`, `PlanDraftBasis`), their constructors, validation, and serialization.
-- Checks each payload against the checked-in JSON Schemas in `web/scripts/desktop-contracts/schemas` and against typify-generated structural DTOs, so Rust and the TypeScript contracts agree.
+- Checks each payload against the checked-in JSON Schemas in `web/scripts/desktop-contracts/schemas` and against typify-generated structural DTOs, which are the authority for that boundary ([Desktop wire schemas](../../../web/scripts/desktop-contracts/README.md)).
 - Owns the `PrinterHostStatus` JSON shape. Depends only on `pp-domain`.
 
 ## Not responsible for
@@ -30,8 +30,8 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 Binaries (both need `--features codegen`):
 
-- `generate-wire-dtos --write|--check`: regenerates or checks `src/generated.rs` from the schema directory. Runs `rustfmt`. Called by `npm --prefix web run contracts:generate`.
-- `export-rust-contracts --write|--check PATH`: writes or checks the reverse-generated schema. Called by `npm --prefix web run contracts:reverse:generate` and `contracts:reverse:verify`.
+- `generate-wire-dtos --write|--check`: regenerates or checks `src/generated.rs` from the schema directory. Runs `rustfmt`. Called by `npm --prefix web run contracts:generate` and `contracts:verify`.
+- `export-rust-contracts --write|--check PATH`: writes or checks the reverse-generated schema. Called by `npm --prefix web run contracts:generate` and `contracts:verify`.
 
 ## Effects and flags
 

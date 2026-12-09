@@ -146,12 +146,14 @@ replacement UI reads `/workflow` and `/tasks`.
 
 ## Web contract
 
-The web UI parses the workflow body with `parseBuildWorkflowWorkspace` in
-`@print-partner/contracts`. It accepts both the Node body and the Rust body:
-the Rust next action (with `target`, the replacement action kinds and null
-counts), the Rust stage status (null `task_count` and `active_count`) and the
-optional `stock` input. `web/scripts/rust-contracts/client.test.mjs` parses
-every Rust `BuildWorkflow` fixture with it.
+The replacement UI parses the workflow body with the `BuildWorkflow` schema
+that `@print-partner/rust-client` generates from the Rust route. The body
+carries the Rust next action (with `target`, the replacement action kinds and
+null counts), the Rust stage status (null `task_count` and `active_count`) and
+the optional `stock` input. The Node-era parser, `parseBuildWorkflowWorkspace`
+in `@print-partner/contracts`, was deleted in GRE-1115.
+`web/scripts/rust-contracts/client.test.mjs` parses every Rust `BuildWorkflow`
+fixture with the generated schema.
 
 ## Adapter inputs
 

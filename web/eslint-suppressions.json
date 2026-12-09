@@ -66,10 +66,5 @@
     "max-params": {
       "count": 1
     }
-  },
-  "scripts/rust-contracts/generate.mjs": {
-    "complexity": {
-      "count": 1
-    }
   }
 }

@@ -92,8 +92,6 @@ DESKTOP_INPUTS = {
     "rust/scripts/desktop_workspaces.py",
     "rust/scripts/stage-desktop.py",
     "web/package.json", "web/package-lock.json", "web/tsconfig.base.json",
-    "web/packages/contracts/package.json",
-    "web/packages/domain/package.json",
 }
 
 

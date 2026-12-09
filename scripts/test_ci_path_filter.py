@@ -298,7 +298,6 @@ class CiPathFilterTests(unittest.TestCase):
                 "rust/scripts/stage-desktop.py", "rust/scripts/assemble-linux-deb.py",
                 "rust/scripts/build-desktop-manifest.py", "desktop/packaged-smoke/smoke.py",
                 "web/apps/ui/src/App.tsx", "web/packages/rust-client/src/client.ts",
-                "web/packages/contracts/package.json", "web/packages/domain/package.json",
                 "web/package-lock.json", "rust/Cargo.lock", "rust-toolchain.toml", "rust/.config/nextest.toml",
                 "LICENSE", "LICENSE-SUMMARY.md", "ATTRIBUTION.md", "THIRD_PARTY_NOTICES.md",
                 ".github/actions/linux-gui-deps/action.yml", ".github/workflows/desktop-linux.yml",

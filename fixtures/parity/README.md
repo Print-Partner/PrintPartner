@@ -2,7 +2,7 @@
 
 Golden data captured from the TypeScript app, used as the reference for the Rust port.
 
-The fixtures are frozen. The `generate.mjs` scripts that captured them ran against the Node server and were deleted with it in GRE-1115. The commands below that run a generator work only in a checkout of the pre-cutover Node reference commit `4acbe1a9` ([History](../../docs/history/README.md)). `jobs-model/generate.mjs` reads only `web/packages/contracts` and stays.
+The fixtures are frozen. The `generate.mjs` scripts that captured them ran against the Node server and were deleted with it in GRE-1115. The commands below that run a generator work only in a checkout of the pre-cutover Node reference commit `4acbe1a9` ([History](../../docs/history/README.md)). `jobs-model/generate.mjs` read only `web/packages/contracts` and was deleted with that package in GRE-1115.
 
 ## Parity runner (GRE-451, T-10-fixtures)
 

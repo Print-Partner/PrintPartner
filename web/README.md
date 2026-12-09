@@ -7,8 +7,7 @@ TypeScript monorepo for the browser-hosted Print Partner.
 | Package | Path | Role |
 |---------|------|------|
 | `@print-partner/ui` | `apps/ui` | React UI, Rust core only. See [its README](apps/ui/README.md) |
-| `@print-partner/contracts` | `packages/contracts` | Shared API types |
-| `@print-partner/domain` | `packages/domain` | Domain logic |
+| `@print-partner/rust-client` | `packages/rust-client` | Client generated from the Rust routes. See [its README](packages/rust-client/README.md) |
 
 ## Quick start
 

@@ -8,7 +8,6 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 - Re-exports the `pp-api-types` autosave contract under `pp_contracts::autosave` (and at the root), so consumers have one facade.
 - Owns the operation contracts used by `pp-storage` under `desktop_rebuild`: working-draft requests, reconciliation decisions and views, publication apply outcomes, and Build/profile summaries.
-- Owns `contract-parity`, which replays the Node autosave corpus through the Rust parsers.
 - Depends only on `pp-api-types`.
 
 ## Not responsible for
@@ -30,11 +29,11 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 Request types use `deny_unknown_fields` and validating constructors such as `DraftPartIds::new` and `EditDecisions::new`.
 
-Binary `contract-parity NODE-CASES.json OUTPUT.json`: parses each case in `cases` and `supplemental`, and each `route_receipts` entry, compares with the Node outcome, writes a JSON report, and exits 1 on any mismatch. `web/scripts/desktop-contracts/verify.mjs` runs it (`npm --prefix web run contracts:verify`).
+GRE-1115 deleted the `contract-parity` binary: the Node autosave corpus it replayed came from the deleted Zod exporter. `pp-api-types/tests/node_boundary_contracts.rs` replays the frozen corpora.
 
 ## Effects and flags
 
-The library is pure. The `contract-parity` binary reads the input file, writes the output file, and prints a one-line summary. No env vars.
+The library is pure. No env vars.
 
 Cargo features:
 

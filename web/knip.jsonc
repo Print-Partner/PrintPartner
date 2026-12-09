@@ -10,6 +10,7 @@
       ],
       "ignoreDependencies": [
         "jscpd", // scripts/check-duplication.mjs resolves this CLI from the repo root
+        "tsx", // scripts/pinned-node.mjs and scripts/rust-contracts/client.mjs pass it to node --import
         // The pinned Node server (docs/history/README.md) loads these from web/node_modules:
         // pp-storage's schema parity tests and scripts/pinned-node.mjs.
         "@fastify/compress",
@@ -39,7 +40,9 @@
         "tar",
         "undici",
         "ws",
-        "yazl"
+        "yazl",
+        "zod" // and the pinned contracts package
+
       ]
     },
     "apps/ui": {
@@ -51,22 +54,6 @@
         "src/**/*.{ts,tsx}",
         "test/**/*.ts",
         "*.ts"
-      ]
-    },
-    "packages/contracts": {
-      "entry": [
-        "src/**/*.test.ts"
-      ],
-      "project": [
-        "src/**/*.ts"
-      ]
-    },
-    "packages/domain": {
-      "entry": [
-        "src/**/*.test.ts"
-      ],
-      "project": [
-        "src/**/*.ts"
       ]
     }
   }

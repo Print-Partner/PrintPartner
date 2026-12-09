@@ -38,10 +38,6 @@ OrcaSlicer, or Bambu Studio project files.
 
 ## Automated coverage
 
-- `web/packages/domain/src/accepted-plate-packer.test.ts` verifies deterministic
-  no-rotation packing and integer positions.
-- `web/packages/domain/src/accepted-plate-3mf.test.ts` verifies deterministic ZIP
-  structure, Required-unit identity, exact placement, and output limits.
 - `web/apps/server/src/services/accepted-plate-3mf.test.ts` verifies accepted
   artifact resolution, digest checks, revision matching, and real repository
   generation.

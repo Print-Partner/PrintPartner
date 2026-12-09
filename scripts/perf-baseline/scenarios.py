@@ -9,7 +9,6 @@ client_contract.rs).
 Where both serve the same path, the request is the same on both."""
 
 import json
-import re
 import struct
 import time
 import uuid
@@ -17,7 +16,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
-from runtime import ROOT, Session
+from runtime import Session
 
 CHECKOFF_BUILD = "Synthetic Build Anchor 100u15p"
 PLAN_BUILD = "Synthetic Build Anchor 47u6p"
@@ -26,9 +25,10 @@ TODAY_POLL_S = 0.05
 TODAY_TIMEOUT_S = 30
 
 
-def renderer_version():
-    text = (ROOT / "web/packages/contracts/src/accepted-media.ts").read_text()
-    return re.search(r'THUMBNAIL_RENDERER_VERSION = "([^"]+)"', text)[1]
+# THUMBNAIL_RENDERER_VERSION in web/packages/contracts/src/accepted-media.ts at
+# the pinned Node commit 4acbe1a9 (docs/history/README.md), the only Node this
+# harness can still run.
+NODE_RENDERER_VERSION = "3"
 
 
 def thumbnail_png(size=256):
@@ -225,7 +225,7 @@ def thumbnails(session, runtime, out, build_id):
     parts = [part["id"] for part in checkoff["parts"]]
     if not parts:
         raise RuntimeError(f"build {build_id} has no parts to thumbnail")
-    png, version = thumbnail_png(), renderer_version()
+    png, version = thumbnail_png(), NODE_RENDERER_VERSION
     _require_png("Node uploaded thumbnail", 200, {"content-type": "image/png"}, png)
     started = time.perf_counter()
     cold_responses = []

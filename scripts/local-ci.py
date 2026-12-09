@@ -149,8 +149,8 @@ STEPS = [
                 "npm --prefix web run test:browser --workspace @print-partner/ui"),
          requires=(("node", "v24.21.0"), ("npm", None), ("python3", None)),
          skip_status=77),
-    # After web-assets, which installs the parser it loads from web/node_modules, and
-    # before node-fixtures reinstalls them. Web CI runs it on Node 22.
+    # After web-assets, which installs the parser it loads from web/node_modules.
+    # Web CI runs it on Node 22.
     # No hosted job runs the ratchet. The local scan stays.
     Step("workaround-ratchet", "TODO, eslint-disable and Rust #[allow] ratchet (Node 22)",
          ("node ../scripts/workaround-ratchet.mjs && node --test ../scripts/workaround-ratchet.test.mjs",),
@@ -178,37 +178,6 @@ STEPS = [
           CARGO.format("nextest run")
           + ' --no-fail-fast --no-tests=warn --partition "hash:${NEXTEST_PARTITION}" -E "$NEXTEST_FILTER"',
           NEXTEST),
-    # Last: `npm ci` here rebuilds web/node_modules for Node 22.
-    Step("node-fixtures", "Node parity fixture and route inventory freshness (Node 22)",
-         ("npm ci && npm rebuild better-sqlite3",
-          "npm run build -w @print-partner/contracts && npm run build -w @print-partner/domain",
-          "node --conditions=development ../fixtures/parity/auth-admission/generate.mjs --check",
-          "node ../fixtures/parity/auth-key/generate.mjs --check",
-          "node ../fixtures/parity/auth-login/generate.mjs --check",
-          "node ../fixtures/parity/auth-registration/generate.mjs --check",
-          'TMPDIR="$RUNNER_TEMP" node ../fixtures/parity/accepted-http/generate.mjs --check',
-          'TMPDIR="$RUNNER_TEMP" node ../fixtures/parity/catalog-http/generate.mjs --check',
-          'TMPDIR="$RUNNER_TEMP" node ../fixtures/parity/drafts-http/generate.mjs --check',
-          "node ../fixtures/parity/github-sync/generate.mjs --check",
-          'TMPDIR="$RUNNER_TEMP" node ../fixtures/parity/jobs-http/generate.mjs --check',
-          'TMPDIR="$RUNNER_TEMP" node ../fixtures/parity/jobs-ws/generate.mjs --check',
-          'TMPDIR="$RUNNER_TEMP" node ../fixtures/parity/layers-http/generate.mjs --check',
-          'TMPDIR="$RUNNER_TEMP" node ../fixtures/parity/manifest-http/generate.mjs --check',
-          'TMPDIR="$RUNNER_TEMP" node ../fixtures/parity/manifest-checkouts-http/generate.mjs --check',
-          'TMPDIR="$RUNNER_TEMP" node ../fixtures/parity/plans-http/generate.mjs --check',
-          "node ../rust/crates/pp-storage/tests/fixtures/required-units/messages-node.mjs --check",
-          'TMPDIR="$RUNNER_TEMP" node --conditions=development --import tsx '
-          "../rust/crates/pp-storage/tests/fixtures/required-units/gaps-node.mjs --check",
-          "node ../rust/crates/pp-storage/tests/fixtures/manifest-globs-node.mjs --check",
-          "node ../rust/crates/pp-storage/tests/fixtures/manifest-case-node.mjs --check",
-          "npm run build -w @print-partner/server",
-          'node ../rust/scripts/inspect-node-routes.mjs "${RUNNER_TEMP}/routes-inventory.json"',
-          'diff -u ../fixtures/http/routes-inventory.json "${RUNNER_TEMP}/routes-inventory.json"'),
-         (CONTRACTS + "Install locked dependencies", CONTRACTS + "Build authority packages",
-          CONTRACTS + "Verify auth Node fixtures", CONTRACTS + "Verify GRE-451 parity Node fixtures",
-          CONTRACTS + "Verify required-unit Node fixtures",
-          CONTRACTS + "Verify builder glob Node fixtures", CONTRACTS + "Verify golden Node HTTP route inventory"),
-         requires=(("node", "v22.23.3"), ("npm", None)), cwd="web", node22=True),
     Step("rust-windows", "nightly Windows workspace build",
          host_only="needs a Windows runner; the nightly job builds the workspace on windows-latest"),
     Step("rust-macos", "nightly macOS workspace build",
@@ -231,10 +200,6 @@ RUST_FAST_STEPS = frozenset({
 DUPLICATION_PREFIXES = (
     "web/apps/server/", "web/packages/",
     "rust/crates/", "slicer-sidecar/", "scripts/check-duplication",
-)
-NODE_FIXTURE_PREFIXES = (
-    "web/apps/server/", "web/packages/contracts/", "web/packages/domain/",
-    "web/scripts/", "fixtures/", "rust/crates/pp-storage/tests/fixtures/",
 )
 
 
@@ -305,12 +270,6 @@ def fast_unaffected_steps(paths, load_path_filter=load_path_filter_module):
         p.endswith(pf.WORKAROUND_EXTENSIONS) or p.startswith("scripts/workaround-ratchet") for p in paths)
     duplication_changed = any(
         p.startswith(DUPLICATION_PREFIXES) or p == "scripts/duplication-baseline.json" for p in paths)
-    node_fixtures_changed = any(
-        p.startswith(NODE_FIXTURE_PREFIXES)
-        or p in {"rust/scripts/inspect-node-routes.mjs", "scripts/local-ci.py"}
-        or re.fullmatch(r"web/package[^/]*\.json", p) is not None
-        or re.fullmatch(r"web/tsconfig[^/]*\.json", p) is not None
-        for p in paths)
     web_assets_needed = rust_changed or ui_changed or workaround_changed or duplication_changed
     unaffected = set()
     if not rust_changed:
@@ -323,8 +282,6 @@ def fast_unaffected_steps(paths, load_path_filter=load_path_filter_module):
         unaffected.add("workaround-ratchet")
     if not duplication_changed:
         unaffected.add("duplication")
-    if not node_fixtures_changed:
-        unaffected.add("node-fixtures")
     if not web_assets_needed:
         unaffected.add("web-assets")
     return unaffected

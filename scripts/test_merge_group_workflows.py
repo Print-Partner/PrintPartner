@@ -453,10 +453,10 @@ class MainPushConcurrencyTests(unittest.TestCase):
                     continue
                 bounded += 1
                 self.assertIn(self.MAIN_GROUP, concurrency["group"])
-        # Desktop workflows no longer run on push (GRE-1649), so fewer workflows
-        # share the main-push group.
+        # Desktop workflows (GRE-1649) and the integration smoke (GRE-1115) no
+        # longer run on push, so fewer workflows share the main-push group.
         self.assertGreaterEqual(checked, 7)
-        self.assertGreaterEqual(bounded, 7)
+        self.assertGreaterEqual(bounded, 6)
 
 
 if __name__ == "__main__":

@@ -205,13 +205,15 @@ fails if any reaches the probe's build script or the failure message.
 
 ## Synthetic installations
 
-`web/scripts/synthetic-dataset/generate.mts` writes a synthetic Node schema-34 data directory shaped like a long-lived installation, for invariant tests to run against. Owner UX checks and the cutover rehearsal can fall back to it when no production backup copy is available. Its tests cover the stored shape, STL dimensions, saving a Source manifest, Plate initialization and unit transfer, not 3MF export. It is not the representative copy that step 2 of [Whole-runtime cutover](architecture.md#whole-runtime-cutover-and-rollback) requires, and evidence built on it must say so.
+`web/scripts/synthetic-dataset/generate.mts` at the pinned Node commit `4acbe1a9fbf478aafcbc2d7c13e9c08f3ca247f0` writes a synthetic Node schema-34 data directory shaped like a long-lived installation, for invariant tests to run against. Owner UX checks and the cutover rehearsal can fall back to it when no production backup copy is available. Its tests cover the stored shape, STL dimensions, saving a Source manifest, Plate initialization and unit transfer, not 3MF export. It is not the representative copy that step 2 of [Whole-runtime cutover](architecture.md#whole-runtime-cutover-and-rollback) requires, and evidence built on it must say so.
 
-From `web/`, with Node 24.21 and `better-sqlite3` built for it:
+The generator and the Node server it calls are no longer in the working tree (GRE-1115). `web/scripts/pinned-node.mjs` extracts the server, contracts, domain and generator sources from the pinned commit into a temporary directory, links them to the third-party packages in `web/node_modules`, and runs the script there. From `web/`, after `npm ci` with Node 24.21 and `better-sqlite3` built for it:
 
 ```sh
 npm run fixture:synthetic -- --seed 1138 /tmp/pp-synthetic-1138
 ```
+
+The pinned generator gives the same digest as the working-tree generator did before the deletion. The pinned commit is the one listed in [History](history/README.md).
 
 The output directory must be new or empty. The generator refuses anything else, so it never writes into an existing data directory.
 
@@ -259,12 +261,7 @@ The digest is a SHA-256 over every table's schema and rows, sorted by all column
 
 ### Readers and tests
 
-```sh
-npm run test:synthetic-dataset
-npx tsc -p scripts/synthetic-dataset/tsconfig.json
-```
-
-The test generates seed 7 twice and seed 8 once, then checks:
+The generator's tests (`generate.test.mts` at the pinned commit) stopped running with the Node server (GRE-1115). They covered this shape, and the generator has not changed since. They generated seed 7 twice and seed 8 once, then checked:
 
 - the digests match for seed 7 and differ for seed 8;
 - the label and the shape counts;

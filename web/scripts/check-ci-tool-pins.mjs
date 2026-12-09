@@ -40,7 +40,7 @@ const desktopNodeSetups = {
     'macos-storage-gate': [22, 24],
   },
 };
-const additionalNodeWorkflows = ['integration-smoke', ...desktopNodeLanes.map(([name]) => name), ...Object.keys(desktopNodeSetups)];
+const additionalNodeWorkflows = [...desktopNodeLanes.map(([name]) => name), ...Object.keys(desktopNodeSetups)];
 const desktopContracts = /^desktop-contracts\.ya?ml$/;
 const directory = resolve(process.argv[2] ?? join(root, '.github/workflows'));
 let declarations = 0;
@@ -255,7 +255,6 @@ function checkWorkflow(file, source = readFileSync(file, 'utf8')) {
     checkDesktopNodeSetups(workflow, file, lanes);
   }
   if (/^web-ci\.ya?ml$/.test(basename(file))) checkNodeLanes(workflow, file, ['ui', 'ui-package'], 'WEB', undefined, 24);
-  if (/^integration-smoke\.ya?ml$/i.test(basename(file))) checkNodeLanes(workflow, file, ['postgres'], 'INTEGRATION', "github.event_name != 'workflow_dispatch' || inputs.postgres");
   const seen = new Set();
   for (const [name, job] of Object.entries(workflow.jobs)) {
     const path = `jobs.${name}`;
@@ -303,9 +302,8 @@ function checkDesktopExecution(workflow, file) {
       report(file, `jobs.parity.steps[${index}]`, 'DISABLED_DESKTOP_STEP', 'verification steps must run unconditionally and propagate failure');
     }
   }
-  if (!job.steps?.some(step => typeof step?.run === 'string'
-    && step.run.includes('npm run contracts:verify') && step.run.includes('npm run test:desktop-parity'))) {
-    report(file, 'jobs.parity.steps', 'MISSING_DESKTOP_VERIFICATION', 'expected contracts verification and desktop parity commands');
+  if (!job.steps?.some(step => typeof step?.run === 'string' && step.run.includes('npm run contracts:verify'))) {
+    report(file, 'jobs.parity.steps', 'MISSING_DESKTOP_VERIFICATION', 'expected the contracts verification command');
   }
 }
 

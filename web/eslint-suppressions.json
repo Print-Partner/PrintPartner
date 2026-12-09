@@ -603,16 +603,6 @@
       "count": 1
     }
   },
-  "scripts/desktop-parity/capture.mts": {
-    "max-params": {
-      "count": 1
-    }
-  },
-  "scripts/desktop-parity/schemas.mts": {
-    "max-params": {
-      "count": 1
-    }
-  },
   "scripts/plan-save-benchmark.mts": {
     "max-depth": {
       "count": 3

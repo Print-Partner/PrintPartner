@@ -26,5 +26,10 @@ after `web/apps/server` is deleted:
   `.github/workflows/desktop-runtime.yml` check out that commit into
   `node-oracle/` and build its server there
   ([SourcePath replay](../../rust/tests/source-artifacts/source-path-replay.md)).
+- `web/scripts/pinned-node.mjs` (`PINNED_COMMIT`) extracts the same sources
+  plus `web/scripts/synthetic-dataset` and runs the synthetic generator and
+  its copy helper from them (`npm run fixture:synthetic`,
+  `npm run fixture:synthetic:copy`). It also loads third-party packages from
+  `web/node_modules`.
 
-Change all three places together if the reference moves.
+Change all four places together if the reference moves.

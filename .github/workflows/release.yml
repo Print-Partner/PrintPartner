@@ -129,6 +129,7 @@ jobs:
           build-args: |
             PP_APP_VERSION=${{ needs.release.outputs.version }}
             PP_COMMIT=${{ needs.release.outputs.commit }}
+            PP_TAG=${{ needs.release.outputs.tag }}
             PP_BUILD_DATE=${{ needs.release.outputs.build_date }}
 
       - name: Smoke-test the image on this architecture
@@ -153,6 +154,7 @@ jobs:
           build-args: |
             PP_APP_VERSION=${{ needs.release.outputs.version }}
             PP_COMMIT=${{ needs.release.outputs.commit }}
+            PP_TAG=${{ needs.release.outputs.tag }}
             PP_BUILD_DATE=${{ needs.release.outputs.build_date }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
 
@@ -387,10 +389,9 @@ jobs:
           DIGEST: ${{ needs.rust-image-publish.outputs.digest }}
         run: |
           set -euo pipefail
-          if docker buildx imagetools inspect "$IMAGE:$VERSION" >/dev/null 2>&1; then
-            existing="$(docker buildx imagetools inspect "$IMAGE:$VERSION" | awk '/^Digest:/ { print $2; exit }')"
-            test "$existing" = "$DIGEST"
-          else
+          # A registry error fails here; only a confirmed absence creates the alias.
+          state="$(scripts/registry-tag-state.sh "$IMAGE:$VERSION")"
+          if [ "$state" = absent ]; then
             docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           fi
           verified="$(docker buildx imagetools inspect "$IMAGE:$VERSION" | awk '/^Digest:/ { print $2; exit }')"

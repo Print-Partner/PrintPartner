@@ -131,7 +131,7 @@ If you build locally, replace `docker compose pull` with `docker compose build -
 Releases up to 3.3.0 ran a Node image, and its data is in the `print-partner-data` volume. The Rust image does not open that volume: it starts on its own `pp-data` volume, and the Node volume is never changed. Import the Node data into `pp-data` once, before the first start of the new image:
 
 1. Stop the old container: `docker compose down`. Do not add `-v`.
-2. Find both volume names with `docker volume ls`. They are usually `<project>_print-partner-data` and `<project>_pp-data`. Create `pp-data` if it is missing: `docker volume create <project>_pp-data`. It must be empty.
+2. Find the Node volume's name with `docker volume ls`. It is usually `<project>_print-partner-data`. Do not create `pp-data` yourself: the next `docker compose run` creates `<project>_pp-data` empty. If `pp-data` already exists from an earlier start of the new image, see the note after these steps.
 3. Pull or build the new image: `docker compose pull`, or `docker compose build`.
 4. Dry-run the import, then run it. The Node volume is mounted read-only:
 

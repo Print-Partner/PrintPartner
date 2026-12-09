@@ -142,6 +142,9 @@ class ReleaseImageTest(unittest.TestCase):
         self.assertEqual(pushed["provenance"], "mode=max")
         self.assertEqual(pushed["build-args"], steps[load_build]["with"]["build-args"])
         self.assertEqual(pushed["platforms"], steps[load_build]["with"]["platforms"])
+        # Every OCI label Dockerfile.rust declares gets the release value.
+        for arg in ("PP_APP_VERSION", "PP_COMMIT", "PP_TAG", "PP_BUILD_DATE"):
+            self.assertIn(f"{arg}=${{{{ needs.release.outputs.", steps[load_build]["with"]["build-args"])
         for index in (load_build, push):
             self.assertNotIn("cache-from", steps[index]["with"])
             self.assertNotIn("cache-to", steps[index]["with"])
@@ -160,14 +163,19 @@ class ReleaseImageTest(unittest.TestCase):
         self.assertNotIn(":latest", json.dumps(self.jobs["rust-image-publish"]))
 
     def test_existence_checks_fail_closed(self):
-        runs = [step.get("run", "") for job in ("rust-image", "rust-image-publish")
+        runs = [step.get("run", "") for job in ("rust-image", "rust-image-publish", "publish")
                 for step in self.jobs[job]["steps"]]
-        self.assertFalse([run for run in runs if ">/dev/null 2>&1" in run],
-                         "an inspect that hides its error treats a registry failure as a missing tag")
+        hidden = [line for run in runs for line in run.splitlines()
+                  if "imagetools inspect" in line and ">/dev/null 2>&1" in line]
+        self.assertFalse(hidden, "an inspect that hides its error treats a registry failure as a missing tag")
         checks = [run for run in runs if "scripts/registry-tag-state.sh" in run]
-        self.assertEqual(len(checks), 3)
+        # rust-image's architecture tag, rust-image-publish's candidate and
+        # version alias, and publish's candidate and version alias.
+        self.assertEqual(len(checks), 5)
         publish = [step.get("run", "") for step in self.jobs["publish"]["steps"]]
-        self.assertTrue(any("scripts/registry-tag-state.sh" in run for run in publish))
+        alias = next(run for run in publish if '--tag "$IMAGE:$VERSION"' in run)
+        self.assertLess(alias.index('scripts/registry-tag-state.sh "$IMAGE:$VERSION"'),
+                        alias.index("imagetools create"))
         self.assertNotIn(":latest", json.dumps(self.jobs["rust-image"]))
 
 

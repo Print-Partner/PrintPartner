@@ -361,7 +361,7 @@ for (const [name, job, diagnostic] of [
   ['integration-smoke', 'postgres', 'UNPINNED_INTEGRATION_NODE'],
   ['desktop-e2e', 'linux-smoke', 'UNPINNED_E2E_NODE'],
   ['desktop-webkit', 'webkit-stl', 'UNPINNED_WEBKIT_NODE'],
-  ['desktop-runtime', 'runtime', 'UNPINNED_DESKTOP_NODE'],
+  ['desktop-runtime', 'source-artifacts', 'UNPINNED_DESKTOP_NODE'],
   ['desktop-native-macos', 'bundle', 'UNPINNED_DESKTOP_NODE'],
 ]) {
   test(`event tree rejects floating ${name} despite repaired checkout`, t => {
@@ -425,7 +425,7 @@ test('event tree rejects disabled smoke lane despite repaired checkout', t => {
 for (const [name, lane, code] of [
   ['desktop-e2e', 'linux-smoke', 'E2E'],
   ['desktop-webkit', 'webkit-stl', 'WEBKIT'],
-  ['desktop-runtime', 'runtime', 'DESKTOP'],
+  ['desktop-runtime', 'source-artifacts', 'DESKTOP'],
   ['desktop-native-macos', 'bundle', 'DESKTOP'],
 ]) {
   test(`event tree rejects missing ${name} assertion despite repaired checkout`, t => {

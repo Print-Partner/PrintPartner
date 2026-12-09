@@ -7,7 +7,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 ## Purpose
 
 - Owns the pure rules the Node server and the React UI share: how STL paths become parts, how layers merge, how printed and assembled units are counted, and how accepted units are packed onto plates.
-- `web/apps/server` and `web/apps/web` import it. It depends on `@print-partner/contracts` for types.
+- `web/apps/server` imports it. It depends on `@print-partner/contracts` for types.
 - The Rust core is replacing the Node server. New UI code that talks to Rust routes uses the generated `@print-partner/rust-client` for wire types; see [Architecture](../../../docs/architecture.md#http-and-generated-typescript-contracts).
 
 ## Not responsible for

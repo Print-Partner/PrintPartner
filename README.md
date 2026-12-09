@@ -198,7 +198,7 @@ npm ci
 npm run dev
 ```
 
-The UI runs at [http://127.0.0.1:5173](http://127.0.0.1:5173). The API runs at [http://127.0.0.1:18765](http://127.0.0.1:18765).
+This starts the Node API at [http://127.0.0.1:18765](http://127.0.0.1:18765). The UI (`web/apps/ui`) runs against the Rust core; see [its README](web/apps/ui/README.md).
 
 Run the complete check before opening a pull request:
 
@@ -207,11 +207,11 @@ cd web
 npm run quality
 ```
 
-The monorepo contains four workspaces:
+The monorepo contains these workspaces:
 
 | Package | Role |
 |---------|------|
-| `@print-partner/web` | React and Vite client |
+| `@print-partner/ui` | React and Vite client for the Rust core |
 | `@print-partner/server` | Fastify API and static app server |
 | `@print-partner/contracts` | Shared request and response types |
 | `@print-partner/domain` | Framework-independent planning and export logic |

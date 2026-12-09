@@ -71,8 +71,6 @@ const planReviewSchema = z.object({
   part_groups: z.array(reviewPartGroupSchema),
 }).passthrough();
 
-export type PlanReviewIssue = z.infer<typeof reviewIssueSchema>;
-export type PlanReviewPartGroup = z.infer<typeof reviewPartGroupSchema>;
 export type PlanReview = z.infer<typeof planReviewSchema>;
 
 export function parsePlanReview(value: unknown, profileId: number): PlanReview {

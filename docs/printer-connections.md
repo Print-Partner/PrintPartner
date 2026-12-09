@@ -10,10 +10,4 @@ Checkoff and the Printers page load connection settings only when the fleet cont
 
 ## Verification
 
-Start the isolated backend with `node --conditions=development --import tsx scripts/plan-save-benchmark.mts --serve` from `web/`. In another terminal, also from `web/`, run:
-
-```sh
-VITE_DEV_API_TARGET=http://127.0.0.1:5182 npm run dev -w @print-partner/web -- --host 127.0.0.1 --port 5176
-```
-
-Run `node scripts/check-manual-printers.mjs` from `web/`. The check adds a manual test printer to the isolated fixture, makes any attempted connection-settings request fail with HTTP 401, and requires zero connection or reconciliation requests on Checkoff and the Printers page. It does not modify the live fleet.
+The browser check for this (`scripts/check-manual-printers.mjs`) drove the old UI and was removed with it in GRE-1115.

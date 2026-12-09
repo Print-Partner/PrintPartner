@@ -1,6 +1,6 @@
 import process from "node:process";
 import { defineConfig } from "@playwright/test";
-import { browserExecutable } from "../../apps/web/test/browser/browserExecutable.mjs";
+import { browserExecutable } from "../../scripts/browserExecutable.mjs";
 
 // The daily loop (docs/product/daily-loop.md): twelve tests, one per step, in order, on
 // one installation. `npm run test:daily-loop` (run.mjs) builds and starts the Rust-only

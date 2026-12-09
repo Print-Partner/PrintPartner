@@ -145,8 +145,7 @@ Only the server entry point allows environment-driven update checks. By coordina
 - `Gateway::start_rust_only` with `ServedUi::Replacement` serves a verified
   in-memory inventory of the `apps/ui` build. Documents and assets carry the replacement UI's
   Content-Security-Policy, with a fresh style nonce on each document.
-  `pp-core` selects verified `apps/ui/dist` when installed, otherwise verified legacy UI; the default
-  runtime keeps `apps/web/dist` and its legacy policy. See
+  `pp-core` requires verified `apps/ui/dist` and refuses to start without it. See
   [Content security policy](network-sharing.md#content-security-policy).
 - `POST /auth/logout` goes to the Rust routes first, which revoke the Rust
   session. The desktop app then ends the desktop session and its runtime;

@@ -1,8 +1,7 @@
 # Replacement UI tokens
 
 Design tokens for the replacement UI in `web/apps/ui`. The design they implement is the
-Design system section of [UI and UX target](ui-ux-target.md). The old app's tokens are
-in [Design system](../design-system.md) and do not change.
+Design system section of [UI and UX target](ui-ux-target.md).
 
 | File | What it holds |
 | --- | --- |

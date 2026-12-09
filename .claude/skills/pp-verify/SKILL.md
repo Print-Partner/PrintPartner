@@ -1,6 +1,6 @@
 ---
 name: pp-verify
-description: Run Print Partner and capture screenshot or video evidence for a web UI or desktop change. Use before opening or updating a PR that touches web/apps/web or rust/crates/pp-desktop.
+description: Run Print Partner and capture screenshot or video evidence for a web UI or desktop change. Use before opening or updating a PR that touches web/apps/ui or rust/crates/pp-desktop.
 ---
 
 # Verify a Print Partner change

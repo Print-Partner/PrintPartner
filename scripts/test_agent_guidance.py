@@ -172,7 +172,6 @@ class AgentGuidanceTests(unittest.TestCase):
     def test_qa_skills_defer_to_the_shared_workflow(self):
         root = SCRIPT.resolve().parents[1]
         workflow = (root / "docs/development/agent-workflow.md").read_text(encoding="utf-8")
-        self.assertIn("control-print-partner.mjs launch", workflow)
         self.assertIn("verify.py launch", workflow)
         shared = "../../../docs/development/agent-workflow.md#"
         for name, sections in (("pp-mission-qa", ("choose-the-runtime", "web-ui", "rust-gateway", "report-and-clean-up")),
@@ -194,7 +193,7 @@ class AgentGuidanceTests(unittest.TestCase):
             ".claude/skills/pp-send-once/SKILL.md": False,
             ".env.example": False,
             ".env.development.example": False,
-            "web/apps/web/.env.example": False,
+            "web/apps/ui/.env.example": False,
             ".env": True,
             ".env.local": True,
             ".env.production": True,

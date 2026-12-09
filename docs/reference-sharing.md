@@ -66,13 +66,4 @@ User-visible proof must download both formats from an isolated running app, insp
 
 These routes inherit the installation's existing authentication and API middleware. They are not public sharing links. JSON requests and generated manifests are limited to 4 MiB. Errors do not echo the rejected payload.
 
-Run the browser proof against a disposable fixture with a local Source and at least one part:
-
-```sh
-# From web/apps/web, after starting isolated API and Vite instances:
-REFERENCE_SHARE_UI=http://127.0.0.1:5184 \
-REFERENCE_SHARE_API=http://127.0.0.1:18877 \
-REFERENCE_SHARE_BUILD=1 node test/browser/reference-sharing.browser.mjs
-```
-
-The harness refuses API data directories outside its `/tmp/pp-reference-share-` fixture prefix. It checks real downloads, ZIP contents, read-only validation, and narrow-screen overflow. Remote Git publishing is not implemented yet.
+The browser proof for these routes (`reference-sharing.browser.mjs`) drove the old UI and was removed with it in GRE-1115. Remote Git publishing is not implemented yet.

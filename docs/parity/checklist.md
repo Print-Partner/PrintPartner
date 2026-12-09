@@ -50,9 +50,10 @@ sliced 3MF attribution and confirms a verify-first Checkoff link without recordi
 
 ## UI
 
-Compare the Node sign-in routes (`web/apps/web/src/App.tsx`) and
+Compare the old UI's sign-in routes (`web/apps/web/src/App.tsx`) and
 authenticated routes (`web/apps/web/src/AuthenticatedApp.tsx`) with the
-[replacement router](../../web/apps/ui/src/routes.tsx).
+[replacement router](../../web/apps/ui/src/routes.tsx). GRE-1115 deleted the
+old UI; read those files with `git show b7d3da3f:<path>`.
 
 | Status | Evidence | Decision or ticket |
 | --- | --- | --- |

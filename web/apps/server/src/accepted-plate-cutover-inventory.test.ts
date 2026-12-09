@@ -37,7 +37,6 @@ describe("accepted Plate server cutover inventory", () => {
   it("has no production legacy Plate symbol or setting callers", () => {
     const roots = [
       serverRoot,
-      join(webRoot, "apps/web/src"),
       join(webRoot, "packages/contracts/src"),
       join(webRoot, "packages/domain/src"),
     ];
@@ -65,9 +64,8 @@ describe("accepted Plate server cutover inventory", () => {
     expect(callers(serverRoot, "printUnitsByPartId")).toEqual([]);
   });
 
-  it("keeps browser, assistant, and MCP production code off removed interfaces", () => {
+  it("keeps assistant and MCP production code off removed interfaces", () => {
     const roots = [
-      join(webRoot, "apps/web/src"),
       join(serverRoot, "assistant"),
       join(serverRoot, "mcp"),
     ];

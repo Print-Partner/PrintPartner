@@ -79,16 +79,4 @@ export default tseslint.config(
     files: ["apps/ui/src/**/*.{test,test-utils}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
     rules: { "print-partner/ui-boundary": ["error", { compositionImports: "allow" }] },
   },
-  {
-    files: ["apps/web/public/sw.js"],
-    languageOptions: {
-      globals: {
-        self: "readonly",
-        caches: "readonly",
-        fetch: "readonly",
-        Response: "readonly",
-        URL: "readonly",
-      },
-    },
-  },
 );

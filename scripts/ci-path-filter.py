@@ -125,7 +125,7 @@ def relevant(path, kind):
             path.endswith(WORKAROUND_EXTENSIONS)
             or path.startswith("docs/scripts/")
             or path in {"README.md", "docs/README.md", "docs/INSTALL.md", "docs/index.html",
-                        "docs/design-system.md", "docs/product/ui-tokens.md"}):
+                        "docs/product/ui-tokens.md"}):
         return True
     if kind in {"ui", "web"}:
         # Keep embedded legal text, hashed fixtures and the Docker deployment input.

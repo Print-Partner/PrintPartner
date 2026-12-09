@@ -178,7 +178,7 @@ Checks:
 
 The gateway sets `Content-Security-Policy` on every document and asset it serves. The policy depends on which UI build the gateway serves. `pp-core` names it with `pp_gateway::ServedUi` when it starts the Rust-only gateway:
 
-- The old `apps/web` build, in every runtime (Node-backed, or Rust-only with `ServedUi::Legacy`): `frame-src 'none'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`, unchanged.
+- `ServedUi::Legacy`, which startup no longer selects since the old `apps/web` build was deleted (GRE-1115): `frame-src 'none'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`.
 - The replacement `apps/ui` build on a Rust-only runtime (`desktop_rebuild` with `PP_DESKTOP_REBUILD=1` or `true`, and `ServedUi::Replacement`): the policy in [`replacement-csp.txt`](../rust/crates/pp-gateway/src/replacement-csp.txt), for the replacement UI (GRE-1117):
 
   ```text

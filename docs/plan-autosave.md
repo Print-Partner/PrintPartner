@@ -4,7 +4,7 @@
 
 Two different operations exist, and each path has one meaning in every runtime:
 
-- `POST /plans/:id/save` is Node's publishing Save, described in the rest of this page. Only the old UI (`web/apps/web`) sends it, and it stays on Node with its publishing semantics. No Rust router serves `/plans/:id/save` with the flag on or off, so Node remains the only writer of that operation.
+- `POST /plans/:id/save` is Node's publishing Save, described in the rest of this page. Only the old UI sent it; that UI was deleted in GRE-1115. It stays on Node with its publishing semantics until Node is removed. No Rust router serves `/plans/:id/save` with the flag on or off, so Node remains the only writer of that operation.
 - `POST /plans/{id}/drafts/save` is the Rust draft-only autosave (GRE-418). It exists only with the `desktop_rebuild` Cargo feature and `PP_DESKTOP_REBUILD=1` or `true`, and Node has no route at that path. It writes Plan choices into a working draft and never publishes: Accept (`POST /plans/{id}/drafts/{draft_id}/apply`) is the only path that writes an Accepted Plan.
 
 The replacement UI (`web/apps/ui`, UI slice 6, GRE-1120) never calls `/plans/:id/save`. Its Plan tab saves Part edits (Included and quantity) to the draft through `POST /api/v2/plans/{id}/drafts/save` and header edits (name, order number, customer and due date) through `PUT /api/v2/plans/{id}/drafts/header`. It changes the Build only through Accept. The Rust-only image serves that UI. Making the Rust routes the default for every start is the gateway cutover (GRE-593).
@@ -70,17 +70,7 @@ Direct accepted-row mutation was rejected because it bypasses immutable revision
 
 Grid, table, and mobile quantity controls share the same editor. Typing stays local until Enter or blur; the plus and minus buttons step from the typed value. Escape cancels unfinished typing. Empty values, fractions, and numbers outside the existing 1–10,000 limit do not save and show an inline error. An incoming save result does not replace an unfinished entry.
 
-For a browser check against an isolated database, start these in separate terminals from `web/`:
-
-```sh
-node --conditions=development --import tsx scripts/plan-save-benchmark.mts --serve
-```
-
-```sh
-VITE_DEV_API_TARGET=http://127.0.0.1:5182 npm run dev -w @print-partner/web -- --host 127.0.0.1 --port 5176
-```
-
-Then run `node scripts/check-plan-quantities.mjs`. It checks actual save responses, typing during a delayed response, both buttons, Enter and blur, invalid input, and reload persistence in grid, table, and mobile views. It restores the fixture's original quantity and writes desktop/mobile screenshots to a temporary folder. These commands do not use the live database.
+The browser check for these controls (`scripts/check-plan-quantities.mjs`) drove the old UI and was removed with it in GRE-1115.
 
 ### Save integrity and latency
 

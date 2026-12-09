@@ -1,7 +1,7 @@
 //! The object names in a sliced print file, and the Checkoff units a send of
 //! it prints (GRE-1896). This is Node's send-flow rule:
-//! `apps/web/src/lib/parseSlicedObjects.ts` for the names and
-//! `apps/web/src/lib/proposeCheckoffFromObjects.ts` for the units, over the
+//! the old UI's `parseSlicedObjects.ts` for the names and
+//! `proposeCheckoffFromObjects.ts` for the units (both removed in GRE-1115), over the
 //! slicer-aware name match in [`crate::gcode_objects`].
 //!
 //! Text G-code is read one line at a time, and each line is scanned in time

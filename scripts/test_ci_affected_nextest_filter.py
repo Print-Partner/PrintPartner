@@ -57,7 +57,7 @@ class CiAffectedNextestFilterTests(unittest.TestCase):
             "rust/tests/native_downloads.py",
             "rust/scripts/build-desktop-manifest.py",
             "rust/.config/nextest.toml",
-            "web/apps/web/src/App.tsx",
+            "web/apps/future/src/App.tsx",
             "web/package.json",
             "fixtures/parity/jobs-model/jobs-model.json",
             ".github/workflows/rust-cross-os.yml",

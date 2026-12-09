@@ -88,14 +88,12 @@ See `docs/kit-catalog.yaml` → `stack_presets` for reference preset ids.
 Files under `manifests/community/` and `manifests/registry/` are the single authoritative source.
 
 - Rust, Docker (`Dockerfile.rust`), desktop manifest builds, and Rust CI stage shipped manifests directly from `manifests/` into `web/dist/manifests/` via `rust/scripts/build-desktop-manifest.py` (never reading `web/apps/server`).
-- Legacy compatibility copies under `web/apps/server/src/data/manifests/` remain generated from `manifests/` only until `web/apps/server` is retired; CI rejects drift.
-The validator rejects registry slugs that break the grammar or use either reserved stem before syncing any embedded copies.
+
+The validator checks every manifest against its versioned schema. It rejects registry slugs that break the grammar or use either reserved stem, and registry entries whose manifest is missing or outside `manifests/community/`.
 
 ```bash
 python -m pip install -r manifests/requirements.txt
 python manifests/scripts/validate.py
-# After changing a canonical registry or manifest:
-python manifests/scripts/validate.py --sync-embedded
 ```
 
 ## Canonical paths for community manifests
@@ -111,4 +109,4 @@ Community and registry manifests must express rules as **relative path globs** f
 
 **Do not** use absolute paths or plan-private ids in `parts[].match` or `variants[].parts`.
 
-Align folder names with [the shipped path hints](../web/apps/server/src/data/path-hints.yaml) where possible so import-rule suggestions and CI review scoring stay consistent. Shared category ids (e.g. `toolhead`, `probe`) merge across repos; variants are distinguished by path globs per repo.
+Align folder names with [the shipped path hints](../rust/crates/pp-storage/data/path-hints.yaml) where possible so import-rule suggestions and CI review scoring stay consistent. Shared category ids (e.g. `toolhead`, `probe`) merge across repos; variants are distinguished by path globs per repo.

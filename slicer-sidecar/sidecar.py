@@ -3,8 +3,9 @@
 Slicer sidecar HTTP service.
 
 Wraps a slicer CLI (OrcaSlicer / PrusaSlicer / BambuStudio) headless mode and
-exposes an HTTP API matching the contract expected by Print Partner's
-slicer-sidecar adapter (web/apps/server/src/integrations/adapters/slicer-sidecar.ts):
+exposes an HTTP API matching the contract of the Node server's slicer-sidecar
+adapter (web/apps/server/src/integrations/adapters/slicer-sidecar.ts, removed
+with the Node server in GRE-1115 and still at commit 4acbe1a9):
 
   GET  /health        -> 200 when the slicer binary is executable;
                         503 otherwise

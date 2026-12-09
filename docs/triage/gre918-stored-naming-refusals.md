@@ -9,7 +9,7 @@ keys that need JavaScript key order and literal quoting; well-formed and
 unbalanced regexes over Rust's group limit; regex syntax Node 22 rejects;
 escaped capture names; and mixed defects that record which error wins.
 
-The [generator](../../rust/crates/pp-storage/tests/fixtures/gre918-stored-naming-node.mjs)
+The generator (`rust/crates/pp-storage/tests/fixtures/gre918-stored-naming-node.mjs`, removed with the Node server in GRE-1115 and still at commit `4acbe1a9`)
 calls the public Node repository methods `getSourceNaming` and
 `recomputePlanDraft`. The [JSONL capture](../../rust/crates/pp-storage/tests/fixtures/gre918-stored-naming-node.jsonl)
 retains each raw override, the entire Node catalog result, the exact preparation
@@ -80,7 +80,7 @@ including surrogate pairs and astral characters. A `\x` escape is invalid in
 a capture name. The capture checks both duplicate and distinct escaped names;
 save tests verify valid escaped names remain accepted in both modes.
 
-Regenerate with Node 22 on `PATH` and installed `web` dependencies:
+Regenerate from a checkout of commit `4acbe1a9`, which still has the generator and the Node server, with Node 22 on `PATH` and installed `web` dependencies:
 
 ```sh
 cd web

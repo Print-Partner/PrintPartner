@@ -231,8 +231,7 @@ Run the real app at the PR head and look at the change. Mocked tests passing doe
 
 ### Choose the runtime
 
-- `web/apps/server` owns Node compatibility behavior.
-- `rust/crates/pp-server` owns only the operations already migrated to Rust.
+- `rust/crates/pp-server` owns every operation. The Node server (`web/apps/server`) was deleted in GRE-1115.
 - `web/apps/ui` is the only web UI. It talks only to the Rust core.
 - `rust/crates/pp-desktop` needs native execution for window, tray, protocol, and OS behavior. Browser evidence is not native acceptance.
 - `slicer-sidecar` uses a synthetic slicer in tests. Never send a real print.

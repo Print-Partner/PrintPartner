@@ -102,9 +102,9 @@ async function duplicateOrder(api, id) {
   return "saved conflicting order to draft without accepting";
 }
 
-/** The official MCP TypeScript SDK, as the Node server installs it. */
+/** The official MCP TypeScript SDK from web/node_modules. */
 function mcpSdk(root) {
-  const load = createRequire(resolve(root, "web/apps/server/package.json"));
+  const load = createRequire(resolve(root, "web/package.json"));
   return {
     Client: load("@modelcontextprotocol/sdk/client/index.js").Client,
     Transport: load("@modelcontextprotocol/sdk/client/streamableHttp.js").StreamableHTTPClientTransport,

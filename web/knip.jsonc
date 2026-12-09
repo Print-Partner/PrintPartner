@@ -10,23 +10,36 @@
       ],
       "ignoreDependencies": [
         "jscpd", // scripts/check-duplication.mjs resolves this CLI from the repo root
-        "fflate"
-      ]
-    },
-    "apps/server": {
-      "entry": [
-        "capture-digest-fixtures.ts",
-        "src/**/*.test.ts",
-        "src/desktop.ts",
-        "src/desktop-resolution.ts"
-      ],
-      "project": [
-        "src/**/*.ts",
-        "scripts/*.ts",
-        "*.ts"
-      ],
-      "ignore": [
-        "src/db/schema.ts"
+        // The pinned Node server (docs/history/README.md) loads these from web/node_modules:
+        // pp-storage's schema parity tests and scripts/pinned-node.mjs.
+        "@fastify/compress",
+        "@fastify/cookie",
+        "@fastify/cors",
+        "@fastify/multipart",
+        "@fastify/rate-limit",
+        "@fastify/static",
+        "@fastify/swagger",
+        "@fastify/swagger-ui",
+        "@fastify/websocket",
+        "@modelcontextprotocol/sdk",
+        "@octokit/rest",
+        "adm-zip",
+        "better-sqlite3",
+        "chokidar",
+        "dockerode",
+        "drizzle-orm",
+        "fastify",
+        "fflate",
+        "js-yaml",
+        "mqtt",
+        "nodemailer",
+        "pdf-parse",
+        "pg",
+        "pino",
+        "tar",
+        "undici",
+        "ws",
+        "yazl"
       ]
     },
     "apps/ui": {
@@ -56,11 +69,5 @@
         "src/**/*.ts"
       ]
     }
-  },
-  // scripts/verify-source-upload-candidates.mjs loads the built server; it goes with web/apps/server.
-  "ignoreUnresolved": [
-    "../apps/server/dist/current/app.js",
-    "../apps/server/dist/current/config.js",
-    "../apps/server/dist/current/lib/tenant-disk-quota.js"
-  ]
+  }
 }

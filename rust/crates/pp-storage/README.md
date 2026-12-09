@@ -93,7 +93,7 @@ Cargo features:
 - Unit tests: `src/tests.rs` and per-module `tests.rs` or `tests/` directories. Keep `.unwrap()`, `.expect(...)`, and Node family literals in out-of-line test files rather than inline `#[cfg(test)]` blocks so [check-ast-grep.py](../../scripts/check-ast-grep.py) does not flag them.
 - Integration tests in `tests/`: auth, jobs (`durable_jobs`, `job_*`, `jobs_*`), catalog, imports and uploads, `working_draft_*`, Required units, Checkoff, archive and retention, writer and lease, and Node parity (`*_parity`). Shared helpers live in `tests/common`.
 - Sandbox permissions: `WriterOwner::open` refuses group- or world-writable directories with `Unsafe data directory permissions`. On Unix, run tests with `umask 0022` and `TMPDIR` pointing to a `0700` directory ([Sandbox test environment](../../AGENTS.md#sandbox-test-environment)).
-- Fixtures: `tests/fixtures` holds Node generators (`*-node.mjs`, `*-node.mts`) and their recorded output. `tests/fixtures/required-units/README.md` explains how to regenerate them.
+- Fixtures: `tests/fixtures` holds recorded Node output. The generators that imported the Node server were deleted with it in GRE-1115; they remain at commit `4acbe1a9` ([History](../../../docs/history/README.md)). The `yaml-*-node.mjs` and `manifest-case-node.mjs` probes need only `web/node_modules` and stay.
 - Dev-dependencies: `pp-testkit` (disposable installations, see `tests/testkit_installations.rs`) and `tempfile`.
 - Some parity tests run Node. Set `PP_SCHEMA_PARITY_NODE` to the Node 22.23.3 binary; otherwise they use `node` from `PATH`.
 

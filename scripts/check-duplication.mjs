@@ -14,15 +14,14 @@ const BASELINE_PATH = join(SCRIPT_DIR, "duplication-baseline.json");
 // One entry per app the readiness audit counts. rust/crates holds pp-server,
 // pp-desktop and the libraries they share.
 export const AREAS = {
-  "web/apps/server": "web/apps/server",
   "web/packages": "web/packages",
   rust: "rust/crates",
   "slicer-sidecar": "slicer-sidecar",
 };
 
-// Areas deleted from the tree (the old UI, GRE-1115). A base ref's baseline may
-// still list them; their counts are ignored.
-const RETIRED_AREAS = new Set(["web/apps/web"]);
+// Areas deleted from the tree (the old UI and the Node server, GRE-1115). A base
+// ref's baseline may still list them; their counts are ignored.
+const RETIRED_AREAS = new Set(["web/apps/web", "web/apps/server"]);
 
 // Generated and recorded files repeat by design; their generators are the source of truth.
 const IGNORED = [

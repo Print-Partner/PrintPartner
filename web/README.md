@@ -7,7 +7,6 @@ TypeScript monorepo for the browser-hosted Print Partner.
 | Package | Path | Role |
 |---------|------|------|
 | `@print-partner/ui` | `apps/ui` | React UI, Rust core only. See [its README](apps/ui/README.md) |
-| `@print-partner/server` | `apps/server` | Fastify API |
 | `@print-partner/contracts` | `packages/contracts` | Shared API types |
 | `@print-partner/domain` | `packages/domain` | Domain logic |
 
@@ -16,26 +15,14 @@ TypeScript monorepo for the browser-hosted Print Partner.
 ```bash
 cd web
 npm ci
-npm run dev
+PP_UI_CORE_URL=http://127.0.0.1:8080 npm run dev -w @print-partner/ui
 ```
 
-- **API** `http://127.0.0.1:18765` (`/health`)
+The UI runs against a Rust core at `PP_UI_CORE_URL`; see [its README](apps/ui/README.md). The Node API (`apps/server`) was deleted in GRE-1115.
 
-`npm run dev` starts only the Node API. The UI runs against the Rust core; see [its README](apps/ui/README.md).
+## Deploy
 
-## Deploy modes
-
-| Mode | App DB | Files | Auth |
-|------|--------|-------|------|
-| **self-host** | SQLite under `PRINT_PARTNER_DATA_DIR` | Local disk | Optional Basic |
-| **saas** hosted planning | SQLite under `SAAS_DATA_DIR` | Local disk, 2 GiB tenant quota | `MULTI_USER=1`. No anonymous in production. |
-| **saas** + `DATABASE_URL` | Experimental Postgres sync bridge (tenant-scoped) | `SAAS_DATA_DIR` | OAuth / Basic / dev anonymous |
-
-Postgres is not production-ready because the synchronous compatibility bridge
-does not provide native repository transactions. Production startup requires
-`POSTGRES_EXPERIMENTAL=1`; SQLite remains the supported database. See
-[DEPLOY.md](./DEPLOY.md) for Docker Compose, credentials, and environment
-variables.
+The Rust core serves this UI in the desktop app and the Docker image. See [Docker image](../docs/docker.md).
 
 ## Test changes
 

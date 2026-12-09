@@ -73,7 +73,7 @@ class DevcontainerTests(unittest.TestCase):
         self.assertIn("--features desktop_rebuild", smoke)
         self.assertIn("-w @print-partner/ui -- vitest run test/boundary.test.ts", smoke)
         self.assertNotIn("--passWithNoTests", smoke)
-        self.assertIn("vitest run src/services/gcode-object-parser.test.ts", smoke)
+        self.assertNotIn("@print-partner/server", smoke)
         self.assertIn("-m unittest test_sidecar.py test_shutdown.py", smoke)
         self.assertIn("cargo_tests -p pp-server --bin pp-server", smoke)
         self.assertIn("cargo_tests -p pp-server --test cli", smoke)

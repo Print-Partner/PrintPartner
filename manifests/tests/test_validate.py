@@ -5,8 +5,7 @@ import unittest
 import yaml
 
 from manifests.scripts.validate import (
-    check_embedded_copy_drift,
-    sync_embedded_copies,
+    check_registry,
     validate_manifest,
 )
 
@@ -218,75 +217,18 @@ class ManifestValidatorTests(unittest.TestCase):
 
             self.assertTrue(any("schema is invalid" in error for error in errors), errors)
 
-    def test_detects_and_clears_embedded_copy_drift(self) -> None:
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            canonical_manifest = (
-                root / "manifests" / "community" / "example" / "manifest.yaml"
-            )
-            canonical_registry = root / "manifests" / "registry" / "index.yaml"
-            embedded_dir = root / "web" / "apps" / "server" / "src" / "data" / "manifests"
-            embedded_manifest = embedded_dir / "example.yaml"
-            embedded_registry = embedded_dir / "registry-index.yaml"
+    def write_registry(self, root: Path, entries: list) -> None:
+        canonical = root / "manifests/community/example/manifest.yaml"
+        registry = root / "manifests/registry/index.yaml"
+        canonical.parent.mkdir(parents=True)
+        registry.parent.mkdir(parents=True)
+        canonical.write_text("format: print-partner-manifest\nversion: 1\n")
+        registry.write_text(yaml.safe_dump({"entries": entries}))
 
-            for path in (canonical_manifest, canonical_registry, embedded_manifest, embedded_registry):
-                path.parent.mkdir(parents=True, exist_ok=True)
-            canonical_manifest.write_text("format: print-partner-manifest\nversion: 1\n")
-            canonical_registry.write_text(
-                "entries:\n"
-                "  - slug: example\n"
-                "    manifest_file: example/manifest.yaml\n"
-            )
-            embedded_manifest.write_text("format: print-partner-manifest\nversion: 2\n")
-            embedded_registry.write_text("entries: []\n")
+    def test_repository_registry_is_valid(self) -> None:
+        self.assertEqual(check_registry(REPO_ROOT), [])
 
-            errors = check_embedded_copy_drift(root)
-            self.assertTrue(any("example.yaml" in error for error in errors), errors)
-
-            embedded_manifest.write_bytes(canonical_manifest.read_bytes())
-            embedded_registry.write_bytes(canonical_registry.read_bytes())
-            self.assertEqual(check_embedded_copy_drift(root), [])
-
-    def test_repository_embedded_copies_match_canonical_sources(self) -> None:
-        self.assertEqual(check_embedded_copy_drift(REPO_ROOT), [])
-
-    def test_detects_orphaned_embedded_copy(self) -> None:
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            registry = root / "manifests" / "registry" / "index.yaml"
-            embedded_dir = root / "web" / "apps" / "server" / "src" / "data" / "manifests"
-            registry.parent.mkdir(parents=True)
-            embedded_dir.mkdir(parents=True)
-            registry.write_text("entries: []\n")
-            (embedded_dir / "registry-index.yaml").write_bytes(registry.read_bytes())
-            orphan = embedded_dir / "orphan.yaml"
-            orphan.write_text("format: print-partner-manifest\nversion: 1\n")
-
-            errors = check_embedded_copy_drift(root)
-
-            self.assertTrue(
-                any("orphan.yaml" in error and "no canonical registry entry" in error for error in errors),
-                errors,
-            )
-
-    def test_sync_regenerates_embedded_copies_from_canonical_sources(self) -> None:
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            canonical = root / "manifests" / "community" / "example" / "manifest.yaml"
-            registry = root / "manifests" / "registry" / "index.yaml"
-            canonical.parent.mkdir(parents=True)
-            registry.parent.mkdir(parents=True)
-            canonical.write_text("format: print-partner-manifest\nversion: 1\n")
-            registry.write_text(
-                "entries:\n"
-                "  - slug: example\n"
-                "    manifest_file: example/manifest.yaml\n"
-            )
-
-            self.assertEqual(sync_embedded_copies(root), [])
-            self.assertEqual(check_embedded_copy_drift(root), [])
-
-    def test_invalid_registry_slugs_block_sync_before_any_writes(self) -> None:
+    def test_rejects_invalid_registry_slugs(self) -> None:
         for slug in (
             "kit-catalog", "registry-index", "", None, 7, "Example",
             "../escape", "a/b", "a\\b", ".hidden", "-prefix", "_prefix",
@@ -294,62 +236,35 @@ class ManifestValidatorTests(unittest.TestCase):
         ):
             with self.subTest(slug=slug), TemporaryDirectory() as directory:
                 root = Path(directory)
-                canonical = root / "manifests/community/example/manifest.yaml"
-                registry = root / "manifests/registry/index.yaml"
-                embedded_dir = root / "web/apps/server/src/data/manifests"
-                canonical.parent.mkdir(parents=True)
-                registry.parent.mkdir(parents=True)
-                embedded_dir.mkdir(parents=True)
-                canonical.write_text("format: print-partner-manifest\nversion: 1\n")
-                registry.write_text(yaml.safe_dump({"entries": [
+                self.write_registry(root, [
                     {"slug": "valid-first", "manifest_file": "example/manifest.yaml"},
                     {"slug": slug, "manifest_file": "example/manifest.yaml"},
-                ]}))
-                before = {
-                    "registry-index.yaml": b"entries: []\n",
-                    "kit-catalog.yaml": b"kits: []\n",
-                    "orphan.yaml": b"keep this file\n",
-                }
-                for name, content in before.items():
-                    (embedded_dir / name).write_bytes(content)
-
-                errors = sync_embedded_copies(root)
-
+                ])
+                errors = check_registry(root)
                 self.assertTrue(any("entries[1].slug" in error for error in errors), errors)
-                self.assertEqual(
-                    {path.name: path.read_bytes() for path in embedded_dir.iterdir()},
-                    before,
-                )
-                drift_errors = check_embedded_copy_drift(root)
-                self.assertTrue(
-                    any("entries[1].slug" in error for error in drift_errors),
-                    drift_errors,
-                )
 
-    def test_valid_registry_slug_near_misses_sync_and_pass_drift_check(self) -> None:
+    def test_accepts_valid_registry_slug_near_misses(self) -> None:
         slugs = (
             "kit-catalog-v2", "registry-index-v2", "kit-catalog_", "registry-index.",
             "0", "a" * 64, "a.b_c-d",
         )
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            canonical = root / "manifests/community/example/manifest.yaml"
-            registry = root / "manifests/registry/index.yaml"
-            embedded_dir = root / "web/apps/server/src/data/manifests"
-            canonical.parent.mkdir(parents=True)
-            registry.parent.mkdir(parents=True)
-            canonical.write_text("format: print-partner-manifest\nversion: 1\n")
-            registry.write_text(yaml.safe_dump({"entries": [
-                {"slug": slug, "manifest_file": "example/manifest.yaml"}
-                for slug in slugs
-            ]}))
+            self.write_registry(root, [
+                {"slug": slug, "manifest_file": "example/manifest.yaml"} for slug in slugs
+            ])
+            self.assertEqual(check_registry(root), [])
 
-            self.assertEqual(sync_embedded_copies(root), [])
-            self.assertEqual(check_embedded_copy_drift(root), [])
-            self.assertEqual((embedded_dir / "registry-index.yaml").read_bytes(), registry.read_bytes())
-            for slug in slugs:
-                self.assertEqual((embedded_dir / f"{slug}.yaml").read_bytes(), canonical.read_bytes())
-
+    def test_rejects_missing_or_escaping_manifest_files(self) -> None:
+        for manifest_file, expected in (
+            ("missing/manifest.yaml", "canonical manifest source is missing"),
+            ("../registry/index.yaml", "escapes manifests/community"),
+        ):
+            with self.subTest(manifest_file=manifest_file), TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.write_registry(root, [{"slug": "example", "manifest_file": manifest_file}])
+                errors = check_registry(root)
+                self.assertTrue(any(expected in error for error in errors), errors)
 
 if __name__ == "__main__":
     unittest.main()

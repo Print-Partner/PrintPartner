@@ -9,8 +9,8 @@ single [`WriterOwner`](storage.md#one-writer).
 
 [`auth_router`](../rust/crates/pp-api/src/auth/http.rs) mounts credential,
 API-key, OAuth, and health routes only at the root prefix `/`, matching
-Node's [`auth.ts`](../web/apps/server/src/routes/auth.ts),
-[`api-key-management.ts`](../web/apps/server/src/routes/api-key-management.ts),
+Node's `web/apps/server/src/routes/auth.ts`,
+`web/apps/server/src/routes/api-key-management.ts` (removed in GRE-1115; still at commit `4acbe1a9`),
 and [`routes-inventory.json`](../fixtures/http/routes-inventory.json):
 
 | Method | Path | Purpose | Unauthenticated / failure behavior |
@@ -100,10 +100,8 @@ preserved ([`wire.rs`](../rust/crates/pp-api/src/auth/wire.rs)).
   `api_keys_v1` are refused (`Setting api_keys_v1 is owned by auth and changes only through auth requests`).
   When `WriterOwner` shuts down while `auth_router` is mounted, every auth read
   and mutation answers `503` (`Authentication temporarily unavailable`) with no
-  fallback to a second writer or Node. Node's legacy
-  [`auth.ts`](../web/apps/server/src/routes/auth.ts) and
-  [`api-key-management.ts`](../web/apps/server/src/routes/api-key-management.ts)
-  remain frozen for compatibility only; the Rust-only runtime (`pp-server` and
+  fallback to a second writer or Node. Node's legacy `auth.ts` and
+  `api-key-management.ts` were removed with the Node server (GRE-1115); the Rust-only runtime (`pp-server` and
   `pp-desktop` with `PP_DESKTOP_REBUILD=1`) owns all credential operations
   directly in Rust.
 

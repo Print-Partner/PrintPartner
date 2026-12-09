@@ -251,9 +251,8 @@ function noticesRepo(context) {
     "web/package-lock.json",
     '{"name":"notices-fixture","lockfileVersion":3,"requires":true,"packages":{"":{"name":"notices-fixture"},"node_modules/widget":{"version":"2.0.0","license":"MIT"}}}\n',
   );
-  write(root, "web/apps/server/package.json", '{"dependencies":{"widget":"2.0.0"}}\n');
   write(root, "web/apps/ui/package.json", '{"dependencies":{}}\n');
-  write(root, "web/packages/contracts/package.json", '{"dependencies":{}}\n');
+  write(root, "web/packages/contracts/package.json", '{"dependencies":{"widget":"2.0.0"}}\n');
   write(root, "web/packages/domain/package.json", '{"dependencies":{}}\n');
   write(
     root,

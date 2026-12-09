@@ -197,7 +197,7 @@ class AgentGuidanceTests(unittest.TestCase):
             ".env": True,
             ".env.local": True,
             ".env.production": True,
-            "web/apps/server/.env.production": True,
+            "web/apps/ui/.env.production": True,
             "ai_secrets.json": True,
             "rust/crates/pp-core/AGENTS.md": True,
         }

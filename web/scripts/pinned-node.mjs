@@ -23,7 +23,8 @@ export const PINNED_COMMIT = "4acbe1a9fbf478aafcbc2d7c13e9c08f3ca247f0";
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = resolve(web, "..");
 
-// What the pinned tools import: the server, its workspace packages, and the tools.
+// What the pinned tools import: the server, its workspace packages, the tools,
+// and the autosave golden that storage-fixtures/prepare.mts reads.
 const PINNED_PATHS = [
   "web/package.json",
   "web/tsconfig.base.json",
@@ -34,6 +35,8 @@ const PINNED_PATHS = [
   "web/packages/domain/package.json",
   "web/packages/domain/src",
   "web/scripts/synthetic-dataset",
+  "web/scripts/storage-fixtures",
+  "fixtures/contracts/desktop/autosave-v1.json",
 ];
 
 const WORKSPACE_PACKAGES = { contracts: "packages/contracts", domain: "packages/domain", server: "apps/server" };

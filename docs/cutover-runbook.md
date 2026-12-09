@@ -15,26 +15,18 @@ This runbook executes the [whole-runtime cutover](architecture.md#whole-runtime-
 
 ## Rehearsal on a disposable copy (Step 2)
 
-Run the timed rehearsal harness on a disposable copy of the production data folder or full backup archive (or fall back to the synthetic installation when no production copy is available, labeling the report as synthetic per [Synthetic installations](storage.md#synthetic-installations)):
+The timed rehearsal harness, `scripts/cutover-rehearsal.py`, drives a live Node server, so it was removed with `web/apps/server` (GRE-1115). `beb428e7e3ea57824997658e3ff7d302cc7b8242` is the last commit with both the harness and the Node server. To rehearse again, check out that commit in a separate worktree and run the harness there, against that commit's Node server and `pp-server`:
 
 ```sh
-# Build measured web assets and release pp-server first:
+git worktree add /tmp/pp-rehearsal beb428e7e3ea57824997658e3ff7d302cc7b8242
+cd /tmp/pp-rehearsal
+npm --prefix web ci
 just ci --only web-assets
 cargo build --locked --manifest-path rust/Cargo.toml --release -p pp-server
-
-# Rehearse on a disposable copy of a real stopped Node folder or .tar.gz full backup:
-python3 scripts/cutover-rehearsal.py \
-  --from-copy /path/to/disposable-node-copy \
-  --owner-email owner@example.test \
-  --owner-password-env PP_REHEARSAL_PASSWORD \
-  --report-json /tmp/cutover-rehearsal.json \
-  --report-md /tmp/cutover-rehearsal.md
-
-# Or run the synthetic fallback rehearsal (must be labeled synthetic):
 python3 scripts/cutover-rehearsal.py --synthetic-seed 1138
 ```
 
-`scripts/cutover-rehearsal.py` executes Steps 1 through 5 and the Rollback drill end-to-end against live Node and Rust-only `pp-server` processes plus a loopback Moonraker simulator, recording per-phase millisecond timings without printing secrets, passwords, cookies, bootstrap tokens, or API keys.
+Use a disposable copy of the production data folder or full backup archive with `--from-copy`, or fall back to the synthetic installation and label the report as synthetic per [Synthetic installations](storage.md#synthetic-installations). The harness runs Steps 1 through 5 and the Rollback drill against live Node and Rust-only `pp-server` processes plus a loopback Moonraker simulator. It records per-phase millisecond timings and never prints secrets, passwords, cookies, bootstrap tokens, or API keys.
 
 ## Consistent Node backup and restore proof (Step 3)
 

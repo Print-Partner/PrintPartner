@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Validate canonical manifests and their legacy Node server copies."""
+"""Validate the canonical community manifests and their registry."""
 
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
 import re
-import shutil
 import sys
 from typing import Any
 
@@ -127,22 +126,17 @@ def validate_manifest(path: Path, schema_dir: Path = SCHEMA_DIR) -> list[str]:
     return rendered
 
 
-def _canonical_embedded_pairs(repo_root: Path) -> tuple[list[tuple[Path, Path]], list[str]]:
+def check_registry(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Check each registry entry's slug and that its manifest exists under community/."""
     manifests_root = repo_root / "manifests"
     registry_path = manifests_root / "registry" / "index.yaml"
-    embedded_dir = repo_root / "web" / "apps" / "server" / "src" / "data" / "manifests"
-    pairs = [(registry_path, embedded_dir / "registry-index.yaml")]
-    errors: list[str] = []
-
-    registry, parse_errors = _load_yaml(registry_path)
-    errors.extend(parse_errors)
-    if parse_errors:
-        return pairs, errors
+    registry, errors = _load_yaml(registry_path)
+    if errors:
+        return errors
     if not isinstance(registry, dict) or not isinstance(registry.get("entries"), list):
-        return pairs, [f"{registry_path}: registry must contain an entries array"]
+        return [f"{registry_path}: registry must contain an entries array"]
 
     community_root = (manifests_root / "community").resolve()
-    expected_embedded = {"registry-index.yaml"}
     for index, entry in enumerate(registry["entries"]):
         if not isinstance(entry, dict):
             errors.append(f"{registry_path}: entries[{index}] must be a mapping")
@@ -173,64 +167,13 @@ def _canonical_embedded_pairs(repo_root: Path) -> tuple[list[tuple[Path, Path]],
                 f"{registry_path}: entries[{index}].manifest_file escapes manifests/community"
             )
             continue
-        embedded = embedded_dir / f"{slug}.yaml"
-        expected_embedded.add(embedded.name)
-        pairs.append((canonical, embedded))
-
-    if embedded_dir.exists():
-        for embedded in sorted(embedded_dir.glob("*.yaml")):
-            if embedded.name not in expected_embedded:
-                errors.append(
-                    f"{embedded}: generated embedded copy has no canonical registry entry"
-                )
-    return pairs, errors
-
-
-def check_embedded_copy_drift(repo_root: Path = REPO_ROOT) -> list[str]:
-    """Require server copies to exactly match canonical repository manifests."""
-    pairs, errors = _canonical_embedded_pairs(repo_root)
-    for canonical, embedded in pairs:
         if not canonical.is_file():
             errors.append(f"{canonical}: canonical manifest source is missing")
-            continue
-        if not embedded.is_file():
-            errors.append(f"{embedded}: generated embedded copy is missing")
-            continue
-        if canonical.read_bytes() != embedded.read_bytes():
-            errors.append(
-                f"{embedded}: embedded copy drifted from canonical source {canonical}"
-            )
-    return errors
-
-
-def sync_embedded_copies(repo_root: Path = REPO_ROOT) -> list[str]:
-    """Regenerate server copies from the canonical registry and manifests."""
-    pairs, errors = _canonical_embedded_pairs(repo_root)
-    errors = [
-        error
-        for error in errors
-        if "generated embedded copy has no canonical registry entry" not in error
-    ]
-    if errors:
-        return errors
-
-    embedded_dir = repo_root / "web" / "apps" / "server" / "src" / "data" / "manifests"
-    expected = {embedded.name for _, embedded in pairs}
-    embedded_dir.mkdir(parents=True, exist_ok=True)
-    for path in embedded_dir.glob("*.yaml"):
-        if path.name not in expected:
-            path.unlink()
-    for canonical, embedded in pairs:
-        if not canonical.is_file():
-            errors.append(f"{canonical}: canonical manifest source is missing")
-            continue
-        embedded.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(canonical, embedded)
     return errors
 
 
 def validate_repository(repo_root: Path = REPO_ROOT) -> list[str]:
-    """Validate every canonical community manifest, registry YAML, and drift."""
+    """Validate every canonical community manifest and the registry."""
     manifests_root = repo_root / "manifests"
     errors: list[str] = []
     yaml_paths = sorted(manifests_root.rglob("*.yaml")) + sorted(
@@ -245,7 +188,7 @@ def validate_repository(repo_root: Path = REPO_ROOT) -> list[str]:
             errors.extend(validate_manifest(path, manifests_root / "schema"))
         elif document is not None and not isinstance(document, dict):
             errors.append(f"{path}: expected a YAML mapping")
-    errors.extend(check_embedded_copy_drift(repo_root))
+    errors.extend(check_registry(repo_root))
     return errors
 
 
@@ -257,19 +200,13 @@ def main(argv: list[str] | None = None) -> int:
         default=REPO_ROOT,
         help="repository root (defaults to the validator's checkout)",
     )
-    parser.add_argument(
-        "--sync-embedded",
-        action="store_true",
-        help="regenerate server copies from canonical manifests before validation",
-    )
     args = parser.parse_args(argv)
     repo_root = args.repo_root.resolve()
-    errors = sync_embedded_copies(repo_root) if args.sync_embedded else []
-    errors.extend(validate_repository(repo_root))
+    errors = validate_repository(repo_root)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
-    print("Manifest validation passed (v1/v2 schemas and embedded copies).")
+    print("Manifest validation passed (v1/v2 schemas and registry).")
     return 0
 
 

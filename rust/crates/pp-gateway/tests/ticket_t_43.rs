@@ -44,13 +44,15 @@ impl LanAuthReady for AlwaysReady {
     }
 }
 
-async fn gateway() -> (Gateway, tempfile::TempDir) {
-    let ui = tempfile::tempdir().unwrap();
+async fn gateway() -> Gateway {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (_status, receiver) = tokio::sync::watch::channel(RustStatus::Ready);
     let gateway = Gateway::start_rust_only(
         listener,
-        ServedUi::Legacy(ui.path().canonicalize().unwrap()),
+        ServedUi::Replacement(Arc::new(std::collections::BTreeMap::from([(
+            "index.html".to_owned(),
+            Arc::from(&b"<!doctype html>"[..]),
+        )]))),
         |_| {
             axum::Router::new().route(
                 "/health",
@@ -63,7 +65,7 @@ async fn gateway() -> (Gateway, tempfile::TempDir) {
     )
     .unwrap();
     gateway.set_lan_auth_ready(Arc::new(AlwaysReady));
-    (gateway, ui)
+    gateway
 }
 
 fn config(bind_ip: IpAddr, preferred_port: u16) -> LanListenerConfig {
@@ -175,7 +177,7 @@ fn failed_at(report: &LanSelfTestReport, stage: LanSelfTestStage) -> &LanSelfTes
 
 #[tokio::test]
 async fn ticket_t_43_bind_fails_for_off_and_loopback_only_listeners() {
-    let (gateway, _ui) = gateway().await;
+    let gateway = gateway().await;
     let lan = gateway.lan_control();
     let probe = || Scripted::new(Ok(LAN_IP), Health::Forward(SocketAddr::new(LOOPBACK, 9)));
 
@@ -215,7 +217,7 @@ async fn ticket_t_43_bind_fails_for_off_and_loopback_only_listeners() {
 
 #[tokio::test]
 async fn ticket_t_43_route_fails_without_a_routable_non_loopback_address() {
-    let (gateway, _ui) = gateway().await;
+    let gateway = gateway().await;
     let lan = gateway.lan_control();
     let status = lan.enable(config(WILDCARD, 0)).await.unwrap();
     localhost_healthy(status).await;
@@ -258,7 +260,7 @@ async fn ticket_t_43_route_fails_without_a_routable_non_loopback_address() {
 
 #[tokio::test]
 async fn ticket_t_43_dns_fails_for_failed_loopback_only_and_mismatched_names() {
-    let (gateway, _ui) = gateway().await;
+    let gateway = gateway().await;
     let lan = gateway.lan_control();
     let status = lan.enable(config(WILDCARD, 0)).await.unwrap();
     localhost_healthy(status).await;
@@ -336,7 +338,7 @@ async fn answering(response: &'static [u8]) -> SocketAddr {
 
 #[tokio::test]
 async fn ticket_t_43_reachability_reports_timeout_refused_reset_and_non_200() {
-    let (gateway, _ui) = gateway().await;
+    let gateway = gateway().await;
     let lan = gateway.lan_control();
     let status = lan.enable(config(WILDCARD, 0)).await.unwrap();
     localhost_healthy(status).await;
@@ -390,7 +392,7 @@ async fn ticket_t_43_reachability_reports_timeout_refused_reset_and_non_200() {
 
 #[tokio::test]
 async fn ticket_t_43_healthy_lan_probe_is_reachable_at_the_actual_address() {
-    let (gateway, _ui) = gateway().await;
+    let gateway = gateway().await;
     let lan = gateway.lan_control();
     let status = lan.enable(config(WILDCARD, 0)).await.unwrap();
     let port = status.actual_port.unwrap();
@@ -422,7 +424,7 @@ async fn ticket_t_43_healthy_lan_probe_is_reachable_at_the_actual_address() {
 
 #[tokio::test]
 async fn ticket_t_43_firewall_guidance_names_the_actual_fallback_port_without_secrets() {
-    let (mut gateway, _ui) = gateway().await;
+    let mut gateway = gateway().await;
     let launch = gateway.take_launch_target().unwrap().into_url();
     let token = launch.rsplit('=').next().unwrap().to_owned();
     let lan = gateway.lan_control();

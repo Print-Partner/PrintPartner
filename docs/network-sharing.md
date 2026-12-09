@@ -176,10 +176,9 @@ Checks:
 
 ## Content security policy
 
-The gateway sets `Content-Security-Policy` on every document and asset it serves. The policy depends on which UI build the gateway serves. `pp-core` names it with `pp_gateway::ServedUi` when it starts the Rust-only gateway:
+The gateway sets `Content-Security-Policy` on every document and asset it serves. It serves only the replacement `apps/ui` build, which `pp-core` hands it as `pp_gateway::ServedUi::Replacement` when it starts the Rust-only gateway (`desktop_rebuild` with `PP_DESKTOP_REBUILD=1` or `true`). GRE-1115 removed the old `apps/web` build and its policy.
 
-- `ServedUi::Legacy`, which startup no longer selects since the old `apps/web` build was deleted (GRE-1115): `frame-src 'none'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`.
-- The replacement `apps/ui` build on a Rust-only runtime (`desktop_rebuild` with `PP_DESKTOP_REBUILD=1` or `true`, and `ServedUi::Replacement`): the policy in [`replacement-csp.txt`](../rust/crates/pp-gateway/src/replacement-csp.txt), for the replacement UI (GRE-1117):
+- The replacement `apps/ui` build: the policy in [`replacement-csp.txt`](../rust/crates/pp-gateway/src/replacement-csp.txt), for the replacement UI (GRE-1117):
 
   ```text
   default-src 'none'; script-src 'self'; style-src 'self' 'nonce-<nonce>'; font-src 'self'; img-src 'self'; connect-src 'self' ws://<host>/ws/printers; worker-src 'self'; manifest-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
@@ -192,16 +191,13 @@ The gateway sets `Content-Security-Policy` on every document and asset it serves
   With both rebuild gates on, `pp-server` and `pp-desktop` select the measured
   `web/apps/ui/dist` build through the gateway's replacement entry point.
   Startup verifies the exact `replacement_frontend` inventory and retains those
-  bytes in memory. Replacement requests use only that inventory, without disk
-  reads or gzip sibling lookup. A changed or missing inventory refuses startup,
-  as does an `index.html` over 1 MiB, or a link at `apps/ui` or `apps/ui/dist`,
-  including a dangling link. `apps` and the web root are not checked: the legacy
-  build shares them, and verification canonicalizes through them.
+  bytes in memory. Requests use only that inventory, without disk reads or
+  gzip encoding. A changed or missing inventory refuses startup, as does an
+  `index.html` over 1 MiB, or a link at `apps/ui` or `apps/ui/dist`, including
+  a dangling link. `apps` and the web root are not checked: verification
+  canonicalizes through them.
 
-  If the replacement build is absent, startup logs that fact once and verifies
-  and serves the legacy build with its existing SPA paths and policy. The
-  default runtime also keeps the old build and legacy policy. Replacement SPA
-  fallback covers client paths such as `/today`, `/farm/log` and
+  SPA fallback covers client paths such as `/today`, `/farm/log` and
   `/builds/12/history`; file requests and service routes keep their existing
   handling. Release packaging follows in
   [GRE-1387](https://linear.app/greetz/issue/GRE-1387).

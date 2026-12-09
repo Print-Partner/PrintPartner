@@ -7,7 +7,7 @@ use hyper_util::rt::TokioIo;
 use pp_gateway::{
     Gateway, HostReadError, MoonrakerHost, MoonrakerHosts, RustStatus, ServedUi, SignOut,
 };
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 struct NoHosts;
 impl MoonrakerHosts for NoHosts {
@@ -24,7 +24,10 @@ fn start_gateway(listener: tokio::net::TcpListener) -> anyhow::Result<Gateway> {
     let (_status, receiver) = tokio::sync::watch::channel(RustStatus::Ready);
     Gateway::start_rust_only(
         listener,
-        ServedUi::Legacy(PathBuf::new()),
+        ServedUi::Replacement(Arc::new(std::collections::BTreeMap::from([(
+            "index.html".to_owned(),
+            Arc::from(&b"<!doctype html>"[..]),
+        )]))),
         |_| {
             axum::Router::new().route(
                 "/auth/logout",

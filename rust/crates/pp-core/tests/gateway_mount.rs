@@ -66,8 +66,6 @@ mod with_feature {
     impl Fixture {
         async fn start(value: &str) -> Self {
             let root = pp_testkit::private_temp_dir(None).unwrap().keep();
-            let assets = root.join("assets");
-            pp_testkit::create_private_dir_all(&assets).unwrap();
             let data = root.join("data");
             pp_testkit::create_private_dir_all(&data).unwrap();
             let owner = open(&data);
@@ -90,7 +88,12 @@ mod with_feature {
             ));
             let mut gateway = pp_gateway::Gateway::start_rust_only(
                 listener,
-                pp_gateway::ServedUi::Legacy(assets),
+                pp_gateway::ServedUi::Replacement(std::sync::Arc::new(
+                    std::collections::BTreeMap::from([(
+                        "index.html".to_owned(),
+                        std::sync::Arc::from(&b"<!doctype html>"[..]),
+                    )]),
+                )),
                 move |_| product,
                 receiver,
                 hosts,

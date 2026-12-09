@@ -23,7 +23,7 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 rand.workspace = true
 sha2.workspace = true
 hex.workspace = true
-tokio-util = { workspace = true, features = ["io"] }
+tokio-util.workspace = true
 http-body.workspace = true
 hyper.workspace = true
 pp-net = { path = "../pp-net" }

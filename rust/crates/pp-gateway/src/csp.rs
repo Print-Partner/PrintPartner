@@ -1,20 +1,12 @@
 #![cfg(test)]
 //! GRE-1117: the Content-Security-Policy on gateway document and asset
-//! responses. A Rust-only runtime serving the replacement UI sends
-//! `replacement-csp.txt`; every other runtime keeps its frame, object, base
-//! and ancestor rules.
+//! responses. The gateway serves the replacement UI and sends
+//! `replacement-csp.txt`.
 use super::*;
 use crate::scratch::Scratch;
 use crate::slice0_mount::{NoHosts, get};
 
-const LEGACY: &str = "frame-src 'none'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 const INDEX: &str = "<!doctype html><html><head><title>PP</title></head><body></body></html>";
-
-#[derive(Clone, Copy)]
-enum Runtime {
-    RustOnlyLegacy,
-    RustOnlyReplacement,
-}
 
 struct Fixture {
     gateway: Gateway,
@@ -23,19 +15,16 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn start(runtime: Runtime) -> Self {
-        Self::with_index(runtime, INDEX).await
+    async fn start() -> Self {
+        Self::with_index(INDEX).await
     }
 
-    async fn with_index(runtime: Runtime, index: &str) -> Self {
+    async fn with_index(index: &str) -> Self {
         let scratch = Scratch::new("pp-csp-");
         let root = scratch.join("site");
         std::fs::create_dir_all(root.join("assets")).unwrap();
         std::fs::write(root.join("index.html"), index).unwrap();
-        // A precompressed sibling that differs, so serving it is visible.
-        std::fs::write(root.join("index.html.gz"), b"not the identity document").unwrap();
         std::fs::write(root.join("assets/app.js"), b"export default 1;").unwrap();
-        let root = root.canonicalize().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut gateway = {
             let (_status, receiver) = tokio::sync::watch::channel(RustStatus::Ready);
@@ -50,17 +39,13 @@ impl Fixture {
                         axum::routing::get(|| async { "settings response" }),
                     )
             };
-            let ui = if matches!(runtime, Runtime::RustOnlyReplacement) {
-                ServedUi::Replacement(Arc::new(std::collections::BTreeMap::from([
-                    ("index.html".into(), Arc::<[u8]>::from(index.as_bytes())),
-                    (
-                        "assets/app.js".into(),
-                        Arc::<[u8]>::from(&b"export default 1;"[..]),
-                    ),
-                ])))
-            } else {
-                ServedUi::Legacy(root)
-            };
+            let ui = ServedUi::Replacement(Arc::new(std::collections::BTreeMap::from([
+                ("index.html".into(), Arc::<[u8]>::from(index.as_bytes())),
+                (
+                    "assets/app.js".into(),
+                    Arc::<[u8]>::from(&b"export default 1;"[..]),
+                ),
+            ])));
             Gateway::start_rust_only(
                 listener,
                 ui,
@@ -135,7 +120,7 @@ fn nonce_of(html: &str) -> &str {
 
 #[tokio::test]
 async fn csp_rust_only_document_limits_every_source_to_self_and_the_event_stream() {
-    let fixture = Fixture::start(Runtime::RustOnlyReplacement).await;
+    let fixture = Fixture::start().await;
     let first = fixture.get("GET", "/builds", Some("gzip")).await;
     assert_eq!(first.status(), StatusCode::OK);
     let header = policy(&first);
@@ -167,40 +152,18 @@ async fn csp_rust_only_document_limits_every_source_to_self_and_the_event_stream
 
 #[tokio::test]
 async fn csp_rust_only_assets_allow_no_inline_style() {
-    let fixture = Fixture::start(Runtime::RustOnlyReplacement).await;
+    let fixture = Fixture::start().await;
     let response = fixture.get("GET", "/assets/app.js", None).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(policy(&response), fixture.replacement(None));
     assert_eq!(body(response).await, "export default 1;");
 }
 
-/// The old `apps/web` build keeps its legacy policy, precompressed gzip sibling,
-/// and 406 handling when served through `ServedUi::Legacy`.
-#[tokio::test]
-async fn csp_old_ui_keeps_the_legacy_policy_and_document_in_every_runtime() {
-    let fixture = Fixture::start(Runtime::RustOnlyLegacy).await;
-    let document = fixture.get("GET", "/builds", None).await;
-    assert_eq!(policy(&document), LEGACY);
-    assert_eq!(body(document).await, INDEX);
-    // The precompressed sibling is still served to a gzip client.
-    let gzip = fixture.get("GET", "/builds", Some("gzip")).await;
-    assert_eq!(gzip.headers()["content-encoding"], "gzip");
-    assert_eq!(policy(&gzip), LEGACY);
-    assert_eq!(body(gzip).await, "not the identity document");
-    let asset = fixture.get("GET", "/assets/app.js", None).await;
-    assert_eq!(policy(&asset), LEGACY);
-    // A client that refuses identity still gets the old 406.
-    let refused = fixture
-        .get("GET", "/assets/app.js", Some("br, identity;q=0"))
-        .await;
-    assert_eq!(refused.status(), StatusCode::NOT_ACCEPTABLE);
-}
-
 /// A replacement document only exists uncoded, so a client that refuses
 /// identity gets it uncoded rather than a 406 page.
 #[tokio::test]
 async fn csp_replacement_document_is_sent_uncoded_to_an_identity_refusing_client() {
-    let fixture = Fixture::start(Runtime::RustOnlyReplacement).await;
+    let fixture = Fixture::start().await;
     let response = fixture
         .get("GET", "/builds", Some("gzip, identity;q=0"))
         .await;
@@ -226,7 +189,7 @@ async fn csp_nonce_element_lands_in_head_and_never_before_the_doctype() {
         ("<p>bare", ""),
     ];
     for (index, prefix) in cases {
-        let fixture = Fixture::with_index(Runtime::RustOnlyReplacement, index).await;
+        let fixture = Fixture::with_index(index).await;
         let response = fixture.get("GET", "/builds", None).await;
         let header = policy(&response);
         let html = body(response).await;
@@ -254,7 +217,7 @@ fn csp_template_is_one_header_line_with_both_placeholders() {
 
 #[tokio::test]
 async fn replacement_spa_documents_and_deep_links_keep_the_nonce_policy() {
-    let fixture = Fixture::start(Runtime::RustOnlyReplacement).await;
+    let fixture = Fixture::start().await;
     for path in [
         "/",
         "/first-run",
@@ -307,7 +270,7 @@ fn replacement_fallback_excludes_service_namespaces_and_file_paths() {
 
 #[tokio::test]
 async fn replacement_navigation_preserves_root_api_routes() {
-    let fixture = Fixture::start(Runtime::RustOnlyReplacement).await;
+    let fixture = Fixture::start().await;
     for (path, expected) in [
         ("/printers/1/files/content", "printer bytes"),
         ("/settings/api-keys", "settings response"),
@@ -321,7 +284,7 @@ async fn replacement_navigation_preserves_root_api_routes() {
 /// The measured copy remains authoritative after files on disk change.
 #[tokio::test]
 async fn replacement_assets_remain_pinned_after_startup() {
-    let fixture = Fixture::start(Runtime::RustOnlyReplacement).await;
+    let fixture = Fixture::start().await;
     let root = fixture._scratch.join("site");
     std::fs::write(root.join("index.html"), b"changed document").unwrap();
     std::fs::write(root.join("assets/app.js"), b"changed script").unwrap();

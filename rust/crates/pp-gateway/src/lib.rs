@@ -17,7 +17,6 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
-    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -49,14 +48,9 @@ mod ws_limit;
 pub use ws_limit::DEFAULT_MAX_WS_PER_IP;
 
 /// The web UI build the gateway serves, and the Content-Security-Policy every
-/// asset response carries. Only a Rust-only runtime serves the replacement UI
-/// (`web/apps/ui`) and sends the replacement policy (`replacement-csp.txt`);
-/// every other runtime keeps the legacy policy. See
+/// asset response carries (`replacement-csp.txt`). See
 /// docs/network-sharing.md#content-security-policy.
 pub enum ServedUi {
-    /// The old `web/apps/web` build, read from this root on each request with
-    /// frame, object, base and ancestor rules only.
-    Legacy(PathBuf),
     /// The replacement `web/apps/ui` build: only the bytes release verification
     /// retained (`pp_core::rust_release::snapshot_rust_only_release`), never the disk.
     Replacement(AssetSnapshot),
@@ -819,56 +813,6 @@ fn desktop_cookie<'a>(request: &'a Request<Body>, expected_name: &str) -> Option
     }
     selected
 }
-fn is_spa_client_path(path: &str) -> bool {
-    if matches!(
-        path,
-        "/" | "/login"
-            | "/setup"
-            | "/forgot-password"
-            | "/reset-password"
-            | "/sources"
-            | "/build"
-            | "/builds"
-            | "/review"
-            | "/checkoff"
-            | "/settings"
-            | "/help"
-            | "/plan"
-            | "/plans"
-            | "/plate"
-            | "/print"
-            | "/printers"
-            | "/library"
-            | "/parts"
-            | "/progress"
-            | "/export"
-            | "/production"
-            | "/board"
-    ) {
-        return true;
-    }
-    let path_bytes = path.as_bytes();
-    if path_bytes
-        .get(..7)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"/board/"))
-    {
-        let bytes = &path_bytes[7..];
-        return bytes.len() == 36
-            && bytes[8] == b'-'
-            && bytes[13] == b'-'
-            && matches!(bytes[14], b'1'..=b'8')
-            && bytes[18] == b'-'
-            && matches!(bytes[19].to_ascii_lowercase(), b'8' | b'9' | b'a' | b'b')
-            && bytes[23] == b'-'
-            && bytes.iter().enumerate().all(|(index, byte)| {
-                matches!(index, 8 | 13 | 18 | 23) || byte.is_ascii_hexdigit()
-            });
-    }
-    path.strip_prefix("/plans/")
-        .and_then(|value| value.strip_suffix("/studio"))
-        .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
-}
-
 /// The two MCP endpoints, matched exactly.
 fn is_mcp(path: &str) -> bool {
     matches!(path, "/mcp" | "/api/v1/mcp")
@@ -1352,8 +1296,6 @@ async fn apply_host_snapshot(
 
 #[cfg(test)]
 mod spa_tests {
-    use super::is_spa_client_path;
-
     #[tokio::test]
     async fn ticket_t_4_queued_refresh_keeps_full_read_budget() {
         use std::time::Duration;
@@ -1437,58 +1379,6 @@ mod spa_tests {
                 .is_none()
         );
         drop(held);
-    }
-
-    #[test]
-    fn spa_client_paths_match_the_node_router() {
-        for path in [
-            "/",
-            "/login",
-            "/setup",
-            "/forgot-password",
-            "/reset-password",
-            "/sources",
-            "/build",
-            "/builds",
-            "/review",
-            "/checkoff",
-            "/settings",
-            "/help",
-            "/plan",
-            "/plans",
-            "/plate",
-            "/print",
-            "/printers",
-            "/library",
-            "/parts",
-            "/progress",
-            "/export",
-            "/production",
-            "/board",
-            "/board/123e4567-e89b-42d3-a456-426614174000",
-            "/board/123E4567-E89B-42D3-B456-426614174000",
-            "/BOARD/123e4567-e89b-42d3-a456-426614174000",
-            "/BoArD/123E4567-E89B-42D3-B456-426614174000",
-            "/plans/1/studio",
-            "/plans/000/studio",
-        ] {
-            assert!(is_spa_client_path(path), "expected SPA path: {path}");
-        }
-
-        for path in [
-            "/unknown",
-            "/api/unknown",
-            "/board/not-a-uuid",
-            "/board/123e4567-e89b-02d3-a456-426614174000",
-            "/board/123e4567-e89b-42d3-7456-426614174000",
-            "/board/123e4567-e89b-42d3-a456-426614174000/extra",
-            "/plans/-1/studio",
-            "/plans/1.5/studio",
-            "/plans/abc/studio",
-            "/plans/1/studio/extra",
-        ] {
-            assert!(!is_spa_client_path(path), "unexpected SPA path: {path}");
-        }
     }
 }
 
@@ -1812,7 +1702,10 @@ mod tests {
         let (_old_status, old_rx) = tokio::sync::watch::channel(RustStatus::Ready);
         let mut old = Gateway::start_rust_only(
             old_listener,
-            ServedUi::Legacy(PathBuf::new()),
+            ServedUi::Replacement(Arc::new(std::collections::BTreeMap::from([(
+                "index.html".to_owned(),
+                Arc::from(&b"<!doctype html>"[..]),
+            )]))),
             |_| axum::Router::new(),
             old_rx,
             Arc::new(slice0_mount::NoHosts),
@@ -1835,7 +1728,10 @@ mod tests {
         let (_new_status, new_rx) = tokio::sync::watch::channel(RustStatus::Ready);
         let mut new = Gateway::start_rust_only(
             listener,
-            ServedUi::Legacy(PathBuf::new()),
+            ServedUi::Replacement(Arc::new(std::collections::BTreeMap::from([(
+                "index.html".to_owned(),
+                Arc::from(&b"<!doctype html>"[..]),
+            )]))),
             |_| axum::Router::new(),
             new_rx,
             Arc::new(slice0_mount::NoHosts),

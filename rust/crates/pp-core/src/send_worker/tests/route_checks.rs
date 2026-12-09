@@ -60,7 +60,10 @@ async fn watched(farm: &Farm) -> (Gateway, Arc<QueueTargets>) {
     let (port, status) = std::sync::mpsc::channel();
     let gateway = Gateway::start_rust_only(
         listener,
-        ServedUi::Legacy(farm.root.path().to_path_buf()),
+        ServedUi::Replacement(std::sync::Arc::new(std::collections::BTreeMap::from([(
+            "index.html".to_owned(),
+            std::sync::Arc::from(&b"<!doctype html>"[..]),
+        )]))),
         move |status: MoonrakerStatus| {
             port.send(status).unwrap();
             axum::Router::new()

@@ -16,7 +16,6 @@ use pp_gateway::{
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -61,7 +60,10 @@ async fn gateway_with(hosts: Arc<NoHosts>) -> Gateway {
     let (_status, receiver) = tokio::sync::watch::channel(RustStatus::Ready);
     let gateway = Gateway::start_rust_only(
         listener,
-        ServedUi::Legacy(PathBuf::new()),
+        ServedUi::Replacement(Arc::new(std::collections::BTreeMap::from([(
+            "index.html".to_owned(),
+            Arc::from(&b"<!doctype html>"[..]),
+        )]))),
         |_| {
             axum::Router::new().route(
                 "/api/v1/echo",

@@ -1,9 +1,0 @@
-schema: print-partner/compat@1
-source_name: Example-Alt-Probe
-kind: addon_probe
-attaches_to:
-  - base: Example-Printer
-conflicts:
-  - Example-Probe
-replaces:
-  - nozzle_probe.stl

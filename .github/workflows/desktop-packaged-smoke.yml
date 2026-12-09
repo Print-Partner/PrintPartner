@@ -119,7 +119,8 @@ jobs:
           set -euo pipefail
           mkdir -p "$EVIDENCE"
           npm --prefix web ci
-          (cd web && node --conditions=development --import tsx \
+          rust/scripts/fetch-historical-schema-commits.sh
+          (cd web && node scripts/pinned-node.mjs \
             scripts/storage-fixtures/prepare.mts "$RUNNER_TEMP/prepared")
           python3 desktop/packaged-smoke/legacy_fixture.py \
             --prepared "$RUNNER_TEMP/prepared" --output "$RUNNER_TEMP/fixture"
@@ -252,7 +253,8 @@ jobs:
         run: |
           set -euo pipefail
           npm --prefix web ci
-          (cd web && node --conditions=development --import tsx \
+          rust/scripts/fetch-historical-schema-commits.sh
+          (cd web && node scripts/pinned-node.mjs \
             scripts/storage-fixtures/prepare.mts "$RUNNER_TEMP/prepared")
           python3 desktop/packaged-smoke/legacy_fixture.py \
             --prepared "$RUNNER_TEMP/prepared" --output "$RUNNER_TEMP/fixture"

@@ -34,8 +34,8 @@ test("baseline must list every area with a nonnegative integer", () => {
   }
 });
 
-test("a base baseline may still list the retired old UI area, which is dropped", () => {
-  const withOldUi = baseline({ ...zero(), "web/apps/web": 32984 });
+test("a base baseline may still list the retired old UI and server areas, which are dropped", () => {
+  const withOldUi = baseline({ ...zero(), "web/apps/web": 32984, "web/apps/server": 112373 });
   assert.deepEqual(parseBaseline(JSON.stringify(withOldUi)), baseline(zero()));
   assert.throws(() => parseBaseline(JSON.stringify(baseline({ ...zero(), "web/apps/old": 0 }))));
 });
@@ -151,13 +151,13 @@ test("real jscpd finds a copied block and ignores fixtures", (t) => {
   writeFileSync(join(root, "web/packages/b.ts"), `${fn("second").replace(/\s+/g, " ")}\n`);
   assert.equal(scan(root)["web/packages"].duplicatedTokens, found.duplicatedTokens, "line wrapping must not change the baseline");
   assert.equal(scan(root).rust.duplicatedTokens, 0);
-  // UI tests live outside src/ and are often plain JavaScript.
-  const before = scan(root)["web/apps/server"].duplicatedTokens;
-  mkdirSync(join(root, "web/apps/server/test"), { recursive: true });
+  // Tests live outside src/ and are often plain JavaScript.
+  const before = scan(root)["web/packages"].duplicatedTokens;
+  mkdirSync(join(root, "web/packages/test"), { recursive: true });
   const js = (name) => fn(name).replace(/: number\[\]/g, "");
-  writeFileSync(join(root, "web/apps/server/test/a.browser.mjs"), js("first"));
-  writeFileSync(join(root, "web/apps/server/test/b.browser.mjs"), js("second"));
-  assert.ok(scan(root)["web/apps/server"].duplicatedTokens >= before + 50, "copied UI test JavaScript must count");
+  writeFileSync(join(root, "web/packages/test/a.browser.mjs"), js("first"));
+  writeFileSync(join(root, "web/packages/test/b.browser.mjs"), js("second"));
+  assert.ok(scan(root)["web/packages"].duplicatedTokens >= before + 50, "copied test JavaScript must count");
 });
 
 test("formatting a copied block with Prettier does not change the count", (t) => {

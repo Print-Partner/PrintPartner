@@ -7,13 +7,11 @@ on:
     branches: [main]
     paths:
       - "manifests/**"
-      - "web/apps/server/src/data/manifests/**"
       - ".github/workflows/validate-manifests.yml"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - "manifests/**"
-      - "web/apps/server/src/data/manifests/**"
       - ".github/workflows/validate-manifests.yml"
 
 permissions:
@@ -41,5 +39,5 @@ jobs:
         run: python -m pip install -r manifests/requirements.txt
       - name: Test validator fixtures
         run: python -m unittest manifests.tests.test_validate
-      - name: Validate schemas and embedded-copy drift
+      - name: Validate schemas and the registry
         run: python manifests/scripts/validate.py

@@ -190,15 +190,13 @@ class CiPathFilterTests(unittest.TestCase):
                      "scripts/ci-affected-nextest-filter.py",
                      "scripts/test_ci_affected_nextest_filter.py",
                      "web/tsconfig.base.json", "web/scripts/atomic-package-build.mjs",
-                     "web/scripts/storage-fixtures/prepare.mts",
                      "fixtures/parity/jobs-model/jobs-model.json",
                      "fixtures/drivers/moonraker/moonraker-success.json",
                      "fixtures/http/routes-inventory.json", "scripts/ci-rust-runner.py",
                      "scripts/test_ci_rust_runner.py", "scripts/ci-pp-local-sccache.sh",
                      ".github/actions/linux-gui-deps/action.yml",
                      "LICENSE", "LICENSE-SUMMARY.md", "ATTRIBUTION.md", "THIRD_PARTY_NOTICES.md",
-                     "web/apps/server/src/data/legal/LICENSE-SUMMARY.md",
-                     "web/apps/server/src/data/legal/ATTRIBUTION.md", "fixtures/parity/README.md"]:
+                     "fixtures/parity/README.md"]:
             with self.subTest(path=path):
                 self.assertTrue(ci_filter.relevant(path, "rust"))
         for path in ["docs/ci.md", "README.md", "rust/crates/pp-api/README.md", "web/apps/future/README.md",
@@ -300,8 +298,7 @@ class CiPathFilterTests(unittest.TestCase):
                 "rust/scripts/stage-desktop.py", "rust/scripts/assemble-linux-deb.py",
                 "rust/scripts/build-desktop-manifest.py", "desktop/packaged-smoke/smoke.py",
                 "web/apps/ui/src/App.tsx", "web/packages/rust-client/src/client.ts",
-                "web/apps/server/package.json", "web/packages/contracts/package.json",
-                "web/packages/domain/package.json",
+                "web/packages/contracts/package.json", "web/packages/domain/package.json",
                 "web/package-lock.json", "rust/Cargo.lock", "rust-toolchain.toml", "rust/.config/nextest.toml",
                 "LICENSE", "LICENSE-SUMMARY.md", "ATTRIBUTION.md", "THIRD_PARTY_NOTICES.md",
                 ".github/actions/linux-gui-deps/action.yml", ".github/workflows/desktop-linux.yml",
@@ -325,7 +322,6 @@ class CiPathFilterTests(unittest.TestCase):
                 # Embedded by the pp-desktop dependency tree from outside rust/crates.
                 "fixtures/drivers/moonraker/moonraker-success.json",
                 "fixtures/contracts/desktop/autosave-v1.json",
-                "web/apps/server/src/data/legal/LICENSE",
                 "web/scripts/desktop-contracts/schemas/autosave.schema.json",
                 ".github/workflows/desktop-windows.yml", ".github/workflows/desktop-linux.yml",
                 "scripts/ci-path-filter.py"):

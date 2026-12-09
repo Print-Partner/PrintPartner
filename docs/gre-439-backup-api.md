@@ -1,10 +1,10 @@
 # GRE-439: Installation backup/restore HTTP boundary and legacy route retirement
 
-`pp_core::rebuild_api::product_router` and `pp_api::backup::backup_router` serve the single-engine Rust backup and restore API under `/api/v2/installation/*` when `desktop_rebuild` is compiled and `PP_DESKTOP_REBUILD` is `1` or `true`. The frozen Node compatibility routes under `/backups*` ([`web/apps/server/src/routes/backups.ts`](../web/apps/server/src/routes/backups.ts)) are explicitly retired with `404` on the Rust-only runtime (`product_router` and `Gateway::start_rust_only`).
+`pp_core::rebuild_api::product_router` and `pp_api::backup::backup_router` serve the single-engine Rust backup and restore API under `/api/v2/installation/*` when `desktop_rebuild` is compiled and `PP_DESKTOP_REBUILD` is `1` or `true`. The frozen Node compatibility routes under `/backups*` (`web/apps/server/src/routes/backups.ts`, removed with the Node server in GRE-1115) are explicitly retired with `404` on the Rust-only runtime (`product_router` and `Gateway::start_rust_only`).
 
 ## Route-by-route audit and retirement table
 
-`web/apps/server/src/routes/backups.ts` defines eight legacy routes, mounted at root `/` in [`web/apps/server/src/app.ts`](../web/apps/server/src/app.ts) only when not mapped to a desktop tenant (`!mappedDesktopTenant()`). On the Rust-only runtime, neither root `/backups*` nor `/api/v1/backups*` prefixes exist; all sixteen method/path pairs return `404`.
+`web/apps/server/src/routes/backups.ts` defines eight legacy routes, mounted at root `/` in `web/apps/server/src/app.ts` only when not mapped to a desktop tenant (`!mappedDesktopTenant()`). On the Rust-only runtime, neither root `/backups*` nor `/api/v1/backups*` prefixes exist; all sixteen method/path pairs return `404`.
 
 | Legacy Node route (`backups.ts`) | Rust-only status | Replacement or retirement rationale |
 | --- | --- | --- |

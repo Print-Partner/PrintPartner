@@ -82,7 +82,7 @@ def rust_image_relevant(path):
 DESKTOP_LINUX_ONLY_INPUTS = {".github/actions/linux-gui-deps/action.yml", "rust/.config/nextest.toml"}
 # Files outside rust/crates that the pp-desktop dependency tree embeds at compile time.
 DESKTOP_WINDOWS_ONLY_PREFIXES = (
-    "fixtures/", "web/apps/server/src/data/", "web/scripts/desktop-contracts/schemas/",
+    "fixtures/", "web/scripts/desktop-contracts/schemas/",
 )
 DESKTOP_INPUTS = {
     "rust-toolchain.toml", "rust/Cargo.toml", "rust/Cargo.lock",
@@ -92,7 +92,7 @@ DESKTOP_INPUTS = {
     "rust/scripts/desktop_workspaces.py",
     "rust/scripts/stage-desktop.py",
     "web/package.json", "web/package-lock.json", "web/tsconfig.base.json",
-    "web/apps/server/package.json", "web/packages/contracts/package.json",
+    "web/packages/contracts/package.json",
     "web/packages/domain/package.json",
 }
 
@@ -130,7 +130,7 @@ def relevant(path, kind):
     if kind in {"ui", "web"}:
         # Keep embedded legal text, hashed fixtures and the Docker deployment input.
         if (path.endswith(".md")
-                and not path.startswith(("web/apps/server/src/data/", "fixtures/"))
+                and not path.startswith("fixtures/")
                 and not (kind == "web" and re.match(r"web/apps/[^/]+/src/", path))
                 and path not in {"web/DEPLOY.md", "LICENSE-SUMMARY.md", "ATTRIBUTION.md",
                                  "THIRD_PARTY_NOTICES.md"}):
@@ -155,13 +155,12 @@ def relevant(path, kind):
     # Markdown is not a Rust input, except the legal texts that pp-api and pp-gateway embed with
     # include_str!/include_bytes! and the fixture READMEs that sit inside hashed fixture trees.
     if (path.endswith(".md")
-            and not path.startswith(("web/apps/server/src/data/", "fixtures/"))
+            and not path.startswith("fixtures/")
             and path not in RUST_IMAGE_ROOT_MD_INPUTS):
         return False
     if is_web_test_only(path):
         return False
-    return (path.startswith(("rust/", "web/apps/", "web/packages/", "web/scripts/storage-fixtures/",
-                             "fixtures/"))
+    return (path.startswith(("rust/", "web/apps/", "web/packages/", "fixtures/"))
             or path in {"rust-toolchain.toml", ".github/workflows/rust-cross-os.yml",
                         "web/scripts/atomic-package-build.mjs", "scripts/setup-ci-linux.sh",
                         "scripts/ci-rust-runner.py", "scripts/test_ci_rust_runner.py",

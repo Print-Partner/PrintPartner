@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Derive the packaged-smoke schema 31 database from the storage-fixture generator.
 
-web/scripts/storage-fixtures/prepare.mts writes an "immutable-corpus" case: a
+web/scripts/storage-fixtures/prepare.mts at the pinned Node commit
+(web/scripts/pinned-node.mjs) writes an "immutable-corpus" case: a
 Node schema 34 database whose rows come from the autosave golden, including a
 Build with accepted Plan revisions and Plates. This script copies that input
 and applies the transformations prepare.mts applies to its schema-31 case
@@ -109,7 +110,7 @@ def derive(corpus, output):
     if not builds or not snapshot["accepted_plates"] or not snapshot["plan_revisions"]:
         raise ValueError("the corpus has no Build with accepted Plan revisions and Plates")
     metadata = {
-        "generator": "web/scripts/storage-fixtures/prepare.mts",
+        "generator": "web/scripts/storage-fixtures/prepare.mts@4acbe1a9fbf478aafcbc2d7c13e9c08f3ca247f0",
         "case": "immutable-corpus",
         "historicalSnapshot": False,
         "sourceSchemaVersion": 34,

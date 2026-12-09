@@ -190,15 +190,17 @@ See [Docker image](docs/docker.md) for sign-in, MCP keys, and volumes. The Node 
 
 ## Local development
 
-Requirements: Node.js 22 and npm 10 or later.
+Requirements: the Rust toolchain in `rust-toolchain.toml` and Node.js 24.21 with npm. See [Building](docs/development/building.md).
+
+The UI (`web/apps/ui`) runs against the Rust core. Start a core on `127.0.0.1:8080`, then run the UI's dev server against it:
 
 ```bash
 cd web
 npm ci
-npm run dev
+PP_UI_CORE_URL=http://127.0.0.1:8080 npm run dev -w @print-partner/ui
 ```
 
-This starts the Node API at [http://127.0.0.1:18765](http://127.0.0.1:18765). The UI (`web/apps/ui`) runs against the Rust core; see [its README](web/apps/ui/README.md).
+See [the UI README](web/apps/ui/README.md#talking-to-the-rust-core) for what the dev server forwards.
 
 Run the complete check before opening a pull request:
 
@@ -212,7 +214,6 @@ The monorepo contains these workspaces:
 | Package | Role |
 |---------|------|
 | `@print-partner/ui` | React and Vite client for the Rust core |
-| `@print-partner/server` | Fastify API and static app server |
 | `@print-partner/contracts` | Shared request and response types |
 | `@print-partner/domain` | Framework-independent planning and export logic |
 

@@ -13,7 +13,6 @@ build/
 AGENTS.md
 !/AGENTS.md
 !/rust/AGENTS.md
-!/web/apps/server/AGENTS.md
 !/web/apps/ui/AGENTS.md
 *.db
 .env
@@ -31,7 +30,6 @@ web/.turbo/
 web/**/.turbo/
 web/**/coverage/
 web/**/*.tsbuildinfo
-web/apps/server/data/
 web/test-results/
 
 # Local design / scratch (never commit)

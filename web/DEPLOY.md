@@ -174,13 +174,7 @@ identity contract.
 
 ### Local development
 
-```bash
-cd web
-npm ci
-npm run dev   # predev builds @print-partner/contracts and @print-partner/domain first
-```
-
-API: `http://127.0.0.1:18765` · Vite UI: `http://127.0.0.1:5173`
+The Node API was deleted in GRE-1115. For local development, run the UI against a Rust core as described in the [root README](../README.md#local-development).
 
 The versioned integration API is available at `http://127.0.0.1:18765/api/v1`. See [`../docs/api.md`](../docs/api.md). Connect optional [Spoolman](../docs/integrations/SPOOLMAN.md) filament inventory in **Settings > Integrations**.
 

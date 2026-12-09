@@ -2,6 +2,8 @@
 
 Golden data captured from the TypeScript app, used as the reference for the Rust port.
 
+The fixtures are frozen. The `generate.mjs` scripts that captured them ran against the Node server and were deleted with it in GRE-1115. The commands below that run a generator work only in a checkout of the pre-cutover Node reference commit `4acbe1a9` ([History](../../docs/history/README.md)). `jobs-model/generate.mjs` reads only `web/packages/contracts` and stays.
+
 ## Parity runner (GRE-451, T-10-fixtures)
 
 `pp_api::fixtures`, behind the default-off `desktop_rebuild` feature, replays copied fixtures against Rust routers on disposable data directories with no OAuth provider and no mailer. `Ledger` requires each Rust response to equal Node's status, complete JSON body and literal `Set-Cookie` headers, unless the case has a declared `Correction`. A correction names its kind (security, WebSocket, or durable-store) and reason, and holds the literal Rust response. It fails if Rust now matches Node, if it is never used, or if it is declared twice. `StateGraph` records every row of every SQLite table and the SHA-256 of every other file, so a test can compare state changes as well as responses.

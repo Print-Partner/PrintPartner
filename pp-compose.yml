@@ -69,8 +69,9 @@ services:
   # Slicer sidecar — headless REST API over the OrcaSlicer CLI.
   # PP's slicer_sidecar integration calls POST /slice with a plate 3MF +
   # resolved profile JSON; this service runs orca-slicer --slice and returns
-  # base64 gcode matching the SliceRequest/SliceResult contract in
-  # web/apps/server/src/integrations/adapters/slicer-sidecar.ts.
+  # base64 gcode matching the SliceRequest/SliceResult contract of the Node
+  # adapter web/apps/server/src/integrations/adapters/slicer-sidecar.ts, which
+  # was removed with the Node server (GRE-1115; still at commit 4acbe1a9).
   # -----------------------------------------------------------------------
   slicer-sidecar-orca:
     build:

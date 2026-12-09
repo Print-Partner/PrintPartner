@@ -100,21 +100,15 @@ On the nonprivileged Linux development host, set `PP_NATIVE_SYSROOT` to the alre
 
 ## Create an unsigned target-native stage
 
-Build the desktop assets first, then run:
+Build the replacement UI first (`npm --prefix web run build --workspace @print-partner/ui`), then run:
 
 ```sh
 python3 rust/scripts/stage-desktop.py --web web --output /new/stage/path --commit "$(git rev-parse HEAD)"
 ```
 
-The stage holds only what the Rust runtime serves and verifies: the old UI's desktop build (`apps/web/dist`), the replacement UI (`apps/ui/dist`) when it was built, `package.json` for the version, `release.json` (`runtime_version`, `commit`, `web`, `os`, `arch`), and `bundle-manifest.json`. It ships no Node, Node backend, workspace packages or `node_modules`. `os` and `arch` come from the host, and pp-desktop refuses a stage for another host. The manifest measures the frontend, the replacement frontend and the community manifests, which are the inventories Rust checks at startup. Generated inventories stay outside source control.
+The stage holds only what the Rust runtime serves and verifies: the replacement UI (`apps/ui/dist`), `package.json` for the version, `release.json` (`runtime_version`, `commit`, `web`, `os`, `arch`), and `bundle-manifest.json`. It ships no Node, Node backend, workspace packages or `node_modules`. `os` and `arch` come from the host, and pp-desktop refuses a stage for another host. The manifest measures the replacement frontend and the community manifests, which are the inventories Rust checks at startup. Generated inventories stay outside source control.
 
 Release builds reject `--dev-stage`, `--data`, and the timed native probe argument. Packaged resource lookup has no global Node fallback. A package needs the actual staged resources and a Rust binary compiled with that stage's `PP_DESKTOP_RELEASE_MANIFEST`.
-
-The manifest builder adds deterministic `.gz` companions for HTML, JavaScript, CSS, SVG, JSON, source maps, Wasm, and text files. It excludes `desktop-build.json`. Generation re-encodes valid existing companions into canonical bytes and retains the originals' read and write permissions. Both representations enter the existing embedded SHA-256 inventory.
-
-Missing `index.html`, symlinks, orphan gzip files, corrupt gzip files, and decoded content that differs from its original stop the build. The builder uses the resolved web directory as its trusted boundary and rejects asset-root or intermediate symlinks below it before writing. Standalone commands trust the asset root's parent by default, including platform aliases such as macOS temporary directories. Set `--boundary` to check intermediate paths below a wider trusted parent. To validate content and containment without writing files, run `python3 rust/scripts/precompress-spa.py /path/to/web/apps/web/dist --boundary /path/to/web --validate`. Rebuild the frontend into a clean `dist` directory after changing assets.
-
-Compression and validation use 64 KiB buffers. The macOS build selector treats the compression script as a native packaging input. This prerequisite adds no routes or UI and needs no `desktop_rebuild` opt-in. The gateway still serves original files. Content negotiation, Brotli, embedded asset bytes, and signed native release receipts remain open under GRE-343.
 
 The unsigned bundle helper expects pinned `cargo-tauri` 2.12.1 installed on macOS:
 

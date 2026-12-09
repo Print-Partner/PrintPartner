@@ -413,19 +413,23 @@ class MacTreeTest(unittest.TestCase):
                                         "w": 1280,
                                         "h": 815,
                                         "c": [
-                                            {"r": "AXTextField", "l": "Display name"},
-                                            {"r": "AXTextField", "t": "Email"},
+                                            {"r": "AXTextField", "l": "Email"},
                                             {
                                                 "r": "AXTextField",
                                                 "s": "AXSecureTextField",
-                                                "d": "Password",
+                                                "t": "Password",
+                                            },
+                                            {
+                                                "r": "AXTextField",
+                                                "s": "AXSecureTextField",
+                                                "d": "Password again",
                                             },
                                             {
                                                 "r": "AXButton",
                                                 "c": [
                                                     {
                                                         "r": "AXStaticText",
-                                                        "v": "Create administrator",
+                                                        "v": "Create account",
                                                     }
                                                 ],
                                             },
@@ -532,9 +536,9 @@ class MacTreeTest(unittest.TestCase):
     def test_setup_form_types_each_field_then_presses_the_button(self):
         calls = []
         ui = self.ui(calls)
-        form = ui.setup_form({7}, smoke.SETUP_FIELDS, smoke.SETUP_BUTTON)
+        form = ui.setup_form({7}, smoke.OWNER_FIELDS, smoke.OWNER_BUTTON)
         self.assertIsNotNone(form)
-        ui.complete_setup(None, form, {name: "x" for name in smoke.SETUP_FIELDS})
+        ui.complete_setup(None, form, {name: "x" for name in smoke.OWNER_FIELDS})
         actions = [call[:3] for call in calls if call[0] in ("type", "press")]
         self.assertEqual(
             actions,

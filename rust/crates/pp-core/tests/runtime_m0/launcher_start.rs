@@ -50,7 +50,7 @@ async fn slice0_mount_launcher_gates() {
 async fn slice0_mount_launcher_in_child() {
     let data = std::path::PathBuf::from(std::env::var_os("PP_SLICE0_DATA").unwrap());
     let rust = std::env::var("PP_SLICE0_RUST").unwrap() == "true";
-    let (input, replacement) = launcher_case(data.clone(), rust);
+    let input = launch(data.clone());
     if !rust {
         let error = match CoreRuntime::start_for_launcher(input).await {
             Ok(_) => panic!("retired Node startup succeeded with PP_DESKTOP_REBUILD off"),
@@ -70,6 +70,11 @@ async fn slice0_mount_launcher_in_child() {
         assert!(!data.exists(), "refused start created data directory");
         return;
     }
+    assert!(
+        input.bundle.web_root.join("apps/ui/dist").is_dir(),
+        "rust/bundle-manifest.json needs web/apps/ui/dist; \
+         rebuild both with `just ci --only web-assets`"
+    );
     let mut runtime = CoreRuntime::start_for_launcher(input).await.unwrap();
     assert!(runtime.rust_only());
     // The desktop tray holds a handle and its subscription for the process lifetime.
@@ -92,10 +97,7 @@ async fn slice0_mount_launcher_in_child() {
     let origin = runtime.origin().to_owned();
     let desktop = desktop_cookie(&mut runtime).await;
     assert_runtime_json(&origin, &desktop).await;
-    assert_served_ui(&origin, &desktop, replacement).await;
-    if !replacement {
-        assert_legacy_navigation(&origin, &desktop).await;
-    }
+    assert_served_ui(&origin, &desktop).await;
 
     let (status_code, _, body) = request(
         &origin,
@@ -168,9 +170,8 @@ async fn assert_runtime_json(origin: &str, desktop: &str) {
     assert_eq!(state["compat"], json!({"state": "not_used"}), "{state}");
 }
 
-/// Both gates select the replacement bundle and policy together, while a missing
-/// replacement bundle falls back to the legacy web bundle and policy.
-async fn assert_served_ui(origin: &str, desktop: &str, replacement: bool) {
+/// Both gates serve the replacement bundle with its policy and style nonce.
+async fn assert_served_ui(origin: &str, desktop: &str) {
     let response = reqwest::Client::new()
         .get(format!("{origin}/"))
         .header("cookie", desktop)
@@ -184,122 +185,44 @@ async fn assert_served_ui(origin: &str, desktop: &str, replacement: bool) {
         .unwrap()
         .to_owned();
     let html = response.text().await.unwrap();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../web/apps");
-    let expected = std::fs::read_to_string(root.join(if replacement {
-        "ui/dist/index.html"
-    } else {
-        "web/dist/index.html"
-    }))
+    let expected = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../web/apps/ui/dist/index.html"),
+    )
     .unwrap();
-    if replacement {
-        assert!(policy.starts_with("default-src 'none'; script-src 'self';"));
-        let nonce = policy
-            .split("'nonce-")
-            .nth(1)
-            .unwrap()
-            .split('\'')
-            .next()
-            .unwrap();
-        let element = format!("<meta name=\"pp-style-nonce\" nonce=\"{nonce}\">");
-        assert_eq!(html.replace(&element, ""), expected);
-    } else {
-        assert_eq!(html, expected);
-        assert_eq!(
-            policy,
-            "frame-src 'none'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
-        );
-    }
-}
-
-/// The launch for one case, and whether it serves the replacement UI. The
-/// digests are compiled in, so no fixture can stand in for the built
-/// replacement UI, and the compiled manifest, not the disk, decides which UI
-/// the case expects. A manifest written before `web/apps/ui` was built measures
-/// none: the Rust-only case then starts from a copy without it, so a later UI
-/// build cannot turn the legacy check into an inventory refusal.
-fn launcher_case(data: std::path::PathBuf, rust: bool) -> (pp_core::DesktopLaunch, bool) {
-    let measured = pp_core::rust_release::release_measures_replacement().unwrap();
-    let absent = std::env::var_os("PP_UI_ABSENT").is_some() || (rust && !measured);
-    let input = launcher_input(data, absent);
-    let replacement = measured && !absent;
-    if rust && replacement {
-        assert!(
-            input.bundle.web_root.join("apps/ui/dist").is_dir(),
-            "rust/bundle-manifest.json measures web/apps/ui/dist, which is missing; \
-             rebuild both with `just ci --only web-assets`"
-        );
-    }
-    (input, replacement)
-}
-
-pub(super) fn launcher_input(data: std::path::PathBuf, absent: bool) -> pp_core::DesktopLaunch {
-    let mut input = launch(data.clone());
-    if absent {
-        let web = data.join("image-web");
-        super::copy_directory(&input.assets, &web.join("apps/web/dist"));
-        super::copy_directory(
-            &input.bundle.community_manifests_dir().unwrap(),
-            &web.join("dist").join("manifests"),
-        );
-        input.assets = web.join("apps/web/dist");
-        input.bundle.web_root = web;
-        // Keep the writer's data directory separate from the image's static files.
-        input.data_dir = data.join("data");
-    }
-    input
-}
-
-async fn assert_legacy_navigation(origin: &str, desktop: &str) {
-    for path in ["/settings", "/builds"] {
-        let response = reqwest::Client::new()
-            .get(format!("{origin}{path}"))
-            .header("cookie", desktop)
-            .header("accept", "text/html")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            response.headers()["content-security-policy"],
-            "frame-src 'none'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
-        );
-        assert_eq!(
-            response.text().await.unwrap(),
-            std::fs::read_to_string(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../../web/apps/web/dist/index.html")
-            )
-            .unwrap()
-        );
-    }
-    let response = reqwest::Client::new()
-        .get(format!("{origin}/today"))
-        .header("cookie", desktop)
-        .header("accept", "text/html")
-        .send()
-        .await
+    assert!(policy.starts_with("default-src 'none'; script-src 'self';"));
+    let nonce = policy
+        .split("'nonce-")
+        .nth(1)
+        .unwrap()
+        .split('\'')
+        .next()
         .unwrap();
-    // This is not a legacy SPA path, and no product route serves it: the
-    // product-wide fallback answers 404 outside every gate (GRE-1419).
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let element = format!("<meta name=\"pp-style-nonce\" nonce=\"{nonce}\">");
+    assert_eq!(html.replace(&element, ""), expected);
+}
+
+/// A copy of the release's community manifests under `data/image-web`, without
+/// any UI, with the writer's data directory beside it at `data/data`.
+pub(super) fn launcher_input(data: std::path::PathBuf) -> pp_core::DesktopLaunch {
+    let mut input = launch(data.clone());
+    let web = data.join("image-web");
+    super::copy_directory(
+        &input.bundle.community_manifests_dir().unwrap(),
+        &web.join("dist").join("manifests"),
+    );
+    input.bundle.web_root = web;
+    // Keep the writer's data directory separate from the image's static files.
+    input.data_dir = data.join("data");
+    input
 }
 
 /// A measured replacement `index.html` over 1 MiB refuses the Rust-only
 /// launch during release verification, before the listener bind: the saved
 /// port stays in `desktop.toml` even while another process holds it.
-///
-/// The digests are compiled in, so only a manifest that measures
-/// `web/apps/ui/dist` has a document to grow. A manifest written before the
-/// UI was built measures none, as in [`launcher_case`]: this case then has
-/// nothing to launch, and `replacement_snapshot_bounds_a_measured_document`
-/// in `pp-core::rust_release` still checks the limit on its own measured fixture.
 #[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn oversized_replacement_document_refuses_before_the_saved_port_moves() {
-    if !pp_core::rust_release::release_measures_replacement().unwrap() {
-        println!("the compiled manifest measures no replacement UI; no document to grow");
-        return;
-    }
     let data = temporary("oversized-document");
     let output = tokio::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -327,15 +250,10 @@ async fn oversized_replacement_document_refuses_before_the_saved_port_moves() {
 #[tokio::test]
 #[ignore = "runs in an isolated subprocess with PP_DESKTOP_REBUILD=1"]
 async fn oversized_replacement_document_in_child() {
-    assert!(
-        pp_core::rust_release::release_measures_replacement().unwrap(),
-        "rust/bundle-manifest.json measures no web/apps/ui/dist; \
-         rebuild both with `just ci --only web-assets`"
-    );
     let data = std::path::PathBuf::from(std::env::var_os("PP_SLICE0_DATA").unwrap());
     let source = launch(data.clone()).bundle.web_root;
     let copied = || {
-        let input = launcher_input(data.clone(), true);
+        let input = launcher_input(data.clone());
         super::copy_directory(
             &source.join("apps/ui/dist"),
             &input.bundle.web_root.join("apps/ui/dist"),

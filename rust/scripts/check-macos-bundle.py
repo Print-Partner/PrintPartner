@@ -19,7 +19,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from desktop_workspaces import ARTIFACTS, REPLACEMENT_UI
+from desktop_workspaces import ARTIFACTS
 
 WEB = 'Resources/desktop-runtime/web'
 COMMUNITY_MANIFESTS = 'dist/manifests'
@@ -86,24 +86,20 @@ def verify_resources(root, manifest, arch):
     for key, suffix in ARTIFACTS.items():
         hash_map(manifest.get(key))
         require(measured_files(root, web / suffix) == manifest[key], 'Changed or missing '+key+' inventory')
-    # The replacement UI and community manifests ship only when the stage
-    # measured them, and then byte for byte.
-    optional = {'replacement_frontend': REPLACEMENT_UI, 'community_manifests': COMMUNITY_MANIFESTS}
-    for key, suffix in optional.items():
-        measured = manifest.get(key) or {}
-        if measured or os.path.lexists(web / suffix):
-            require(measured_files(root, web / suffix) == measured, 'Changed or missing '+key+' inventory')
+    require(not os.path.lexists(web / 'apps/web'), 'The retired old UI is installed')
+    # Community manifests ship only when the stage measured them, and then byte for byte.
+    community = manifest.get('community_manifests') or {}
+    if community or os.path.lexists(web / COMMUNITY_MANIFESTS):
+        require(measured_files(root, web / COMMUNITY_MANIFESTS) == community,
+                'Changed or missing community_manifests inventory')
     package = json.loads(contained(root, web / 'package.json').read_text())
     require(package.get('version') == version, 'Installed package version mismatch')
     release = json.loads(contained(root, root / 'Resources/desktop-runtime/release.json').read_text())
     expected = {'runtime_version': runtime_version, 'commit': manifest['commit'], 'web': WEB, 'os': 'macos',
                 'arch': {'arm64': 'aarch64', 'x86_64': 'x86_64'}[arch]}
     require(release == expected, 'Installed release identity mismatch')
-    desktop = json.loads((web / ARTIFACTS['frontend'] / 'desktop-build.json').read_text())
-    require(desktop == {'mode': 'desktop', 'version': version, 'service_worker': False},
-            'Installed frontend is not the desktop build')
     return {'artifact_files': {key: len(manifest[key]) for key in ARTIFACTS},
-            **{key: len(manifest.get(key) or {}) for key in optional}}
+            'community_manifests': len(community)}
 
 
 def version(value):
@@ -399,18 +395,17 @@ class ParserTests(unittest.TestCase):
             with self.subTest(output=bad), self.assertRaises(ValueError):
                 linked_libraries(bad)
 
-    def macos_stage(self, root, replacement_ui=False):
+    def macos_stage(self, root):
         """Run stage-desktop.py as it runs on an arm64 Mac, and load the assembly helper."""
         source = root / 'source'
         for name, text in {
                 'package.json': json.dumps({'version': '3.3.0', 'workspaces': ['apps/*', 'packages/*']}),
+                'apps/ui/dist/index.html': '<!doctype html>',
+                # A source checkout also holds the old UI, the Node server and
+                # node_modules; the stage ships none of them.
                 'apps/web/dist/index.html': '<!doctype html>',
-                'apps/web/dist/desktop-build.json': json.dumps(
-                    {'mode': 'desktop', 'version': '3.3.0', 'service_worker': False}),
-                # A source checkout also holds the Node server and node_modules; the stage ships neither.
                 'apps/server/dist/current/desktop.js': '',
-                'node_modules/left-pad/index.js': '',
-                **({'apps/ui/dist/index.html': '<!doctype html>'} if replacement_ui else {})}.items():
+                'node_modules/left-pad/index.js': ''}.items():
             (source / name).parent.mkdir(parents=True, exist_ok=True)
             (source / name).write_text(text)
         stage = root / 'desktop-stage'
@@ -447,14 +442,14 @@ class ParserTests(unittest.TestCase):
             completed = assembly.completed_stage(stage)
             self.assertEqual(completed.architecture, 'arm64')
             self.assertEqual(set(completed.runtime_files) - {name for name in completed.runtime_files
-                                                              if name.startswith(WEB+'/apps/web/dist/')},
+                                                              if name.startswith(WEB+'/apps/ui/dist/')},
                              {'Resources/desktop-runtime/release.json', WEB+'/package.json'})
             app = self.fresh_app(root)
             report = assembly.assemble(stage, app)
             self.assertEqual(report['runtime_files'], len(completed.runtime_files))
             contents = app / 'Contents'
             self.assertEqual(verify_resources(contents, manifest, 'arm64')['artifact_files'],
-                             {'frontend': len(manifest['frontend'])})
+                             {'replacement_frontend': len(manifest['replacement_frontend'])})
             self.assertEqual(sorted(path.name for path in (contents / 'MacOS').iterdir()), ['pp-desktop'])
             # A second assembly into the same app refuses to overwrite its runtime.
             with self.assertRaisesRegex(ValueError, 'Runtime destination must be absent'):
@@ -478,6 +473,14 @@ class ParserTests(unittest.TestCase):
             (modules / 'index.js').unlink()
             modules.rmdir()
             modules.parent.rmdir()
+            old_ui = stage / WEB / 'apps/web/dist/index.html'
+            old_ui.parent.mkdir(parents=True)
+            old_ui.write_text('<!doctype html>')
+            with self.assertRaisesRegex(ValueError, 'retired old UI'):
+                assembly.completed_stage(stage)
+            old_ui.unlink()
+            old_ui.parent.rmdir()
+            old_ui.parent.parent.rmdir()
             app = self.fresh_app(root)
             node = app / 'Contents/MacOS/printpartner-node'
             node.write_bytes(b'node')
@@ -503,15 +506,15 @@ class ParserTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Runtime tree differs'):
                 assembly.completed_stage(stage)
             extra.unlink()
-            page = stage / WEB / 'apps/web/dist/index.html'
+            page = stage / WEB / 'apps/ui/dist/index.html'
             original = page.read_bytes()
             page.write_text('changed')
-            with self.assertRaisesRegex(ValueError, 'frontend inventory'):
+            with self.assertRaisesRegex(ValueError, 'replacement_frontend inventory'):
                 assembly.completed_stage(stage)
             page.write_bytes(original)
-            for key in ['frontend', 'commit', 'web_path', 'runtime_version']:
+            for key in ['replacement_frontend', 'commit', 'web_path', 'runtime_version']:
                 broken = json.loads(json.dumps(manifest))
-                if key == 'frontend':
+                if key == 'replacement_frontend':
                     broken[key].pop(next(iter(broken[key])))
                 else:
                     broken[key] = 'changed'
@@ -526,20 +529,6 @@ class ParserTests(unittest.TestCase):
             verify_resources(stage, manifest, 'arm64')
             with self.assertRaisesRegex(ValueError, 'release identity'):
                 verify_resources(stage, manifest, 'x86_64')
-
-    def test_replacement_ui_passes_only_when_measured_byte_for_byte(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = pathlib.Path(temporary).resolve()
-            stage, manifest, assembly = self.macos_stage(root, replacement_ui=True)
-            self.assertIn('index.html', manifest['replacement_frontend'])
-            self.assertIn(WEB+'/'+REPLACEMENT_UI+'/index.html', assembly.completed_stage(stage).runtime_files)
-            page = stage / WEB / REPLACEMENT_UI / 'index.html'
-            page.write_text('changed')
-            with self.assertRaisesRegex(ValueError, 'replacement_frontend'):
-                verify_resources(stage, manifest, 'arm64')
-            unmeasured = {**manifest, 'replacement_frontend': {}}
-            with self.assertRaisesRegex(ValueError, 'replacement_frontend'):
-                verify_resources(stage, unmeasured, 'arm64')
 
     def test_completed_stage_accepts_symlinked_temporary_parent(self):
         with tempfile.TemporaryDirectory() as temporary:

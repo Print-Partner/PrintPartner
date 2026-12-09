@@ -121,10 +121,11 @@ Only the server entry point allows environment-driven update checks. By coordina
      then opens the schema. A refused directory stops startup here, before
      release verification, and stays byte-for-byte
      unchanged.
-  2. With `apps/ui/dist` installed, `pp_core::rust_release::snapshot_rust_only_release`
-     checks the release identity, `replacement_frontend` and the community manifests;
-     without it, `pp_core::rust_release::verify_rust_only_legacy_release` checks
-     `frontend` instead. Neither measures Node or `node_modules` ([Docker image](docker.md#release-check-without-node)).
+  2. `pp_core::rust_release::snapshot_rust_only_release` checks the release
+     identity, `replacement_frontend` and the community manifests. It does not
+     measure Node or `node_modules` ([Docker image](docker.md#release-check-without-node)).
+     A release without `apps/ui/dist` refuses to start before step 1, with
+     `Replacement UI bundle missing`, and leaves the data directory untouched.
 
   If step 2 fails, the writer shuts down and releases the lease. The
   marker, and the schema it opened, stay: Rust owns the directory from step 1.

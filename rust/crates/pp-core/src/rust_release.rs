@@ -1,8 +1,8 @@
 //! Release verification for Rust-only starts (`desktop_rebuild`).
 //!
-//! Verifies the embedded bundle identity, the selected frontend inventory, and
-//! the shipped community manifests without requiring Node, the Node backend,
-//! workspace packages, or `node_modules`.
+//! Verifies the embedded bundle identity, the replacement UI inventory
+//! (`web/apps/ui/dist`), and the shipped community manifests. The release has
+//! no Node, Node backend, workspace packages, `node_modules` or old UI.
 
 use anyhow::{Context, Result, ensure};
 pub use pp_gateway::{AssetSnapshot, MAX_REPLACEMENT_DOCUMENT_BYTES, REPLACEMENT_DOCUMENT};
@@ -38,7 +38,6 @@ struct RustReleaseManifest {
     schema: u8,
     runtime_version: String,
     commit: String,
-    frontend: BTreeMap<String, String>,
     #[serde(default)]
     replacement_frontend: BTreeMap<String, String>,
     #[serde(default)]
@@ -175,11 +174,8 @@ fn ensure_relative_inventory_keys(entries: &BTreeMap<String, String>) -> Result<
 }
 
 /// The release check for a Rust-only start, which runs no Node child. It checks
-/// the embedded identity, the selected frontend (exact inventory) and the
+/// the embedded identity, the replacement UI (exact inventory) and the
 /// community manifests Rust reads (exact inventory, when the release has any).
-/// It does not measure the Node executable, the Node backend, the workspace
-/// packages or `node_modules`, so they may be absent: the Docker image ships
-/// none of them.
 pub fn verify_rust_only_release(bundle: &Bundle, assets: &Path) -> Result<()> {
     verify_rust_only_with(&manifest()?, bundle, assets, &CancellationToken::new())
 }
@@ -187,24 +183,6 @@ pub fn verify_rust_only_release(bundle: &Bundle, assets: &Path) -> Result<()> {
 /// Read and verify the replacement inventory once; serving must use these bytes.
 pub fn snapshot_rust_only_release(bundle: &Bundle, assets: &Path) -> Result<AssetSnapshot> {
     snapshot_rust_only_with(&manifest()?, bundle, assets, &CancellationToken::new())
-}
-
-/// Whether the embedded manifest measures a replacement UI: it does when
-/// `web/apps/ui/dist` was built before the manifest was written.
-pub fn release_measures_replacement() -> Result<bool> {
-    Ok(!manifest()?.replacement_frontend.is_empty())
-}
-
-/// Verify the legacy frontend when no replacement bundle is installed.
-pub fn verify_rust_only_legacy_release(bundle: &Bundle, assets: &Path) -> Result<()> {
-    let release = manifest()?;
-    verify_rust_only_frontend_with(
-        &release,
-        bundle,
-        assets,
-        &release.frontend,
-        &CancellationToken::new(),
-    )
 }
 
 fn snapshot_rust_only_with(
@@ -260,18 +238,6 @@ fn verify_rust_only_with(
     stop: &CancellationToken,
 ) -> Result<()> {
     snapshot_rust_only_with(release, bundle, assets, stop).map(|_| ())
-}
-
-fn verify_rust_only_frontend_with(
-    release: &RustReleaseManifest,
-    bundle: &Bundle,
-    assets: &Path,
-    frontend: &BTreeMap<String, String>,
-    stop: &CancellationToken,
-) -> Result<()> {
-    verify_rust_identity(release, bundle)?;
-    verify_files(assets, frontend, true, stop)?;
-    verify_community_files(release, bundle, stop)
 }
 
 fn verify_rust_identity(release: &RustReleaseManifest, bundle: &Bundle) -> Result<()> {
@@ -356,7 +322,6 @@ mod tests {
             "schema": 1,
             "runtime_version": "1.0.0-web",
             "commit": "abc",
-            "frontend": {"legacy.html": "0".repeat(64)},
             "replacement_frontend": {
                 "index.html": measure(&assets.join("index.html")).unwrap(),
                 "assets/app.js": measure(&assets.join("assets/app.js")).unwrap(),
@@ -378,9 +343,6 @@ mod tests {
         let assets = root.join("web/apps/ui/dist");
         let stop = CancellationToken::new();
         verify_rust_only_with(&release, &bundle, &assets, &stop).unwrap();
-        // The legacy inventory cannot authorize replacement bytes.
-        std::mem::swap(&mut release.frontend, &mut release.replacement_frontend);
-        assert!(verify_rust_only_with(&release, &bundle, &assets, &stop).is_err());
         release.replacement_frontend.clear();
         let error = verify_rust_only_with(&release, &bundle, &assets, &stop).unwrap_err();
         assert_eq!(
@@ -536,64 +498,14 @@ mod tests {
     }
 
     #[test]
-    fn verify_rust_only_legacy_frontend_checks_legacy_inventory_and_community_manifests() {
-        let (root, bundle, mut release) = rust_only_fixture();
-        let legacy = root.join("web/apps/web/dist");
-        std::fs::create_dir_all(&legacy).unwrap();
-        std::fs::write(legacy.join("legacy.html"), b"<!doctype html>legacy").unwrap();
-        release.frontend = BTreeMap::from([(
-            "legacy.html".into(),
-            measure(&legacy.join("legacy.html")).unwrap(),
-        )]);
-
-        let stop = CancellationToken::new();
-        verify_rust_only_frontend_with(&release, &bundle, &legacy, &release.frontend, &stop)
-            .unwrap();
-
-        std::fs::write(legacy.join("legacy.html"), b"tampered").unwrap();
-        let error =
-            verify_rust_only_frontend_with(&release, &bundle, &legacy, &release.frontend, &stop)
-                .unwrap_err();
-        assert_eq!(error.to_string(), "Release artifact content mismatch");
-
-        std::fs::write(legacy.join("legacy.html"), b"<!doctype html>legacy").unwrap();
-        std::fs::write(legacy.join("extra.js"), b"unmeasured").unwrap();
-        let error =
-            verify_rust_only_frontend_with(&release, &bundle, &legacy, &release.frontend, &stop)
-                .unwrap_err();
-        assert_eq!(error.to_string(), "Release file inventory mismatch");
-
-        std::fs::remove_file(legacy.join("extra.js")).unwrap();
-        std::fs::remove_file(legacy.join("legacy.html")).unwrap();
-        let error =
-            verify_rust_only_frontend_with(&release, &bundle, &legacy, &release.frontend, &stop)
-                .unwrap_err();
-        assert_eq!(error.to_string(), "Release file inventory mismatch");
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn rust_only_verification_stops_when_cancelled() {
-        let (root, bundle, mut release) = rust_only_fixture();
+        let (root, bundle, release) = rust_only_fixture();
         let assets = root.join("web/apps/ui/dist");
-        let legacy = root.join("web/apps/web/dist");
-        std::fs::create_dir_all(&legacy).unwrap();
-        std::fs::write(legacy.join("legacy.html"), b"<!doctype html>legacy").unwrap();
-        release.frontend = BTreeMap::from([(
-            "legacy.html".into(),
-            measure(&legacy.join("legacy.html")).unwrap(),
-        )]);
-
         let stop = CancellationToken::new();
         stop.cancel();
         let snapshot_error =
             snapshot_rust_only_with(&release, &bundle, &assets, &stop).unwrap_err();
         assert_eq!(snapshot_error.to_string(), "Release verification cancelled");
-
-        let legacy_error =
-            verify_rust_only_frontend_with(&release, &bundle, &legacy, &release.frontend, &stop)
-                .unwrap_err();
-        assert_eq!(legacy_error.to_string(), "Release verification cancelled");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

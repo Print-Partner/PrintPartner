@@ -310,10 +310,7 @@ def check_replacement_ui(name, origin, desktop):
     served, nonces = NONCE_ELEMENT.subn("", body.decode(errors="replace"), count=1)
     if status != 200 or nonces != 1 or served != built.stdout:
         raise SystemExit(f"GET / did not serve the replacement UI (status {status}): {body[:200]!r}")
-    logs = docker("logs", name)
-    if "Replacement UI bundle absent" in logs.stdout + logs.stderr:
-        raise SystemExit("pp-server fell back to the old UI")
-    log(f"GET / serves {REPLACEMENT_INDEX} with one style nonce; no fallback line in the logs")
+    log(f"GET / serves {REPLACEMENT_INDEX} with one style nonce")
     # The browser's authority is the published host port, not the container's 8080.
     netloc = urllib.parse.urlsplit(origin).netloc
     policy = served_policy(origin, desktop)

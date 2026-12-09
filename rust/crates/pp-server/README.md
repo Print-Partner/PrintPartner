@@ -25,7 +25,7 @@ Binary only (`src/main.rs`, `src/args.rs`, `src/health.rs`, `src/bootstrap.rs`, 
 | Argument | What it does |
 | --- | --- |
 | `--data DIR` | Required. Data directory passed to `DesktopLaunch::data_dir`. |
-| `--web DIR` | Required. Web workspace root. Reads `package.json` for the version (`<version>-web`), the default runtime runs `apps/server/dist/current/desktop.js` and serves `apps/web/dist`. With both rebuild gates on, serves verified `apps/ui/dist` when installed, otherwise verified `apps/web/dist`, without Node. |
+| `--web DIR` | Required. Web workspace root. Reads `package.json` for the version (`<version>-web`). With both rebuild gates on, serves the verified replacement UI from `apps/ui/dist` without Node, and refuses to start when it is missing. |
 | `--commit SHA` | Required. Must match the commit in the embedded bundle manifest. |
 | `--status-file PATH` | Optional. Keeps a JSON status file with `pid`, `state` (`starting`, `ready`, `stopping`) and, once ready, `origin`. Written atomically, removed on exit. `pp-server healthcheck` reads it. |
 | `--test-credential-file PATH` | Test only. Creates a new file, mode `0600` on Unix (on Windows it inherits its directory's ACL), with `bootstrap_url`, `child_pid`, and `runtime_dir`. `pp_core::perf_seed` uses it. The URL is a sign-in secret. |

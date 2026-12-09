@@ -52,12 +52,6 @@ import legacy_fixture
 WINDOW_TITLE = "Print Partner"
 STARTUP_ERROR_TITLE = "Print Partner could not start"
 PAINTED_COLORS = 64
-# The old UI's first-run administrator form, shown when the stage has no
-# replacement UI and the migrated installation has no account
-# (web/apps/web/src/pages/LoginPage.tsx).
-SETUP_FIELDS = ("Display name", "Email", "Password")
-SETUP_BUTTON = "Create administrator"
-CONTINUE_BUTTON = "Continue to Print Partner"
 TRAY_QUIT = "Quit Print Partner"
 # The replacement UI's first-run and sign-in forms and its Today destination
 # (web/apps/ui/src/auth/AuthScreens.tsx, web/apps/ui/src/frame).
@@ -329,25 +323,8 @@ def expect_usable(launch, receipt, fixture, database):
                 receipt["buildsOpened"] = launch.elapsed()
             return None
         owner = launch.ui.setup_form(pids, OWNER_FIELDS, OWNER_BUTTON)
-        if owner:
-            if submitted(launch, receipt, owner, owner_values, "setupTyping"):
-                receipt["ownerCreated"] = launch.elapsed()
-            return None
-        if receipt.get("setupCompleted"):
-            if not receipt.get("setupContinued") and launch.ui.press(
-                launch.pids(), CONTINUE_BUTTON
-            ):
-                receipt["setupContinued"] = launch.elapsed()
-            return None
-        form = launch.ui.setup_form(launch.pids(), SETUP_FIELDS, SETUP_BUTTON)
-        if form:
-            values = {
-                "Display name": "Packaged Smoke",
-                "Email": "packaged-smoke@example.invalid",
-                "Password": secrets.token_urlsafe(18),
-            }
-            receipt["setupTyping"] = launch.ui.complete_setup(receipt["window"], form, values)
-            receipt["setupCompleted"] = launch.elapsed()
+        if owner and submitted(launch, receipt, owner, owner_values, "setupTyping"):
+            receipt["ownerCreated"] = launch.elapsed()
         return None
 
     receipt["content"] = launch.wait(f"{needle!r} in the accessibility tree", content)

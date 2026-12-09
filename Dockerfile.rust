@@ -1,9 +1,9 @@
 # Print Partner image, published as ghcr.io/print-partner/print-partner and
 # ghcr.io/print-partner/pp-server. pp-server's default features include
 # desktop_rebuild. The process still reads PP_DESKTOP_REBUILD, so this image
-# sets it to 1. It serves the measured replacement UI (web/apps/ui). The
-# old UI (web/apps/web) still ships beside it. The runtime stage has no
-# Node, npm, Python, GUI or slicer. See docs/docker.md.
+# sets it to 1. It serves the measured replacement UI (web/apps/ui), the only
+# UI it ships. The runtime stage has no Node, npm, Python, GUI or slicer.
+# See docs/docker.md.
 #
 #   docker build -f Dockerfile.rust --build-arg PP_COMMIT="$(git rev-parse HEAD)" -t pp-server:test .
 #
@@ -21,19 +21,16 @@ COPY web/ web/
 RUN npm --prefix web ci
 COPY manifests/ manifests/
 COPY rust/scripts/ rust/scripts/
-ENV VITE_PRINT_PARTNER_DESKTOP=1
 # build-desktop-manifest.py builds the replacement UI (@print-partner/ui) in this
 # full install, measures web/apps/ui/dist as replacement_frontend, and stages
 # and measures canonical manifests/ into web/dist/manifests as community_manifests.
-# pp-server serves the replacement UI only when the copy below matches that inventory.
-RUN npm --prefix web run build && \
-    python3 rust/scripts/build-desktop-manifest.py --web web \
+# pp-server starts only when the copy below matches that inventory.
+RUN python3 rust/scripts/build-desktop-manifest.py --web web \
       --output /out/bundle-manifest.json --commit "$PP_COMMIT" && \
     { test -f web/apps/ui/dist/index.html || { echo "replacement UI build missing: web/apps/ui/dist" >&2; exit 1; }; } && \
     { test -f web/dist/manifests/registry-index.yaml || { echo "community manifests build missing: web/dist/manifests" >&2; exit 1; }; } && \
-    mkdir -p /out/web/apps/web /out/web/apps/ui /out/web/dist && \
+    mkdir -p /out/web/apps/ui /out/web/dist && \
     cp web/package.json /out/web/package.json && \
-    cp -R web/apps/web/dist /out/web/apps/web/dist && \
     cp -R web/apps/ui/dist /out/web/apps/ui/dist && \
     cp -R web/dist/manifests /out/web/dist/manifests && \
     chmod -R u=rwX,go=rX /out/web

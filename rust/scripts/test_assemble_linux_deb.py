@@ -11,7 +11,7 @@ spec = importlib.util.spec_from_file_location(
 assembler = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(assembler)
 
-FILES = ("web/apps/web/dist/index.html", "web/package.json", "release.json")
+FILES = ("web/apps/ui/dist/index.html", "web/package.json", "release.json")
 
 
 def write(path, text, mode=0o644):
@@ -24,7 +24,7 @@ class AssembleLinuxDebTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.stage = self.root / "stage"
-        write(self.stage / "web/apps/web/dist/index.html", "<!doctype html>")
+        write(self.stage / "web/apps/ui/dist/index.html", "<!doctype html>")
         write(self.stage / "web/package.json", "{}")
         write(self.stage / "release.json", "{}")
         self.write_config({str(self.stage / name): "desktop-runtime/" + name

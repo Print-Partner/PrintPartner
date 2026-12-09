@@ -201,54 +201,46 @@ async fn failed_verification_releases_the_lease() {
     reopen_and_close(&installation);
 }
 
-/// A web root holding the legacy build, for `select_frontend`.
-fn web_root() -> (tempfile::TempDir, crate::VerifiedBundle, std::path::PathBuf) {
+/// A web root with an empty `apps` directory, for `replacement_assets`.
+fn web_root() -> (tempfile::TempDir, crate::VerifiedBundle) {
     let temporary = tempfile::tempdir().unwrap();
     let web_root = temporary.path().join("web");
-    let legacy = web_root.join("apps/web/dist");
-    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::create_dir_all(web_root.join("apps")).unwrap();
     let bundle = crate::VerifiedBundle {
         web_root,
         runtime_version: "0.0.0".into(),
         commit: "0".repeat(40),
     };
-    (temporary, bundle, legacy)
+    (temporary, bundle)
 }
 
-fn select(bundle: &crate::VerifiedBundle, legacy: &Path) -> Result<(PathBuf, bool), String> {
-    rust_startup::select_frontend(bundle, legacy.to_owned()).map_err(|error| error.to_string())
+fn select(bundle: &crate::VerifiedBundle) -> Result<PathBuf, String> {
+    rust_startup::replacement_assets(bundle).map_err(|error| error.to_string())
 }
 
+/// The replacement UI is the only UI: without it the release does not start.
 #[test]
-fn select_frontend_serves_an_installed_replacement_and_falls_back_when_absent() {
-    let (_temporary, bundle, legacy) = web_root();
-    assert_eq!(
-        select(&bundle, &legacy),
-        Ok((legacy.canonicalize().unwrap(), false))
-    );
-    // `apps/ui` without `dist` is still absence.
+fn replacement_assets_requires_an_installed_replacement() {
+    let (_temporary, bundle) = web_root();
+    let missing = Err("Replacement UI bundle missing".to_owned());
+    assert_eq!(select(&bundle), missing);
+    // `apps/ui` without `dist` is still missing.
     let ui = bundle.web_root.join("apps/ui");
     std::fs::create_dir(&ui).unwrap();
-    assert_eq!(
-        select(&bundle, &legacy),
-        Ok((legacy.canonicalize().unwrap(), false))
-    );
+    assert_eq!(select(&bundle), missing);
     std::fs::create_dir(ui.join("dist")).unwrap();
-    assert_eq!(
-        select(&bundle, &legacy),
-        Ok((ui.join("dist").canonicalize().unwrap(), true))
-    );
+    assert_eq!(select(&bundle), Ok(ui.join("dist").canonicalize().unwrap()));
 }
 
 /// A link at `apps/ui/dist` or `apps/ui`, dangling or not, refuses startup
-/// instead of counting as absence or being followed.
+/// instead of being followed.
 #[cfg(unix)]
 #[test]
-fn select_frontend_refuses_a_linked_or_dangling_replacement_root() {
+fn replacement_assets_refuses_a_linked_or_dangling_replacement_root() {
     use std::os::unix::fs::symlink;
     for linked in ["apps/ui/dist", "apps/ui"] {
         for target in ["missing", "built"] {
-            let (temporary, bundle, legacy) = web_root();
+            let (temporary, bundle) = web_root();
             let built = temporary.path().join("built");
             std::fs::create_dir_all(built.join("dist")).unwrap();
             let link = bundle.web_root.join(linked);
@@ -260,7 +252,7 @@ fn select_frontend_refuses_a_linked_or_dangling_replacement_root() {
             };
             symlink(&target, &link).unwrap();
             assert_eq!(
-                select(&bundle, &legacy),
+                select(&bundle),
                 Err("Release inventory contains a symlink".to_owned()),
                 "{linked} -> {}",
                 target.display()
@@ -269,25 +261,20 @@ fn select_frontend_refuses_a_linked_or_dangling_replacement_root() {
     }
 }
 
-/// `apps` is shared with the legacy build and is not checked: a linked `apps`
-/// keeps the fallback it had, and the replacement under it is selected through
-/// the link. Release verification then canonicalizes the root it measures.
+/// `apps` belongs to the install location and is not checked: the replacement
+/// under a linked `apps` is selected through the link. Release verification
+/// then canonicalizes the root it measures.
 #[cfg(unix)]
 #[test]
-fn select_frontend_resolves_a_linked_apps_directory() {
-    let (temporary, bundle, _) = web_root();
+fn replacement_assets_resolves_a_linked_apps_directory() {
+    let (temporary, bundle) = web_root();
     let apps = bundle.web_root.join("apps");
     let moved = temporary.path().join("moved-apps");
     std::fs::rename(&apps, &moved).unwrap();
     std::os::unix::fs::symlink(&moved, &apps).unwrap();
-    let legacy = apps.join("web/dist");
-    assert_eq!(
-        select(&bundle, &legacy),
-        Ok((moved.join("web/dist").canonicalize().unwrap(), false))
-    );
     std::fs::create_dir_all(moved.join("ui/dist")).unwrap();
     assert_eq!(
-        select(&bundle, &legacy),
-        Ok((moved.join("ui/dist").canonicalize().unwrap(), true))
+        select(&bundle),
+        Ok(moved.join("ui/dist").canonicalize().unwrap())
     );
 }

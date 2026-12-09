@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Copy a completed macOS stage's runtime into a fresh unsigned Print Partner.app.
 
-The runtime is Resources/desktop-runtime: the measured static web builds,
+The runtime is Resources/desktop-runtime: the measured replacement UI build,
 package.json and release.json. The app's only native code is its main
 executable, which Tauri builds; the stage adds no native file.
 """
@@ -75,10 +75,7 @@ def completed_stage(path):
     web = inventory.WEB
     expected = {RUNTIME+'/release.json': inventory.digest(root / RUNTIME / 'release.json'),
                 web+'/package.json': inventory.digest(root / web / 'package.json')}
-    for group, suffix in inventory.ARTIFACTS.items():
-        expected.update({web+'/'+suffix+'/'+name: digest for name, digest in manifest[group].items()})
-    for group, suffix in [('replacement_frontend', inventory.REPLACEMENT_UI),
-                          ('community_manifests', inventory.COMMUNITY_MANIFESTS)]:
+    for group, suffix in [*inventory.ARTIFACTS.items(), ('community_manifests', inventory.COMMUNITY_MANIFESTS)]:
         expected.update({web+'/'+suffix+'/'+name: digest for name, digest in (manifest.get(group) or {}).items()})
     require(set(p.name for p in (root / 'Resources').iterdir()) == {'desktop-runtime'},
             'Unexpected staged Resources entry')

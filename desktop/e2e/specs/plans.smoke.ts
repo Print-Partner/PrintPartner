@@ -1,6 +1,5 @@
 import { browser, expect } from "@wdio/globals";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { PNG } from "pngjs";
 import {
@@ -10,23 +9,6 @@ import {
   recordDescendants,
   requestSignal,
 } from "../src/owned-lifecycle.ts";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function nodeIdentity(text: string): { version: string; abi: string; execPath: string } {
-  const value: unknown = JSON.parse(text);
-  if (
-    !isRecord(value) ||
-    typeof value.version !== "string" ||
-    typeof value.abi !== "string" ||
-    typeof value.execPath !== "string"
-  ) {
-    throw new Error("staged node did not report its identity");
-  }
-  return { version: value.version, abi: value.abi, execPath: value.execPath };
-}
 
 function outputDir(): string {
   const dir = process.env.GRE492_OUTPUT;
@@ -124,26 +106,10 @@ describe("native desktop", () => {
     const runningBinarySha256 = sha256(readFileSync(`/proc/${launcher}/exe`));
     expect(runningBinarySha256).toBe(sha256(readFileSync(binary)));
     const descendants = recordDescendants(launcher);
-    const stagedNode = process.env.GRE492_STAGED_NODE;
-    if (!stagedNode) {
-      throw new Error("GRE492_STAGED_NODE is required");
-    }
-    const nodePid = descendants.find((pid) => exePath(pid) === stagedNode);
-    expect(nodePid).toBeDefined();
-    if (nodePid === undefined) {
-      return;
-    }
-    const identity = nodeIdentity(
-      execFileSync(
-        stagedNode,
-        ["-p", "JSON.stringify({version:process.version,abi:process.versions.modules,execPath:process.execPath})"],
-        { encoding: "utf8" },
-      ),
-    );
-    expect(identity.version).toBe("v24.21.0");
-    expect(identity.abi).toBe("137");
-    expect(identity.execPath).toBe(stagedNode);
-    expect(readFileSync(stagedNode).subarray(0, 4).toString("latin1")).toBe("\u007fELF");
+    // The desktop runtime is Rust only: the stage ships no Node, and no Node
+    // process runs under the app.
+    const nodeDescendants = descendants.filter((pid) => /(^|\/)node(\.exe)?$/.test(exePath(pid) ?? ""));
+    expect(nodeDescendants).toEqual([]);
 
     mkdirSync(outputDir(), { recursive: true });
     const screenshotPath = `${outputDir()}/plan.png`;
@@ -162,8 +128,6 @@ describe("native desktop", () => {
       launcherStartIdentity: readStartIdentity(launcher),
       runningBinarySha256,
       descendantPids: descendants,
-      stagedNode,
-      stagedNodePid: nodePid,
       screenshotPath,
       screenshotSha256: sha256(bytes),
       pixels,

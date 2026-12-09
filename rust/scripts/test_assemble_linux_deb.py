@@ -11,8 +11,7 @@ spec = importlib.util.spec_from_file_location(
 assembler = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(assembler)
 
-LINK = "web/node_modules/@print-partner/server"
-TARGET = "../../apps/server"
+FILES = ("web/apps/web/dist/index.html", "web/package.json", "release.json")
 
 
 def write(path, text, mode=0o644):
@@ -25,28 +24,24 @@ class AssembleLinuxDebTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.stage = self.root / "stage"
-        write(self.stage / "web/apps/server/index.js", "server")
-        write(self.stage / "bin/node", "node", 0o755)
+        write(self.stage / "web/apps/web/dist/index.html", "<!doctype html>")
+        write(self.stage / "web/package.json", "{}")
         write(self.stage / "release.json", "{}")
-        (self.stage / LINK).parent.mkdir(parents=True)
-        (self.stage / LINK).symlink_to(TARGET)
-        manifest = {"dependencies": {"links": {LINK: TARGET}}}
-        (self.stage / "bundle-manifest.json").write_text(json.dumps(manifest))
         self.write_config({str(self.stage / name): "desktop-runtime/" + name
-                           for name in ("web", "bin", "release.json")})
+                           for name in ("web", "release.json")})
 
     def write_config(self, resources):
         config = {"bundle": {"active": True, "resources": resources}}
         (self.stage / "bundle-config.json").write_text(json.dumps(config))
 
     def deb(self, edit=None):
-        """Build a .deb the way tauri does: the stage's runtime without its symlinks."""
+        """Build a .deb the way tauri does from the stage's runtime."""
         package = self.root / "package"
         runtime = package / "usr/lib/Print Partner/desktop-runtime"
         write(package / "DEBIAN/control", "Package: print-partner\nVersion: 1\n"
               "Architecture: all\nMaintainer: test\nDescription: test\n")
         write(package / "usr/bin/pp-desktop", "app", 0o755)
-        for relative in ("web/apps/server/index.js", "bin/node", "release.json"):
+        for relative in FILES:
             source = self.stage / relative
             write(runtime / relative, source.read_text(), source.stat().st_mode & 0o777)
         if edit:
@@ -56,24 +51,12 @@ class AssembleLinuxDebTest(unittest.TestCase):
                        check=True, stdout=subprocess.DEVNULL)
         return deb
 
-    def listing(self, deb):
-        return subprocess.run(["dpkg-deb", "-c", str(deb)], check=True, capture_output=True,
-                              text=True).stdout
-
-    def test_restores_the_dropped_link(self):
+    def test_matching_package_passes_unchanged(self):
         deb = self.deb()
-        self.assertNotIn("@print-partner", self.listing(deb))
+        before = deb.read_bytes()
         result = assembler.assemble(self.stage, deb)
-        self.assertEqual(result["restored_links"], [LINK])
-        self.assertIn(f"desktop-runtime/{LINK} -> {TARGET}", self.listing(deb))
-
-    def test_complete_package_is_rebuilt_unchanged(self):
-        def add_link(runtime):
-            (runtime / LINK).parent.mkdir(parents=True)
-            (runtime / LINK).symlink_to(TARGET)
-
-        deb = self.deb(add_link)
-        self.assertEqual(assembler.assemble(self.stage, deb)["restored_links"], [])
+        self.assertEqual(deb.read_bytes(), before)
+        self.assertGreater(result["runtime_entries"], len(FILES))
 
     def test_changed_file_is_refused(self):
         deb = self.deb(lambda runtime: (runtime / "release.json").write_text("[]"))
@@ -86,37 +69,31 @@ class AssembleLinuxDebTest(unittest.TestCase):
             assembler.assemble(self.stage, deb)
 
     def test_missing_file_is_refused(self):
-        deb = self.deb(lambda runtime: os.remove(runtime / "bin/node"))
+        deb = self.deb(lambda runtime: os.remove(runtime / "web/package.json"))
         with self.assertRaises(SystemExit):
             assembler.assemble(self.stage, deb)
 
-    def test_restored_directory_is_0755_under_a_strict_umask(self):
-        deb = self.deb()
-        previous = os.umask(0o077)
-        try:
-            assembler.assemble(self.stage, deb)
-        finally:
-            os.umask(previous)
-        self.assertIn("drwxr-xr-x root/root", next(
-            line for line in self.listing(deb).splitlines()
-            if line.endswith("node_modules/@print-partner/")))
+    def test_stage_link_is_refused(self):
+        # tauri drops links, so a stage that holds one cannot match its .deb.
+        (self.stage / "web/node_modules").mkdir()
+        (self.stage / "web/node_modules/server").symlink_to("../apps")
+        with self.assertRaises(SystemExit) as refused:
+            assembler.assemble(self.stage, self.deb())
+        self.assertIn("web/node_modules/server", str(refused.exception))
 
     def test_group_writable_stage_matches_the_bundler_modes(self):
         deb = self.deb()
         (self.stage / "web/apps").chmod(0o775)
         for path in (self.stage / "web").rglob("*"):
-            if path.is_file() and not path.is_symlink():
+            if path.is_file():
                 path.chmod(path.stat().st_mode | 0o020)
         assembler.assemble(self.stage, deb)
-        self.assertIn("drwxr-xr-x root/root", next(
-            line for line in self.listing(deb).splitlines()
-            if line.endswith("node_modules/@print-partner/")))
 
     def test_stage_reached_through_a_symlink_is_accepted(self):
         alias = self.root / "alias"
         alias.symlink_to(self.stage)
         self.write_config({str(alias / name): "desktop-runtime/" + name
-                           for name in ("web", "bin", "release.json")})
+                           for name in ("web", "release.json")})
         assembler.assemble(self.stage, self.deb())
 
     def test_changed_directory_mode_is_refused(self):
@@ -129,8 +106,8 @@ class AssembleLinuxDebTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             assembler.assemble(self.stage, self.deb())
 
-    def test_lost_executable_bit_is_refused(self):
-        deb = self.deb(lambda runtime: (runtime / "bin/node").chmod(0o644))
+    def test_gained_executable_bit_is_refused(self):
+        deb = self.deb(lambda runtime: (runtime / "web/package.json").chmod(0o755))
         with self.assertRaises(SystemExit):
             assembler.assemble(self.stage, deb)
 

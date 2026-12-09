@@ -205,11 +205,7 @@ fn identity_manifest_selects_staged_paths_and_current_version() {
     ] {
         let identity = root.join(identity);
         std::fs::create_dir_all(identity.parent().unwrap()).unwrap();
-        std::fs::write(
-            &manifest,
-            serde_json::json!({"dependencies": {"web_path": web}}).to_string(),
-        )
-        .unwrap();
+        std::fs::write(&manifest, serde_json::json!({"web_path": web}).to_string()).unwrap();
         std::fs::write(
             &identity,
             serde_json::json!({
@@ -242,7 +238,7 @@ fn identity_manifest_selects_staged_paths_and_current_version() {
     std::fs::write(
         &manifest,
         serde_json::json!({
-            "dependencies": {"web_path": "."},
+            "web_path": ".",
             "runtime_version": "4.2.1-web",
             "commit": "f00471f13d2f0e69631d3130e594b9244f93e01d"
         })

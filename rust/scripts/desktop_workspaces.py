@@ -4,10 +4,9 @@ import json
 import pathlib
 
 # The workspace builds the desktop measures and ships. stage-desktop.py copies these paths.
-ARTIFACTS = {'frontend': 'apps/web/dist', 'backend': 'apps/server/dist/current',
-             'contracts': 'packages/contracts/dist/current', 'domain': 'packages/domain/dist/current'}
-# The replacement UI's static build. It is not a Node workspace the runtime resolves, so it has
-# no node_modules alias; stage-desktop.py ships it when it was built.
+# The Rust runtime serves them as static files; no Node backend or workspace package ships.
+ARTIFACTS = {'frontend': 'apps/web/dist'}
+# The replacement UI's static build. stage-desktop.py ships it when it was built.
 REPLACEMENT_UI = 'apps/ui/dist'
 
 

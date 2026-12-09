@@ -221,7 +221,7 @@ class Server:
         self.spawned_at = time.perf_counter()
         self.process = subprocess.Popen(
             [str(self.binary), "--data", str(self.data_dir), "--web", str(ROOT / "web"),
-             "--node", self.node, "--commit", self.commit, "--test-credential-file", str(credential)],
+             "--commit", self.commit, "--test-credential-file", str(credential)],
             cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=self.stderr, start_new_session=True)
         try:

@@ -127,7 +127,7 @@ jobs:
           test "$(node -p process.version)" = v24.21.0
           npm --prefix web ci 2>&1 | tee "$PP_EVIDENCE/npm-ci.log"
           npm --prefix web run build 2>&1 | tee "$PP_EVIDENCE/desktop-build.log"
-          python3 rust/scripts/build-desktop-manifest.py --web web --node "$(command -v node)" --output rust/bundle-manifest.json --commit "$GITHUB_SHA" 2>&1 | tee "$PP_EVIDENCE/manifest.log"
+          python3 rust/scripts/build-desktop-manifest.py --web web --output rust/bundle-manifest.json --commit "$GITHUB_SHA" 2>&1 | tee "$PP_EVIDENCE/manifest.log"
           cargo build --manifest-path rust/Cargo.toml --locked -p pp-server 2>&1 | tee "$PP_EVIDENCE/server-build.log"
           git diff --exit-code -- rust/Cargo.lock web/package-lock.json
       - name: Smoke pp-server on loopback
@@ -247,7 +247,7 @@ jobs:
           git diff --exit-code -- web/package-lock.json
       - name: Measure completed native stage
         run: |
-          python3 rust/scripts/stage-desktop.py --web web --node "$(command -v node)" --output "$PP_DESKTOP_STAGE" --commit "$GITHUB_SHA" 2>&1 | tee "$PP_EVIDENCE/stage.log"
+          python3 rust/scripts/stage-desktop.py --web web --output "$PP_DESKTOP_STAGE" --commit "$GITHUB_SHA" 2>&1 | tee "$PP_EVIDENCE/stage.log"
           cp "$PP_DESKTOP_STAGE/bundle-manifest.json" "$PP_EVIDENCE/bundle-manifest.json"
           cp "$PP_DESKTOP_STAGE/bundle-config.json" "$PP_EVIDENCE/bundle-config.json"
           cp "$PP_DESKTOP_STAGE/Resources/desktop-runtime/release.json" "$PP_EVIDENCE/release.json"
@@ -423,8 +423,7 @@ jobs:
           npm --prefix web rebuild better-sqlite3
           cargo fetch --locked --manifest-path rust/Cargo.toml
           npm --prefix web run build
-          echo "PP_TEST_NODE=$(command -v node)" >> "$GITHUB_ENV"
-          python3 rust/scripts/build-desktop-manifest.py --web web --node "$(command -v node)" --output rust/bundle-manifest.json --commit "$GITHUB_SHA"
+          python3 rust/scripts/build-desktop-manifest.py --web web --output rust/bundle-manifest.json --commit "$GITHUB_SHA"
       - name: Verify macOS identity and core-death storage gate
         shell: bash
         run: |

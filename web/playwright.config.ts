@@ -8,7 +8,7 @@ import { browserExecutable } from "./apps/web/test/browser/browserExecutable.mjs
 // Boots the real Rust pp-server through `verify.py launch --binary`, so the specs drive the
 // same gateway and Node child the desktop app ships. Build it first:
 //   VITE_PRINT_PARTNER_DESKTOP=1 npm run build
-//   python3 ../rust/scripts/build-desktop-manifest.py --web . --node "$(command -v node)" \
+//   python3 ../rust/scripts/build-desktop-manifest.py --web . \
 //     --output ../rust/bundle-manifest.json --commit "$(git rev-parse HEAD)"
 //   cargo build --manifest-path ../rust/Cargo.toml --locked -p pp-server
 const repoRoot = resolve(import.meta.dirname, "..");

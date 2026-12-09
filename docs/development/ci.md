@@ -421,13 +421,12 @@ Runtime nextest needs matching web builds and `rust/bundle-manifest.json`. Selec
 first, even with `--only`. This applies to `pp-check iter` too: it calls this script.
 Before each nextest step, a local check compares the manifest with a temporary
 measurement from the existing release generator. Commit metadata is ignored: a new
-Git commit alone does not require a rebuild. Runtime Node identity is checked;
-`PP_TEST_NODE` must match the Node used by `web-assets`. A mismatch stops the run before
+Git commit alone does not require a rebuild. A mismatch stops the run before
 nextest, with one message naming `just ci --only web-assets` (Node 24.21.0).
 An explicit `--skip web-assets` avoids the build but still checks freshness; stale
 assets fail rather than launching tests. This matters after `node-fixtures`, which
-reinstalls dependencies for Node 22 and can rebuild measured server files. The
-freshness check measures built files and dependencies; the automatic build also
+reinstalls dependencies for Node 22. The
+freshness check measures the built frontends and community manifests; the automatic build also
 covers source edits that have not been compiled. Direct `cargo nextest` commands
 do not run this preparation or check.
 
@@ -526,7 +525,7 @@ unversioned shared baseline on `origin/main`, the checker adds only the `cfg!`
 inventory in main's source to its statement cap. Version 2 grants no further
 allowance.
 
-Except where noted below, each step runs the command lines of its workflow step without changes. The script sets the same environment that CI sets: `NEXTEST_FILTER`, `PP_TEST_NODE`, `VITE_PRINT_PARTNER_DESKTOP`, and `RUNNER_TEMP`. The cargo steps also get `INSTA_UPDATE=no`, so a snapshot mismatch fails the step instead of writing a `.snap.new` file. `RUNNER_TEMP` is under `$CARGO_TARGET_DIR/local-ci`, or under `rust/target/local-ci` if `CARGO_TARGET_DIR` is not set. The local command differs from CI in these ways:
+Except where noted below, each step runs the command lines of its workflow step without changes. The script sets the same environment that CI sets: `NEXTEST_FILTER`, `VITE_PRINT_PARTNER_DESKTOP`, and `RUNNER_TEMP`. The cargo steps also get `INSTA_UPDATE=no`, so a snapshot mismatch fails the step instead of writing a `.snap.new` file. `RUNNER_TEMP` is under `$CARGO_TARGET_DIR/local-ci`, or under `rust/target/local-ci` if `CARGO_TARGET_DIR` is not set. The local command differs from CI in these ways:
 
 - It does not install tools. If a tool is not on `PATH`, or if its version is not the version that CI pins, the step is reported as `SKIP` with the reason. The pinned versions are Node 24.21.0, ast-grep 0.50.0, actionlint 1.7.12 and zizmor 1.31.1. The `workaround-ratchet` and `node-fixtures` steps are also skipped when `PP_SCHEMA_PARITY_NODE` does not point to Node 22.23.3.
 - `ast-grep` fetches `origin/main` without `--depth=1`, because a shallow fetch would make a full clone shallow.
@@ -631,7 +630,7 @@ To run the same checks on your machine, build the assets and manifest first. Fro
 ```sh
 npm --prefix web ci
 VITE_PRINT_PARTNER_DESKTOP=1 npm --prefix web run build
-python3 rust/scripts/build-desktop-manifest.py --web web --node "$(node -p process.execPath)" --output rust/bundle-manifest.json --commit "$(git rev-parse HEAD)"
+python3 rust/scripts/build-desktop-manifest.py --web web --output rust/bundle-manifest.json --commit "$(git rev-parse HEAD)"
 ```
 
 Then run the checks:
@@ -642,15 +641,14 @@ cargo clippy --manifest-path rust/Cargo.toml --locked --workspace --all-targets 
 cargo nextest run --manifest-path rust/Cargo.toml --locked --workspace --no-fail-fast --no-tests=warn -E "$NEXTEST_FILTER"
 ```
 
-`just ci` builds the first two items below in its `web-assets` step unless that step is skipped, and sets `PP_TEST_NODE` to the resolved path of `node` on `PATH` unless `PP_TEST_NODE` is already set. When `node` on `PATH` is a shim script or wrapper, that resolved path is not the file `web-assets` measures and the release-artifact check stops before nextest, so export `PP_TEST_NODE` as shown below before running `just ci` too. A direct workspace `cargo nextest` run needs all three first:
+`just ci` builds both items below in its `web-assets` step unless that step is skipped. A direct workspace `cargo nextest` run needs both first:
 
 - `rust/bundle-manifest.json`. Git ignores it, so a fresh worktree has none, and the `pp-compat` build script stops the build with `Generate the measured desktop manifest before building Rust`. Run the three commands above, or `just ci --only web-assets`. `PP_DESKTOP_RELEASE_MANIFEST` can name a manifest in another place.
 - `web/node_modules`, from `npm --prefix web ci`. Tests that start Node with `--import tsx` from the `web` directory, such as `pp-storage`'s `advisory_lock`, fail with `ERR_MODULE_NOT_FOUND` without it.
-- `PP_TEST_NODE`, set to the Node that the manifest measured: `export PP_TEST_NODE="$(node -p process.execPath)"`, matching `--node` above and `just ci --only web-assets` (for a custom `PP_DESKTOP_RELEASE_MANIFEST`, point to the Node that manifest measured). The release-artifact check before nextest re-measures the manifest with it. Rust tests no longer read it: no runtime starts or verifies Node.
 
 A plain workspace command compiles `desktop_rebuild` for the image crates. `--features desktop_rebuild` still turns that feature on for `pp-desktop` and `pp-drivers`. Those two stay off by default. `--no-default-features` builds the old path. Hosted CI runs the plain command only. Doctests are not a CI step. `just ci` still runs the Clippy limits scan, which builds both feature modes, on Linux.
 
-On macOS, set `TMPDIR` to a short directory on a case-sensitive volume before you run the tests. The workflow step `Mount a short case-sensitive TMPDIR` has the commands. Also set `PP_TEST_NODE` to the Node executable, as CI does. Without it the runtime tests fall back to `/usr/bin/node`, which macOS does not have. To skip the same tests as CI, add `-E` with the `NEXTEST_FILTER` value of the macOS job. On Windows, the same `--workspace` commands apply. On Linux, the Tauri shell also needs the GTK and WebKit packages that the workflow installs with `apt-get`.
+On macOS, set `TMPDIR` to a short directory on a case-sensitive volume before you run the tests. The workflow step `Mount a short case-sensitive TMPDIR` has the commands. To skip the same tests as CI, add `-E` with the `NEXTEST_FILTER` value of the macOS job. On Windows, the same `--workspace` commands apply. On Linux, the Tauri shell also needs the GTK and WebKit packages that the workflow installs with `apt-get`.
 
 Clippy and fmt do not read the manifest contents. For a lint-only run, `echo '{}' > rust/bundle-manifest.json` is enough. The tests need the real manifest.
 

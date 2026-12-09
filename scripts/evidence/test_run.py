@@ -282,26 +282,18 @@ class ReleaseMatches(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.web = Path(directory.name) / "web"
-        self.node = Path(directory.name) / "node"
-        self.node.write_bytes(b"node")
-        manifest = {"node_sha256": sha(b"node"), "metadata": {"package.json": sha(b"{}")}}
+        manifest = {}
         (self.web).mkdir()
         (self.web / "package.json").write_bytes(b"{}")
         for key, path in run.RELEASE_DIRS.items():
-            if path.endswith("/current"):
-                # As in the real tree, dist/current links to a versioned directory.
-                versioned = self.web / path.removesuffix("current") / "v1"
-                versioned.mkdir(parents=True)
-                (self.web / path).symlink_to("v1")
-            else:
-                (self.web / path).mkdir(parents=True)
+            (self.web / path).mkdir(parents=True)
             (self.web / path / "index.js").write_bytes(key.encode())
             manifest[key] = {"index.js": sha(key.encode())}
         self.manifest = Path(directory.name) / "bundle-manifest.json"
         self.manifest.write_text(json.dumps(manifest))
 
     def matches(self):
-        return run.release_matches(self.manifest, self.web, str(self.node))
+        return run.release_matches(self.manifest, self.web)
 
     def test_matches_the_build_it_was_made_from(self):
         self.assertTrue(self.matches())
@@ -314,18 +306,11 @@ class ReleaseMatches(unittest.TestCase):
         (self.web / "apps/web/dist/extra.js").write_bytes(b"x")
         self.assertFalse(self.matches())
         (self.web / "apps/web/dist/extra.js").unlink()
-        (self.web / "apps/server/dist/current/index.js").unlink()
+        (self.web / "apps/web/dist/index.js").unlink()
         self.assertFalse(self.matches())
 
     def test_a_symlink_inside_a_build_does_not_match(self):
         (self.web / "apps/web/dist/link.js").symlink_to(self.web / "package.json")
-        self.assertFalse(self.matches())
-
-    def test_changed_metadata_or_node_does_not_match(self):
-        (self.web / "package.json").write_bytes(b"{ }")
-        self.assertFalse(self.matches())
-        (self.web / "package.json").write_bytes(b"{}")
-        self.node.write_bytes(b"another node")
         self.assertFalse(self.matches())
 
     def test_a_missing_or_broken_manifest_does_not_match(self):
@@ -356,7 +341,7 @@ class Reuse(unittest.TestCase):
                     mock.patch.object(run, "run", side_effect=self.Rebuilt), \
                     contextlib.redirect_stdout(io.StringIO()) as printed:
                 try:
-                    return run.build("node", rebuild=False), printed.getvalue()
+                    return run.build(rebuild=False), printed.getvalue()
                 except self.Rebuilt:
                     return "rebuilt", printed.getvalue()
 
@@ -366,7 +351,7 @@ class Reuse(unittest.TestCase):
     def test_rebuilds_when_the_web_build_changed(self):
         result, printed = self.decide(False)
         self.assertEqual(result, "rebuilt")
-        self.assertIn("rebuilding: the web build or Node no longer matches", printed)
+        self.assertIn("rebuilding: the web build no longer matches", printed)
 
 
 class CoreStartFailure(unittest.TestCase):

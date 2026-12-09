@@ -41,10 +41,9 @@ BUILD_INPUTS = ("web/apps", "web/packages", "web/package.json", "web/package-loc
                 "rust/crates", "rust/Cargo.toml", "rust/Cargo.lock", "rust/scripts")
 # What the core verifies at start (pp-compat release.rs, verify_bundle) against the manifest
 # embedded in pp-server: these build directories under web/ file by file, by name and
-# sha256, plus the metadata files and the Node executable. Same map as
-# rust/scripts/desktop_workspaces.py ARTIFACTS; test_run.py checks they agree.
-RELEASE_DIRS = {"frontend": "apps/web/dist", "backend": "apps/server/dist/current",
-                "contracts": "packages/contracts/dist/current", "domain": "packages/domain/dist/current"}
+# sha256. Same map as rust/scripts/desktop_workspaces.py ARTIFACTS; test_run.py checks
+# they agree.
+RELEASE_DIRS = {"frontend": "apps/web/dist"}
 READY_SECS = 300
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 CAPTURE_SECS = 900
@@ -87,14 +86,13 @@ def sha256(path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def release_matches(manifest_path, web, node):
-    """Whether the web build and Node still match the manifest pp-server embedded, so the
+def release_matches(manifest_path, web):
+    """Whether the web build still matches the manifest pp-server embedded, so the
     core's start-up release check will pass. A plain `npm run build` rewrites them."""
     try:
         manifest = json.loads(manifest_path.read_text())
         for key, directory in RELEASE_DIRS.items():
-            # The core canonicalizes each root (dist/current links to a versioned directory)
-            # and refuses a symlink inside it.
+            # The core canonicalizes each root and refuses a symlink inside it.
             root = (web / directory).resolve(strict=True)
             if not root.is_dir() or not manifest.get(key):
                 return False
@@ -106,29 +104,27 @@ def release_matches(manifest_path, web, node):
                     actual[path.relative_to(root).as_posix()] = sha256(path)
             if actual != manifest[key]:
                 return False
-        if any(sha256(web / name) != digest for name, digest in manifest["metadata"].items()):
-            return False
-        return sha256(Path(node)) == manifest["node_sha256"]
+        return True
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 
 
-def build(node, rebuild):
+def build(rebuild):
     """Returns a pp-server built with desktop_rebuild against the current checkout."""
     current = fingerprint()
     if not rebuild and STAMP.is_file():
         stamp = json.loads(STAMP.read_text())
         if stamp.get("fingerprint") == current and stamp.get("files") == file_hashes():
-            if release_matches(ROOT / "rust/bundle-manifest.json", ROOT / "web", node):
+            if release_matches(ROOT / "rust/bundle-manifest.json", ROOT / "web"):
                 say(f"reusing {BINARY} (checkout, build outputs and web build unchanged since its build)")
                 return BINARY
-            say("rebuilding: the web build or Node no longer matches the manifest pp-server was built with")
+            say("rebuilding: the web build no longer matches the manifest pp-server was built with")
     if not (ROOT / "web/node_modules").is_dir():
         raise SystemExit("web/node_modules is missing; run npm --prefix web ci first")
     commit = git("rev-parse", "HEAD").decode().strip()
     run("npm", "--prefix", "web", "run", "build", env=dict(os.environ, VITE_PRINT_PARTNER_DESKTOP="1"))
     run("npm", "--prefix", "web", "run", "build", "--workspace", "@print-partner/ui")
-    run(sys.executable, "rust/scripts/build-desktop-manifest.py", "--web", "web", "--node", node,
+    run(sys.executable, "rust/scripts/build-desktop-manifest.py", "--web", "web",
         "--output", "rust/bundle-manifest.json", "--commit", commit)
     out = run("cargo", "build", "--locked", "--manifest-path", "rust/Cargo.toml", "-p", "pp-server",
               "--features", "desktop_rebuild", "--message-format=json-render-diagnostics",
@@ -521,7 +517,7 @@ def main(argv=None):
         # The redaction tests (no cookie in a failed request) and the setup step tests.
         run(node, "--test", HERE / "safety.test.mjs", HERE / "steps.test.mjs")
     try:
-        binary = build(node, args.rebuild)
+        binary = build(args.rebuild)
     except (KeyboardInterrupt, Stopped) as stop_reason:
         say(f"FAIL: stopped by {stop_label(stop_reason)} while building")
         return 1

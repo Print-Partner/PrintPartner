@@ -204,32 +204,8 @@ fn ticket_t_11_packaging_manifest_measures_both_representations() {
         r#"{"mode":"desktop","service_worker":false,"version":"1.0.0"}"#,
     )
     .unwrap();
-    for file in [
-        "apps/server/dist/current/desktop-resolution.js",
-        "packages/contracts/dist/current/index.js",
-        "packages/domain/dist/current/index.js",
-        "node_modules/runtime/index.js",
-    ] {
-        let path = web.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "export {};").unwrap();
-    }
-    for file in [
-        "package.json",
-        "package-lock.json",
-        "apps/server/package.json",
-        "packages/contracts/package.json",
-        "packages/domain/package.json",
-    ] {
-        fs::write(web.join(file), r#"{"version":"1.0.0"}"#).unwrap();
-    }
+    fs::write(web.join("package.json"), r#"{"version":"1.0.0"}"#).unwrap();
     let manifest = assets.0.join("manifest.json");
-    let node = Command::new("node")
-        .args(["-p", "process.execPath"])
-        .output()
-        .unwrap();
-    assert!(node.status.success());
-    let node = String::from_utf8(node.stdout).unwrap();
     let build = || {
         Command::new("python3")
             .arg(
@@ -238,8 +214,6 @@ fn ticket_t_11_packaging_manifest_measures_both_representations() {
             )
             .arg("--web")
             .arg(&web)
-            .arg("--node")
-            .arg(node.trim())
             .arg("--output")
             .arg(&manifest)
             .arg("--commit")

@@ -80,13 +80,13 @@ PP_DESKTOP_RELEASE_MANIFEST=/absolute/path/to/stage/bundle-manifest.json \
 
 ## Run the native development app
 
-Install Rust 1.99.0 and Node 24.21.0. Install the workspace dependencies with `npm --prefix web ci`. From the repository root, launch with:
+Install Rust 1.99.0 and Node 24.21.0 to build the web assets. Install the workspace dependencies with `npm --prefix web ci`. From the repository root, launch with:
 
 ```sh
-PP_DEV_NODE=/absolute/path/to/node bash rust/scripts/desktop-dev.sh
+bash rust/scripts/desktop-dev.sh
 ```
 
-The command builds the trusted React assets, the replacement UI (`web/apps/ui`) and the compatibility server the stage still measures, creates a new stage, embeds its measured inventory, builds `pp-desktop` with `desktop_rebuild`, and starts one native window as the Rust-only runtime (`PP_DESKTOP_REBUILD=1`) with isolated temporary data. The window shows the replacement UI: the first-run owner form on a new data directory, then Today. Set `PP_DEV_DATA` to a directory to keep that library across runs; [Own install](../../../docs/desktop.md#own-install) uses it. Set `PP_DEV_STAGE` to a new directory to retain its staged files. The stage command refuses to overwrite an existing directory.
+The command builds the trusted React assets and the replacement UI (`web/apps/ui`), creates a new stage, embeds its measured inventory, builds `pp-desktop` with `desktop_rebuild`, and starts one native window as the Rust-only runtime (`PP_DESKTOP_REBUILD=1`) with isolated temporary data. The window shows the replacement UI: the first-run owner form on a new data directory, then Today. Set `PP_DEV_DATA` to a directory to keep that library across runs; [Own install](../../../docs/desktop.md#own-install) uses it. Set `PP_DEV_STAGE` to a new directory to retain its staged files. The stage command refuses to overwrite an existing directory.
 
 Closing the window hides it while core continues. The tray has Show, Open in browser, service status, View logs, Reveal log folder, a guarded Restart service action, Open data folder, Back up now in the Rust-only runtime (see [Desktop](../../../docs/desktop.md#behavior-today)), and Quit. Quit and supported OS exits wait for the consuming core shutdown before the process returns. Navigation stays at the exact core origin and popups are denied. The enabled rebuild shell can show a plain notice when a saved port was busy, restore the three portable browser preferences on that new address, and open the Sponsor action. Both need `desktop_rebuild` at build time and `PP_DESKTOP_REBUILD` set to `1` or `true`. Downloads are covered under "Verify downloads" below. Other external handoff flows still need a validated native UX.
 
@@ -103,10 +103,10 @@ On the nonprivileged Linux development host, set `PP_NATIVE_SYSROOT` to the alre
 Build the desktop assets first, then run:
 
 ```sh
-python3 rust/scripts/stage-desktop.py --web web --node /absolute/path/to/node --output /new/stage/path --commit "$(git rev-parse HEAD)"
+python3 rust/scripts/stage-desktop.py --web web --output /new/stage/path --commit "$(git rev-parse HEAD)"
 ```
 
-The stage copies the real production dependencies, including optional production packages marked `devOptional` by npm, and checks their native SQLite addon with the staged Node. It stages an npm workspace link only when the stage already holds the link's target, so workspaces the desktop bundle does not ship, such as `apps/ui`, leave no dangling link; the final JSON lists them under `skipped_workspace_links`. Native architecture must match the builder. On macOS, the stage uses `/usr/bin/lipo` to select the verified Node architecture from universal addons before moving them into Frameworks or measuring dependencies. Already-thin target addons keep their exact bytes. Missing or invalid target slices stop staging; selected candidates replace staged files only after validation. This normalization precedes nested signing and measurement. The manifest covers build content, Node, complete dependency files, and exact symlink targets. Rust checks dependencies again before each compatibility process start. Generated inventories stay outside source control. The inventory records missing resolver roots inside the package so adding a nearer node_modules directory is rejected. The measured `desktop-resolution.js` preload rejects resolved or loaded files outside the package root, including ancestor and symlink ancestor dependencies; `rust/tests/enforced_launch.py` verifies these boundaries. The global search flag alone does not confine resolution.
+The stage holds only what the Rust runtime serves and verifies: the old UI's desktop build (`apps/web/dist`), the replacement UI (`apps/ui/dist`) when it was built, `package.json` for the version, `release.json` (`runtime_version`, `commit`, `web`, `os`, `arch`), and `bundle-manifest.json`. It ships no Node, Node backend, workspace packages or `node_modules`. `os` and `arch` come from the host, and pp-desktop refuses a stage for another host. The manifest measures the frontend, the replacement frontend and the community manifests, which are the inventories Rust checks at startup. Generated inventories stay outside source control.
 
 Release builds reject `--dev-stage`, `--data`, and the timed native probe argument. Packaged resource lookup has no global Node fallback. A package needs the actual staged resources and a Rust binary compiled with that stage's `PP_DESKTOP_RELEASE_MANIFEST`.
 
@@ -150,7 +150,7 @@ Each architecture uploads an unsigned app archive when one exists, the exact com
 
 These jobs cover unsigned assembly and installed resource checks. Native launch and rendered React verification remain separate gates. The existing timed lifecycle probe needs a debug build and Linux-specific isolation, so these release jobs do not run it. Signing still follows the required sequence: finish nested signing, measure nested bytes, compile Rust with that manifest, assemble without signing or binary patching, then sign the outer app and compare the nested hashes again. This workflow supplies no signing credentials and creates no release, notarization submission, or deployment. Node remains temporary compatibility code.
 
-The `Desktop runtime` workflow runs on Ubuntu 24.04 for Rust and desktop dependency changes. It generates a current-head manifest after the real desktop asset build, builds `pp-server`, runs the eight real `runtime_m0` tests, backend units and Clippy, boundary and format checks, authenticated workflow and cleanup proofs, and gateway effects, product, and streaming probes. Crate selection excludes `pp-desktop` from Linux compilation. The test fixtures require `/usr/bin/node`, so the disposable runner points that path at the pinned setup-node runtime before measurement. Logs and exact manifest bytes upload on failure. This workflow needs the gateway test files from the reviewed integration stack; the Native-only base does not contain them.
+The `Desktop runtime` workflow keeps only its source-artifact checks; its Node-backed runtime job was retired with the Node runtime (GRE-1115).
 
 ## Verify the native Sponsor action
 

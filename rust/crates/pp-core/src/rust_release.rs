@@ -356,22 +356,13 @@ mod tests {
             "schema": 1,
             "runtime_version": "1.0.0-web",
             "commit": "abc",
-            "node_sha256": "0".repeat(64),
             "frontend": {"legacy.html": "0".repeat(64)},
             "replacement_frontend": {
                 "index.html": measure(&assets.join("index.html")).unwrap(),
                 "assets/app.js": measure(&assets.join("assets/app.js")).unwrap(),
             },
             "community_manifests": {},
-            "contracts": {"index.js": "0".repeat(64)},
-            "domain": {"index.js": "0".repeat(64)},
-            "metadata": {"package.json": "0".repeat(64)},
-            "dependencies": {
-                "web_path": "web",
-                "roots": ["web/node_modules"],
-                "files": {"web/node_modules/x.js": "0".repeat(64)},
-                "links": {}
-            },
+            "web_path": "web",
         }))
         .unwrap();
         release.community_manifests.insert(

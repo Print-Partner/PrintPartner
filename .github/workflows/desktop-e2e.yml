@@ -59,7 +59,7 @@ jobs:
           set -euo pipefail
           npm --prefix web ci
           npm --prefix web run build
-          python3 rust/scripts/stage-desktop.py --web web --node "$NODE24" \
+          python3 rust/scripts/stage-desktop.py --web web \
             --output "$RUNNER_TEMP/desktop-stage" --commit "$GITHUB_SHA"
       - name: Build the automation app and the release app
         env:
@@ -85,7 +85,6 @@ jobs:
           GRE492_OUTPUT: ${{ runner.temp }}/gre492-proof
           GRE492_APP_BINARY: ${{ github.workspace }}/rust/target/debug/pp-desktop
           GRE492_STAGE: ${{ runner.temp }}/desktop-stage
-          GRE492_STAGED_NODE: ${{ runner.temp }}/desktop-stage/bin/node
         run: |
           set -euo pipefail
           mkdir -p "$GRE492_OUTPUT"

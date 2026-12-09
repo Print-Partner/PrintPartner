@@ -2,7 +2,6 @@
 //! Sec-Fetch-Site, CORS, CSP/iframe, bootstrap, capability-scope, and MCP guards
 //! across `Gateway::start_rust_only` and `Gateway::start_rust_only_with_network`.
 
-use crate::scratch::Scratch;
 use crate::{
     Gateway, HostReadError, MoonrakerHost, MoonrakerHosts, RustOnlyMode, RustStatus, ServedUi,
     SignOut,
@@ -24,8 +23,6 @@ use tokio::net::TcpListener;
 
 const HTML: &str =
     "<!doctype html><html><head><title>Print Partner</title></head><body></body></html>";
-const LEGACY_CSP: &str =
-    "frame-src 'none'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 const LAN_HOST: &str = "192.0.2.20:8080";
 const LAN_ORIG: &str = "http://192.0.2.20:8080";
 const LAN_PEER: &str = "192.0.2.10:40000";
@@ -49,11 +46,6 @@ impl MoonrakerHosts for NoHosts {
 enum Mode {
     Loopback,
     ExplicitNetwork,
-}
-#[derive(Clone, Copy)]
-enum Ui {
-    Legacy,
-    Replacement,
 }
 
 async fn hit_ws(
@@ -108,25 +100,16 @@ struct Fx {
     host: String,
     orig: String,
     mode: Mode,
-    _dir: Scratch,
 }
 
 impl Fx {
-    async fn start(mode: Mode, ui: Ui) -> Self {
-        let dir = Scratch::new("pp-t15-guards-");
-        let root = dir.join("site");
-        std::fs::create_dir_all(root.join("assets")).unwrap();
-        std::fs::write(root.join("index.html"), HTML).unwrap();
-        std::fs::write(root.join("assets/app.js"), b"export default 1;").unwrap();
+    async fn start(mode: Mode) -> Self {
         let js: Arc<[u8]> = Arc::from(&b"export default 1;"[..]);
         let html: Arc<[u8]> = Arc::from(HTML.as_bytes());
-        let served = match ui {
-            Ui::Legacy => ServedUi::Legacy(root.canonicalize().unwrap()),
-            Ui::Replacement => ServedUi::Replacement(Arc::new(BTreeMap::from([
-                ("index.html".into(), html),
-                ("assets/app.js".into(), js),
-            ]))),
-        };
+        let served = ServedUi::Replacement(Arc::new(BTreeMap::from([
+            ("index.html".into(), html),
+            ("assets/app.js".into(), js),
+        ])));
         let hits = Arc::new(AtomicUsize::new(0));
         let prod = axum::Router::new()
             .route("/api/v1/plans", any(hit_ok))
@@ -179,7 +162,6 @@ impl Fx {
             host,
             orig,
             mode,
-            _dir: dir,
         }
     }
     fn hits(&self) -> usize {
@@ -294,17 +276,6 @@ impl Fx {
                 && !String::from_utf8_lossy(&b).contains(tok)
         );
     }
-    async fn legacy_ok(&self, p: &str, c: &str, acc: &str) {
-        let (st, h, _) = self.call("GET", p, Some(c), &[("accept", acc)]).await;
-        assert!(
-            st == 200
-                && h["content-security-policy"] == LEGACY_CSP
-                && h["x-content-type-options"] == "nosniff"
-                && h["cache-control"] == "no-store"
-                && h["referrer-policy"] == "no-referrer"
-        );
-        no_cors(&h);
-    }
     async fn tcp(&self, raw: &str) -> (u16, String) {
         let mut s = tokio::net::TcpStream::connect(&self.addr).await.unwrap();
         s.write_all(raw.as_bytes()).await.unwrap();
@@ -338,7 +309,7 @@ impl Fx {
 #[tokio::test]
 async fn ticket_t_15_guards_http_ws_host_origin_cross_site_and_cors() {
     for mode in [Mode::Loopback, Mode::ExplicitNetwork] {
-        let mut fx = Fx::start(mode, Ui::Legacy).await;
+        let mut fx = Fx::start(mode).await;
         let c = fx.cookie().await;
         let (ip, port) = fx.host.rsplit_once(':').unwrap();
         let (port, wp) = (port.to_owned(), fx.wp());
@@ -511,7 +482,7 @@ async fn ticket_t_15_guards_forwarded_csp_bootstrap_scope_retired_3mf_and_mcp_bo
     for mode in [Mode::Loopback, Mode::ExplicitNetwork] {
         // 1. Replacement UI CSP, unauth 401 on UI/assets, and Forwarded header behavior.
         {
-            let mut fx = Fx::start(mode, Ui::Replacement).await;
+            let mut fx = Fx::start(mode).await;
             for p in ["/", "/today", "/assets/app.js"] {
                 assert_eq!(
                     fx.call("GET", p, None, &[("accept", "text/html")]).await.0,
@@ -604,8 +575,8 @@ async fn ticket_t_15_guards_forwarded_csp_bootstrap_scope_retired_3mf_and_mcp_bo
             fx.gw.stop().await.unwrap();
         }
 
-        // 2. Legacy UI CSP, Bootstrap one-time isolation, unauth 401s, retired 3MF 410, and MCP bypass boundary.
-        let mut fx = Fx::start(mode, Ui::Legacy).await;
+        // 2. Bootstrap one-time isolation, unauth 401s, retired 3MF 410, and MCP bypass boundary.
+        let mut fx = Fx::start(mode).await;
         let bs = fx.bs();
         let tok = bs.split_once("token=").unwrap().1.to_owned();
         fx.bad_bs(&bs, &[("host", "attacker.example")], &tok, &[400, 403])
@@ -648,14 +619,6 @@ async fn ticket_t_15_guards_forwarded_csp_bootstrap_scope_retired_3mf_and_mcp_bo
             tcp_st == 303 && tcp_head.contains("SameSite=Strict") && tcp_head.contains("HttpOnly")
         );
 
-        for (p, acc) in [
-            ("/", "text/html"),
-            ("/plans", "text/html"),
-            ("/plans/42/studio", "text/html"),
-            ("/assets/app.js", "*/*"),
-        ] {
-            fx.legacy_ok(p, &c, acc).await;
-        }
         for (m, p) in [
             ("GET", "/__runtime"),
             ("POST", "/auth/logout"),

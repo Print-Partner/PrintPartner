@@ -4,14 +4,7 @@ use axum::{
     http::{HeaderMap, Method, Response, StatusCode},
 };
 use http_body::Body as _;
-use std::{
-    collections::BTreeMap,
-    num::NonZeroU16,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
-use tokio::io::AsyncReadExt;
-use tokio_util::io::ReaderStream;
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 /// Immutable file bytes retained by release verification.
 pub type AssetSnapshot = Arc<BTreeMap<String, Arc<[u8]>>>;
@@ -21,78 +14,40 @@ pub const REPLACEMENT_DOCUMENT: &str = "index.html";
 /// style nonce, so a larger one refuses startup. The built one is under 1 KiB.
 pub const MAX_REPLACEMENT_DOCUMENT_BYTES: usize = 1 << 20;
 
-enum IdentityPreference {
-    Fallback,
-    Excluded,
-    Weighted(NonZeroU16),
-}
-
-struct Preferences {
-    gzip: u16,
-    identity: IdentityPreference,
-}
-
-impl Preferences {
-    fn parse(headers: &HeaderMap) -> Self {
-        let mut gzip: Option<u16> = None;
-        let mut identity: Option<u16> = None;
-        let mut wildcard: Option<u16> = None;
-        let mut readable = true;
-        for field in headers.get_all("accept-encoding") {
-            let Ok(field) = field.to_str() else {
-                readable = false;
+/// Whether `accept-encoding` still allows an uncoded body: not when it gives
+/// `identity` weight 0, or gives `*` weight 0 without naming `identity`.
+fn accepts_identity(headers: &HeaderMap) -> bool {
+    let mut identity: Option<u16> = None;
+    let mut wildcard: Option<u16> = None;
+    for field in headers.get_all("accept-encoding") {
+        let Ok(field) = field.to_str() else {
+            continue;
+        };
+        for member in field.split(',') {
+            let mut parts = member.split(';');
+            let coding = parts.next().unwrap_or_default().trim();
+            let slot = if coding.eq_ignore_ascii_case("identity") {
+                &mut identity
+            } else if coding == "*" {
+                &mut wildcard
+            } else {
                 continue;
             };
-            for member in field.split(',') {
-                let mut parts = member.split(';');
-                let coding = parts.next().unwrap_or_default().trim();
-                let slot = if coding.eq_ignore_ascii_case("gzip") {
-                    &mut gzip
-                } else if coding.eq_ignore_ascii_case("identity") {
-                    &mut identity
-                } else if coding == "*" {
-                    &mut wildcard
-                } else {
-                    continue;
-                };
-                let weight = match (parts.next(), parts.next()) {
-                    (None, None) => 1000,
-                    (Some(parameter), None) => parameter
-                        .split_once('=')
-                        .filter(|(name, _)| name.trim().eq_ignore_ascii_case("q"))
-                        .and_then(|(_, value)| quality(value.trim()))
-                        .unwrap_or(0),
-                    _ => 0,
-                };
-                *slot = Some(slot.map_or(weight, |previous| previous.min(weight)));
-            }
-        }
-        let identity = match identity {
-            Some(weight) => NonZeroU16::new(weight)
-                .map_or(IdentityPreference::Excluded, IdentityPreference::Weighted),
-            None if wildcard == Some(0) => IdentityPreference::Excluded,
-            None => IdentityPreference::Fallback,
-        };
-        Self {
-            gzip: if readable {
-                gzip.or(wildcard).unwrap_or(0)
-            } else {
-                0
-            },
-            identity,
+            let weight = match (parts.next(), parts.next()) {
+                (None, None) => 1000,
+                (Some(parameter), None) => parameter
+                    .split_once('=')
+                    .filter(|(name, _)| name.trim().eq_ignore_ascii_case("q"))
+                    .and_then(|(_, value)| quality(value.trim()))
+                    .unwrap_or(0),
+                _ => 0,
+            };
+            *slot = Some(slot.map_or(weight, |previous| previous.min(weight)));
         }
     }
-
-    fn prefers_gzip(&self) -> bool {
-        self.gzip > 0
-            && match self.identity {
-                IdentityPreference::Weighted(weight) => self.gzip >= weight.get(),
-                IdentityPreference::Fallback | IdentityPreference::Excluded => true,
-            }
-    }
-
-    fn accepts_identity(&self) -> bool {
-        !matches!(self.identity, IdentityPreference::Excluded)
+    match identity {
+        Some(weight) => weight > 0,
+        None => wildcard != Some(0),
     }
 }
 
@@ -118,31 +73,6 @@ fn quality(raw: &str) -> Option<u16> {
     }
 }
 
-struct AssetFile {
-    path: PathBuf,
-    file: tokio::fs::File,
-    length: u64,
-}
-
-async fn open_contained(root: &Path, path: &Path) -> Option<AssetFile> {
-    let path = tokio::fs::canonicalize(path).await.ok()?;
-    if !path.starts_with(root) || !tokio::fs::metadata(&path).await.ok()?.is_file() {
-        return None;
-    }
-    let file = tokio::fs::File::open(&path).await.ok()?;
-    let metadata = file.metadata().await.ok()?;
-    if !metadata.is_file() {
-        return None;
-    }
-    Some(AssetFile {
-        path,
-        file,
-        length: metadata.len(),
-    })
-}
-
-const LEGACY_POLICY: &str =
-    "frame-src 'none'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 /// Shared with `web/apps/ui/test/browser/csp.browser.mjs`, which loads the
 /// built replacement UI under this exact policy.
 const REPLACEMENT_POLICY: &str = include_str!("replacement-csp.txt");
@@ -156,23 +86,19 @@ impl super::ServedUi {
     /// during release verification, before `pp-core` binds; this repeats the
     /// check for a snapshot built any other way.
     pub(super) fn check_document(&self) -> anyhow::Result<()> {
-        if let Self::Replacement(files) = self {
-            let document = files
-                .get(REPLACEMENT_DOCUMENT)
-                .context("Replacement UI has no index.html")?;
-            anyhow::ensure!(
-                document.len() <= MAX_REPLACEMENT_DOCUMENT_BYTES,
-                "Replacement UI index.html exceeds 1 MiB"
-            );
-        }
+        let Self::Replacement(files) = self;
+        let document = files
+            .get(REPLACEMENT_DOCUMENT)
+            .context("Replacement UI has no index.html")?;
+        anyhow::ensure!(
+            document.len() <= MAX_REPLACEMENT_DOCUMENT_BYTES,
+            "Replacement UI index.html exceeds 1 MiB"
+        );
         Ok(())
     }
 
     pub(super) fn is_spa_client_path(&self, path: &str) -> bool {
-        match self {
-            Self::Legacy(_) => super::is_spa_client_path(path),
-            Self::Replacement(_) => is_replacement_client_path(path),
-        }
+        is_replacement_client_path(path)
     }
 
     /// `nonce` is set only on a replacement document; other responses allow
@@ -180,22 +106,17 @@ impl super::ServedUi {
     /// desktop listener's, or the literal-IP / SAN authority an explicit or
     /// LAN listener validated, so a LAN browser gets its own WebSocket origin.
     fn header(&self, nonce: Option<&str>, authority: &str, https: bool) -> axum::http::HeaderValue {
-        match self {
-            Self::Legacy(_) => axum::http::HeaderValue::from_static(LEGACY_POLICY),
-            Self::Replacement(_) => {
-                let template = REPLACEMENT_POLICY.trim_end();
-                let ws_scheme = if https { "wss" } else { "ws" };
-                let policy = match nonce {
-                    Some(nonce) => template.replace("{nonce}", nonce),
-                    None => template.replace(" 'nonce-{nonce}'", ""),
-                }
-                .replace("{ws_origin}", &format!("{ws_scheme}://{authority}"));
-                // The template and an admitted IP/SAN authority are plain ASCII; if
-                // that ever fails, fail closed with a policy that allows nothing.
-                axum::http::HeaderValue::from_str(&policy)
-                    .unwrap_or_else(|_| axum::http::HeaderValue::from_static("default-src 'none'"))
-            }
+        let template = REPLACEMENT_POLICY.trim_end();
+        let ws_scheme = if https { "wss" } else { "ws" };
+        let policy = match nonce {
+            Some(nonce) => template.replace("{nonce}", nonce),
+            None => template.replace(" 'nonce-{nonce}'", ""),
         }
+        .replace("{ws_origin}", &format!("{ws_scheme}://{authority}"));
+        // The template and an admitted IP/SAN authority are plain ASCII; if
+        // that ever fails, fail closed with a policy that allows nothing.
+        axum::http::HeaderValue::from_str(&policy)
+            .unwrap_or_else(|_| axum::http::HeaderValue::from_static("default-src 'none'"))
     }
 }
 
@@ -260,55 +181,14 @@ pub(super) async fn serve(
             .insert("allow", axum::http::HeaderValue::from_static("GET, HEAD"));
         return response;
     }
-    let root = match policy {
-        super::ServedUi::Legacy(root) => root,
-        super::ServedUi::Replacement(files) => {
-            return serve_snapshot(
-                files,
-                relative,
-                document,
-                (policy, authority, https),
-                method,
-                request_headers,
-            );
-        }
-    };
-    let identity = match open_contained(root, &root.join(relative)).await {
-        Some(asset) => asset,
-        _ => return super::error(StatusCode::NOT_FOUND, "Asset not found"),
-    };
-    let mime = content_type(&identity.path, relative);
-    let preferences = Preferences::parse(request_headers);
-    let gzip = if preferences.prefers_gzip() && !relative.ends_with(".gz") {
-        let mut sibling = identity.path.as_os_str().to_owned();
-        sibling.push(".gz");
-        open_contained(root, Path::new(&sibling)).await
-    } else {
-        None
-    };
-    let (asset, content_encoding) = if let Some(gzip) = gzip {
-        (gzip, Some("gzip"))
-    } else if preferences.accepts_identity() {
-        (identity, None)
-    } else {
-        return unacceptable_encoding(method);
-    };
-    let length = asset.length;
-    let body = if *method == Method::HEAD {
-        Body::empty()
-    } else {
-        Body::from_stream(ReaderStream::with_capacity(
-            asset.file.take(length),
-            64 * 1024,
-        ))
-    };
-    asset_response(
-        body,
-        length,
-        mime,
+    let super::ServedUi::Replacement(files) = policy;
+    serve_snapshot(
+        files,
+        relative,
+        document,
         (policy, authority, https),
-        None,
-        content_encoding,
+        method,
+        request_headers,
     )
 }
 
@@ -318,7 +198,6 @@ fn asset_response(
     mime: &'static str,
     (policy, authority, https): (&super::ServedUi, &str, bool),
     nonce: Option<&str>,
-    content_encoding: Option<&'static str>,
 ) -> Response<Body> {
     let mut response = Response::new(body);
     let headers = response.headers_mut();
@@ -328,12 +207,6 @@ fn asset_response(
         "vary",
         axum::http::HeaderValue::from_static("accept-encoding"),
     );
-    if let Some(encoding) = content_encoding {
-        headers.insert(
-            "content-encoding",
-            axum::http::HeaderValue::from_static(encoding),
-        );
-    }
     headers.insert(
         "cache-control",
         axum::http::HeaderValue::from_static("no-store"),
@@ -385,7 +258,7 @@ fn serve_snapshot(
     let bytes = if let Some(nonce) = &nonce {
         Bytes::from(nonce_document(bytes, nonce))
     } else {
-        if !Preferences::parse(headers).accepts_identity() {
+        if !accepts_identity(headers) {
             return unacceptable_encoding(method);
         }
         // Shares the retained allocation; the verified bytes are never copied.
@@ -403,7 +276,6 @@ fn serve_snapshot(
         content_type(Path::new(relative), relative),
         (policy, authority, https),
         nonce.as_deref(),
-        None,
     )
 }
 

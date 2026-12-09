@@ -83,7 +83,10 @@ async fn started(hosts: &Hosts) -> (Gateway, String, Scratch) {
     let (_status, receiver) = tokio::sync::watch::channel(RustStatus::Ready);
     let mut gateway = Gateway::start_rust_only(
         listener,
-        ServedUi::Legacy(root.to_path_buf()),
+        ServedUi::Replacement(Arc::new(std::collections::BTreeMap::from([(
+            "index.html".to_owned(),
+            Arc::from(&b"<!doctype html>"[..]),
+        )]))),
         product,
         receiver,
         Arc::new(hosts.clone()),

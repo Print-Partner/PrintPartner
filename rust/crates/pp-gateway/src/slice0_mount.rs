@@ -10,7 +10,10 @@ async fn started(product: axum::Router) -> (Gateway, String, Scratch) {
     let (_status, receiver) = tokio::sync::watch::channel(RustStatus::Ready);
     let mut gateway = Gateway::start_rust_only(
         listener,
-        ServedUi::Legacy(root.to_path_buf()),
+        ServedUi::Replacement(Arc::new(std::collections::BTreeMap::from([(
+            "index.html".to_owned(),
+            Arc::from(&b"<!doctype html>"[..]),
+        )]))),
         |_| product,
         receiver,
         Arc::new(NoHosts),
@@ -311,7 +314,10 @@ async fn started_rust_only(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut gateway = Gateway::start_rust_only(
         listener,
-        ServedUi::Legacy(root.to_path_buf()),
+        ServedUi::Replacement(Arc::new(std::collections::BTreeMap::from([(
+            "index.html".to_owned(),
+            Arc::from(&b"<!doctype html>"[..]),
+        )]))),
         |_| stub(),
         status,
         Arc::new(NoHosts),

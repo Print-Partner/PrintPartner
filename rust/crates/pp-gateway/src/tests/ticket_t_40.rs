@@ -89,7 +89,6 @@ struct Fixture {
 impl Fixture {
     async fn start(network: bool, cap: usize) -> Self {
         let ui = tempfile::tempdir().unwrap();
-        std::fs::write(ui.path().join("index.html"), "<!doctype html>").unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let product = axum::Router::new()
             .route("/ws/live", get(live))
@@ -104,8 +103,10 @@ impl Fixture {
                 network,
                 sign_out: SignOut::KeepsServing,
             },
-            // $TMPDIR may be a symlink; the legacy root must be canonical.
-            ServedUi::Legacy(ui.path().canonicalize().unwrap()),
+            ServedUi::Replacement(Arc::new(std::collections::BTreeMap::from([(
+                "index.html".to_owned(),
+                Arc::from(&b"<!doctype html>"[..]),
+            )]))),
             move |_| product,
             receiver,
             Arc::new(NoHosts),

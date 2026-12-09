@@ -430,7 +430,6 @@ struct GatewayHarness {
     desktop_cookie: String,
     owner: Arc<Mutex<WriterOwner>>,
     gateway: Gateway,
-    _assets: tempfile::TempDir,
 }
 
 impl Deref for GatewayHarness {
@@ -442,12 +441,6 @@ impl Deref for GatewayHarness {
 
 impl GatewayHarness {
     async fn start(data: &Path, sign_out: SignOut) -> Self {
-        let assets = pp_testkit::private_temp_dir(None).unwrap();
-        std::fs::write(
-            assets.path().join("index.html"),
-            "<!doctype html><html><body>Print Partner</body></html>",
-        )
-        .unwrap();
         let owner = Arc::new(Mutex::new(
             WriterOwner::open_with_job_feature_admission(data, Limits::default())
                 .unwrap()
@@ -464,7 +457,10 @@ impl GatewayHarness {
         .unwrap()
         .unwrap();
         let (_tx, rx) = tokio::sync::watch::channel(RustStatus::Ready);
-        let ui = ServedUi::Legacy(assets.path().to_path_buf());
+        let ui = ServedUi::Replacement(std::sync::Arc::new(std::collections::BTreeMap::from([(
+            "index.html".to_owned(),
+            std::sync::Arc::from(&b"<!doctype html><html><body>Print Partner</body></html>"[..]),
+        )])));
         let mut gw = Gateway::start_rust_only(
             listener,
             ui,
@@ -489,7 +485,6 @@ impl GatewayHarness {
             desktop_cookie,
             owner,
             gateway: gw,
-            _assets: assets,
         }
     }
 

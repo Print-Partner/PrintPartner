@@ -171,7 +171,10 @@ mod tests {
                 network: listen.is_some(),
                 sign_out: pp_gateway::SignOut::EndsRuntime,
             },
-            ServedUi::Legacy(root.path().to_path_buf()),
+            ServedUi::Replacement(std::sync::Arc::new(std::collections::BTreeMap::from([(
+                "index.html".to_owned(),
+                std::sync::Arc::from(&b"<!doctype html>"[..]),
+            )]))),
             move |_| for_listener(routes, listen),
             status,
             hosts,
@@ -819,7 +822,10 @@ mod ticket_t_39_tests {
         let (_, status) = tokio::sync::watch::channel(RustStatus::Ready);
         let gateway = Gateway::start_rust_only(
             listener,
-            ServedUi::Legacy(root.path().to_path_buf()),
+            ServedUi::Replacement(std::sync::Arc::new(std::collections::BTreeMap::from([(
+                "index.html".to_owned(),
+                std::sync::Arc::from(&b"<!doctype html>"[..]),
+            )]))),
             move |watchers| super::for_listener(routes.merge(status_routes.mount(watchers)), None),
             status,
             hosts,

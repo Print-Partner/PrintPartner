@@ -54,13 +54,6 @@ impl LanAuthReady for Scripted {
 /// a legacy UI with one page and one asset.
 async fn gateway() -> (Gateway, tempfile::TempDir) {
     let ui = tempfile::tempdir().unwrap();
-    std::fs::write(
-        ui.path().join("index.html"),
-        "<!doctype html><title>UI</title>",
-    )
-    .unwrap();
-    std::fs::create_dir(ui.path().join("assets")).unwrap();
-    std::fs::write(ui.path().join("assets/app.js"), "console.log(1)").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (_status, receiver) = tokio::sync::watch::channel(RustStatus::Ready);
     let answer = |name: &'static str| {
@@ -68,7 +61,16 @@ async fn gateway() -> (Gateway, tempfile::TempDir) {
     };
     let gateway = Gateway::start_rust_only(
         listener,
-        ServedUi::Legacy(ui.path().canonicalize().unwrap()),
+        ServedUi::Replacement(Arc::new(std::collections::BTreeMap::from([
+            (
+                "index.html".to_owned(),
+                Arc::from(&b"<!doctype html><title>UI</title>"[..]),
+            ),
+            (
+                "assets/app.js".to_owned(),
+                Arc::from(&b"console.log(1)"[..]),
+            ),
+        ]))),
         move |_| {
             axum::Router::new()
                 .route("/api/v1/echo", answer("echo"))

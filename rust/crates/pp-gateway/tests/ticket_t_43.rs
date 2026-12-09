@@ -50,7 +50,10 @@ async fn gateway() -> (Gateway, tempfile::TempDir) {
     let (_status, receiver) = tokio::sync::watch::channel(RustStatus::Ready);
     let gateway = Gateway::start_rust_only(
         listener,
-        ServedUi::Legacy(ui.path().canonicalize().unwrap()),
+        ServedUi::Replacement(Arc::new(std::collections::BTreeMap::from([(
+            "index.html".to_owned(),
+            Arc::from(&b"<!doctype html>"[..]),
+        )]))),
         |_| {
             axum::Router::new().route(
                 "/health",

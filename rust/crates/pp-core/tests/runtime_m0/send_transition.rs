@@ -142,8 +142,7 @@ fn item_id(item: &Value) -> &str {
 }
 
 async fn queue_runtime(data: &Path, server: bool) -> (CoreRuntime, String) {
-    let mut input = launch(data.to_owned());
-    input.bundle.node = data.join("no-node-executable");
+    let input = launch(data.to_owned());
     let startup = if server {
         CoreRuntime::start_for_server(input, None).await
     } else {

@@ -235,8 +235,7 @@ struct Launcher {
 
 impl Launcher {
     async fn open(data: &Path, auth: &str) -> (CoreRuntime, Self) {
-        let mut input = super::release::launch(data.to_path_buf());
-        input.bundle.node = data.join("missing-node-for-supplied-import-proof");
+        let input = super::release::launch(data.to_path_buf());
         let mut runtime = CoreRuntime::start_for_launcher(input)
             .await
             .expect("Rust-only launcher startup");

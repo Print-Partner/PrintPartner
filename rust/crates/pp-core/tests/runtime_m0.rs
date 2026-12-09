@@ -196,11 +196,10 @@ fn identity_manifest_selects_staged_paths_and_current_version() {
     std::fs::create_dir_all(&root).unwrap();
     let root = root.canonicalize().unwrap();
     let manifest = root.join("bundle-manifest.json");
-    for (identity, node, web) in [
-        ("release.json", "bin/node", "web"),
+    for (identity, web) in [
+        ("release.json", "web"),
         (
             "Resources/desktop-runtime/release.json",
-            "MacOS/printpartner-node",
             "Resources/desktop-runtime/web",
         ),
     ] {
@@ -214,7 +213,6 @@ fn identity_manifest_selects_staged_paths_and_current_version() {
         std::fs::write(
             &identity,
             serde_json::json!({
-                "node": node,
                 "web": web,
                 "runtime_version": "4.2.1-web",
                 "commit": "f00471f13d2f0e69631d3130e594b9244f93e01d"
@@ -223,13 +221,8 @@ fn identity_manifest_selects_staged_paths_and_current_version() {
         )
         .unwrap();
         let selected = launch_from_manifest(root.join("data"), &manifest);
-        assert_eq!(selected.bundle.node, root.join(node));
         assert_eq!(selected.bundle.web_root, root.join(web));
         assert_eq!(selected.assets, root.join(web).join("apps/web/dist"));
-        assert_eq!(
-            selected.bundle.entry,
-            root.join(web).join("apps/server/dist/current/desktop.js")
-        );
         assert_eq!(selected.bundle.runtime_version, "4.2.1-web");
         assert_eq!(
             selected.bundle.commit,

@@ -203,8 +203,7 @@ struct Launcher {
 
 impl Launcher {
     async fn open(data: &Path) -> (CoreRuntime, Self) {
-        let mut input = super::release::launch(data.to_owned());
-        input.bundle.node = data.join("no-node-executable");
+        let input = super::release::launch(data.to_owned());
         let mut runtime = CoreRuntime::start_for_launcher(input)
             .await
             .expect("Rust launcher did not start");

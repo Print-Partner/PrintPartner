@@ -54,7 +54,7 @@ class CiAffectedNextestFilterTests(unittest.TestCase):
             "LICENSE-SUMMARY.md",
             "ATTRIBUTION.md",
             "THIRD_PARTY_NOTICES.md",
-            "rust/tests/lifecycle_m0.py",
+            "rust/tests/enforced_launch.py",
             "rust/scripts/build-desktop-manifest.py",
             "rust/.config/nextest.toml",
             "web/apps/web/src/App.tsx",

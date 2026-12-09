@@ -191,8 +191,7 @@ struct Session {
 
 impl Session {
     async fn open(data: &Path, boot: u32) -> (CoreRuntime, Self) {
-        let mut input = launch(data.to_owned());
-        input.bundle.node = data.join("no-node-executable");
+        let input = launch(data.to_owned());
         let mut runtime = started(CoreRuntime::start_for_launcher(input).await, data);
         assert!(runtime.rust_only());
         let origin = runtime.origin().to_owned();

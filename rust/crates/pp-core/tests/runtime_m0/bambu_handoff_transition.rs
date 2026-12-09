@@ -185,8 +185,7 @@ struct Handoff {
 
 impl Handoff {
     async fn open(data: &Path, start: Start) -> (CoreRuntime, Self) {
-        let mut input = launch(data.to_owned());
-        input.bundle.node = data.join("not-installed-node");
+        let input = launch(data.to_owned());
         let startup = if matches!(start, Start::Server) {
             CoreRuntime::start_for_server(input, None).await
         } else {

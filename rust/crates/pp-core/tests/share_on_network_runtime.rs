@@ -57,8 +57,7 @@ enum Start {
 }
 
 async fn start(data: &Path, mode: Start) -> CoreRuntime {
-    let mut input = release::launch(data.to_owned());
-    input.bundle.node = data.join("not-a-node-executable");
+    let input = release::launch(data.to_owned());
     let runtime = match mode {
         Start::Desktop => CoreRuntime::start_for_launcher(input).await,
         Start::Server => CoreRuntime::start_for_server(input, None).await,

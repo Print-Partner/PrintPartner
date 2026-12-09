@@ -242,7 +242,6 @@ pub(super) fn launcher_input(data: std::path::PathBuf, absent: bool) -> pp_core:
             &web.join("dist").join("manifests"),
         );
         input.assets = web.join("apps/web/dist");
-        input.bundle.entry = web.join("apps/server/dist/current/desktop.js");
         input.bundle.web_root = web;
         // Keep the writer's data directory separate from the image's static files.
         input.data_dir = data.join("data");

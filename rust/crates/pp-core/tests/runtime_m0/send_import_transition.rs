@@ -239,8 +239,7 @@ struct Session {
 
 impl Session {
     async fn open(root: &Path, account: Account) -> (CoreRuntime, Self) {
-        let mut input = launch(root.to_owned());
-        input.bundle.node = root.join("node-is-not-installed");
+        let input = launch(root.to_owned());
         let mut runtime = started(CoreRuntime::start_for_launcher(input).await, root);
         assert!(
             runtime.rust_only(),

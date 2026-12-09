@@ -51,15 +51,14 @@ impl LanAuthReady for Scripted {
 }
 
 /// A gateway over a stand-in product that names the route that answered, and
-/// a legacy UI with one page and one asset.
-async fn gateway() -> (Gateway, tempfile::TempDir) {
-    let ui = tempfile::tempdir().unwrap();
+/// a replacement UI with one page and one asset.
+async fn gateway() -> Gateway {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (_status, receiver) = tokio::sync::watch::channel(RustStatus::Ready);
     let answer = |name: &'static str| {
         axum::routing::any(move || async move { axum::Json(serde_json::json!({"route": name})) })
     };
-    let gateway = Gateway::start_rust_only(
+    Gateway::start_rust_only(
         listener,
         ServedUi::Replacement(Arc::new(std::collections::BTreeMap::from([
             (
@@ -84,8 +83,7 @@ async fn gateway() -> (Gateway, tempfile::TempDir) {
         Arc::new(NoHosts),
         SignOut::EndsRuntime,
     )
-    .unwrap();
-    (gateway, ui)
+    .unwrap()
 }
 
 /// One request on a fresh connection to `address`, with `Host` set to it.
@@ -129,7 +127,7 @@ fn local(gateway: &Gateway) -> String {
 
 #[tokio::test]
 async fn ticket_t_39_enable_binds_only_when_the_gate_reports_a_way_in() {
-    let (gateway, _ui) = gateway().await;
+    let gateway = gateway().await;
     let lan = gateway.lan_control();
     let gate = Scripted::new(Ok(false));
     // No gate, a "no" and a failed check each refuse before any bind.
@@ -169,7 +167,7 @@ async fn ticket_t_39_enable_binds_only_when_the_gate_reports_a_way_in() {
 
 #[tokio::test]
 async fn ticket_t_39_lan_socket_grants_no_trust_without_credentials() {
-    let (mut gateway, _ui) = gateway().await;
+    let mut gateway = gateway().await;
     gateway.set_lan_auth_ready(Scripted::new(Ok(true)));
     let address = gateway
         .lan_control()

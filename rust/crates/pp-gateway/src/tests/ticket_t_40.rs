@@ -83,12 +83,10 @@ struct Fixture {
     /// The listener's own `ip:port`, a valid literal-IP Host.
     host: String,
     cookie: String,
-    _ui: tempfile::TempDir,
 }
 
 impl Fixture {
     async fn start(network: bool, cap: usize) -> Self {
-        let ui = tempfile::tempdir().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let product = axum::Router::new()
             .route("/ws/live", get(live))
@@ -120,7 +118,6 @@ impl Fixture {
             calls,
             host,
             cookie: String::new(),
-            _ui: ui,
         };
         let redeemed = fixture.respond("GET", &target, &[], "127.0.0.1").await;
         assert_eq!(redeemed.status(), StatusCode::SEE_OTHER);

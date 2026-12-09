@@ -78,6 +78,16 @@ impl Fixture {
         .await
     }
 
+    async fn encoded(&self, method: &str, path: &str, fields: &[&str]) -> Response<Body> {
+        let mut request = self.request(method, path);
+        for field in fields {
+            request
+                .headers_mut()
+                .append("accept-encoding", HeaderValue::from_str(field).unwrap());
+        }
+        handle(State(self.gateway.state.clone()), request).await
+    }
+
     async fn stop(self) {
         self.gateway.stop().await.unwrap();
     }
@@ -162,5 +172,65 @@ async fn ticket_t_11_asset_content_types_and_guards() {
             .status(),
         StatusCode::UNAUTHORIZED
     );
+    fixture.stop().await;
+}
+
+/// Assets exist only uncoded, so a client that rules out `identity` gets 406
+/// with an empty HEAD body; every other `accept-encoding` gets the bytes.
+#[tokio::test]
+async fn ticket_t_11_asset_refuses_identity_exclusion_with_406() {
+    let fixture = Fixture::start().await;
+    let refused: [&[&str]; 9] = [
+        &["identity;q=0"],
+        &["br, identity;q=0"],
+        &["IDENTITY;Q=0.000"],
+        &["*;q=0"],
+        &["gzip, *;q=0"],
+        &["gzip", "identity;q=0"],
+        &["identity", "identity;q=0"],
+        &["identity;q=2"],
+        &["identity;q=0.5;level=1"],
+    ];
+    for fields in refused {
+        for method in ["GET", "HEAD"] {
+            let response = fixture.encoded(method, "/assets/app.js", fields).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::NOT_ACCEPTABLE,
+                "{method} {fields:?}"
+            );
+            assert_eq!(response.headers()["vary"], "accept-encoding");
+            let length = response.headers()["content-length"].clone();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            if method == "HEAD" {
+                assert!(body.is_empty(), "{fields:?}");
+            } else {
+                assert_eq!(body, r#"{"detail":"No acceptable asset encoding"}"#);
+                assert_eq!(length, body.len().to_string());
+            }
+        }
+    }
+    let accepted: [&[&str]; 7] = [
+        &[],
+        &["gzip"],
+        &["br;q=1, gzip"],
+        &["*;q=0, identity"],
+        &["*;q=0", "identity;q=0.001"],
+        &["identity;q=0.5"],
+        &["*"],
+    ];
+    for fields in accepted {
+        let response = fixture.encoded("GET", "/assets/app.js", fields).await;
+        assert_eq!(response.status(), StatusCode::OK, "{fields:?}");
+        assert!(response.headers().get("content-encoding").is_none());
+        assert_eq!(
+            response.into_body().collect().await.unwrap().to_bytes(),
+            "asset"
+        );
+    }
+    // The document is templated per request and always sent uncoded.
+    let document = fixture.encoded("GET", "/builds", &["identity;q=0"]).await;
+    assert_eq!(document.status(), StatusCode::OK);
+    drop(document);
     fixture.stop().await;
 }

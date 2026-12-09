@@ -34,11 +34,11 @@ is not established.
   Existing web data volumes and the documented SQLite importer keep their
   own explicit paths.
 - `rust/scripts/stage-desktop.py` records the exact source commit, runtime
-  version, OS, architecture, and Node identity in `release.json`. These
+  version, OS, and architecture in `release.json`. These
   build identities are distinct from the stable application identifier.
   `ResourceLayout` reads them, and the measured manifest binds runtime bytes.
-  Linux stages use `bin/node` and `web`; macOS uses
-  `MacOS/printpartner-node` and `Resources/desktop-runtime/web`.
+  Linux stages use `web`; macOS uses `Resources/desktop-runtime/web`. The
+  stage ships no Node (GRE-1115).
 - `desktop-bundle.sh` consumes the measured stage and builds an unsigned
   `Print Partner.app`. `assemble-macos-resources.py` and
   `check-macos-bundle.py` require `CFBundleIdentifier=com.poitee.printpartner`

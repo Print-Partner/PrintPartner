@@ -25,6 +25,8 @@ function requiredPort(name: string): number {
 
 function childEnv(): Record<string, string> {
   const env: Record<string, string> = {
+    // The desktop runtime is Rust only; without this the app refuses to start.
+    PP_DESKTOP_REBUILD: "1",
     LIBGL_ALWAYS_SOFTWARE: "1",
     WEBKIT_DISABLE_DMABUF_RENDERER: "1",
   };

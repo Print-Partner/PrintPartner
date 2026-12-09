@@ -21,7 +21,7 @@ macOS ships first. Windows and Linux ship before 1.0. CI will build and test the
 
 An own install is the desktop app with its own data directory on that computer. It is not a [Connected app](#connected-app): it has no `connected-app.json`, so it remembers no other install's address, and it does not need a Docker install to be running. GRE-1678 covers macOS and Linux; GRE-1680 covers Windows.
 
-- **Runtime.** The app starts the Rust core in the same process (`CoreRuntime::start_for_launcher`). It needs a `desktop_rebuild` build and `PP_DESKTOP_REBUILD=1` in the environment; without either it shows "Print Partner could not start". No Node process runs. The bundle still ships Node and the compatibility server, because the stage measures them.
+- **Runtime.** The app starts the Rust core in the same process (`CoreRuntime::start_for_launcher`). It needs a `desktop_rebuild` build and `PP_DESKTOP_REBUILD=1` in the environment; without either it shows "Print Partner could not start". No Node process runs, and the bundle ships no Node.
 - **Screens.** `rust/scripts/stage-desktop.py` ships the replacement UI when `web/apps/ui/dist` is built (`npm --prefix web run build --workspace @print-partner/ui`), and the core serves it. Its output reports `"replacement_ui": true`. A stage built without it serves the old UI.
 - **Data.** `~/.print-partner` (`%USERPROFILE%\.print-partner` on Windows) holds the database, files, logs and the `.pp-rust-owned.json` marker. A new or empty directory starts a new library. The app refuses a Node-era directory that has no marker ([Storage](storage.md#ownership-marker-decision)).
 - **First run.** A new library shows "Set up Print Partner". Enter an email and a password, choose Create account, and Today opens. After Quit and a second launch the same library opens at Today, or at sign-in if the session ended.
@@ -32,7 +32,7 @@ Run it from a checkout, on macOS or Linux, with Node 24.21.0 and `npm --prefix w
 
 ```sh
 mkdir -p "$HOME/pp-own-install"
-PP_DEV_NODE="$(node -p process.execPath)" PP_DEV_DATA="$HOME/pp-own-install" bash rust/scripts/desktop-dev.sh
+PP_DEV_DATA="$HOME/pp-own-install" bash rust/scripts/desktop-dev.sh
 ```
 
 That is a debug build with its data in `PP_DEV_DATA`. Quit from the tray and run the command again to reopen the same library. For the packaged app, build the stage with the replacement UI, package with `--features desktop_rebuild` ([Linux package](#linux-package); `rust/scripts/desktop-bundle.sh` on macOS), and launch it with the switch set. The packaged app uses `~/.print-partner`:

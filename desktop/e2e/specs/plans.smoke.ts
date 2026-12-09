@@ -1,5 +1,5 @@
 import { browser, expect } from "@wdio/globals";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { PNG } from "pngjs";
 import {
@@ -31,6 +31,17 @@ async function waitForHeading(text: string): Promise<void> {
     timeout: 60000,
     timeoutMsg: `expected the native heading ${text}`,
   });
+}
+
+// A new Rust-owned library opens at the replacement UI's first-run form.
+// Create a disposable owner with a random password that is never written down.
+async function completeFirstRun(): Promise<void> {
+  await waitForHeading("Set up Print Partner");
+  const password = randomBytes(18).toString("base64url");
+  await browser.$('input[name="email"]').setValue("desktop-smoke@example.invalid");
+  await browser.$('input[name="password"]').setValue(password);
+  await browser.$('input[name="confirm"]').setValue(password);
+  await browser.$('button[type="submit"]').click();
 }
 
 function pngFacts(bytes: Buffer): {
@@ -74,26 +85,20 @@ describe("native desktop", () => {
     expect(readStartIdentity(1)).toBe(before);
   });
 
-  it("logs in through bootstrap and opens Builds then Plan", async () => {
+  it("creates the owner, then opens Today, Settings and Builds", async () => {
+    await completeFirstRun();
+    await waitForHeading("Today");
+    const today = new URL(await browser.getUrl());
+    expect(today.pathname).toBe("/today");
+    expect(today.search).not.toContain("token=");
+
+    await browser.$('nav[aria-label="Main"] a[href="/settings"]').click();
+    await waitForHeading("Settings");
+
+    await browser.$('nav[aria-label="Main"] a[href="/builds"]').click();
     await waitForHeading("Builds");
     const builds = new URL(await browser.getUrl());
     expect(builds.pathname).toBe("/builds");
-    expect(builds.search).not.toContain("token=");
-
-    await browser.$('nav[aria-label="Support"] a[aria-label="Settings"]').click();
-    await waitForHeading("Settings");
-
-    await browser.$('nav[aria-label="Utility"] a[aria-label="Builds"]').click();
-    await waitForHeading("Builds");
-    expect(new URL(await browser.getUrl()).pathname).toBe("/builds");
-
-    await browser.$('nav[aria-label="Build Workflow"] a[aria-label^="Plan"]').click();
-    await waitForHeading("Plan");
-    const plan = new URL(await browser.getUrl());
-    expect(plan.pathname).toBe("/plan");
-    const body = await browser.$("body").getText();
-    expect(body).toContain("No Build selected");
-    expect(body).toContain("Choose a Build to edit its Plan.");
 
     const launcher = launcherPid();
     expect(launcher).not.toBeNull();
@@ -112,7 +117,7 @@ describe("native desktop", () => {
     expect(nodeDescendants).toEqual([]);
 
     mkdirSync(outputDir(), { recursive: true });
-    const screenshotPath = `${outputDir()}/plan.png`;
+    const screenshotPath = `${outputDir()}/builds.png`;
     await browser.saveScreenshot(screenshotPath);
     const bytes = readFileSync(screenshotPath);
     const pixels = pngFacts(bytes);
@@ -120,9 +125,9 @@ describe("native desktop", () => {
     expect(pixels.height).toBeGreaterThan(100);
     expect(pixels.distinctColors).toBeGreaterThan(8);
     const receipt = {
-      pathname: plan.pathname,
-      heading: "Plan",
-      buildsPath: "/builds",
+      pathname: builds.pathname,
+      heading: "Builds",
+      todayPath: today.pathname,
       windowHandle: await browser.getWindowHandle(),
       launcherPid: launcher,
       launcherStartIdentity: readStartIdentity(launcher),
@@ -132,7 +137,7 @@ describe("native desktop", () => {
       screenshotSha256: sha256(bytes),
       pixels,
     };
-    writeFileSync(`${outputDir()}/plan-receipt.json`, `${JSON.stringify(receipt, null, 2)}\n`);
+    writeFileSync(`${outputDir()}/builds-receipt.json`, `${JSON.stringify(receipt, null, 2)}\n`);
   });
 
 });

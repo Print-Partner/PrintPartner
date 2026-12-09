@@ -3,10 +3,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { sourceRelativePath, SOURCE_SNAPSHOT_MANIFEST_FILE as manifest }
-  from '../../../web/apps/server/dist/current/services/local-source-snapshot.js';
+
+// The pre-cutover Node build (GRE-1115); see .github/workflows/desktop-runtime.yml.
+const snapshot = process.env.PP_NODE_ORACLE_SNAPSHOT;
+assert.ok(snapshot, 'set PP_NODE_ORACLE_SNAPSHOT to the pinned local-source-snapshot.js');
+const { sourceRelativePath, SOURCE_SNAPSHOT_MANIFEST_FILE: manifest } =
+  await import(pathToFileURL(snapshot).href);
 import { replayCorpus } from './source-path-replay.mjs';
 
 const corpusOf = (...cases) => ({
@@ -118,7 +122,7 @@ test('the CLI exits 1 when Rust and Node Unicode versions differ', () => {
     }));
     const result = spawnSync(process.execPath, [
       fileURLToPath(new URL('./source-path-replay.mjs', import.meta.url)),
-      fileURLToPath(new URL('../../../web/apps/server/dist/current/services/local-source-snapshot.js', import.meta.url)),
+      snapshot,
       corpusPath, reportPath,
     ], { encoding: 'utf8' });
     assert.equal(result.status, 1, result.stderr);
@@ -148,7 +152,7 @@ test('producer-to-replay preserves evidence for a Rust verdict/reference disagre
     writeFileSync(corpusPath, produced.stdout);
     const result = spawnSync(process.execPath, [
       fileURLToPath(new URL('./source-path-replay.mjs', import.meta.url)),
-      fileURLToPath(new URL('../../../web/apps/server/dist/current/services/local-source-snapshot.js', import.meta.url)),
+      snapshot,
       corpusPath, reportPath,
     ], { encoding: 'utf8' });
     assert.equal(result.status, 1, result.stderr);

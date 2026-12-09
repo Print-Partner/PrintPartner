@@ -210,26 +210,6 @@ describe("multipart upload boundaries", () => {
     },
   );
 
-  it("rejects an oversized Bambu Connect handoff", async () => {
-    const upload = multipartUpload({
-      field: "file",
-      filename: "plate.gcode",
-      content: FILE_BYTES_OVER_TEST_LIMIT,
-    });
-
-    const response = await app.inject({
-      method: "POST",
-      url: "/bambu-connect/handoff",
-      ...upload,
-    });
-
-    expect(response.statusCode).toBe(413);
-    expect(responseDetail(response.json())).toContain("64 MiB");
-    expect(directoryEntries(join(dataDir, "exports", "tenant-default", "bambu-connect"))).toEqual(
-      [],
-    );
-  });
-
   it.each(["/backups/validate", "/backups/restore"])(
     "rejects an oversized backup upload at %s",
     async (url) => {

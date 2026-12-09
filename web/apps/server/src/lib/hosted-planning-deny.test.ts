@@ -32,9 +32,6 @@ describe("hostedDeniedRouteDetail", () => {
     expect(hostedDeniedRouteDetail("GET", "/printers/p1/cameras/view")).toBe(
       HOSTED_LAN_DISABLED_DETAIL,
     );
-    expect(hostedDeniedRouteDetail("POST", "/bambu-connect/handoff")).toBe(
-      HOSTED_LAN_DISABLED_DETAIL,
-    );
     expect(hostedDeniedRouteDetail("POST", "/printer-checkoff/reconcile")).toBe(
       HOSTED_LAN_DISABLED_DETAIL,
     );

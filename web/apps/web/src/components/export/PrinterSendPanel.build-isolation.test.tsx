@@ -6,12 +6,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import type { JobSnapshot } from "@print-partner/contracts";
 import type { PrinterMachine } from "../../api/endpoints/printers";
-import { startBambuConnectHandoff } from "../../api/endpoints/productionSend";
 import { parseSlicedObjectsFile, type ParseSlicedObjectsResult } from "../../lib/parseSlicedObjects";
 import PrinterSendPanel from "./PrinterSendPanel";
 
 const state = vi.hoisted(() => ({
-  hostType: "moonraker" as "moonraker" | "bambu",
   runJob: vi.fn<(start: () => Promise<string>, onDone?: (snapshot: JobSnapshot) => void) => Promise<void>>(),
 }));
 
@@ -27,7 +25,7 @@ vi.mock("../../hooks/useJobRunner", () => ({
 vi.mock("../../queries/printerFleet", () => ({
   usePrintersQuery: () => ({ data: [printer], isPending: false }),
   useIntegrationsQuery: () => ({
-    data: [{ id: "host-1", name: "Host", type: state.hostType, config: {} }], isPending: false,
+    data: [{ id: "host-1", name: "Host", type: "moonraker", config: {} }], isPending: false,
   }),
 }));
 vi.mock("../../queries/printerStatuses", () => ({
@@ -35,8 +33,6 @@ vi.mock("../../queries/printerStatuses", () => ({
 }));
 vi.mock("../../api/endpoints/productionSend", () => ({
   startPrinterUpload: vi.fn(),
-  startBambuConnectHandoff: vi.fn(),
-  bambuConnectDownloadUrl: vi.fn(),
 }));
 vi.mock("../../lib/parseSlicedObjects", () => ({ parseSlicedObjectsFile: vi.fn() }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }));
@@ -62,24 +58,19 @@ function panel(profileId: number, onFailure = vi.fn()) {
 }
 
 beforeEach(() => {
-  state.hostType = "moonraker";
   state.runJob.mockReset().mockResolvedValue(undefined);
   vi.mocked(parseSlicedObjectsFile).mockReset().mockResolvedValue(parsed);
-  vi.mocked(startBambuConnectHandoff).mockReset();
   vi.mocked(toast.message).mockClear();
   sessionStorage.clear();
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-it.each(["moonraker", "bambu"] as const)("does not dispatch a %s file when its parse finishes after switching Builds", async (hostType) => {
-  state.hostType = hostType;
+it("does not dispatch a file when its parse finishes after switching Builds", async () => {
   const previous = deferred<ParseSlicedObjectsResult>();
   vi.mocked(parseSlicedObjectsFile).mockReturnValueOnce(previous.promise);
   const view = render(panel(1));
-  if (hostType === "moonraker") fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  const fileInput = view.container.querySelector<HTMLInputElement>(
-    hostType === "moonraker" ? 'input[accept^=".gcode"]' : 'input[accept^=".3mf"]',
-  );
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  const fileInput = view.container.querySelector<HTMLInputElement>('input[accept^=".gcode"]');
   if (!fileInput) throw new Error("Print file input was not rendered");
   fireEvent.change(fileInput, { target: { files: [new File(["G28"], "build-one.gcode")] } });
   expect(parseSlicedObjectsFile).toHaveBeenCalledTimes(1);
@@ -88,7 +79,6 @@ it.each(["moonraker", "bambu"] as const)("does not dispatch a %s file when its p
   await act(async () => previous.resolve(parsed));
 
   expect(state.runJob).not.toHaveBeenCalled();
-  expect(startBambuConnectHandoff).not.toHaveBeenCalled();
   expect(screen.queryByText("build-one.gcode")).toBeNull();
 });
 
@@ -133,29 +123,3 @@ it("keeps the current Build's upload failure recoverable", async () => {
   expect(screen.queryByText("build-one.gcode")).toBeNull();
   expect(screen.getByText("No file chosen")).toBeTruthy();
 });
-
-it("ignores a late Bambu handoff response after switching Builds", async () => {
-  state.hostType = "bambu";
-  const previous = deferred<Awaited<ReturnType<typeof startBambuConnectHandoff>>>();
-  vi.mocked(startBambuConnectHandoff).mockReturnValueOnce(previous.promise);
-  const open = vi.spyOn(window, "open").mockReturnValue(null);
-  const view = render(panel(1));
-  const fileInput = view.container.querySelector<HTMLInputElement>('input[accept^=".3mf"]');
-  if (!fileInput) throw new Error("Bambu file input was not rendered");
-  fireEvent.change(fileInput, { target: { files: [new File(["G28"], "build-one.gcode")] } });
-  await waitFor(() => expect(startBambuConnectHandoff).toHaveBeenCalledTimes(1));
-  expect(startBambuConnectHandoff).toHaveBeenCalledWith(expect.objectContaining({ profile_id: 1 }));
-
-  view.rerender(panel(2));
-  await act(async () => previous.resolve({ handoff_id: "handoff-1", filename: "build-one.gcode",
-    absolute_path: "/staged/build-one.gcode", connect_url: "bambu-connect://handoff-1",
-    launched: false, in_container: true, download_path: "/download/handoff-1",
-    message: "Previous Build handoff complete" }));
-
-  expect(toast.message).not.toHaveBeenCalled();
-  expect(open).not.toHaveBeenCalled();
-});
-
-vi.mock("../../hooks/useBambuWorkflowAccess", () => ({
-  useBambuWorkflowAccess: () => ({ canHandoff: true, canPollStatus: true, beginHandoff: () => ({ isCurrent: () => true }) }),
-}));

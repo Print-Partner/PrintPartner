@@ -58,7 +58,12 @@ leaves the existing bytes intact. Headless Rust does not mount that POST.
 Neither Rust runtime serves the legacy stage and download routes at
 `/bambu-connect/handoff` and `/bambu-connect/handoff/{id}/file`, including
 their `/api/v1` aliases. The proof opens neither Connect nor a printer and
-finds no job or published export. Legacy production ownership stays on Node.
+finds no job or published export.
+
+The Node server no longer serves `/bambu-connect/handoff` (GRE-1966). That
+route could launch Bambu Connect on its own and attach a Checkoff link to the
+handoff. The old UI no longer shows its Bambu Connect card. Rust desktop's
+Production tab is the only Bambu Connect handoff.
 
 ## Create and link a Printer
 

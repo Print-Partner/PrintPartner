@@ -58,7 +58,6 @@ const RULES: readonly DenyRule[] = [
     pattern: /^\/slicer-instances\/[^/]+\/docker-(?:status|logs)$/,
     detail: HOSTED_FEATURE_DISABLED_DETAIL,
   },
-  { method: "POST", pattern: /^\/bambu-connect\/handoff$/, detail: HOSTED_LAN_DISABLED_DETAIL },
   { method: "POST", pattern: /^\/webhooks$/, detail: HOSTED_FEATURE_DISABLED_DETAIL },
   {
     method: "POST",

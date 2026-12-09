@@ -3,7 +3,6 @@ import type { IntegrationType } from "@print-partner/contracts";
 import type { IntegrationSummary } from "../api/endpoints/integrations";
 import type { PrinterMachine } from "../api/endpoints/printers";
 import {
-  isAllowedBambuConnectFile,
   isAllowedGcode,
   partitionPrinterSendFleet,
   printerSendStatusLabel,
@@ -46,9 +45,6 @@ describe("printer send model", () => {
     expect(isAllowedGcode("plate.gcode")).toBe(true);
     expect(isAllowedGcode("plate.bgcode")).toBe(true);
     expect(isAllowedGcode("plate.3mf")).toBe(false);
-    expect(isAllowedBambuConnectFile("plate.gcode.3mf")).toBe(true);
-    expect(isAllowedBambuConnectFile("plate.3mf")).toBe(true);
-    expect(isAllowedBambuConnectFile("plate.stl")).toBe(false);
   });
 
   it("partitions linked printers by send capability", () => {
@@ -67,8 +63,7 @@ describe("printer send model", () => {
     );
 
     expect(result.sendPrinters.map((row) => row.id)).toEqual(["klipper"]);
-    expect(result.bambuPrinters.map((row) => row.id)).toEqual(["bambu"]);
-    expect(result.hostTypeByPrinterId).toEqual({ klipper: "moonraker", bambu: "bambu" });
+    expect(result.hostTypeByPrinterId).toEqual({ klipper: "moonraker" });
   });
 
   it("formats status labels and variants", () => {

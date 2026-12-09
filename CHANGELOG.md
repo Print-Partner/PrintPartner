@@ -54,6 +54,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `S3_FORCE_PATH_STYLE` are no longer read. Blobs were always written to local
   disk, so `GET /health` no longer reports `deployment.artifact_store`. The
   development `docker-compose.saas.yml` stack drops its RustFS service.
+- **Node Bambu Connect handoff** - the Node server no longer serves
+  `/bambu-connect/handoff` or its file download, and the old UI drops its
+  Bambu Connect card. Stage the file from a Build's Production tab in the Rust
+  desktop app, then press Send in Bambu Connect.
 
 ## [3.3.0] - 2026-09-01
 

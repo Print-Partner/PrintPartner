@@ -178,7 +178,7 @@ vi.mock("../components/export/useProductionCheckoffLinks", () => ({
   useProductionCheckoffLinks: () => ({ data: state.checkoffLinks, refetch: vi.fn() }),
 }));
 vi.mock("../components/export/useProductionSendFleet", () => ({
-  useProductionSendFleet: () => ({ data: { sendCount: 1, bambuCount: 0 } }),
+  useProductionSendFleet: () => ({ data: { sendCount: 1 } }),
 }));
 vi.mock("../hooks/useProductionSelection", () => ({
   useProductionSelection: (units: readonly { token: RequiredUnitToken }[]) => ({

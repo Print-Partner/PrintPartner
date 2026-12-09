@@ -217,14 +217,6 @@
       "count": 1
     }
   },
-  "apps/server/src/routes/bambu-connect.ts": {
-    "@typescript-eslint/naming-convention": {
-      "count": 4
-    },
-    "complexity": {
-      "count": 2
-    }
-  },
   "apps/server/src/routes/jobs.ts": {
     "@typescript-eslint/naming-convention": {
       "count": 12
@@ -670,7 +662,7 @@
   },
   "apps/web/src/components/export/PrinterSendPanel.tsx": {
     "complexity": {
-      "count": 2
+      "count": 1
     }
   },
   "apps/web/src/components/export/accepted-plates/AcceptedPlateAssignmentForm.tsx": {
@@ -739,11 +731,6 @@
     },
     "max-depth": {
       "count": 3
-    }
-  },
-  "apps/web/src/hooks/useBambuWorkflowAccess.ts": {
-    "complexity": {
-      "count": 1
     }
   },
   "apps/web/src/hooks/useProfileUrlSync.ts": {

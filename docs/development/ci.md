@@ -220,8 +220,8 @@ It runs on every ready PR and main push. It enforces two rules from `ruff.toml`:
 - C901 rejects functions with cyclomatic complexity above 20, the same limit
   ESLint applies to TypeScript.
 
-Five existing functions in `scripts/agent-guard.py` and
-`rust/scripts/check-macos-bundle.py` are over the limit. Each carries a `# noqa: C901` on its `def` line, which
+Three existing functions in `scripts/agent-guard.py` are over the limit. Each
+carries a `# noqa: C901` on its `def` line, which
 exempts only that function. Split a function to remove its exemption; do not
 add new ones. `scripts/test_ruff_lint.py` proves an unused import, a complexity
 of 21 and a second function next to an exempt one all fail.

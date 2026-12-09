@@ -2,7 +2,7 @@
 
 The **Desktop packaged smoke** workflow (`.github/workflows/desktop-packaged-smoke.yml`) launches the installed desktop app, not a test build, on a database from an older schema. It checks what a user sees after an upgrade: the app starts, a window opens, and the Builds they had are still there. It is not a required check yet.
 
-The macOS bundle job's `installed_bundle_start_health_shutdown` test checks backend health only. The embedded-driver smoke (`desktop-e2e.yml`) drives a debug build with the WebDriver plugin compiled in, on an empty data directory. This smoke covers the gap between them.
+The macOS bundle job's `installed_bundle_start_health_shutdown` test checks backend health only. The embedded-driver smoke (`desktop-e2e.yml`) drives a debug `desktop_rebuild` build with the WebDriver plugin compiled in, with `PP_DESKTOP_REBUILD=1`, on an empty data directory: it creates the owner in the replacement UI, opens Today, Settings and Builds, and checks that no Node process runs under the app. This smoke covers the gap between them.
 
 ## What a run does
 

@@ -42,23 +42,13 @@ jobs:
         with:
           workspaces: rust -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install the staged Node 24.21.0 runtime
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/node24"
-          curl -fsSL -o "$RUNNER_TEMP/node24.tar.xz" \
-            https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-x64.tar.xz
-          tar -xJf "$RUNNER_TEMP/node24.tar.xz" -C "$RUNNER_TEMP/node24" --strip-components=1
-          node24="$RUNNER_TEMP/node24/bin/node"
-          file "$node24" | grep -q 'ELF 64-bit'
-          identity="$("$node24" -p 'process.version+" "+process.versions.modules+" "+process.execPath')"
-          test "$identity" = "v24.21.0 137 $node24"
-          echo "NODE24=$node24" >> "$GITHUB_ENV"
       - name: Build and stage the desktop assets
         run: |
           set -euo pipefail
           npm --prefix web ci
           npm --prefix web run build
+          # The Rust runtime serves the replacement UI, which the smoke drives.
+          npm --prefix web run build --workspace @print-partner/ui
           python3 rust/scripts/stage-desktop.py --web web \
             --output "$RUNNER_TEMP/desktop-stage" --commit "$GITHUB_SHA"
       - name: Build the automation app and the release app
@@ -66,8 +56,10 @@ jobs:
           PP_DESKTOP_RELEASE_MANIFEST: ${{ runner.temp }}/desktop-stage/bundle-manifest.json
         run: |
           set -euo pipefail
-          cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop --features desktop-e2e
-          cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop --release
+          # The desktop runtime is Rust only: pp-desktop needs desktop_rebuild, and
+          # wdio.conf.ts launches it with PP_DESKTOP_REBUILD=1.
+          cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop --features desktop-e2e,desktop_rebuild
+          cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop --release --features desktop_rebuild
       - name: Prove the release binary excludes the embedded driver
         run: |
           set -euo pipefail

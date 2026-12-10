@@ -97,8 +97,7 @@ pub(super) fn install_crippled_tls() {
     let _ = p.install_default();
 }
 
-/// The provider and mail suites run on the pooled client by default and on
-/// the rebuild client with `desktop_rebuild`, so each CI configuration covers one.
+/// The provider and mail suites run on the rebuild auth client.
 #[cfg(test)]
 fn test_backend(
     owner: &pp_storage::WriterOwner,

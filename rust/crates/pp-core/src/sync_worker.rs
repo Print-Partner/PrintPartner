@@ -1158,8 +1158,7 @@ mod tests {
             .unwrap()
             .app_settings_with_policy(policy())
             .unwrap();
-        let admin =
-            pp_api::admin::AdminHttpConfig::from_startup(&origin, "default", Some("true")).unwrap();
+        let admin = pp_api::admin::AdminHttpConfig::new(&origin, "default").unwrap();
         let router = admit_catalog_routes(
             CatalogHttpConfig::from_startup(&origin, "default", policy(), Some("true")).unwrap(),
             Arc::clone(&owner),

@@ -86,7 +86,7 @@ impl Handoff for Adapter {
     }
 }
 
-fn mount(root: &Path, flag: &str, base: &Path, log: &Path) -> (WriterOwner, Router) {
+fn mount(root: &Path, base: &Path, log: &Path) -> (WriterOwner, Router) {
     let apps = base.join("Applications");
     let contents = apps.join("OrcaSlicer.app/Contents");
     fs::create_dir_all(contents.join("MacOS")).expect("mkdir");
@@ -122,7 +122,7 @@ fn mount(root: &Path, flag: &str, base: &Path, log: &Path) -> (WriterOwner, Rout
     let owner = WriterOwner::open(root, Limits::default())
         .expect("writer")
         .0;
-    let cfg = AcceptedHttpConfig::from_startup(loopback::ORIGIN, "default", Some(flag)).expect("c");
+    let cfg = AcceptedHttpConfig::new(loopback::ORIGIN, "default").expect("c");
     let pol = auth::AuthPolicy {
         registration: auth::RegistrationPolicy::Open,
         session_tenant: auth::SessionTenantPolicy::AccountTenant,
@@ -148,7 +148,7 @@ async fn setup() -> Env {
     let (stmp, dir) = (tempfile::tempdir().expect("tmp"), data_dir());
     let log = stmp.path().join("dispatches.log");
     let init = initialize_fixture(dir.path()).to_string();
-    let (owner, router) = mount(dir.path(), "1", stmp.path(), &log);
+    let (owner, router) = mount(dir.path(), stmp.path(), &log);
     let init_p = "/api/v2/plans/1/plates/initialize";
     let (st, ready) = loopback::send(&router, "POST", init_p, Some(&init), Some(COOKIE)).await;
     assert_eq!(st, StatusCode::OK);
@@ -234,7 +234,7 @@ async fn ticket_t_45_handoff_http_picker_discovery_and_verified_delivery_survive
 
     drop((sql, router));
     owner.shutdown().expect("shutdown");
-    let (owner2, router2) = mount(dir.path(), "1", stmp.path(), &log);
+    let (owner2, router2) = mount(dir.path(), stmp.path(), &log);
     let (st, replay) = post_h(&router2, 2, 1, "orca").await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(replay["already_delivered"], true);
@@ -248,7 +248,7 @@ async fn ticket_t_45_handoff_http_picker_discovery_and_verified_delivery_survive
 
 #[tokio::test]
 async fn ticket_t_45_handoff_http_refuses_legacy_aliases_auth_boundaries_and_dual_write() {
-    let (stmp, dir, owner, router, log) = setup().await;
+    let (_stmp, _dir, owner, router, _log) = setup().await;
     let adm = NetworkAdmission {
         origin: loopback::ORIGIN.into(),
         host: "127.0.0.1:4100".into(),
@@ -299,16 +299,10 @@ async fn ticket_t_45_handoff_http_refuses_legacy_aliases_auth_boundaries_and_dua
         assert_eq!(s, StatusCode::NOT_FOUND);
     }
 
-    let cfg1 = AcceptedHttpConfig::from_startup(loopback::ORIGIN, "default", Some("1")).expect("c");
+    let cfg1 = AcceptedHttpConfig::new(loopback::ORIGIN, "default").expect("c");
     let no_sl = exports_router(cfg1, owner.accepted_reads().expect("reads"));
     assert_eq!(post_h(&no_sl, 2, 1, "orca").await.0, StatusCode::NOT_FOUND);
     owner.shutdown().expect("shutdown");
-
-    let (owner_off, router_off) = mount(dir.path(), "0", stmp.path(), &log);
-    let off_st = post_h(&router_off, 2, 1, "orca").await.0;
-    assert_eq!(off_st, StatusCode::NOT_FOUND);
-    assert!(dispatches(&log).is_empty());
-    owner_off.shutdown().expect("shutdown off");
 }
 
 #[cfg(unix)]

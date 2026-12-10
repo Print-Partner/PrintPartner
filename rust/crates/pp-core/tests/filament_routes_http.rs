@@ -31,17 +31,16 @@ fn seeded_directory() -> tempfile::TempDir {
     .unwrap();
     directory
 }
-async fn start(directory: &std::path::Path, flag: Option<&str>) -> (WriterOwner, Served, String) {
-    start_with_reader(directory, flag, Arc::new(NoNetwork)).await
+async fn start(directory: &std::path::Path) -> (WriterOwner, Served, String) {
+    start_with_reader(directory, Arc::new(NoNetwork)).await
 }
 async fn start_with_reader(
     directory: &std::path::Path,
-    flag: Option<&str>,
     reader: Arc<dyn CatalogReader>,
 ) -> (WriterOwner, Served, String) {
     let owner = WriterOwner::open(directory, Limits::default()).unwrap().0;
     let server = Served::start(|origin| {
-        let config = AdminHttpConfig::from_startup(origin, "default", flag).unwrap();
+        let config = AdminHttpConfig::new(origin, "default").unwrap();
         admin_router(
             config.clone(),
             owner.accepted_reads().unwrap(),
@@ -66,7 +65,7 @@ async fn filament_journey_aliases_validation_admission_and_restart() {
     let corrupt = b"not json\xff";
     let path = directory.path().join("custom_filaments.json");
     std::fs::write(&path, corrupt).unwrap();
-    let (owner, serving, origin) = start(directory.path(), Some("1")).await;
+    let (owner, serving, origin) = start(directory.path()).await;
     let empty: Value = client
         .get(format!("{origin}/filaments/custom"))
         .header("cookie", "pp_session=read-fixture-secret")
@@ -135,7 +134,7 @@ async fn filament_journey_aliases_validation_admission_and_restart() {
     assert_eq!(saved, std::fs::read(&path).unwrap());
     serving.stop().await.unwrap();
     owner.shutdown().unwrap();
-    let (owner, serving, origin) = start(directory.path(), Some("1")).await;
+    let (owner, serving, origin) = start(directory.path()).await;
     let body: Value = client
         .get(format!("{origin}/filaments/custom"))
         .header("cookie", "pp_session=read-fixture-secret")
@@ -146,18 +145,6 @@ async fn filament_journey_aliases_validation_admission_and_restart() {
         .await
         .unwrap();
     assert_eq!(body, json!({"filaments":[kept]}));
-    serving.stop().await.unwrap();
-    owner.shutdown().unwrap();
-    let (owner, serving, origin) = start(directory.path(), None).await;
-    assert_eq!(
-        client
-            .get(format!("{origin}/filaments/catalog"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        404
-    );
     serving.stop().await.unwrap();
     owner.shutdown().unwrap();
 }
@@ -179,7 +166,7 @@ async fn valid_node_store_outside_serde_range_is_never_replaced() {
         let directory = seeded_directory();
         let path = directory.path().join("custom_filaments.json");
         std::fs::write(&path, &original).unwrap();
-        let (owner, serving, origin) = start(directory.path(), Some("1")).await;
+        let (owner, serving, origin) = start(directory.path()).await;
         let client = reqwest::Client::new();
         for prefix in ["", "/api/v1"] {
             let reply = client
@@ -257,7 +244,7 @@ async fn catalog_withholds_inflight_colors_after_feature_revocation() {
     let path = directory.path().join("print-partner.db");
     rusqlite::Connection::open(&path).unwrap().execute_batch("INSERT OR REPLACE INTO app_settings(tenant_id,key,value) VALUES('default','feature_toggles','{\"spoolman\":true}'),('default','default_spoolman_integration_id','s1'),('default','integrations','[{\"id\":\"s1\",\"type\":\"spoolman\",\"config\":{}}]');").unwrap();
     let (owner, serving, origin) =
-        start_with_reader(directory.path(), Some("1"), Arc::new(RevokeOnRead(path))).await;
+        start_with_reader(directory.path(), Arc::new(RevokeOnRead(path))).await;
     let body: Value = reqwest::Client::new()
         .get(format!("{origin}/filaments/catalog"))
         .header("cookie", "pp_session=read-fixture-secret")

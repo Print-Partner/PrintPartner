@@ -51,7 +51,6 @@ fn policy() -> AuthPolicy {
 }
 
 fn open_app(
-    flag: Option<&str>,
     sender: Arc<dyn NotificationSender>,
 ) -> (tempfile::TempDir, WriterOwner, NotificationsClient, Router) {
     let dir = tempfile::tempdir().unwrap();
@@ -62,7 +61,7 @@ fn open_app(
     .unwrap();
     let (owner, _) = WriterOwner::open(dir.path(), Limits::default()).unwrap();
     let client = owner.notifications(policy()).unwrap();
-    let config = AcceptedHttpConfig::from_startup(ORIGIN, "default", flag).unwrap();
+    let config = AcceptedHttpConfig::new(ORIGIN, "default").unwrap();
     let router = notifications_router(config, client.clone(), sender);
     (dir, owner, client, router)
 }
@@ -109,23 +108,9 @@ async fn send(
 }
 
 #[tokio::test]
-async fn flag_off_unauth_and_webhook_crud_redaction() {
+async fn unauth_and_webhook_crud_redaction() {
     let sender = Arc::new(MockSender::new(DeliveryOutcome::Delivered { status: 204 }));
-    let (_d0, _o0, _c0, off) = open_app(None, sender.clone());
-    assert_eq!(
-        send(
-            &off,
-            Method::GET,
-            "/api/v2/notifications/settings",
-            None,
-            true
-        )
-        .await
-        .0,
-        404
-    );
-
-    let (_d, _o, _c, router) = open_app(Some("1"), sender);
+    let (_d, _o, _c, router) = open_app(sender);
     assert_eq!(
         send(
             &router,
@@ -247,7 +232,7 @@ async fn flag_off_unauth_and_webhook_crud_redaction() {
 #[tokio::test]
 async fn discord_test_opt_in_redaction_and_delivery_reconcile() {
     let sender = Arc::new(MockSender::new(DeliveryOutcome::Delivered { status: 204 }));
-    let (dir, owner, client, router) = open_app(Some("1"), sender.clone());
+    let (dir, owner, client, router) = open_app(sender.clone());
     assert_eq!(
         send(
             &router,
@@ -361,7 +346,7 @@ async fn discord_test_opt_in_redaction_and_delivery_reconcile() {
         .execute("INSERT OR REPLACE INTO app_settings(tenant_id,key,value) VALUES('default','discord_notify_webhook_url',?1)", [discord_url]).unwrap();
     let (owner2, _) = WriterOwner::open(dir.path(), Limits::default()).unwrap();
     let router2 = notifications_router(
-        AcceptedHttpConfig::from_startup(ORIGIN, "default", Some("1")).unwrap(),
+        AcceptedHttpConfig::new(ORIGIN, "default").unwrap(),
         owner2.notifications(policy()).unwrap(),
         sender.clone(),
     );

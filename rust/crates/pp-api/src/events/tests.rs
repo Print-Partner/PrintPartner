@@ -49,11 +49,10 @@ impl Fixture {
         let address = listener.local_addr().unwrap();
         let origin = format!("http://{address}");
         let app = App::open(
-            AcceptedHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
+            AcceptedHttpConfig::new(&origin, "default").unwrap(),
             owner.domain_events().unwrap(),
             limits,
-        )
-        .unwrap();
+        );
         let router = router(app.clone());
         let task = tokio::spawn(async move {
             axum::serve(

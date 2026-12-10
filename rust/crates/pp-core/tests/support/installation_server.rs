@@ -68,7 +68,7 @@ impl Server {
         } else {
             let reads = owner.lock().unwrap();
             let reads = reads.accepted_reads_with_policy(desktop_policy()).unwrap();
-            let config = AdminHttpConfig::from_startup(&origin, "default", flag).unwrap();
+            let config = AdminHttpConfig::new(&origin, "default").unwrap();
             pp_api::backup::backup_router(config, Arc::clone(&owner), reads)
         };
         Self {

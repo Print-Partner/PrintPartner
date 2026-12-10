@@ -163,17 +163,14 @@ const PREVIEW_FORM: Limits = Limits {
 const UNITS_UNREAD: &str = "Could not read this Build's Checkoff units, so nothing was queued";
 const UNITS_CHANGED: &str = "This Build's Checkoff units changed since the file was read. Check the units, then send again.";
 
-/// Mounts the send queue writes under `/api/v2` when `PP_DESKTOP_REBUILD`
-/// was exactly `1` or `true`; otherwise nothing.
+/// Mounts the send queue writes under `/api/v2`.
 pub fn send_queue_router(
     config: AcceptedHttpConfig,
     client: SendQueueClient,
     reads: ReadClient,
     targets: Arc<dyn SendTargets>,
 ) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let routes = Router::new()
         .route(
             "/printer-send-queue",

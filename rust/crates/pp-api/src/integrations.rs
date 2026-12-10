@@ -1,8 +1,7 @@
 //! `GET` and `POST /api/v2/integrations` and `PATCH` and `DELETE
 //! /api/v2/integrations/{id}`: the replacement Settings screen lists every
 //! integration, and adds, edits and removes a Moonraker, PrusaLink or
-//! Spoolman integration. Rust-only runtime: the routes mount only when
-//! `PP_DESKTOP_REBUILD` is on, and Node keeps its own routes in mixed mode.
+//! Spoolman integration.
 //!
 //! Storage owns the rules and answers a typed error
 //! ([`PrinterSetupError`]). This module is the one place that turns it into a
@@ -178,18 +177,14 @@ pub(crate) struct App {
     pub(crate) setup: PrinterSetupClient,
 }
 
-/// Mounts `routes` when `PP_DESKTOP_REBUILD` was exactly `1` or `true`;
-/// otherwise nothing. The accepted gate admits loopback requests with an
-/// exact Host and Origin and a credential; storage proves the credential in
-/// the operation's own transaction.
+/// Mounts `routes`. The accepted gate admits loopback requests with an exact Host and Origin and a
+/// credential; storage proves the credential in the operation's own transaction.
 pub(crate) fn mounted(
     config: AcceptedHttpConfig,
     setup: PrinterSetupClient,
     routes: Router<App>,
 ) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     gate.guard(routes).with_state(App { gate, setup })
 }
 

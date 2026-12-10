@@ -19,12 +19,9 @@ struct App {
     client: PlanningClient,
 }
 
-/// Mounts both reads at `/`, `/api/v1` and `/api/v2`, as Node does, when `PP_DESKTOP_REBUILD` was
-/// exactly `1` or `true`; otherwise nothing.
+/// Mounts both reads at `/`, `/api/v1` and `/api/v2`, as Node does.
 pub fn planning_router(config: AcceptedHttpConfig, client: PlanningClient) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let routes = Router::new()
         .route("/plans/{id}/build-planning", get(build_planning))
         .route("/plans/{id}/decisions", get(decisions));

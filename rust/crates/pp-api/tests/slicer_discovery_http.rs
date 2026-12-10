@@ -100,12 +100,8 @@ fn open_fixture() -> (tempfile::TempDir, WriterOwner) {
     (dir, owner)
 }
 
-fn mount_router(
-    owner: &WriterOwner,
-    flag: Option<&str>,
-    slicer: Option<Arc<dyn Handoff>>,
-) -> Router {
-    let config = AcceptedHttpConfig::from_startup(loopback::ORIGIN, "default", flag).unwrap();
+fn mount_router(owner: &WriterOwner, slicer: Option<Arc<dyn Handoff>>) -> Router {
+    let config = AcceptedHttpConfig::new(loopback::ORIGIN, "default").unwrap();
     exports_router_with_slicer(config, owner.accepted_reads().unwrap(), slicer)
 }
 
@@ -164,16 +160,15 @@ async fn ticket_t_44_discovery_refuses_unauthenticated_api_key_and_network_admis
         system_applications: fixture_dir.path().join("Applications"),
     };
     let adapter = Arc::new(FixtureDiscoveryHandoff::new(roots));
-    let router = mount_router(&owner, Some("1"), Some(adapter.clone()));
+    let router = mount_router(&owner, Some(adapter.clone()));
     let network = router.clone().layer(Extension(NetworkAdmission {
         origin: loopback::ORIGIN.into(),
         host: "127.0.0.1:4100".into(),
     }));
     let without_slicer = exports_router(
-        AcceptedHttpConfig::from_startup(loopback::ORIGIN, "default", Some("1")).unwrap(),
+        AcceptedHttpConfig::new(loopback::ORIGIN, "default").unwrap(),
         owner.accepted_reads().unwrap(),
     );
-    let disabled = mount_router(&owner, None, Some(adapter.clone()));
 
     let (status, _) = loopback::send(&router, "GET", DISCOVERY, None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -218,12 +213,6 @@ async fn ticket_t_44_discovery_refuses_unauthenticated_api_key_and_network_admis
             .0,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(
-        loopback::send(&disabled, "GET", DISCOVERY, None, Some(COOKIE))
-            .await
-            .0,
-        StatusCode::NOT_FOUND
-    );
     assert_eq!(adapter.calls.load(Ordering::SeqCst), 0);
     owner.shutdown().unwrap();
 }
@@ -243,7 +232,7 @@ async fn ticket_t_44_discovery_returns_installed_absent_and_no_store_preserving_
     fs::create_dir_all(&orca_config).unwrap();
 
     let adapter = Arc::new(FixtureDiscoveryHandoff::new(roots));
-    let router = mount_router(&owner, Some("1"), Some(adapter));
+    let router = mount_router(&owner, Some(adapter));
 
     let (status, cache_control, body) =
         get_with_headers(&router, DISCOVERY, Some(COOKIE), &[]).await;
@@ -299,11 +288,7 @@ async fn ticket_t_44_discovery_reports_invalid_bundle_problems_and_default_unsup
         "BambuStudio",
         "2.2.0",
     );
-    let router = mount_router(
-        &owner,
-        Some("1"),
-        Some(Arc::new(FixtureDiscoveryHandoff::new(roots))),
-    );
+    let router = mount_router(&owner, Some(Arc::new(FixtureDiscoveryHandoff::new(roots))));
 
     for (setup, problem) in [
         (
@@ -351,7 +336,7 @@ async fn ticket_t_44_discovery_reports_invalid_bundle_problems_and_default_unsup
     }
 
     // Default `Handoff::discover_native` reports explicit `unsupported`.
-    let default_router = mount_router(&owner, Some("1"), Some(Arc::new(DefaultDiscoveryHandoff)));
+    let default_router = mount_router(&owner, Some(Arc::new(DefaultDiscoveryHandoff)));
     let (status, cache_control, body) =
         get_with_headers(&default_router, DISCOVERY, Some(COOKIE), &[]).await;
     assert_eq!(status, StatusCode::OK);

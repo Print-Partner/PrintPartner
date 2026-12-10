@@ -49,9 +49,8 @@ struct App {
     wait: Duration,
 }
 
-/// Mounts the supported settings at `/` and `/api/v1` when `PP_DESKTOP_REBUILD`
-/// was exactly `1` or `true`; otherwise nothing. The admin gate proves the
-/// credential first, as Node's auth hook runs before each handler.
+/// Mounts the supported settings at `/` and `/api/v1`. The admin gate proves the credential first,
+/// as Node's auth hook runs before each handler.
 pub fn settings_router(
     config: AdminHttpConfig,
     client: ReadClient,
@@ -60,9 +59,7 @@ pub fn settings_router(
     let support =
         crate::settings_support::support_router(config.clone(), client.clone(), settings.clone());
     let wait = config.wait;
-    let Some(gate) = Gate::new(config, client) else {
-        return Router::new();
-    };
+    let gate = Gate::new(config, client);
     let routes = Router::new()
         .merge(secrets::routes())
         .route(

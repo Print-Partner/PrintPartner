@@ -41,7 +41,7 @@ mod managed_spoolman;
 
 fn open(root: &Path) -> (WriterOwner, Router) {
     let owner = WriterOwner::open(root, Limits::default()).unwrap().0;
-    let config = AcceptedHttpConfig::from_startup(loopback::ORIGIN, "default", Some("1")).unwrap();
+    let config = AcceptedHttpConfig::new(loopback::ORIGIN, "default").unwrap();
     let router =
         exports_router(config.clone(), owner.accepted_reads().unwrap()).merge(plates_router(
             config,
@@ -148,7 +148,7 @@ impl Handoff for FakeSlicer {
 async fn local_slicer_receives_only_the_requested_verified_3mf() {
     let (dir, owner, exports, _) = ready_fixture().await;
     let fake = Arc::new(FakeSlicer::default());
-    let config = AcceptedHttpConfig::from_startup(loopback::ORIGIN, "default", Some("1")).unwrap();
+    let config = AcceptedHttpConfig::new(loopback::ORIGIN, "default").unwrap();
     let routes =
         exports_router_with_slicer(config, owner.accepted_reads().unwrap(), Some(fake.clone()));
     let picker = "/api/v2/slicer-instances";

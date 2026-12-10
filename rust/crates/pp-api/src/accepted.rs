@@ -2,8 +2,7 @@
 //! per request, projected by `read_model::views` as Node's `plans.ts` does.
 
 use crate::loopback::{
-    LoopbackOrigin, PresentedCredential, admit, principal, rebuild_flag_enabled,
-    require_api_key_tenant,
+    LoopbackOrigin, PresentedCredential, admit, principal, require_api_key_tenant,
 };
 use anyhow::Result;
 use axum::{
@@ -51,21 +50,18 @@ pub struct AcceptedHttpConfig {
     origin: String,
     host: String,
     api_key_tenant: String,
-    enabled: bool,
     wait: Duration,
     stock: Option<Arc<dyn InventoryReader>>,
 }
 
 impl AcceptedHttpConfig {
-    /// `flag` is the mount setting: only exactly `1` or `true` mount the routes.
-    pub fn from_startup(origin: &str, api_key_tenant: &str, flag: Option<&str>) -> Result<Self> {
+    pub fn new(origin: &str, api_key_tenant: &str) -> Result<Self> {
         let listener = LoopbackOrigin::parse(origin)?;
         require_api_key_tenant(api_key_tenant)?;
         Ok(Self {
             origin: listener.origin,
             host: listener.host,
             api_key_tenant: api_key_tenant.into(),
-            enabled: rebuild_flag_enabled(flag),
             wait: Duration::from_millis(100),
             stock: None,
         })
@@ -79,9 +75,8 @@ impl AcceptedHttpConfig {
     }
 }
 
-/// Admission the read routers in this module and `history` share: the
-/// rebuild flag, a 64-request bound, loopback Host/Origin checks and a
-/// credential.
+/// Admission the read routers in this module and `history` share: a
+/// 64-request bound, loopback Host/Origin checks and a credential.
 #[derive(Clone)]
 pub(crate) struct Gate {
     config: AcceptedHttpConfig,
@@ -97,12 +92,11 @@ impl Gate {
         self.config.stock.clone()
     }
 
-    /// `None` unless `PP_DESKTOP_REBUILD` was exactly `1` or `true`.
-    pub(crate) fn open(config: AcceptedHttpConfig) -> Option<Self> {
-        config.enabled.then(|| Self {
+    pub(crate) fn open(config: AcceptedHttpConfig) -> Self {
+        Self {
             config,
             admission: Arc::new(tokio::sync::Semaphore::new(64)),
-        })
+        }
     }
 
     /// Runs `read` on the blocking pool with the storage wait. Its flag is
@@ -164,17 +158,13 @@ impl App {
     }
 }
 
-/// Mounts Accepted Plan Checkoff GET+HEAD at `/`, `/api/v1`, and `/api/v2`,
-/// and Part assembled units at `/` and `/api/v1`, when `PP_DESKTOP_REBUILD`
-/// was exactly `1` or `true`; otherwise nothing.
-/// Filament labels come from the colour catalog only; Plans that name custom
-/// or Spoolman filaments answer 503 until those lookups are ported.
-/// With [`AcceptedHttpConfig::with_stock`], Plans also serve
-/// `/plans/{id}/filament-shortfalls` at the same three prefixes.
+/// Mounts Accepted Plan Checkoff GET+HEAD at `/`, `/api/v1`, and `/api/v2`, and Part assembled
+/// units at `/` and `/api/v1`. Filament labels come from the colour catalog only; Plans that name
+/// custom or Spoolman filaments answer 503 until those lookups are ported. With
+/// [`AcceptedHttpConfig::with_stock`], Plans also serve `/plans/{id}/filament-shortfalls` at the
+/// same three prefixes.
 pub fn accepted_router(config: AcceptedHttpConfig, client: ReadClient) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let stock = gate.config.stock.is_some();
     let mut plans = Router::new().route("/plans/{id}/checkoff", get(checkoff));
     if stock {

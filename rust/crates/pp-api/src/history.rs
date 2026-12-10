@@ -26,13 +26,10 @@ struct App {
     client: HistoryClient,
 }
 
-/// Mounts `GET /plans/{id}/history` at `/` and `/api/v2` when
-/// `PP_DESKTOP_REBUILD` was exactly `1` or `true`; otherwise nothing.
-/// Admission is the Accepted Plan reads' (`AcceptedHttpConfig`).
+/// Mounts `GET /plans/{id}/history` at `/` and `/api/v2`. Admission is the Accepted Plan reads'
+/// (`AcceptedHttpConfig`).
 pub fn history_router(config: AcceptedHttpConfig, client: HistoryClient) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let routes = Router::new().route("/plans/{id}/history", get(history));
     gate.guard(routes.clone().nest("/api/v2", routes))
         .with_state(App { gate, client })

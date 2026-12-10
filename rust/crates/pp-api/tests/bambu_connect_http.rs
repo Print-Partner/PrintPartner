@@ -42,7 +42,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(flag: Option<&str>) -> Self {
+    fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("print-partner.db");
         std::fs::write(&db, DATABASE).unwrap();
@@ -57,7 +57,7 @@ impl Fixture {
             seen: Mutex::new(Vec::new()),
         });
         let router = bambu_connect_router(
-            AcceptedHttpConfig::from_startup(loopback::ORIGIN, "default", flag).unwrap(),
+            AcceptedHttpConfig::new(loopback::ORIGIN, "default").unwrap(),
             owner.accepted_reads_with_policy(policy).unwrap(),
             files.clone(),
         );
@@ -106,7 +106,7 @@ async fn upload(
 
 #[tokio::test]
 async fn stages_only_an_owned_build_file_and_returns_an_import_link_without_writing_the_database() {
-    let fixture = Fixture::new(Some("1"));
+    let fixture = Fixture::new();
     let file = [(
         "file",
         Some("../Kit A & B#.GCODE.3MF"),
@@ -153,13 +153,12 @@ async fn stages_only_an_owned_build_file_and_returns_an_import_link_without_writ
 
 #[tokio::test]
 async fn rejects_remote_api_keys_missing_builds_and_malformed_uploads_before_staging() {
-    let fixture = Fixture::new(Some("1"));
+    let fixture = Fixture::new();
     fixture.enable_for_build();
     let remote = fixture.router.clone().layer(Extension(NetworkAdmission {
         origin: loopback::ORIGIN.into(),
         host: "127.0.0.1:4100".into(),
     }));
-    let disabled = Fixture::new(None);
     assert_eq!(
         loopback::send(&fixture.router, "POST", HANDOFF, Some("{}"), Some(COOKIE))
             .await
@@ -198,13 +197,6 @@ async fn rejects_remote_api_keys_missing_builds_and_malformed_uploads_before_sta
             StatusCode::NOT_FOUND,
         ),
         (&remote, HANDOFF, Some(COOKIE), &[], StatusCode::FORBIDDEN),
-        (
-            &disabled.router,
-            HANDOFF,
-            Some(COOKIE),
-            &[],
-            StatusCode::NOT_FOUND,
-        ),
     ] {
         let (status, problem) = upload(router, path, cookie, &file, headers).await;
         assert_eq!(status, expected, "{problem}");
@@ -225,7 +217,7 @@ async fn rejects_remote_api_keys_missing_builds_and_malformed_uploads_before_sta
 #[tokio::test]
 async fn refuses_a_file_over_the_upload_limit_before_staging() {
     use pp_storage::checkoff_progress::print_file::MAX_UPLOAD_BYTES;
-    let fixture = Fixture::new(Some("1"));
+    let fixture = Fixture::new();
     fixture.enable_for_build();
     let bytes = vec![b'x'; MAX_UPLOAD_BYTES + 1];
     let file = [("file", Some("file.gcode"), bytes.as_slice())];

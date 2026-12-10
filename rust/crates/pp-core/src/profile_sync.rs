@@ -59,7 +59,7 @@ impl ProfileSync {
         };
         let manager = ProfileSyncManager::start(sink, config)
             .context("Profile sync manager did not start")?;
-        let http = AcceptedHttpConfig::from_startup(origin, DESKTOP_TENANT, Some("1"))?;
+        let http = AcceptedHttpConfig::new(origin, DESKTOP_TENANT)?;
         let routes = profile_sync_router(http, client, hub.clone());
         Ok((Self { manager, hub }, routes))
     }

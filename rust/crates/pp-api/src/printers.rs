@@ -1,7 +1,6 @@
 //! `POST /api/v2/printers` and `GET`, `PATCH` and `DELETE
 //! /api/v2/printers/{id}`: the replacement Settings screen adds, reads, edits
-//! and removes a printer. Rust-only runtime: the routes mount only when
-//! `PP_DESKTOP_REBUILD` is on. `GET /api/v2/printers`, the Farm list with
+//! and removes a printer. `GET /api/v2/printers`, the Farm list with
 //! live state, stays in [`crate::farm`].
 //!
 //! Storage owns the rules and answers `PrinterSetupError`. The mapping to a

@@ -1,7 +1,7 @@
 //! GRE-1259 through the mounted routes: History lists a manual Checkoff burst
 //! with its undo state, `POST /plans/{id}/history/{entry_id}/undo` undoes it
 //! once, and every other case answers the undo's own refusal, on a disposable
-//! copy of a real SQLite fixture. With the flag off nothing is mounted.
+//! copy of a real SQLite fixture.
 use axum::{Router, http::StatusCode};
 use checkoff_http::{Fixture, post, send};
 use pp_api::{accepted::accepted_router, checkoff::checkoff_router, history::history_router};
@@ -17,8 +17,8 @@ mod checkoff_http;
 #[path = "../../pp-storage/tests/common/js_json.rs"]
 mod js_json;
 
-fn mount(fixture: &Fixture, flag: &str) -> (WriterOwner, Router) {
-    fixture.open_with(flag, |config, owner| {
+fn mount(fixture: &Fixture) -> (WriterOwner, Router) {
+    fixture.open_with(|config, owner| {
         let policy = AuthPolicy {
             registration: RegistrationPolicy::Open,
             session_tenant: SessionTenantPolicy::AccountTenant,
@@ -82,7 +82,7 @@ fn conflict(detail: &str) -> (StatusCode, Value) {
 #[tokio::test]
 async fn build_history_undo_http_undoes_a_manual_burst_once() {
     let fixture = Fixture::new();
-    let (owner, router) = mount(&fixture, "1");
+    let (owner, router) = mount(&fixture);
     let entry = manual(&router, "fill", 3, true).await;
     assert_eq!(entry["summary"], "Checked off 2 units");
     assert_eq!(entry["undo"], json!({"undoable": true}));
@@ -107,7 +107,7 @@ async fn build_history_undo_http_undoes_a_manual_burst_once() {
 #[tokio::test]
 async fn build_history_undo_http_answers_each_refusal() {
     let fixture = Fixture::new();
-    let (owner, router) = mount(&fixture, "true");
+    let (owner, router) = mount(&fixture);
     let first = manual(&router, "fill", 3, true).await;
     let later = manual(&router, "clear", 2, false).await;
     let changed = "Checkoff changed since this burst: a later change on its Parts depends on it";
@@ -180,14 +180,5 @@ async fn build_history_undo_http_answers_each_refusal() {
         listed["undo"],
         json!({"undoable": false, "reason": "archived", "detail": archived})
     );
-    owner.shutdown().unwrap();
-}
-
-#[tokio::test]
-async fn build_history_undo_http_is_not_mounted_with_the_flag_off() {
-    let fixture = Fixture::new();
-    let (owner, router) = mount(&fixture, "0");
-    let (status, _) = undo(&router, "1", "checkoff_burst:manual-x").await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
     owner.shutdown().unwrap();
 }

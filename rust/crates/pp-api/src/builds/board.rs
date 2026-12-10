@@ -139,9 +139,7 @@ pub(crate) fn fixtures() -> Result<Vec<serde_json::Value>, serde_json::Error> {
 }
 
 pub fn board_router(config: AcceptedHttpConfig, client: Client) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     gate.guard(
         Router::new()
             .route("/api/v2/board/notes", get(list).post(create))

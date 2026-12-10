@@ -94,11 +94,11 @@ impl Served {
             .rebuild_auth_with_policy(mcp_rpc::policy(), Default::default())
             .unwrap();
         let router = checkoff_router(
-            AcceptedHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
+            AcceptedHttpConfig::new(&origin, "default").unwrap(),
             progress.clone(),
         )
         .merge(accepted_router(
-            AcceptedHttpConfig::from_startup(&origin, "default", Some("1"))
+            AcceptedHttpConfig::new(&origin, "default")
                 .unwrap()
                 .with_stock(stock.clone()),
             owner.accepted_reads_with_policy(mcp_rpc::policy()).unwrap(),

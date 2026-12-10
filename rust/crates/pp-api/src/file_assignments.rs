@@ -70,18 +70,15 @@ struct App {
     windows: Arc<Windows>,
 }
 
-/// Mounts the routes at `/` and `/api/v1`, each mount with its own rate
-/// windows as Node registers them, when `PP_DESKTOP_REBUILD` was exactly `1`
-/// or `true`; otherwise nothing.
+/// Mounts the routes at `/` and `/api/v1`, each mount with its own rate windows as Node registers
+/// them.
 pub fn file_assignments_router(
     config: AcceptedHttpConfig,
     client: ProgressClient,
     snapshots: Arc<SnapshotStore>,
     hosts: Arc<dyn PrinterHostPort>,
 ) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let uploads = Arc::new(UploadStore::default());
     let mount = || {
         Router::new()

@@ -1872,7 +1872,7 @@ mod ticket_t_10_fixtures {
                 graph.clone(),
             )
             .merge(planning_router(
-                AcceptedHttpConfig::from_startup(origin, "default", Some("1")).unwrap(),
+                AcceptedHttpConfig::new(origin, "default").unwrap(),
                 planning,
             ))
         })
@@ -2243,10 +2243,7 @@ mod ticket_t_10_fixtures {
             let owner = open_accepted(&sandbox, phase.seed.as_deref());
             let reads = owner.accepted_reads().unwrap();
             let served = Served::start(|origin| {
-                accepted_router(
-                    AcceptedHttpConfig::from_startup(origin, "default", Some("1")).unwrap(),
-                    reads,
-                )
+                accepted_router(AcceptedHttpConfig::new(origin, "default").unwrap(), reads)
             })
             .await
             .unwrap();

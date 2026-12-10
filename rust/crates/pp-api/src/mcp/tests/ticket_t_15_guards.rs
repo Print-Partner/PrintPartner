@@ -288,12 +288,12 @@ impl Fx {
                 g.jobs(p).unwrap(),
             ))
             .merge(printer_stream_router(
-                AcceptedHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
+                AcceptedHttpConfig::new(&origin, "default").unwrap(),
                 g.farm_reads(p).unwrap(),
                 stream.clone(),
             ))
             .merge(settings_router(
-                AdminHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
+                AdminHttpConfig::new(&origin, "default").unwrap(),
                 g.accepted_reads_with_policy(p).unwrap(),
                 g.app_settings_with_policy(p).unwrap(),
             ))

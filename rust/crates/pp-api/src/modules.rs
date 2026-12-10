@@ -1,7 +1,5 @@
 //! `PUT /api/v2/modules/{module}` (GRE-1341): the replacement Settings
-//! screen turns one Module on or off. Rust-only runtime: Node keeps its own
-//! `PATCH /settings/features` in mixed mode, and this route mounts only when
-//! `PP_DESKTOP_REBUILD` is on, so the two never write the same setting.
+//! screen turns one Module on or off.
 //!
 //! Storage writes the change and reads every Module's state back in one
 //! transaction (`FeatureClient::set_module`), from the same rows `GET /health`
@@ -53,15 +51,11 @@ struct App {
     windows: Arc<Windows>,
 }
 
-/// Mounts the route under `/api/v2` when `PP_DESKTOP_REBUILD` was exactly
-/// `1` or `true`; otherwise nothing. The accepted gate admits loopback
-/// requests with an exact Host and Origin and a credential; storage proves
-/// the credential in the write's own transaction (401, or 403 when the
-/// account needs an owner mapping).
+/// Mounts the route under `/api/v2`. The accepted gate admits loopback requests with an exact Host
+/// and Origin and a credential; storage proves the credential in the write's own transaction (401,
+/// or 403 when the account needs an owner mapping).
 pub fn modules_router(config: AcceptedHttpConfig, features: FeatureClient) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let routes = Router::new()
         .route("/api/v2/modules/{module}", put(set_module))
         .layer(DefaultBodyLimit::max(BODY_LIMIT));

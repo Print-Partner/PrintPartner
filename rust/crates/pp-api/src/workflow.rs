@@ -34,12 +34,9 @@ struct App {
     client: WorkflowClient,
 }
 
-/// Mounts the workflow and task routes when `PP_DESKTOP_REBUILD` was exactly
-/// `1` or `true`; otherwise nothing.
+/// Mounts the workflow and task routes.
 pub fn workflow_router(config: AcceptedHttpConfig, client: WorkflowClient) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let plans = Router::new().route("/plans/{id}/workflow", get(workflow));
     let api = plans.clone().route("/tasks", get(tasks));
     gate.guard(

@@ -1,6 +1,5 @@
 //! Replays the Node reset-completion golden against the landed Rust auth
-//! router. The pooled client runs by default and the rebuild client runs with
-//! `desktop_rebuild`, so each CI configuration covers one backend.
+//! router.
 use pp_api::auth::{AuthHttpConfig, CookieTransport, ProviderClient, ResetMailer, auth_router};
 use pp_storage::{
     Limits, WriterOwner,

@@ -62,12 +62,9 @@ struct App {
     uploads: Arc<tokio::sync::Semaphore>,
 }
 
-/// Mounts `POST /imports/kit-bundle` and `POST /api/v1/imports/kit-bundle`
-/// when `PP_DESKTOP_REBUILD` was `1` or `true`; otherwise nothing.
+/// Mounts `POST /imports/kit-bundle` and `POST /api/v1/imports/kit-bundle`.
 pub fn kit_import_router(config: AcceptedHttpConfig, builds: BuildGraphClient) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let routes = Router::new()
         .route(ROUTE_KIT_IMPORT, post(import_kit_bundle))
         .route(ROUTE_KIT_IMPORT_V1, post(import_kit_bundle))

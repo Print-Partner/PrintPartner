@@ -3,8 +3,7 @@
 
 use crate::accepted::{failure, read_error};
 use crate::loopback::{
-    LoopbackOrigin, PresentedCredential, admit, principal, rebuild_flag_enabled,
-    require_api_key_tenant,
+    LoopbackOrigin, PresentedCredential, admit, principal, require_api_key_tenant,
 };
 use anyhow::Result;
 use axum::{
@@ -46,7 +45,6 @@ pub struct AdminHttpConfig {
     origin: String,
     host: String,
     api_key_tenant: String,
-    enabled: bool,
     pub(crate) wait: Duration,
     pub(crate) server_updates: bool,
     pub(crate) update_client: Option<reqwest::Client>,
@@ -66,15 +64,13 @@ impl AdminHttpConfig {
         self
     }
 
-    /// `flag` is the mount setting: only exactly `1` or `true` mount the routes.
-    pub fn from_startup(origin: &str, api_key_tenant: &str, flag: Option<&str>) -> Result<Self> {
+    pub fn new(origin: &str, api_key_tenant: &str) -> Result<Self> {
         let listener = LoopbackOrigin::parse(origin)?;
         require_api_key_tenant(api_key_tenant)?;
         Ok(Self {
             origin: listener.origin,
             host: listener.host,
             api_key_tenant: api_key_tenant.into(),
-            enabled: rebuild_flag_enabled(flag),
             wait: Duration::from_millis(100),
             server_updates: false,
             update_client: None,
@@ -93,23 +89,19 @@ pub(crate) struct Gate {
 }
 
 impl Gate {
-    /// `None` when `PP_DESKTOP_REBUILD` was not exactly `1` or `true`.
-    pub(crate) fn new(config: AdminHttpConfig, client: ReadClient) -> Option<Self> {
-        config.enabled.then(|| Self {
+    pub(crate) fn new(config: AdminHttpConfig, client: ReadClient) -> Self {
+        Self {
             config,
             client,
             admission: Arc::new(tokio::sync::Semaphore::new(64)),
             release_after_auth: false,
-        })
+        }
     }
 
     /// [`Self::new`] plus the configured storage wait, which `new` consumes.
-    pub(crate) fn with_wait(
-        config: AdminHttpConfig,
-        client: ReadClient,
-    ) -> Option<(Self, Duration)> {
+    pub(crate) fn with_wait(config: AdminHttpConfig, client: ReadClient) -> (Self, Duration) {
         let wait = config.wait;
-        Self::new(config, client).map(|gate| (gate, wait))
+        (Self::new(config, client), wait)
     }
 
     pub(crate) fn authentication_only(mut self) -> Self {
@@ -130,15 +122,11 @@ struct App {
     files: AdminFiles,
 }
 
-/// Mounts `GET`/`HEAD` `/legal/{summary,license,attribution,third-party}` and
-/// `/filaments/custom` at `/` and `/api/v1`, where Node registers its core
-/// routes, when `PP_DESKTOP_REBUILD` was exactly `1` or `true`; otherwise
-/// nothing. Every route first proves the credential with an empty
-/// `ReadClient` batch, as Node's auth hook runs before each handler.
+/// Mounts `GET`/`HEAD` `/legal/{summary,license,attribution,third-party}` and `/filaments/custom`
+/// at `/` and `/api/v1`, where Node registers its core routes. Every route first proves the
+/// credential with an empty `ReadClient` batch, as Node's auth hook runs before each handler.
 pub fn admin_router(config: AdminHttpConfig, client: ReadClient, files: AdminFiles) -> Router {
-    let Some(gate) = Gate::new(config, client) else {
-        return Router::new();
-    };
+    let gate = Gate::new(config, client);
     let app = App { files };
     let mut routes = Router::new().route("/filaments/custom", get(custom_filaments));
     for (path, text) in LEGAL {

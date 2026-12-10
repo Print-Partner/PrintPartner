@@ -1,6 +1,5 @@
 //! GRE-1189, GRE-1184: the Plate routes through `plates_router` on a disposable
-//! copy of the Node-written `accepted-plate-node.db`: admission, the flag,
-//! the root and `/api/v2` aliases, and Node's `{ detail, code }` failures.
+//! copy of the Node-written `accepted-plate-node.db`: admission, the root and `/api/v2` aliases, and Node's `{ detail, code }` failures.
 //! GRE-1196: the Checkoff units read names each unit's head Plate.
 //! GRE-419: initialize and arrange, and Node's body limits.
 //! GRE-421: the Production setup read and command, at the root only.
@@ -23,14 +22,14 @@ use accepted_plate::{data_dir, initialize_fixture};
 
 const TOKEN: &str = "ppu_574c8d5f92624f029e21705a8ebb8a1b";
 
-fn open(root: &Path, flag: &str) -> (WriterOwner, Router) {
+fn open(root: &Path) -> (WriterOwner, Router) {
     let owner = WriterOwner::open(root, Limits::default()).unwrap().0;
     let policy = pp_storage::auth::AuthPolicy {
         registration: pp_storage::auth::RegistrationPolicy::Open,
         session_tenant: pp_storage::auth::SessionTenantPolicy::AccountTenant,
         first_user: pp_storage::auth::FirstUserTenant::NewUser,
     };
-    let config = AcceptedHttpConfig::from_startup(ORIGIN, "default", Some(flag)).unwrap();
+    let config = AcceptedHttpConfig::new(ORIGIN, "default").unwrap();
     let router = plates_router(config, owner.accepted_plates(policy).unwrap());
     (owner, router)
 }
@@ -62,7 +61,7 @@ fn drop_heads(root: &Path) {
 /// head Plate revision the read names.
 async fn checkoff_unit(root: &Path) -> (Value, Value) {
     let owner = WriterOwner::open(root, Limits::default()).unwrap().0;
-    let config = AcceptedHttpConfig::from_startup(ORIGIN, "default", Some("1")).unwrap();
+    let config = AcceptedHttpConfig::new(ORIGIN, "default").unwrap();
     let router = accepted_router(config, owner.accepted_reads().unwrap());
     let (status, body) = get(&router, "/api/v2/plans/1/checkoff/units", true).await;
     owner.shutdown().unwrap();
@@ -97,7 +96,7 @@ async fn plates_http_read_answers_node_failures_on_both_aliases() {
     let dir = data_dir();
     let root = dir.path();
 
-    let (owner, router) = open(root, "1");
+    let (owner, router) = open(root);
     assert_eq!(
         get(&router, "/plans/1/plates", false).await.0,
         StatusCode::UNAUTHORIZED
@@ -140,19 +139,12 @@ async fn plates_http_read_answers_node_failures_on_both_aliases() {
     owner.shutdown().unwrap();
 
     drop_heads(root);
-    let (owner, router) = open(root, "true");
+    let (owner, router) = open(root);
     let (status, setup) = get(&router, "/plans/1/plates", true).await;
     assert_eq!(
         (status, &setup["kind"]),
         (StatusCode::OK, &json!("setup")),
         "{setup}"
-    );
-    owner.shutdown().unwrap();
-
-    let (owner, router) = open(root, "0");
-    assert_eq!(
-        get(&router, "/plans/1/plates", true).await.0,
-        StatusCode::NOT_FOUND
     );
     owner.shutdown().unwrap();
 }
@@ -180,7 +172,7 @@ async fn plates_http_moves_a_unit_once_and_answers_node_failures() {
     let body = |revision: i64| json!({"expected": basis, "expected_plate_revision_id": revision, "x_um": 6000, "y_um": 6000});
     let path = format!("/plans/1/plates/fixture-plate/units/{TOKEN}");
 
-    let (owner, router) = open(&root, "1");
+    let (owner, router) = open(&root);
     assert_eq!(
         send(&router, "PATCH", &path, &body(1), false).await.0,
         StatusCode::UNAUTHORIZED
@@ -222,7 +214,7 @@ async fn plates_http_moves_a_unit_once_and_answers_node_failures() {
     );
     owner.shutdown().unwrap();
 
-    let (owner, router) = open(&root, "true");
+    let (owner, router) = open(&root);
     let (status, again) = send(&router, "PATCH", &path, &body(2), true).await;
     assert_eq!(
         (status, again),
@@ -233,13 +225,6 @@ async fn plates_http_moves_a_unit_once_and_answers_node_failures() {
         "the same move after a restart changes nothing"
     );
     owner.shutdown().unwrap();
-
-    let (owner, router) = open(&root, "0");
-    assert_eq!(
-        send(&router, "PATCH", &path, &body(2), true).await.0,
-        StatusCode::NOT_FOUND
-    );
-    owner.shutdown().unwrap();
 }
 
 #[tokio::test]
@@ -247,7 +232,7 @@ async fn plates_http_initializes_then_arranges_within_node_body_limits() {
     let dir = data_dir();
     let root = dir.path();
     let mut body = initialize_fixture(root);
-    let (owner, router) = open(root, "1");
+    let (owner, router) = open(root);
 
     let initialize = "/plans/1/plates/initialize";
     assert_eq!(
@@ -317,13 +302,6 @@ async fn plates_http_initializes_then_arranges_within_node_body_limits() {
         (StatusCode::CONFLICT, &json!("plate_revision_changed"))
     );
     owner.shutdown().unwrap();
-
-    let (owner, router) = open(root, "0");
-    assert_eq!(
-        send(&router, "POST", initialize, &body, true).await.0,
-        StatusCode::NOT_FOUND
-    );
-    owner.shutdown().unwrap();
 }
 
 /// Initialize's status and body on a fresh copy of the `no_head` fixture,
@@ -335,7 +313,7 @@ async fn initialize_once(removed: bool) -> (StatusCode, Value) {
     if removed {
         std::fs::remove_file(root.join("repos/1/revisions/accepted/included.stl")).unwrap();
     }
-    let (owner, router) = open(root, "1");
+    let (owner, router) = open(root);
     let answer = send(
         &router,
         "POST",
@@ -407,7 +385,7 @@ async fn plates_http_initialize_is_ready_with_intact_stls_and_refuses_a_missing_
 async fn plates_http_serves_production_setup_at_the_root_only() {
     let dir = data_dir();
     let root = dir.path();
-    let (owner, router) = open(root, "1");
+    let (owner, router) = open(root);
     let setup = "/plans/1/production-setup";
     assert_eq!(get(&router, setup, false).await.0, StatusCode::UNAUTHORIZED);
     let (status, body) = get(&router, setup, true).await;
@@ -474,7 +452,7 @@ async fn plates_http_serves_production_setup_at_the_root_only() {
     );
     owner.shutdown().unwrap();
 
-    let (owner, router) = open(root, "1");
+    let (owner, router) = open(root);
     let (status, body) = get(&router, setup, true).await;
     assert_eq!(
         (
@@ -485,9 +463,5 @@ async fn plates_http_serves_production_setup_at_the_root_only() {
         (StatusCode::OK, &json!("plates"), Some(20_000)),
         "the setup survives a restart"
     );
-    owner.shutdown().unwrap();
-
-    let (owner, router) = open(root, "0");
-    assert_eq!(get(&router, setup, true).await.0, StatusCode::NOT_FOUND);
     owner.shutdown().unwrap();
 }

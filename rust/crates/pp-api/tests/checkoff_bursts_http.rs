@@ -45,7 +45,7 @@ fn contract_request() -> String {
 async fn verify_batch_http_replays_across_restart_and_undoes_once() {
     let fixture = Fixture::new();
     let printed = fixture.printed();
-    let (owner, router) = fixture.open("1");
+    let (owner, router) = fixture.open();
     let (status, first) = post(
         &router,
         "/printer-checkoff/verify-batch",
@@ -74,7 +74,7 @@ async fn verify_batch_http_replays_across_restart_and_undoes_once() {
     assert_eq!(fixture.printed(), printed + 5);
     owner.shutdown().unwrap();
 
-    let (owner, router) = fixture.open("true");
+    let (owner, router) = fixture.open();
     let (status, replay) = post(
         &router,
         "/api/v2/printer-checkoff/verify-batch",
@@ -111,7 +111,7 @@ async fn verify_batch_http_replays_across_restart_and_undoes_once() {
 async fn verify_batch_http_records_a_rejection_with_its_reason() {
     let fixture = Fixture::new();
     let printed = fixture.printed();
-    let (owner, router) = fixture.open("1");
+    let (owner, router) = fixture.open();
     let body = json!({
         "idempotency_key": "reject-burst",
         "beds": [{ "link_id": "link-burst", "decisions": [
@@ -151,7 +151,7 @@ async fn verify_batch_http_records_a_rejection_with_its_reason() {
 async fn verify_batch_http_refuses_before_storage_writes() {
     let fixture = Fixture::new();
     let printed = fixture.printed();
-    let (owner, router) = fixture.open("1");
+    let (owner, router) = fixture.open();
     let (status, _) = post(
         &router,
         "/printer-checkoff/verify-batch",
@@ -180,21 +180,6 @@ async fn verify_batch_http_refuses_before_storage_writes() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(fixture.printed(), printed + 5);
     owner.shutdown().unwrap();
-
-    let (owner, router) = fixture.open("0");
-    let (status, _) = post(
-        &router,
-        "/printer-checkoff/verify-batch",
-        &contract_request(),
-        true,
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::NOT_FOUND,
-        "the routes are not mounted with the flag off"
-    );
-    owner.shutdown().unwrap();
 }
 
 /// GRE-1126: the farm log through the mounted routes, across a restart.
@@ -202,7 +187,7 @@ async fn verify_batch_http_refuses_before_storage_writes() {
 async fn farm_log_http_pages_across_restart_and_undoes_by_entry() {
     let fixture = Fixture::new();
     let printed = fixture.printed();
-    let (owner, router) = fixture.open("1");
+    let (owner, router) = fixture.open();
     let (status, _) = send(&router, "GET", "/api/v2/farm-log", "", false).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _) = post(
@@ -220,7 +205,7 @@ async fn farm_log_http_pages_across_restart_and_undoes_by_entry() {
     assert_eq!(log["next_cursor"], Value::Null);
     owner.shutdown().unwrap();
 
-    let (owner, router) = fixture.open("true");
+    let (owner, router) = fixture.open();
     let (status, reread) = send(&router, "GET", "/api/v2/farm-log?limit=10", "", true).await;
     assert_eq!(
         (status, &reread),
@@ -238,11 +223,6 @@ async fn farm_log_http_pages_across_restart_and_undoes_by_entry() {
     assert_eq!(log["entries"].as_array().unwrap().len(), 2);
     let (status, _) = send(&router, "GET", "/api/v2/farm-log?limit=1&limit=2", "", true).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    owner.shutdown().unwrap();
-
-    let (owner, router) = fixture.open("0");
-    let (status, _) = send(&router, "GET", "/api/v2/farm-log", "", true).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "the flag off mounts nothing");
     owner.shutdown().unwrap();
 }
 
@@ -264,7 +244,7 @@ fn import_body(plan_version: i64, rows: Value) -> String {
 async fn ticket_t_61_publication_progress_import_http_sets_counts_and_refuses_without_writes() {
     let fixture = Fixture::new();
     let printed = fixture.printed();
-    let (owner, router) = fixture.open("1");
+    let (owner, router) = fixture.open();
     let rows = json!([{ "part_id": 1, "printed_count": 3 }]);
     let invalid = json!({"detail": "Request is invalid", "code": "invalid_request"});
     for (path, body, status, expected) in [

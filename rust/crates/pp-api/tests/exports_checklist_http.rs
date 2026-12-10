@@ -28,8 +28,8 @@ mod js_json;
 const CHECKLIST: &str = "/api/v2/plans/1/exports/checklist";
 const CSP: &str = "default-src 'none'; img-src data:; style-src 'unsafe-inline'";
 
-fn mount(fixture: &Fixture, flag: &str) -> (WriterOwner, Router) {
-    fixture.open_with(flag, |config, owner| {
+fn mount(fixture: &Fixture) -> (WriterOwner, Router) {
+    fixture.open_with(|config, owner| {
         checkoff_router(config.clone(), owner.checkoff_progress().unwrap())
             .merge(accepted_router(
                 config.clone(),
@@ -173,7 +173,7 @@ fn make_current_revision(fixture: &Fixture, stl: &[u8]) {
 }
 
 async fn checklist_download(fixture: &Fixture) -> (WriterOwner, (BTreeSet<String>, i64), String) {
-    let (owner, router) = mount(fixture, "1");
+    let (owner, router) = mount(fixture);
     let before = (data_files(&fixture.0), jobs(fixture));
     let (status, headers, html) = download_as(
         &router,
@@ -205,7 +205,7 @@ async fn checklist_matches_checkoff_units_and_follows_a_burst() {
             "INSERT INTO build_profiles (id, tenant_id, name) VALUES (5, 'default', 'Unaccepted');",
         )
         .unwrap();
-    let (owner, router) = mount(&fixture, "1");
+    let (owner, router) = mount(&fixture);
     let (before_files, before_jobs) = (data_files(&fixture.0), jobs(&fixture));
 
     let (status, units) = send(&router, "GET", "/api/v2/plans/1/checkoff/units", "", true).await;
@@ -282,15 +282,6 @@ async fn checklist_matches_checkoff_units_and_follows_a_burst() {
         "a download stores no file"
     );
     assert_eq!(jobs(&fixture), before_jobs, "a download starts no job");
-    owner.shutdown().unwrap();
-}
-
-#[tokio::test]
-async fn checklist_is_not_mounted_with_the_flag_off() {
-    let fixture = Fixture::new();
-    let (owner, router) = mount(&fixture, "0");
-    let (status, _, _) = download(&router, CHECKLIST, true).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
     owner.shutdown().unwrap();
 }
 

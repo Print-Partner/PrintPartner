@@ -175,21 +175,16 @@ impl PrinterHostPort for Host {
     }
 }
 
-fn open(
-    fixture: &Fixture,
-    flag: &str,
-    store: &Arc<SnapshotStore>,
-) -> (pp_storage::WriterOwner, Router) {
-    hosted(fixture, flag, store, Arc::default())
+fn open(fixture: &Fixture, store: &Arc<SnapshotStore>) -> (pp_storage::WriterOwner, Router) {
+    hosted(fixture, store, Arc::default())
 }
 
 fn hosted(
     fixture: &Fixture,
-    flag: &str,
     store: &Arc<SnapshotStore>,
     host: Arc<Host>,
 ) -> (pp_storage::WriterOwner, Router) {
-    fixture.open_with(flag, |config, owner| {
+    fixture.open_with(|config, owner| {
         let client = owner.checkoff_progress().unwrap();
         file_assignments_router(config, client, store.clone(), host)
     })
@@ -272,7 +267,7 @@ async fn detail(router: &Router, path: &str, body: &str) -> (StatusCode, Value) 
 async fn snapshot_redeems_once_for_its_exact_scope() {
     let fixture = fixture();
     let store = Arc::new(SnapshotStore::default());
-    let (owner, router) = open(&fixture, "1", &store);
+    let (owner, router) = open(&fixture, &store);
     let before = links(&fixture);
     let token = capture(&store, &owner.client(), b"G1 X1\n");
     let snapshot = json!({ "remote_path": PATH, "snapshot_token": format!(" {token} ") });
@@ -349,10 +344,10 @@ async fn snapshot_redeems_once_for_its_exact_scope() {
 }
 
 #[tokio::test]
-async fn a_changed_host_invalidates_a_held_snapshot_and_the_flag_off_mounts_nothing() {
+async fn a_changed_host_invalidates_a_held_snapshot() {
     let fixture = fixture();
     let store = Arc::new(SnapshotStore::default());
-    let (owner, router) = open(&fixture, "1", &store);
+    let (owner, router) = open(&fixture, &store);
     let token = capture(&store, &owner.client(), b"G1 X2\n");
     setting(
         &fixture,
@@ -366,11 +361,6 @@ async fn a_changed_host_invalidates_a_held_snapshot_and_the_flag_off_mounts_noth
         (StatusCode::CONFLICT, json!(EXPIRED))
     );
     assert_eq!(links(&fixture), before, "a refusal writes nothing");
-    owner.shutdown().unwrap();
-
-    let (owner, off) = open(&fixture, "0", &store);
-    let (status, _) = post(&off, ASSIGN, &assignment(json!({})), true).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
     owner.shutdown().unwrap();
 }
 
@@ -431,7 +421,7 @@ fn shared_refusals() -> Vec<(Value, u16, &'static str)> {
 async fn both_routes_refuse_in_nodes_order_and_write_nothing() {
     let fixture = fixture();
     let store = Arc::new(SnapshotStore::default());
-    let (owner, router) = open(&fixture, "true", &store);
+    let (owner, router) = open(&fixture, &store);
     let before = links(&fixture);
     for (extra, status, expected) in shared_refusals() {
         for path in [PREVIEW, ASSIGN] {
@@ -493,7 +483,7 @@ async fn both_routes_refuse_in_nodes_order_and_write_nothing() {
 async fn a_file_nothing_can_read_is_recorded_unread() {
     let fixture = fixture();
     let store = Arc::new(SnapshotStore::default());
-    let (owner, router) = open(&fixture, "true", &store);
+    let (owner, router) = open(&fixture, &store);
     let (status, unread) = post(
         &router,
         PREVIEW,
@@ -655,7 +645,7 @@ fn a_reserved_snapshot_still_counts_toward_the_128_token_limit() {
 async fn the_assignment_transaction_refuses_a_host_changed_since_redemption() {
     let fixture = fixture();
     let store = Arc::new(SnapshotStore::default());
-    let (owner, _router) = open(&fixture, "1", &store);
+    let (owner, _router) = open(&fixture, &store);
     let stale = file_source(&owner.client(), Duration::from_secs(1), "sim-1").unwrap();
     setting(
         &fixture,
@@ -717,9 +707,9 @@ async fn upload(router: &Router, parts: &[(&str, Option<&str>, &[u8])]) -> (Stat
 type Parts<'a> = Vec<(&'a str, Option<&'a str>, &'a [u8])>;
 
 /// A fixture with the routes mounted, for the upload tests.
-fn mounted(flag: &str) -> (Fixture, pp_storage::WriterOwner, Router) {
+fn mounted() -> (Fixture, pp_storage::WriterOwner, Router) {
     let fixture = fixture();
-    let (owner, router) = open(&fixture, flag, &Arc::new(SnapshotStore::default()));
+    let (owner, router) = open(&fixture, &Arc::new(SnapshotStore::default()));
     (fixture, owner, router)
 }
 
@@ -733,7 +723,7 @@ fn upload_gcode(bytes: &[u8]) -> Parts<'_> {
 
 #[tokio::test]
 async fn an_upload_is_held_for_its_build_and_spent_by_one_assignment() {
-    let (fixture, owner, router) = mounted("1");
+    let (fixture, owner, router) = mounted();
     let before = links(&fixture);
 
     let (status, held) = upload(&router, &upload_gcode(b"G1 X1\n")).await;
@@ -906,7 +896,7 @@ fn upload_refusals() -> Vec<(Parts<'static>, u16, &'static str)> {
 
 #[tokio::test]
 async fn the_upload_route_refuses_in_nodes_order() {
-    let (fixture, owner, router) = mounted("true");
+    let (fixture, owner, router) = mounted();
     let before = links(&fixture);
     let cases = upload_refusals();
     // Both mounts, so the cases stay inside each one's 10-a-minute window.
@@ -960,7 +950,7 @@ async fn the_upload_route_refuses_in_nodes_order() {
 
 #[tokio::test]
 async fn uploads_up_to_64_mb_are_held_to_two_and_the_route_takes_ten_a_minute() {
-    let (_fixture, owner, router) = mounted("1");
+    let (_fixture, owner, router) = mounted();
     let full = b"G28\n".repeat(MAX_UPLOAD_BYTES / 4);
     for _ in 0..2 {
         let (status, body) = upload(&router, &upload_gcode(&full)).await;
@@ -1087,7 +1077,7 @@ async fn a_printer_file_is_read_classified_and_recorded_with_its_identity() {
     let host = Arc::new(Host::default());
     host.serve(PATH, b"G1 X1\n");
     host.serve("gcodes/bad.gcode", b"\x00\x01binary");
-    let (owner, router) = hosted(&fixture, "1", &Arc::default(), host.clone());
+    let (owner, router) = hosted(&fixture, &Arc::default(), host.clone());
     let remote = json!({ "remote_path": PATH });
 
     let (status, preview) = post(&router, PREVIEW, &request(remote.clone()), true).await;
@@ -1150,7 +1140,7 @@ async fn reading_a_changed_printer_file_records_drift_on_the_link_that_watches_i
     let fixture = fixture();
     let host = Arc::new(Host::default());
     host.serve(PATH, b"G1 X1\n");
-    let (owner, router) = hosted(&fixture, "1", &Arc::default(), host.clone());
+    let (owner, router) = hosted(&fixture, &Arc::default(), host.clone());
     let remote = assignment(json!({ "remote_path": PATH }));
     let (status, assigned) = post(&router, ASSIGN, &remote, true).await;
     assert_eq!(status, StatusCode::OK, "{assigned}");

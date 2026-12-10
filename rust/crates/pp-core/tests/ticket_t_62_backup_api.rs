@@ -501,7 +501,6 @@ where
 
 async fn start_direct_backup_router(
     owner: &Arc<Mutex<WriterOwner>>,
-    flag: Option<&str>,
 ) -> (String, pp_api::serving::Serving) {
     let reads = owner
         .lock()
@@ -510,7 +509,7 @@ async fn start_direct_backup_router(
         .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let config = AdminHttpConfig::from_startup(&origin, "default", flag).unwrap();
+    let config = AdminHttpConfig::new(&origin, "default").unwrap();
     let router = pp_api::backup::backup_router(config, Arc::clone(owner), reads);
     (origin, pp_api::serving::Serving::start(listener, router))
 }
@@ -566,16 +565,6 @@ async fn ticket_t_62_backup_api_flag_off_routes_absent_and_no_dirs_created() {
             router.is_none(),
             "product_router must return None when flag={flag:?}"
         );
-
-        let (reads_origin, mut serving) = start_direct_backup_router(&owner, flag).await;
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        for (method, path) in INSTALLATION_ROUTES {
-            let url = format!("{reads_origin}{path}");
-            let response = req(&client, method.clone(), &url, &[("Origin", &reads_origin)]).await;
-            assert_eq!(response.status(), 404, "{method} {path} flag={flag:?}");
-            assert_eq!(response.text().await.unwrap(), "");
-        }
-        serving.stop().await.unwrap();
     }
 
     assert!(!data.join(".pp-restore").exists());
@@ -738,7 +727,7 @@ async fn ticket_t_62_backup_api_lifecycle_digest_guard_and_zero_secret_leakage()
     assert_eq!(hex::encode(Sha256::digest(&archive2_bytes)), sha2);
 
     // 5) Also exercise pp_api::backup::backup_router directly with PP_DESKTOP_REBUILD="true".
-    let (d_origin, mut d_serving) = start_direct_backup_router(&server.owner, Some("true")).await;
+    let (d_origin, mut d_serving) = start_direct_backup_router(&server.owner).await;
     let d_hdrs = [
         ("Origin", d_origin.as_str()),
         ("Cookie", server.cookie.as_str()),

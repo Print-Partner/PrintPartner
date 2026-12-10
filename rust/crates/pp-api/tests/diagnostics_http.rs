@@ -208,16 +208,16 @@ async fn diagnostics_auth_aliases_clear_and_restart() {
     ]))));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let router = |flag| {
+    let router = || {
         diagnostics_router(
-            AdminHttpConfig::from_startup(&origin, "default", flag).unwrap(),
+            AdminHttpConfig::new(&origin, "default").unwrap(),
             owner.accepted_reads().unwrap(),
             source.clone(),
             Arc::new(Unwatched),
             HttpMetrics::default(),
         )
     };
-    let mut serving = Serving::start(listener, router(Some("1")));
+    let mut serving = Serving::start(listener, router());
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let send = |method, path: &str| {
         client
@@ -259,15 +259,9 @@ async fn diagnostics_auth_aliases_clear_and_restart() {
     let listener = tokio::net::TcpListener::bind(origin.strip_prefix("http://").unwrap())
         .await
         .unwrap();
-    serving = Serving::start(listener, router(Some("1")));
+    serving = Serving::start(listener, router());
     let restarted: Value = body(send(reqwest::Method::GET, "/settings/logging/logs")).await;
     assert_eq!(restarted.as_array().unwrap().len(), 1);
-    serving.stop().await.unwrap();
-    let listener = tokio::net::TcpListener::bind(origin.strip_prefix("http://").unwrap())
-        .await
-        .unwrap();
-    serving = Serving::start(listener, router(Some("0")));
-    check(send(reqwest::Method::GET, "/metrics"), 404).await;
     serving.stop().await.unwrap();
     owner.shutdown().unwrap();
 }
@@ -280,7 +274,7 @@ async fn diagnostics_http_counters_durations_and_metrics_self_exclusion() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let router = diagnostics_router(
-        AdminHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
+        AdminHttpConfig::new(&origin, "default").unwrap(),
         owner.accepted_reads().unwrap(),
         source.clone(),
         Arc::new(Unwatched),
@@ -350,7 +344,7 @@ async fn diagnostics_http_counters_durations_and_metrics_self_exclusion() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let router = diagnostics_router(
-        AdminHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
+        AdminHttpConfig::new(&origin, "default").unwrap(),
         owner.accepted_reads().unwrap(),
         source,
         Arc::new(Unwatched),
@@ -400,7 +394,7 @@ async fn diagnostics_domain_print_jobs_plan_progress_and_escaping() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let router = diagnostics_router(
-        AdminHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
+        AdminHttpConfig::new(&origin, "default").unwrap(),
         owner.accepted_reads().unwrap(),
         source,
         Arc::new(Unwatched),
@@ -618,7 +612,7 @@ async fn diagnostics_farm_feature_gate_and_watcher_counts() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let router = diagnostics_router(
-        AdminHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
+        AdminHttpConfig::new(&origin, "default").unwrap(),
         owner.accepted_reads().unwrap(),
         source,
         observations.clone(),

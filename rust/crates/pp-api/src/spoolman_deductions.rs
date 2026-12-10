@@ -1,5 +1,4 @@
-//! Spoolman deduction routes. Rust-only runtime: they mount only when
-//! `PP_DESKTOP_REBUILD` is on.
+//! Spoolman deduction routes.
 //!
 //! `GET /api/v2/spoolman/deductions` lists the rows Checkoff recorded, newest
 //! first, at most 100. Filters: `state` and `link_id`.
@@ -166,16 +165,13 @@ struct App {
     grams: Arc<dyn SpoolGrams>,
 }
 
-/// Mounts the list, read and reconcile routes under the accepted gate when
-/// `PP_DESKTOP_REBUILD` was exactly `1` or `true`; otherwise nothing.
+/// Mounts the list, read and reconcile routes under the accepted gate.
 pub fn spoolman_deductions_router(
     config: AcceptedHttpConfig,
     client: SpoolmanDeductionsClient,
     grams: Arc<dyn SpoolGrams>,
 ) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let routes = Router::new()
         .route("/api/v2/spoolman/deductions", get(list))
         .route("/api/v2/spoolman/deductions/{id}", get(read_one))

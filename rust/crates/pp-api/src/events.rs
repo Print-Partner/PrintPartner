@@ -1,8 +1,8 @@
 //! Domain event stream (GRE-1162): `GET /api/v1/events` serves
 //! `pp_storage::domain_events` as Server-Sent Events.
 //!
-//! Admission is the Accepted Plan reads' (`accepted::Gate`): the rebuild flag,
-//! loopback Host/Origin checks and a session or API key. The first read runs
+//! Admission is the Accepted Plan reads' (`accepted::Gate`): loopback
+//! Host/Origin checks and a session or API key. The first read runs
 //! before the response starts, so a refused credential is a 401 problem.
 //!
 //! The resume cursor is the `Last-Event-ID` header, which browsers send on
@@ -90,31 +90,25 @@ struct StreamProbe {
 }
 
 impl App {
-    /// The router state when `PP_DESKTOP_REBUILD` was exactly `1` or `true`.
-    fn open(
-        config: AcceptedHttpConfig,
-        client: DomainEventsClient,
-        limits: StreamLimits,
-    ) -> Option<Self> {
-        Some(Self {
-            gate: Gate::open(config)?,
+    fn open(config: AcceptedHttpConfig, client: DomainEventsClient, limits: StreamLimits) -> Self {
+        Self {
+            gate: Gate::open(config),
             client,
             limits,
             streams: Arc::new(Semaphore::new(limits.streams)),
             #[cfg(test)]
             probe: Arc::default(),
-        })
+        }
     }
 }
 
-/// Mounts `GET /api/v1/events` when `PP_DESKTOP_REBUILD` was exactly `1` or
-/// `true`; otherwise nothing.
+/// Mounts `GET /api/v1/events`.
 pub fn events_router(
     config: AcceptedHttpConfig,
     client: DomainEventsClient,
     limits: StreamLimits,
 ) -> Router {
-    App::open(config, client, limits).map_or_else(Router::new, router)
+    router(App::open(config, client, limits))
 }
 
 fn router(app: App) -> Router {

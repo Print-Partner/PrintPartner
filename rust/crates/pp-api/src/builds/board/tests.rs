@@ -16,7 +16,7 @@ const OTHER: &str = "pp_session=board-test-foreign";
 fn mount(data: &Installation) -> (WriterOwner, Router) {
     let (owner, _) = WriterOwner::open(data.path(), Limits::default()).unwrap();
     let router = board_router(
-        AcceptedHttpConfig::from_startup(loopback::ORIGIN, "default", Some("1")).unwrap(),
+        AcceptedHttpConfig::new(loopback::ORIGIN, "default").unwrap(),
         owner.accepted_reads().unwrap().board(),
     );
     (owner, router)

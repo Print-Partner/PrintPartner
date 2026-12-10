@@ -39,9 +39,7 @@ pub fn support_router(
         config.server_updates,
         config.update_client.clone(),
     );
-    let Some((gate, wait)) = Gate::with_wait(config, reads) else {
-        return Router::new();
-    };
+    let (gate, wait) = Gate::with_wait(config, reads);
     gated_routes(gate, wait, settings, Arc::new(updates))
 }
 

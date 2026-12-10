@@ -73,16 +73,13 @@ struct App {
     hub: ProfileSyncHub,
 }
 
-/// Mounts the library and the stream when `PP_DESKTOP_REBUILD` was exactly
-/// `1` or `true`; otherwise nothing.
+/// Mounts the library and the stream.
 pub fn profile_sync_router(
     config: AcceptedHttpConfig,
     client: ProfilesClient,
     hub: ProfileSyncHub,
 ) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let routes = Router::new()
         .route("/profile-library", get(library))
         .route("/api/v1/profile-library", get(library))

@@ -111,9 +111,7 @@ pub fn bambu_connect_router(
     reads: ReadClient,
     files: Arc<dyn Stage>,
 ) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let routes = Router::new()
         .route("/api/v2/plans/{id}/bambu-connect-handoff", post(handoff))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES + 64 * 1024));

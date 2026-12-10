@@ -55,7 +55,7 @@ struct Server {
 }
 
 impl Server {
-    async fn start(directory: &Path, flag: Option<&str>) -> Self {
+    async fn start(directory: &Path) -> Self {
         let SettingsServer {
             owner,
             listener,
@@ -63,7 +63,7 @@ impl Server {
             config,
             reads,
             settings,
-        } = SettingsServer::open(directory, flag).await;
+        } = SettingsServer::open(directory).await;
         let router = settings_router(config, reads, settings);
         let cases: Value = serde_json::from_str(CASES).unwrap();
         Self {
@@ -134,7 +134,7 @@ fn fixture_database(directory: &Path) -> std::path::PathBuf {
 }
 
 /// A copy of the Node fixture database with the cases' `integrations` row,
-/// served with the rebuild flag on.
+/// served.
 async fn seeded() -> (tempfile::TempDir, Server) {
     let cases: Value = serde_json::from_str(CASES).unwrap();
     let directory = tempfile::tempdir().unwrap();
@@ -146,7 +146,7 @@ async fn seeded() -> (tempfile::TempDir, Server) {
             [cases["integrations"].as_str().unwrap()],
         )
         .unwrap();
-    let server = Server::start(directory.path(), Some("1")).await;
+    let server = Server::start(directory.path()).await;
     (directory, server)
 }
 
@@ -204,7 +204,7 @@ async fn settings_routes_match_the_node_oracle_and_survive_restart() {
     assert_eq!(saved, replies.last().unwrap()["stored"]);
     server.stop().await;
 
-    let server = Server::start(directory.path(), Some("1")).await;
+    let server = Server::start(directory.path()).await;
     assert_eq!(server.stored(), saved);
     let read_back = [
         ("/settings/date-format", json!({"format": "dmy_short"})),
@@ -286,16 +286,6 @@ async fn settings_routes_refuse_bad_credentials_and_cross_site_writes_without_wr
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn settings_routes_stay_unmounted_without_the_rebuild_flag() {
-    let (directory, server) = seeded().await;
-    server.stop().await;
-    let server = Server::start(directory.path(), None).await;
-    let step = json!({"method": "GET", "path": "/settings/date-format"});
-    assert_eq!(server.send(&step, &[COOKIE]).await.status, 404);
-    server.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn settings_routes_take_an_api_key_without_origin_and_answer_head() {
     let (_directory, server) = seeded().await;
     let auth = server
@@ -332,7 +322,7 @@ async fn settings_support_bindings_and_documents_survive_restart() {
     let expected_bindings = assert_bindings_lifecycle(&server).await;
     server.stop().await;
 
-    let server = Server::start(directory.path(), Some("1")).await;
+    let server = Server::start(directory.path()).await;
     let reply = server
         .send(
             &json!({"method":"GET", "path":"/settings/printer-plan-bindings"}),
@@ -389,7 +379,7 @@ async fn settings_support_bindings_and_documents_survive_restart() {
             [],
         )
         .unwrap();
-    let server = Server::start(directory.path(), Some("1")).await;
+    let server = Server::start(directory.path()).await;
     let help = server
         .send(
             &json!({"method":"GET", "path":"/api/v1/help/workflow"}),
@@ -631,29 +621,6 @@ fn assert_document_shapes(value: &Value, key: &str) {
 }
 
 #[tokio::test]
-async fn settings_support_runtime_flag_off_registers_no_public_or_private_routes() {
-    let directory = tempfile::tempdir().unwrap();
-    let server = Server::start(directory.path(), None).await;
-    for path in [
-        "/api/v1/openapi.json",
-        "/api/v2/openapi.json",
-        "/openapi.json",
-        "/help/workflow",
-        "/settings/printer-plan-bindings",
-        "/settings/update-check",
-    ] {
-        assert_eq!(
-            server
-                .send(&json!({"method":"GET", "path":path}), &[])
-                .await
-                .status,
-            404
-        );
-    }
-    server.stop().await;
-}
-
-#[tokio::test]
 async fn settings_support_corrupt_bindings_are_redacted_and_not_overwritten() {
     let directory = tempfile::tempdir().unwrap();
     let database = fixture_database(directory.path());
@@ -665,7 +632,7 @@ async fn settings_support_corrupt_bindings_are_redacted_and_not_overwritten() {
             [raw],
         )
         .unwrap();
-    let server = Server::start(directory.path(), Some("1")).await;
+    let server = Server::start(directory.path()).await;
     for method in ["GET", "PUT", "DELETE"] {
         let path = if method == "DELETE" {
             "/settings/printer-plan-bindings/a"
@@ -758,7 +725,7 @@ async fn secret_settings_match_node_bytes_redact_responses_and_restart() {
     }
     assert_eq!(server.stored(), before);
     server.stop().await;
-    let mut server = Server::start(directory.path(), Some("true")).await;
+    let mut server = Server::start(directory.path()).await;
     server.keys = cases["keys"].clone();
     assert_persistent_secrets(&server, &before);
     let step = json!({"method":"GET","path":"/api/v1/settings/discord-notify"});
@@ -771,12 +738,6 @@ async fn secret_settings_match_node_bytes_redact_responses_and_restart() {
         server.send(&pat, &[COOKIE]).await.json(),
         json!({"configured":true,"masked":null})
     );
-    server.stop().await;
-    let server = Server::start(directory.path(), None).await;
-    for path in ["github-pat", "discord-notify"] {
-        let step = json!({"method":"GET","path":format!("/settings/{path}")});
-        assert_eq!(server.send(&step, &[COOKIE]).await.status, 404);
-    }
     server.stop().await;
 }
 
@@ -1020,7 +981,7 @@ async fn source_update_check_settings_match_node_share_discord_flag_and_restart(
     assert_eq!(server.stored(), before);
     server.stop().await;
 
-    let mut server = Server::start(directory.path(), Some("true")).await;
+    let mut server = Server::start(directory.path()).await;
     server.keys = cases["keys"].clone();
     assert_eq!(server.stored(), before);
     assert_eq!(
@@ -1033,36 +994,6 @@ async fn source_update_check_settings_match_node_share_discord_flag_and_restart(
             .json(),
         json!({"interval_hours":48,"auto_sync_updates":true,"last_checked_at":null})
     );
-    server.stop().await;
-
-    let server = Server::start(directory.path(), None).await;
-    for prefix in ["", "/api/v1"] {
-        assert_eq!(
-            server
-                .send(
-                    &json!({"method":"GET","path":format!("{prefix}/settings/source-update-check")}),
-                    &[COOKIE],
-                )
-                .await
-                .status,
-            404
-        );
-        assert_eq!(
-            server
-                .send(
-                    &json!({
-                        "method": "PUT",
-                        "path": format!("{prefix}/settings/source-update-check"),
-                        "content_type": "application/json",
-                        "body": "{}",
-                    }),
-                    &[COOKIE],
-                )
-                .await
-                .status,
-            404
-        );
-    }
     server.stop().await;
 }
 
@@ -1088,8 +1019,8 @@ async fn start_combined_settings_server(directory: &Path) -> Server {
         .unwrap()
         .0;
     let (listener, origin) = pp_testkit::http_listener().await.unwrap();
-    let admin_cfg = AdminHttpConfig::from_startup(&origin, "default", Some("1")).unwrap();
-    let accepted_cfg = AcceptedHttpConfig::from_startup(&origin, "default", Some("1")).unwrap();
+    let admin_cfg = AdminHttpConfig::new(&origin, "default").unwrap();
+    let accepted_cfg = AcceptedHttpConfig::new(&origin, "default").unwrap();
     let auth_cfg =
         AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false).unwrap();
     let router = settings_router(

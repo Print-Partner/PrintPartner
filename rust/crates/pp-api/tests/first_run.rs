@@ -60,9 +60,9 @@ fn fixture() -> (Installation, WriterOwner) {
     (data, owner)
 }
 
-fn router(owner: &WriterOwner, port: Arc<dyn FirstRunPort>, flag: Option<&str>) -> axum::Router {
+fn router(owner: &WriterOwner, port: Arc<dyn FirstRunPort>) -> axum::Router {
     first_run_router(
-        AdminHttpConfig::from_startup(loopback::ORIGIN, "default", flag).unwrap(),
+        AdminHttpConfig::new(loopback::ORIGIN, "default").unwrap(),
         owner
             .accepted_reads_with_policy(auth_policy::policy())
             .unwrap(),
@@ -104,23 +104,10 @@ fn imported_status() -> FirstRunStatus {
 }
 
 #[tokio::test]
-async fn ticket_t_35_first_run_route_returns_404_when_rebuild_flag_is_off() {
-    let (_data, owner) = fixture();
-    let port = FakePort::returning(Ok(fresh_status()));
-    for flag in [None, Some("0"), Some("false"), Some("TRUE")] {
-        let app = router(&owner, port.clone(), flag);
-        let (status, _) = loopback::send(&app, "GET", PATH, None, Some(COOKIE)).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "flag {flag:?}");
-    }
-    assert_eq!(port.calls.load(Ordering::SeqCst), 0);
-    owner.shutdown().unwrap();
-}
-
-#[tokio::test]
 async fn ticket_t_35_first_run_route_requires_valid_credentials_and_origin() {
     let (_data, owner) = fixture();
     let port = FakePort::returning(Ok(fresh_status()));
-    let app = router(&owner, port.clone(), Some("1"));
+    let app = router(&owner, port.clone());
 
     for cookie in [None, Some("pp_session=bogus-secret")] {
         let (status, body) = loopback::send(&app, "GET", PATH, None, cookie).await;
@@ -154,7 +141,7 @@ async fn ticket_t_35_first_run_route_requires_valid_credentials_and_origin() {
 async fn ticket_t_35_first_run_route_returns_fresh_and_imported_with_no_store() {
     let (_data, owner) = fixture();
     let port = FakePort::returning(Ok(fresh_status()));
-    let app = router(&owner, port.clone(), Some("1"));
+    let app = router(&owner, port.clone());
 
     let request = Request::builder()
         .method(Method::GET)
@@ -243,7 +230,7 @@ async fn ticket_t_35_first_run_route_returns_fresh_and_imported_with_no_store() 
 async fn ticket_t_35_first_run_route_unavailable_returns_500_without_path_leak() {
     let (_data, owner) = fixture();
     let port = FakePort::returning(Err(FirstRunReadError::Unavailable));
-    let app = router(&owner, port.clone(), Some("1"));
+    let app = router(&owner, port.clone());
 
     let request = Request::builder()
         .method(Method::GET)

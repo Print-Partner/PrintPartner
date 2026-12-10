@@ -67,16 +67,13 @@ pub trait FirstRunPort: Send + Sync + 'static {
     fn status(&self) -> Result<FirstRunStatus, FirstRunReadError>;
 }
 
-/// Mounts `GET /api/v2/first-run` behind the admin gate when
-/// `PP_DESKTOP_REBUILD` was `1` or `true`.
+/// Mounts `GET /api/v2/first-run` behind the admin gate.
 pub fn first_run_router(
     config: AdminHttpConfig,
     client: ReadClient,
     port: Arc<dyn FirstRunPort>,
 ) -> Router {
-    let Some(gate) = Gate::new(config, client) else {
-        return Router::new();
-    };
+    let gate = Gate::new(config, client);
     gate.guard(Router::new().route("/api/v2/first-run", get(read)))
         .with_state(port)
 }

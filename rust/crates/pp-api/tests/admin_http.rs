@@ -31,7 +31,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn new(flag: Option<&str>) -> Self {
+    async fn new() -> Self {
         let directory = Scratch::new("pp-admin-http-");
         std::fs::write(
             directory.join("print-partner.db"),
@@ -42,7 +42,7 @@ impl Fixture {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let router = admin_router(
-            AdminHttpConfig::from_startup(&origin, "default", flag).unwrap(),
+            AdminHttpConfig::new(&origin, "default").unwrap(),
             owner.accepted_reads().unwrap(),
             owner.admin_files().unwrap(),
         );
@@ -121,7 +121,7 @@ impl Fixture {
 async fn ticket_t_62_admin_routes_match_the_node_oracle() {
     let oracle: Value = serde_json::from_str(ORACLE).unwrap();
     let cases: Value = serde_json::from_str(CASES).unwrap();
-    let fixture = Fixture::new(Some("1")).await;
+    let fixture = Fixture::new().await;
 
     let mut legal = serde_json::Map::new();
     for path in oracle["legal"].as_object().unwrap().keys() {
@@ -183,7 +183,7 @@ async fn ticket_t_62_admin_routes_match_the_node_oracle() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn ticket_t_62_admin_routes_require_a_valid_credential() {
-    let fixture = Fixture::new(Some("1")).await;
+    let fixture = Fixture::new().await;
     let refused = json!({"detail":"Authentication required"});
     for path in ["/legal/summary", "/api/v1/filaments/custom"] {
         for headers in [
@@ -203,18 +203,6 @@ async fn ticket_t_62_admin_routes_require_a_valid_credential() {
     let (reply, _) = fixture.get("/api/v2/legal/summary").await;
     assert_eq!(reply["status"], 404);
     fixture.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn ticket_t_62_admin_routes_mount_only_with_the_rebuild_flag() {
-    for flag in [None, Some("0"), Some("yes")] {
-        let fixture = Fixture::new(flag).await;
-        for path in ["/legal/license", "/filaments/custom"] {
-            let (reply, _) = fixture.get(path).await;
-            assert_eq!(reply["status"], 404, "{flag:?} {path}");
-        }
-        fixture.stop().await;
-    }
 }
 
 /// The one place Rust intentionally differs from the Node oracle: Node's

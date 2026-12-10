@@ -30,7 +30,7 @@ const STL: &str = "repos/1/revisions/accepted/included.stl";
 
 fn open(root: &Path) -> (WriterOwner, Router) {
     let owner = WriterOwner::open(root, Limits::default()).unwrap().0;
-    let config = AcceptedHttpConfig::from_startup(ORIGIN, "default", Some("1")).unwrap();
+    let config = AcceptedHttpConfig::new(ORIGIN, "default").unwrap();
     let router = exports_router(config, owner.accepted_reads().unwrap());
     (owner, router)
 }

@@ -35,17 +35,14 @@ pub trait PrinterStatusPort: Send + Sync + 'static {
     fn lookup(&self, id: String) -> Pin<Box<dyn Future<Output = StatusLookup> + Send>>;
 }
 
-/// Mounts the status route when `PP_DESKTOP_REBUILD` was exactly `1` or
-/// `true`; otherwise nothing. The credential is proved with an empty
-/// `ReadClient` batch before the lookup, as Node's auth hook runs first.
+/// Mounts the status route. The credential is proved with an empty `ReadClient` batch before the
+/// lookup, as Node's auth hook runs first.
 pub fn printer_status_router(
     config: AdminHttpConfig,
     client: ReadClient,
     port: Arc<dyn PrinterStatusPort>,
 ) -> Router {
-    let Some(gate) = Gate::new(config, client) else {
-        return Router::new();
-    };
+    let gate = Gate::new(config, client);
     gate.guard(Router::new().route("/api/v1/integrations/{id}/status", get(status)))
         .with_state(port)
 }

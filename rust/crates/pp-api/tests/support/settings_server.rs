@@ -18,11 +18,10 @@ pub struct SettingsServer {
 }
 
 impl SettingsServer {
-    /// `flag` is the `PP_DESKTOP_REBUILD` value the routes see.
-    pub async fn open(directory: &Path, flag: Option<&str>) -> Self {
+    pub async fn open(directory: &Path) -> Self {
         let owner = WriterOwner::open(directory, Limits::default()).unwrap().0;
         let (listener, origin) = pp_testkit::http_listener().await.unwrap();
-        let config = AdminHttpConfig::from_startup(&origin, "default", flag).unwrap();
+        let config = AdminHttpConfig::new(&origin, "default").unwrap();
         let settings = owner
             .app_settings_with_policy(auth_policy::policy())
             .unwrap();

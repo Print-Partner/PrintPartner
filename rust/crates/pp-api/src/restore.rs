@@ -1,6 +1,5 @@
-//! `POST /api/v2/installation/restore/stage` and `POST /api/v2/installation/restore`
-//! (GRE-1161). [`crate::backup::backup_router`] mounts them behind its gate, so
-//! they exist only when `PP_DESKTOP_REBUILD` is exactly `1` or `true`.
+//! `POST /api/v2/installation/restore/stage` and `POST /api/v2/installation/restore` (GRE-1161).
+//! [`crate::backup::backup_router`] mounts them behind its gate, so they exist.
 //!
 //! Stage streams an uploaded backup archive into
 //! [`pp_storage::restore::InstallationClient::begin_upload`] and stages it.

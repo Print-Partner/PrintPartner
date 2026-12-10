@@ -1,0 +1,97 @@
+/* Job & Parts (GRE-2213). Uses only tokens from theme/tokens.css. */
+
+/* Spacer rows stand in for Part rows off screen; the page itself scrolls. */
+.pp-vlist-spacer,
+.pp-vlist-spacer > td {
+  padding: 0;
+  border: 0;
+  list-style: none;
+}
+
+.pp-job-parts {
+  display: grid;
+  gap: 12px;
+  margin-block: 16px;
+}
+
+.pp-job {
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--status-pill-radius);
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+.pp-job[data-failed] {
+  border-color: var(--status-danger);
+}
+
+.pp-job h3 {
+  margin: 0 0 8px;
+  font-size: var(--text-lg);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
+}
+
+.pp-job-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  margin: 0 0 8px;
+}
+
+.pp-job-summary > div {
+  display: flex;
+  gap: 8px;
+}
+
+.pp-job-summary dt {
+  color: var(--text-muted);
+}
+
+.pp-job-summary dd {
+  margin: 0;
+  font-variant-numeric: var(--font-numeric);
+}
+
+.pp-job-warnings {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.pp-job-warnings li {
+  padding-block: 2px;
+  color: var(--status-attention);
+}
+
+.pp-job-warnings li[data-kind="unknown"] {
+  color: var(--text-muted);
+}
+
+.pp-job-part-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pp-job-part-list > li:not(.pp-vlist-spacer) {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: var(--row-height);
+  align-items: center;
+  padding-inline: 4px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.pp-job-part-list .num {
+  font-variant-numeric: var(--font-numeric);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.pp-loaded-warning {
+  color: var(--status-attention);
+}

@@ -25,6 +25,27 @@ has no Production link.
 The queue reads again every three seconds while a send is Sending. It has its
 own empty and read-error states so printer status stays visible.
 
+### Queue filters (GRE-1010, GRE-1028)
+
+Above the queue, four filter buttons narrow it: Build, Printer, Kit and Order.
+Each is a button that opens a menu of its values with their counts, not a
+select. Filters combine, and the count reads, for example, "3 of 6 plates".
+
+- **Kit** is the Library Source on each Build's base layer, read from the
+  stored layers (`GET /api/v2/plans/{id}/layers`) the first time the Kit menu
+  opens. It never reads the printer stream. Builds with no base Source, and
+  sends with no Build, are grouped as "No kit".
+- **Order** reads only the Build's `order_number` field, trimmed. It never
+  parses Build names. Builds without one, and sends with no Build, are grouped
+  as "No order".
+
+Each active filter shows as a chip with its own clear button, and "Clear
+filters" resets them all. Clearing moves focus to the filter's button, so focus
+stays on the filter row. Each change is announced once in a polite live region
+with the new count, such as "Filter printer Trident. 3 of 6 plates." Filters are
+view settings held in the screen: they make no write and never go on any undo
+history, and they reset when the screen is left.
+
 ## Delivery slices
 
 Numbers preserve the [product build order](../ui-ux-target.md#build-order); Linear owns execution state.

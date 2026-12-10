@@ -1,8 +1,9 @@
 import type { FarmPrinterList, Health, ProfileSummary, SendQueue } from "@print-partner/rust-client";
 import { QueryClient } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { routes } from "../routes";
 
@@ -87,10 +88,12 @@ function renderFarm({
   farm = "on",
   queue = () => json({ items: [queued, unknown, removed] }),
   builds = () => json({ profiles }),
+  layers = () => json({}, 404),
 }: {
   farm?: "on" | "off";
   queue?: () => Response;
   builds?: () => Response;
+  layers?: (build: number) => Response;
 } = {}) {
   const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
     if (init?.method && init.method !== "GET") return json({}, 405);
@@ -99,6 +102,8 @@ function renderFarm({
     if (path === QUEUE) return queue();
     if (path === BUILDS) return builds();
     if (path === `${BUILDS}/5`) return json(profiles[1]);
+    const layerPath = /^\/api\/v2\/plans\/(\d+)\/layers$/.exec(path);
+    if (layerPath) return layers(Number(layerPath[1]));
     return json({}, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -140,7 +145,9 @@ it("shows sends from two Builds with matching printer names, states and Producti
   const production = within(second).getByRole("link", { name: "Open Production for Synthetic bracket" });
   expect(production.getAttribute("href")).toBe("/builds/5/production");
   expect(queue.queryByText("removed.gcode")).toBeNull();
-  expect(within(queueSection()).queryByRole("button")).toBeNull();
+  // The only buttons are the filter menus: nothing in the queue sends or changes a send.
+  expect(within(queueSection()).getAllByRole("button").map((b) => b.getAttribute("aria-haspopup")))
+    .toEqual(["menu", "menu", "menu", "menu"]);
   expect(within(printerTable()).getAllByText("Ready")).toHaveLength(2);
   expect(paths().filter((path) => path === QUEUE)).toHaveLength(1);
   expectReadOnly();
@@ -201,4 +208,173 @@ it("does not read or show the queue when the Farm Module is off", async () => {
   expect(paths()).not.toContain(QUEUE);
   expect(paths()).not.toContain(BUILDS);
   expectReadOnly();
+});
+
+describe("Queue filters", () => {
+  const withOrder = (id: number, name: string, order: string | null) => ({
+    ...summary(id, name),
+    order_number: order,
+  });
+  const filterProfiles = [
+    withOrder(2, "Synthetic spindle", "100231"),
+    withOrder(5, "Synthetic bracket", null),
+    // A leading number in a Build name is not an order number.
+    withOrder(7, "100999 Synthetic panel", null),
+    withOrder(9, "Synthetic hinge", "  100500 "),
+  ];
+  const base = (id: number, name: string) => ({
+    layers: [
+      { id: 1, layer_order: 0, layer_type: "base", project_id: id, project_name: name },
+      { id: 2, layer_order: 1, layer_type: "addon", project_id: 99, project_name: "Synthetic addon" },
+    ],
+  });
+  const kitLayers: Record<number, unknown> = {
+    2: base(11, "Synthetic V kit"),
+    5: base(12, "Synthetic T kit"),
+    7: base(11, "Synthetic V kit"),
+    9: { layers: [{ id: 3, layer_order: 0, layer_type: "base", project_id: null, project_name: null }] },
+  };
+  const send = (id: string, build: number | null, printer: string): Item => ({
+    ...queued,
+    id,
+    filename: `${id}.gcode`,
+    profile_id: build,
+    printer_id: printer,
+  });
+  const items = [
+    send("a", 2, "p1"),
+    send("b", 2, "p2"),
+    send("c", 5, "p1"),
+    send("d", 7, "p2"),
+    send("e", 9, "p1"),
+    send("f", null, "p2"),
+  ];
+  const renderFilters = () =>
+    renderFarm({
+      queue: () => json({ items }),
+      builds: () => json({ profiles: filterProfiles }),
+      layers: (build) => json({ profile_id: build, ...(kitLayers[build] as object) }),
+    });
+  const section = () => within(queueSection());
+  const menuButton = (name: string) => section().getByRole("button", { name: new RegExp(`^${name}`) });
+  const files = () =>
+    within(section().getByRole("table", { name: "Send queue" }))
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell")[0]?.textContent);
+  const status = () => section().getByRole("status");
+  async function pick(filter: string, item: RegExp) {
+    fireEvent.click(menuButton(filter));
+    const menu = within(await section().findByRole("menu", { name: filter }));
+    fireEvent.click(await menu.findByRole("menuitemradio", { name: item }));
+  }
+
+  it("narrows by kit from each Build's base layer, shows the count and a clearable chip", async () => {
+    const { paths, expectReadOnly } = renderFilters();
+    await screen.findByRole("row", { name: /Synthetic hinge/ });
+    expect(section().getByText("6 plates")).toBeTruthy();
+    expect(paths().some((path) => path.endsWith("/layers"))).toBe(false);
+
+    const kit = menuButton("Kit");
+    expect(kit.tagName).toBe("BUTTON");
+    expect(kit.getAttribute("aria-haspopup")).toBe("menu");
+    expect(section().queryByRole("combobox")).toBeNull();
+    fireEvent.click(kit);
+    const menu = within(await section().findByRole("menu", { name: "Kit" }));
+    expect((await menu.findAllByRole("menuitemradio")).map((item) => item.textContent)).toEqual([
+      "All kits",
+      "Synthetic T kit (1)",
+      "Synthetic V kit (3)",
+      "No kit (2)",
+    ]);
+    fireEvent.click(menu.getByRole("menuitemradio", { name: "Synthetic V kit (3)" }));
+
+    expect(files()).toEqual(["a.gcode", "b.gcode", "d.gcode"]);
+    expect(section().getByText("3 of 6 plates")).toBeTruthy();
+    expect(status().textContent).toBe("Filter kit Synthetic V kit. 3 of 6 plates.");
+    const chips = within(section().getByRole("list", { name: "Active filters" }));
+    fireEvent.click(chips.getByRole("button", { name: "Clear Kit: Synthetic V kit" }));
+    expect(files()).toHaveLength(6);
+    expect(document.activeElement).toBe(menuButton("Kit"));
+    expect(status().textContent).toBe("Cleared kit filter. 6 plates.");
+    expectReadOnly();
+  });
+
+  it("lists orders from the order field only and groups the rest under No order", async () => {
+    const { expectReadOnly } = renderFilters();
+    await screen.findByRole("row", { name: /Synthetic hinge/ });
+    fireEvent.click(menuButton("Order"));
+    const menu = within(await section().findByRole("menu", { name: "Order" }));
+    expect(menu.getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
+      "All orders",
+      "100231 (2)",
+      "100500 (1)",
+      "No order (3)",
+    ]);
+    fireEvent.click(menu.getByRole("menuitemradio", { name: "No order (3)" }));
+    expect(files()).toEqual(["c.gcode", "d.gcode", "f.gcode"]);
+    expect(section().getByText("3 of 6 plates")).toBeTruthy();
+    expectReadOnly();
+  });
+
+  it("combines kit with Build and printer, shows every chip, and Clear filters resets", async () => {
+    const { expectReadOnly } = renderFilters();
+    await screen.findByRole("row", { name: /Synthetic hinge/ });
+    await pick("Kit", /^Synthetic V kit/);
+    await pick("Printer", /^Trident/);
+    expect(files()).toEqual(["b.gcode", "d.gcode"]);
+    await pick("Build", /^Synthetic spindle/);
+    expect(files()).toEqual(["b.gcode"]);
+    expect(section().getByText("1 of 6 plates")).toBeTruthy();
+    const chips = within(section().getByRole("list", { name: "Active filters" }));
+    expect(chips.getAllByRole("listitem").map((chip) => chip.firstChild?.textContent)).toEqual([
+      "Build: Synthetic spindle",
+      "Printer: Trident",
+      "Kit: Synthetic V kit",
+      "Clear filters",
+    ]);
+    fireEvent.click(chips.getByRole("button", { name: "Clear filters" }));
+    expect(files()).toHaveLength(6);
+    expect(section().queryByRole("list", { name: "Active filters" })).toBeNull();
+    expect(document.activeElement).toBe(menuButton("Build"));
+    expect(status().textContent).toBe("Cleared filters. 6 plates.");
+    expectReadOnly();
+  });
+
+  it("changes a filter from the keyboard, announces it once, and passes axe with the menu open", async () => {
+    const { expectReadOnly } = renderFilters();
+    await screen.findByRole("row", { name: /Synthetic hinge/ });
+    const printer = menuButton("Printer");
+    printer.focus();
+    fireEvent.keyDown(printer, { key: "ArrowDown" });
+    const menu = await section().findByRole("menu", { name: "Printer" });
+    await waitFor(() => expect(document.activeElement?.textContent).toBe("All printers"));
+    expect(printer.getAttribute("aria-expanded")).toBe("true");
+
+    const results = await axe.run(document.body, {
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"] },
+      rules: { "color-contrast": { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement?.textContent).toBe("Trident (3)");
+    fireEvent.keyDown(menu, { key: "Enter" });
+    expect(section().queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(printer);
+    expect(files()).toEqual(["b.gcode", "d.gcode", "f.gcode"]);
+    expect(section().getAllByRole("status")).toHaveLength(1);
+    expect(status().getAttribute("aria-live")).toBe("polite");
+    expect(status().textContent).toBe("Filter printer Trident. 3 of 6 plates.");
+
+    fireEvent.keyDown(printer, { key: "ArrowDown" });
+    const again = await section().findByRole("menu", { name: "Printer" });
+    await waitFor(() => expect(document.activeElement?.textContent).toBe("Trident (3)"));
+    fireEvent.keyDown(again, { key: "Escape" });
+    expect(section().queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(printer);
+    expect(status().textContent).toBe("Filter printer Trident. 3 of 6 plates.");
+    expectReadOnly();
+  });
 });

@@ -6,6 +6,9 @@ import type {
   TaskFeed,
 } from "@print-partner/rust-client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import axe from "axe-core";
 import { createMemoryRouter, MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -344,6 +347,89 @@ describe("Tonight re-sort", () => {
     expect(names(list())).toEqual(["Prusa", "Trident", "Voron 2.4", "Annex"]);
     expect(list().dataset.sortState).toBe("settled");
     expect(list().querySelector("[data-phase=resolving]")).toBeNull();
+  });
+});
+
+describe("Tonight re-sort edge cases", () => {
+  const items = (printers: Printer[]) => tonightItems(printers, RESULTS());
+  const fleet = () => items(FLEET());
+  // Annex goes from printing to paused, so React moves the Trident and Voron rows below it.
+  const annexPaused = () =>
+    items(FLEET().map((p) => (p.id === "p-print" ? printer("p-print", "Annex", "paused") : p)));
+  const view = (list: TonightItem[]) => (
+    <MemoryRouter>
+      <TonightTaskList items={list} />
+    </MemoryRouter>
+  );
+  const list = () => screen.getByRole("list", { name: "Tonight's printers" });
+  // Browsers blur a focused control whose node is moved; jsdom keeps its focus.
+  const dropFocusOnMove = () => {
+    const insertBefore = Node.prototype.insertBefore;
+    const appendChild = Node.prototype.appendChild;
+    const blurIfMoved = (node: Node) => {
+      const active = document.activeElement;
+      if (node.isConnected && active instanceof HTMLElement && node.contains(active)) active.blur();
+    };
+    vi.spyOn(Node.prototype, "insertBefore").mockImplementation(function <T extends Node>(
+      this: Node,
+      node: T,
+      child: Node | null,
+    ) {
+      blurIfMoved(node);
+      return insertBefore.call(this, node, child) as T;
+    });
+    vi.spyOn(Node.prototype, "appendChild").mockImplementation(function <T extends Node>(
+      this: Node,
+      node: T,
+    ) {
+      blurIfMoved(node);
+      return appendChild.call(this, node) as T;
+    });
+  };
+
+  it("ends the hold when the change reverts before the hold is over", () => {
+    stubReducedMotion(false);
+    vi.useFakeTimers();
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      height: 56,
+      top: 0,
+    } as DOMRect);
+    const rendered = render(view(fleet()));
+    act(() => rendered.rerender(view(annexPaused())));
+    expect(list().dataset.sortState).toBe("holding");
+    act(() => vi.advanceTimersByTime(HOLD_MS / 2));
+    act(() => rendered.rerender(view(fleet())));
+    expect(list().dataset.sortState).toBe("settled");
+    expect(list().querySelector("[data-phase=resolving]")).toBeNull();
+    expect(list().querySelector<HTMLElement>("[style*=min-height]")).toBeNull();
+    act(() => vi.advanceTimersByTime(RESORT_BUDGET_MS));
+    expect(names(list())).toEqual(["Bambu", "Prusa", "Trident", "Voron 2.4", "Annex"]);
+    expect(list().dataset.sortState).toBe("settled");
+  });
+
+  it.each([true, false])(
+    "keeps focus on a control in a moved row (reduced motion %s)",
+    (reduce) => {
+      stubReducedMotion(reduce);
+      vi.useFakeTimers();
+      const rendered = render(view(fleet()));
+      const why = screen.getByRole("button", { name: "Why Trident is paused" });
+      why.focus();
+      dropFocusOnMove();
+      act(() => rendered.rerender(view(annexPaused())));
+      act(() => vi.advanceTimersByTime(HOLD_MS));
+      expect(names(list())).toEqual(["Bambu", "Prusa", "Annex", "Trident", "Voron 2.4"]);
+      expect(document.activeElement).toBe(why);
+    },
+  );
+
+  it("sizes rows by border box, so a held min-height does not grow the row", () => {
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "tonight-sort.css"),
+      "utf8",
+    );
+    const row = /\.pp-tonight-row \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(row).toMatch(/box-sizing:\s*border-box;/);
   });
 });
 

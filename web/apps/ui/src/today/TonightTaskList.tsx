@@ -63,8 +63,21 @@ export function TonightTaskList({ items }: { items: readonly TonightItem[] }) {
 
   useEffect(() => {
     const prev = shownRef.current;
-    if (sameItems(items, prev)) return;
+    // Back to what is shown, say a change reverted within the hold: end any hold it started.
+    if (sameItems(items, prev)) {
+      setHeld((was) => (was.size === 0 ? was : new Map()));
+      setPhase((was) => (was === "holding" ? "settled" : was));
+      return;
+    }
+    const keepFocus = () => {
+      const active = document.activeElement;
+      focused.current =
+        active instanceof HTMLElement && [...rows.current.values()].some((r) => r.contains(active))
+          ? active
+          : null;
+    };
     if (reduced) {
+      keepFocus();
       setHeld(new Map());
       setShown(items);
       setPhase("settled");
@@ -74,11 +87,7 @@ export function TonightTaskList({ items }: { items: readonly TonightItem[] }) {
       before.current = new Map(
         [...rows.current].map(([id, el]) => [id, el.getBoundingClientRect().top]),
       );
-      const active = document.activeElement;
-      focused.current =
-        active instanceof HTMLElement && [...rows.current.values()].some((r) => r.contains(active))
-          ? active
-          : null;
+      keepFocus();
       setHeld(new Map());
       setShown(items);
       setPhase("moving");
@@ -100,12 +109,12 @@ export function TonightTaskList({ items }: { items: readonly TonightItem[] }) {
   }, [items, reduced]);
 
   useLayoutEffect(() => {
-    const tops = before.current;
-    before.current = null;
-    if (!tops) return;
     const keep = focused.current;
     focused.current = null;
     if (keep?.isConnected && document.activeElement !== keep) keep.focus({ preventScroll: true });
+    const tops = before.current;
+    before.current = null;
+    if (!tops) return;
     for (const [id, el] of rows.current) {
       const top = tops.get(id);
       const dy = top === undefined ? 0 : top - el.getBoundingClientRect().top;

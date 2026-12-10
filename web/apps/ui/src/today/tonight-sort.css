@@ -9,6 +9,9 @@
 }
 
 .pp-tonight-row {
+  /* The slot hold sets min-height to the measured border-box height, so padding and
+     border must sit inside it or the held row grows. */
+  box-sizing: border-box;
   min-height: var(--row-height);
   padding: 8px 12px;
   border: 1px solid var(--line);

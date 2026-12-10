@@ -1,10 +1,8 @@
 {
-  "method": "revision 2; jscpd 5.4.2; prettier 3.9.10; config 23ba5e2a7390126e21c8fe79018572f9ab4bc16659a8beb1a9f7d422dbba613a",
+  "method": "revision 3; jscpd 5.4.3; prettier 3.10.1; config 23ba5e2a7390126e21c8fe79018572f9ab4bc16659a8beb1a9f7d422dbba613a",
   "counts": {
-    "web/apps/server": 112373,
-    "web/apps/web": 32984,
-    "web/packages": 402,
-    "rust": 170911,
+    "web/apps/ui": 27878,
+    "rust": 184800,
     "slicer-sidecar": 60
   }
 }

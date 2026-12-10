@@ -1,7 +1,6 @@
 //! GRE-438: legal documents and the custom filament list over HTTP, checked
 //! against `fixtures/admin/node-oracle.json`, which
 //! `web/apps/server/src/routes/admin-routes.oracle.test.ts` records from Node.
-#![cfg(feature = "desktop_rebuild")]
 
 use base64::Engine;
 use pp_api::admin::{AdminHttpConfig, admin_router};

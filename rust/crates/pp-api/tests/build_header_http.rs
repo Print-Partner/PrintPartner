@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-421 part 2: Node's PATCH /plans/{id} and POST /plans/{id}/archive
 //! golden (fixtures/parity/build-header) replayed through build_router on
 //! disposable copies of accepted-plate-node.db: every status, body and changed

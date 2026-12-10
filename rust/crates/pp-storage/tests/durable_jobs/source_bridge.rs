@@ -32,11 +32,7 @@ fn integration_source_id_reservations_and_live_lease_have_distinct_lifetimes() {
     let claimed_attempt!(claimed, mut lease, source_work) = worker.claim().unwrap().unwrap();
     assert_eq!(claimed.job_id, first.job_id);
     assert!(source_lease(&worker, &lease, Some(id)).is_err());
-    #[cfg(feature = "desktop_rebuild")]
     let mut live = source_work.unwrap();
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let mut live = source_lease(&worker, &lease, None).unwrap();
-    #[cfg(feature = "desktop_rebuild")]
     assert!(
         source_lease(&worker, &lease, None)
             .err()
@@ -80,10 +76,7 @@ fn integration_drop_and_orderly_restart_keep_source_reservations() {
     );
     let worker = owner.job_worker(admission()).unwrap();
     let claimed_attempt!(_, old, source_work) = worker.claim().unwrap().unwrap();
-    #[cfg(feature = "desktop_rebuild")]
     drop(source_work.unwrap());
-    #[cfg(not(feature = "desktop_rebuild"))]
-    drop(source_lease(&worker, &old, None).unwrap());
     assert_eq!(deletion(&catalog, id), Deletion::ActiveWork);
     owner.shutdown().unwrap();
     let owner = WriterOwner::open(&path, Limits::default()).unwrap().0;
@@ -93,10 +86,7 @@ fn integration_drop_and_orderly_restart_keep_source_reservations() {
     let worker = owner.job_worker(admission()).unwrap();
     assert!(source_lease(&worker, &old, None).is_err());
     let claimed_attempt!(_, _current, source_work) = worker.claim().unwrap().unwrap();
-    #[cfg(feature = "desktop_rebuild")]
     let mut live = source_work.unwrap();
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let mut live = source_lease(&worker, &_current, None).unwrap();
     live.release().unwrap();
     call(
         &owner,
@@ -111,32 +101,22 @@ fn integration_drop_and_orderly_restart_keep_source_reservations() {
 #[test]
 fn integration_wildcard_uncertainty_and_abandon_guard_until_matching_resolution() {
     use pp_storage::catalog::Deletion;
-    for payload in [
-        Payload::Sync { project_ids: None },
-        Payload::CheckSourceUpdates {},
-    ] {
-        if cfg!(feature = "desktop_rebuild") && matches!(payload, Payload::Sync { .. }) {
-            continue;
-        }
+    // Sync effects belong to the batch journal, covered by source_sync tests.
+    {
+        let payload = Payload::CheckSourceUpdates {};
         let (path, owner) = fixture();
         let catalog = owner.local_source_catalog();
         let id = source(&catalog, "Wildcard");
         let another = source(&catalog, "Wildcard other");
-        let sync = matches!(payload, Payload::Sync { .. });
         let queued = enqueue(&owner, "wildcard", payload);
         assert_eq!(deletion(&catalog, id), Deletion::ActiveWork);
         let worker = owner.job_worker(admission()).unwrap();
         let claimed_attempt!(_, mut lease) = worker.claim().unwrap().unwrap();
         assert!(source_lease(&worker, &lease, None).is_err());
-        // Sync reserves each target's Source when it claims the target.
-        if cfg!(feature = "desktop_rebuild") && sync {
-            assert!(source_lease(&worker, &lease, Some(id)).is_err());
-        } else {
-            source_lease(&worker, &lease, Some(id))
-                .unwrap()
-                .release()
-                .unwrap();
-        }
+        source_lease(&worker, &lease, Some(id))
+            .unwrap()
+            .release()
+            .unwrap();
         worker
             .update(
                 &mut lease,
@@ -208,7 +188,6 @@ fn integration_source_bridge_rejects_foreign_worker_missing_source_and_non_sourc
     let worker = owner.job_worker(admission()).unwrap();
     let foreign = owner.job_worker(admission()).unwrap();
     let missing = enqueue(&owner, "missing", Payload::ImportScan { project_id: 9876 });
-    #[cfg(feature = "desktop_rebuild")]
     {
         assert!(worker.claim().unwrap().is_none());
         let failed = get(&owner, &missing.job_id);
@@ -216,12 +195,6 @@ fn integration_source_bridge_rejects_foreign_worker_missing_source_and_non_sourc
         assert_eq!(failed.attempt, 0);
         assert_eq!(failed.generation, 0);
     }
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let claimed_attempt!(_, lease) = worker.claim().unwrap().unwrap();
-    #[cfg(not(feature = "desktop_rebuild"))]
-    assert!(source_lease(&worker, &lease, None).is_err());
-    #[cfg(not(feature = "desktop_rebuild"))]
-    assert!(source_lease(&foreign, &lease, None).is_err());
     call(
         &owner,
         UserOperation::Cancel {
@@ -335,10 +308,7 @@ fn integration_individual_uncertain_reservation_survives_restart_and_matching_su
             WorkerOperation::BeginEffect(intent(EffectOperation::SourceRefresh, "source-effect")),
         )
         .unwrap();
-    #[cfg(feature = "desktop_rebuild")]
     let mut live = source_work.unwrap();
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let mut live = source_lease(&worker, &lease, None).unwrap();
     live.release().unwrap();
     owner.shutdown().unwrap();
     let owner = WriterOwner::open(&path, Limits::default()).unwrap().0;

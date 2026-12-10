@@ -6,7 +6,6 @@ mod args;
 #[cfg(unix)]
 mod bootstrap;
 mod health;
-#[cfg(feature = "desktop_rebuild")]
 mod import;
 mod mcp_stdio;
 #[cfg(unix)]
@@ -67,7 +66,6 @@ fn main() -> Result<()> {
 /// `EX_CONFIG` from sysexits.h: the data folder needs a person to act.
 const INCOMPATIBLE_STORAGE_EXIT: i32 = 78;
 
-#[cfg(feature = "desktop_rebuild")]
 fn unfinished_import_refusal(error: &anyhow::Error) -> Option<(&'static str, String)> {
     use pp_core::first_run::{StartRefusal, Unfinished};
     let refusal = error
@@ -79,11 +77,6 @@ fn unfinished_import_refusal(error: &anyhow::Error) -> Option<(&'static str, Str
         Unfinished::IncompleteReport => "incomplete_report",
     };
     Some((reason, refusal.to_string()))
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-fn unfinished_import_refusal(_: &anyhow::Error) -> Option<(&'static str, String)> {
-    None
 }
 
 /// `pp-server healthcheck`: exits 0 when the probe passes, 1 when it fails.
@@ -184,14 +177,8 @@ fn bootstrap_url(_: impl Iterator<Item = String>) -> Result<()> {
 }
 
 /// `pp-server import`: the one-time import of a Node installation.
-#[cfg(feature = "desktop_rebuild")]
 fn import(args: impl Iterator<Item = String>) -> Result<()> {
     import::run(args)
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-fn import(_: impl Iterator<Item = String>) -> Result<()> {
-    anyhow::bail!("pp-server import needs a build with the desktop_rebuild feature")
 }
 
 /// `pp-server mcp-stdio`: MCP on stdio, forwarded to the running core.

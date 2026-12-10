@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 use pp_storage::{
     Limits, WriterFailure, WriterOwner,
     auth::{

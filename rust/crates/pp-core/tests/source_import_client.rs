@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! The synchronous supplied-import client over disposable storage and input
 //! directories.
 use pp_core::uploads::SourceImports;

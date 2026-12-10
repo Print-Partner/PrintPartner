@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1217: the create path of `materializeAcceptedPrinterLink` for print-file
 //! assignments. Replays `fixtures/parity/printer-file-assignment/node.json`
 //! through the public checkoff progress client on a copy of the same fixture

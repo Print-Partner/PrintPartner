@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! `POST /api/v2/installation/backup` and `GET /api/v2/installation/backup/archive`
 //! (GRE-1371) on a disposable installation, and the absence of these and the
 //! GRE-1161 restore routes with the flag off.

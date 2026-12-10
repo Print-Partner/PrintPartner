@@ -6,16 +6,8 @@ pub struct DesktopRebuild(bool);
 impl DesktopRebuild {
     /// The setting for this build: on, because `desktop_rebuild` is compiled
     /// in. No environment variable is read.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn from_build() -> Self {
         Self(true)
-    }
-
-    /// The setting for this build: off, because `desktop_rebuild` is not
-    /// compiled in.
-    #[cfg(not(feature = "desktop_rebuild"))]
-    pub fn from_build() -> Self {
-        Self(false)
     }
 
     pub fn enabled(self) -> bool {
@@ -26,7 +18,7 @@ impl DesktopRebuild {
     /// when compiled with `desktop_rebuild`. Production code uses
     /// [`DesktopRebuild::from_build`].
     pub fn from_value(value: Option<&str>) -> Self {
-        Self(cfg!(feature = "desktop_rebuild") && matches!(value, Some("1" | "true")))
+        Self(matches!(value, Some("1" | "true")))
     }
 }
 

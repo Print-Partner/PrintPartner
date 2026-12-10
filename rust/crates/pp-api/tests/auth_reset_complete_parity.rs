@@ -46,12 +46,9 @@ impl Server {
             first_user: FirstUserTenant::NewUser,
             session_tenant: SessionTenantPolicy::AccountTenant,
         };
-        #[cfg(feature = "desktop_rebuild")]
         let auth = owner
             .rebuild_auth_with_policy(policy, Default::default())
             .unwrap();
-        #[cfg(not(feature = "desktop_rebuild"))]
-        let auth = owner.auth_with_policy(policy).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let router = auth_router(

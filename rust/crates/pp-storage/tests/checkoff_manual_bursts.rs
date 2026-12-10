@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1191: a manual Checkoff burst sets printed and assembled state on one
 //! Build's Required units in one transaction with an idempotency key and an
 //! undo token, with no printer link. Runs on a copy of the required-units

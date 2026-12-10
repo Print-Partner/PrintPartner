@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use pp_domain::PositiveId;
 use pp_storage::{
     Limits, WriterOwner,

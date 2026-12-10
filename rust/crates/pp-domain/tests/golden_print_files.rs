@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1116: Rust golden tests for the print-file behaviour the old screens
 //! relied on: which 3MF members make a package print-ready, and how object
 //! names from EXCLUDE_OBJECT, M486 and objects_info group per Part and match

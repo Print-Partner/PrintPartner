@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1191 through the mounted Rust routes: the Checkoff tab reads units and
 //! the basis from `GET /api/v2/plans/{id}/checkoff/units`, sends one manual
 //! burst, replays it across a restart, and undoes it once, on a disposable copy

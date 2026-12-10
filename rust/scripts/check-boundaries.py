@@ -6,8 +6,6 @@ import subprocess
 import tempfile
 
 ALLOWED = {"pp-api": {"pp-storage", "pp-services"}, "pp-source": {"pp-os"}, "pp-storage": {"pp-domain", "pp-contracts", "pp-os"}, "pp-core": {"pp-gateway", "pp-storage", "pp-source", "pp-net", "pp-api", "pp-services", "pp-perf", "pp-os"}, "pp-gateway": {"pp-drivers", "pp-net", "pp-os"}, "pp-server": {"pp-core"}, "pp-contracts": {"pp-api-types"}, "pp-desktop": {"pp-core", "pp-os"}, "pp-domain": set(), "pp-api-types": {"pp-domain"}, "pp-net": set(), "pp-drivers": {"pp-net", "pp-api-types"}, "pp-services": set(), "pp-perf": set(), "pp-testkit": set(), "pp-os": set()}
-GATED = {"pp-core": {"pp-source", "pp-net", "pp-api", "pp-services"}, "pp-storage": {"pp-domain", "pp-contracts"}, "pp-api": {"pp-services"}}
-assert all(GATED[package] <= ALLOWED[package] for package in GATED), GATED
 # Test-support crates. Any package may use them, but only under [dev-dependencies],
 # so they never reach a release binary. ALLOWED never lists them as a normal edge.
 DEV_ONLY = {"pp-testkit"}
@@ -34,32 +32,6 @@ BRACE_OR_SEMI_ITEMS = {
     "mod", "fn", "struct", "enum", "union", "trait", "impl", "macro_rules",
     "if", "match", "for", "while", "loop", "unsafe", "async",
 }
-
-
-def rebuild_edge_is_gated(package, dependency):
-    if not dependency.get("optional", False):
-        return False
-    features = package.get("features", {})
-    # GRE-1646: `default = ["desktop_rebuild"]` is the Rust-only image build.
-    # Any other path from default to that feature, or a direct default
-    # activation of the dependency, stays refused.
-    reachable, pending = set(), [
-        member for member in features.get("default", []) if member != "desktop_rebuild"
-    ]
-    while pending:
-        member = pending.pop()
-        if member not in reachable:
-            reachable.add(member)
-            pending.extend(features.get(member, []))
-    name = dependency["name"]
-    activation = {name, f"dep:{name}"}
-    return "desktop_rebuild" not in reachable and f"dep:{name}" in features.get("desktop_rebuild", []) and all(
-        feature == "desktop_rebuild" or not any(
-            member in activation or member.startswith(f"{name}/")
-            for member in members
-        )
-        for feature, members in features.items()
-    )
 
 
 def test_only_feature_violations(packages):
@@ -105,11 +77,8 @@ def violations(packages):
              # A package may dev-depend on itself to enable its test-only features.
              dependency["name"] == package["name"] and dependency.get("kind") == "dev"
          ) and (
-             dependency.get("kind") != "dev" if dependency["name"] in DEV_ONLY else (
-                 dependency["name"] not in ALLOWED[package["name"]]
-                 or (dependency["name"] in GATED.get(package["name"], set())
-                     and not rebuild_edge_is_gated(package, dependency))
-             )
+             dependency.get("kind") != "dev" if dependency["name"] in DEV_ONLY
+             else dependency["name"] not in ALLOWED[package["name"]]
          )]
         + test_only_feature_violations(packages)
         + sqlite_dependency_violations(packages)
@@ -406,7 +375,7 @@ def planted_sqlite_sources_rejected():
     )
     allowed_snippets = (
         "#[cfg(test)] mod tests { use rusqlite::Connection; }",
-        "#[cfg(all(test, feature = \"desktop_rebuild\"))] use rusqlite::Connection;",
+        "#[cfg(all(test, feature = \"extra\"))] use rusqlite::Connection;",
         "#![cfg(test)]\nuse rusqlite::Connection;",
         "struct S { #[cfg(test)] map: std::collections::HashMap<String, rusqlite::Connection>, }",
         "// use rusqlite::Connection;\npub fn ok() -> &'static str { \"rusqlite::Connection\" }",
@@ -445,10 +414,10 @@ def planted_edges_rejected():
         ([{"name": "pp-storage", "features": {"test-unmarked-writer": []}, "dependencies": [{"name": "pp-storage", "kind": "dev", "features": ["test-unmarked-writer"]}]}], []),
         ([{"name": "pp-storage", "dependencies": [{"name": "pp-storage", "kind": None}]}], [("pp-storage", "pp-storage")]),
         ([{"name": "pp-core", "dependencies": [{"name": "pp-storage", "kind": None, "features": ["test-unmarked-writer"]}]}], [("pp-core", "pp-storage/test-unmarked-writer")]),
-        ([{"name": "pp-core", "features": {"desktop_rebuild": ["pp-storage/test-unmarked-writer"]}, "dependencies": []}], [("pp-core", "desktop_rebuild -> pp-storage/test-unmarked-writer")]),
+        ([{"name": "pp-core", "features": {"extra": ["pp-storage/test-unmarked-writer"]}, "dependencies": []}], [("pp-core", "extra -> pp-storage/test-unmarked-writer")]),
         ([{"name": "pp-storage", "features": {"test-unmarked-writer": [], "default": ["test-unmarked-writer"]}, "dependencies": []}], [("pp-storage", "default -> test-unmarked-writer")]),
-        ([{"name": "pp-core", "features": {"desktop_rebuild": ["store/test-unmarked-writer"]}, "dependencies": [{"name": "pp-storage", "rename": "store", "kind": None}]}], [("pp-core", "desktop_rebuild -> store/test-unmarked-writer")]),
-        ([{"name": "pp-core", "features": {"desktop_rebuild": ["store?/test-unmarked-writer"]}, "dependencies": [{"name": "pp-storage", "rename": "store", "kind": None, "optional": True}]}], [("pp-core", "desktop_rebuild -> store?/test-unmarked-writer")]),
+        ([{"name": "pp-core", "features": {"extra": ["store/test-unmarked-writer"]}, "dependencies": [{"name": "pp-storage", "rename": "store", "kind": None}]}], [("pp-core", "extra -> store/test-unmarked-writer")]),
+        ([{"name": "pp-core", "features": {"extra": ["store?/test-unmarked-writer"]}, "dependencies": [{"name": "pp-storage", "rename": "store", "kind": None, "optional": True}]}], [("pp-core", "extra -> store?/test-unmarked-writer")]),
         ([{"name": "pp-core", "dependencies": [{"name": "pp-storage", "rename": "store", "kind": None, "features": ["test-unmarked-writer"]}]}], [("pp-core", "pp-storage/test-unmarked-writer")]),
         ([{"name": "pp-core", "dependencies": [{"name": "pp-storage", "rename": "store", "kind": "dev", "features": ["test-unmarked-writer"]}]}], []),
         ([{"name": "pp-api", "dependencies": [{"name": "rusqlite", "kind": None}]}], [("pp-api", "rusqlite")]),
@@ -461,17 +430,6 @@ def planted_edges_rejected():
         ([{"name": "pp-core", "dependencies": [{"name": "pp-gateway", "kind": None, "features": ["test-support"]}]}], [("pp-core", "pp-gateway/test-support")]),
         ([{"name": "pp-gateway", "features": {"test-support": [], "default": ["test-support"]}, "dependencies": []}], [("pp-gateway", "default -> test-support")]),
     )
-    for package, dependencies in GATED.items():
-        for dependency in sorted(dependencies):
-            gated = {"name": package, "dependencies": [{"name": dependency, "optional": True}],
-                     "features": {"default": [], "desktop_rebuild": [f"dep:{dependency}", f"{dependency}/desktop_rebuild"]}}
-            refused = [(package, dependency)]
-            cases += (([gated], []),
-                      ([{**gated, "dependencies": [{"name": dependency, "optional": False}]}], refused),
-                      ([{**gated, "features": {**gated["features"], "default": [f"dep:{dependency}"]}}], refused),
-                      ([{**gated, "features": {**gated["features"], "default": ["desktop_rebuild"]}}], []),
-                      ([{**gated, "features": {**gated["features"], "default": ["other"], "other": ["desktop_rebuild"]}}], refused),
-                      ([{**gated, "features": {**gated["features"], "other": [f"{dependency}/other"]}}], refused))
     return all(violations(packages) == expected for packages, expected in cases) and planted_sqlite_sources_rejected()
 
 

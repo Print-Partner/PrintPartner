@@ -9,7 +9,6 @@ pub(crate) enum Command {
         control: WriterControl,
         reply: mpsc::Sender<Result<u32>>,
     },
-    #[cfg(feature = "desktop_rebuild")]
     Restore(crate::restore::activation::Command),
 }
 
@@ -21,7 +20,6 @@ fn query(connection: &Connection, control: WriterControl, reply: mpsc::Sender<Re
     let _ = reply.send(crate::writer_control(connection, control));
 }
 
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn execute(
     connection: &mut Connection,
     shared: &Shared,
@@ -34,15 +32,4 @@ pub(crate) fn execute(
             crate::restore::activation::execute(connection, shared, state, command)
         }
     }
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-pub(crate) fn execute(
-    connection: &mut Connection,
-    _: &Shared,
-    _: &mut WriterState,
-    command: Command,
-) {
-    let Command::Query { control, reply } = command;
-    query(connection, control, reply);
 }

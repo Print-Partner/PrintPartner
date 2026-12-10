@@ -752,10 +752,7 @@ impl Server {
             first_user: FirstUserTenant::NewUser,
             session_tenant: SessionTenantPolicy::AccountTenant,
         };
-        #[cfg(feature = "desktop_rebuild")]
         let auth = owner.rebuild_auth_with_policy(policy, Default::default())?;
-        #[cfg(not(feature = "desktop_rebuild"))]
-        let auth = owner.auth_with_policy(policy)?;
         let smtp = TcpListener::bind("127.0.0.1:0").await?;
         let mailer = ResetMailer::with_connector(
             SmtpConfig {

@@ -157,7 +157,6 @@ fn catalog_refusals_retain_exact_details_in_both_feature_modes() {
             json!({"kind":"invalid_state"}),
             "{name}"
         );
-        #[cfg(feature = "desktop_rebuild")]
         let expected = {
             assert_eq!(
                 error.to_string(),
@@ -173,17 +172,8 @@ fn catalog_refusals_retain_exact_details_in_both_feature_modes() {
             );
             case["rust_on"].as_str().unwrap()
         };
-        #[cfg(not(feature = "desktop_rebuild"))]
-        let expected = {
-            let expected = case["rust_off"].as_str().unwrap();
-            assert_eq!(error.to_string(), expected, "{name}");
-            expected
-        };
         assert_eq!(error.root_cause().to_string(), expected, "{name}");
-        #[cfg(feature = "desktop_rebuild")]
         let mode = "feature_on";
-        #[cfg(not(feature = "desktop_rebuild"))]
-        let mode = "feature_off";
         assert_eq!(
             case["known_mismatch"][mode],
             json!(expected != case["node_preparation"].as_str().unwrap()),
@@ -228,7 +218,6 @@ fn saving_a_regex_node_22_rejects_follows_the_feature() {
         id: 1,
         settings: NamingCommand::Override { profile },
     });
-    #[cfg(feature = "desktop_rebuild")]
     {
         let error = result.unwrap_err();
         assert_eq!(error.to_string(), "Invalid quantity regex");
@@ -242,19 +231,9 @@ fn saving_a_regex_node_22_rejects_follows_the_feature() {
             "refused save changed stored data"
         );
     }
-    #[cfg(not(feature = "desktop_rebuild"))]
-    {
-        result.unwrap();
-        assert_ne!(
-            fixture.snapshot(),
-            before,
-            "feature-off save still accepts it"
-        );
-    }
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 mod preparation {
     use super::*;
     use pp_storage::{

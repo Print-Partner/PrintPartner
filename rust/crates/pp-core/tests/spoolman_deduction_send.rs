@@ -3,7 +3,6 @@
 //! and a read reports the grams from before the send and now. GRE-1750: an
 //! integration change during the spool GET sends nothing to the old config.
 //! Nothing here contacts a real Spoolman or a printer.
-#![cfg(feature = "desktop_rebuild")]
 
 use pp_api::accepted::{AcceptedHttpConfig, accepted_router};
 use pp_core::{

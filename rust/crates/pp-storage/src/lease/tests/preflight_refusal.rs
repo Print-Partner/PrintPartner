@@ -61,7 +61,6 @@ fn assert_refused_open_leaves_listing(
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn second_preflight_failure_keeps_restore_upload_and_stage() {
     let installation = pp_testkit::Installation::create(pp_testkit::Fixture::NodeSchema34).unwrap();
@@ -83,7 +82,6 @@ fn second_preflight_failure_keeps_restore_upload_and_stage() {
 }
 
 #[test]
-#[cfg(feature = "desktop_rebuild")]
 fn refused_restore_recovery_removes_the_lease_files_it_created() {
     let path = directory();
     let work = path.join(".pp-restore");

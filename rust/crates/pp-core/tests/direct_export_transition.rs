@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 #[path = "../../pp-api/tests/support/accepted_plate.rs"]
 mod accepted_plate;
 #[path = "support/desktop_http.rs"]

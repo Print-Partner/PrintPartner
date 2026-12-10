@@ -142,7 +142,6 @@ pub(super) fn rename(directory: &Directory, from: &str, to: &str) -> std::io::Re
     Ok(())
 }
 
-#[cfg(feature = "desktop_rebuild")]
 pub(super) fn file_id(file: &File) -> std::io::Result<String> {
     let metadata = file.metadata()?;
     Ok(format!("{}:{}", metadata.dev(), metadata.ino()))

@@ -160,7 +160,6 @@ fn ticket_t_28_streams_restart_maps_interrupted_attempts_to_contract_statuses() 
     std::fs::remove_dir_all(path).unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 mod rebuild {
     use super::*;
     use pp_storage::auth::{self, Secret, rebuild::AuthLifetimes};

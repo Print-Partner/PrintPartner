@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Replays `fixtures/parity/checkoff-transactions/node.json` through the public
 //! checkoff progress client and compares each receipt with the Required-unit
 //! and progress rows Node recorded.

@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1182: claiming an unattributed print creates its printer Checkoff link,
 //! marks the print claimed and records the plan binding and a domain event in
 //! one transaction; dismiss drops it, and undo (GRE-1549) gives it back. A

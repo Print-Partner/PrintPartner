@@ -251,7 +251,6 @@ impl Limits {
 
     /// For the Node archives the import reads: Node's own validation limits.
     /// Node writes no archive over them.
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn node() -> Self {
         Self {
             max_entries: 100_000,
@@ -696,7 +695,6 @@ fn read_tar(
 /// extracting anything. Staging checks free space against it, then extracts
 /// with it as [`Limits::max_total_bytes`].
 /// `archive` is read from its start; its offset is shared with clones.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn declared_bytes(archive: &File, limits: Limits) -> Result<u64> {
     use std::io::Seek;
     let mut archive = archive.try_clone()?;
@@ -760,7 +758,6 @@ impl Tally {
 
 /// Validates like [`validate`] and writes every entry under `destination`,
 /// a new empty directory, for an import to stage. See [`extract_into`].
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn extract(archive: &Path, limits: Limits, destination: &Path) -> Result<Metadata> {
     let into = pp_os::Dir::open(destination)?;
     extract_into(open_archive(archive)?, limits, (&into, destination))
@@ -776,7 +773,6 @@ pub(crate) fn extract(archive: &Path, limits: Limits, destination: &Path) -> Res
 /// `integrity_check` operate solely through the held `destination` directory
 /// handle; `same_directory` checks pathname-vs-handle identity before opening
 /// SQLite so an in-place directory swap is refused.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn extract_into(
     mut archive: File,
     limits: Limits,
@@ -791,7 +787,6 @@ pub(crate) fn extract_into(
 /// single-file roots under `destination`, a new empty directory. Returns the
 /// path of every entry, so an import dry run can count the files under the
 /// directory roots without writing them.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn extract_documents(
     archive: &Path,
     limits: Limits,

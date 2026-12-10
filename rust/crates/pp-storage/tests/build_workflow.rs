@@ -1,7 +1,6 @@
 //! Build workflow reads (GRE-1123) on a disposable on-disk copy of the Node
 //! accepted-Plan fixture: Build 1 has an Accepted Plan with required units and
 //! no printer links.
-#![cfg(feature = "desktop_rebuild")]
 
 use pp_storage::{
     Limits, WriterOwner,

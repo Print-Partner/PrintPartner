@@ -310,7 +310,6 @@ fn first_non_empty_entry_in(dir: &Dir, directory: &Path) -> std::io::Result<Opti
 
 /// The first entry that makes `directory` non-empty by the marker rule, read
 /// without writing or locking. `None` when it is absent or empty.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn first_non_empty_entry(directory: &Path) -> std::io::Result<Option<String>> {
     match Dir::open(directory) {
         Ok(dir) => first_non_empty_entry_in(&dir, directory),
@@ -321,7 +320,6 @@ pub(crate) fn first_non_empty_entry(directory: &Path) -> std::io::Result<Option<
 
 /// Marks `directory` as Rust-owned after an import published into it. The
 /// marker is the import's last write, so an interrupted import leaves none.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn mark_imported(directory: &Path) -> std::io::Result<()> {
     let dir = Dir::open(directory)?;
     write_marker(&dir, directory, &Marker::now())?;
@@ -438,9 +436,6 @@ impl WriterGate {
 /// The marker decision for the storage writer. Takes the locked directory, so
 /// it runs only while the lease is held, and runs before any schema write.
 pub(crate) fn admit_writer(locked: &crate::lease::LockedDirectory, gate: WriterGate) -> Result<()> {
-    if !cfg!(feature = "desktop_rebuild") {
-        return Ok(());
-    }
     let (dir, directory) = (locked.dir(), locked.path());
     match gate {
         #[cfg(any(test, feature = "test-unmarked-writer"))]
@@ -544,7 +539,6 @@ mod tests {
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 
-    #[cfg(feature = "desktop_rebuild")]
     #[test]
     fn marker_write_failure_stops_before_any_schema_write() {
         let directory = tempfile::tempdir().unwrap();

@@ -10,7 +10,7 @@
 //! --locked --release -p pp-server`, after checking that its ownership gate is
 //! on. That build takes minutes, so it runs only when asked for; the command is
 //! in `docs/storage.md`.
-#![cfg(all(unix, feature = "desktop_rebuild"))]
+#![cfg(unix)]
 
 #[path = "../../pp-storage/tests/common/process.rs"]
 mod child_process;

@@ -1,13 +1,6 @@
 use super::*;
 fn input_error(message: &str) -> anyhow::Error {
-    #[cfg(feature = "desktop_rebuild")]
-    {
-        CatalogFailure::Input(message.into()).into()
-    }
-    #[cfg(not(feature = "desktop_rebuild"))]
-    {
-        anyhow!("{message}")
-    }
+    CatalogFailure::Input(message.into()).into()
 }
 const DEFAULTS: [&str; 6] = [
     "Printer kits",

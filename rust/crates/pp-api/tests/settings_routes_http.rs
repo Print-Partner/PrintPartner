@@ -2,7 +2,6 @@
 //! HTTP, replaying `fixtures/admin/settings-cases.json` and checking each reply
 //! and the stored rows against `fixtures/admin/settings-oracle.json`, which
 //! `web/apps/server/src/routes/admin-routes.oracle.test.ts` records from Node.
-#![cfg(feature = "desktop_rebuild")]
 
 use pp_api::{serving::Serving, settings::settings_router};
 use pp_storage::{

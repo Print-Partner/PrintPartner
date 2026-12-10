@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use pp_contracts::{
     build_identity::BuildName,
     reconciliation::ReconciliationRequest,

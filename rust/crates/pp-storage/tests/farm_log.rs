@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1126: the farm log on disposable on-disk SQLite. Bursts and undos
 //! append durable entries in their own transactions, a replay appends none,
 //! sends never offer undo, and pages are stable across a restart.

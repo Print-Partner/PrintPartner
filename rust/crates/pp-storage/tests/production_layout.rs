@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use pp_storage::production::{
     layout::{
         self, GroupField, GroupKind, GroupRule, GroupUnit, LayoutFailure, PackResult, PackedUnit,

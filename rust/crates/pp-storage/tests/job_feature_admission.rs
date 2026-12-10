@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 include!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/src/claimed_attempt.rs"

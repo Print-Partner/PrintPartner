@@ -107,7 +107,6 @@ pub(crate) fn record_preflight_version(version: Option<u64>) {
 
 /// The stored version the last preflight on this thread read, also when it
 /// failed a later check.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn preflight_version() -> Option<u64> {
     PREFLIGHT_VERSION.get()
 }

@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1189, GRE-1184: the Plate routes through `plates_router` on a disposable
 //! copy of the Node-written `accepted-plate-node.db`: admission, the flag,
 //! the root and `/api/v2` aliases, and Node's `{ detail, code }` failures.

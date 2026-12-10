@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-437: Rust-only profile sync. `/profile-library`, the tenant-scoped
 //! `/ws/profile-sync` stream, slicer-instance reconfiguration, and synced and
 //! starter profiles across a restart.

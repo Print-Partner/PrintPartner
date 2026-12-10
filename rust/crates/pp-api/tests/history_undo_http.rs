@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1259 through the mounted routes: History lists a manual Checkoff burst
 //! with its undo state, `POST /plans/{id}/history/{entry_id}/undo` undoes it
 //! once, and every other case answers the undo's own refusal, on a disposable

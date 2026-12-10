@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use pp_storage::manifest_options::{KitManifest, ManifestInputDetail};
 
 fn emit(kit: &KitManifest) -> Vec<u8> {

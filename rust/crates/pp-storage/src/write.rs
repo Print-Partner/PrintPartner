@@ -56,7 +56,6 @@ pub(crate) fn single_account(tx: &Transaction<'_>) -> Result<Installation, Write
 /// The single-account installation for a runtime worker that acts with no
 /// user session, such as the deduction sender and the Checkoff reconcile.
 /// Only the desktop's single-account policy has one.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn runtime_installation(
     tx: &Transaction<'_>,
     policy: AuthPolicy,

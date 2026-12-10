@@ -271,7 +271,6 @@ fn ticket_t_8_archive_retention_never_deletes_below_three_verified_or_without_an
 /// copies 38 to 41 on disk. The restart's opening `pre-schema42.db` is a new
 /// name, so retention must not run, or it would prune `pre-schema38.db`, the
 /// untouched schema-37 input.
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn ticket_t_8_archive_retention_restart_from_41_keeps_the_interrupted_upgrade_input() {
     let (data, backups) = interrupted("pp-t8-retention-restart-41", 41);
@@ -295,7 +294,6 @@ fn ticket_t_8_archive_retention_restart_from_41_keeps_the_interrupted_upgrade_in
 /// Preflight checks the event objects against the input version, so a
 /// schema-41 database that already has them is refused before the opening
 /// copy or any write.
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn domain_events_objects_below_42_are_refused_by_preflight_before_any_write() {
     let data = Scratch::new("pp-domain-events-preflight");
@@ -318,7 +316,6 @@ fn domain_events_objects_below_42_are_refused_by_preflight_before_any_write() {
 
 /// Sets up a 37 to 52 upgrade interrupted after step `at` committed: the
 /// live database is at `at` and copies 38 to `at` are on disk, oldest first.
-#[cfg(feature = "desktop_rebuild")]
 fn interrupted(name: &str, at: u64) -> (Scratch, PathBuf) {
     let data = Scratch::new(name);
     upgrade(&data);
@@ -348,7 +345,6 @@ fn interrupted(name: &str, at: u64) -> (Scratch, PathBuf) {
 /// The restart of an interrupted upgrade finds the run marker naming that
 /// upgrade's input copy, so retention keeps it, and the marker goes once the
 /// upgrade commits.
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn ticket_t_8_archive_retention_restart_from_42_keeps_the_marked_upgrade_input() {
     let (data, backups) = interrupted("pp-t8-retention-marker-42", 42);
@@ -372,7 +368,6 @@ fn ticket_t_8_archive_retention_restart_from_42_keeps_the_marked_upgrade_input()
 /// Without a marker the same restart is an ordinary upgrade from 42, so
 /// retention may prune the oldest copy. This is the case the marker exists
 /// to tell apart.
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn ticket_t_8_archive_retention_restart_from_42_without_a_marker_prunes_as_usual() {
     let (data, backups) = interrupted("pp-t8-retention-unmarked-42", 42);
@@ -391,7 +386,6 @@ fn ticket_t_8_archive_retention_restart_from_42_without_a_marker_prunes_as_usual
 }
 
 /// A marker that names no pre-upgrade copy is refused before any write.
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn ticket_t_8_archive_retention_refuses_a_marker_naming_no_copy() {
     let (data, backups) = interrupted("pp-t8-retention-bad-marker", 42);
@@ -409,7 +403,6 @@ fn ticket_t_8_archive_retention_refuses_a_marker_naming_no_copy() {
 /// commits. Its marker names the older run's copies 38 to 41 too, so the
 /// retry, which now finds a marker and runs retention, still keeps the
 /// untouched input in `pre-schema38.db`.
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn ticket_t_8_archive_retention_retry_from_unmarked_41_keeps_the_older_run_input() {
     let (data, backups) = interrupted("pp-t8-retention-retry-41", 41);

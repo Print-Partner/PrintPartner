@@ -74,7 +74,6 @@ fn run(core_log: &pp_core::CoreLog) -> Result<u8> {
     if std::env::var_os("PP_DESKTOP_E2E_MARKER").is_some() {
         println!("{}", automation_marker());
     }
-    #[cfg(feature = "desktop_rebuild")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         pp_desktop::bambu_connect::open_bambu_connect,
         pp_desktop::native_actions::open_sponsor,
@@ -164,7 +163,6 @@ fn run(core_log: &pp_core::CoreLog) -> Result<u8> {
         let origin = AllowedOrigin::parse(core.origin())?;
         let browser_origin = origin.clone();
         let launch_url = core.take_launch_target()?.into_url();
-        #[cfg(feature = "desktop_rebuild")]
         let (sponsor, origin_bridge, bambu_connect) = {
             let enabled = core.desktop_rebuild().enabled();
             let sponsor = pp_desktop::native_actions::SponsorAction::from_startup(
@@ -206,20 +204,14 @@ fn run(core_log: &pp_core::CoreLog) -> Result<u8> {
             };
             (sponsor, origin_bridge, bambu_connect)
         };
-        #[cfg(feature = "desktop_rebuild")]
         let origin_notice = origin_bridge.notice().map(str::to_owned);
-        #[cfg(not(feature = "desktop_rebuild"))]
-        let origin_notice: Option<String> = None;
         let url = launch_url.parse()?;
-        #[cfg(feature = "desktop_rebuild")]
         if let Some(capability) = sponsor.capability() {
             app.add_capability(capability)?;
         }
-        #[cfg(feature = "desktop_rebuild")]
         if let Some(capability) = origin_bridge.capability() {
             app.add_capability(capability)?;
         }
-        #[cfg(feature = "desktop_rebuild")]
         if let Some(action) = &bambu_connect {
             app.add_capability(action.capability())?;
         }
@@ -228,7 +220,6 @@ fn run(core_log: &pp_core::CoreLog) -> Result<u8> {
             app.path().download_dir().ok(),
         );
         let builder = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External(url));
-        #[cfg(feature = "desktop_rebuild")]
         let builder = {
             let builder = if let Some(script) = sponsor.initialization_script() {
                 builder.initialization_script(script)
@@ -321,7 +312,6 @@ fn run(core_log: &pp_core::CoreLog) -> Result<u8> {
     }
     .inspect_err(|_| eprintln!("desktop_focus_unavailable"))
     .ok();
-    #[cfg(feature = "desktop_rebuild")]
     let origin_notice_shown = std::sync::atomic::AtomicBool::new(false);
     let shutdown_requested = core.shutdown_requested();
     let app_handle = app.handle().clone();
@@ -349,15 +339,12 @@ fn run(core_log: &pp_core::CoreLog) -> Result<u8> {
                 drop(state.lock().ok().and_then(|mut items| items.take()));
             }
         }
-        #[cfg(feature = "desktop_rebuild")]
         if matches!(event, tauri::RunEvent::Ready)
             && !origin_notice_shown.swap(true, std::sync::atomic::Ordering::AcqRel)
             && let Some(notice) = origin_notice.as_deref()
         {
             pp_desktop::platform::notice(notice);
         }
-        #[cfg(not(feature = "desktop_rebuild"))]
-        let _ = &origin_notice;
         if cfg!(debug_assertions) && test_exit.is_some() && matches!(event, tauri::RunEvent::Ready) {
             if test_recovery_logs {
                 probe_diagnostics.view_logs(_app);

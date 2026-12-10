@@ -227,7 +227,6 @@ fn node_reads_schema_34_and_refuses_newer() {
     assert!(schema.contains("export const currentSchemaVersion = 34;"));
 }
 
-#[cfg(feature = "desktop_rebuild")]
 mod writer {
     use super::*;
     use pp_storage::{Limits, WriterOwner, lease::StorageLease, ownership_marker::WriterGate};

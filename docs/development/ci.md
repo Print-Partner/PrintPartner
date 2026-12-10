@@ -27,12 +27,12 @@ Any other path selects it: everything under `rust/`, non-test `web/` paths (incl
 
 The job installs `web/`, builds the desktop assets (including `@print-partner/ui` via `build-desktop-manifest.py`) and writes `rust/bundle-manifest.json`. Each line below is one `cargo nextest run --locked --no-fail-fast --no-tests=fail` call, and the job summary gets one result row per call:
 
-| Ticket | Tests | `desktop_rebuild` |
-| --- | --- | --- |
-| GRE-1796 | `slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket` (pp-gateway) | on |
-| GRE-1799 | `health::tests::*` in the `pp-server` binary | on |
+| Ticket | Tests |
+| --- | --- |
+| GRE-1796 | `slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket` (pp-gateway) |
+| GRE-1799 | `health::tests::*` in the `pp-server` binary |
 
-"On" is the default build of `-p pp-gateway -p pp-server`. `--no-tests=fail` fails a call that matches no test, so renaming the single-test call fails it. The GRE-1799 call matches `health::tests::` by prefix, so it fails only if all seven tests leave that module. A pass proves only these tests on `windows-latest`. It does not prove the rest of the workspace on Windows, and a pull request that changes only skip-list paths does not run it. Pull requests restore the `rust-windows-tests` cache and never save it; a dispatch on `main` saves it. There is no local equivalent on Linux, and `just ci` does not run it. On a Windows machine with Node 24.21.0, run the job's two steps from Git Bash: `npm --prefix web ci`, `npm --prefix web run build` and `build-desktop-manifest.py`, then, for example, `cargo nextest run --manifest-path rust/Cargo.toml --locked -p pp-gateway -E 'test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)'`.
+Both calls use the default build of `-p pp-gateway -p pp-server`. `--no-tests=fail` fails a call that matches no test, so renaming the single-test call fails it. The GRE-1799 call matches `health::tests::` by prefix, so it fails only if all seven tests leave that module. A pass proves only these tests on `windows-latest`. It does not prove the rest of the workspace on Windows, and a pull request that changes only skip-list paths does not run it. Pull requests restore the `rust-windows-tests` cache and never save it; a dispatch on `main` saves it. There is no local equivalent on Linux, and `just ci` does not run it. On a Windows machine with Node 24.21.0, run the job's two steps from Git Bash: `npm --prefix web ci`, `npm --prefix web run build` and `build-desktop-manifest.py`, then, for example, `cargo nextest run --manifest-path rust/Cargo.toml --locked -p pp-gateway -E 'test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)'`.
 
 Draft pull requests skip CI jobs before runner allocation, while each job still reports a skipped check. Marking a PR ready starts CI. Converting it back to a draft cancels its older PR run.
 
@@ -67,8 +67,8 @@ To run the build and tests locally with the Linux Tauri libraries, the repositor
   trap 'rm -r -- "$temp_dir"' EXIT
   export PP_DESKTOP_RELEASE_MANIFEST="$temp_dir/desktop-compile-manifest.json"
   python3 rust/scripts/build-desktop-manifest.py --compile-only --output "$PP_DESKTOP_RELEASE_MANIFEST"
-  cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop --features desktop_rebuild
-  cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-desktop --features desktop_rebuild --profile desktop-linux --no-tests=fail
+  cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop
+  cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-desktop --profile desktop-linux --no-tests=fail
 )
 ```
 
@@ -76,7 +76,7 @@ For the hosted result, check that `changes` logged `desktop-linux inputs changed
 
 ### Windows desktop build
 
-`desktop (windows)` in `desktop-windows.yml` builds the Rust desktop binary on `windows-latest` with `cargo build --locked -p pp-desktop --features desktop_rebuild` (GRE-1681). It generates the same compile-only manifest as the Linux job with Python. It has no `setup-node`, `npm` or UI build step, runs no tests, and does not start Node, the old UI or the desktop app. It runs only on ready pull requests. It is not a required check, so a red run does not block a merge; only Chad adds `desktop (windows)` to the ruleset. The nightly `rust (windows)` workspace build and `rust (windows tests)` are separate jobs.
+`desktop (windows)` in `desktop-windows.yml` builds the Rust desktop binary on `windows-latest` with `cargo build --locked -p pp-desktop` (GRE-1681). It generates the same compile-only manifest as the Linux job with Python. It has no `setup-node`, `npm` or UI build step, runs no tests, and does not start Node, the old UI or the desktop app. It runs only on ready pull requests. It is not a required check, so a red run does not block a merge; only Chad adds `desktop (windows)` to the ruleset. The nightly `rust (windows)` workspace build and `rust (windows tests)` are separate jobs.
 
 `scripts/ci-path-filter.py desktop-windows` selects the job from the full PR diff. A draft or an unrelated diff skips it. An unknown diff runs it. It selects the same paths as `desktop-linux` except `.github/actions/linux-gui-deps/action.yml` and `rust/.config/nextest.toml`, which only the Linux job uses. It also selects `fixtures/**`, `web/apps/server/src/data/**` and `web/scripts/desktop-contracts/schemas/**`, which crates in the `pp-desktop` dependency tree embed at compile time.
 
@@ -85,7 +85,7 @@ To reproduce the compile on Windows with the repository Rust toolchain, Python a
 ```powershell
 $env:PP_DESKTOP_RELEASE_MANIFEST = Join-Path $env:TEMP "desktop-compile-$([guid]::NewGuid()).json"
 python rust/scripts/build-desktop-manifest.py --compile-only --output "$env:PP_DESKTOP_RELEASE_MANIFEST"
-cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop --features desktop_rebuild
+cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop
 Remove-Item $env:PP_DESKTOP_RELEASE_MANIFEST
 Remove-Item Env:PP_DESKTOP_RELEASE_MANIFEST
 ```
@@ -301,15 +301,17 @@ verified false positive, with a comment explaining the use the scanner missed.
 ### Rust complexity limits
 
 `just ci` runs `rust/scripts/check-clippy-limits.py` on Linux. Pull-request CI
-does not: the scan is the feature-off build this cut removed. It checks the
-whole workspace and all targets with `desktop_rebuild` off and on. It enables
+does not. It checks the whole workspace and all targets with default features.
+It enables
 Clippy's allow-by-default `cognitive_complexity`, `too_many_lines`, and
 `match_same_arms` lints with their pinned-toolchain default thresholds.
 Warn-by-default lints such as `if_same_then_else` stay with the existing
 `-D warnings` passes, which already reject every finding.
 
-`rust/clippy-limits-baseline.json` records each lint's count in each feature
-mode. The checker counts a source span once when both library and test builds
+`rust/clippy-limits-baseline.json` records each lint's count. GRE-2209
+removed the `desktop_rebuild` feature and its off and on scans; while
+`origin/main` still holds the old off/on file, the raise check compares with
+its `on` counts. The checker counts a source span once when both library and test builds
 report it. Dependency diagnostics do not count. Compilation errors, incomplete
 Cargo JSON, and unknown or removed lints fail the check.
 
@@ -323,8 +325,7 @@ on `origin/main`. A missing base ref is an error.
 The local step compares with `origin/main`. `just ci --only clippy-limits` fetches main without making the
 local clone shallow, runs the checker's negative controls, and checks the
 workspace. Run it on Linux after building the desktop assets and manifest.
-The extra Clippy passes reuse the build cache but still visit both feature
-modes. These counts cap existing findings; they do not mean the Rust
+The extra Clippy pass reuses the build cache. These counts cap existing findings; they do not mean the Rust
 complexity backlog is fixed.
 
 The Linux job and the nightly matrix use the toolchain pinned in `rust-toolchain.toml`.
@@ -335,7 +336,7 @@ The Linux job and the nightly matrix use the toolchain pinned in `rust-toolchain
 | `rust (windows)` | nightly schedule or manual dispatch | `windows-latest` | `cargo build --locked --workspace` |
 | `rust (windows tests)` | pull request that changes its inputs, or manual dispatch | `windows-latest` | The named Windows tests in [Windows tests on pull requests](#windows-tests-on-pull-requests) |
 | `rust (macos)` | nightly schedule or manual dispatch | `macos-26` | `cargo build --locked --workspace` |
-| `desktop (windows)` | pull request that changes its inputs | `windows-latest` | `cargo build --locked -p pp-desktop --features desktop_rebuild`; see [Windows desktop build](#windows-desktop-build) |
+| `desktop (windows)` | pull request that changes its inputs | `windows-latest` | `cargo build --locked -p pp-desktop`; see [Windows desktop build](#windows-desktop-build) |
 
 The Linux parts do not run on the nightly schedule or on a manual dispatch. See [Linux Rust runner](#linux-rust-runner). There is no `desktop_rebuild` rebuild partition and no `CARGO_SCOPE`. Hosted nextest uses `hash` partitions instead.
 
@@ -355,7 +356,7 @@ Each Linux part runs these steps. `check` stops after clippy. A `m/n` part skips
 5. On `check` and `1/1`: `cargo clippy --workspace --all-targets --keep-going -- -D warnings`, with default features.
 6. On `m/n` and `1/1`: `cargo nextest run --workspace --no-fail-fast --no-tests=warn --partition hash:m/n -E "$NEXTEST_FILTER"`, with default features.
 
-The `check` part does not run nextest, so a clippy failure does not cancel the partitions. A partition does not run clippy. On `1/1`, nextest still runs when clippy fails, because its `if` does not require the clippy step. The parts do not run doctests and do not run `rust/scripts/check-clippy-limits.py`. That scan builds with the feature off and on, which is the feature-off pass this cut removes from pull-request CI. `just ci` still runs it on Linux.
+The `check` part does not run nextest, so a clippy failure does not cancel the partitions. A partition does not run clippy. On `1/1`, nextest still runs when clippy fails, because its `if` does not require the clippy step. The parts do not run doctests and do not run `rust/scripts/check-clippy-limits.py`. `just ci` still runs it on Linux.
 
 `rust (linux)` is the aggregate. It runs on `ubuntu-latest` after the parts, with no checkout. It fails unless the `changes` job and every part succeeded. A failed selector still runs the aggregate, so the required check goes red instead of staying skipped. A docs-only pull request skips the parts and the aggregate. The warm run on GRE-1649 head `6bf5c6379` was 28m40s because nextest alone took 1170s inside one job. Six hosted partitions (rebalanced from four in GRE-1892) bring that wall under 20 minutes. pp-local stays one part: the fleet is six slots and the selector only requires one idle slot, so fanning a push out would queue.
 
@@ -420,7 +421,7 @@ If `sccache` is on `PATH`, or at `/opt/agent-fleet/bin/sccache`, both the full a
 | `workaround-ratchet` | `scripts/workaround-ratchet.mjs` and its tests, which cap `TODO`, `eslint-disable` and Rust `#[allow]` markers, on Node 22.23.3. It runs after `web-assets`, which installs its parser. | None. Local only. |
 | `duplication` | jscpd negative controls and the five-area duplicated-token baseline, on Node 22.23.3 | None. Local only; there is no hosted duplication job. |
 | `clippy`, `nextest` | Clippy and nextest on the default build, with the Linux `--workspace` scope | `rust (linux)` (required) |
-| `clippy-limits` | Clippy complexity negative controls and baseline check, with both feature modes on Linux | None. Local only. The feature-off pass is not a pull-request job. |
+| `clippy-limits` | Clippy complexity negative controls and baseline check on Linux | None. Local only. |
 
 The `ast-grep` step counts `cfg(..desktop_rebuild..)` and `cfg_attr`
 attributes across every crate, including tests. It recursively inspects
@@ -604,7 +605,7 @@ cargo nextest run --manifest-path rust/Cargo.toml --locked --workspace --no-fail
 - `rust/bundle-manifest.json`. Git ignores it, so a fresh worktree has none, and the `pp-core` build script stops the build with `Generate the measured desktop manifest before building Rust`. Run the three commands above, or `just ci --only web-assets`. `PP_DESKTOP_RELEASE_MANIFEST` can name a manifest in another place.
 - `web/node_modules`, from `npm --prefix web ci`. Tests that start Node with `--import tsx` from the `web` directory, such as `pp-storage`'s `advisory_lock`, fail with `ERR_MODULE_NOT_FOUND` without it.
 
-A plain workspace command compiles `desktop_rebuild` for the image crates. `--features desktop_rebuild` still turns that feature on for `pp-desktop` and `pp-drivers`. Those two stay off by default. `--no-default-features` builds the old path. Hosted CI runs the plain command only. Doctests are not a CI step. `just ci` still runs the Clippy limits scan, which builds both feature modes, on Linux.
+A plain workspace command builds the whole Rust runtime; GRE-2209 removed the `desktop_rebuild` feature. Hosted CI runs the plain command only. Doctests are not a CI step. `just ci` still runs the Clippy limits scan on Linux.
 
 On macOS, set `TMPDIR` to a short directory on a case-sensitive volume before you run the tests. The workflow step `Mount a short case-sensitive TMPDIR` has the commands. To skip the same tests as CI, add `-E` with the `NEXTEST_FILTER` value of the macOS job. On Windows, the same `--workspace` commands apply. On Linux, the Tauri shell also needs the GTK and WebKit packages that the workflow installs with `apt-get`.
 

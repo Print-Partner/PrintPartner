@@ -10,63 +10,48 @@ use std::path::{Path, PathBuf};
 #[path = "runtime_m0/launcher_start.rs"]
 mod launcher_start;
 
-#[cfg(feature = "desktop_rebuild")]
 #[path = "runtime_m0/watcher_proof.rs"]
 mod watcher_proof;
 
-#[cfg(feature = "desktop_rebuild")]
 #[path = "runtime_m0/rust_only_drain.rs"]
 mod rust_only_drain;
 
-#[cfg(feature = "desktop_rebuild")]
 #[path = "runtime_m0/farm_reads.rs"]
 mod farm_reads;
 
-#[cfg(feature = "desktop_rebuild")]
 #[path = "runtime_m0/send_queue.rs"]
 mod send_queue;
 
-#[cfg(feature = "desktop_rebuild")]
 #[path = "runtime_m0/source_sync_transition.rs"]
 mod source_sync_transition;
 
-#[cfg(feature = "desktop_rebuild")]
 #[path = "runtime_m0/plate_export_transition.rs"]
 mod plate_export_transition;
 
-#[cfg(feature = "desktop_rebuild")]
 #[path = "runtime_m0/kit_bundle_transition.rs"]
 mod kit_bundle_transition;
 
-#[cfg(feature = "desktop_rebuild")]
 #[path = "runtime_m0/printer_stream.rs"]
 mod printer_stream;
 
-#[cfg(feature = "desktop_rebuild")]
 #[path = "runtime_m0/checkoff_reconcile.rs"]
 mod checkoff_reconcile;
 
-#[cfg(feature = "desktop_rebuild")]
 #[path = "runtime_m0/printer_host.rs"]
 mod printer_host;
 
-#[cfg(feature = "desktop_rebuild")]
 #[path = "runtime_m0/bambu_pin.rs"]
 mod bambu_pin;
 
-#[cfg(feature = "desktop_rebuild")]
 #[path = "runtime_m0/bambu_handoff_transition.rs"]
 mod bambu_handoff_transition;
 
-#[cfg(feature = "desktop_rebuild")]
 #[path = "runtime_m0/integration_setup.rs"]
 mod integration_setup;
 
-#[cfg(feature = "desktop_rebuild")]
 #[path = "runtime_m0/mcp_gateway.rs"]
 mod mcp_gateway;
 
-#[cfg(feature = "desktop_rebuild")]
 #[path = "support/mcp_gateway.rs"]
 mod mcp_gateway_support;
 

@@ -2,7 +2,7 @@
 //! start the Docker image makes: `propose_set_build_source_roles` and
 //! `propose_import_build_inputs` on `/api/v1/mcp` and `/mcp`, with an API key
 //! and no cookie. State is read back through the REST routes the UI reads.
-#![cfg(all(unix, feature = "desktop_rebuild"))]
+#![cfg(unix)]
 
 #[path = "../../pp-storage/tests/common/process.rs"]
 mod child_process;

@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Durable publish/activate recovery through SourceImports.
 use pp_core::uploads::{SourceImports, Through};
 use pp_source::{

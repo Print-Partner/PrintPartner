@@ -176,13 +176,13 @@ pub struct StageStatus {
     pub summary: String,
     /// Open decisions in this stage.
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<u64>")
     )]
     pub task_count: Option<u64>,
     /// Work running in this stage.
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<u64>")
     )]
     pub active_count: Option<u64>,
@@ -243,7 +243,7 @@ pub struct Target {
     pub plan_id: i64,
     pub tab: StageId,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<i64>")
     )]
     pub draft_id: Option<i64>,
@@ -257,22 +257,22 @@ pub struct NextAction {
     pub reason: String,
     pub target: Target,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<u64>")
     )]
     pub item_count: Option<u64>,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<i64>")
     )]
     pub draft_id: Option<i64>,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<u64>")
     )]
     pub issue_count: Option<u64>,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<u64>")
     )]
     pub unit_count: Option<u64>,

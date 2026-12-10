@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Replays the Node job result golden in `fixtures/parity/jobs-model`.
 //! The golden is frozen: its generator read `web/packages/contracts`, which
 //! GRE-1115 deleted (see docs/history/README.md).

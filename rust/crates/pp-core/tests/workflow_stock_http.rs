@@ -3,7 +3,6 @@
 //! MCP `get_build_workflow`). Inventory comes from a loopback Spoolman
 //! stand-in serving `fixtures/integrations/spoolman`; no test contacts a real
 //! Spoolman. Storage is a disposable copy of `accepted-plan-node.db`.
-#![cfg(feature = "desktop_rebuild")]
 
 use axum::{
     extract::{Request, State},

@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Replays `fixtures/working-draft-rebase-node.mjs`. Regenerate it with
 //! `node --import ./web/node_modules/tsx/dist/loader.mjs --conditions=development
 //! rust/crates/pp-storage/tests/fixtures/working-draft-rebase-node.mjs web/apps/server`.

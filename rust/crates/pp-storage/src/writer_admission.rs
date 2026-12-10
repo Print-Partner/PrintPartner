@@ -107,7 +107,7 @@ impl From<Error> for WriterFailure {
 pub(super) struct Deadline(Instant);
 
 impl Deadline {
-    #[cfg(all(test, feature = "desktop_rebuild"))]
+    #[cfg(test)]
     pub(super) fn expired() -> Self {
         Self(Instant::now())
     }

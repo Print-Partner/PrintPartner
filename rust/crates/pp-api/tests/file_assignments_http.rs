@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1220 through the mounted Rust routes: print-file preview and
 //! assignment on a disposable copy of a real SQLite fixture, redeeming a
 //! files/content snapshot exactly once, and Node's refusals; GRE-1255's

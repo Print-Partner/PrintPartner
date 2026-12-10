@@ -172,7 +172,6 @@ fn ticket_t_8_archive_publish_reserves_then_renames() {
 /// payloads, so this pins the values and the check the reader runs on every
 /// entry header. `import_refuses_an_archive_whose_headers_declare_over_20_gib`
 /// shows the refusal through the import itself.
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn node_archive_limits_refuse_over_20_gib_in_total_and_8_gib_in_one_entry() {
     let node = Limits::node();

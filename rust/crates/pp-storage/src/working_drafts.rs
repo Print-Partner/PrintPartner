@@ -156,7 +156,6 @@ struct BatchEdit {
 /// Where a rejected [`EditRequest`] body failed. The untagged wire reports
 /// every member failure at the root, so the body's keys pick the shape first.
 /// `None` when the body is not a JSON object or only a batch rule failed.
-#[cfg(feature = "desktop_rebuild")]
 pub fn edit_rejection(body: &[u8]) -> Option<serde_path_to_error::Error<serde_json::Error>> {
     let value = serde_json::from_slice::<Value>(body)
         .ok()

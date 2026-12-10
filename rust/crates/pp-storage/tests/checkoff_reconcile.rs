@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1897: the host status the watchers report moves a send's `watching`
 //! Printer Checkoff link on, as Node's `reconcilePrinterCheckoff` did. Runs on
 //! a copy of the required-units fixture, whose `link-verify` (host

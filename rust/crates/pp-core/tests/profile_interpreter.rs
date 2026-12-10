@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use pp_core::profile_interpreter::{
     PendingProfile, ProfileDocument, ProfileInterpretError, ProfileInterpretation,
     interpret_profile,

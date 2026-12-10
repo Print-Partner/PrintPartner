@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Bounded admission of Source acquisitions through SourceAcquisitions::acquire.
 use pp_core::{
     source_acquisition::{AcquisitionReply, CaptureRequest, CapturedFile, SourceAcquisitions},

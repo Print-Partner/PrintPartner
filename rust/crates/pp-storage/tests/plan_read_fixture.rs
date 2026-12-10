@@ -23,7 +23,6 @@ impl Fixture {
     fn connection(&self) -> Connection {
         Connection::open(self.0.join("print-partner.db")).unwrap()
     }
-    #[cfg(feature = "desktop_rebuild")]
     fn mutate(&self, edit: impl FnOnce(&Connection)) {
         let connection = self.connection();
         let triggers = connection
@@ -66,7 +65,6 @@ impl Fixture {
         );
         String::from_utf8(output.stdout).unwrap()
     }
-    #[cfg(feature = "desktop_rebuild")]
     fn metadata(
         &self,
         requirement: pp_storage::manifest_text::JsText,
@@ -203,7 +201,6 @@ fn scalar_empty_and_unavailable_output() {
     assert_eq!(builds[2]["review"]["kind"], "not_found");
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn assert_surrogate_output(reviews: bool) {
     let fixture = Fixture::new();
     fixture.metadata(
@@ -244,19 +241,16 @@ fn assert_surrogate_output(reviews: bool) {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn binary_preserves_unpaired_surrogates_without_reviews() {
     assert_surrogate_output(false);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn binary_preserves_unpaired_surrogates_with_reviews() {
     assert_surrogate_output(true);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn binary_preserves_scalar_and_empty_metadata() {
     use pp_storage::manifest_text::JsText;

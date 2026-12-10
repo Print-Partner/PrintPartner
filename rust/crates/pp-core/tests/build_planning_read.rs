@@ -3,11 +3,6 @@
 //! golden (GRE-1119): the same seeded rows and Source files, the same
 //! responses, a session on every request, and nothing written.
 
-#[cfg(not(feature = "desktop_rebuild"))]
-#[test]
-fn build_planning_read_needs_the_rebuild_feature() {}
-
-#[cfg(feature = "desktop_rebuild")]
 mod with_feature {
     use pp_api::{fixtures::Served, problem::without_envelope};
     use pp_core::DesktopRebuild;

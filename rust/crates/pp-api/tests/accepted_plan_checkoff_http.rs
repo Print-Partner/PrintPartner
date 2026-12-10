@@ -1,6 +1,5 @@
 //! GRE-415: Accepted Plan Checkoff over HTTP, read from the Node-produced
 //! `accepted-plan-node.db` fixture copied into a scratch store.
-#![cfg(feature = "desktop_rebuild")]
 
 use pp_api::accepted::{AcceptedHttpConfig, accepted_router};
 use pp_storage::{

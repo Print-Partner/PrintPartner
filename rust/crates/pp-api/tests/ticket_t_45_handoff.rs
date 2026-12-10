@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 #[path = "support/accepted_plate.rs"]
 mod accepted_plate;
 #[path = "support/loopback.rs"]

@@ -300,7 +300,6 @@ fn gre601_duplicate_direct_source_lease_preserves_typed_catalog_context() {
         .begin_work(id, &AtomicBool::new(false), Duration::from_secs(5))
         .unwrap();
     let duplicate = client.begin_work(id, &AtomicBool::new(false), Duration::from_secs(5));
-    #[cfg(feature = "desktop_rebuild")]
     {
         let error = duplicate
             .err()
@@ -311,10 +310,6 @@ fn gre601_duplicate_direct_source_lease_preserves_typed_catalog_context() {
                 .is_some()
         );
         assert_eq!(error.to_string(), "Source work is already active");
-    }
-    #[cfg(not(feature = "desktop_rebuild"))]
-    {
-        assert!(duplicate.is_ok());
     }
     drop(active);
     owner.shutdown().unwrap();
@@ -1007,12 +1002,10 @@ fn catalog_key_audit_commits_protected_deletion_outcomes_and_rolls_back_errors()
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn rebuild_request(input: Value) -> Request {
     serde_json::from_value(input).unwrap()
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre600_location_normalization_is_explicit_and_rejections_are_atomic() {
     let fixture = Fixture::new();
@@ -1074,7 +1067,6 @@ fn gre600_location_normalization_is_explicit_and_rejections_are_atomic() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre600_categories_return_tree_and_preserve_numeric_selector_results() {
     let fixture = Fixture::new();
@@ -1126,7 +1118,6 @@ fn gre600_categories_return_tree_and_preserve_numeric_selector_results() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre600_activity_is_tenant_scoped_bounded_and_tolerates_bad_payloads() {
     let fixture = Fixture::new();
@@ -1173,7 +1164,6 @@ fn gre600_activity_is_tenant_scoped_bounded_and_tolerates_bad_payloads() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre600_import_rule_budget_accepts_large_rules_and_rejects_over_limit() {
     let fixture = Fixture::new();
@@ -1204,61 +1194,6 @@ fn gre600_import_rule_budget_accepts_large_rules_and_rejects_over_limit() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(not(feature = "desktop_rebuild"))]
-#[test]
-fn gre600_default_catalog_rejects_rebuild_operations() {
-    for operation in [
-        "create_catalog_source",
-        "update_catalog_source",
-        "source_activity",
-        "get_categories_with_tree",
-        "save_categories_with_tree",
-        "apply_numeric_category",
-    ] {
-        let error = serde_json::from_value::<Request>(json!({"operation":operation}))
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("unknown variant"));
-    }
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[test]
-fn catalog_metadata_token_is_ignored_without_desktop_rebuild() {
-    let fixture = Fixture::new();
-    let owner = fixture.open();
-    let client = owner.local_source_catalog();
-    let id = create(&client, "Tokenless");
-    let updated = value(
-        &client,
-        Request::Update {
-            id,
-            patch: SourcePatch {
-                metadata: Some(
-                    serde_json::from_value(json!({"custom_name": "Flag off rename"})).unwrap(),
-                ),
-                metadata_version: Some(4),
-                ..Default::default()
-            },
-        },
-    );
-    assert_eq!(updated["metadata"]["custom_name"], "Flag off rename");
-    assert!(updated.get("catalog_metadata_version").is_none());
-    let raw: String = fixture
-        .sql()
-        .query_row(
-            "SELECT metadata_json FROM projects WHERE id=?1",
-            [id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let stored: Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(stored["custom_name"], "Flag off rename");
-    assert!(stored.get("catalog_metadata_version").is_none());
-    owner.shutdown().unwrap();
-}
-
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre600_policy_access_and_numeric_mutations_reject_foreign_sources() {
     use pp_storage::auth::{AuthPolicy, RegistrationPolicy, SessionTenantPolicy};
@@ -1353,7 +1288,6 @@ fn gre600_policy_access_and_numeric_mutations_reject_foreign_sources() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre600_r1_unsafe_locations_are_typed_and_atomic() {
     use pp_storage::catalog::CatalogFailure;
@@ -1409,7 +1343,6 @@ fn gre600_r1_unsafe_locations_are_typed_and_atomic() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre600_r1_numeric_ids_and_activity_remain_exact() {
     use pp_storage::catalog::NumericCategoryCommand;
@@ -1469,7 +1402,6 @@ fn gre600_r1_numeric_ids_and_activity_remain_exact() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre600_r1_category_validation_is_typed_and_rolls_back() {
     use pp_storage::catalog::CatalogFailure;
@@ -1513,22 +1445,6 @@ fn gre600_r1_category_validation_is_typed_and_rolls_back() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(not(feature = "desktop_rebuild"))]
-#[test]
-fn gre601_preview_requires_rebuild_feature() {
-    let error = serde_json::from_value::<Request>(json!({
-        "operation":"preview_naming", "relative_path":"gear.stl"
-    }))
-    .err()
-    .unwrap();
-    assert!(
-        error
-            .to_string()
-            .contains("unknown variant `preview_naming`")
-    );
-}
-
-#[cfg(feature = "desktop_rebuild")]
 fn preview(client: &SourceCatalogClient, path: &str, profile: Value) -> Value {
     value(
         client,
@@ -1539,7 +1455,6 @@ fn preview(client: &SourceCatalogClient, path: &str, profile: Value) -> Value {
     )
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre601_preview_default_behavior_is_read_only() {
     let fixture = Fixture::new();
@@ -1586,7 +1501,6 @@ fn gre601_preview_default_behavior_is_read_only() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 #[rustfmt::skip]
 fn gre601_preview_merges_roles_and_preserves_reference_ordering() {
@@ -1696,7 +1610,6 @@ fn gre601_preview_merges_roles_and_preserves_reference_ordering() {
 
 // GRE-1396: markers go anywhere with one adjacent separator, and `.3mf` parses
 // like `.stl`. Node's parsers.test.ts covers the same file names.
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 #[rustfmt::skip]
 fn gre1396_preview_strips_markers_anywhere_and_reads_3mf() {
@@ -1743,7 +1656,6 @@ fn gre1396_preview_strips_markers_anywhere_and_reads_3mf() {
 
 // The preview runs on the storage writer and accepts any pasted name. Marker
 // removal is linear for repeated nesting like this; see `naming::markers`.
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre1396_preview_strips_markers_from_a_30000_character_name_within_2_seconds() {
     let fixture = Fixture::new();
@@ -1759,7 +1671,6 @@ fn gre1396_preview_strips_markers_from_a_30000_character_name_within_2_seconds()
 }
 
 // A saved quantity regex written for the `.3mf` name keeps its meaning.
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre1396_preview_reads_quantity_from_the_3mf_name_before_the_stl_name() {
     let fixture = Fixture::new();
@@ -1780,7 +1691,6 @@ fn gre1396_preview_reads_quantity_from_the_3mf_name_before_the_stl_name() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre601_preview_quantity_strips_only_literal_stl_suffixes() {
     let fixture = Fixture::new();
@@ -1803,7 +1713,6 @@ fn gre601_preview_quantity_strips_only_literal_stl_suffixes() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre601_preview_case_matching_preserves_original_marker_length_order() {
     let fixture = Fixture::new();
@@ -1861,7 +1770,6 @@ fn gre601_preview_case_matching_preserves_original_marker_length_order() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre601_preview_quantity_uses_numeric_prefix_clamping_and_null() {
     let fixture = Fixture::new();
@@ -1954,7 +1862,6 @@ fn gre601_preview_quantity_uses_numeric_prefix_clamping_and_null() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre601_preview_rejects_invalid_typed_overrides_without_writes() {
     use pp_storage::catalog::CatalogFailure;
@@ -2057,7 +1964,6 @@ fn gre601_preview_rejects_invalid_typed_overrides_without_writes() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre601_preview_uses_persisted_tenant_defaults_and_existing_authority() {
     use pp_storage::auth::{AuthPolicy, RegistrationPolicy, SessionTenantPolicy};
@@ -2201,7 +2107,6 @@ fn gre601_preview_uses_persisted_tenant_defaults_and_existing_authority() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre601_preview_adds_missing_roles_and_falls_back_from_invalid_stored_defaults() {
     let fixture = Fixture::new();
@@ -2350,7 +2255,6 @@ fn gre601_naming_save_validation_is_classified_and_atomic() {
             };
             let error = client.execute(request).unwrap_err();
             assert_eq!(error.to_string(), message, "{field}, source={source}");
-            #[cfg(feature = "desktop_rebuild")]
             assert!(
                 matches!(
                     error.downcast_ref::<pp_storage::catalog::CatalogFailure>(),
@@ -2390,7 +2294,6 @@ fn gre601_naming_missing_source_has_stable_classification() {
         ] {
             let error = client.execute(request).unwrap_err();
             assert_eq!(error.to_string(), "Source not found");
-            #[cfg(feature = "desktop_rebuild")]
             assert!(matches!(
                 error.downcast_ref::<pp_storage::catalog::CatalogFailure>(),
                 Some(pp_storage::catalog::CatalogFailure::NotFound)
@@ -2436,7 +2339,6 @@ fn gre601_naming_stored_override_errors_are_distinct_and_read_only() {
         .unwrap();
         let before = rows(&fixture.0);
         let error = client.execute(Request::GetNaming { id }).unwrap_err();
-        #[cfg(feature = "desktop_rebuild")]
         {
             assert_eq!(
                 error.to_string(),
@@ -2448,11 +2350,6 @@ fn gre601_naming_stored_override_errors_are_distinct_and_read_only() {
             ));
             assert!(error.chain().count() > 1, "original cause is retained");
         }
-        #[cfg(not(feature = "desktop_rebuild"))]
-        assert_ne!(
-            error.to_string(),
-            "Stored Source naming settings are invalid"
-        );
         assert_eq!(rows(&fixture.0), before, "{invalid}");
         let repaired = value(
             &client,
@@ -2515,7 +2412,6 @@ fn gre601_naming_storage_aborts_keep_sql_errors_and_roll_back() {
         let error = client.execute(request).unwrap_err();
         assert_eq!(error.to_string(), expected);
         assert!(error.downcast_ref::<rusqlite::Error>().is_some());
-        #[cfg(feature = "desktop_rebuild")]
         assert!(
             error
                 .downcast_ref::<pp_storage::catalog::CatalogFailure>()
@@ -2658,7 +2554,6 @@ fn gre601_naming_global_corruption_falls_back_without_repairing_storage() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn gre601_naming_auth_precedes_input_and_foreign_sources_are_not_found() {
     use pp_storage::catalog::CatalogFailure;
@@ -2723,7 +2618,6 @@ fn gre601_naming_global_read_failure_is_not_stored_override_corruption() {
     for request in [Request::GetNaming { id }, Request::GetGlobalNaming {}] {
         let error = client.execute(request).unwrap_err();
         assert!(error.downcast_ref::<rusqlite::Error>().is_some());
-        #[cfg(feature = "desktop_rebuild")]
         assert!(
             error
                 .downcast_ref::<pp_storage::catalog::CatalogFailure>()
@@ -2741,7 +2635,6 @@ fn gre601_naming_global_read_failure_is_not_stored_override_corruption() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn ticket_t_59_catalog_failed_naming_and_metadata_writes_preserve_revisions() {
     use pp_storage::catalog::{CatalogFailure, NumericCategoryCommand};
@@ -2852,7 +2745,6 @@ fn ticket_t_59_catalog_failed_naming_and_metadata_writes_preserve_revisions() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn ticket_t_59_catalog_covers_lookup_and_cache_reuse() {
     use pp_storage::{

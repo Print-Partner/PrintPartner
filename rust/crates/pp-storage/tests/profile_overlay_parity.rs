@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Profile overlay parity through the public working-draft client.
 //! Prototype-name slugs and custom quantity regexes are outside this corpus.
 

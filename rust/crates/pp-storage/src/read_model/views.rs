@@ -1,5 +1,4 @@
 use super::{AcceptedRead, Part, Provenance, Snapshot};
-#[cfg(feature = "desktop_rebuild")]
 use crate::manifest_text::{DraftPart, JsText};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -226,7 +225,6 @@ pub fn checkoff(
 /// The units each included Part of the Accepted Plan has still to print, in
 /// the Checkoff tab's order, for the units a send links (GRE-1896). A read
 /// that is not ready has none.
-#[cfg(feature = "desktop_rebuild")]
 pub fn remaining_parts(read: &AcceptedRead) -> Vec<pp_domain::sliced_objects::RemainingPart> {
     let AcceptedRead::Ready { snapshot } = read else {
         return Vec::new();
@@ -254,7 +252,6 @@ pub fn remaining_parts(read: &AcceptedRead) -> Vec<pp_domain::sliced_objects::Re
 /// `GET /api/v2/plans/{id}/checkoff/units`, as `{ kind, body }` like
 /// [`checkoff`]: included Parts in the same order, with unit tokens and the
 /// basis a manual burst names.
-#[cfg(feature = "desktop_rebuild")]
 pub fn checkoff_units(
     profile_id: i64,
     read: &AcceptedRead,
@@ -336,39 +333,16 @@ fn no_parts() -> Value {
         "build",
     )
 }
-#[cfg(not(feature = "desktop_rebuild"))]
-pub fn review(
-    read: &AcceptedRead,
-    include_excluded: bool,
-    observations: &ReviewObservations,
-    provider: &dyn FilamentLookup,
-) -> Result<Value> {
-    if let Some(value) = unavailable(read) {
-        return Ok(value);
-    }
-    match read {
-        AcceptedRead::Empty { profile } => Ok(
-            json!({"kind":"empty","body":{"profile_id":profile.id,"accepted_basis":null,"plan_name":profile.name,"layers":[],"totals":{"included_parts":0,"total_print_units":0,"by_role":{},"by_filament":{}},"issues":[no_parts()],"has_blockers":true,"part_groups":[]}}),
-        ),
-        AcceptedRead::Ready { snapshot } => Ok(
-            json!({"kind":"ready","body":project_review(snapshot,include_excluded,observations,provider)?}),
-        ),
-        _ => unreachable!(),
-    }
-}
-#[cfg(feature = "desktop_rebuild")]
 /// Review response bytes preserving UTF-16 manifest metadata.
 pub struct ProjectReviewJsonBody {
     bytes: Vec<u8>,
     summary: Option<ProjectReviewSummaryJsonBody>,
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Clone)]
 /// Scalar Review summary, available for ready and empty reads.
 pub struct ProjectReviewSummaryJsonBody(Vec<u8>);
 
-#[cfg(feature = "desktop_rebuild")]
 impl ProjectReviewJsonBody {
     pub fn into_bytes(self) -> Vec<u8> {
         self.bytes
@@ -379,20 +353,17 @@ impl ProjectReviewJsonBody {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 impl ProjectReviewSummaryJsonBody {
     pub fn into_bytes(self) -> Vec<u8> {
         self.0
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 struct ReviewProjection {
     kind: &'static str,
     ordinary: Value,
     groups: Vec<(String, (String, Vec<DraftPart>))>,
 }
-#[cfg(feature = "desktop_rebuild")]
 impl ReviewProjection {
     fn body_json(&self) -> Result<Vec<u8>> {
         let object = self
@@ -449,7 +420,6 @@ impl ReviewProjection {
         Ok(bytes)
     }
 }
-#[cfg(feature = "desktop_rebuild")]
 /// Projects a Review response without losing unpaired manifest surrogates.
 /// Product callers must also check `PP_DESKTOP_REBUILD`.
 pub fn review_json(
@@ -488,11 +458,6 @@ pub fn review_json(
         summary: Some(summary),
     })
 }
-#[cfg(not(feature = "desktop_rebuild"))]
-type ReviewProjection = Value;
-#[cfg(not(feature = "desktop_rebuild"))]
-type ReviewPart = Value;
-#[cfg(feature = "desktop_rebuild")]
 type ReviewPart = DraftPart;
 
 fn project_review(
@@ -588,7 +553,6 @@ fn project_review(
             .ok_or_else(|| anyhow::anyhow!("Included part has no filament resolution"))?;
         let printed = p.units.iter().filter(|u| u.completed).count() as i64;
         let mut row = json!({"id":p.projection_part_id,"match_key":p.part_key,"relative_path":p.relative_path,"filename":p.filename,"source_layer":p.source_layer,"status":p.status,"role":p.effective_role,"requirement":p.requirement,"option_group_id":p.option_group_id,"included":p.included,"filament_color_id":p.filament_color_id,"filament_custom_hex":p.filament_custom_hex,"spoolman_spool_id":p.spoolman_spool_id,"filament_display":display,"filament_hex":hex,"quantity_auto":p.quantity_inferred,"quantity_override":p.quantity_override,"quantity_effective":p.quantity_effective,"printed_count":printed,"print_units":p.units.iter().map(|u|u.completed).collect::<Vec<_>>(),"assembled_units":p.units.iter().map(|u|u.assembled).collect::<Vec<_>>(),"missing":printed<p.quantity_effective,"stl_missing":artifact_missing,"thumb_empty":thumb_empty});
-        #[cfg(feature = "desktop_rebuild")]
         {
             let object = row
                 .as_object_mut()
@@ -597,7 +561,6 @@ fn project_review(
             object.shift_remove("option_group_id");
         }
         add_spools(&mut row, spools)?;
-        #[cfg(feature = "desktop_rebuild")]
         let row = DraftPart::new(row, p.manifest.clone());
         let path = if p.relative_path.is_empty() {
             &p.filename
@@ -644,13 +607,6 @@ fn project_review(
         (_, "(root)") => std::cmp::Ordering::Greater,
         _ => folder_compare(&a.0, &b.0),
     });
-    #[cfg(not(feature = "desktop_rebuild"))]
-    {
-        Ok(
-            json!({"profile_id":s.profile.id,"accepted_basis":{"profile_id":s.profile.id,"plan_version":s.plan_version,"plan_revision_id":s.revision_id,"plan_revision_digest":s.revision_digest,"required_unit_mapping_digest":s.required_unit_mapping_digest},"plan_name":s.profile.name,"layers":layers,"totals":{"included_parts":count,"total_print_units":total,"by_role":role_counts,"by_filament":filament_counts},"has_blockers":issues.iter().any(|i|i["severity"]=="blocker"),"issues":issues,"part_groups":groups.into_iter().map(|(folder,(source,parts))|json!({"folder":folder,"source_layer":source,"parts":parts})).collect::<Vec<_>>()}),
-        )
-    }
-    #[cfg(feature = "desktop_rebuild")]
     {
         Ok(ReviewProjection {
             kind: "ready",
@@ -658,10 +614,6 @@ fn project_review(
             groups,
         })
     }
-}
-#[cfg(not(feature = "desktop_rebuild"))]
-pub fn summarize_review(body: &Value) -> Result<Value> {
-    summarize_review_body(body)
 }
 fn summarize_review_body(body: &Value) -> Result<Value> {
     let issues = body["issues"]

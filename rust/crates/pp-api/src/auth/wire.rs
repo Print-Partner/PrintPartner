@@ -10,14 +10,12 @@ use serde_json::Value;
 /// Full admission, writer queue, or a stopping writer: retry later.
 const BUSY: &str = "Authentication temporarily unavailable";
 /// A write whose commit could not be confirmed: reload, do not retry blindly.
-#[cfg(feature = "desktop_rebuild")]
 const OUTCOME_UNKNOWN: &str = "Authentication outcome unknown; reload before retrying";
 
 #[derive(Debug)]
 pub(crate) struct Failure(pub StatusCode, pub &'static str);
 impl IntoResponse for Failure {
     /// The rebuild serves problem documents.
-    #[cfg(feature = "desktop_rebuild")]
     fn into_response(self) -> Response {
         use crate::problem::{ProblemType, coded, response, typed};
         match (self.0, self.1) {
@@ -31,20 +29,6 @@ impl IntoResponse for Failure {
             (_, OUTCOME_UNKNOWN) => coded(self.0, self.1, "outcome_unknown"),
             _ => response(self.0, self.1),
         }
-    }
-    /// Feature off keeps the Node-compatible bodies unchanged.
-    #[cfg(not(feature = "desktop_rebuild"))]
-    fn into_response(self) -> Response {
-        use serde_json::json;
-        let mut body = json!({"detail": self.1});
-        if self.0 == StatusCode::NOT_FOUND && self.1 == "API key not found" {
-            body["title"] = json!("Not Found");
-            body["status"] = json!(404);
-        }
-        if self.0 == StatusCode::UNAUTHORIZED && self.1 == "Current password is incorrect" {
-            body["code"] = json!("current_password_rejected");
-        }
-        (self.0, Json(body)).into_response()
     }
 }
 impl From<anyhow::Error> for Failure {
@@ -66,10 +50,8 @@ impl From<anyhow::Error> for Failure {
             Some(CredentialChanged) => (401, "Credential changed; sign in again"),
             // Node sends one detail for both; both are retryable.
             Some(QueueFull | Stopped) => (503, BUSY),
-            #[cfg(feature = "desktop_rebuild")]
             Some(CommitUnknown) => (503, OUTCOME_UNKNOWN),
             // Storage's plain admission messages are retryable too.
-            #[cfg(feature = "desktop_rebuild")]
             None if crate::problem::writer_admission(&error).is_some() => (503, BUSY),
             _ => (500, "Authentication unavailable"),
         };
@@ -286,7 +268,6 @@ pub(crate) struct Health {
     /// Each Module's effective state. The Rust-only runtime sends it, every
     /// Module `setting_unreadable` when storage cannot be read in time. Node
     /// and the other Rust auth routers omit it, so the schema marks it optional.
-    #[cfg(feature = "desktop_rebuild")]
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(
         feature = "codegen",
@@ -327,7 +308,6 @@ mod tests {
         (status, media, serde_json::from_slice(&body).unwrap())
     }
 
-    #[cfg(feature = "desktop_rebuild")]
     #[tokio::test]
     async fn problem_response_auth_failures() {
         #[rustfmt::skip]
@@ -354,7 +334,6 @@ mod tests {
 
     /// Typed storage failures keep their cause: retry after overload, reload
     /// after an unknown outcome.
-    #[cfg(feature = "desktop_rebuild")]
     #[tokio::test]
     async fn problem_response_auth_typed_failures() {
         use AuthFailure::*;
@@ -379,45 +358,5 @@ mod tests {
         let timeout = Failure(StatusCode::GATEWAY_TIMEOUT, "OAuth provider timed out");
         let (_, _, body) = render(timeout).await;
         assert_eq!(body["type"], "urn:print-partner:problem:timeout");
-    }
-
-    #[cfg(not(feature = "desktop_rebuild"))]
-    #[tokio::test]
-    async fn feature_off_failures_keep_the_node_body() {
-        for (status, detail, expected) in [
-            (
-                StatusCode::NOT_FOUND,
-                "API key not found",
-                json!({"detail": "API key not found", "title": "Not Found", "status": 404}),
-            ),
-            (
-                StatusCode::NOT_FOUND,
-                "User not found",
-                json!({"detail": "User not found"}),
-            ),
-            (
-                StatusCode::BAD_REQUEST,
-                "API key not found",
-                json!({"detail": "API key not found"}),
-            ),
-            (
-                StatusCode::UNAUTHORIZED,
-                "Current password is incorrect",
-                json!({"detail": "Current password is incorrect", "code": "current_password_rejected"}),
-            ),
-            (
-                StatusCode::UNAUTHORIZED,
-                "Authentication required",
-                json!({"detail": "Authentication required"}),
-            ),
-            (
-                StatusCode::BAD_REQUEST,
-                "Current password is incorrect",
-                json!({"detail": "Current password is incorrect"}),
-            ),
-        ] {
-            let rendered = render(Failure(status, detail)).await;
-            assert_eq!(rendered, (status, "application/json".into(), expected));
-        }
     }
 }

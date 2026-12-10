@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Job stream authority and shutdown, ported from the reference
 //! `job_transport.rs`. Node's runner keeps listeners until the job ends and
 //! never revalidates the subscriber, so these cases test the reference

@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Draining Source acquisition workers through SourceAcquisitions::shutdown.
 use pp_core::{
     source_acquisition::{

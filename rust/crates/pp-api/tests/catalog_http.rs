@@ -2,7 +2,6 @@ use pp_storage::{
     Limits, WriterOwner,
     catalog::{CreateSource, Outcome, Request, SourceSummary},
 };
-#[cfg(feature = "desktop_rebuild")]
 use pp_storage::{
     auth::{AuthPolicy, FirstUserTenant, RegistrationPolicy, Secret, SessionTenantPolicy},
     catalog::Credentials,
@@ -18,11 +17,9 @@ use std::{
 mod scratch;
 use scratch::Scratch;
 
-#[cfg(feature = "desktop_rebuild")]
 #[path = "../../pp-storage/tests/common/process.rs"]
 mod child_process;
 
-#[cfg(feature = "desktop_rebuild")]
 fn policy() -> AuthPolicy {
     AuthPolicy {
         registration: RegistrationPolicy::FirstAccountOnly,
@@ -201,7 +198,6 @@ fn seal(owner: Arc<Mutex<WriterOwner>>) {
     owner.into_inner().unwrap().shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn insert_safeguards(directory: &Path, history_id: i64, referenced_id: i64) {
     let db = rusqlite::Connection::open(directory.join("print-partner.db")).unwrap();
     db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -214,7 +210,6 @@ fn insert_safeguards(directory: &Path, history_id: i64, referenced_id: i64) {
     .unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn stored_rows(directory: &Path) -> Vec<String> {
     let db = rusqlite::Connection::open_with_flags(
         directory.join("print-partner.db"),
@@ -239,66 +234,6 @@ fn stored_rows(directory: &Path) -> Vec<String> {
     rows
 }
 
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn catalog_reads_flag_off_are_404() {
-    let (directory, owner) = open();
-    let before = {
-        let guard = owner.lock().unwrap();
-        seed(&guard)
-    };
-    let snapshot = files(&directory);
-    let (listener, _) = listener().await;
-    let mut server = Server::spawn(listener, axum::Router::new()).await;
-    refuse_mounted_reads(&server).await;
-    server.stop().await;
-    assert_eq!(files(&directory), snapshot);
-    assert_eq!(list(&owner.lock().unwrap()), before);
-    shutdown(owner, directory);
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn catalog_create_patch_match_node_coercions() {
-    unmounted_write(
-        Method::POST,
-        "/sources",
-        json!({"name":12,"source_kind":"GitHub","metadata":{"category":" A / B "}}),
-    )
-    .await;
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn catalog_patch_wrong_owner_is_refused() {
-    unmounted_write(
-        Method::PATCH,
-        "/api/v1/sources/1",
-        json!({"name":"Stolen","metadata":{"note":"stolen"}}),
-    )
-    .await;
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-async fn unmounted_write(method: Method, path: &str, body: Value) {
-    let (directory, owner) = open();
-    let before = {
-        let guard = owner.lock().unwrap();
-        seed(&guard)
-    };
-    let snapshot = files(&directory);
-    let (listener, _) = listener().await;
-    let mut server = Server::spawn(listener, axum::Router::new()).await;
-    let (status, response) = server.exchange(method, path, &[], Some(&body)).await;
-    assert_eq!(status, 404, "{path}");
-    assert!(response.get("name").is_none());
-    server.stop().await;
-    assert_eq!(files(&directory), snapshot);
-    assert_eq!(list(&owner.lock().unwrap()), before);
-    shutdown(owner, directory);
-}
-
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_reads_flag_off_are_404() {
     use pp_api::catalog::{CatalogHttpConfig, admit_catalog_routes};
@@ -452,7 +387,6 @@ async fn refuse_mounted_reads(server: &Server) {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_reads_match_existing_source_metadata() {
     use pp_api::{
@@ -598,7 +532,6 @@ async fn catalog_reads_match_existing_source_metadata() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn node_fixture() -> Value {
     serde_json::from_str(include_str!(
         "../../../../fixtures/parity/catalog-source-http/node.json"
@@ -610,7 +543,6 @@ fn node_fixture() -> Value {
 /// Node's `String()` made of it. Rust's typed create refuses Node's original
 /// body (GRE-1490) and stores Node's Source from this one. `source_type` is
 /// not a create field and stays ignored.
-#[cfg(feature = "desktop_rebuild")]
 fn typed_create_body(fixture: &Value) -> Value {
     let body = &fixture["create"]["body"];
     json!({"name": "12", "url": body["url"], "branch": "false", "tag": " v1 ,",
@@ -618,7 +550,6 @@ fn typed_create_body(fixture: &Value) -> Value {
         "source_type": 5})
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn assert_source(actual: &Value, expected: &Value, directory: &Path) {
     for (key, value) in expected.as_object().unwrap() {
         assert_eq!(&actual[key], value, "{key}");
@@ -636,7 +567,6 @@ fn assert_source(actual: &Value, expected: &Value, directory: &Path) {
     );
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn serve(account_tenant: bool) -> (Scratch, Arc<Mutex<WriterOwner>>, Server, String) {
     use pp_api::catalog::{CatalogHttpConfig, admit_catalog_routes};
     serve_with(account_tenant, |origin, owner, chosen| {
@@ -648,7 +578,6 @@ async fn serve(account_tenant: bool) -> (Scratch, Arc<Mutex<WriterOwner>>, Serve
     .await
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn serve_with(
     account_tenant: bool,
     build: impl FnOnce(&str, Arc<Mutex<WriterOwner>>, AuthPolicy) -> axum::Router,
@@ -694,7 +623,6 @@ async fn serve_with(
     (directory, owner, server, cookie)
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_create_patch_match_node_coercions() {
     let fixture = node_fixture();
@@ -764,7 +692,6 @@ async fn catalog_create_patch_match_node_coercions() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_patch_wrong_owner_is_refused() {
     let (directory, owner) = open();
@@ -834,7 +761,6 @@ async fn catalog_patch_wrong_owner_is_refused() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_delete_wrong_owner_is_refused() {
     let (directory, owner) = open();
@@ -906,7 +832,6 @@ async fn catalog_delete_wrong_owner_is_refused() {
 /// GRE-1490: `POST /api/v1/sources` reads `CreateSourceRequest`. Unknown
 /// fields and `null` optional fields are ignored; a wrong type, a missing name
 /// and `local_path` are refused with 400 and add no Source.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_create_reads_a_typed_body() {
     let (directory, owner, mut server, cookie) = serve(false).await;
@@ -972,7 +897,6 @@ async fn catalog_create_reads_a_typed_body() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn post_source(server: &Server, cookie: &str, name: &str) -> Value {
     let (status, body) = server
         .exchange(
@@ -986,7 +910,6 @@ async fn post_source(server: &Server, cookie: &str, name: &str) -> Value {
     body
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn refuse(server: &Server, cookie: &str, path: &str, detail: &str) {
     let (status, body) = server
         .send(Method::DELETE, path, &[("Cookie", cookie)])
@@ -994,7 +917,6 @@ async fn refuse(server: &Server, cookie: &str, path: &str, detail: &str) {
     assert_eq!((status, body), (409, json!({ "detail": detail })), "{path}");
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_delete_busy_source_preserves_revisions() {
     let (directory, owner, mut server, cookie) = serve(false).await;
@@ -1055,7 +977,6 @@ async fn catalog_delete_busy_source_preserves_revisions() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn stored_categories(directory: &Path, tenant: &str) -> Option<String> {
     let db = rusqlite::Connection::open_with_flags(
         directory.join("print-partner.db"),
@@ -1074,7 +995,6 @@ fn stored_categories(directory: &Path, tenant: &str) -> Option<String> {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn category_tenants(directory: &Path) -> Vec<(String, String)> {
     let db = rusqlite::Connection::open_with_flags(
         directory.join("print-partner.db"),
@@ -1094,7 +1014,6 @@ fn category_tenants(directory: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn default_naming_profile() -> Value {
     json!({
         "roles": [
@@ -1110,12 +1029,10 @@ fn default_naming_profile() -> Value {
     })
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn database_bytes(directory: &Path) -> Vec<u8> {
     std::fs::read(directory.join("print-partner.db")).unwrap()
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn storage_preview(owner: &WriterOwner, relative_path: &str, profile: Option<Value>) -> Value {
     use pp_storage::catalog::{NamingOverride, Outcome, Request};
     let profile = profile.map(|value| serde_json::from_value::<NamingOverride>(value).unwrap());
@@ -1132,7 +1049,6 @@ fn storage_preview(owner: &WriterOwner, relative_path: &str, profile: Option<Val
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_global_naming_round_trip() {
     use pp_storage::catalog::{Outcome, Request};
@@ -1214,7 +1130,6 @@ async fn catalog_global_naming_round_trip() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_global_naming_preserves_source_override() {
     let (directory, owner, mut server, cookie) = serve(false).await;
@@ -1272,7 +1187,6 @@ async fn catalog_global_naming_preserves_source_override() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_naming_preview_matches_storage() {
     let (directory, owner, mut server, cookie) = serve(false).await;
@@ -1358,7 +1272,6 @@ async fn catalog_naming_preview_matches_storage() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_invalid_override_does_not_write() {
     let (directory, owner, mut server, cookie) = serve(false).await;
@@ -1450,7 +1363,6 @@ async fn catalog_invalid_override_does_not_write() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_import_rules_round_trip() {
     use pp_storage::catalog::{Outcome, Request};
@@ -1541,7 +1453,6 @@ async fn catalog_import_rules_round_trip() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_activity_limit_matches_node() {
     let (directory, owner, mut server, cookie) = serve(false).await;
@@ -1645,7 +1556,6 @@ async fn catalog_activity_limit_matches_node() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_categories_round_trip() {
     let (directory, owner, mut server, cookie) = serve(false).await;
@@ -1725,7 +1635,6 @@ async fn catalog_categories_round_trip() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_categories_are_tenant_scoped() {
     let (directory, owner) = open();
@@ -1863,7 +1772,6 @@ async fn catalog_categories_are_tenant_scoped() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_delete_unreferenced_source_succeeds() {
     let (directory, owner, mut server, cookie) = serve(false).await;
@@ -1910,7 +1818,6 @@ async fn catalog_delete_unreferenced_source_succeeds() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_patch_stale_metadata_is_conflict() {
     if !matches!(
@@ -1985,7 +1892,6 @@ async fn catalog_patch_stale_metadata_is_conflict() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_patch_non_integer_metadata_version_is_rejected() {
     if !matches!(
@@ -2054,7 +1960,6 @@ async fn catalog_patch_non_integer_metadata_version_is_rejected() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn require_rebuild_child(test_name: &str) -> bool {
     if matches!(
         std::env::var("PP_DESKTOP_REBUILD").ok().as_deref(),
@@ -2076,7 +1981,6 @@ fn require_rebuild_child(test_name: &str) -> bool {
     false
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_bulk_category_and_maintenance_match_node() {
     if !require_rebuild_child("catalog_bulk_category_and_maintenance_match_node") {
@@ -2163,7 +2067,6 @@ async fn catalog_bulk_category_and_maintenance_match_node() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn catalog_cover_serves_repo_remote_and_reuses_cache() {
     if !require_rebuild_child("catalog_cover_serves_repo_remote_and_reuses_cache") {

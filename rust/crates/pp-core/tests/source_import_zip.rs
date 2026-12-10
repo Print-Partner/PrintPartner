@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! A captured ZIP is unpacked by the import worker before media preparation,
 //! and files of every type stay in the revision (GRE-1444). Synthetic files
 //! only.

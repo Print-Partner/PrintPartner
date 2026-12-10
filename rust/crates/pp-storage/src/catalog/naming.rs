@@ -109,13 +109,10 @@ pub(crate) fn symbol_bounded(marker: &str) -> bool {
 }
 impl NamingProfile {
     pub(super) fn validate_input(self) -> Result<Self> {
-        let validated = self.validate();
-        #[cfg(feature = "desktop_rebuild")]
-        let validated = validated.map_err(|error| {
+        self.validate().map_err(|error| {
             let detail = error.to_string();
             error.context(CatalogFailure::Input(detail))
-        });
-        validated
+        })
     }
     pub(super) fn validate(mut self) -> Result<Self> {
         ensure!(
@@ -155,7 +152,6 @@ impl NamingProfile {
         );
         validate_regex_structure(&self.quantity.regex)
             .map_err(|refusal| anyhow!(refusal.message))?;
-        #[cfg(feature = "desktop_rebuild")]
         ensure!(
             node_regex_syntax(&self.quantity.regex),
             "Invalid quantity regex"
@@ -178,7 +174,6 @@ impl NamingProfile {
 struct RegexRefusal {
     message: &'static str,
     /// The pattern is otherwise well formed, so only a Rust-only bound refused it.
-    #[cfg(feature = "desktop_rebuild")]
     limit: bool,
 }
 /// Reports the first refusal, but scans on past a limit so `limit` is only set
@@ -190,7 +185,6 @@ fn validate_regex_structure(pattern: &str) -> Result<(), RegexRefusal> {
     let refuse = |message, _limit: bool| {
         Err(RegexRefusal {
             message,
-            #[cfg(feature = "desktop_rebuild")]
             limit: _limit,
         })
     };
@@ -244,7 +238,6 @@ fn validate_regex_structure(pattern: &str) -> Result<(), RegexRefusal> {
 }
 /// Rejects ES2025 syntax `regress` accepts but Node 22's V8 does not: group
 /// modifiers such as `(?i:a)` and group names repeated across alternatives.
-#[cfg(feature = "desktop_rebuild")]
 fn node_regex_syntax(pattern: &str) -> bool {
     let mut names = Vec::new();
     let mut escaped = false;
@@ -283,7 +276,6 @@ fn node_regex_syntax(pattern: &str) -> bool {
     true
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn decode_group_name(name: &str) -> Option<Vec<u16>> {
     let mut units = Vec::new();
     let mut chars = name.chars().peekable();
@@ -380,18 +372,10 @@ pub(crate) fn get(tx: &Transaction<'_>, tenant: &str, id: i64) -> Result<Value> 
     let source = require_source(tx, tenant, id)?;
     let m = source.metadata.unwrap_or_default();
     let global = global(tx, tenant)?;
-    let projected = project(m, global);
-    #[cfg(feature = "desktop_rebuild")]
-    let projected = projected.map_err(|error| error.context(CatalogFailure::InvalidStoredNaming));
-    projected
+    project(m, global).map_err(|error| error.context(CatalogFailure::InvalidStoredNaming))
 }
 fn require_source(tx: &Transaction<'_>, tenant: &str, id: i64) -> Result<SourceSummary> {
-    #[cfg(feature = "desktop_rebuild")]
-    {
-        super::get(tx, tenant, id)?.ok_or_else(|| CatalogFailure::NotFound.into())
-    }
-    #[cfg(not(feature = "desktop_rebuild"))]
-    require(tx, tenant, id)
+    super::get(tx, tenant, id)?.ok_or_else(|| CatalogFailure::NotFound.into())
 }
 pub(crate) fn project(m: Map<String, Value>, global: NamingProfile) -> Result<Value> {
     let Some(naming) = m.get("naming") else {
@@ -412,7 +396,6 @@ pub(crate) fn project(m: Map<String, Value>, global: NamingProfile) -> Result<Va
         .filter(|v| !v.is_null())
         .cloned()
         .unwrap_or(json!({}));
-    #[cfg(feature = "desktop_rebuild")]
     validate_stored_override(&override_value)?;
     if let Some(full) = serde_json::from_value::<NamingProfile>(override_value.clone())
         .ok()
@@ -423,7 +406,6 @@ pub(crate) fn project(m: Map<String, Value>, global: NamingProfile) -> Result<Va
     merge_override(override_value, global)
 }
 pub(crate) fn merge_override(override_value: Value, global: NamingProfile) -> Result<Value> {
-    #[cfg(feature = "desktop_rebuild")]
     validate_stored_override(&override_value)?;
     let mut effective = serde_json::to_value(global)?;
     let object = override_value
@@ -521,7 +503,6 @@ pub(crate) fn merge_override(override_value: Value, global: NamingProfile) -> Re
 
 /// Mirrors the first issue Node's `StlNamingProfileOverrideSchema` reports:
 /// fields in schema order, then array length and uniqueness, then unknown keys.
-#[cfg(feature = "desktop_rebuild")]
 fn validate_stored_override(value: &Value) -> Result<()> {
     const ROLE_IDS: &[&str] = &["primary", "accent", "clear", "opaque"];
     fn fail<T>(path: &str, message: impl std::fmt::Display) -> Result<T> {
@@ -775,7 +756,6 @@ pub(super) fn save(
 }
 
 /// The file name without a `.stl` or `.3mf` extension, in any case.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn model_stem(filename: &str) -> Option<&str> {
     let split = filename.len().checked_sub(4)?;
     let extension = filename.get(split..)?;
@@ -784,7 +764,6 @@ pub(crate) fn model_stem(filename: &str) -> Option<&str> {
 }
 
 /// Whether `filename` ends in `.3mf`, in any case.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn is_3mf(filename: &str) -> bool {
     filename
         .len()
@@ -798,7 +777,6 @@ pub(crate) fn is_3mf(filename: &str) -> bool {
 /// saved regexes keep their meaning. Most end in `\.stl$`, so a `.3mf` name
 /// they miss is read again as the `.stl` of the same name. `None` when
 /// nothing matched or the group is empty.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn quantity_capture(regex: &regress::Regex, filename: &str) -> Option<String> {
     let capture = |name: &str| {
         regex.find(name).map(|m| {
@@ -819,13 +797,8 @@ pub(crate) fn quantity_capture(regex: &regress::Regex, filename: &str) -> Option
     captured.filter(|s| !s.is_empty())
 }
 
-#[cfg(feature = "desktop_rebuild")]
 mod markers;
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) use markers::strip_markers;
-#[cfg(feature = "desktop_rebuild")]
 mod preview;
-#[cfg(feature = "desktop_rebuild")]
 pub(super) use preview::preview;
-#[cfg(feature = "desktop_rebuild")]
 pub use preview::{NamingOverride, NamingPreview, QuantityOverride, RoleOverride, SlugOverride};

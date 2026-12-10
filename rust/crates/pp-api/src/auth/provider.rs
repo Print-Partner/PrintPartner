@@ -101,7 +101,6 @@ impl ProviderClient {
     /// Point token and profile exchange at one already-running loopback fake.
     /// Authorize URLs stay on the public providers. The client must still be
     /// uniquely owned, and the origin must be bare `http://127.0.0.1:<port>`.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn redirect_exchange_to_loopback_for_tests(&mut self, origin: &str) -> Result<()> {
         let url = reqwest::Url::parse(origin)?;
         ensure!(

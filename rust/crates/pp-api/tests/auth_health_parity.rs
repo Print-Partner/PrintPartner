@@ -84,10 +84,7 @@ fn backend(owner: &WriterOwner, single: bool) -> AuthBackend {
             SessionTenantPolicy::AccountTenant
         },
     };
-    #[cfg(feature = "desktop_rebuild")]
     let client = owner.rebuild_auth_with_policy(policy, Default::default());
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let client = owner.auth_with_policy(policy);
     client.unwrap().into()
 }
 

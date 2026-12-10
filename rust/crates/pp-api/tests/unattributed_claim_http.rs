@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1182 through the mounted Rust routes: claim and dismiss an unattributed
 //! print on a disposable copy of a real SQLite fixture, across a restart, with
 //! the refusals that write nothing and the flag off mounting nothing. Undo of

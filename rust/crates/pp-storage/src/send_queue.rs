@@ -197,7 +197,6 @@ pub(crate) fn recover(connection: &mut Connection) -> Result<()> {
     // Job recovery has already queued again every upload interrupted before
     // its effect was admitted. Nothing reached the printer, so the item says
     // so and stays sendable, and the upload never starts on its own.
-    #[cfg(feature = "desktop_rebuild")]
     for (tenant, job) in dispatched {
         if crate::jobs::release_printer_upload(
             &tx,
@@ -213,8 +212,6 @@ pub(crate) fn recover(connection: &mut Connection) -> Result<()> {
             )?;
         }
     }
-    #[cfg(not(feature = "desktop_rebuild"))]
-    drop(dispatched);
     tx.commit()?;
     Ok(())
 }
@@ -224,7 +221,6 @@ pub(crate) fn recover(connection: &mut Connection) -> Result<()> {
 /// uncertain one is `error`. A finished state also applies to an `error`
 /// item, so an upload that left reconciliation by any path, including the
 /// generic job reconciliation, never leaves its item looking unsent.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn settle(tx: &Connection, job: &crate::jobs::JobRecord) -> Result<()> {
     use crate::jobs::PersistentState;
     let from = if job.state.terminal() {
@@ -256,13 +252,11 @@ pub(crate) fn settle(tx: &Connection, job: &crate::jobs::JobRecord) -> Result<()
 }
 
 /// Node's `MAX_ITEMS`: terminal history fills the queue only up to this size.
-#[cfg(feature = "desktop_rebuild")]
 const MAX_ITEMS: i64 = 50;
 
 /// Node's `trimPrinterSendQueue`, run after every queue write: each
 /// `queued`, `sending` and `error` item stays, and only the newest terminal
 /// items that fit beside them in [`MAX_ITEMS`] do.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn trim(tx: &Connection, tenant: &str) -> Result<()> {
     tx.execute(
         "DELETE FROM printer_send_queue
@@ -280,7 +274,6 @@ pub(crate) fn trim(tx: &Connection, tenant: &str) -> Result<()> {
 
 /// True when `job` is the upload a send queue item dispatched. Its send
 /// needs the Farm feature, as Node's queue requires.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn owns(tx: &Connection, job: &crate::jobs::JobRecord) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM printer_send_queue WHERE tenant_id=?1 AND upload_job_id=?2)",
@@ -293,7 +286,6 @@ pub(crate) fn owns(tx: &Connection, job: &crate::jobs::JobRecord) -> Result<bool
 /// reconciliation says the restart interrupted it, as Node's restart does. A
 /// lease that expired while the process kept running keeps the
 /// unknown-outcome text [`settle`] gave it.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn interrupted(tx: &Connection, job: &crate::jobs::JobRecord) -> Result<()> {
     if job.state == crate::jobs::PersistentState::ReconciliationRequired {
         tx.execute(
@@ -553,9 +545,7 @@ fn utf16_prefix(text: &str, units: usize) -> String {
         .collect()
 }
 
-#[cfg(feature = "desktop_rebuild")]
 pub mod units;
-#[cfg(feature = "desktop_rebuild")]
 pub mod writes;
 
 #[cfg(test)]

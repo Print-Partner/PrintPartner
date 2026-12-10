@@ -11,7 +11,6 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
-#[cfg(feature = "desktop_rebuild")]
 use unicode_normalization::UnicodeNormalization;
 
 const CANDIDATE: &str = ".candidate";
@@ -106,7 +105,6 @@ pub enum ArchiveLabelPolicy {
     /// Requires labels to satisfy `SourcePath` without normalization.
     Strict,
     /// Normalizes destination labels to NFC before validation.
-    #[cfg(feature = "desktop_rebuild")]
     NfcAtAcquisition,
 }
 
@@ -280,7 +278,6 @@ impl SourceRoot {
 
     /// Applies the label policy before path validation and collision checks.
     /// Payload bytes and the original input's receipt hash remain unchanged.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn extract_zip_with_label_policy(
         &mut self,
         input: ZipInput<impl ReadHook>,
@@ -1026,7 +1023,6 @@ fn inspect_index_with_label_policy(
 fn archive_path(raw_label: &str, label_policy: ArchiveLabelPolicy) -> Result<SourcePath> {
     let label = match label_policy {
         ArchiveLabelPolicy::Strict => raw_label.to_owned(),
-        #[cfg(feature = "desktop_rebuild")]
         ArchiveLabelPolicy::NfcAtAcquisition => raw_label.nfc().collect(),
     };
     SourcePath::try_from(label)

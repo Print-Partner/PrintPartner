@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1447 through the mounted Rust routes, on a disposable copy of a real
 //! SQLite fixture: the HTML checklist matches `GET /api/v2/plans/{id}/checkoff/units`
 //! before and after a Checkoff burst, refuses without a credential, for an

@@ -70,7 +70,7 @@ class DevcontainerTests(unittest.TestCase):
         self.assertIn("scripts/local-ci.py --only web-assets --fail-on-skip", smoke)
         self.assertNotIn("build-desktop-manifest.py", smoke)
         self.assertIn("-p pp-domain --lib", smoke)
-        self.assertIn("--features desktop_rebuild", smoke)
+        self.assertNotIn("desktop_rebuild", smoke)
         self.assertIn("-w @print-partner/ui -- vitest run test/boundary.test.ts", smoke)
         self.assertNotIn("--passWithNoTests", smoke)
         self.assertNotIn("@print-partner/server", smoke)

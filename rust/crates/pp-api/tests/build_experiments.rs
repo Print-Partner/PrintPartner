@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 use pp_api::builds::{BuildHttpConfig, build_router};
 use pp_storage::{Limits, WriterOwner};
 use pp_testkit::{Installation, build_experiments as fixtures};

@@ -1,15 +1,5 @@
 //! Disposable loopback proof for rebuild draft mutation composition (GRE-820).
 
-#[cfg(not(feature = "desktop_rebuild"))]
-mod without_feature {
-    #[tokio::test]
-    async fn draft_aliases_and_workers_share_executor() {}
-
-    #[tokio::test]
-    async fn rust_draft_failure_never_falls_back_to_node() {}
-}
-
-#[cfg(feature = "desktop_rebuild")]
 mod with_feature {
     use pp_api::problem::without_envelope;
     use pp_core::DesktopRebuild;

@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-430 part 1: `GET /sources/{id}/files` at the root and `/api/v1`, on a
 //! disposable copy of the Node-written `accepted-plate-node.db`. Its Source 1
 //! has revision 1 at `1/revisions/accepted`; the test writes that snapshot and

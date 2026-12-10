@@ -345,7 +345,6 @@ pub(crate) fn resolve_for_tenant(
 
 /// A send's features, as Node's `readFeatureAccess` reads them: a Plan that
 /// no longer exists has no layer, so the user's choices apply.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn resolve_for_send(
     tx: &Transaction<'_>,
     tenant: &str,
@@ -359,14 +358,12 @@ pub(crate) fn resolve_for_send(
 }
 
 /// Whether an authenticated Build can stage a local Bambu Connect handoff.
-#[cfg(feature = "desktop_rebuild")]
 pub enum BambuConnectAccess {
     MissingBuild,
     Disabled,
     Enabled(PositiveId),
 }
 
-#[cfg(feature = "desktop_rebuild")]
 impl crate::read_model::ReadClient {
     pub fn bambu_connect_access(
         &self,

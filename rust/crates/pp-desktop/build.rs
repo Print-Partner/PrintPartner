@@ -4,7 +4,6 @@ fn main() -> tauri_build::Result<()> {
     // doctest link in the workspace, where the stub hides the real CRT.
     let attributes = tauri_build::Attributes::new()
         .windows_attributes(tauri_build::WindowsAttributes::new().static_vc_runtime(false));
-    #[cfg(feature = "desktop_rebuild")]
     let attributes = attributes.app_manifest(tauri_build::AppManifest::new().commands(&[
         "open_bambu_connect",
         "open_sponsor",

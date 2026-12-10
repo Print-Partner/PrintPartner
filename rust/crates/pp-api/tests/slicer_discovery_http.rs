@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 #[path = "support/loopback.rs"]
 mod loopback;
 

@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Claim and worker-advance original authority, ported from the reference
 //! `job_authority_recovery.rs`. Node's in-process runner keeps no queue across
 //! restarts and never revalidates the enqueuing session, so these cases test

@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Storage failures on the real upload path keep their type through preflight
 //! and the upload client, and answer as every storage write does (GRE-428).
 //! Each case drives `SourceUploadService::upload`; nothing is hand-built.

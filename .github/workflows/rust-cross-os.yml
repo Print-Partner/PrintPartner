@@ -325,23 +325,23 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          printf '| Ticket | Tests | desktop_rebuild | Result |\n| --- | --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
+          printf '| Ticket | Tests | Result |\n| --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
           run_tests() {
-            local ticket=$1 features=$2 filter=$3 result=pass
-            shift 3
-            echo "::group::$ticket $filter ($features)"
+            local ticket=$1 filter=$2 result=pass
+            shift 2
+            echo "::group::$ticket $filter"
             cargo nextest run --manifest-path rust/Cargo.toml --locked --no-fail-fast --no-tests=fail \
               --status-level pass "$@" -E "$filter" || { result=FAIL; failed=1; }
             echo "::endgroup::"
-            echo "$ticket $filter desktop_rebuild=$features: $result"
-            echo "| $ticket | \`$filter\` | $features | $result |" >> "$GITHUB_STEP_SUMMARY"
+            echo "$ticket $filter: $result"
+            echo "| $ticket | \`$filter\` | $result |" >> "$GITHUB_STEP_SUMMARY"
           }
-          on=(-p pp-gateway -p pp-server)
-          run_tests GRE-1796 on 'package(pp-gateway) & test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)' "${on[@]}"
-          run_tests GRE-1799 on 'package(pp-server) & kind(bin) & test(/^health::tests::/)' "${on[@]}"
-          run_tests GRE-1680 on 'package(pp-core) & test(/ticket_gre_1679/)' -p pp-core
-          run_tests GRE-1680 on 'package(pp-gateway) & test(/ticket_gre_1679|ticket_gre_1680|ticket_t_38_/)' -p pp-gateway
-          run_tests GRE-1680 on 'package(pp-desktop) & test(/ticket_gre_1679|ticket_gre_1680/)' -p pp-desktop
+          gateway_server=(-p pp-gateway -p pp-server)
+          run_tests GRE-1796 'package(pp-gateway) & test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)' "${gateway_server[@]}"
+          run_tests GRE-1799 'package(pp-server) & kind(bin) & test(/^health::tests::/)' "${gateway_server[@]}"
+          run_tests GRE-1680 'package(pp-core) & test(/ticket_gre_1679/)' -p pp-core
+          run_tests GRE-1680 'package(pp-gateway) & test(/ticket_gre_1679|ticket_gre_1680|ticket_t_38_/)' -p pp-gateway
+          run_tests GRE-1680 'package(pp-desktop) & test(/ticket_gre_1679|ticket_gre_1680/)' -p pp-desktop
           exit "$failed"
       - name: Stage the desktop and launch the own install twice
         run: |

@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! `GET /plans/:id/history` storage read over the Node schema-34 fixture.
 
 use pp_storage::{

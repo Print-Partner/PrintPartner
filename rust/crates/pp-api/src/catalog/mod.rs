@@ -2,7 +2,6 @@ pub mod contract;
 mod http;
 pub(crate) mod wire;
 
-#[cfg(feature = "desktop_rebuild")]
 pub use http::upload::{
     SourceUploads, UploadFailure, UploadKind, UploadPart, UploadParts, admit_upload_routes,
 };

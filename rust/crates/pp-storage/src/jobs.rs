@@ -1,20 +1,11 @@
-#[cfg(feature = "desktop_rebuild")]
 mod checklist;
 mod claims;
 mod filename;
-#[cfg(feature = "desktop_rebuild")]
 pub mod kit_bundle;
 mod model;
-#[cfg(feature = "desktop_rebuild")]
 mod rebuild;
-#[cfg(not(feature = "desktop_rebuild"))]
-mod rebuild_off;
-#[cfg(not(feature = "desktop_rebuild"))]
-use rebuild_off as rebuild;
 mod recovery;
-#[cfg(feature = "desktop_rebuild")]
 mod results;
-#[cfg(feature = "desktop_rebuild")]
 mod subscriptions;
 use crate::{
     Envelope, SettingsClient, WriterOwner,
@@ -25,14 +16,12 @@ use claims::*;
 pub(crate) use claims::{claimed_job, claimed_source, source_reserved};
 pub use filename::*;
 pub use model::*;
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) use rebuild::{
     begin_job_collection, bounded_reason, end_job_collection, job_collection_committed,
     printer_reserved, printer_upload_state, reconcile_printer_upload, release_printer_upload,
 };
 pub(crate) use recovery::recover;
 use recovery::*;
-#[cfg(feature = "desktop_rebuild")]
 pub use results::*;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
@@ -44,9 +33,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) use subscriptions::JobSubscriptions;
-#[cfg(feature = "desktop_rebuild")]
 pub use subscriptions::{
     FrameAdmission, JobSubscription, NonblockingSend, PreparedEvent, PreparedFrame, StreamClose,
 };
@@ -54,14 +41,12 @@ pub use subscriptions::{
 #[derive(Clone, Copy)]
 pub(crate) enum EffectAdmissionPolicy {
     Legacy,
-    #[cfg(feature = "desktop_rebuild")]
     EnforceFeatures,
 }
 
 pub struct PhysicalOwner {
     storage: Arc<crate::Shared>,
 }
-#[cfg(feature = "desktop_rebuild")]
 impl PhysicalOwner {
     pub(crate) fn storage_identity(&self) -> &Arc<crate::Shared> {
         &self.storage
@@ -78,12 +63,10 @@ pub struct AtomicJobClient {
     policy: AuthPolicy,
 }
 /// A tenant's retained public snapshots, newest first.
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Clone)]
 pub struct RetainedJobs {
     snapshots: Arc<[JobSnapshot]>,
 }
-#[cfg(feature = "desktop_rebuild")]
 impl std::ops::Deref for RetainedJobs {
     type Target = [JobSnapshot];
 
@@ -96,7 +79,6 @@ pub struct ServerWorkerClient {
     storage: SettingsClient,
     identity: String,
     admission: Arc<WorkerAdmission>,
-    #[cfg(feature = "desktop_rebuild")]
     policy: Option<AuthPolicy>,
 }
 #[derive(Clone)]
@@ -108,20 +90,16 @@ pub struct AttemptLease {
     fence: String,
     worker: String,
 }
-#[cfg(feature = "desktop_rebuild")]
 pub struct ClaimedAttempt {
     pub job: JobRecord,
     pub lease: AttemptLease,
     pub source_work: Option<crate::catalog::SourceWorkLease>,
 }
-#[cfg(not(feature = "desktop_rebuild"))]
-pub type ClaimedAttempt = (JobRecord, AttemptLease);
 impl AttemptLease {
     pub fn job_id(&self) -> &str {
         &self.job_id
     }
 }
-#[cfg(feature = "desktop_rebuild")]
 impl AttemptLease {
     pub(crate) fn generation(&self) -> i64 {
         self.generation
@@ -175,12 +153,10 @@ pub enum UserOperation {
     Get {
         job_id: String,
     },
-    #[cfg(feature = "desktop_rebuild")]
     GetPublic {
         job_id: String,
     },
     List(JobListQuery),
-    #[cfg(feature = "desktop_rebuild")]
     ListRetained(LegacyListFilter),
     /// Operator-visible damaged rows, with uncertain reservations explicitly flagged.
     Quarantined {
@@ -216,7 +192,6 @@ pub enum WorkerOperation {
     ConfirmEffect(ResultArtifact),
     Finish(Option<ResultArtifact>),
     /// Finishes with the result the public job API reports.
-    #[cfg(feature = "desktop_rebuild")]
     FinishPublic {
         artifact: Option<ResultArtifact>,
         result: Box<CompletedResult>,
@@ -224,10 +199,8 @@ pub enum WorkerOperation {
     Fail,
     /// The printer definitely refused the admitted printer upload, so nothing
     /// printed: the effect is denied and the job fails with the reason.
-    #[cfg(feature = "desktop_rebuild")]
     DenyEffect(String),
     /// Fails a job that admitted no effect, with the reason the user sees.
-    #[cfg(feature = "desktop_rebuild")]
     FailWith(String),
 }
 /// A damaged document is retained for inspection and repair, never executed.
@@ -241,75 +214,47 @@ pub struct QuarantinedJob {
     pub uncertain_resource: Option<String>,
 }
 pub enum Outcome {
-    #[cfg(feature = "desktop_rebuild")]
     LocalScanObservation(crate::source_scan::LocalScanObservation),
-    #[cfg(feature = "desktop_rebuild")]
     LocalScanSettled(JobRecord, crate::source_scan::LocalScanApplied),
-    #[cfg(feature = "desktop_rebuild")]
     LocalScanCompletion(crate::source_scan::LocalCompletionInspection),
-    #[cfg(feature = "desktop_rebuild")]
     HeldLocalScan(crate::source_scan::HeldLocalScanInspection),
-    #[cfg(feature = "desktop_rebuild")]
     LocalScanReconciled(JobRecord),
-    #[cfg(feature = "desktop_rebuild")]
     SourceSyncOpened,
-    #[cfg(feature = "desktop_rebuild")]
     SourceSyncTarget(crate::source_sync::NextSyncTarget, i64),
-    #[cfg(feature = "desktop_rebuild")]
     SourceSyncBound(crate::source_sync::BoundSyncTarget),
-    #[cfg(feature = "desktop_rebuild")]
     SourceSyncSettled(crate::source_sync::SettledSyncTarget),
-    #[cfg(feature = "desktop_rebuild")]
     SourceSyncFailed(crate::source_sync::FailedSyncTarget),
-    #[cfg(feature = "desktop_rebuild")]
     SourceSyncAcknowledged(crate::source_sync::AcknowledgedSyncTarget),
-    #[cfg(feature = "desktop_rebuild")]
     SourceSyncHalted(JobRecord),
-    #[cfg(feature = "desktop_rebuild")]
     SourceSyncInspection(crate::source_sync::SyncTargetInspection),
-    #[cfg(feature = "desktop_rebuild")]
     SourceSyncRecovery(crate::source_sync::SyncRecoveryInspection),
-    #[cfg(feature = "desktop_rebuild")]
     SourceSyncFinish(crate::source_sync::SourceSyncFinishOutcome, LocalCommit),
     Job(JobRecord, LocalCommit),
     List(Vec<JobRecord>),
-    #[cfg(feature = "desktop_rebuild")]
     PublicList(RetainedJobs),
-    #[cfg(feature = "desktop_rebuild")]
     PublicJob(JobSnapshot),
-    #[cfg(feature = "desktop_rebuild")]
     Observed(JobSubscription),
     Quarantined(Vec<QuarantinedJob>),
     History(Vec<HistoryEntry>),
     Reconciliations(Vec<ReconciliationRecord>),
     Claimed(Option<ClaimedAttempt>),
     Retained(usize),
-    #[cfg(feature = "desktop_rebuild")]
     Authorized(ValidatedAuthority),
 }
 /// What the writer does once the transaction commits.
 enum TransactionDecision {
     Outcome(Outcome),
-    #[cfg(feature = "desktop_rebuild")]
     Claimed(rebuild::ClaimPlan),
-    #[cfg(feature = "desktop_rebuild")]
     LocalScanCompleted(crate::source_scan::PendingLocalCompletion),
-    #[cfg(feature = "desktop_rebuild")]
     LocalScanReconciled(crate::source_scan::PendingLocalReconciliation),
-    #[cfg(feature = "desktop_rebuild")]
     SourceSyncReserved(crate::source_sync::ReservedTarget, SettingsClient),
-    #[cfg(feature = "desktop_rebuild")]
     SourceSyncSettled(crate::source_sync::SettledSyncRelease),
-    #[cfg(feature = "desktop_rebuild")]
     SourceSyncAcknowledged(crate::source_sync::AcknowledgedSyncRelease),
     /// Report this error only after committing the refusals recorded before it.
-    #[cfg(feature = "desktop_rebuild")]
     ErrorAfterCommit(anyhow::Error),
     /// Report the authority failure after committing the refusal it caused.
-    #[cfg(feature = "desktop_rebuild")]
     Refused(CommittedRefusal),
     /// Register the stream only once the snapshot it starts from has committed.
-    #[cfg(feature = "desktop_rebuild")]
     Observation {
         credential: Credential,
         authority: auth::StreamAuthority,
@@ -317,20 +262,17 @@ enum TransactionDecision {
         snapshot: JobSnapshot,
     },
 }
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) struct CommittedRefusal {
     pub(crate) job: JobRecord,
     pub(crate) failure: auth::AuthorityFailure,
 }
 /// The original credential of a claimed attempt, revalidated under the
 /// current policy.
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidatedAuthority {
     tenant: String,
     subject: String,
 }
-#[cfg(feature = "desktop_rebuild")]
 impl ValidatedAuthority {
     pub fn tenant(&self) -> &str {
         &self.tenant
@@ -349,16 +291,11 @@ pub(crate) enum Command {
     Claim {
         worker: String,
         admission: Arc<WorkerAdmission>,
-        #[cfg(feature = "desktop_rebuild")]
         job_id: Option<String>,
-        #[cfg(feature = "desktop_rebuild")]
         kind: Option<JobKind>,
-        #[cfg(feature = "desktop_rebuild")]
         policy: Option<AuthPolicy>,
-        #[cfg(feature = "desktop_rebuild")]
         storage: SettingsClient,
     },
-    #[cfg(feature = "desktop_rebuild")]
     ClaimResolved {
         claim: crate::uploads::ResolvedCapturedClaim,
         worker: String,
@@ -370,34 +307,28 @@ pub(crate) enum Command {
         lease: AttemptLease,
         operation: WorkerOperation,
         admission: Arc<WorkerAdmission>,
-        #[cfg(feature = "desktop_rebuild")]
         policy: Option<AuthPolicy>,
     },
-    #[cfg(feature = "desktop_rebuild")]
     Authorize {
         lease: AttemptLease,
         policy: AuthPolicy,
     },
-    #[cfg(feature = "desktop_rebuild")]
     Observe {
         credential: Credential,
         policy: AuthPolicy,
         job_id: String,
     },
-    #[cfg(feature = "desktop_rebuild")]
     ObserveLocalScan {
         lease: AttemptLease,
         source_work: crate::catalog::SourceWorkProof,
         policy: AuthPolicy,
     },
-    #[cfg(feature = "desktop_rebuild")]
     SettleLocalScan {
         lease: AttemptLease,
         source_work: crate::catalog::SourceWorkProof,
         policy: AuthPolicy,
         settlement: crate::source_scan::LocalScanSettlement,
     },
-    #[cfg(feature = "desktop_rebuild")]
     CompleteLocalScan {
         lease: AttemptLease,
         source_work: crate::catalog::SourceWorkProof,
@@ -405,41 +336,34 @@ pub(crate) enum Command {
         applied: crate::source_scan::LocalScanApplied,
         result: SourceScanResult,
     },
-    #[cfg(feature = "desktop_rebuild")]
     InspectLocalScan {
         lease: AttemptLease,
         worker: String,
     },
-    #[cfg(feature = "desktop_rebuild")]
     InspectHeldLocalScan {
         lease: AttemptLease,
         source_work: crate::catalog::SourceWorkProof,
         worker: String,
     },
-    #[cfg(feature = "desktop_rebuild")]
     ReconcileLocalScan {
         lease: AttemptLease,
         source_work: crate::catalog::SourceWorkProof,
         applied: crate::source_scan::LocalScanApplied,
         reason: String,
     },
-    #[cfg(feature = "desktop_rebuild")]
     OpenSourceSync {
         lease: AttemptLease,
         policy: AuthPolicy,
     },
-    #[cfg(feature = "desktop_rebuild")]
     ClaimSourceSyncTarget {
         lease: AttemptLease,
         policy: AuthPolicy,
         storage: SettingsClient,
     },
-    #[cfg(feature = "desktop_rebuild")]
     BindSourceSyncTarget {
         lease: AttemptLease,
         candidate: crate::source_sync::SyncCandidate,
     },
-    #[cfg(feature = "desktop_rebuild")]
     SettleSourceSyncTarget {
         lease: AttemptLease,
         candidate: crate::source_sync::SyncCandidate,
@@ -447,42 +371,35 @@ pub(crate) enum Command {
         github: Option<crate::uploads::GithubSnapshot>,
         policy: AuthPolicy,
     },
-    #[cfg(feature = "desktop_rebuild")]
     FailSourceSyncTarget {
         lease: AttemptLease,
         candidate: crate::source_sync::SyncCandidate,
         detail: String,
         policy: AuthPolicy,
     },
-    #[cfg(feature = "desktop_rebuild")]
     AcknowledgeSourceSyncTarget {
         lease: AttemptLease,
         candidate: crate::source_sync::SyncCandidate,
         observation: crate::source_scan::LocalScanObservation,
     },
-    #[cfg(feature = "desktop_rebuild")]
     AdoptSourceSyncTarget {
         lease: AttemptLease,
         key: crate::source_sync::SyncTargetKey,
     },
-    #[cfg(feature = "desktop_rebuild")]
     HaltSourceSync {
         lease: AttemptLease,
         halt: crate::source_sync::SourceSyncHalt,
         detail: String,
     },
-    #[cfg(feature = "desktop_rebuild")]
     InspectSourceSyncTarget {
         lease: AttemptLease,
         key: crate::source_sync::SyncTargetKey,
         policy: AuthPolicy,
     },
-    #[cfg(feature = "desktop_rebuild")]
     FinishSourceSync {
         lease: AttemptLease,
         policy: AuthPolicy,
     },
-    #[cfg(feature = "desktop_rebuild")]
     InspectRetainedSourceSync {
         credential: Credential,
         policy: AuthPolicy,
@@ -497,7 +414,6 @@ pub(crate) enum Command {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobFailure {
-    #[cfg(feature = "desktop_rebuild")]
     FeatureDisabled {
         feature: pp_domain::features::Feature,
     },
@@ -510,7 +426,6 @@ pub enum JobFailure {
 impl std::fmt::Display for JobFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            #[cfg(feature = "desktop_rebuild")]
             Self::FeatureDisabled { feature } => {
                 write!(f, "Feature {} is disabled.", feature.key())
             }
@@ -523,7 +438,6 @@ impl std::fmt::Display for JobFailure {
     }
 }
 impl std::error::Error for JobFailure {}
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobAccessFailure {
     NotFound,
@@ -531,7 +445,6 @@ pub enum JobAccessFailure {
     Capacity,
     Stopped,
 }
-#[cfg(feature = "desktop_rebuild")]
 impl std::fmt::Display for JobAccessFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -541,7 +454,6 @@ impl std::fmt::Display for JobAccessFailure {
         })
     }
 }
-#[cfg(feature = "desktop_rebuild")]
 impl std::error::Error for JobAccessFailure {}
 pub struct PendingClaim(Pending);
 impl PendingClaim {
@@ -611,13 +523,11 @@ impl WriterOwner {
             storage: self.client(),
             identity: random(),
             admission: self.worker_admission(admission)?,
-            #[cfg(feature = "desktop_rebuild")]
             policy: None,
         })
     }
     /// A worker that can claim jobs carrying an original credential. Each
     /// claim revalidates that credential under `policy`.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn job_worker_with_policy(
         &self,
         policy: AuthPolicy,
@@ -691,7 +601,6 @@ impl AtomicJobClient {
                 grouping.normalize();
             }
             payload.validate()?;
-            #[cfg(feature = "desktop_rebuild")]
             ensure!(
                 !matches!(payload, Payload::SuppliedSourceImport { .. }),
                 "Supplied imports require atomic domain admission"
@@ -710,7 +619,6 @@ impl AtomicJobClient {
         )
     }
     /// Reads the snapshot the public job API reports.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn read_public(
         &self,
         credential: Credential,
@@ -732,7 +640,6 @@ impl AtomicJobClient {
         }
     }
     /// Lists the tenant's retained jobs with Node's filters and ordering.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn list_retained(
         &self,
         credential: Credential,
@@ -755,7 +662,6 @@ impl AtomicJobClient {
     }
     /// Streams the job's committed snapshots, starting from the current one,
     /// for as long as the credential stays valid.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn subscribe(
         &self,
         credential: Credential,
@@ -783,7 +689,6 @@ impl AtomicJobClient {
     /// Reads retained Sync recovery evidence for one Job at an exact version.
     /// Validates target/result/observation bindings and reports dispositions
     /// without adopting or deleting evidence.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn inspect_source_sync_recovery(
         &self,
         credential: Credential,
@@ -829,13 +734,9 @@ impl ServerWorkerClient {
             Command::Claim {
                 worker: self.identity.clone(),
                 admission: self.admission.clone(),
-                #[cfg(feature = "desktop_rebuild")]
                 job_id: None,
-                #[cfg(feature = "desktop_rebuild")]
                 kind: None,
-                #[cfg(feature = "desktop_rebuild")]
                 policy: self.policy,
-                #[cfg(feature = "desktop_rebuild")]
                 storage: self.storage.clone(),
             },
             cancelled,
@@ -847,7 +748,6 @@ impl ServerWorkerClient {
             .receive()
     }
     /// Claims the oldest admissible job of one admitted kind.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn claim_kind(&self, kind: JobKind) -> Result<Option<ClaimedAttempt>> {
         self.claim_pending_kind(kind, &AtomicBool::new(false), Duration::from_secs(5))?
             .receive()
@@ -855,7 +755,6 @@ impl ServerWorkerClient {
     /// Claims the next queued job of `kind` only, so a worker that shares the
     /// owner's admission with other kinds never takes another worker's job
     /// (GRE-428).
-    #[cfg(feature = "desktop_rebuild")]
     pub fn claim_pending_kind(
         &self,
         kind: JobKind,
@@ -886,7 +785,6 @@ impl ServerWorkerClient {
     /// Claims one queued supplied import by id. A refused original authority
     /// commits the refusal and returns the typed failure instead of moving on.
     /// A busy Source returns `SourceBusy` and leaves the queued job unchanged.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn claim_import(&self, job_id: &str) -> Result<Option<ClaimedAttempt>> {
         PendingClaim(submit(
             &self.storage,
@@ -907,7 +805,6 @@ impl ServerWorkerClient {
     /// its tenant and Source. A refused original authority
     /// commits the refusal and its Source observation before returning the typed
     /// failure.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn import_phase(
         &self,
         lease: &AttemptLease,
@@ -920,7 +817,6 @@ impl ServerWorkerClient {
     /// Like [`Self::import_phase`], and stores `warnings` on the job result
     /// when the phase succeeds the import. An empty list is stored too, so a
     /// finished import always has `result.warnings`.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn import_phase_reporting(
         &self,
         lease: &AttemptLease,
@@ -931,7 +827,6 @@ impl ServerWorkerClient {
         self.import_phase_with(lease, source_work, phase, Some(warnings))
     }
 
-    #[cfg(feature = "desktop_rebuild")]
     fn import_phase_with(
         &self,
         lease: &AttemptLease,
@@ -962,7 +857,6 @@ impl ServerWorkerClient {
 
     /// Claims a queued captured import only after the retained claim still
     /// matches the admitted journal row, job payload, inventory, and Source.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn claim_resolved_import(
         &self,
         claim: crate::uploads::ResolvedCapturedClaim,
@@ -984,7 +878,6 @@ impl ServerWorkerClient {
 
     /// Revalidates the original credential of a live attempt. The check does
     /// not change the job.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn authorize(&self, lease: &AttemptLease) -> Result<ValidatedAuthority> {
         ensure!(lease.worker == self.identity, "Foreign worker lease");
         let policy = self.policy.ok_or(auth::AuthorityFailure::PolicyRequired)?;
@@ -1015,7 +908,6 @@ impl ServerWorkerClient {
                 lease: lease.clone(),
                 operation,
                 admission: self.admission.clone(),
-                #[cfg(feature = "desktop_rebuild")]
                 policy: self.policy,
             },
             &AtomicBool::new(false),
@@ -1031,7 +923,6 @@ impl ServerWorkerClient {
         }
     }
 }
-#[cfg(feature = "desktop_rebuild")]
 impl ServerWorkerClient {
     pub fn observe_local_scan(
         &self,
@@ -1324,7 +1215,6 @@ impl ServerWorkerClient {
 
     /// The import free-space reserve for `tenant`, using the stored byte count
     /// or 5 GiB when the row is missing or not a whole number.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn import_reserve(&self, tenant: &str) -> Result<u64> {
         let reader = self.storage.reader(Duration::from_secs(5))?;
         let stored = match reader.snapshot(tenant, crate::app_settings::IMPORT_RESERVE_KEY)? {
@@ -1577,7 +1467,6 @@ fn encode(job: &JobRecord) -> Result<String> {
     let mut document = serde_json::to_value(job)?;
     document["_attempt_worker"] = serde_json::to_value(&job.worker)?;
     document["_attempt_fence"] = serde_json::to_value(&job.fence)?;
-    #[cfg(feature = "desktop_rebuild")]
     {
         match job.authority_disposition {
             AuthorityDisposition::Original => {
@@ -1616,7 +1505,6 @@ pub(crate) fn decode(document: &str) -> Result<JobRecord> {
             .cloned()
             .unwrap_or(serde_json::Value::Null),
     )?;
-    #[cfg(feature = "desktop_rebuild")]
     {
         (job.authority, job.authority_disposition) = match value.get("_authority") {
             Some(serde_json::Value::Null) => (None, AuthorityDisposition::PhysicalOwner),
@@ -1661,21 +1549,16 @@ pub(crate) fn load(tx: &Transaction<'_>, id: &str) -> Result<Option<JobRecord>> 
     document
         .map(|document| {
             let job = decode(&document)?;
-            #[cfg(feature = "desktop_rebuild")]
             ensure!(job.job_id == id, "Stored Job identity mismatch");
             Ok(job)
         })
         .transpose()
 }
 
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn load_for_capture_claim(tx: &Transaction<'_>, id: &str) -> Result<JobRecord> {
     load(tx, id)?.ok_or_else(|| anyhow!("Captured import job requires repair"))
 }
 fn owned(tx: &Transaction<'_>, id: &str, tenant: &str) -> Result<JobRecord> {
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let missing = || anyhow!("Job not found");
-    #[cfg(feature = "desktop_rebuild")]
     let missing = || anyhow!(JobAccessFailure::NotFound);
     load(tx, id)?
         .filter(|record| record.tenant == tenant)
@@ -1747,7 +1630,6 @@ fn bind_printer_start(tx: &Transaction<'_>, tenant: &str, mut payload: Payload) 
     payload.bind_printer_start(printer_id, upload)?;
     Ok(payload)
 }
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn fail_source_unavailable(tx: &Transaction<'_>, job: &mut JobRecord) -> Result<()> {
     job.state = PersistentState::Failed;
     job.recovery = Some("Source is unavailable for this job".into());
@@ -1755,7 +1637,6 @@ pub(crate) fn fail_source_unavailable(tx: &Transaction<'_>, job: &mut JobRecord)
 }
 /// Stores `job.recovery` without a new version, so the attempt's lease stays
 /// valid; the next [`save`] publishes it.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn keep_recovery(tx: &Transaction<'_>, job: &JobRecord) -> Result<()> {
     job.validate_state()?;
     let updated = tx.execute(
@@ -1788,11 +1669,9 @@ pub(crate) fn save(tx: &Transaction<'_>, job: &mut JobRecord, event: &str) -> Re
             event
         ],
     )?;
-    #[cfg(feature = "desktop_rebuild")]
     if job.kind == JobKind::PrinterUpload {
         crate::send_queue::settle(tx, job)?;
     }
-    #[cfg(feature = "desktop_rebuild")]
     subscriptions::record(job);
     Ok(())
 }
@@ -1801,10 +1680,9 @@ pub(crate) fn execute(
     command: Command,
     effect_policy: EffectAdmissionPolicy,
     admission: crate::writer_admission::Deadline,
-    #[cfg(feature = "desktop_rebuild")] subscriptions: &JobSubscriptions,
-    #[cfg(feature = "desktop_rebuild")] catalog_state: &mut crate::catalog::State,
+    subscriptions: &JobSubscriptions,
+    catalog_state: &mut crate::catalog::State,
 ) -> Result<Outcome> {
-    #[cfg(feature = "desktop_rebuild")]
     subscriptions::begin_collection();
     let tx = crate::writer_admission::begin_immediate(connection, admission)?;
     let decision = match command {
@@ -1815,12 +1693,6 @@ pub(crate) fn execute(
             storage,
         } => {
             let auth_committed = matches!(&credential, Credential::RoutedKey { .. });
-            #[cfg(not(feature = "desktop_rebuild"))]
-            let mut outcome = {
-                let (tenant, subject) = actor(&tx, credential, policy, &storage)?;
-                user(&tx, &tenant, &subject, operation)?
-            };
-            #[cfg(feature = "desktop_rebuild")]
             let mut outcome = if matches!(operation, UserOperation::Enqueue { .. }) {
                 let (tenant, subject, authority) =
                     auth::authority::admit(&tx, credential, policy, &storage)?;
@@ -1834,11 +1706,6 @@ pub(crate) fn execute(
             }
             TransactionDecision::Outcome(outcome)
         }
-        #[cfg(not(feature = "desktop_rebuild"))]
-        Command::Claim { worker, admission } => {
-            claim(&tx, &worker, &admission, rebuild::ClaimContext)?
-        }
-        #[cfg(feature = "desktop_rebuild")]
         Command::Claim {
             worker,
             admission,
@@ -1860,7 +1727,6 @@ pub(crate) fn execute(
                 storage,
             },
         )?,
-        #[cfg(feature = "desktop_rebuild")]
         Command::ClaimResolved {
             claim: resolved,
             worker,
@@ -1884,27 +1750,18 @@ pub(crate) fn execute(
                 },
             )?
         }
-        #[cfg(not(feature = "desktop_rebuild"))]
-        Command::Worker {
-            lease,
-            operation,
-            admission,
-        } => advance(&tx, lease, operation, &admission, effect_policy)?,
-        #[cfg(feature = "desktop_rebuild")]
         Command::Worker {
             lease,
             operation,
             admission,
             policy,
         } => advance(&tx, lease, operation, &admission, effect_policy, policy)?,
-        #[cfg(feature = "desktop_rebuild")]
         Command::Authorize { lease, policy } => {
             let job = claimed_job(&tx, &lease)?;
             TransactionDecision::Outcome(Outcome::Authorized(require_original_authority(
                 &tx, &job, policy,
             )?))
         }
-        #[cfg(feature = "desktop_rebuild")]
         Command::Observe {
             credential,
             policy,
@@ -1919,7 +1776,6 @@ pub(crate) fn execute(
                 snapshot: job.snapshot(),
             }
         }
-        #[cfg(feature = "desktop_rebuild")]
         Command::ObserveLocalScan {
             lease,
             source_work,
@@ -1927,7 +1783,6 @@ pub(crate) fn execute(
         } => TransactionDecision::Outcome(Outcome::LocalScanObservation(
             crate::source_scan::observe(&tx, catalog_state, &lease, &source_work, policy)?,
         )),
-        #[cfg(feature = "desktop_rebuild")]
         Command::SettleLocalScan {
             lease,
             source_work,
@@ -1944,7 +1799,6 @@ pub(crate) fn execute(
             )?;
             TransactionDecision::Outcome(Outcome::LocalScanSettled(job, applied))
         }
-        #[cfg(feature = "desktop_rebuild")]
         Command::CompleteLocalScan {
             lease,
             source_work,
@@ -1960,7 +1814,6 @@ pub(crate) fn execute(
             applied,
             result,
         )?),
-        #[cfg(feature = "desktop_rebuild")]
         Command::InspectLocalScan { lease, worker } => {
             TransactionDecision::Outcome(Outcome::LocalScanCompletion(crate::source_scan::inspect(
                 &tx,
@@ -1969,7 +1822,6 @@ pub(crate) fn execute(
                 &lease,
             )?))
         }
-        #[cfg(feature = "desktop_rebuild")]
         Command::InspectHeldLocalScan {
             lease,
             source_work,
@@ -1977,7 +1829,6 @@ pub(crate) fn execute(
         } => TransactionDecision::Outcome(Outcome::HeldLocalScan(
             crate::source_scan::inspect_held(&tx, catalog_state, &worker, &lease, &source_work)?,
         )),
-        #[cfg(feature = "desktop_rebuild")]
         Command::ReconcileLocalScan {
             lease,
             source_work,
@@ -1991,14 +1842,12 @@ pub(crate) fn execute(
             &applied,
             &reason,
         )?),
-        #[cfg(feature = "desktop_rebuild")]
         Command::OpenSourceSync { lease, policy } => {
             match crate::source_sync::open(&tx, &lease, policy)? {
                 Some(refusal) => TransactionDecision::Refused(refusal),
                 None => TransactionDecision::Outcome(Outcome::SourceSyncOpened),
             }
         }
-        #[cfg(feature = "desktop_rebuild")]
         Command::ClaimSourceSyncTarget {
             lease,
             policy,
@@ -2011,7 +1860,6 @@ pub(crate) fn execute(
                 TransactionDecision::Outcome(Outcome::SourceSyncTarget(target, version))
             }
         },
-        #[cfg(feature = "desktop_rebuild")]
         Command::BindSourceSyncTarget { lease, candidate } => {
             TransactionDecision::Outcome(Outcome::SourceSyncBound(crate::source_sync::bind(
                 &tx,
@@ -2020,7 +1868,6 @@ pub(crate) fn execute(
                 &candidate,
             )?))
         }
-        #[cfg(feature = "desktop_rebuild")]
         Command::SettleSourceSyncTarget {
             lease,
             candidate,
@@ -2039,7 +1886,6 @@ pub(crate) fn execute(
             )?;
             Ok(TransactionDecision::SourceSyncSettled(settled))
         })?,
-        #[cfg(feature = "desktop_rebuild")]
         Command::FailSourceSyncTarget {
             lease,
             candidate,
@@ -2052,7 +1898,6 @@ pub(crate) fn execute(
                 failed,
             )))
         })?,
-        #[cfg(feature = "desktop_rebuild")]
         Command::AcknowledgeSourceSyncTarget {
             lease,
             candidate,
@@ -2064,11 +1909,9 @@ pub(crate) fn execute(
             candidate,
             &observation,
         )?),
-        #[cfg(feature = "desktop_rebuild")]
         Command::AdoptSourceSyncTarget { lease, key } => TransactionDecision::Outcome(
             Outcome::SourceSyncSettled(crate::source_sync::adopt(&tx, &lease, &key)?),
         ),
-        #[cfg(feature = "desktop_rebuild")]
         Command::HaltSourceSync {
             lease,
             halt,
@@ -2082,11 +1925,9 @@ pub(crate) fn execute(
                 .ok_or_else(|| anyhow!("Sync batch is not open"))?;
             TransactionDecision::Outcome(Outcome::SourceSyncHalted(job))
         }
-        #[cfg(feature = "desktop_rebuild")]
         Command::InspectSourceSyncTarget { lease, key, policy } => TransactionDecision::Outcome(
             Outcome::SourceSyncInspection(crate::source_sync::inspect(&tx, &lease, &key, policy)?),
         ),
-        #[cfg(feature = "desktop_rebuild")]
         Command::FinishSourceSync { lease, policy } => {
             let result = crate::source_sync::finish(&tx, &lease, policy)?;
             let outcome = crate::source_sync::SourceSyncFinishOutcome::Completed(Box::new(
@@ -2097,7 +1938,6 @@ pub(crate) fn execute(
             ));
             TransactionDecision::Outcome(Outcome::SourceSyncFinish(outcome, result.commit))
         }
-        #[cfg(feature = "desktop_rebuild")]
         Command::InspectRetainedSourceSync {
             credential,
             policy,
@@ -2134,23 +1974,15 @@ pub(crate) fn execute(
         TransactionDecision::Outcome(Outcome::Job(job, LocalCommit::Committed)) => {
             job.state.terminal()
         }
-        #[cfg(feature = "desktop_rebuild")]
         TransactionDecision::Outcome(Outcome::SourceSyncHalted(job)) => job.state.terminal(),
-        #[cfg(feature = "desktop_rebuild")]
         TransactionDecision::Outcome(Outcome::SourceSyncFinish(_, LocalCommit::Committed)) => true,
-        #[cfg(feature = "desktop_rebuild")]
         TransactionDecision::Refused(CommittedRefusal { job, .. }) => job.state.terminal(),
-        #[cfg(feature = "desktop_rebuild")]
         TransactionDecision::LocalScanCompleted(_) => true,
         _ => false,
     };
     if terminal {
         prune(&tx, 1000, 10000)?;
     }
-    #[cfg(not(feature = "desktop_rebuild"))]
-    tx.commit()
-        .map_err(|_| anyhow!(JobFailure::CommitUnknown))?;
-    #[cfg(feature = "desktop_rebuild")]
     {
         let error = tx
             .commit()
@@ -2163,15 +1995,11 @@ pub(crate) fn execute(
     }
     match decision {
         TransactionDecision::Outcome(outcome) => Ok(outcome),
-        #[cfg(feature = "desktop_rebuild")]
         TransactionDecision::Claimed(plan) => {
             Ok(Outcome::Claimed(Some(plan.into_claimed(catalog_state)?)))
         }
-        #[cfg(feature = "desktop_rebuild")]
         TransactionDecision::ErrorAfterCommit(error) => Err(error),
-        #[cfg(feature = "desktop_rebuild")]
         TransactionDecision::Refused(CommittedRefusal { failure, .. }) => Err(failure.into()),
-        #[cfg(feature = "desktop_rebuild")]
         TransactionDecision::LocalScanCompleted(pending) => {
             use crate::catalog::IssuedTokenState;
             let outcome = match catalog_state
@@ -2197,7 +2025,6 @@ pub(crate) fn execute(
             };
             Ok(Outcome::LocalScanCompletion(outcome))
         }
-        #[cfg(feature = "desktop_rebuild")]
         TransactionDecision::LocalScanReconciled(pending) => {
             use crate::catalog::IssuedTokenState;
             match catalog_state.classify_issued(&pending.proof.incarnation, pending.proof.token) {
@@ -2218,22 +2045,18 @@ pub(crate) fn execute(
             }
             Ok(Outcome::LocalScanReconciled(pending.job))
         }
-        #[cfg(feature = "desktop_rebuild")]
         TransactionDecision::SourceSyncReserved(target, storage) => {
             let (target, version) = target.activate(catalog_state, storage)?;
             Ok(Outcome::SourceSyncTarget(target, version))
         }
-        #[cfg(feature = "desktop_rebuild")]
         TransactionDecision::SourceSyncSettled(pending) => {
             catalog_state.retire_issued(&pending.proof, &pending.binding)?;
             Ok(Outcome::SourceSyncSettled(pending.settled))
         }
-        #[cfg(feature = "desktop_rebuild")]
         TransactionDecision::SourceSyncAcknowledged(pending) => {
             catalog_state.retire_issued(&pending.proof, &pending.binding)?;
             Ok(Outcome::SourceSyncAcknowledged(pending.acknowledged))
         }
-        #[cfg(feature = "desktop_rebuild")]
         TransactionDecision::Observation {
             credential,
             authority,
@@ -2246,7 +2069,6 @@ pub(crate) fn execute(
 }
 /// Runs an authority write under the stream admission gate, then revokes the
 /// streams whose credential no longer resolves to the same tenant and subject.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn authority_change<T>(
     connection: &mut Connection,
     subscriptions: &JobSubscriptions,
@@ -2282,7 +2104,7 @@ pub(crate) fn user(
     tx: &Transaction<'_>,
     tenant: &str,
     subject: &str,
-    #[cfg(feature = "desktop_rebuild")] authority: Option<auth::authority::AuthorityBasis>,
+    authority: Option<auth::authority::AuthorityBasis>,
     operation: UserOperation,
 ) -> Result<Outcome> {
     match operation {
@@ -2333,18 +2155,14 @@ pub(crate) fn user(
                 progress: None,
                 effects: vec![],
                 result: None,
-                #[cfg(feature = "desktop_rebuild")]
                 public_result: None,
                 recovery: None,
-                #[cfg(feature = "desktop_rebuild")]
                 authority_disposition: if authority.is_some() {
                     AuthorityDisposition::Original
                 } else {
                     AuthorityDisposition::PhysicalOwner
                 },
-                #[cfg(feature = "desktop_rebuild")]
                 authority,
-                #[cfg(feature = "desktop_rebuild")]
                 authority_refusal: None,
                 fence: None,
                 worker: None,
@@ -2360,12 +2178,10 @@ pub(crate) fn user(
             owned(tx, &job_id, tenant)?,
             LocalCommit::ReadOnly,
         )),
-        #[cfg(feature = "desktop_rebuild")]
         UserOperation::GetPublic { job_id } => {
             let job = owned(tx, &job_id, tenant)?;
             Ok(Outcome::PublicJob(job.snapshot()))
         }
-        #[cfg(feature = "desktop_rebuild")]
         UserOperation::ListRetained(filter) => {
             prune(tx, 1000, 10000)?;
             let rows = tx
@@ -2543,14 +2359,12 @@ pub(crate) fn user(
             let mut job = owned(tx, &job_id, tenant)?;
             if job.state.terminal() || job.cancel_requested {
                 // An import that ended before its cleanup phase settles here.
-                #[cfg(feature = "desktop_rebuild")]
                 if crate::uploads::settle_terminal(tx, &job)? {
                     return Ok(Outcome::Job(job, LocalCommit::Committed));
                 }
                 return Ok(Outcome::Job(job, LocalCommit::ReadOnly));
             }
             job.cancel_requested = true;
-            #[cfg(feature = "desktop_rebuild")]
             if job.kind == JobKind::Sync {
                 if job.state == PersistentState::ReconciliationRequired
                     && job.authority_refusal.as_ref().is_some_and(|refusal| {
@@ -2565,7 +2379,6 @@ pub(crate) fn user(
                 return Ok(Outcome::Job(job, LocalCommit::Committed));
             }
             // The import's owner reclaims it to release its input and quota.
-            #[cfg(feature = "desktop_rebuild")]
             if job.kind == JobKind::SuppliedSourceImport {
                 job.state = PersistentState::Queued;
                 job.generation += 1;
@@ -2599,12 +2412,10 @@ pub(crate) fn user(
         } => {
             let mut job = owned(tx, &job_id, tenant)?;
             // The Sync batch owns its retained evidence and reconciliation.
-            #[cfg(feature = "desktop_rebuild")]
             ensure!(
                 job.kind != JobKind::Sync,
                 "Sync cannot use generic effect reconciliation"
             );
-            #[cfg(feature = "desktop_rebuild")]
             ensure!(
                 decision != Decision::ConfirmSucceeded
                     || job
@@ -2648,7 +2459,6 @@ pub(crate) fn user(
                             ensure!(stored == &receipt, "Receipt mismatch")
                         }
                         EffectOutcome::Unresolved => effect.confirm(receipt.clone())?,
-                        #[cfg(feature = "desktop_rebuild")]
                         EffectOutcome::Observed(_) => effect.confirm(receipt.clone())?,
                         EffectOutcome::Denied => return Err(anyhow!("Effect already resolved")),
                     }
@@ -2709,10 +2519,9 @@ fn advance(
     operation: WorkerOperation,
     admission: &WorkerAdmission,
     _effect_policy: EffectAdmissionPolicy,
-    #[cfg(feature = "desktop_rebuild")] policy: Option<AuthPolicy>,
+    policy: Option<AuthPolicy>,
 ) -> Result<TransactionDecision> {
     let mut job = claimed_job(tx, &lease)?;
-    #[cfg(feature = "desktop_rebuild")]
     if job.kind == JobKind::Sync {
         match &operation {
             WorkerOperation::BeginEffect(_)
@@ -2726,11 +2535,9 @@ fn advance(
             WorkerOperation::Heartbeat | WorkerOperation::Progress(_) | WorkerOperation::Fail => {}
         }
     }
-    #[cfg(feature = "desktop_rebuild")]
     if let Some(refusal) = refuse_advance(tx, &mut job, &operation, policy)? {
         return Ok(TransactionDecision::Refused(refusal));
     }
-    #[cfg(feature = "desktop_rebuild")]
     ensure!(
         job.kind != JobKind::SuppliedSourceImport
             || matches!(
@@ -2739,7 +2546,6 @@ fn advance(
             ),
         "Supplied imports advance through owned phases"
     );
-    #[cfg(feature = "desktop_rebuild")]
     if job.kind == JobKind::Sync && matches!(operation, WorkerOperation::Fail) {
         let job = crate::source_sync::halt_job(tx, job, "fatal", "Source Sync worker failed")?;
         return Ok(TransactionDecision::Outcome(Outcome::Job(
@@ -2843,7 +2649,6 @@ fn advance(
                     );
                 }
             }
-            #[cfg(feature = "desktop_rebuild")]
             if matches!(_effect_policy, EffectAdmissionPolicy::EnforceFeatures) {
                 use pp_domain::features::Feature;
                 match intent.operation {
@@ -2865,7 +2670,6 @@ fn advance(
                 confirmed: false,
                 no_effect: false,
                 receipt: None,
-                #[cfg(feature = "desktop_rebuild")]
                 checklist_completion: None,
             });
             job.state = PersistentState::EffectAdmitted;
@@ -2892,7 +2696,6 @@ fn advance(
             "effect_confirmed"
         }
         WorkerOperation::Finish(result) => finish(&mut job, result)?,
-        #[cfg(feature = "desktop_rebuild")]
         WorkerOperation::FinishPublic {
             artifact,
             mut result,
@@ -2905,7 +2708,6 @@ fn advance(
             job.public_result = Some(*result);
             event
         }
-        #[cfg(feature = "desktop_rebuild")]
         WorkerOperation::DenyEffect(reason) => {
             ensure!(
                 job.kind == JobKind::PrinterUpload && job.state == PersistentState::EffectAdmitted,
@@ -2919,7 +2721,6 @@ fn advance(
             job.recovery = Some(bounded_reason(&reason));
             "effect_denied"
         }
-        #[cfg(feature = "desktop_rebuild")]
         WorkerOperation::FailWith(reason) => {
             ensure!(
                 job.effects.is_empty() && job.state == PersistentState::Running,
@@ -2965,7 +2766,6 @@ fn advance(
 }
 
 fn finish(job: &mut JobRecord, result: Option<ResultArtifact>) -> Result<&'static str> {
-    #[cfg(feature = "desktop_rebuild")]
     ensure!(
         job.effects
             .iter()
@@ -2999,7 +2799,6 @@ fn finish(job: &mut JobRecord, result: Option<ResultArtifact>) -> Result<&'stati
 /// Revalidates the attempt's original authority before any worker operation.
 /// A refusal fences the attempt. A receipt that matches the admitted effect is
 /// kept as observed evidence for reconciliation; it never confirms the effect.
-#[cfg(feature = "desktop_rebuild")]
 fn refuse_advance(
     tx: &Transaction<'_>,
     job: &mut JobRecord,
@@ -3062,7 +2861,6 @@ fn refuse_advance(
     }))
 }
 
-#[cfg(feature = "desktop_rebuild")]
 /// `feature` is on for the printer upload's Plan, or for the user when it
 /// has none: Spoolman for a deduction, Farm for a send.
 fn require_feature(
@@ -3093,7 +2891,6 @@ fn require_feature(
 
 /// Authorizes a sync target write or commits a reconciliation record for a
 /// claim whose authority was revoked while the worker prepared the result.
-#[cfg(feature = "desktop_rebuild")]
 fn sync_target_write(
     tx: &Transaction<'_>,
     lease: &AttemptLease,
@@ -3110,7 +2907,6 @@ fn sync_target_write(
 }
 
 /// Revalidates the credential that enqueued `job` under the current policy.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn require_original_authority(
     tx: &Transaction<'_>,
     job: &JobRecord,
@@ -3129,7 +2925,6 @@ pub(crate) fn require_original_authority(
     Ok(ValidatedAuthority { tenant, subject })
 }
 
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn revalidate_source_authority(
     tx: &Transaction<'_>,
     job: &JobRecord,
@@ -3141,7 +2936,6 @@ pub(crate) fn revalidate_source_authority(
     require_original_authority(tx, job, policy).map(drop)
 }
 
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn commit_source_authority_refusal(
     tx: &Transaction<'_>,
     job: &mut JobRecord,
@@ -3156,7 +2950,6 @@ pub(crate) fn commit_source_authority_refusal(
 
 /// Records a Source-writer refusal on a Sync Job without saving it. The
 /// Sync halt that follows saves the Job.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn set_sync_source_writer_authority_refusal(
     job: &mut JobRecord,
     error: &anyhow::Error,
@@ -3174,7 +2967,6 @@ pub(crate) fn set_sync_source_writer_authority_refusal(
     true
 }
 
-#[cfg(feature = "desktop_rebuild")]
 impl AuthorityRefusalReason {
     /// The refusal to record for a failed revalidation. Other failures stay
     /// hard errors and change nothing.
@@ -3205,7 +2997,6 @@ impl AuthorityRefusalReason {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn refusal_reason(
     tx: &Transaction<'_>,
     job: &JobRecord,
@@ -3220,7 +3011,6 @@ fn refusal_reason(
 /// Records why the original authority was refused and fences the attempt. A job
 /// without effects fails; one with effects waits for reconciliation, keeping
 /// `matching_receipt` on the last effect as observed evidence.
-#[cfg(feature = "desktop_rebuild")]
 fn record_refusal(
     tx: &Transaction<'_>,
     job: &mut JobRecord,
@@ -3326,7 +3116,6 @@ pub(crate) fn validate_schema(connection: &Connection, version: u64) -> Result<(
     Ok(())
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn printer_upload_conflicts(
     tx: &Transaction<'_>,
     tenant: &str,
@@ -3358,7 +3147,6 @@ fn printer_upload_conflicts(
     Ok(unresolved || profile_id == Some(profile as u64) || owners.contains(&profile))
 }
 
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn publication_conflicts(
     tx: &Transaction<'_>,
     tenant: &str,
@@ -3470,29 +3258,16 @@ mod tests {
             progress: None,
             effects: vec![],
             result: None,
-            #[cfg(feature = "desktop_rebuild")]
             public_result: None,
             recovery: Some(String::new()),
-            #[cfg(feature = "desktop_rebuild")]
             authority: None,
-            #[cfg(feature = "desktop_rebuild")]
             authority_disposition: AuthorityDisposition::PhysicalOwner,
-            #[cfg(feature = "desktop_rebuild")]
             authority_refusal: None,
             fence: None,
             worker: None,
         }
     }
 
-    #[cfg(not(feature = "desktop_rebuild"))]
-    fn owner_user(
-        tx: &Transaction<'_>,
-        subject: &str,
-        operation: UserOperation,
-    ) -> Result<Outcome> {
-        user(tx, "default", subject, operation)
-    }
-    #[cfg(feature = "desktop_rebuild")]
     fn owner_user(
         tx: &Transaction<'_>,
         subject: &str,
@@ -3634,9 +3409,7 @@ mod tests {
             command,
             EffectAdmissionPolicy::Legacy,
             crate::writer_admission::Deadline::at_dequeue(),
-            #[cfg(feature = "desktop_rebuild")]
             &JobSubscriptions::new(),
-            #[cfg(feature = "desktop_rebuild")]
             &mut crate::catalog::State::new(std::env::temp_dir()),
         )
     }
@@ -3649,17 +3422,12 @@ mod tests {
                 per_resource: 4,
                 lease_seconds: 60,
             }),
-            #[cfg(feature = "desktop_rebuild")]
             job_id: None,
-            #[cfg(feature = "desktop_rebuild")]
             kind: None,
-            #[cfg(feature = "desktop_rebuild")]
             policy: None,
-            #[cfg(feature = "desktop_rebuild")]
             storage: test_storage(),
         }
     }
-    #[cfg(feature = "desktop_rebuild")]
     fn test_storage() -> SettingsClient {
         let root = std::env::temp_dir().join(format!("pp-claim-unit-{}", random()));
         let (owner, _) = WriterOwner::open(&root, crate::Limits::default()).unwrap();
@@ -3926,7 +3694,6 @@ mod tests {
 
     /// The reference stores a rich result past 128 KiB because it predates
     /// main's document limit; here the limit also bounds the public result.
-    #[cfg(feature = "desktop_rebuild")]
     #[test]
     fn rich_completed_result_round_trips_through_durable_codec_within_the_limit() {
         let skipped = |reason: String| {
@@ -3958,7 +3725,6 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "desktop_rebuild")]
     #[test]
     fn snapshot_defaults_progress_only_for_queued_jobs_and_reports_the_public_result() {
         let mut job = record();
@@ -3996,7 +3762,6 @@ mod tests {
         assert_eq!(job.snapshot().result, Some(result));
     }
 
-    #[cfg(feature = "desktop_rebuild")]
     #[test]
     fn observed_spoolman_receipt_does_not_prove_uploaded_only() {
         let path = std::env::temp_dir().join(format!(
@@ -4109,26 +3874,6 @@ mod tests {
             }
         }
     }
-
-    #[cfg(not(feature = "desktop_rebuild"))]
-    #[test]
-    fn sync_settle_is_absent_without_desktop_rebuild() {
-        let root =
-            std::env::temp_dir().join(format!("pp-sync-settle-off-{}", rand::random::<u64>()));
-        let (owner, ready) = crate::WriterOwner::open(&root, crate::Limits::default()).unwrap();
-        assert_eq!(ready.version, 35);
-        let connection = Connection::open(root.join("print-partner.db")).unwrap();
-        let tables: i64 = connection
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE name LIKE 'source_sync_%'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(tables, 0);
-        owner.shutdown().unwrap();
-        let _ = std::fs::remove_dir_all(root);
-    }
 }
 
 #[cfg(test)]
@@ -4154,14 +3899,10 @@ mod ticket_t_28_recovery {
             progress: None,
             effects: vec![],
             result: None,
-            #[cfg(feature = "desktop_rebuild")]
             public_result: None,
             recovery: None,
-            #[cfg(feature = "desktop_rebuild")]
             authority: None,
-            #[cfg(feature = "desktop_rebuild")]
             authority_disposition: AuthorityDisposition::PhysicalOwner,
-            #[cfg(feature = "desktop_rebuild")]
             authority_refusal: None,
             fence: None,
             worker: None,
@@ -4181,7 +3922,6 @@ mod ticket_t_28_recovery {
             confirmed,
             no_effect: false,
             receipt: None,
-            #[cfg(feature = "desktop_rebuild")]
             checklist_completion: None,
         }
     }

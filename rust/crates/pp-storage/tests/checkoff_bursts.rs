@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1090: one Checkoff burst over several beds is one transaction with an
 //! idempotency key and an undo token. Runs on a copy of the required-units
 //! fixture with the synthetic beds of the printer Checkoff verify parity fixture.

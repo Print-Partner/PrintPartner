@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-365, GRE-1215 and GRE-1227 through the mounted Rust routes: Add to
 //! queue, Send now, Send ready, Reconcile and Remove on a disposable copy of a real SQLite fixture.
 //! The printer checks are a fake, so no request reaches a printer; the send

@@ -1,8 +1,6 @@
-#[cfg(feature = "desktop_rebuild")]
 mod authority;
 use super::{KeyInfo, KeyPrincipal, LocalCommit, Outcome, Secret, crypto, timestamp};
 use anyhow::{Result, anyhow, ensure};
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) use authority::{
     admit_reference, resolve_ref, resolve_reference, resolve_reference_readonly, stream_authority,
 };
@@ -79,7 +77,6 @@ fn load(tx: &Transaction<'_>, tenant: &str) -> Result<(Vec<StoredKey>, bool)> {
 
 /// The checks in [`load`], then the collection `save` would write. A legacy
 /// `keyHash` is re-hashed. The count is how many hashes changed.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn canonical_collection(raw: &str) -> Result<(String, u64)> {
     let (keys, rehashed) = parse_collection(raw)?;
     let value = serde_json::to_string(&keys)?;
@@ -90,7 +87,7 @@ pub(crate) fn canonical_collection(raw: &str) -> Result<(String, u64)> {
 /// Whether `stored` is a collection [`resolve`] would accept `raw_key` for.
 /// It does not record use. The import test uses it; the writer still goes
 /// through [`resolve`].
-#[cfg(all(feature = "desktop_rebuild", test))]
+#[cfg(test)]
 pub(crate) fn collection_accepts(stored: &str, raw_key: &str) -> Result<bool> {
     let keys: Vec<StoredKey> = serde_json::from_str(stored)?;
     let hash = digest(raw_key)?;
@@ -132,10 +129,7 @@ fn save(tx: &Transaction<'_>, tenant: &str, keys: &[StoredKey]) -> Result<()> {
     tx.execute("INSERT INTO app_settings(tenant_id,key,value) VALUES(?1,'api_keys_v1',?2) ON CONFLICT(tenant_id,key) DO UPDATE SET value=excluded.value", params![tenant,value])?;
     Ok(())
 }
-fn create(
-    keys: &mut Vec<StoredKey>,
-    #[cfg(feature = "desktop_rebuild")] lifetime: Option<i64>,
-) -> Result<Outcome> {
+fn create(keys: &mut Vec<StoredKey>, lifetime: Option<i64>) -> Result<Outcome> {
     ensure!(keys.len() < 4096, "API key collection too large");
     let raw = Secret(format!("ppk_{}", hex::encode(crypto::random::<32>()?)));
     let key = StoredKey {
@@ -143,9 +137,6 @@ fn create(
         key_hash: digest(raw.expose())?,
         created_at: timestamp(0),
         last_used_at: None,
-        #[cfg(not(feature = "desktop_rebuild"))]
-        expires_at: None,
-        #[cfg(feature = "desktop_rebuild")]
         expires_at: lifetime.map(timestamp),
         is_active: true,
     };
@@ -157,7 +148,7 @@ pub(super) fn manage(
     tx: &Transaction<'_>,
     tenant: &str,
     action: Action,
-    #[cfg(feature = "desktop_rebuild")] lifetime: Option<i64>,
+    lifetime: Option<i64>,
 ) -> Result<Outcome> {
     let (mut keys, mut changed) = load(tx, tenant)?;
     let outcome = match action {
@@ -171,11 +162,7 @@ pub(super) fn manage(
         },
         Action::Create => {
             changed = true;
-            create(
-                &mut keys,
-                #[cfg(feature = "desktop_rebuild")]
-                lifetime,
-            )?
+            create(&mut keys, lifetime)?
         }
         Action::Revoke(id) => {
             let found = keys.iter_mut().find(|key| key.id == id);
@@ -197,11 +184,7 @@ pub(super) fn manage(
             if let Some(key) = keys.iter_mut().find(|key| key.id == id) {
                 key.is_active = false;
                 changed = true;
-                create(
-                    &mut keys,
-                    #[cfg(feature = "desktop_rebuild")]
-                    lifetime,
-                )?
+                create(&mut keys, lifetime)?
             } else {
                 Outcome::KeyChanged {
                     changed: false,

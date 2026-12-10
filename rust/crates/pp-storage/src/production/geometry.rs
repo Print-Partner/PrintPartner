@@ -271,7 +271,6 @@ pub struct InvalidMesh(String);
 
 /// The vertices [`parse_accepted_stl`] reads, three per triangle, with their
 /// bounds, for the thumbnail renderer and 3MF export.
-#[cfg(feature = "desktop_rebuild")]
 pub fn mesh(
     bytes: &[u8],
     limits: GeometryLimits,

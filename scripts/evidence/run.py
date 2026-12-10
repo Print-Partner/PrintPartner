@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Screenshot replacement-UI paths from a Rust-only core on a seeded throwaway data directory.
 
-One run: build (or reuse) pp-server with desktop_rebuild, generate the synthetic dataset,
+One run: build (or reuse) pp-server, generate the synthetic dataset,
 start the core on loopback through verify.py launch, serve the
 built replacement UI with vite preview, sign in a throwaway account, run the named setup
 steps, screenshot each path, then stop everything and delete the data. See README.md.
@@ -32,8 +32,8 @@ MODULES = ("farm", "orders", "bambu", "spoolman")
 SHOT_PATH = re.compile(r"^/(?!/)[A-Za-z0-9/_.~-]*$")
 HARNESS_DIR = ROOT / "rust/target/evidence-harness"
 STAMP = HARNESS_DIR / "stamp.json"
-# Other builds (verify.py, cargo build -p pp-server) overwrite target/debug/pp-server
-# without desktop_rebuild, so the harness keeps its own copy and hashes what it reuses.
+# Other builds (verify.py, cargo build -p pp-server) overwrite target/debug/pp-server,
+# so the harness keeps its own copy and hashes what it reuses.
 BINARY = HARNESS_DIR / "pp-server"
 BUILT_FILES = (BINARY, ROOT / "rust/bundle-manifest.json", ROOT / "web/apps/ui/dist/index.html")
 # Inputs whose changes need a rebuild of the server, its bundle or the replacement UI.
@@ -110,7 +110,7 @@ def release_matches(manifest_path, web):
 
 
 def build(rebuild):
-    """Returns a pp-server built with desktop_rebuild against the current checkout."""
+    """Returns a pp-server built against the current checkout."""
     current = fingerprint()
     if not rebuild and STAMP.is_file():
         stamp = json.loads(STAMP.read_text())
@@ -126,7 +126,7 @@ def build(rebuild):
     run(sys.executable, "rust/scripts/build-desktop-manifest.py", "--web", "web",
         "--output", "rust/bundle-manifest.json", "--commit", commit)
     out = run("cargo", "build", "--locked", "--manifest-path", "rust/Cargo.toml", "-p", "pp-server",
-              "--features", "desktop_rebuild", "--message-format=json-render-diagnostics",
+              "--message-format=json-render-diagnostics",
               stdout=subprocess.PIPE).stdout
     binary = None
     for line in out.splitlines():

@@ -99,20 +99,17 @@ fn verify_with_kdf(
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 pub(super) enum SupportedPasswordHash {
     Argon2id(argon2::password_hash::PasswordHashString),
     LegacyScrypt { salt: [u8; 16], expected: [u8; 64] },
 }
 
-#[cfg(feature = "desktop_rebuild")]
 impl SupportedPasswordHash {
     pub(super) fn is_legacy(&self) -> bool {
         matches!(self, Self::LegacyScrypt { .. })
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 pub(super) fn inspect(stored: &str) -> Option<SupportedPasswordHash> {
     if stored.len() > 512 {
         return None;
@@ -150,7 +147,6 @@ pub(super) fn inspect(stored: &str) -> Option<SupportedPasswordHash> {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 pub(super) fn verify_supported(password: &Secret, stored: &SupportedPasswordHash) -> bool {
     if password.0.len() > 4096 {
         return false;

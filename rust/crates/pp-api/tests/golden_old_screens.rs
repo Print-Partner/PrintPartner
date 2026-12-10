@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1116: Rust golden tests for the behaviour worth keeping from the old
 //! screens (ADR 0008): the STL pack, managed Plate 3MF, HTML checklist,
 //! Checkoff attribution of object names to Required units, and Plate packing.

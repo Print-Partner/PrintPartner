@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! `WorkingDraftClient::rebuild_from_brief`: one transaction sets the layers
 //! from the brief's Source roles, prepares and stores a draft, and selects it
 //! in the brief. Build 3 has no layers, no draft and no Accepted Plan;

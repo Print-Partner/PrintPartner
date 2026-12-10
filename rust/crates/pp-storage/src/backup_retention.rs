@@ -35,14 +35,12 @@ pub(crate) const KEEP_VERIFIED: usize = 3;
 
 /// Names the rollback copy of the upgrade in progress, one file name per line
 /// of text, in the backups directory.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) const RUN_MARKER: &str = "pre-schema-run";
 
 /// Starts or continues an upgrade whose rollback copy is `rollback`. Returns
 /// the copies an earlier, interrupted attempt named, which retention must
 /// keep; otherwise names `rollback` and `inherited` in a new marker, durably,
 /// and returns `None`.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn begin_run(
     rollback: &Path,
     inherited: &[PathBuf],
@@ -91,7 +89,6 @@ pub(crate) fn begin_run(
 
 /// Ends the upgrade run in `directory`: its marker goes once the upgrade has
 /// committed, or when an open finds nothing to upgrade.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn end_run(directory: &Path) -> anyhow::Result<()> {
     use anyhow::Context;
     match std::fs::remove_file(directory.join(RUN_MARKER)) {

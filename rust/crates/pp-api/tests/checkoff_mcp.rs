@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1170: a Checkoff burst through MCP `propose_verify_printer_checkoff`
 //! and `confirm_apply`, served over loopback TCP with the HTTP Checkoff routes
 //! from one storage owner, on a disposable copy of a real SQLite fixture.

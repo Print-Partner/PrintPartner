@@ -33,7 +33,6 @@
 //! Errors are [`DeductionError`]. This module holds no status codes and no
 //! response text; `pp-api` maps the variants.
 
-#[cfg(feature = "desktop_rebuild")]
 use crate::write::runtime_installation;
 use crate::{
     SettingsClient, Shared, WriterFailure, WriterOwner,
@@ -183,7 +182,6 @@ pub struct Deduction {
 }
 
 /// What the send worker should do with the oldest pending row.
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Clone, Debug, PartialEq)]
 pub enum SendWork {
     /// No `pending` row.
@@ -207,7 +205,6 @@ pub enum SendWork {
 }
 
 /// The result of claiming one row for a send.
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModuleClaim {
     /// The row is not `pending`. Nothing changed.
@@ -846,14 +843,12 @@ impl SpoolmanDeductionsClient {
     /// Registers `wake` to run after a verify burst commits, and after a
     /// reconcile `retry` commits. The callback must not use storage. A burst
     /// runs it on the writer thread. A later call replaces it.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn on_burst(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         self.shared.set_deduction_wake(wake);
     }
 
     /// The oldest `pending` row whose Module is on, or why nothing is sendable.
     /// Does not claim.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn next_send(
         &self,
         cancelled: &AtomicBool,
@@ -877,7 +872,6 @@ impl SpoolmanDeductionsClient {
     /// so the caller sends only to the config this claim checked. The write
     /// commits before this returns. `Held` and `Changed` leave the row
     /// `pending`.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn claim_for_send(
         &self,
         id: i64,
@@ -904,7 +898,6 @@ impl SpoolmanDeductionsClient {
 
     /// Records `end` on `id` while it is `sending`. `Ok(false)` leaves the row
     /// unchanged.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn finish_for_send(
         &self,
         id: i64,
@@ -926,7 +919,6 @@ impl SpoolmanDeductionsClient {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn next_pending(
     tx: &Transaction<'_>,
     ss: &crate::secret_store::SecretStore,
@@ -962,7 +954,6 @@ fn next_pending(
     Ok(if held { SendWork::Held } else { SendWork::Idle })
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn ready(
     tx: &Transaction<'_>,
     ss: &crate::secret_store::SecretStore,
@@ -986,7 +977,6 @@ fn ready(
     })
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn claim_for_module(
     tx: &Transaction<'_>,
     ss: &crate::secret_store::SecretStore,

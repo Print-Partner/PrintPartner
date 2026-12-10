@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use pp_api::auth::{
     AuthHttpConfig, CookieTransport, OAuthCredentials, ProviderClient, ResetMailer, auth_router,

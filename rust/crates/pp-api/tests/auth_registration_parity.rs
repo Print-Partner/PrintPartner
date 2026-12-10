@@ -365,9 +365,6 @@ async fn replay(fixture: &Fixture) -> (Vec<Observation>, RawObservation, Registr
         first_user: FirstUserTenant::NewUser,
         session_tenant: SessionTenantPolicy::SingleAccountDefault,
     };
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let auth: AuthBackend = owner.auth_with_policy(policy).unwrap().into();
-    #[cfg(feature = "desktop_rebuild")]
     let auth: AuthBackend = owner
         .rebuild_auth_with_policy(policy, Default::default())
         .unwrap()

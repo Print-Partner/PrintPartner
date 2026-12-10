@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1485 (GRE-411 part 1): a confirmed Checkoff burst records Spoolman
 //! deduction intent in its own transaction. Runs on a copy of the
 //! required-units fixture: `link-verify` holds units (1,1), (1,2), (3,0) and

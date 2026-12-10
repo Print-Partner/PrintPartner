@@ -1,0 +1,489 @@
+import type {
+  CheckoffResultList,
+  FarmPrinterList,
+  FirstRunStatus,
+  Health,
+  TaskFeed,
+} from "@print-partner/rust-client";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import axe from "axe-core";
+import { createMemoryRouter, MemoryRouter } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App, createQueryClient } from "../App";
+import { OFFLINE_REASON } from "../frame/connection";
+import { routes } from "../routes";
+import { HOLD_MS, MOVE_MS, RESORT_BUDGET_MS, TonightTaskList } from "./TonightTaskList";
+import { compareTonight, tonightItems, type TonightItem } from "./tonightSort";
+
+type Result = CheckoffResultList["results"][number];
+type Printer = FarmPrinterList["printers"][number];
+type Task = TaskFeed["tasks"][number];
+type Display = Printer["state"]["display"];
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+const EXECUTION: Record<Display, Printer["state"]["execution"]> = {
+  printing: "printing",
+  bed_to_clear: "idle",
+  ready: "idle",
+  paused: "paused",
+  failed: "failed",
+  unreachable: "unreachable",
+  not_set_up: "not_set_up",
+  manual: "manual",
+  unknown: "unknown",
+};
+
+const printer = (
+  id: string,
+  name: string,
+  display: Display,
+  extra: Partial<Printer> = {},
+): Printer => ({
+  id,
+  name,
+  model: "Voron 2.4",
+  integration: { id: "sim-moonraker", kind: "moonraker" },
+  state: {
+    execution: EXECUTION[display],
+    bed_clear: display === "bed_to_clear" ? "needs_clearing" : "clear",
+    display,
+  },
+  reason: display === "unreachable" ? "unreachable" : null,
+  last_heard_at: null,
+  progress_percent: null,
+  loaded_filaments: [],
+  ...extra,
+});
+
+const result = (id: string, printerId: string, extra: Partial<Result> = {}): Result => ({
+  id,
+  profile_id: 22,
+  printer_id: printerId,
+  integration_id: "sim-moonraker",
+  filename: `${id}.gcode`,
+  state: "awaiting_verify",
+  host_outcome: "success",
+  created_at: "2026-11-05T18:00:00.000Z",
+  completed_at: "2026-11-05T19:00:00.000Z",
+  applied_at: null,
+  unit_count: 1,
+  units: [{ part_id: 1, unit_index: 0, part_filename: "bracket.stl" }],
+  resolved_unit_count: 0,
+  resolved_units: [],
+  ...extra,
+});
+
+const task = (planId: number, buildName: string): Task => ({
+  plan_id: planId,
+  build_name: buildName,
+  attention: false,
+  due_date: null,
+  rank_reason: `${buildName} is due first`,
+  next_action: {
+    kind: "prepare_production",
+    label: "Prepare production",
+    reason: "Plates are ready",
+    stage_id: "production",
+    target: { plan_id: planId, draft_id: null, tab: "production" },
+    draft_id: null,
+    unit_count: null,
+    item_count: null,
+    issue_count: null,
+  },
+});
+
+const HEALTH: Health = {
+  ok: true,
+  authenticated: true,
+  authentication_required: true,
+  capabilities: [],
+  multi_user: false,
+  registration_open: false,
+  modules: [{ module: "farm", state: "on" }],
+};
+
+const FRESH: FirstRunStatus = {
+  data_state: "fresh",
+  import_summary: null,
+  sharing_off: true,
+  explicit_listener: false,
+};
+
+/** A fleet in every tier, listed out of order, plus a ready printer that never shows. */
+const FLEET = (): Printer[] => [
+  printer("p-print", "Annex", "printing", { progress_percent: 42 }),
+  printer("p-bed", "Voron 2.4", "bed_to_clear"),
+  printer("p-ready", "Ender", "ready"),
+  printer("p-pause", "Trident", "paused", { progress_percent: 61 }),
+  printer("p-down", "Prusa", "unreachable", { last_heard_at: "2026-11-05T17:00:00.000Z" }),
+  printer("p-fail", "Bambu", "failed"),
+];
+
+const RESULTS = (): Result[] => [
+  result("link-bed", "p-bed"),
+  result("link-fail", "p-fail", { state: "host_failed", host_outcome: "failed", profile_id: 31 }),
+];
+
+function fakeCore({
+  printers = FLEET(),
+  results = RESULTS(),
+  tasks = [task(19, "Build 19")],
+}: { printers?: Printer[]; results?: Result[]; tasks?: Task[] } = {}) {
+  const state = { printers, results, tasks, down: false };
+  const fetchMock = vi.fn(async (path: string) => {
+    if (state.down) throw new TypeError("Failed to fetch");
+    if (path === "/health") return json(HEALTH);
+    if (path === "/api/v2/printer-checkoff") return json({ results: state.results });
+    if (path === "/api/v2/printers") return json({ printers: state.printers });
+    if (path === "/api/v2/tasks") return json({ tasks: state.tasks, unavailable: [] });
+    if (path === "/api/v2/first-run") return json(FRESH);
+    if (path === "/api/v1/sources") return json({ sources: [] });
+    if (path === "/api/v2/plans") return json({ profiles: [] });
+    return json({ title: "Not Found" }, 404);
+  });
+  return { fetchMock, state };
+}
+
+function renderToday(core: ReturnType<typeof fakeCore>) {
+  vi.stubGlobal("fetch", core.fetchMock);
+  const router = createMemoryRouter(routes, { initialEntries: ["/today"] });
+  return render(<App router={router} queryClient={createQueryClient()} />);
+}
+
+const tonightList = () => screen.findByRole("list", { name: "Tonight's printers" });
+const names = (list: HTMLElement) =>
+  [...list.querySelectorAll(".pp-tonight-name")].map((n) => n.textContent);
+
+function stubReducedMotion(reduce: boolean) {
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
+      matches: reduce && query === "(prefers-reduced-motion: reduce)",
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })),
+  );
+}
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("Tonight severity order", () => {
+  it("puts failed and unreachable first, then paused, bed to clear, and printing", () => {
+    const items = tonightItems(FLEET(), RESULTS());
+    expect(items.map((i) => [i.printer, i.severity])).toEqual([
+      ["Bambu", "failed"],
+      ["Prusa", "failed"],
+      ["Trident", "paused"],
+      ["Voron 2.4", "bed_to_clear"],
+      ["Annex", "printing"],
+    ]);
+    expect(items.map((i) => i.action.label)).toEqual([
+      "Re-queue",
+      "Inspect",
+      "Inspect",
+      "Clear bed",
+      "Inspect",
+    ]);
+  });
+
+  it("builds each Why from what the core reported", () => {
+    const why = Object.fromEntries(tonightItems(FLEET(), RESULTS()).map((i) => [i.printer, i]));
+    expect(why.Bambu!.why).toBe("The printer reported link-fail.gcode as failed.");
+    expect(why.Bambu!.action.to).toBe("/builds/31/checkoff");
+    expect(why.Prusa!.why).toBe(
+      "Unreachable: Print Partner could not reach it. Last heard 2026-11-05T17:00:00.000Z.",
+    );
+    expect(why.Trident!.why).toBe("The printer reports its print paused at 61%.");
+    expect(why["Voron 2.4"]!.why).toBe(
+      "link-bed.gcode finished 2026-11-05T19:00:00.000Z and its units wait for a check.",
+    );
+    expect(why["Voron 2.4"]!.action.to).toBe("/builds/22/checkoff");
+    expect(why.Annex!.why).toBe("The printer reports a print running at 42%.");
+  });
+
+  it("orders a spool-too-light tile between bed to clear and printing", () => {
+    const tile = (id: string, severity: TonightItem["severity"]): TonightItem => ({
+      id,
+      printer: id,
+      severity,
+      status: severity,
+      action: { label: "Swap spool", to: "/farm" },
+      why: "",
+    });
+    const sorted = [
+      tile("a", "printing"),
+      tile("b", "spool_light"),
+      tile("c", "bed_to_clear"),
+      tile("d", "failed"),
+    ].sort(compareTonight);
+    expect(sorted.map((t) => t.severity)).toEqual([
+      "failed",
+      "bed_to_clear",
+      "spool_light",
+      "printing",
+    ]);
+  });
+
+  it("shows the printers by severity on Today, before the ranked Build tasks", async () => {
+    renderToday(fakeCore());
+    const list = await tonightList();
+    await waitFor(() =>
+      expect(names(list)).toEqual(["Bambu", "Prusa", "Trident", "Voron 2.4", "Annex"]),
+    );
+    const ranked = await screen.findByRole("list", { name: "Ranked tasks" });
+    expect(list.compareDocumentPosition(ranked) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const link = within(list).getByRole("link", { name: "Clear bed Voron 2.4" });
+    expect(link.getAttribute("href")).toBe("/builds/22/checkoff");
+  });
+});
+
+describe("Tonight Why disclosure", () => {
+  it("opens and closes the core's reason", async () => {
+    renderToday(fakeCore());
+    const list = await tonightList();
+    const why = await within(list).findByRole("button", { name: "Why Trident is paused" });
+    const panel = document.getElementById(why.getAttribute("aria-controls")!)!;
+    expect(why.getAttribute("aria-expanded")).toBe("false");
+    expect(panel.hidden).toBe(true);
+    fireEvent.click(why);
+    expect(why.getAttribute("aria-expanded")).toBe("true");
+    expect(panel.hidden).toBe(false);
+    expect(panel.textContent).toBe("The printer reports its print paused at 61%.");
+    fireEvent.click(why);
+    expect(why.getAttribute("aria-expanded")).toBe("false");
+    expect(panel.hidden).toBe(true);
+  });
+});
+
+describe("Tonight re-sort", () => {
+  const items = (printers: Printer[]) => tonightItems(printers, RESULTS());
+  const before = () => items(FLEET());
+  // Bambu's failure resolved to ready: it leaves the list.
+  const after = () =>
+    items(FLEET().map((p) => (p.id === "p-fail" ? printer("p-fail", "Bambu", "ready") : p)));
+  const renderList = (list: TonightItem[]) =>
+    render(
+      <MemoryRouter>
+        <TonightTaskList items={list} />
+      </MemoryRouter>,
+    );
+  const rerenderList = (view: ReturnType<typeof renderList>, list: TonightItem[]) =>
+    view.rerender(
+      <MemoryRouter>
+        <TonightTaskList items={list} />
+      </MemoryRouter>,
+    );
+  const list = () => screen.getByRole("list", { name: "Tonight's printers" });
+  const row = (name: string) =>
+    [...list().querySelectorAll<HTMLElement>(".pp-tonight-row")].find(
+      (r) => r.querySelector(".pp-tonight-name")?.textContent === name,
+    );
+
+  it("holds a resolved tile's slot height briefly, then re-sorts within 1 s", () => {
+    stubReducedMotion(false);
+    vi.useFakeTimers();
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      height: 56,
+      top: 0,
+    } as DOMRect);
+    const view = renderList(before());
+    const why = within(row("Prusa")!).getByRole("button", { name: /^Why/ });
+    why.focus();
+    act(() => rerenderList(view, after()));
+
+    // Held: the old order stays, the resolved tile keeps its height, focus stays put.
+    expect(list().dataset.sortState).toBe("holding");
+    expect(names(list())).toEqual(["Bambu", "Prusa", "Trident", "Voron 2.4", "Annex"]);
+    expect(row("Bambu")!.dataset.phase).toBe("resolving");
+    expect(row("Bambu")!.style.minHeight).toBe("56px");
+    act(() => vi.advanceTimersByTime(HOLD_MS - 1));
+    expect(names(list())).toHaveLength(5);
+
+    act(() => vi.advanceTimersByTime(1));
+    expect(names(list())).toEqual(["Prusa", "Trident", "Voron 2.4", "Annex"]);
+    expect(list().dataset.sortState).toBe("moving");
+    expect(document.activeElement).toBe(why);
+
+    act(() => vi.advanceTimersByTime(MOVE_MS));
+    expect(list().dataset.sortState).toBe("settled");
+    expect(HOLD_MS + MOVE_MS).toBeLessThanOrEqual(RESORT_BUDGET_MS);
+    expect(HOLD_MS).toBeGreaterThanOrEqual(180);
+    expect(HOLD_MS).toBeLessThanOrEqual(250);
+  });
+
+  it("holds a tile that changes tier, then moves it to its new place", () => {
+    stubReducedMotion(false);
+    vi.useFakeTimers();
+    const view = renderList(before());
+    const paused = FLEET().map((p) =>
+      p.id === "p-print" ? printer("p-print", "Annex", "paused") : p,
+    );
+    act(() => rerenderList(view, items(paused)));
+    expect(row("Annex")!.dataset.phase).toBe("resolving");
+    expect(names(list()).at(-1)).toBe("Annex");
+    act(() => vi.advanceTimersByTime(HOLD_MS));
+    act(() => vi.advanceTimersByTime(RESORT_BUDGET_MS - HOLD_MS));
+    expect(names(list())).toEqual(["Bambu", "Prusa", "Annex", "Trident", "Voron 2.4"]);
+    expect(list().dataset.sortState).toBe("settled");
+  });
+
+  it("reorders at once with reduced motion", () => {
+    stubReducedMotion(true);
+    vi.useFakeTimers();
+    const view = renderList(before());
+    expect(list().dataset.motion).toBe("reduced");
+    act(() => rerenderList(view, after()));
+    expect(names(list())).toEqual(["Prusa", "Trident", "Voron 2.4", "Annex"]);
+    expect(list().dataset.sortState).toBe("settled");
+    expect(list().querySelector("[data-phase=resolving]")).toBeNull();
+  });
+});
+
+describe("Tonight re-sort edge cases", () => {
+  const items = (printers: Printer[]) => tonightItems(printers, RESULTS());
+  const fleet = () => items(FLEET());
+  // Annex goes from printing to paused, so React moves the Trident and Voron rows below it.
+  const annexPaused = () =>
+    items(FLEET().map((p) => (p.id === "p-print" ? printer("p-print", "Annex", "paused") : p)));
+  const view = (list: TonightItem[]) => (
+    <MemoryRouter>
+      <TonightTaskList items={list} />
+    </MemoryRouter>
+  );
+  const list = () => screen.getByRole("list", { name: "Tonight's printers" });
+  // Browsers blur a focused control whose node is moved; jsdom keeps its focus.
+  const dropFocusOnMove = () => {
+    const insertBefore = Node.prototype.insertBefore;
+    const appendChild = Node.prototype.appendChild;
+    const blurIfMoved = (node: Node) => {
+      const active = document.activeElement;
+      if (node.isConnected && active instanceof HTMLElement && node.contains(active)) active.blur();
+    };
+    vi.spyOn(Node.prototype, "insertBefore").mockImplementation(function <T extends Node>(
+      this: Node,
+      node: T,
+      child: Node | null,
+    ) {
+      blurIfMoved(node);
+      return insertBefore.call(this, node, child) as T;
+    });
+    vi.spyOn(Node.prototype, "appendChild").mockImplementation(function <T extends Node>(
+      this: Node,
+      node: T,
+    ) {
+      blurIfMoved(node);
+      return appendChild.call(this, node) as T;
+    });
+  };
+
+  it("ends the hold when the change reverts before the hold is over", () => {
+    stubReducedMotion(false);
+    vi.useFakeTimers();
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      height: 56,
+      top: 0,
+    } as DOMRect);
+    const rendered = render(view(fleet()));
+    act(() => rendered.rerender(view(annexPaused())));
+    expect(list().dataset.sortState).toBe("holding");
+    act(() => vi.advanceTimersByTime(HOLD_MS / 2));
+    act(() => rendered.rerender(view(fleet())));
+    expect(list().dataset.sortState).toBe("settled");
+    expect(list().querySelector("[data-phase=resolving]")).toBeNull();
+    expect(list().querySelector<HTMLElement>("[style*=min-height]")).toBeNull();
+    act(() => vi.advanceTimersByTime(RESORT_BUDGET_MS));
+    expect(names(list())).toEqual(["Bambu", "Prusa", "Trident", "Voron 2.4", "Annex"]);
+    expect(list().dataset.sortState).toBe("settled");
+  });
+
+  it.each([true, false])(
+    "keeps focus on a control in a moved row (reduced motion %s)",
+    (reduce) => {
+      stubReducedMotion(reduce);
+      vi.useFakeTimers();
+      const rendered = render(view(fleet()));
+      const why = screen.getByRole("button", { name: "Why Trident is paused" });
+      why.focus();
+      dropFocusOnMove();
+      act(() => rendered.rerender(view(annexPaused())));
+      act(() => vi.advanceTimersByTime(HOLD_MS));
+      expect(names(list())).toEqual(["Bambu", "Prusa", "Annex", "Trident", "Voron 2.4"]);
+      expect(document.activeElement).toBe(why);
+    },
+  );
+
+  it("sizes rows by border box, so a held min-height does not grow the row", () => {
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "tonight-sort.css"),
+      "utf8",
+    );
+    const row = /\.pp-tonight-row \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(row).toMatch(/box-sizing:\s*border-box;/);
+  });
+});
+
+describe("Tonight offline and first run", () => {
+  it("keeps write actions aria-disabled with the reason and read links active", async () => {
+    const core = fakeCore();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    renderToday(core);
+    const list = await tonightList();
+    await within(list).findByRole("link", { name: "Clear bed Voron 2.4" });
+    core.state.down = true;
+    await act(() => vi.advanceTimersByTimeAsync(31_000));
+    const banner = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('.pp-banner[data-kind="offline"]');
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    expect(banner.textContent).toContain(OFFLINE_REASON);
+    expect(banner.textContent).toContain("Showing what was loaded at");
+    expect(banner.querySelector("time")).toBeTruthy();
+
+    const confirm = screen.getByRole("button", { name: "Confirm Voron 2.4 bed" });
+    expect(confirm.getAttribute("aria-disabled")).toBe("true");
+    const reason = document.getElementById(confirm.getAttribute("aria-describedby")!);
+    expect(reason?.textContent).toBe(OFFLINE_REASON);
+
+    const link = within(list).getByRole("link", { name: "Clear bed Voron 2.4" });
+    expect(link.getAttribute("aria-disabled")).toBeNull();
+    expect(link.getAttribute("href")).toBe("/builds/22/checkoff");
+    const why = within(list).getByRole("button", { name: "Why Voron 2.4 is bed to clear" });
+    fireEvent.click(why);
+    expect(why.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("shows the first-run Setup prompt and no Tonight list on a fresh install", async () => {
+    renderToday(fakeCore({ printers: [], results: [], tasks: [] }));
+    expect(await screen.findByRole("region", { name: "First-run setup" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open first-run setup" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Tonight" })).toBeNull();
+  });
+});
+
+describe("Tonight accessibility", () => {
+  it("has no axe violations with a Why open", async () => {
+    const { container } = renderToday(fakeCore());
+    const list = await tonightList();
+    fireEvent.click(await within(list).findByRole("button", { name: "Why Bambu is failed" }));
+    await screen.findByRole("list", { name: "Ranked tasks" });
+    const audit = await axe.run(container, {
+      runOnly: {
+        type: "tag",
+        values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"],
+      },
+    });
+    expect(audit.violations).toEqual([]);
+  });
+});

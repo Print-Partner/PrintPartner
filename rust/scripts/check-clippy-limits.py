@@ -1,4 +1,4 @@
-"""Limit Rust complexity findings on Linux, with desktop_rebuild off and on."""
+"""Limit Rust complexity findings on Linux."""
 
 import argparse
 from collections import Counter
@@ -13,24 +13,32 @@ LINTS = (
     "clippy::too_many_lines",
     "clippy::match_same_arms",
 )
-MODES = ("off", "on")
 BASE_REF = "origin/main"
 BASELINE = "clippy-limits-baseline.json"
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def parse_counts(counts):
+    if (
+        not isinstance(counts, dict)
+        or counts.keys() != set(LINTS)
+        or any(type(n) is not int or n < 0 for n in counts.values())
+    ):
+        raise ValueError("baseline must contain nonnegative integer counts for every lint")
+    return counts
+
+
 def parse_baseline(text):
+    return parse_counts(json.loads(text))
+
+
+def parse_main_baseline(text):
+    """Read origin/main's baseline, which may still hold the retired off/on modes."""
     baseline = json.loads(text)
-    if not isinstance(baseline, dict) or baseline.keys() != set(MODES):
-        raise ValueError("baseline must contain desktop_rebuild off and on counts")
-    for counts in baseline.values():
-        if (
-            not isinstance(counts, dict)
-            or counts.keys() != set(LINTS)
-            or any(type(n) is not int or n < 0 for n in counts.values())
-        ):
-            raise ValueError("baseline must contain nonnegative integer counts for every lint")
-    return baseline
+    # GRE-2209 removed the desktop_rebuild feature; its "on" counts are the build.
+    if isinstance(baseline, dict) and baseline.keys() == {"off", "on"}:
+        return parse_counts(baseline["on"])
+    return parse_counts(baseline)
 
 
 def main_baseline():
@@ -58,10 +66,10 @@ def main_baseline():
         text=True,
         check=True,
     )
-    return parse_baseline(shown.stdout)
+    return parse_main_baseline(shown.stdout)
 
 
-def clippy_command(mode):
+def clippy_command():
     command = [
         "cargo",
         "clippy",
@@ -73,12 +81,6 @@ def clippy_command(mode):
         "--keep-going",
         "--message-format=json",
     ]
-    # GRE-1646 makes desktop_rebuild the default on the image crates. The off
-    # scan has to opt out, or it counts the same findings as the on scan.
-    if mode == "off":
-        command.append("--no-default-features")
-    elif mode == "on":
-        command += ["--features", "desktop_rebuild"]
     command += ["--"]
     for lint in LINTS:
         command += ["-W", lint]
@@ -119,11 +121,11 @@ def read_diagnostics(lines, members):
     return {lint: counts[lint] for lint in LINTS}, hits
 
 
-def scan(mode, members):
-    print(f"Checking Clippy limits, desktop_rebuild {mode}", flush=True)
+def scan(members):
+    print("Checking Clippy limits", flush=True)
     with tempfile.TemporaryFile(mode="w+") as output:
         # Keep build progress on stderr and stream JSON through a temporary file.
-        result = subprocess.run(clippy_command(mode), cwd=ROOT, stdout=output)
+        result = subprocess.run(clippy_command(), cwd=ROOT, stdout=output)
         output.seek(0)
         diagnostics = read_diagnostics(output, members)
         result.check_returncode()
@@ -132,15 +134,14 @@ def scan(mode, members):
 
 def compare(actual, baseline, previous):
     failures = []
-    for mode in MODES:
-        for lint in LINTS:
-            count, allowed = actual[mode][lint], baseline[mode][lint]
-            print(f"desktop_rebuild {mode}: {lint}: {count} findings (baseline {allowed})")
-            if count != allowed:
-                action = "fix new findings" if count > allowed else "lower the baseline"
-                failures.append(f"{mode} {lint}: {action}")
-            if previous is not None and allowed > previous[mode][lint]:
-                failures.append(f"{mode} {lint}: baseline rose over {BASE_REF}")
+    for lint in LINTS:
+        count, allowed = actual[lint], baseline[lint]
+        print(f"{lint}: {count} findings (baseline {allowed})")
+        if count != allowed:
+            action = "fix new findings" if count > allowed else "lower the baseline"
+            failures.append(f"{lint}: {action}")
+        if previous is not None and allowed > previous[lint]:
+            failures.append(f"{lint}: baseline rose over {BASE_REF}")
     for failure in failures:
         print(f"Clippy limits FAILED: {failure}")
     return 1 if failures else 0
@@ -176,15 +177,13 @@ def main():
     members = set(json.loads(metadata.stdout)["workspace_members"])
     if not members:
         raise ValueError("Cargo metadata has no workspace members")
-    scans = {mode: scan(mode, members) for mode in MODES}
-    actual = {mode: result[0] for mode, result in scans.items()}
+    actual, hits = scan(members)
     if baseline is None:
         baseline = actual
     status = compare(actual, baseline, previous)
-    for mode, (_, hits) in scans.items():
-        for (lint, _), rendered in hits.items():
-            if actual[mode][lint] > baseline[mode][lint]:
-                print(rendered)
+    for (lint, _), rendered in hits.items():
+        if actual[lint] > baseline[lint]:
+            print(rendered)
     if previous is None:
         print(f"{BASE_REF} has no {BASELINE} yet; first landing.")
     if status == 0:

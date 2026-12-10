@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1090 through the mounted Rust route: the P/F contract request from
 //! `web/packages/contracts/src/checkoff-burst.test.ts`, replay across a
 //! restart, undo and its conflict, on a disposable copy of a real SQLite fixture.

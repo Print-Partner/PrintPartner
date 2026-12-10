@@ -22,40 +22,27 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(feature = "desktop_rebuild")]
 mod assign;
-#[cfg(feature = "desktop_rebuild")]
 pub mod attribution;
 mod burst;
-#[cfg(feature = "desktop_rebuild")]
 pub mod farm_log;
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) mod history_undo;
 pub(crate) mod links;
-#[cfg(feature = "desktop_rebuild")]
 mod lookup;
-#[cfg(feature = "desktop_rebuild")]
 pub use lookup::Filter as PrinterCheckoffFilter;
 mod manual;
-#[cfg(feature = "desktop_rebuild")]
 pub mod print_file;
-#[cfg(feature = "desktop_rebuild")]
 pub mod reconcile;
-#[cfg(feature = "desktop_rebuild")]
 pub mod sliced_import;
-#[cfg(feature = "desktop_rebuild")]
 mod unattributed;
-#[cfg(feature = "desktop_rebuild")]
 pub use unattributed::{DismissUndo, UndoDismissError};
 mod verify;
 pub mod wire;
 
-#[cfg(feature = "desktop_rebuild")]
 pub use assign::{AssignedLink, Assignment};
 /// `ProgressClient::apply`'s error when the writer admitted the command but its
 /// reply was lost: the write may have committed.
 pub const REPLY_LOST: &str = "Checkoff reply lost after admission; reread progress before retrying";
-#[cfg(feature = "desktop_rebuild")]
 pub use print_file::{FileRequest, FileRoute};
 
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
@@ -209,45 +196,34 @@ pub enum Request {
     /// `POST /plans/{id}/checkoff/bursts/undo` with its raw JSON body.
     UndoManualBurst { profile_id: i64, body: Value },
     /// `GET /api/v2/farm-log` with its raw `cursor` and `limit` query values.
-    #[cfg(feature = "desktop_rebuild")]
     FarmLog {
         cursor: Option<String>,
         limit: Option<String>,
     },
     /// `POST /api/v2/farm-log/{id}/undo`.
-    #[cfg(feature = "desktop_rebuild")]
     UndoFarmLogEntry { id: String },
     /// `POST /plans/{id}/history/{entry_id}/undo`: undoes the checkoff burst
     /// a Build history entry names.
-    #[cfg(feature = "desktop_rebuild")]
     UndoHistoryEntry { profile: i64, id: String },
     /// `POST /printer-checkoff/unattributed/{id}/claim` with its raw JSON body.
-    #[cfg(feature = "desktop_rebuild")]
     ClaimUnattributed { id: String, body: Value },
     /// `POST /printer-checkoff/unattributed/{id}/dismiss`.
-    #[cfg(feature = "desktop_rebuild")]
     DismissUnattributed { id: String },
     /// `GET /printer-checkoff/verify-batch?idempotency_key=...`: what a burst
     /// key settled to. Reads only.
-    #[cfg(feature = "desktop_rebuild")]
     BurstStatus { key: String },
     /// One printer Checkoff link by id, for MCP proposals. Reads only.
-    #[cfg(feature = "desktop_rebuild")]
     CheckoffLink { id: String },
     /// MCP `get_printer_checkoff`: links and open unattributed prints, with
     /// fleet printer names. Reads only.
-    #[cfg(feature = "desktop_rebuild")]
     PrinterCheckoff(lookup::Filter),
     /// `POST /printer-checkoff/file-assignments`, parsed and with its file
     /// already read by the route.
-    #[cfg(feature = "desktop_rebuild")]
     AssignFile(Box<Assignment>),
     /// `POST /printer-checkoff/file-assignments` or its `/preview`: the raw
     /// body parsed and its printer resolved, before the route reads the file.
-    #[cfg(feature = "desktop_rebuild")]
     FileRequest { body: Value, route: FileRoute },
     /// `POST /printer-checkoff/{id}/manual-complete`.
-    #[cfg(feature = "desktop_rebuild")]
     ManualComplete { id: String },
 }
 impl Request {
@@ -289,11 +265,8 @@ pub enum Body {
     },
     /// A Checkoff burst receipt or undo result.
     Receipt(Value),
-    #[cfg(feature = "desktop_rebuild")]
     FarmLog(Box<farm_log::FarmLogPage>),
-    #[cfg(feature = "desktop_rebuild")]
     FarmLogEntry(Box<farm_log::FarmLogEntry>),
-    #[cfg(feature = "desktop_rebuild")]
     HistoryUndo(Box<crate::read_model::history::Undone>),
     /// A claimed unattributed print: its new printer Checkoff link.
     Claimed {
@@ -306,15 +279,12 @@ pub enum Body {
         attribution: Box<Value>,
     },
     /// A parsed print-file request, which the route answers itself.
-    #[cfg(feature = "desktop_rebuild")]
     #[serde(skip_serializing)]
     FileRequest(Box<FileRequest>),
     /// An uploaded print file's suggestion, which the upload route answers.
-    #[cfg(feature = "desktop_rebuild")]
     #[serde(skip_serializing)]
     Suggestion(Box<Value>),
     /// MCP `get_printer_checkoff`'s answer.
-    #[cfg(feature = "desktop_rebuild")]
     PrinterCheckoff(Value),
     /// A dismissed unattributed print.
     Dismissed {
@@ -418,46 +388,20 @@ pub struct ProgressClient {
 }
 /// A validated request. Part coordinates resolve to a token inside the writer.
 enum Op {
-    Unit {
-        target: Target,
-        change: Change,
-    },
+    Unit { target: Target, change: Change },
     Import(Import),
-    Verify {
-        link_id: String,
-        body: Value,
-    },
-    Dismiss {
-        link_id: String,
-    },
+    Verify { link_id: String, body: Value },
+    Dismiss { link_id: String },
     VerifyBatch(burst::Burst),
-    UndoBatch {
-        token: String,
-    },
+    UndoBatch { token: String },
     Manual(manual::Op),
-    #[cfg(feature = "desktop_rebuild")]
     FarmLog(farm_log::Query),
-    #[cfg(feature = "desktop_rebuild")]
-    UndoFarmLogEntry {
-        id: String,
-    },
-    #[cfg(feature = "desktop_rebuild")]
+    UndoFarmLogEntry { id: String },
     ClaimUnattributed(unattributed::Claim),
-    #[cfg(feature = "desktop_rebuild")]
     File(print_file::Op),
-    #[cfg(feature = "desktop_rebuild")]
-    DismissUnattributed {
-        id: String,
-    },
-    #[cfg(feature = "desktop_rebuild")]
-    BurstStatus {
-        key: String,
-    },
-    #[cfg(feature = "desktop_rebuild")]
-    CheckoffLink {
-        id: String,
-    },
-    #[cfg(feature = "desktop_rebuild")]
+    DismissUnattributed { id: String },
+    BurstStatus { key: String },
+    CheckoffLink { id: String },
     PrinterCheckoff(lookup::Filter),
 }
 enum Target {
@@ -473,7 +417,6 @@ impl Op {
     fn is_import(&self) -> bool {
         matches!(self, Self::Import(_))
     }
-    #[cfg(feature = "desktop_rebuild")]
     fn history_undo(profile: i64, id: String) -> Self {
         Self::Manual(manual::Op::UndoHistoryEntry { profile, id })
     }
@@ -628,37 +571,26 @@ fn validate(request: Request) -> std::result::Result<Op, Response> {
                 })
             });
         }
-        #[cfg(feature = "desktop_rebuild")]
         Request::FarmLog { cursor, limit } => {
             return farm_log::Query::parse(cursor.as_deref(), limit.as_deref()).map(Op::FarmLog);
         }
-        #[cfg(feature = "desktop_rebuild")]
         Request::UndoFarmLogEntry { id } => return Ok(Op::UndoFarmLogEntry { id }),
-        #[cfg(feature = "desktop_rebuild")]
         Request::UndoHistoryEntry { profile, id } => return Ok(Op::history_undo(profile, id)),
-        #[cfg(feature = "desktop_rebuild")]
         Request::ClaimUnattributed { id, body } => {
             return unattributed::Claim::parse(id, &body).map(Op::ClaimUnattributed);
         }
-        #[cfg(feature = "desktop_rebuild")]
         Request::DismissUnattributed { id } => return Ok(Op::DismissUnattributed { id }),
-        #[cfg(feature = "desktop_rebuild")]
         Request::BurstStatus { key } => {
             return burst::idempotency_key(&key).map(|key| Op::BurstStatus { key });
         }
-        #[cfg(feature = "desktop_rebuild")]
         Request::CheckoffLink { id } => {
             return lookup::link_id(&id).map(|id| Op::CheckoffLink { id });
         }
-        #[cfg(feature = "desktop_rebuild")]
         Request::PrinterCheckoff(filter) => return Ok(Op::PrinterCheckoff(filter)),
-        #[cfg(feature = "desktop_rebuild")]
         Request::AssignFile(assignment) => return Ok(Op::File(print_file::Op::Assign(assignment))),
-        #[cfg(feature = "desktop_rebuild")]
         Request::FileRequest { body, route } => {
             return Ok(Op::File(print_file::Op::Request { body, route }));
         }
-        #[cfg(feature = "desktop_rebuild")]
         Request::ManualComplete { id } => {
             return Ok(Op::Manual(manual::Op::CompleteLink { link_id: id }));
         }
@@ -722,7 +654,6 @@ fn unit_op(target: Target, change: Change) -> std::result::Result<Op, Response> 
 /// ones. The later two states count because the Checkoff reconcile, and
 /// then a fast verify, can move a link on between the finish and the
 /// measured write. Nothing here changes a link.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn finished_links(
     tx: &Transaction<'_>,
     tenant: &str,
@@ -760,7 +691,6 @@ pub(crate) fn finished_links(
 /// Node's `createPrinterCheckoffLink` for a successful printer upload: a
 /// watching link for the Build named in `raw`, appended to the tenant's links.
 /// `None` when Node creates none: no file name, integration or printer.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn link_upload(
     tx: &Transaction<'_>,
     tenant: &str,
@@ -906,21 +836,13 @@ fn mutate(
         Op::VerifyBatch(burst) => return burst::verify_batch(tx, tenant, burst, repos),
         Op::UndoBatch { token } => return burst::undo_batch(tx, tenant, &token, repos),
         Op::Manual(op) => return manual::run(tx, tenant, op, repos),
-        #[cfg(feature = "desktop_rebuild")]
         Op::FarmLog(query) => return farm_log::page(tx, tenant, &query, repos),
-        #[cfg(feature = "desktop_rebuild")]
         Op::UndoFarmLogEntry { id } => return farm_log::undo_entry(tx, tenant, &id, repos),
-        #[cfg(feature = "desktop_rebuild")]
         Op::ClaimUnattributed(claim) => return unattributed::claim(tx, tenant, claim, repos),
-        #[cfg(feature = "desktop_rebuild")]
         Op::DismissUnattributed { id } => return unattributed::dismiss(tx, tenant, &id),
-        #[cfg(feature = "desktop_rebuild")]
         Op::BurstStatus { key } => return lookup::burst_status(tx, tenant, &key),
-        #[cfg(feature = "desktop_rebuild")]
         Op::CheckoffLink { id } => return lookup::link(tx, tenant, &id),
-        #[cfg(feature = "desktop_rebuild")]
         Op::PrinterCheckoff(filter) => return lookup::printer_checkoff(tx, tenant, &filter),
-        #[cfg(feature = "desktop_rebuild")]
         Op::File(op) => return print_file::run(tx, tenant, op, repos),
         Op::Import(import) => return import_current(tx, tenant, import, repos),
         Op::Unit {

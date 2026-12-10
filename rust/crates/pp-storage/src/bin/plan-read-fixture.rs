@@ -1,4 +1,3 @@
-#[cfg(feature = "desktop_rebuild")]
 use anyhow::Context;
 use anyhow::{Result, ensure};
 use pp_storage::{
@@ -57,9 +56,6 @@ fn main() -> Result<()> {
     )?;
     let after: i64 = witness.query_row("PRAGMA data_version", [], |r| r.get(0))?;
     ensure!(before == after, "Read operation changed database");
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let mut output = serde_json::to_value(&result)?;
-    #[cfg(feature = "desktop_rebuild")]
     let mut output = json!({"builds": result.builds.iter().map(|build| {
         let mut scalar = json!({"profileId": build.profile_id, "context": build.context});
         if let Some(error) = &build.context_error {
@@ -67,7 +63,6 @@ fn main() -> Result<()> {
         }
         scalar
     }).collect::<Vec<_>>()});
-    #[cfg(feature = "desktop_rebuild")]
     let mut raw_builds = Vec::new();
     output["readOnly"] =
         json!({"dataVersionBefore":before,"dataVersionAfter":after,"unchanged":before==after});
@@ -89,10 +84,8 @@ fn main() -> Result<()> {
                 .map(|id| views::assembled(id, &build.accepted))
                 .collect(),
         );
-        #[cfg(feature = "desktop_rebuild")]
         let mut raw_fields = std::collections::BTreeMap::new();
         if let Some(obs) = &observations {
-            #[cfg(feature = "desktop_rebuild")]
             {
                 let review = views::review_json(&build.accepted, false, obs, &CatalogOnly)?;
                 if let Some(summary) = review.summary_json() {
@@ -112,19 +105,7 @@ fn main() -> Result<()> {
                     )?,
                 );
             }
-            #[cfg(not(feature = "desktop_rebuild"))]
-            {
-                output["builds"][i]["review"] =
-                    views::review(&build.accepted, false, obs, &CatalogOnly)?;
-                output["builds"][i]["reviewAll"] =
-                    views::review(&build.accepted, true, obs, &CatalogOnly)?;
-                if output["builds"][i]["review"]["body"].is_object() {
-                    output["builds"][i]["reviewSummary"] =
-                        views::summarize_review(&output["builds"][i]["review"]["body"])?;
-                }
-            }
         }
-        #[cfg(feature = "desktop_rebuild")]
         {
             raw_fields.insert(
                 "accepted".to_string(),
@@ -141,7 +122,6 @@ fn main() -> Result<()> {
             raw_builds.push(raw_fields);
         }
     }
-    #[cfg(feature = "desktop_rebuild")]
     {
         let mut raw_output = std::collections::BTreeMap::new();
         raw_output.insert("builds", serde_json::value::to_raw_value(&raw_builds)?);
@@ -151,8 +131,6 @@ fn main() -> Result<()> {
         );
         println!("{}", serde_json::to_string(&raw_output)?);
     }
-    #[cfg(not(feature = "desktop_rebuild"))]
-    println!("{}", json!(output));
     owner.shutdown()?;
     Ok(())
 }

@@ -20,24 +20,9 @@ pub enum JobKind {
     PrinterUpload,
     // Owned by the upload journal and read on the public job routes. A plain
     // comment: a doc comment would split the client's string enum.
-    #[cfg(feature = "desktop_rebuild")]
     SuppliedSourceImport,
 }
 impl JobKind {
-    #[cfg(not(feature = "desktop_rebuild"))]
-    pub const ALL: [Self; 10] = [
-        Self::Sync,
-        Self::ImportScan,
-        Self::ExtractSourceDocs,
-        Self::CheckSourceUpdates,
-        Self::ExportStlPack,
-        Self::ExportChecklistHtml,
-        Self::ExportKitBundle,
-        Self::ExportAcceptedPlate3mf,
-        Self::ExportDirect3mf,
-        Self::PrinterUpload,
-    ];
-    #[cfg(feature = "desktop_rebuild")]
     pub const ALL: [Self; 11] = [
         Self::Sync,
         Self::ImportScan,
@@ -79,7 +64,6 @@ impl JobKind {
             Self::ExportAcceptedPlate3mf => "export-accepted-plate-3mf",
             Self::ExportDirect3mf => "export-direct-3mf",
             Self::PrinterUpload => "printer-upload",
-            #[cfg(feature = "desktop_rebuild")]
             Self::SuppliedSourceImport => "supplied-source-import",
         }
     }
@@ -174,7 +158,6 @@ pub enum Payload {
         unlabeled_names: Vec<String>,
     },
     PrinterStart(PrinterStartRequest),
-    #[cfg(feature = "desktop_rebuild")]
     SuppliedSourceImport {
         project_id: u64,
         operation_key: String,
@@ -305,9 +288,7 @@ impl Payload {
             Self::ExportKitBundle { .. } => JobKind::ExportKitBundle,
             Self::ExportAcceptedPlate3mf { .. } => JobKind::ExportAcceptedPlate3mf,
             Self::ExportDirect3mf { .. } => JobKind::ExportDirect3mf,
-            Self::PrinterUpload { .. } => JobKind::PrinterUpload,
-            Self::PrinterStart(_) => JobKind::PrinterUpload,
-            #[cfg(feature = "desktop_rebuild")]
+            Self::PrinterUpload { .. } | Self::PrinterStart(_) => JobKind::PrinterUpload,
             Self::SuppliedSourceImport { .. } => JobKind::SuppliedSourceImport,
         }
     }
@@ -382,7 +363,6 @@ impl Payload {
                 }
             }
             Self::PrinterStart(request) => request.validate_request()?,
-            #[cfg(feature = "desktop_rebuild")]
             Self::SuppliedSourceImport {
                 project_id,
                 operation_key,
@@ -473,7 +453,6 @@ impl Payload {
             Self::ImportScan { project_id } | Self::ExtractSourceDocs { project_id } => {
                 format!("source:{project_id}")
             }
-            #[cfg(feature = "desktop_rebuild")]
             Self::SuppliedSourceImport { project_id, .. } => format!("source:{project_id}"),
             Self::Sync {
                 project_ids: Some(ids),
@@ -485,7 +464,6 @@ impl Payload {
             _ => String::new(),
         }
     }
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn profile_id(&self) -> Option<u64> {
         match self {
             Self::ExportStlPack { profile_id, .. }
@@ -557,7 +535,6 @@ pub struct EffectReceipt {
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_effect: bool,
     pub receipt: Option<ResultArtifact>,
-    #[cfg(feature = "desktop_rebuild")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) checklist_completion: Option<Box<super::checklist::ChecklistCompletionClaim>>,
 }
@@ -568,7 +545,6 @@ pub enum EffectOutcome<'a> {
     Unresolved,
     /// A receipt retained from an attempt whose authority was refused before
     /// it could confirm the effect. Only explicit reconciliation confirms it.
-    #[cfg(feature = "desktop_rebuild")]
     Observed(&'a ResultArtifact),
     Confirmed(&'a ResultArtifact),
     Denied,
@@ -577,7 +553,6 @@ impl EffectReceipt {
     pub(super) fn outcome(&self) -> Result<EffectOutcome<'_>> {
         match (self.confirmed, self.no_effect, self.receipt.as_ref()) {
             (false, false, None) => Ok(EffectOutcome::Unresolved),
-            #[cfg(feature = "desktop_rebuild")]
             (false, false, Some(receipt)) => Ok(EffectOutcome::Observed(receipt)),
             (true, false, Some(receipt)) => Ok(EffectOutcome::Confirmed(receipt)),
             (false, true, None) => Ok(EffectOutcome::Denied),
@@ -587,7 +562,6 @@ impl EffectReceipt {
     pub(super) fn confirm(&mut self, receipt: ResultArtifact) -> Result<()> {
         match self.outcome()? {
             EffectOutcome::Unresolved => self.receipt = Some(receipt),
-            #[cfg(feature = "desktop_rebuild")]
             EffectOutcome::Observed(stored) => ensure!(stored == &receipt, "Receipt mismatch"),
             EffectOutcome::Confirmed(_) | EffectOutcome::Denied => {
                 return Err(anyhow::anyhow!("Effect already resolved"));
@@ -621,7 +595,6 @@ impl ResultArtifact {
 }
 /// How a durable document records who enqueued it. Documents written before
 /// authority persistence decode as `LegacyMissing` and are never upgraded.
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AuthorityDisposition {
     Original,
@@ -629,7 +602,6 @@ pub(crate) enum AuthorityDisposition {
     #[default]
     LegacyMissing,
 }
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AuthorityRefusalReason {
@@ -639,7 +611,6 @@ pub(crate) enum AuthorityRefusalReason {
     TenantChanged,
     SubjectChanged,
 }
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AuthorityRefusalPhase {
@@ -648,7 +619,6 @@ pub(crate) enum AuthorityRefusalPhase {
     WorkerAdvance,
     SourceWriter,
 }
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AuthorityRefusalObservation {
@@ -677,17 +647,13 @@ pub struct JobRecord {
     pub progress: Option<u8>,
     pub effects: Vec<EffectReceipt>,
     pub result: Option<ResultArtifact>,
-    #[cfg(feature = "desktop_rebuild")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_result: Option<super::CompletedResult>,
     pub recovery: Option<String>,
-    #[cfg(feature = "desktop_rebuild")]
     #[serde(skip)]
     pub(crate) authority: Option<crate::auth::authority::AuthorityBasis>,
-    #[cfg(feature = "desktop_rebuild")]
     #[serde(skip)]
     pub(crate) authority_disposition: AuthorityDisposition,
-    #[cfg(feature = "desktop_rebuild")]
     #[serde(skip)]
     pub(crate) authority_refusal: Option<AuthorityRefusalObservation>,
     #[serde(skip)]
@@ -698,31 +664,21 @@ pub struct JobRecord {
 /// The public job state. Its schema in the generated client describes the
 /// `GET /api/v1/jobs/{id}` answer, which leaves out `updated_at`.
 #[derive(Clone, Debug, Serialize)]
-#[cfg_attr(
-    all(feature = "codegen", feature = "desktop_rebuild"),
-    derive(schemars::JsonSchema)
-)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
 pub struct JobSnapshot {
-    #[cfg(feature = "desktop_rebuild")]
     #[serde(skip)]
     pub(crate) version: i64,
     pub job_id: String,
     pub kind: JobKind,
-    #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
-        schemars(schema_with = "status_schema")
-    )]
+    #[cfg_attr(feature = "codegen", schemars(schema_with = "status_schema"))]
     pub status: &'static str,
     pub message: &'static str,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<u8>")
     )]
     pub progress: Option<u8>,
-    #[cfg(not(feature = "desktop_rebuild"))]
-    pub result: Option<ResultArtifact>,
     /// Each kind's own result object; the client reads it as untyped JSON.
-    #[cfg(feature = "desktop_rebuild")]
     #[cfg_attr(
         feature = "codegen",
         schemars(
@@ -731,24 +687,23 @@ pub struct JobSnapshot {
     )]
     pub result: Option<super::CompletedResult>,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<String>")
     )]
     pub error: Option<String>,
-    #[cfg(feature = "desktop_rebuild")]
     pub created_at: String,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<String>")
     )]
     pub finished_at: Option<String>,
-    #[cfg_attr(all(feature = "codegen", feature = "desktop_rebuild"), schemars(skip))]
+    #[cfg_attr(feature = "codegen", schemars(skip))]
     pub updated_at: String,
 }
 
 /// The five `JobSnapshot::status` values `JobRecord::snapshot` answers, as a
 /// string enum in the generated client's schema.
-#[cfg(all(feature = "codegen", feature = "desktop_rebuild"))]
+#[cfg(feature = "codegen")]
 fn status_schema(_: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     schemars::schema::SchemaObject {
         instance_type: Some(schemars::schema::InstanceType::String.into()),
@@ -771,7 +726,6 @@ impl JobRecord {
             text(&effect.intent.target, 1024)?;
             let receipt = match outcome {
                 EffectOutcome::Confirmed(receipt) => Some(receipt),
-                #[cfg(feature = "desktop_rebuild")]
                 EffectOutcome::Observed(receipt) => {
                     ensure!(
                         self.state == PersistentState::ReconciliationRequired
@@ -799,7 +753,6 @@ impl JobRecord {
             self.state != PersistentState::UploadedOnly || self.uploaded_only_proof().is_some(),
             "Invalid uploaded-only job"
         );
-        #[cfg(feature = "desktop_rebuild")]
         super::checklist::validate_claims(self)?;
         Ok(())
     }
@@ -854,25 +807,15 @@ impl JobRecord {
     }
     /// A cancelled import waits for its owner's cleanup claim, which the
     /// execution attempt limit does not bound.
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn awaits_owner_cleanup(&self) -> bool {
         self.cancel_requested && self.kind == JobKind::SuppliedSourceImport
     }
-    #[cfg(not(feature = "desktop_rebuild"))]
-    pub(crate) fn awaits_owner_cleanup(&self) -> bool {
-        false
-    }
     /// A failed import or sync names its reason (GRE-428, GRE-1726).
-    #[cfg(feature = "desktop_rebuild")]
     fn stated_reason(&self) -> Option<&str> {
         (matches!(self.kind, JobKind::SuppliedSourceImport | JobKind::Sync)
             && self.state == PersistentState::Failed)
             .then_some(self.recovery.as_deref())
             .flatten()
-    }
-    #[cfg(not(feature = "desktop_rebuild"))]
-    fn stated_reason(&self) -> Option<&str> {
-        None
     }
     pub fn snapshot(&self) -> JobSnapshot {
         let (status, message) = match self.state {
@@ -897,26 +840,18 @@ impl JobRecord {
             PersistentState::Cancelled => ("cancelled", "Cancelled before effects"),
         };
         JobSnapshot {
-            #[cfg(feature = "desktop_rebuild")]
             version: self.state_version,
             job_id: self.job_id.clone(),
             kind: self.kind,
             status,
             message,
-            #[cfg(feature = "desktop_rebuild")]
             progress: if self.state == PersistentState::Queued {
                 Some(0)
             } else {
                 self.progress
             },
-            #[cfg(not(feature = "desktop_rebuild"))]
-            progress: self.progress,
-            #[cfg(not(feature = "desktop_rebuild"))]
-            result: self.result.clone(),
-            #[cfg(feature = "desktop_rebuild")]
             result: self.public_result.clone(),
             error: (status == "error").then(|| self.stated_reason().unwrap_or(message).to_owned()),
-            #[cfg(feature = "desktop_rebuild")]
             created_at: timestamp(self.created_at),
             finished_at: self.finished_at.map(timestamp),
             updated_at: timestamp(self.updated_at),
@@ -985,14 +920,12 @@ pub struct JobListQuery {
 }
 /// Node's job list filters. `NoMatch` is a filter value Node accepts but no job
 /// can satisfy, such as an unknown status or a non-numeric profile.
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Clone, Debug, Default)]
 pub struct LegacyListFilter {
     pub status: LegacyStatusFilter,
     pub since_millis: Option<i64>,
     pub profile: LegacyProfileFilter,
 }
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Clone, Debug, Default)]
 pub enum LegacyStatusFilter {
     #[default]
@@ -1000,7 +933,6 @@ pub enum LegacyStatusFilter {
     Exact(String),
     NoMatch,
 }
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Clone, Debug, Default)]
 pub enum LegacyProfileFilter {
     #[default]

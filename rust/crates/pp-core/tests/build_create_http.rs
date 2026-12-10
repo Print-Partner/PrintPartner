@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! `POST /api/v2/plans` (`createBuild`, GRE-1876) through the composed
 //! `product_router` on a disposable installation opened as the Rust-only
 //! runtime opens it: create, the name refusals, the list, a restart, the

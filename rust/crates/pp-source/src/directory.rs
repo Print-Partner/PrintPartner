@@ -169,10 +169,8 @@ fn regular(file: File) -> Result<File> {
     Ok(file)
 }
 
-#[cfg(feature = "desktop_rebuild")]
 use pp_os::Identity;
 
-#[cfg(feature = "desktop_rebuild")]
 impl Directory {
     pub(crate) fn create_child_exclusive(&self, name: &str) -> Result<Self> {
         self.0.create_dir(name)?;

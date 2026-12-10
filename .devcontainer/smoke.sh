@@ -25,7 +25,6 @@ PY
 
 # No assets, generated manifest, native window, printer, or real data required.
 cargo test --manifest-path rust/Cargo.toml --locked -p pp-domain --lib
-cargo test --manifest-path rust/Cargo.toml --locked -p pp-domain --lib --features desktop_rebuild
 npm --prefix web exec -w @print-partner/ui -- vitest run test/boundary.test.ts
 (cd slicer-sidecar && "${PP_SIDECAR_PYTHON:-/opt/sidecar-venv/bin/python}" -B -m unittest test_sidecar.py test_shutdown.py)
 
@@ -42,5 +41,4 @@ if [[ ${1:-} == --runtime ]]; then
   cargo_tests -p pp-server --bin pp-server
   cargo_tests -p pp-server --test cli
   cargo_tests -p pp-desktop --lib browser::tests
-  cargo_tests -p pp-desktop --lib browser::tests --features desktop_rebuild
 fi

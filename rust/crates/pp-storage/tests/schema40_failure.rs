@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use pp_storage::{Limits, WriterOwner};
 use rusqlite::{Connection, OpenFlags, types::Value};
 use std::{

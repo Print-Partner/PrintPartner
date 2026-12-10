@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1169: manual-complete of a print on a hand-tracked printer through the
 //! mounted Rust route, on a disposable copy of a real SQLite fixture.
 //! GRE-1210: single-link `POST /printer-checkoff/verify` and `/dismiss` on `/`,

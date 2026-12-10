@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Supplied-import phases over the upload journal. Node writes supplied files in
 //! one call and has no journal, attempts or Source observations, so these cases
 //! port the reference `source_import_operation.rs` storage assertions.

@@ -387,7 +387,6 @@ pub struct KitCatalogClient {
 }
 
 impl WriterOwner {
-    #[cfg(feature = "desktop_rebuild")]
     pub fn kit_catalog(&self, policy: AuthPolicy) -> anyhow::Result<KitCatalogClient> {
         crate::auth::validate_policy(policy)?;
         Ok(KitCatalogClient {

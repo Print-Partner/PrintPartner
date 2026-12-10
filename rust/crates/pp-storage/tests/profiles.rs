@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use pp_storage::profiles::{
     FilamentImportInput, ImportProvenance, ImportShapeError, JsInteger, JsText, PrinterImportInput,
     ProcessImportInput, ProfileImport, ProfileKind, RawFilamentSource, SlicerKind,

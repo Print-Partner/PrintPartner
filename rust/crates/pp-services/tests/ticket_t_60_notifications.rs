@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use hmac::{Hmac, Mac};
 use pp_services::notifications::{
     AutomationPurpose, DeliveryOutcome, DiscordSourceEvent, NetworkPolicy, NotificationEvent,

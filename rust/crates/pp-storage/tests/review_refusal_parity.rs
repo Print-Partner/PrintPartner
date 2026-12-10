@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use pp_storage::{Limits, WriterOwner};
 use rusqlite::{Connection, types::ValueRef};
 use serde_json::{Value, json};

@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Engine arms for supplied Source imports, ported from the reference engine.
 //! Node's runner has no supplied-import kind (see `jobs_engine_parity.rs`), so
 //! these cases test the reference behavior: targeted claims, the owned-phase

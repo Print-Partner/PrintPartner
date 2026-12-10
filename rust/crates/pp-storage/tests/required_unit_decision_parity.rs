@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Replays `fixtures/parity/required-unit-decisions/node.json` through the
 //! public working-draft and reconciliation clients and compares every result
 //! and every recorded row with Node's after the same normalization.

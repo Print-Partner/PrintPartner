@@ -4,7 +4,6 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::BTreeMap;
 
-#[cfg(feature = "desktop_rebuild")]
 pub mod pack;
 pub mod three_mf;
 

@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1525 through the mounted route, on Node's accepted-plate fixture: the
 //! STL pack holds one byte-identical entry per Required unit in scope, refuses
 //! the whole pack when a Source file is missing or altered, refuses without a

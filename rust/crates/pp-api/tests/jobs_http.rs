@@ -1,7 +1,6 @@
 use pp_storage::{Limits, WriterOwner};
 use reqwest::{Client, Method};
 
-#[cfg(feature = "desktop_rebuild")]
 use reqwest::Response;
 use serde_json::Value;
 use std::{
@@ -115,7 +114,6 @@ impl Server {
     }
 
     /// Sends a request whose body is not parsed: `POST` refusals carry no JSON.
-    #[cfg(feature = "desktop_rebuild")]
     async fn send_raw(&self, method: Method, path: &str, headers: &[(&str, &str)]) -> Response {
         let mut request = self
             .client
@@ -144,116 +142,6 @@ fn shutdown(owner: Arc<Mutex<WriterOwner>>, directory: Scratch) {
     drop(directory);
 }
 
-/// Without `desktop_rebuild`, jobs HTTP is not linked into pp-api.
-#[cfg(not(feature = "desktop_rebuild"))]
-async fn feature_off_404() {
-    let (directory, owner) = open();
-    let snapshot = files(&directory);
-    let before = job_rows(&directory);
-    let mut server = Server::spawn(bind().await, axum::Router::new()).await;
-    for path in [
-        "/api/v1/jobs",
-        "/api/v1/jobs/missing",
-        "/jobs/missing",
-        "/ws/jobs/missing",
-    ] {
-        let (status, body) = server.send(Method::GET, path, &[]).await;
-        assert_eq!(status, 404, "{path}");
-        assert!(body.get("jobs").is_none() && body.get("job_id").is_none());
-    }
-    server.stop().await;
-    assert_eq!(
-        (files(&directory), job_rows(&directory)),
-        (snapshot, before)
-    );
-    shutdown(owner, directory);
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn jobs_list_matches_node_filters() {
-    feature_off_404().await;
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn jobs_list_flag_off_and_wrong_tenant_are_refused() {
-    feature_off_404().await;
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn job_detail_aliases_match() {
-    feature_off_404().await;
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn job_detail_head_has_no_body_and_keeps_status() {
-    feature_off_404().await;
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn job_detail_mutations_unregistered() {
-    feature_off_404().await;
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn job_response_refusal_releases_permit() {
-    feature_off_404().await;
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn retained_job_response_preserves_public_json() {
-    feature_off_404().await;
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn job_ws_rejects_invalid_origin_or_principal() {
-    feature_off_404().await;
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn job_ws_head_does_not_subscribe() {
-    feature_off_404().await;
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn job_ws_delivers_initial_and_terminal_snapshot() {
-    feature_off_404().await;
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn job_ws_revocation_closes_without_further_data() {
-    feature_off_404().await;
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn job_ws_reconnect_returns_authoritative_snapshot() {
-    feature_off_404().await;
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn job_ws_subscribe_during_commits_loses_and_repeats_nothing() {
-    feature_off_404().await;
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn jobs_router_shutdown_closes_subscriptions() {
-    feature_off_404().await;
-}
-
-#[cfg(feature = "desktop_rebuild")]
 fn policy() -> pp_storage::auth::AuthPolicy {
     use pp_storage::auth::*;
     AuthPolicy {
@@ -263,7 +151,6 @@ fn policy() -> pp_storage::auth::AuthPolicy {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn register_account(server: &Server, email: &str) -> (String, String) {
     let registered = server
         .client
@@ -286,12 +173,10 @@ async fn register_account(server: &Server, email: &str) -> (String, String) {
     (cookie, tenant)
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn register(server: &Server, email: &str) -> String {
     register_account(server, email).await.0
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn create_api_key(server: &Server, cookie: &str) -> String {
     let created = server
         .client
@@ -307,7 +192,6 @@ async fn create_api_key(server: &Server, cookie: &str) -> String {
     body["key"].as_str().unwrap().to_owned()
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn kinds(body: &Value) -> Vec<(String, String)> {
     body["jobs"]
         .as_array()
@@ -322,7 +206,6 @@ fn kinds(body: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn jobs_list_matches_node_filters() {
     use pp_api::{
@@ -487,7 +370,6 @@ async fn jobs_list_matches_node_filters() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn jobs_list_flag_off_and_wrong_tenant_are_refused() {
     use pp_api::{
@@ -615,7 +497,6 @@ async fn jobs_list_flag_off_and_wrong_tenant_are_refused() {
 
 /// The configured API-key tenant selects the tenant. A key minted for another
 /// tenant is refused before any job row or file can change.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn jobs_list_refuses_wrong_tenant_api_key() {
     use pp_api::{
@@ -739,7 +620,6 @@ async fn jobs_list_refuses_wrong_tenant_api_key() {
 
 /// Foreign transport identity is refused by the shared `loopback::admit` before
 /// the jobs handler runs, so no job row or file changes.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn jobs_list_refuses_foreign_host_and_origin() {
     use pp_api::{
@@ -855,7 +735,6 @@ async fn jobs_list_refuses_foreign_host_and_origin() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn enqueue_and_finish_public(
     owner: &Arc<Mutex<WriterOwner>>,
     chosen: pp_storage::auth::AuthPolicy,
@@ -929,7 +808,6 @@ async fn enqueue_and_finish_public(
 
 /// `/jobs/{id}` and `/api/v1/jobs/{id}` return the same public snapshot; refusals
 /// leave rows and files unchanged.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn job_detail_aliases_match() {
     use pp_api::{
@@ -1027,7 +905,6 @@ async fn job_detail_aliases_match() {
 /// cookie does: same status and body at both aliases, while a key minted for
 /// another tenant stays refused. Rows are unchanged; only WAL bytes may grow,
 /// because every admitted command opens a `BEGIN IMMEDIATE` transaction.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn job_detail_api_key_matches_cookie() {
     use pp_api::{
@@ -1111,7 +988,6 @@ async fn job_detail_api_key_matches_cookie() {
 /// Mutation routes stay unregistered: `POST` answers 405 on both aliases with
 /// an empty body. A `/ws/jobs/{id}` handshake with no session answers 401
 /// before any subscription. No row is created or changed.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn job_detail_mutations_unregistered() {
     use pp_api::{
@@ -1197,7 +1073,6 @@ async fn job_detail_mutations_unregistered() {
 }
 
 /// HEAD shares status and auth with GET and returns an empty body.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn job_detail_head_has_no_body_and_keeps_status() {
     use pp_api::{
@@ -1297,7 +1172,6 @@ async fn job_detail_head_has_no_body_and_keeps_status() {
 
 /// Two refused reads must not stick the two serializer permits. The next read
 /// of the real job is 200, and rows stay unchanged.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn job_response_refusal_releases_permit() {
     use pp_api::{
@@ -1373,7 +1247,6 @@ async fn job_response_refusal_releases_permit() {
 
 /// Read-one JSON is the public snapshot: the completed result is present and
 /// `updated_at` is absent. The list keeps `updated_at` and the same result.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn retained_job_response_preserves_public_json() {
     use pp_api::{
@@ -1481,7 +1354,6 @@ async fn retained_job_response_preserves_public_json() {
 /// are refused before `subscribe`. Another tenant's `GET` upgrades and closes
 /// `1008` `Job not found`. `HEAD` for that caller stays `404`. Rows and files
 /// stay put.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn job_ws_rejects_invalid_origin_or_principal() {
     use pp_api::{
@@ -1584,7 +1456,6 @@ async fn job_ws_rejects_invalid_origin_or_principal() {
 
 /// `HEAD` still answers when all 128 stream slots are held, so it did not
 /// subscribe. Dropping one slot lets a real `subscribe` through.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn job_ws_head_does_not_subscribe() {
     use pp_api::{
@@ -1683,7 +1554,6 @@ async fn job_ws_head_does_not_subscribe() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn ws_exchange(
     server: &Server,
     method: &Method,
@@ -1712,7 +1582,6 @@ async fn ws_exchange(
 }
 
 /// reqwest drops the body of a HEAD response, so only GET carries `detail`.
-#[cfg(feature = "desktop_rebuild")]
 fn assert_refusal(
     method: &Method,
     status: u16,
@@ -1734,7 +1603,6 @@ fn assert_refusal(
 
 /// The first frame is the queued job. Claim may send one later snapshot before
 /// the terminal `done` frame. That frame is followed by a normal close.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn job_ws_delivers_initial_and_terminal_snapshot() {
     use pp_api::{
@@ -1799,7 +1667,6 @@ async fn job_ws_delivers_initial_and_terminal_snapshot() {
 
 /// Logout revokes the live stream. The socket closes `1008` and sends no
 /// snapshot after the one already delivered.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn job_ws_revocation_closes_without_further_data() {
     use pp_api::{
@@ -1855,7 +1722,6 @@ async fn job_ws_revocation_closes_without_further_data() {
 /// the socket with 1011. The current_thread runtime keeps the pump from
 /// running during those publishes. The next upgrade returns the current
 /// public snapshot.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test(flavor = "current_thread")]
 async fn job_ws_reconnect_returns_authoritative_snapshot() {
     use pp_api::{
@@ -1923,7 +1789,6 @@ async fn job_ws_reconnect_returns_authoritative_snapshot() {
 /// A gap would be a lost event, a repeated frame a duplicate, and an earlier
 /// start a stale snapshot. A socket opened after the finish replays only the
 /// final snapshot, then closes 1000.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn job_ws_subscribe_during_commits_loses_and_repeats_nothing() {
     use pp_api::{
@@ -2052,7 +1917,6 @@ async fn job_ws_subscribe_during_commits_loses_and_repeats_nothing() {
 }
 
 /// Owner shutdown closes every live job socket and a later upgrade is refused.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test(flavor = "current_thread")]
 async fn jobs_router_shutdown_closes_subscriptions() {
     use pp_api::{
@@ -2117,7 +1981,6 @@ async fn jobs_router_shutdown_closes_subscriptions() {
     drop(directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn enqueue_queued(
     owner: &Arc<Mutex<WriterOwner>>,
     chosen: pp_storage::auth::AuthPolicy,
@@ -2153,7 +2016,6 @@ async fn enqueue_queued(
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn finish_queued(
     owner: &Arc<Mutex<WriterOwner>>,
     chosen: pp_storage::auth::AuthPolicy,
@@ -2196,7 +2058,6 @@ fn finish_queued(
 
 /// Claim and progress 1 through 15 fill the 16-slot mailbox. Progress 16
 /// closes it as lagged. The stored progress is 16.
-#[cfg(feature = "desktop_rebuild")]
 fn publish_until_lag(
     owner: &Arc<Mutex<WriterOwner>>,
     chosen: pp_storage::auth::AuthPolicy,
@@ -2229,7 +2090,6 @@ fn publish_until_lag(
 /// Claims the job, commits progress 1 through `steps`, then finishes it.
 /// After each commit it sends the number of commits so far, then waits
 /// `pause`.
-#[cfg(feature = "desktop_rebuild")]
 fn progress_then_finish(
     owner: &Arc<Mutex<WriterOwner>>,
     chosen: pp_storage::auth::AuthPolicy,
@@ -2284,7 +2144,6 @@ fn progress_then_finish(
 }
 
 /// Reads text frames until the close frame. Each read waits at most 30 s.
-#[cfg(feature = "desktop_rebuild")]
 async fn frames_until_close(
     stream: &mut tokio::net::TcpStream,
 ) -> (Vec<serde_json::Value>, (u16, String)) {
@@ -2306,13 +2165,11 @@ async fn frames_until_close(
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn close_owner(owner: Arc<Mutex<WriterOwner>>) {
     let owner = Arc::try_unwrap(owner).unwrap_or_else(|_| panic!("router still holds storage"));
     owner.into_inner().unwrap().shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn logout(owner: &Arc<Mutex<WriterOwner>>, chosen: pp_storage::auth::AuthPolicy, token: &str) {
     use pp_storage::auth::{Request, Secret};
     use std::{sync::atomic::AtomicBool, time::Duration};
@@ -2335,7 +2192,6 @@ fn logout(owner: &Arc<Mutex<WriterOwner>>, chosen: pp_storage::auth::AuthPolicy,
         .unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn open_socket(server: &Server, path: &str, cookie: Option<&str>) -> tokio::net::TcpStream {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -2363,7 +2219,6 @@ async fn open_socket(server: &Server, path: &str, cookie: Option<&str>) -> tokio
     stream
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn read_frame(stream: &mut tokio::net::TcpStream) -> (u8, Vec<u8>) {
     use tokio::io::AsyncReadExt;
 
@@ -2386,14 +2241,12 @@ async fn read_frame(stream: &mut tokio::net::TcpStream) -> (u8, Vec<u8>) {
     (opcode, payload)
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn expect_text(stream: &mut tokio::net::TcpStream) -> serde_json::Value {
     let (opcode, payload) = read_frame(stream).await;
     assert_eq!(opcode, 1, "text frame");
     serde_json::from_slice(&payload).unwrap()
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn expect_close(stream: &mut tokio::net::TcpStream) -> (u16, String) {
     let (opcode, payload) = read_frame(stream).await;
     assert_eq!(opcode, 8, "close frame");
@@ -2402,7 +2255,6 @@ async fn expect_close(stream: &mut tokio::net::TcpStream) -> (u16, String) {
     (code, reason)
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn expire_sessions(directory: &Path) {
     let db = rusqlite::Connection::open(directory.join("print-partner.db")).unwrap();
     db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();

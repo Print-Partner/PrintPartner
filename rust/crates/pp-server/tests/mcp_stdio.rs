@@ -4,10 +4,10 @@
 
 #[path = "../../pp-storage/tests/common/process.rs"]
 mod child_process;
-#[cfg(all(unix, feature = "desktop_rebuild"))]
+#[cfg(unix)]
 #[path = "../../pp-core/tests/support/release.rs"]
 mod release;
-#[cfg(all(unix, feature = "desktop_rebuild"))]
+#[cfg(unix)]
 #[path = "support/rust_only.rs"]
 mod rust_only;
 #[path = "../../pp-storage/tests/common/scratch.rs"]
@@ -664,7 +664,7 @@ fn mcp_stdio_never_forwards_the_key_from_a_failed_call() {
     assert_eq!(leaked, Vec::<&str>::new(), "these forwarded the key");
 }
 
-#[cfg(all(unix, feature = "desktop_rebuild"))]
+#[cfg(unix)]
 mod with_a_core {
     use super::*;
     use std::{io::Read, net::TcpStream};

@@ -21,7 +21,6 @@ use std::{
 };
 
 mod cover;
-#[cfg(feature = "desktop_rebuild")]
 pub(super) mod upload;
 pub use cover::{CoverFetcher, CoverFuture};
 

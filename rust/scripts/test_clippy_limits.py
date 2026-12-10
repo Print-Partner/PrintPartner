@@ -20,7 +20,7 @@ SPEC.loader.exec_module(limits)
 
 
 def baseline():
-    return {mode: {lint: 0 for lint in limits.LINTS} for mode in limits.MODES}
+    return {lint: 0 for lint in limits.LINTS}
 
 
 def diagnostic(lint=limits.LINTS[0], package="workspace", start=1):
@@ -56,27 +56,31 @@ def main_baseline_at(root):
         return limits.main_baseline()
 
 
-def scan_at(root, mode, members):
+def scan_at(root, members):
     with patch.object(limits, "ROOT", root):
-        return limits.scan(mode, members)
+        return limits.scan(members)
 
 
 class ClippyLimitsTests(unittest.TestCase):
-    def test_parser_requires_every_mode_and_lint_and_integer_counts(self):
+    def test_parser_requires_every_lint_and_integer_counts(self):
         self.assertEqual(limits.parse_baseline(json.dumps(baseline())), baseline())
         for invalid in (
             {},
             [],
-            {"off": {}},
-            {**baseline(), "extra": {}},
-            {**baseline(), "on": {}},
-            *(
-                {**baseline(), "on": {**baseline()["on"], limits.LINTS[0]: n}}
-                for n in (-1, True, 1.5, "1")
-            ),
+            {"off": baseline(), "on": baseline()},
+            {**baseline(), "extra": 0},
+            *({**baseline(), limits.LINTS[0]: n} for n in (-1, True, 1.5, "1")),
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 limits.parse_baseline(json.dumps(invalid))
+
+    def test_main_baseline_reads_the_retired_on_counts(self):
+        on = {**baseline(), limits.LINTS[0]: 4}
+        retired = {"off": baseline(), "on": on}
+        self.assertEqual(limits.parse_main_baseline(json.dumps(retired)), on)
+        self.assertEqual(limits.parse_main_baseline(json.dumps(on)), on)
+        with self.assertRaises(ValueError):
+            limits.parse_main_baseline(json.dumps({"on": on}))
 
     def test_deduplicates_lib_and_test_diagnostics_but_keeps_distinct_spans(self):
         hit = diagnostic()
@@ -93,7 +97,7 @@ class ClippyLimitsTests(unittest.TestCase):
             FINISHED,
         ]
         counts, hits = limits.read_diagnostics(map(json.dumps, records), {"workspace"})
-        self.assertEqual(counts, baseline()["off"])
+        self.assertEqual(counts, baseline())
         self.assertEqual(hits, {})
 
     def test_empty_truncated_failed_and_malformed_output_never_passes(self):
@@ -119,33 +123,32 @@ class ClippyLimitsTests(unittest.TestCase):
         for kind in ("regression", "stale", "raise"):
             actual, allowed, previous = baseline(), baseline(), baseline()
             if kind == "regression":
-                actual["on"][limits.LINTS[0]] = 1
+                actual[limits.LINTS[0]] = 1
             elif kind == "stale":
-                allowed["off"][limits.LINTS[1]] = 1
+                allowed[limits.LINTS[1]] = 1
             else:
-                actual["off"][limits.LINTS[0]] = allowed["off"][limits.LINTS[0]] = 1
+                actual[limits.LINTS[0]] = allowed[limits.LINTS[0]] = 1
             with self.subTest(kind=kind), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(limits.compare(actual, allowed, previous), 1)
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(limits.compare(baseline(), baseline(), baseline()), 0)
 
-    def test_commands_cover_workspace_targets_and_both_feature_modes(self):
-        for mode in limits.MODES:
-            command = limits.clippy_command(mode)
-            for flag in (
-                "--locked",
-                "--workspace",
-                "--all-targets",
-                "--keep-going",
-                "--message-format=json",
-            ):
-                self.assertIn(flag, command)
-            self.assertEqual("--features" in command, mode == "on")
-            self.assertEqual("--no-default-features" in command, mode == "off")
-            self.assertEqual(
-                command[command.index("--") + 1 :],
-                [arg for lint in limits.LINTS for arg in ("-W", lint)],
-            )
+    def test_command_covers_workspace_targets_with_default_features(self):
+        command = limits.clippy_command()
+        for flag in (
+            "--locked",
+            "--workspace",
+            "--all-targets",
+            "--keep-going",
+            "--message-format=json",
+        ):
+            self.assertIn(flag, command)
+        self.assertNotIn("--features", command)
+        self.assertNotIn("--no-default-features", command)
+        self.assertEqual(
+            command[command.index("--") + 1 :],
+            [arg for lint in limits.LINTS for arg in ("-W", lint)],
+        )
 
     def test_git_requires_a_commit_base_ref(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -174,13 +177,12 @@ class ClippyLimitsTests(unittest.TestCase):
             self.assertEqual(limits.main_baseline(), baseline())
 
     @unittest.skipUnless(shutil.which("cargo"), "cargo is required for the compile control")
-    def test_real_clippy_finds_a_long_function_in_both_modes_and_replays_cached_hits(self):
+    def test_real_clippy_finds_a_long_function_and_replays_cached_hits(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "src").mkdir()
             (root / "Cargo.toml").write_text(
                 '[package]\nname="clippy-control"\nversion="0.1.0"\nedition="2024"\n'
-                "[features]\ndesktop_rebuild=[]\n"
             )
             shutil.copyfile(SCRIPT.parents[2] / "rust-toolchain.toml", root / "rust-toolchain.toml")
             (root / "src/lib.rs").write_text(
@@ -199,13 +201,11 @@ class ClippyLimitsTests(unittest.TestCase):
                     check=True,
                 )
                 members = set(json.loads(metadata.stdout)["workspace_members"])
-                results = {}
                 with contextlib.redirect_stdout(io.StringIO()):
-                    for mode in limits.MODES:
-                        results[mode], _ = scan_at(root, mode, members)
-                        replay, _ = scan_at(root, mode, members)
-                        self.assertEqual(replay, results[mode])
-                        self.assertEqual(results[mode]["clippy::too_many_lines"], 1)
+                    results, _ = scan_at(root, members)
+                    replay, _ = scan_at(root, members)
+                    self.assertEqual(replay, results)
+                    self.assertEqual(results["clippy::too_many_lines"], 1)
                     self.assertEqual(limits.compare(results, baseline(), None), 1)
 
     def test_main_passes_and_update_refuses_to_write_an_increase(self):
@@ -219,11 +219,11 @@ class ClippyLimitsTests(unittest.TestCase):
                 patch.object(limits.sys, "platform", "linux"),
                 patch.object(limits, "main_baseline", return_value=baseline()),
                 patch.object(limits.subprocess, "run", return_value=metadata),
-                patch.object(limits, "scan", return_value=(baseline()["off"], {})),
+                patch.object(limits, "scan", return_value=(baseline(), {})),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 self.assertEqual(run_main(), 0)
-                higher = {**baseline()["off"], limits.LINTS[0]: 1}
+                higher = {**baseline(), limits.LINTS[0]: 1}
                 before = target.read_bytes()
                 with patch.object(limits, "scan", return_value=(higher, {})):
                     self.assertEqual(run_main("--update"), 1)

@@ -1541,17 +1541,12 @@ fn advance(
 /// result unset. Callers that pass `None` (phase tests, failure cleanup)
 /// also leave it unset.
 fn record_import_warnings(job: &mut jobs::JobRecord, warnings: Option<Vec<String>>) {
-    #[cfg(feature = "desktop_rebuild")]
     if job.state == jobs::PersistentState::Succeeded
         && let Some(warnings) = warnings
     {
         job.public_result = Some(jobs::CompletedResult::SourceImport(
             jobs::SourceImportResult { warnings },
         ));
-    }
-    #[cfg(not(feature = "desktop_rebuild"))]
-    {
-        let _ = (job, warnings);
     }
 }
 
@@ -2277,7 +2272,6 @@ const GITHUB_PRODUCER: &str = "github-source-sync-v1";
 /// is already on disk. The sync reservation stays held; the caller settles it.
 /// The import row uses a synthetic job id so it does not collide with the Sync
 /// job, and its quota is settled so the Source is not left busy.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn activate_github(
     tx: &Transaction<'_>,
     catalog_state: &catalog::State,

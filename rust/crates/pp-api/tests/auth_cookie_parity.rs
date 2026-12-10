@@ -230,10 +230,7 @@ fn backend(owner: &WriterOwner) -> AuthBackend {
         first_user: FirstUserTenant::NewUser,
         session_tenant: SessionTenantPolicy::SingleAccountDefault,
     };
-    #[cfg(feature = "desktop_rebuild")]
     let client = owner.rebuild_auth_with_policy(policy, Default::default());
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let client = owner.auth_with_policy(policy);
     client.unwrap().into()
 }
 

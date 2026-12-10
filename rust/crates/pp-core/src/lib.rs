@@ -1,6 +1,4 @@
-#[cfg(feature = "desktop_rebuild")]
 mod diagnostics;
-#[cfg(feature = "desktop_rebuild")]
 pub mod production;
 
 use anyhow::{Context, Result};
@@ -14,7 +12,6 @@ mod backup;
 mod desktop_settings;
 mod drain;
 mod logs;
-#[cfg(feature = "desktop_rebuild")]
 mod network;
 mod origin;
 pub mod perf_launch;
@@ -23,7 +20,6 @@ mod preferences;
 mod rebuild;
 pub mod redact;
 pub mod rust_release;
-#[cfg(feature = "desktop_rebuild")]
 mod rust_startup;
 mod sharing;
 mod state_file;
@@ -34,56 +30,37 @@ pub use origin::OriginChange;
 pub use preferences::{BrowserPreference, BrowserPreferences, PrinterPollInterval, Theme};
 pub use sharing::{PlainHttpApproved, ShareFailure, ShareOnNetwork, Shared};
 
-#[cfg(feature = "desktop_rebuild")]
 pub mod layout;
 
-#[cfg(feature = "desktop_rebuild")]
 mod checkoff_reconcile;
-#[cfg(feature = "desktop_rebuild")]
 pub mod first_run;
-#[cfg(feature = "desktop_rebuild")]
 pub mod github;
-#[cfg(feature = "desktop_rebuild")]
 mod measured_grams;
-#[cfg(feature = "desktop_rebuild")]
 mod printer_host;
-#[cfg(feature = "desktop_rebuild")]
 pub mod printer_status;
 
-#[cfg(feature = "desktop_rebuild")]
 pub mod profile_interpreter;
 
-#[cfg(feature = "desktop_rebuild")]
 mod profile_sync;
 
-#[cfg(feature = "desktop_rebuild")]
 pub mod review_observations;
 
-#[cfg(feature = "desktop_rebuild")]
 pub mod rebuild_api;
 
-#[cfg(feature = "desktop_rebuild")]
 pub mod deduction_worker;
 
-#[cfg(feature = "desktop_rebuild")]
 pub mod send_worker;
 
-#[cfg(feature = "desktop_rebuild")]
 mod sync_worker;
 
-#[cfg(feature = "desktop_rebuild")]
 pub mod notifications;
 
-#[cfg(feature = "desktop_rebuild")]
 pub mod source_acquisition;
 
-#[cfg(feature = "desktop_rebuild")]
 pub mod source_uploads;
 
-#[cfg(feature = "desktop_rebuild")]
 pub mod spoolman;
 
-#[cfg(feature = "desktop_rebuild")]
 pub mod uploads;
 
 #[cfg(test)]
@@ -131,7 +108,6 @@ pub use logs::{CoreLog, log_folder, recent_diagnostics, recent_logs};
 pub use pp_gateway::LaunchTarget as DesktopLaunchTarget;
 pub use pp_gateway::RustStatus;
 /// The one-time import of a Node installation: its dry run and inventory.
-#[cfg(feature = "desktop_rebuild")]
 pub use pp_storage::import as node_import;
 /// The terminal refusal for a stored schema this runtime does not open, and
 /// the schema range each runtime opens.
@@ -267,7 +243,6 @@ pub struct CoreRuntime {
     shutdown_requested: pp_gateway::ShutdownRequested,
     lan: pp_gateway::LanListenerControl,
 }
-#[cfg(feature = "desktop_rebuild")]
 struct Resources {
     origin_change: Option<OriginChange>,
     gateway: pp_gateway::Gateway,
@@ -367,7 +342,6 @@ impl ShutdownReceipt {
 /// Only [`Selection::Server`], the headless `pp-server`, checks for server
 /// updates and keeps serving after sign-out. The desktop launcher does
 /// neither.
-#[cfg(feature = "desktop_rebuild")]
 async fn start_rust_resources(
     input: DesktopLaunch,
     desktop_rebuild: DesktopRebuild,
@@ -540,7 +514,6 @@ async fn start_rust_resources(
 /// are discarded, retained captures settle, and imports a stopped process
 /// left resume. A capture that still needs repair keeps uploads closed
 /// (503) but does not stop the server.
-#[cfg(feature = "desktop_rebuild")]
 async fn start_imports(
     writer: &Arc<std::sync::Mutex<pp_storage::WriterOwner>>,
     origin: &str,
@@ -602,12 +575,6 @@ impl CoreRuntime {
             desktop_rebuild.enabled(),
             "Node compatibility runtime has been retired; build with `desktop_rebuild`"
         );
-        #[cfg(not(feature = "desktop_rebuild"))]
-        {
-            let _ = (input, selection.listen(), selection.server_updates());
-            unreachable!("DesktopRebuild::enabled requires the desktop_rebuild feature")
-        }
-        #[cfg(feature = "desktop_rebuild")]
         {
             fn with_lease<R>(
                 writer: &Arc<std::sync::Mutex<pp_storage::WriterOwner>>,
@@ -804,7 +771,6 @@ impl CoreRuntime {
 
 /// No child to reap, so `compat_reaped` holds trivially. Storage is released
 /// by shutting the writer down once the gateway has dropped its routes.
-#[cfg(feature = "desktop_rebuild")]
 async fn stop_rust(resources: Resources) -> ShutdownReceipt {
     let Resources {
         gateway,

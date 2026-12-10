@@ -58,7 +58,6 @@ pub fn confirm(
     });
 }
 
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) const HOST: pp_core::layout::Platform = pp_core::layout::Platform::Windows;
 
 /// The command that opens a URL or folder given as its last argument.

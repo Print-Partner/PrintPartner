@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1259: History lists manual Checkoff bursts beside printer bursts, each
 //! with the undo state its own undo would answer now, and
 //! `POST /plans/{id}/history/{entry_id}/undo` runs that undo. Runs on a copy of

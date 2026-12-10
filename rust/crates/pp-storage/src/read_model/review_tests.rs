@@ -1,4 +1,4 @@
-#![cfg(all(test, feature = "desktop_rebuild"))]
+#![cfg(test)]
 
 use super::*;
 use crate::manifest_text::JsText;

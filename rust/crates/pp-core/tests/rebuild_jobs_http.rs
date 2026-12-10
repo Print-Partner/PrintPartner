@@ -1,19 +1,8 @@
 //! Disposable loopback proof for rebuild job route composition (GRE-821).
 
-#[cfg(not(feature = "desktop_rebuild"))]
-mod without_feature {
-    #[tokio::test]
-    async fn runtime_jobs_ws_requires_current_listener() {}
-
-    #[tokio::test]
-    async fn runtime_shutdown_closes_job_subscriptions() {}
-}
-
-#[cfg(feature = "desktop_rebuild")]
 #[path = "support/jobs.rs"]
 mod support_jobs;
 
-#[cfg(feature = "desktop_rebuild")]
 mod with_feature {
     use pp_core::DesktopRebuild;
     use pp_core::rebuild_api::{job_router, router};

@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use pp_services::notifications::digest::{
     DEFAULT_MAX_EMBEDS_PER_PAYLOAD, DEFAULT_MAX_ENTRIES_PER_EMBED, DEFAULT_MAX_PAYLOAD_BYTES,
     DEFAULT_WINDOW_SECONDS, DigestConfig, DigestError, DigestEvent, deliver_discord_digest,

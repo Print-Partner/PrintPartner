@@ -7,8 +7,6 @@ license.workspace = true
 publish = false
 
 [features]
-default = ["desktop_rebuild"]
-desktop_rebuild = ["pp-api-types/desktop_rebuild"]
 codegen = ["dep:schemars", "pp-api-types/codegen"]
 
 [dependencies]

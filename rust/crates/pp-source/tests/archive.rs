@@ -483,7 +483,6 @@ fn decomposed_archive_names_reject_without_normalizing_published_paths() {
     assert!(!fixture.candidate().exists());
 }
 
-#[cfg(feature = "desktop_rebuild")]
 mod acquisition_labels {
     use super::*;
     use pp_source::archive::ArchiveLabelPolicy;

@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use pp_storage::working_drafts::observation::{
     PreparationBudget, PreparationLimits, ReadFailure, Resource,
 };

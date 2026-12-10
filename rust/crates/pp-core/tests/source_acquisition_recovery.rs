@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Restart reconciliation of retained captures through SourceAcquisitions.
 use pp_core::{
     source_acquisition::SourceAcquisitions,

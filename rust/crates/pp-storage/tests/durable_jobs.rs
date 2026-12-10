@@ -16,11 +16,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const CURRENT_SCHEMA: u64 = if cfg!(feature = "desktop_rebuild") {
-    57
-} else {
-    35
-};
+const CURRENT_SCHEMA: u64 = 57;
 
 #[path = "common/process.rs"]
 mod child_process;
@@ -70,13 +66,8 @@ fn admission() -> WorkerAdmission {
 }
 /// A worker for session-enqueued jobs. With `desktop_rebuild` those jobs keep
 /// their original credential, and claiming one needs the current policy.
-#[cfg(feature = "desktop_rebuild")]
 fn session_worker(owner: &WriterOwner) -> ServerWorkerClient {
     owner.job_worker_with_policy(policy(), admission()).unwrap()
-}
-#[cfg(not(feature = "desktop_rebuild"))]
-fn session_worker(owner: &WriterOwner) -> ServerWorkerClient {
-    owner.job_worker(admission()).unwrap()
 }
 fn call(owner: &WriterOwner, operation: UserOperation) -> Result<Outcome> {
     owner
@@ -614,7 +605,6 @@ fn ticket_t_28_claims_cancel_before_admission_running_and_effect() {
 #[test]
 fn ticket_t_28_claims_kind_resource_capacity_and_source_intent() {
     let (_, owner) = fixture();
-    #[cfg(feature = "desktop_rebuild")]
     assert_eq!(source(&owner.local_source_catalog(), "Fixture source"), 1);
     let mut limits = admission();
     for (_, cap) in &mut limits.kinds {
@@ -1173,11 +1163,10 @@ fn ticket_t_28_recovery_every_existing_kind_has_incomplete_intent_policy() {
     for (payload, kind) in payloads.into_iter().zip(kinds) {
         assert_eq!(payload.kind(), kind);
         // Rebuild Sync effects belong to the batch journal, covered by source_sync tests.
-        if cfg!(feature = "desktop_rebuild") && kind == JobKind::Sync {
+        if kind == JobKind::Sync {
             continue;
         }
         let (path, owner) = fixture();
-        #[cfg(feature = "desktop_rebuild")]
         assert_eq!(source(&owner.local_source_catalog(), "Fixture source"), 1);
         let queued = enqueue(&owner, "kind-coverage", payload);
         let worker = owner.job_worker(admission()).unwrap();
@@ -1498,7 +1487,6 @@ fn schema35_auxiliary_indexes_install_and_reopen() {
 #[test]
 fn ticket_t_28_claims_wire_job_kinds_match_existing_contract() {
     let names = JobKind::ALL.map(JobKind::name);
-    #[cfg(feature = "desktop_rebuild")]
     assert_eq!(names[10..], ["supplied-source-import"]);
     assert_eq!(
         names[..10],
@@ -1613,7 +1601,6 @@ fn ticket_t_28_claims_schema35_migration_rollback_and_backup_restart() {
     let (path, owner) = fixture();
     owner.shutdown().unwrap();
     let fixture = Connection::open(path.join("print-partner.db")).unwrap();
-    #[cfg(feature = "desktop_rebuild")]
     fixture
         .execute_batch("DROP TABLE pairing_attempts; DROP TABLE pairing_codes; DROP TABLE path_hints; DROP TABLE kit_catalogs; DROP TABLE notification_deliveries; DROP TABLE notification_webhooks; DROP TABLE plan_revision_spoolman_colors; DROP TABLE pending_actions; DROP TABLE spoolman_deduction_units; DROP TABLE spoolman_deductions; DROP TABLE build_experiments; DROP TABLE printer_tls_pins; DROP TABLE print_link_grams; DROP TABLE plan_snapshot_headers; DROP TABLE plan_draft_header_receipts; DROP TABLE plan_draft_headers; DROP TABLE build_profile_details; DROP TABLE printer_send_queue; DROP TABLE domain_events; DROP TABLE source_sync_targets; DROP TABLE source_sync_batches; DROP TABLE source_scan_executions; DROP TABLE plan_apply_admissions; DROP TABLE source_preclaim_refusals; DROP TABLE source_revision_observations; DROP TABLE source_revision_artifacts; DROP TABLE source_revision_attempts; DROP TABLE source_import_quota; DROP TABLE source_import_operations; DROP TRIGGER trg_source_revisions_provenance_immutable_update; DROP TRIGGER trg_source_revisions_provenance_immutable_delete")
         .unwrap();

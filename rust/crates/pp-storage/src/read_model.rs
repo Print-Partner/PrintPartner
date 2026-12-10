@@ -1,25 +1,15 @@
-#[cfg(feature = "desktop_rebuild")]
 pub mod build_workflow;
 mod context;
-#[cfg(feature = "desktop_rebuild")]
 mod direct_export;
-#[cfg(feature = "desktop_rebuild")]
 pub use direct_export::DirectExportPlan;
-#[cfg(feature = "desktop_rebuild")]
 pub mod farm;
 pub(crate) mod graph;
-#[cfg(feature = "desktop_rebuild")]
 pub mod history;
-#[cfg(feature = "desktop_rebuild")]
 mod json_body;
-#[cfg(feature = "desktop_rebuild")]
 pub mod metrics;
-#[cfg(feature = "desktop_rebuild")]
 pub mod planning;
 pub use context::{CapturedContext, PlateRef, RevisionRef, UnitHistory};
-#[cfg(feature = "desktop_rebuild")]
 pub use json_body::{AcceptedBatchJsonBody, AcceptedReadJsonBody, AcceptedSnapshotJsonBody};
-#[cfg(feature = "desktop_rebuild")]
 pub mod stock;
 pub mod views;
 pub mod workflow;
@@ -82,19 +72,16 @@ pub struct BuildRead {
 pub struct Batch {
     pub builds: Vec<BuildRead>,
     /// Spoolman stock inputs, read only by [`ReadClient::read_stock`].
-    #[cfg(feature = "desktop_rebuild")]
     #[serde(skip)]
     pub stock: Option<stock::StockInputs>,
     /// The head Plate revision and each placed unit's Plate, read only by
     /// [`ReadClient::read_checkoff_units`]; see [`crate::plates::head_plates`].
-    #[cfg(feature = "desktop_rebuild")]
     #[serde(skip)]
     pub plates: Option<HeadPlates>,
 }
 
 /// A head Plate revision id and, by Required-unit token, the Plate id,
 /// ordinal and Printer name the unit is placed on.
-#[cfg(feature = "desktop_rebuild")]
 pub type HeadPlates = (
     i64,
     std::collections::HashMap<String, (String, u32, String)>,
@@ -120,10 +107,8 @@ enum Target {
     /// transaction as the read. No Part reads no Plan.
     Part(i64),
     /// One Plan plus its Spoolman stock inputs, in the same transaction.
-    #[cfg(feature = "desktop_rebuild")]
     Stock(i64),
     /// One Plan plus the head Plate of each of its placed Required units.
-    #[cfg(feature = "desktop_rebuild")]
     CheckoffUnits(i64),
 }
 
@@ -193,7 +178,6 @@ impl ReadClient {
 
     /// Reads one Accepted Plan and, when the Plan exists, its Spoolman stock
     /// inputs in the same transaction. Reads only; never reserves stock.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn read_stock(
         &self,
         credential: Credential,
@@ -207,7 +191,6 @@ impl ReadClient {
 
     /// Reads one Accepted Plan and, when it is ready, the head Plate each
     /// Required unit is placed on, in the same transaction.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn read_checkoff_units(
         &self,
         credential: Credential,
@@ -220,7 +203,6 @@ impl ReadClient {
     }
 
     /// Opens a verified accepted artifact as a stream or within a byte bound.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn open_artifact(
         &self,
         artifact: &Artifact,
@@ -253,7 +235,6 @@ impl ReadClient {
     /// thread. `None` names no Build: the credential is still checked, and
     /// the answer is [`AcceptedRead::Missing`], as for a Build the caller's
     /// tenant does not have.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn read_plan(
         &self,
         credential: Credential,
@@ -271,7 +252,6 @@ impl ReadClient {
         )
     }
 
-    #[cfg(feature = "desktop_rebuild")]
     fn with_plan<T>(
         &self,
         name: &'static str,
@@ -326,7 +306,6 @@ impl ReadClient {
 }
 
 /// `id` when it can name one Accepted Plan: a positive safe integer.
-#[cfg(feature = "desktop_rebuild")]
 fn plan_id(id: i64) -> Result<i64> {
     ensure!(
         id > 0 && id <= 9_007_199_254_740_991,
@@ -393,7 +372,6 @@ pub(crate) fn submit<T>(
 /// it with the caller's tenant and the Build `build` names, when that tenant
 /// has it. The credential is checked even when `build` is `None`. Shared by the
 /// History and planning reads.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn owned_build<'c>(
     connection: &'c mut Connection,
     cancelled: &AtomicBool,
@@ -441,19 +419,16 @@ fn read_batch(
     repos: &std::path::Path,
 ) -> Result<Batch> {
     let _ = secret_store;
-    #[cfg(feature = "desktop_rebuild")]
     let stock_profile = match target {
         Target::Stock(id) => Some(id),
         _ => None,
     };
-    #[cfg(feature = "desktop_rebuild")]
     let plates_profile = match target {
         Target::CheckoffUnits(id) => Some(id),
         _ => None,
     };
     let profile_ids = match target {
         Target::Profiles(ids) => ids,
-        #[cfg(feature = "desktop_rebuild")]
         Target::Stock(id) | Target::CheckoffUnits(id) => vec![id],
         Target::Part(part) => tx
             .query_row(
@@ -473,7 +448,6 @@ fn read_batch(
             match context::capture(tx, tenant, profile_id, &accepted, &mut budget) {
                 Ok(value) => (value, None),
                 Err(error) => {
-                    #[cfg(feature = "desktop_rebuild")]
                     if matches!(
                         error.downcast_ref::<crate::build_graph::Failure>(),
                         Some(crate::build_graph::Failure::BudgetExhausted { .. })
@@ -490,7 +464,6 @@ fn read_batch(
             context_error,
         });
     }
-    #[cfg(feature = "desktop_rebuild")]
     let stock = match stock_profile {
         Some(id)
             if builds
@@ -506,7 +479,6 @@ fn read_batch(
         }
         _ => None,
     };
-    #[cfg(feature = "desktop_rebuild")]
     let plates = match (plates_profile, builds.first().map(|b| &b.accepted)) {
         (Some(id), Some(AcceptedRead::Ready { snapshot })) => {
             crate::plates::head_plates(tx, tenant, id, snapshot)?
@@ -515,9 +487,7 @@ fn read_batch(
     };
     Ok(Batch {
         builds,
-        #[cfg(feature = "desktop_rebuild")]
         stock,
-        #[cfg(feature = "desktop_rebuild")]
         plates,
     })
 }
@@ -558,7 +528,6 @@ pub(crate) fn accepted_read(
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn reusable_draft_base(
     tx: &rusqlite::Transaction<'_>,
     tenant: &str,
@@ -579,7 +548,6 @@ pub(crate) fn reusable_draft_base(
 
 /// Reads the Accepted Plan and its Build context after a committed Save. The
 /// snapshot must be at least `minimum_version`, the receipt's Plan version.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn capture_published(
     tx: &rusqlite::Transaction<'_>,
     tenant: &str,
@@ -601,10 +569,10 @@ pub(crate) fn capture_published(
     Ok((snapshot, context))
 }
 
-#[cfg(all(test, feature = "desktop_rebuild"))]
+#[cfg(test)]
 #[path = "read_model/preparation_tests.rs"]
 mod preparation_tests;
 
-#[cfg(all(test, feature = "desktop_rebuild"))]
+#[cfg(test)]
 #[path = "read_model/capture_published_tests.rs"]
 mod capture_published_tests;

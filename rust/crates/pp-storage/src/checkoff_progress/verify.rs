@@ -455,7 +455,6 @@ fn notify(
 /// printer tracked by hand (integration `manual:<printer_id>`) becomes
 /// awaiting verification, as a host would report a successful finish. It
 /// checks nothing off; the operator still verifies the result.
-#[cfg(feature = "desktop_rebuild")]
 pub(super) fn manual_complete(tx: &Transaction<'_>, tenant: &str, link_id: &str) -> Outcome {
     let now = links::now();
     let mut all = links::load(tx, tenant, &now)?;

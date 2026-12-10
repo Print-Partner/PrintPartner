@@ -176,7 +176,6 @@ pub struct PathHintsClient {
 }
 
 impl WriterOwner {
-    #[cfg(feature = "desktop_rebuild")]
     pub fn path_hints(&self, policy: AuthPolicy) -> anyhow::Result<PathHintsClient> {
         crate::auth::validate_policy(policy)?;
         Ok(PathHintsClient {

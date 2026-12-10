@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Upload journal admission and its startup checks. The file count, size and path
 //! cases compare with Node's `writeUploadedFiles` (`fixtures/parity/uploads`).
 //! Node has no journal, quota or idempotency, so those cases and the codec

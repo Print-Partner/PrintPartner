@@ -97,7 +97,6 @@ fn stored_naming_null_functional_class_is_refused() {
         fixture.naming(override_value.clone());
         let before = fixture.rows();
         let result = client.execute(Request::GetNaming { id: 1 });
-        #[cfg(feature = "desktop_rebuild")]
         {
             let error = result.unwrap_err();
             assert_eq!(
@@ -113,8 +112,6 @@ fn stored_naming_null_functional_class_is_refused() {
                 cases()[0]["error"].as_str().unwrap()
             );
         }
-        #[cfg(not(feature = "desktop_rebuild"))]
-        assert!(result.is_ok());
         fixture.unchanged(before);
         override_value["folder_rules"][0]
             .as_object_mut()
@@ -138,7 +135,6 @@ fn stored_naming_null_functional_class_is_refused() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 mod preparation {
     use super::*;
     use pp_storage::{

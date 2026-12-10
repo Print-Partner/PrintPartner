@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! `ReadClient::read_plan` (GRE-1447) reads on the read seam and refuses
 //! with typed `WriterFailure`s: a refused credential, a cancelled caller, a
 //! reader pool that stays full (`Busy`), and stopped storage.

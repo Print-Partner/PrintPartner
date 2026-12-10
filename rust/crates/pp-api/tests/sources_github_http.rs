@@ -1,7 +1,6 @@
 //! GRE-429 PR 1: `GET /sources/github-branches` and `GET /sources/github-tags`
 //! over HTTP, with a stand-in [`GithubConnector`]. The stored GitHub token from
 //! `PUT /settings/github-pat` reaches the port; GitHub's failures map to 404 or 502.
-#![cfg(feature = "desktop_rebuild")]
 
 use pp_api::{
     serving::Serving,

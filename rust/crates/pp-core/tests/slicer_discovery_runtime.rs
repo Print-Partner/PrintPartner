@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-456 runtime ownership and restart survival for native slicer discovery
 //! (`GET /api/v2/slicer-instances/discovery`), wired through
 //! `LocalInbox::with_macos_fixture_roots` and `exports_router_with_slicer`

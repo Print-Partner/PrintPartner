@@ -1,6 +1,5 @@
 //! Rust product routes mounted in the gateway on a disposable loopback
 //! listener, with no compatibility child.
-#![cfg(feature = "desktop_rebuild")]
 
 #[path = "support/jobs.rs"]
 mod support_jobs;

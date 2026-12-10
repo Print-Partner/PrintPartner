@@ -437,11 +437,7 @@ fn reopen_preserves_the_pre_upgrade_backup() {
     let (owner, ready) = WriterOwner::open(&path, Limits::default()).unwrap();
     let backup = ready.backup.unwrap();
     owner.shutdown().unwrap();
-    let name = if cfg!(feature = "desktop_rebuild") {
-        format!("pre-schema33-to-{}.db", crate::schema::CURRENT_VERSION)
-    } else {
-        "pre-schema35.db".into()
-    };
+    let name = format!("pre-schema33-to-{}.db", crate::schema::CURRENT_VERSION);
     assert_eq!(backup, path.join("backups").join(name));
     let version = |path: &Path| {
         Connection::open(path)
@@ -2629,8 +2625,7 @@ fn build_historical_database(
 }
 
 fn upload_columns() -> Vec<(&'static str, &'static str, &'static str)> {
-    #[cfg(feature = "desktop_rebuild")]
-    return crate::uploads::added_columns()
+    crate::uploads::added_columns()
         .unwrap()
         .into_iter()
         .chain(
@@ -2643,9 +2638,7 @@ fn upload_columns() -> Vec<(&'static str, &'static str, &'static str)> {
                     ("sessions", column, definition)
                 }),
         )
-        .collect();
-    #[cfg(not(feature = "desktop_rebuild"))]
-    Vec::new()
+        .collect()
 }
 
 fn table_columns(db: &Path, table: &str) -> Vec<String> {
@@ -3244,7 +3237,6 @@ fn with_sql_identity(graph: &SchemaGraph) -> SchemaGraph {
     graph
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn omit_source_schema(graph: &mut SchemaGraph) {
     let mut owned = crate::uploads::owned_objects().unwrap();
     owned.extend(
@@ -3342,7 +3334,6 @@ fn omit_source_schema(graph: &mut SchemaGraph) {
 }
 
 fn omit_durable_jobs(graph: &mut SchemaGraph) {
-    #[cfg(feature = "desktop_rebuild")]
     {
         graph
             .objects

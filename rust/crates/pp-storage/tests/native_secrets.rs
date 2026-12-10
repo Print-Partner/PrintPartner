@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use pp_storage::{
     Limits, Setting, SettingCommand, WriterOwner,
     native_secrets::{MigrationPreparation, StorageFailure},

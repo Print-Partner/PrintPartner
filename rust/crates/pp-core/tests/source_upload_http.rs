@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! `POST /sources/{id}/upload-files` (GRE-428 PR 1) and
 //! `POST /sources/{id}/upload-zip` (GRE-1444) over real storage, with
 //! synthetic files only.

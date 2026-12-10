@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Replays the Node job runner golden in `fixtures/parity/jobs-engine`.
 //! Regenerate it with `node fixtures/parity/jobs-engine/generate.mjs`.
 include!(concat!(

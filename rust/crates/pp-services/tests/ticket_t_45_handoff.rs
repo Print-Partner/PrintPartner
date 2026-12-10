@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use pp_services::handoff::{
     DispatchSpec, HandoffError as E, LocalHandoffStore, StageRequest, sha256_hex as sha_hex,
     validate_dispatch_args,

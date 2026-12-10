@@ -10,9 +10,7 @@ fn ticket_t_59_catalog_private_full_queue_retains_unreleased_work() {
     let (reply, _) = mpsc::channel();
     let shared = Arc::new(Shared {
         queue: Mutex::new(Queue {
-            #[cfg(feature = "desktop_rebuild")]
             auth_ready: VecDeque::new(),
-            #[cfg(feature = "desktop_rebuild")]
             next: crate::QueueClass::Normal,
             closed: false,
             restoring: false,
@@ -24,17 +22,11 @@ fn ticket_t_59_catalog_private_full_queue_retains_unreleased_work() {
         changed: Condvar::new(),
         capacity: 1,
         job_admission: Mutex::new(None),
-        #[cfg(feature = "desktop_rebuild")]
         orphaned_source_leases: Mutex::new(Vec::new()),
-        #[cfg(feature = "desktop_rebuild")]
         job_subscriptions: crate::jobs::JobSubscriptions::new(),
-        #[cfg(feature = "desktop_rebuild")]
         import_epoch: std::sync::atomic::AtomicU64::new(0),
-        #[cfg(feature = "desktop_rebuild")]
         import_quota: Mutex::new(None),
-        #[cfg(feature = "desktop_rebuild")]
         domain_events: crate::domain_events::Feed::new(0),
-        #[cfg(feature = "desktop_rebuild")]
         restoration: crate::restore::activation::Context::for_test(),
         deduction_wake: Default::default(),
         notification_wake: Default::default(),
@@ -74,7 +66,6 @@ fn ticket_t_59_catalog_private_full_queue_retains_unreleased_work() {
         .is_err()
     );
     drop(lease);
-    #[cfg(feature = "desktop_rebuild")]
     {
         let orphaned = std::mem::take(&mut *shared.orphaned_source_leases.lock().unwrap());
         assert_eq!(orphaned, [17]);
@@ -107,7 +98,6 @@ fn ticket_t_59_catalog_private_full_queue_retains_unreleased_work() {
     assert_eq!(token, 17);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn issued_source_tokens_cover_full_u64_bounds_and_retire_idempotently() {
     let mut state = State {
@@ -136,7 +126,6 @@ fn issued_source_tokens_cover_full_u64_bounds_and_retire_idempotently() {
     ));
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn source_token_incarnation_prevents_restart_aliasing() {
     let mut first = State::default();
@@ -154,7 +143,6 @@ fn source_token_incarnation_prevents_restart_aliasing() {
 }
 
 /// A live Source lease whose release could not be queued.
-#[cfg(feature = "desktop_rebuild")]
 struct OrphanedLease {
     root: PathBuf,
     owner: WriterOwner,
@@ -162,7 +150,6 @@ struct OrphanedLease {
     id: i64,
     shared: Arc<Shared>,
 }
-#[cfg(feature = "desktop_rebuild")]
 impl OrphanedLease {
     fn new(name: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
@@ -224,7 +211,6 @@ impl OrphanedLease {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn build_graph_envelope_reaps_orphaned_source_work_before_dispatch() {
     let orphaned = OrphanedLease::new("build-source-orphan");
@@ -251,7 +237,6 @@ fn build_graph_envelope_reaps_orphaned_source_work_before_dispatch() {
     orphaned.assert_reaped_and_free();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn native_secrets_envelope_reaps_orphaned_source_work_before_dispatch() {
     let orphaned = OrphanedLease::new("native-secrets-source-orphan");
@@ -267,7 +252,6 @@ fn native_secrets_envelope_reaps_orphaned_source_work_before_dispatch() {
     orphaned.assert_reaped_and_free();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn source_work_release_acknowledges_idempotent_retirement_and_preserves_stopped_proof() {
     let root =
@@ -309,7 +293,6 @@ fn source_work_release_acknowledges_idempotent_retirement_and_preserves_stopped_
     std::fs::remove_dir_all(root).unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn unknown_source_work_lease_is_rejected_without_database_work() {
     let mut connection = Connection::open_in_memory().unwrap();
@@ -328,7 +311,6 @@ fn unknown_source_work_lease_is_rejected_without_database_work() {
     connection.execute_batch("ROLLBACK").unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn leases_from_before_restore_cannot_release_new_source_work() {
     let mut state = State::default();

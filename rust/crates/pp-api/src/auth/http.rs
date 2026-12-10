@@ -11,7 +11,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
-#[cfg(feature = "desktop_rebuild")]
 use pp_storage::auth::rebuild::RebuildAuthClient;
 use pp_storage::auth::{AuthClient, AuthReply, Outcome, Provider, Request, Secret};
 use serde_json::{Value, json};
@@ -39,7 +38,6 @@ pub struct AuthHttpConfig {
     public_origin: Option<String>,
     dev_reset_exposure: bool,
     tenant_feature_toggles: bool,
-    #[cfg(feature = "desktop_rebuild")]
     modules: Option<(pp_storage::SettingsClient, String)>,
     /// Called after a credential is revoked; see `with_revocation_notice`.
     revoked: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -61,7 +59,6 @@ impl AuthHttpConfig {
     /// List each Module's effective state for `tenant` in `/health`, read
     /// from storage on every request. Only the Rust-only runtime opts in;
     /// without it `/health` omits `modules`, as Node does.
-    #[cfg(feature = "desktop_rebuild")]
     #[must_use]
     pub fn with_modules(mut self, settings: pp_storage::SettingsClient, tenant: &str) -> Self {
         self.modules = Some((settings, tenant.to_owned()));
@@ -131,7 +128,6 @@ impl AuthHttpConfig {
             public_origin,
             dev_reset_exposure,
             tenant_feature_toggles: false,
-            #[cfg(feature = "desktop_rebuild")]
             modules: None,
             revoked: None,
         })
@@ -142,7 +138,6 @@ type RateSources = HashMap<(IpAddr, bool), (Instant, u32)>;
 #[derive(Clone)]
 pub enum AuthBackend {
     Pool(AuthClient),
-    #[cfg(feature = "desktop_rebuild")]
     Rebuild(RebuildAuthClient),
 }
 impl AuthBackend {
@@ -154,7 +149,6 @@ impl AuthBackend {
     ) -> Result<AuthReply> {
         match self {
             Self::Pool(client) => client.submit(request, cancelled, wait),
-            #[cfg(feature = "desktop_rebuild")]
             Self::Rebuild(client) => client.submit(request, cancelled, wait),
         }
     }
@@ -164,7 +158,6 @@ impl From<AuthClient> for AuthBackend {
         Self::Pool(client)
     }
 }
-#[cfg(feature = "desktop_rebuild")]
 impl From<RebuildAuthClient> for AuthBackend {
     fn from(client: RebuildAuthClient) -> Self {
         Self::Rebuild(client)
@@ -241,7 +234,6 @@ pub fn auth_router(
         );
     }
     let router = router.layer(DefaultBodyLimit::max(16384));
-    #[cfg(feature = "desktop_rebuild")]
     let router = router.route_layer(middleware::map_response(crate::problem::layer));
     router
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -657,7 +649,6 @@ async fn health(State(app): State<App>, headers: HeaderMap) -> Result<Response, 
     if app.config.tenant_feature_toggles {
         capabilities.push("tenant_feature_toggles");
     }
-    #[cfg(feature = "desktop_rebuild")]
     let modules = match app.config.modules.clone() {
         Some((settings, tenant)) => Some(
             tokio::task::spawn_blocking(move || {
@@ -683,7 +674,6 @@ async fn health(State(app): State<App>, headers: HeaderMap) -> Result<Response, 
         owner_mapping_required: status.owner_mapping_required,
         github_oauth_configured: app.providers.configured(Provider::Github),
         discord_oauth_configured: app.providers.configured(Provider::Discord),
-        #[cfg(feature = "desktop_rebuild")]
         modules,
     })))
 }

@@ -87,15 +87,7 @@ fn main() -> Result<()> {
             let claimed_attempt!(_, lease, source_work) = worker
                 .claim()?
                 .ok_or_else(|| anyhow!("Source claim missing"))?;
-            #[cfg(feature = "desktop_rebuild")]
             let mut source_work = source_work.ok_or_else(|| anyhow!("Source lease missing"))?;
-            #[cfg(not(feature = "desktop_rebuild"))]
-            let mut source_work = worker.begin_source_work(
-                &lease,
-                None,
-                &AtomicBool::new(false),
-                Duration::from_secs(5),
-            )?;
             ensure!(
                 matches!(
                     catalog.execute(Request::Delete { id: source.id })?,

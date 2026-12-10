@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! T-61-plates (GRE-1189, GRE-1184): the Plate read and the Plate-revision
 //! edits on a disposable copy of the Node-written `accepted-plate-node.db`, through the
 //! public storage client, across a writer restart. The same client serves

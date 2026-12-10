@@ -1,21 +1,5 @@
 //! Disposable loopback proof for rebuild authenticated read composition (GRE-819).
 
-#[cfg(not(feature = "desktop_rebuild"))]
-mod without_feature {
-    #[tokio::test]
-    async fn rebuild_read_aliases_use_one_owner() {}
-
-    #[tokio::test]
-    async fn unknown_read_owner_is_refused_before_execution() {}
-
-    #[tokio::test]
-    async fn rebuild_workflow_routes_and_mcp_agree() {}
-
-    #[tokio::test]
-    async fn rebuild_read_router_serves_the_domain_event_stream() {}
-}
-
-#[cfg(feature = "desktop_rebuild")]
 mod with_feature {
     use pp_api::problem::without_envelope;
     use pp_core::DesktopRebuild;

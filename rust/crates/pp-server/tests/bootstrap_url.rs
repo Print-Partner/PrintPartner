@@ -3,7 +3,7 @@
 //! and a stopped server fail without writing anything, and no URL or token
 //! reaches the server's stdout, stderr or status file. On an explicit
 //! non-loopback listener the URL names that listener's address and port.
-#![cfg(all(unix, feature = "desktop_rebuild"))]
+#![cfg(unix)]
 
 #[path = "../../pp-storage/tests/common/process.rs"]
 mod child_process;

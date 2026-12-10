@@ -1,20 +1,15 @@
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) mod authority;
-#[cfg(feature = "desktop_rebuild")]
 pub use authority::AuthorityFailure;
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) use authority::queries::{
     StreamAuthority, StreamAuthorityIdentity, resolve_stream_authority,
 };
 mod crypto;
 mod keys;
 pub mod pairing;
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) use keys::canonical_collection;
-#[cfg(all(feature = "desktop_rebuild", test))]
+#[cfg(test)]
 pub(crate) use keys::collection_accepts;
 mod policy;
-#[cfg(feature = "desktop_rebuild")]
 pub mod rebuild;
 pub use policy::{
     AuthFailure, AuthInputFailure, AuthPolicy, AuthStatus, RegistrationPolicy, SessionTenantPolicy,
@@ -671,7 +666,6 @@ pub(super) enum Reply {
     Outcome(Outcome),
 }
 pub(super) enum Command {
-    #[cfg(feature = "desktop_rebuild")]
     WithLifetimes {
         command: Box<Command>,
         lifetimes: rebuild::AuthLifetimes,
@@ -889,10 +883,8 @@ fn create_session(
     mut user: User,
     provider: Provider,
     policy: AuthPolicy,
-    #[cfg(feature = "desktop_rebuild")] session_seconds: i64,
+    session_seconds: i64,
 ) -> Result<Outcome> {
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let session_seconds = 14 * 24 * 60 * 60;
     user.tenant_id = policy::tenant_for_authenticated_actor(tx, &user, policy)?;
     user.provider = provider;
     let token = crypto::token()?;
@@ -954,7 +946,6 @@ pub(super) fn execute(
     policy: AuthPolicy,
     admission: crate::writer_admission::Deadline,
 ) -> Result<Reply> {
-    #[cfg(feature = "desktop_rebuild")]
     let (command, lifetimes) = match command {
         Command::WithLifetimes { command, lifetimes } => (*command, lifetimes),
         command => (command, rebuild::AuthLifetimes::default()),
@@ -966,18 +957,10 @@ pub(super) fn execute(
     }
     let tx = crate::writer_admission::begin_immediate(connection, admission)?;
     let open_session = |tx: &Transaction<'_>, user: User, provider: Provider| {
-        create_session(
-            tx,
-            user,
-            provider,
-            policy,
-            #[cfg(feature = "desktop_rebuild")]
-            lifetimes.session_seconds,
-        )
+        create_session(tx, user, provider, policy, lifetimes.session_seconds)
     };
     let outcome = match command {
-        #[cfg(feature = "desktop_rebuild")]
-        Command::WithLifetimes { .. } => bail!(AuthFailure::Storage),
+        Command::WithLifetimes { .. } | Command::LanAuthReady => bail!(AuthFailure::Storage),
         Command::Status => {
             return Ok(Reply::Outcome(Outcome::Status(policy::status(
                 &tx, policy,
@@ -1012,7 +995,6 @@ pub(super) fn execute(
                 user,
                 Provider::Email,
                 policy,
-                #[cfg(feature = "desktop_rebuild")]
                 lifetimes.session_seconds,
             )?
         }
@@ -1072,7 +1054,6 @@ pub(super) fn execute(
                 user,
                 Provider::Email,
                 policy,
-                #[cfg(feature = "desktop_rebuild")]
                 lifetimes.session_seconds,
             )?
         }
@@ -1114,7 +1095,6 @@ pub(super) fn execute(
                     user,
                     Provider::Email,
                     policy,
-                    #[cfg(feature = "desktop_rebuild")]
                     lifetimes.session_seconds,
                 )?
             } else {
@@ -1143,14 +1123,7 @@ pub(super) fn execute(
                 None => create_user(&tx, email, display_name, None, first_user)?,
             };
             link(&tx, &user.user_id, provider, &provider_user_id)?;
-            create_session(
-                &tx,
-                user,
-                provider,
-                policy,
-                #[cfg(feature = "desktop_rebuild")]
-                lifetimes.session_seconds,
-            )?
+            create_session(&tx, user, provider, policy, lifetimes.session_seconds)?
         }
         Command::LinkIdentity {
             session,
@@ -1164,13 +1137,7 @@ pub(super) fn execute(
         Command::Keys { session, action } => {
             let user = actor(&tx, &session)?;
             let tenant = policy::tenant_for_authenticated_actor(&tx, &user, policy)?;
-            keys::manage(
-                &tx,
-                &tenant,
-                action,
-                #[cfg(feature = "desktop_rebuild")]
-                lifetimes.key_seconds,
-            )?
+            keys::manage(&tx, &tenant, action, lifetimes.key_seconds)?
         }
         Command::ResolveKey { tenant_id, key } => keys::resolve(&tx, &tenant_id, key)?,
         Command::CreatePairingCode(session) => pairing::create(&tx, &session)?,
@@ -1181,7 +1148,6 @@ pub(super) fn execute(
         } => pairing::redeem(&tx, &code, &source, device, open_session)?,
         Command::ListDevices(session) => pairing::list(&tx, &session)?,
         Command::RevokeDevice { session, device_id } => pairing::revoke(&tx, &session, &device_id)?,
-        Command::LanAuthReady => bail!(AuthFailure::Storage),
     };
     tx.commit()?;
     Ok(Reply::Outcome(outcome))

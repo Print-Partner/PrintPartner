@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-425 (T-58-kit): replays the Node kit bundle golden in
 //! `fixtures/parity/kit-bundle`. Regenerate it with
 //! `node fixtures/parity/kit-bundle/generate.mjs`.

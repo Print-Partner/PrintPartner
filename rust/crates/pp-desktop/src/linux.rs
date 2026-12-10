@@ -4,7 +4,6 @@ pub(crate) use crate::unix::{FocusListener, exchange};
 pub use crate::unix::{SOCKET, terminate};
 use std::process::Command;
 
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) const HOST: pp_core::layout::Platform = pp_core::layout::Platform::Linux;
 
 /// The command that opens a URL or folder given as its last argument.

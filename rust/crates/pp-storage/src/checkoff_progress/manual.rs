@@ -356,13 +356,11 @@ pub(super) enum Op {
     },
     /// `POST /printer-checkoff/{id}/manual-complete`: a print on a printer
     /// tracked by hand has finished (GRE-1169).
-    #[cfg(feature = "desktop_rebuild")]
     CompleteLink {
         link_id: String,
     },
     /// `POST /plans/{id}/history/{entry_id}/undo`: the undo of a manual or
     /// printer burst Build history lists (GRE-1259).
-    #[cfg(feature = "desktop_rebuild")]
     UndoHistoryEntry {
         profile: i64,
         id: String,
@@ -373,9 +371,7 @@ pub(super) fn run(tx: &Transaction<'_>, tenant: &str, op: Op, repos: &Path) -> O
     match op {
         Op::Burst(burst) => apply(tx, tenant, burst, repos),
         Op::Undo { profile, token } => undo(tx, tenant, profile, &token, repos),
-        #[cfg(feature = "desktop_rebuild")]
         Op::CompleteLink { link_id } => super::verify::manual_complete(tx, tenant, &link_id),
-        #[cfg(feature = "desktop_rebuild")]
         Op::UndoHistoryEntry { profile, id } => {
             super::history_undo::undo_entry(tx, tenant, profile, &id, repos)
         }

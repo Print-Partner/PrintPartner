@@ -1,6 +1,5 @@
-//! The launcher start that `pp-server` and `pp-desktop` share, with each
-//! retired `PP_DESKTOP_REBUILD` value in a child process so the environment
-//! stays isolated. GRE-2204: the value no longer changes the start.
+//! The launcher start that `pp-server` and `pp-desktop` share, run in a child
+//! process so the environment stays isolated.
 use super::{desktop_cookie, launch, process_tree::descendants, request, temporary};
 use axum::http::StatusCode;
 use pp_core::{CoreRuntime, RuntimeStatus, RustStatus, StatusReceiver};
@@ -9,68 +8,36 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn slice0_mount_launcher_gates() {
-    for value in [None, Some("0"), Some("1")] {
-        let data = temporary("slice0-launcher");
-        let rust = cfg!(feature = "desktop_rebuild");
-        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
-        child
-            .args([
-                "--ignored",
-                "--exact",
-                "launcher_start::slice0_mount_launcher_in_child",
-                "--nocapture",
-            ])
-            .env("PP_SLICE0_DATA", &data)
-            .env("PP_SLICE0_RUST", rust.to_string())
-            .env_remove("PP_DESKTOP_REBUILD")
-            .kill_on_drop(true);
-        if let Some(value) = value {
-            child.env("PP_DESKTOP_REBUILD", value);
-        }
-        let output = tokio::time::timeout(Duration::from_secs(240), child.output())
-            .await
-            .expect("launcher case exceeded four minutes")
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success(),
-            "{value:?}\n{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(stdout.contains("1 passed"), "{value:?} ran no test");
-        println!(
-            "{}",
-            json!({"PP_DESKTOP_REBUILD": value, "rust_only": rust})
-        );
-        let _ = std::fs::remove_dir_all(data);
-    }
+    let data = temporary("slice0-launcher");
+    let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "launcher_start::slice0_mount_launcher_in_child",
+            "--nocapture",
+        ])
+        .env("PP_SLICE0_DATA", &data)
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(Duration::from_secs(240), output)
+        .await
+        .expect("launcher case exceeded four minutes")
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout.contains("1 passed"), "launcher case ran no test");
+    let _ = std::fs::remove_dir_all(data);
 }
 
 #[tokio::test]
 #[ignore = "runs in an isolated subprocess with explicit environment"]
 async fn slice0_mount_launcher_in_child() {
     let data = std::path::PathBuf::from(std::env::var_os("PP_SLICE0_DATA").unwrap());
-    let rust = std::env::var("PP_SLICE0_RUST").unwrap() == "true";
     let input = launch(data.clone());
-    if !rust {
-        let error = match CoreRuntime::start_for_launcher(input).await {
-            Ok(_) => panic!("retired Node startup succeeded without desktop_rebuild"),
-            Err(error) => error,
-        };
-        assert!(
-            error
-                .to_string()
-                .contains("Node compatibility runtime has been retired"),
-            "{error:#}"
-        );
-        assert_eq!(
-            descendants(std::process::id()),
-            [],
-            "refused start spawned a process"
-        );
-        assert!(!data.exists(), "refused start created data directory");
-        return;
-    }
     assert!(
         input.bundle.web_root.join("apps/ui/dist").is_dir(),
         "rust/bundle-manifest.json needs web/apps/ui/dist; \
@@ -221,7 +188,6 @@ pub(super) fn launcher_input(data: std::path::PathBuf) -> pp_core::DesktopLaunch
 /// A measured replacement `index.html` over 1 MiB refuses the Rust-only
 /// launch during release verification, before the listener bind: the saved
 /// port stays in `desktop.toml` even while another process holds it.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn oversized_replacement_document_refuses_before_the_saved_port_moves() {
     let data = temporary("oversized-document");
@@ -247,7 +213,6 @@ async fn oversized_replacement_document_refuses_before_the_saved_port_moves() {
     let _ = std::fs::remove_dir_all(data);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 #[ignore = "runs in an isolated subprocess with PP_DESKTOP_REBUILD=1"]
 async fn oversized_replacement_document_in_child() {

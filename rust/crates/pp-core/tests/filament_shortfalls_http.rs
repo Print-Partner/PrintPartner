@@ -2,7 +2,6 @@
 //! a loopback Spoolman stand-in serving `fixtures/integrations/spoolman`; no
 //! test contacts a real Spoolman. Storage is the Node `accepted-plan-node.db`
 //! fixture in a scratch directory.
-#![cfg(feature = "desktop_rebuild")]
 
 use axum::{
     extract::{Request, State},

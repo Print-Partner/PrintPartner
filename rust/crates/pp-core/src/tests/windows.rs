@@ -4,7 +4,6 @@ use windows_sys::Win32::{
     System::Threading::{GetCurrentProcess, TerminateProcess},
 };
 
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) use std::os::windows::fs::symlink_dir;
 pub(crate) use std::os::windows::fs::symlink_file;
 

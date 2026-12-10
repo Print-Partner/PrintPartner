@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Retained-input copy into owned import directories through SourceImports.
 use pp_core::uploads::SourceImports;
 use pp_source::{

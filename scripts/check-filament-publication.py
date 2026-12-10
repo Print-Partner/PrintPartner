@@ -12,7 +12,7 @@ def main():
     (ROOT / ".lane-logs").mkdir(exist_ok=True)
     build = subprocess.run([
         "cargo", "test", "--locked", "--manifest-path", "rust/Cargo.toml",
-        "-p", "pp-storage", "--features", "desktop_rebuild", "--lib",
+        "-p", "pp-storage", "--lib",
         "--no-run", "--message-format=json",
     ], cwd=ROOT, capture_output=True, text=True, check=True)
     binary = next(

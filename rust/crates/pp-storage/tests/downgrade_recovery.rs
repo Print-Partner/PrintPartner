@@ -19,7 +19,6 @@ fn save_recovery_archive(
     saved
 }
 
-#[cfg(feature = "desktop_rebuild")]
 mod recovery {
     use pp_storage::{
         Limits, WriterOwner,

@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use pp_services::build_analysis::*;
 use pp_services::guide;
 use pp_services::mcp_domain::addon;

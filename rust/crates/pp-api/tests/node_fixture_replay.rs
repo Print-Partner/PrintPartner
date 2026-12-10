@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! T-10-fixtures: copied Node auth fixtures replayed through the isolated
 //! parity runner in `pp_api::fixtures`, comparing responses and state graphs.
 #[path = "support/header_fields.rs"]

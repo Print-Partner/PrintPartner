@@ -4,7 +4,6 @@
 //! and never reads the saved choice. No test
 //! here opens a network socket: with nobody able to sign in, the LAN listener
 //! refuses before it binds.
-#![cfg(feature = "desktop_rebuild")]
 
 #[path = "support/desktop_http.rs"]
 mod desktop_http;

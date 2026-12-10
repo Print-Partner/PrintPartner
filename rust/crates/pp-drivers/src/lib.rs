@@ -7,7 +7,6 @@ pub mod moonraker_driver;
 pub mod probe;
 pub mod prusalink;
 
-#[cfg(feature = "desktop_rebuild")]
 pub mod farm_filament;
 
 pub use cancel::{CancelOutcome, CancelRefusal};

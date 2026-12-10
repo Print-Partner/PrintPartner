@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-816: abandon replays its lifecycle without selecting Required units,
 //! and a cancelled follow-on selection keeps the edit that already committed.
 use pp_storage::{

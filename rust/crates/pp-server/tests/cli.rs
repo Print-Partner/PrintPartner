@@ -59,14 +59,6 @@ fn malformed_listener_is_rejected_before_opening_paths() {
     }
 }
 
-#[cfg(not(feature = "desktop_rebuild"))]
-#[test]
-fn import_needs_a_rebuild_build() {
-    let arguments = ["import", "--from", "unused", "--dry-run"];
-    rejected(&arguments, "needs a build with the desktop_rebuild feature");
-}
-
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn import_arguments_are_checked_before_the_source_is_read() {
     rejected(&["import", "--dry-run"], "--from is required");
@@ -84,7 +76,6 @@ fn import_arguments_are_checked_before_the_source_is_read() {
 /// `pp-server import --from <folder> --data unused --dry-run` with the
 /// retired `PP_DESKTOP_REBUILD` set to `switch`: the exit code, stdout and
 /// stderr.
-#[cfg(feature = "desktop_rebuild")]
 fn import_dry_run(switch: &str, folder: &std::path::Path) -> (Option<i32>, String, String) {
     let output = child_process::command(binary())
         .env("PP_DESKTOP_REBUILD", switch)
@@ -100,7 +91,6 @@ fn import_dry_run(switch: &str, folder: &std::path::Path) -> (Option<i32>, Strin
     )
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn import_dry_run_exits_0_with_the_report_and_1_with_the_reason() {
     use pp_testkit::{Fixture, Installation, node_installation};

@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 use pp_api::{
     admin::{AdminHttpConfig, admin_router},
     filaments::{CatalogReader, filament_router},

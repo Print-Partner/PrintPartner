@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use pp_core::profile_interpreter::{ProfileDocument, ProfileInterpretation, interpret_profile};
 use pp_storage::profiles::{ProfileKind, SlicerKind};
 use serde_json::Value;

@@ -10,7 +10,6 @@ use std::{
 };
 
 pub(crate) use std::os::unix::fs::symlink as symlink_file;
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) use std::os::unix::fs::symlink as symlink_dir;
 
 /// A FIFO: an entry that is neither a file, a directory nor a link.

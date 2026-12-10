@@ -35,10 +35,7 @@ fn scoped_sync_reserves_and_leases_only_listed_sources() {
     for id in [first, second] {
         let source_work = source_lease(&worker, &lease, Some(id));
         // Sync reserves each target's Source when it claims the target.
-        #[cfg(feature = "desktop_rebuild")]
         assert!(source_work.is_err());
-        #[cfg(not(feature = "desktop_rebuild"))]
-        source_work.unwrap().release().unwrap();
     }
     let unrelated = enqueue(
         &owner,
@@ -61,7 +58,6 @@ fn scoped_sync_reserves_and_leases_only_listed_sources() {
         .unwrap();
     assert!(worker.claim().unwrap().is_none());
     let finish = worker.update(&mut lease, WorkerOperation::Finish(None));
-    #[cfg(feature = "desktop_rebuild")]
     {
         assert_eq!(
             finish.unwrap_err().to_string(),
@@ -77,8 +73,6 @@ fn scoped_sync_reserves_and_leases_only_listed_sources() {
         )
         .unwrap();
     }
-    #[cfg(not(feature = "desktop_rebuild"))]
-    finish.unwrap();
     assert!(worker.claim().unwrap().is_some());
     owner.shutdown().unwrap();
 }
@@ -299,7 +293,6 @@ fn ticket_t_28_claims_writer_disk_quota_keeps_the_active_attempt() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn individual_source_claim_skips_busy_head_without_mutating_it() {
     let (_, owner) = fixture();
@@ -356,7 +349,6 @@ fn individual_source_claim_skips_busy_head_without_mutating_it() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn expired_attempt_keeps_source_authority_until_drop() {
     let (_, owner) = fixture();
@@ -389,7 +381,6 @@ fn expired_attempt_keeps_source_authority_until_drop() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn duplicate_direct_and_wildcard_source_leases_are_typed_busy() {
     let (_, owner) = fixture();
@@ -427,7 +418,6 @@ fn duplicate_direct_and_wildcard_source_leases_are_typed_busy() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn abandoned_claim_reply_releases_source_authority() {
     let (_, owner) = fixture();
@@ -457,7 +447,6 @@ fn abandoned_claim_reply_releases_source_authority() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn missing_source_job_fails_without_starving_healthy_work() {
     let (_, owner) = fixture();
@@ -508,7 +497,6 @@ fn missing_source_job_fails_without_starving_healthy_work() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn foreign_source_job_fails_without_tenant_leak_or_starvation() {
     use pp_storage::catalog::Credentials;
@@ -550,7 +538,6 @@ fn foreign_source_job_fails_without_tenant_leak_or_starvation() {
     owner.shutdown().unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[test]
 fn individual_source_claim_prevents_overlap_with_spare_resource_capacity() {
     let (_, owner) = fixture();

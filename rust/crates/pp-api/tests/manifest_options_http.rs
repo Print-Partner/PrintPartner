@@ -1,7 +1,6 @@
 use pp_storage::{Limits, WriterOwner};
 use reqwest::{Client, Method};
 use serde_json::Value;
-#[cfg(feature = "desktop_rebuild")]
 use serde_json::json;
 use std::{
     path::Path,
@@ -142,74 +141,6 @@ const BUILDER_PATHS: &[&str] = &[
     "/api/v2/plans/1/plan-manifest-builder",
 ];
 
-/// Without `desktop_rebuild`, kit-manifest HTTP is not linked into pp-api.
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn kit_manifest_read_flag_off_is_404() {
-    let (directory, owner) = open();
-    let snapshot = files(&directory);
-    let before = profiles(&directory);
-    let mut server = Server::spawn(bind().await, axum::Router::new()).await;
-    for path in KIT_PATHS {
-        let (status, body) = server.send(Method::GET, path, &[]).await;
-        assert_eq!(status, 404, "{path}");
-        assert!(body.get("kit").is_none());
-        let (status, body) = server.send(Method::PUT, path, &[]).await;
-        assert_eq!(status, 404, "PUT {path}");
-        assert!(body.get("kit").is_none());
-    }
-    for path in BUILDER_PATHS {
-        let (status, body) = server.send(Method::GET, path, &[]).await;
-        assert_eq!(status, 404, "{path}");
-        assert!(body.get("profile_id").is_none());
-    }
-    server.stop().await;
-    assert_eq!(files(&directory), snapshot);
-    assert_eq!(profiles(&directory), before);
-    shutdown(owner, directory);
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn kit_manifest_read_matches_storage() {
-    let (directory, owner) = open();
-    let mut server = Server::spawn(bind().await, axum::Router::new()).await;
-    let (status, body) = server.send(Method::GET, "/plans/1/kit-manifest", &[]).await;
-    assert_eq!(status, 404);
-    assert!(body.get("kit").is_none());
-    server.stop().await;
-    shutdown(owner, directory);
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn kit_manifest_save_rejects_changed_basis() {
-    let (directory, owner) = open();
-    let snapshot = files(&directory);
-    let mut server = Server::spawn(bind().await, axum::Router::new()).await;
-    let (status, body) = server.send(Method::PUT, "/plans/1/kit-manifest", &[]).await;
-    assert_eq!(status, 404);
-    assert!(body.get("kit").is_none());
-    server.stop().await;
-    assert_eq!(files(&directory), snapshot);
-    shutdown(owner, directory);
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn kit_manifest_save_rejects_unknown_selection() {
-    let (directory, owner) = open();
-    let snapshot = files(&directory);
-    let mut server = Server::spawn(bind().await, axum::Router::new()).await;
-    let (status, body) = server.send(Method::PUT, "/plans/1/kit-manifest", &[]).await;
-    assert_eq!(status, 404);
-    assert!(body.get("kit").is_none());
-    server.stop().await;
-    assert_eq!(files(&directory), snapshot);
-    shutdown(owner, directory);
-}
-
-#[cfg(feature = "desktop_rebuild")]
 fn policy() -> pp_storage::auth::AuthPolicy {
     use pp_storage::auth::*;
     AuthPolicy {
@@ -219,7 +150,6 @@ fn policy() -> pp_storage::auth::AuthPolicy {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn register(server: &Server, email: &str) -> String {
     let registered = server
         .client
@@ -239,7 +169,6 @@ async fn register(server: &Server, email: &str) -> String {
         .to_owned()
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn store_kit(directory: &Path, tenant: &str, build: i64, kit: &Value) {
     let db = rusqlite::Connection::open(directory.join("print-partner.db")).unwrap();
     db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -251,7 +180,6 @@ fn store_kit(directory: &Path, tenant: &str, build: i64, kit: &Value) {
     .unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn read_kit_storage(owner: &Mutex<WriterOwner>, token: &str, build: i64) -> Value {
     use pp_storage::{
         auth::Secret,
@@ -282,7 +210,6 @@ fn read_kit_storage(owner: &Mutex<WriterOwner>, token: &str, build: i64) -> Valu
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn kit_manifest_read_flag_off_is_404() {
     use pp_api::builds::{BuildHttpConfig, build_router};
@@ -321,7 +248,6 @@ async fn kit_manifest_read_flag_off_is_404() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn kit_manifest_read_matches_storage() {
     use pp_api::{
@@ -477,7 +403,6 @@ async fn kit_manifest_read_matches_storage() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn kit_setting(directory: &Path, tenant: &str, build: i64) -> Option<String> {
     let db = rusqlite::Connection::open_with_flags(
         directory.join("print-partner.db"),
@@ -493,7 +418,6 @@ fn kit_setting(directory: &Path, tenant: &str, build: i64) -> Option<String> {
     .ok()
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn config_modified(directory: &Path, tenant: &str, build: i64) -> Option<String> {
     let db = rusqlite::Connection::open_with_flags(
         directory.join("print-partner.db"),
@@ -509,7 +433,6 @@ fn config_modified(directory: &Path, tenant: &str, build: i64) -> Option<String>
     .ok()
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn attach_checkout(directory: &Path, tenant: &str, build: i64) {
     let db = rusqlite::Connection::open(directory.join("print-partner.db")).unwrap();
     db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -528,13 +451,11 @@ fn attach_checkout(directory: &Path, tenant: &str, build: i64) {
     .unwrap();
 }
 
-#[cfg(feature = "desktop_rebuild")]
 struct BasisChangeReads {
     database: std::path::PathBuf,
     calls: std::sync::atomic::AtomicUsize,
 }
 
-#[cfg(feature = "desktop_rebuild")]
 impl pp_storage::working_drafts::observation::DraftReads for BasisChangeReads {
     fn read_checkout_manifest(
         &self,
@@ -580,10 +501,8 @@ impl pp_storage::working_drafts::observation::DraftReads for BasisChangeReads {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 struct EmptyRoot;
 
-#[cfg(feature = "desktop_rebuild")]
 impl pp_storage::working_drafts::observation::StlRootRead for EmptyRoot {
     fn logical_resolved_path(&self) -> Option<&str> {
         Some("/checkout")
@@ -600,10 +519,8 @@ impl pp_storage::working_drafts::observation::StlRootRead for EmptyRoot {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 struct EmptyInventory;
 
-#[cfg(feature = "desktop_rebuild")]
 impl pp_storage::working_drafts::observation::StlInventory for EmptyInventory {
     fn entries(&self) -> &[pp_storage::working_drafts::observation::InventoryPath] {
         &[]
@@ -620,7 +537,6 @@ impl pp_storage::working_drafts::observation::StlInventory for EmptyInventory {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn kit_manifest_save_rejects_unknown_selection() {
     use pp_api::{
@@ -731,7 +647,6 @@ async fn kit_manifest_save_rejects_unknown_selection() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn kit_manifest_save_rejects_changed_basis() {
     use pp_api::{
@@ -857,20 +772,16 @@ async fn kit_manifest_save_rejects_changed_basis() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 const BUILDER_MANIFEST: &[u8] = b"option_groups:\n  toolhead:\n    variants:\n      - id: stock\n        parts: [part.stl]\nselections:\n  toolhead: stock\n";
 
-#[cfg(feature = "desktop_rebuild")]
 const ZERO_VARIANT_MANIFEST: &[u8] = b"option_groups: {slow: {variants: []}}\n";
 
 /// First observation pair sees a stamp change; ReadBuilder retries once and
 /// succeeds when the second attempt's pair matches (storage Change::Once).
-#[cfg(feature = "desktop_rebuild")]
 struct OnceChangedReads {
     calls: std::sync::atomic::AtomicUsize,
 }
 
-#[cfg(feature = "desktop_rebuild")]
 impl pp_storage::working_drafts::observation::DraftReads for OnceChangedReads {
     fn read_checkout_manifest(
         &self,
@@ -914,10 +825,8 @@ impl pp_storage::working_drafts::observation::DraftReads for OnceChangedReads {
 
 /// Materializes a zero-variant checkout manifest, then refuses with Cancelled so
 /// the HTTP boundary maps Failure::Cancelled (GRE-751 end-check lives in storage).
-#[cfg(feature = "desktop_rebuild")]
 struct ZeroVariantCancelReads;
 
-#[cfg(feature = "desktop_rebuild")]
 impl pp_storage::working_drafts::observation::DraftReads for ZeroVariantCancelReads {
     fn read_checkout_manifest(
         &self,
@@ -955,7 +864,6 @@ impl pp_storage::working_drafts::observation::DraftReads for ZeroVariantCancelRe
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn builder_read_retries_one_changed_observation() {
     use pp_api::{
@@ -1077,7 +985,6 @@ async fn builder_read_retries_one_changed_observation() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn builder_read_zero_variants_honors_cancellation() {
     use pp_api::{
@@ -1195,7 +1102,6 @@ async fn builder_read_zero_variants_honors_cancellation() {
 }
 
 /// How `ScriptedReads` answers each checkout-manifest read.
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Clone, Copy)]
 enum Script {
     /// Same bytes every call: observation pairs match.
@@ -1206,13 +1112,11 @@ enum Script {
     Unavailable,
 }
 
-#[cfg(feature = "desktop_rebuild")]
 struct ScriptedReads {
     script: Script,
     calls: std::sync::atomic::AtomicUsize,
 }
 
-#[cfg(feature = "desktop_rebuild")]
 impl pp_storage::working_drafts::observation::DraftReads for ScriptedReads {
     fn read_checkout_manifest(
         &self,
@@ -1260,7 +1164,6 @@ impl pp_storage::working_drafts::observation::DraftReads for ScriptedReads {
 
 /// One owner with a Build (with checkout) and a second account in another
 /// tenant, served by the flag-on Build router merged with auth.
-#[cfg(feature = "desktop_rebuild")]
 struct BuilderFixture {
     server: Server,
     owner: Arc<Mutex<WriterOwner>>,
@@ -1273,7 +1176,6 @@ struct BuilderFixture {
     directory: Scratch,
 }
 
-#[cfg(feature = "desktop_rebuild")]
 impl BuilderFixture {
     async fn start(script: Script) -> Self {
         use pp_api::{
@@ -1395,10 +1297,8 @@ impl BuilderFixture {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 const PREFIXES: &[&str] = &["", "/api/v1", "/api/v2"];
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn builder_read_exhausted_retry_is_409_stale_observation() {
     let fixture = BuilderFixture::start(Script::AlwaysChanged).await;
@@ -1439,7 +1339,6 @@ async fn builder_read_exhausted_retry_is_409_stale_observation() {
     fixture.finish().await;
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn builder_read_source_failure_is_503_source_observation_failed() {
     let fixture = BuilderFixture::start(Script::Unavailable).await;
@@ -1468,7 +1367,6 @@ async fn builder_read_source_failure_is_503_source_observation_failed() {
     fixture.finish().await;
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn builder_read_refuses_bad_ids_missing_builds_and_anonymous_callers() {
     let fixture = BuilderFixture::start(Script::Stable).await;

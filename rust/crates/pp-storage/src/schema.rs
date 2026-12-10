@@ -11,7 +11,6 @@ pub(crate) mod working_copy;
 pub use working_copy::InsufficientSpace;
 pub(crate) use working_copy::sweep as sweep_preflight_leftovers;
 
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) const CURRENT_VERSION: u64 = 57;
 /// The newest step that writes its own `pre-schema{N}.db` copy. Every step
 /// from 38 does.
@@ -22,24 +21,16 @@ pub(crate) const CURRENT_VERSION: u64 = 57;
 /// that copy. A restart from 41 may come from a release before the marker,
 /// whose run left `pre-schema38.db` to `pre-schema41.db` and no marker, so an
 /// open from 41 without a marker skips retention.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) const LAST_COPIED_STEP: u64 = 57;
-#[cfg(feature = "desktop_rebuild")]
 const _: () = assert!(CURRENT_VERSION == LAST_COPIED_STEP);
 /// The last step a release without the run marker installs. Its interrupted
 /// runs can stop at most at 41 with four step copies.
-#[cfg(feature = "desktop_rebuild")]
 const UNMARKED_RESTART: u64 = 41;
 /// The step that installs the draft header tables.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) const DRAFT_HEADER_STEP: u64 = 43;
 /// The step that installs the Build header Accept saved before it replaced it.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) const SNAPSHOT_HEADER_STEP: u64 = 45;
-#[cfg(feature = "desktop_rebuild")]
 const REVISION_SPOOLMAN_COLOR_STEP: u64 = 52;
-#[cfg(not(feature = "desktop_rebuild"))]
-pub(crate) const CURRENT_VERSION: u64 = 35;
 
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -230,15 +221,10 @@ pub(crate) fn preflight(
         "SQLite integrity_check failed: {integrity}"
     );
     crate::jobs::validate_schema(&conn, version)?;
-    #[cfg(feature = "desktop_rebuild")]
     crate::plan_publication::validate_schema(&conn, version)?;
-    #[cfg(feature = "desktop_rebuild")]
     crate::uploads::validate_schema(&conn, version)?;
-    #[cfg(feature = "desktop_rebuild")]
     crate::source_scan::validate_schema(&conn, version)?;
-    #[cfg(feature = "desktop_rebuild")]
     crate::source_sync::validate_schema(&conn, version)?;
-    #[cfg(feature = "desktop_rebuild")]
     validate_side_schemas(&conn, version)?;
     Ok(version)
 }
@@ -350,15 +336,10 @@ pub(crate) fn initialize_with(
             })?
             .len()
             > 0;
-    let legacy_version = if cfg!(feature = "desktop_rebuild") {
-        37
-    } else {
-        CURRENT_VERSION
-    };
+    let legacy_version = 37;
     // The first backup is the database exactly as opened, before configure
     // or any repair, seed, or step write. A legacy upgrade keeps an earlier
-    // copy because its pass is not one transaction. With the feature, that
-    // copy is named for its from and to versions, as Node's upgrade guard
+    // copy because its pass is not one transaction. That copy is named for its from and to versions, as Node's upgrade guard
     // names its backups, so a database restored at another version gets its
     // own copy instead of reporting an unrelated older one.
     let first_step = if version < legacy_version {
@@ -367,7 +348,7 @@ pub(crate) fn initialize_with(
         version + 1
     };
     let backup_path = if version < CURRENT_VERSION && populated {
-        let name = if cfg!(feature = "desktop_rebuild") && version < legacy_version {
+        let name = if version < legacy_version {
             format!("backups/pre-schema{version}-to-{CURRENT_VERSION}.db")
         } else {
             format!("backups/pre-schema{first_step}.db")
@@ -385,7 +366,6 @@ pub(crate) fn initialize_with(
     // A restart from 41 without a marker may continue an older release's
     // upgrade, whose copies 38 to 41 hold its untouched input, so the new
     // marker names those too and a later restart keeps them all.
-    #[cfg(feature = "desktop_rebuild")]
     let pinned = match &backup_path {
         Some(rollback) => {
             let inherited: Vec<PathBuf> = if version == UNMARKED_RESTART {
@@ -457,7 +437,6 @@ pub(crate) fn initialize_with(
     }
     // Steps run after the common restoration and tenant repair, whose writes
     // their triggers would refuse, and before starter seeding.
-    #[cfg(feature = "desktop_rebuild")]
     let (backup_path, step_copies) = {
         if version < legacy_version {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -467,9 +446,6 @@ pub(crate) fn initialize_with(
         }
         install_steps(&mut conn, path, version, populated, backup_path)?
     };
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let step_copies: Vec<PathBuf> = Vec::new();
-    #[cfg(feature = "desktop_rebuild")]
     {
         crate::plan_publication::validate_schema(&conn, CURRENT_VERSION)?;
         crate::uploads::validate_schema(&conn, CURRENT_VERSION)?;
@@ -534,7 +510,6 @@ pub(crate) fn initialize_with(
     // The upgrade has committed, so retention may now drop copies left by
     // earlier upgrades. This upgrade's copies all stay, including the
     // from-version copy, the only one the previous release opens.
-    #[cfg(feature = "desktop_rebuild")]
     let (retains, kept) = (
         version != UNMARKED_RESTART || pinned.is_some(),
         step_copies
@@ -543,13 +518,10 @@ pub(crate) fn initialize_with(
             .chain(pinned.into_iter().flatten())
             .collect::<Vec<_>>(),
     );
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let (retains, kept) = (true, step_copies);
     let pruned = match &backup_path {
         Some(rollback) if retains => crate::backup_retention::prune(rollback, &kept),
         _ => Default::default(),
     };
-    #[cfg(feature = "desktop_rebuild")]
     if backup_path.is_some() {
         crate::backup_retention::end_run(&path.with_file_name("backups"))?;
     }
@@ -568,7 +540,6 @@ pub(crate) fn initialize_with(
 // Each step validates and commits with its version stamp, so a refused or
 // interrupted step leaves the from-version intact and a fresh copy is always
 // current. `first` is the backup already taken at open, if any.
-#[cfg(feature = "desktop_rebuild")]
 fn install_steps(
     conn: &mut Connection,
     path: &Path,
@@ -683,7 +654,6 @@ fn install_steps(
 
 /// Rust-only side tables: each step's objects must match its reference SQL
 /// from that step on and be absent before it.
-#[cfg(feature = "desktop_rebuild")]
 const SIDE_SCHEMAS: [(u64, &str, &str, &str, &str); 14] = [
     (
         crate::domain_events::SCHEMA_STEP,
@@ -785,7 +755,6 @@ const SIDE_SCHEMAS: [(u64, &str, &str, &str, &str); 14] = [
     ),
 ];
 
-#[cfg(feature = "desktop_rebuild")]
 fn validate_side_schemas(connection: &Connection, version: u64) -> Result<()> {
     for (step, filter, reference, unexpected, mismatch) in SIDE_SCHEMAS {
         let catalog = |connection: &Connection| -> rusqlite::Result<Vec<(String, Option<String>)>> {

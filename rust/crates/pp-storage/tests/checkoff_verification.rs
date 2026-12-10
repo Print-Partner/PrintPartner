@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! T-61-checkoff: physical-result verification and progress as one storage
 //! transaction. Replays `fixtures/parity/printer-checkoff-verify/node.json`
 //! through the public checkoff progress client on a copy of the same fixture,

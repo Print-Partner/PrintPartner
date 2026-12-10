@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use pp_core::production::geometry::{
     GeometryLimits, MeshBounds, ParsedMesh, dimensions_um, parse_accepted_stl,
 };

@@ -1,125 +1,76 @@
 /// Shipped Ambrosia / fallback filament catalog embedded into `pp-storage`.
 pub const BUNDLED_FILAMENT_CATALOG_JSON: &str = include_str!("../data/filament-catalog.json");
 
-#[cfg(feature = "desktop_rebuild")]
 pub mod production;
 
-#[cfg(feature = "desktop_rebuild")]
 pub mod admin;
-#[cfg(feature = "desktop_rebuild")]
 pub mod app_settings;
 pub mod filaments;
-#[cfg(feature = "desktop_rebuild")]
 pub mod import;
 
 pub mod archive;
-#[cfg(feature = "desktop_rebuild")]
 mod auth_scheduler;
-#[cfg(feature = "desktop_rebuild")]
 use auth_scheduler::*;
-#[cfg(feature = "desktop_rebuild")]
 pub mod accepted_artifacts;
 pub mod auth;
 mod backup_retention;
-#[cfg(feature = "desktop_rebuild")]
 pub mod build_graph;
 pub mod catalog;
-#[cfg(feature = "desktop_rebuild")]
 pub mod checkoff_progress;
 mod dir_vfs;
-#[cfg(feature = "desktop_rebuild")]
 pub mod domain_events;
-#[cfg(feature = "desktop_rebuild")]
 pub mod features;
 pub mod jobs;
-#[cfg(feature = "desktop_rebuild")]
 pub mod kit_catalog;
 pub mod lease;
-#[cfg(feature = "desktop_rebuild")]
 pub mod manifest_options;
-#[cfg(feature = "desktop_rebuild")]
 pub mod manifest_text;
-#[cfg(feature = "desktop_rebuild")]
 pub mod native_secrets;
-#[cfg(feature = "desktop_rebuild")]
 pub mod notifications;
-#[cfg(feature = "desktop_rebuild")]
 pub mod order_authority;
 pub mod ownership_marker;
-#[cfg(feature = "desktop_rebuild")]
 pub mod path_hints;
-#[cfg(feature = "desktop_rebuild")]
 pub mod pending_actions;
-#[cfg(feature = "desktop_rebuild")]
 pub mod plan_publication;
-#[cfg(feature = "desktop_rebuild")]
 pub mod plates;
-#[cfg(feature = "desktop_rebuild")]
 pub mod source_notes;
-#[cfg(feature = "desktop_rebuild")]
 pub use pp_domain::printer_display_state;
-#[cfg(feature = "desktop_rebuild")]
 pub use pp_domain::slicer_grams;
 mod error_macros;
-#[cfg(feature = "desktop_rebuild")]
 pub mod print_activity;
-#[cfg(feature = "desktop_rebuild")]
 pub mod print_grams;
-#[cfg(feature = "desktop_rebuild")]
 pub mod printer_hosts;
-#[cfg(feature = "desktop_rebuild")]
 pub mod printer_setup;
-#[cfg(feature = "desktop_rebuild")]
 pub mod profiles;
-#[cfg(feature = "desktop_rebuild")]
 mod read;
 pub mod read_model;
-#[cfg(feature = "desktop_rebuild")]
 pub mod reference_sharing;
-#[cfg(feature = "desktop_rebuild")]
 pub mod required_units;
-#[cfg(feature = "desktop_rebuild")]
 pub mod restore;
 mod storage_control;
 use storage_control::execute as control;
 mod schema;
 pub mod secret_store;
-#[cfg(feature = "desktop_rebuild")]
 pub mod send_queue;
-#[cfg(feature = "desktop_rebuild")]
 pub mod source_files;
-#[cfg(feature = "desktop_rebuild")]
 pub mod source_scan;
-#[cfg(feature = "desktop_rebuild")]
 pub mod source_sync;
-#[cfg(feature = "desktop_rebuild")]
 pub mod spoolman_deductions;
 pub mod sqlite_uri;
-#[cfg(feature = "desktop_rebuild")]
 pub mod tls_pins;
-#[cfg(feature = "desktop_rebuild")]
 pub mod uploads;
 pub mod versions;
-#[cfg(feature = "desktop_rebuild")]
 pub mod working_drafts;
-#[cfg(feature = "desktop_rebuild")]
 mod write;
 mod writer_admission;
 pub use writer_admission::WriterFailure;
 
-#[cfg(feature = "desktop_rebuild")]
 pub use build_graph::stack_preset::{
     AppliedPresetDecision, ApplyStackPresetOutcome, ApplyStackPresetRequest, BaseGitRef,
     StackPresetError, resolve_stack_preset_id, stack_preset_base_ref,
 };
 
-#[cfg(feature = "desktop_rebuild")]
 use restore::recover as recover_restore;
-
-#[cfg(not(feature = "desktop_rebuild"))]
-fn recover_restore(_: &std::path::Path) -> anyhow::Result<bool> {
-    Ok(false)
-}
 
 use anyhow::{Context, Result, anyhow, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -177,7 +128,6 @@ enum Work {
     Setting(SettingCommand),
     Backup(PathBuf),
     Archive(Box<archive::Job>),
-    #[cfg(feature = "desktop_rebuild")]
     TlsPin(tls_pins::Command),
 }
 /// One queued `Shared::write`. It opens its own transaction and sends its
@@ -193,92 +143,74 @@ enum WriterControl {
     AdmitDiskQuota(u32),
 }
 enum Envelope {
-    #[cfg(feature = "desktop_rebuild")]
     WorkingDraft {
         command: working_drafts::Command,
         reply: mpsc::Sender<Result<working_drafts::Outcome>>,
     },
-    #[cfg(feature = "desktop_rebuild")]
     WorkingDraftWrite {
         command: working_drafts::Write,
     },
-    #[cfg(feature = "desktop_rebuild")]
     BuildGraph {
         command: build_graph::Command,
         reply: build_graph::Reply,
     },
-    #[cfg(feature = "desktop_rebuild")]
     NativeSecrets {
         command: native_secrets::Command,
         reply: native_secrets::Reply,
     },
-    #[cfg(feature = "desktop_rebuild")]
     Features {
         command: features::Command,
         reply: mpsc::Sender<Result<features::Reply>>,
     },
     Filaments(filaments::Message),
-    #[cfg(feature = "desktop_rebuild")]
     AppSettings {
         command: app_settings::Command,
         reply: app_settings::Reply,
     },
-    #[cfg(feature = "desktop_rebuild")]
     Publication {
         command: plan_publication::Command,
         reply: mpsc::Sender<Result<plan_publication::Outcome>>,
     },
-    #[cfg(feature = "desktop_rebuild")]
     RequiredUnits {
         command: required_units::Command,
         reply: mpsc::Sender<Result<required_units::Outcome>>,
     },
-    #[cfg(feature = "desktop_rebuild")]
     Uploads {
         command: uploads::Command,
         reply: mpsc::Sender<Result<uploads::UploadsOutcome>>,
     },
-    #[cfg(feature = "desktop_rebuild")]
     Checkoff {
         command: checkoff_progress::Command,
         reply: mpsc::Sender<Result<checkoff_progress::Response>>,
     },
-    #[cfg(feature = "desktop_rebuild")]
     Plates {
         command: plates::Command,
         reply: mpsc::Sender<Result<plates::Response>>,
     },
-    #[cfg(feature = "desktop_rebuild")]
     Workflow {
         command: read_model::build_workflow::Command,
         reply: mpsc::Sender<Result<read_model::build_workflow::Read>>,
     },
-    #[cfg(feature = "desktop_rebuild")]
     SendQueue {
         command: send_queue::writes::Command,
         reply: mpsc::Sender<Result<send_queue::writes::Reply>>,
     },
-    #[cfg(feature = "desktop_rebuild")]
     PrintGrams {
         command: print_grams::Command,
         reply: mpsc::Sender<Result<Option<print_grams::Measurement>>>,
     },
-    #[cfg(feature = "desktop_rebuild")]
     Farm {
         command: read_model::farm::Command,
         reply: mpsc::Sender<Result<read_model::farm::Farm>>,
     },
-    #[cfg(feature = "desktop_rebuild")]
     History {
         command: read_model::history::Command,
         reply: mpsc::Sender<Result<read_model::history::Outcome>>,
     },
-    #[cfg(feature = "desktop_rebuild")]
     DomainEvents {
         command: domain_events::Command,
         reply: mpsc::Sender<Result<domain_events::Read>>,
     },
-    #[cfg(feature = "desktop_rebuild")]
     Planning {
         command: read_model::planning::Command,
         reply: mpsc::Sender<Result<read_model::planning::Facts>>,
@@ -311,7 +243,6 @@ enum Envelope {
     },
     Control(storage_control::Command),
 }
-#[cfg(feature = "desktop_rebuild")]
 fn stop_poisoned_queue(
     error: std::sync::PoisonError<std::sync::MutexGuard<'_, Queue>>,
 ) -> std::sync::MutexGuard<'_, Queue> {
@@ -325,9 +256,7 @@ fn stop_poisoned_queue(
 }
 
 struct Queue {
-    #[cfg(feature = "desktop_rebuild")]
     auth_ready: VecDeque<auth::rebuild::WriterWork>,
-    #[cfg(feature = "desktop_rebuild")]
     next: QueueClass,
     closed: bool,
     restoring: bool,
@@ -338,18 +267,12 @@ struct Shared {
     changed: Condvar,
     capacity: usize,
     job_admission: Mutex<Option<Arc<jobs::WorkerAdmission>>>,
-    #[cfg(feature = "desktop_rebuild")]
     orphaned_source_leases: Mutex<Vec<u64>>,
-    #[cfg(feature = "desktop_rebuild")]
     job_subscriptions: jobs::JobSubscriptions,
-    #[cfg(feature = "desktop_rebuild")]
     import_epoch: std::sync::atomic::AtomicU64,
-    #[cfg(feature = "desktop_rebuild")]
     import_quota: Mutex<Option<u64>>,
-    #[cfg(feature = "desktop_rebuild")]
     domain_events: domain_events::Feed,
     /// Print-file snapshots and the restore activity, one per open database.
-    #[cfg(feature = "desktop_rebuild")]
     restoration: restore::activation::Context,
     /// Called on the writer thread after a verify burst commits. It must not
     /// use storage: the writer is still in this turn.
@@ -357,12 +280,7 @@ struct Shared {
     notification_wake: DeductionWake,
     secret_store: Arc<secret_store::SecretStore>,
 }
-#[cfg(feature = "desktop_rebuild")]
 type DeductionWake = Mutex<Option<Arc<dyn Fn() + Send + Sync>>>;
-/// No send worker exists to wake. `PhantomData`, unlike `()`, is not reported
-/// as a never-read field.
-#[cfg(not(feature = "desktop_rebuild"))]
-type DeductionWake = std::marker::PhantomData<()>;
 #[derive(Clone)]
 pub struct SettingsClient {
     shared: Arc<Shared>,
@@ -370,21 +288,13 @@ pub struct SettingsClient {
 }
 struct WriterState {
     catalog: catalog::State,
-    #[cfg(feature = "desktop_rebuild")]
     tokens: Box<dyn plan_publication::RequiredUnitTokenAllocator>,
 }
 impl WriterState {
-    #[cfg(feature = "desktop_rebuild")]
     fn new(directory: &Path, secret_store: Arc<secret_store::SecretStore>) -> Self {
         Self {
             catalog: catalog::State::with_secret_store(directory.to_owned(), secret_store),
             tokens: plan_publication::random_tokens(),
-        }
-    }
-    #[cfg(not(feature = "desktop_rebuild"))]
-    fn new(directory: &Path, secret_store: Arc<secret_store::SecretStore>) -> Self {
-        Self {
-            catalog: catalog::State::with_secret_store(directory.to_owned(), secret_store),
         }
     }
 }
@@ -438,7 +348,6 @@ pub struct WriterOwner {
     client: SettingsClient,
     join: Option<JoinHandle<()>>,
     lease: Option<lease::StorageLease>,
-    #[cfg(feature = "desktop_rebuild")]
     restore: Arc<restore::Activity>,
     /// How long shutdown waits, in total, for reader checkouts and restore
     /// work after it closes admission.
@@ -510,7 +419,6 @@ fn execute(
             tx.rollback()?;
             return Ok(true);
         }
-        #[cfg(feature = "desktop_rebuild")]
         Work::TlsPin(command) => {
             let tx = writer_admission::begin_immediate(connection, admission)?;
             let changed = tls_pins::execute(&tx, command)?;
@@ -543,7 +451,6 @@ fn execute(
 }
 impl Shared {
     /// Registers the callback a committed verify burst runs. One worker.
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn set_deduction_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         *self
             .deduction_wake
@@ -554,7 +461,6 @@ impl Shared {
     /// Runs the registered callback. A committed verify burst calls it on the
     /// writer thread. Reconcile calls it after its write commits, from the
     /// caller's thread. The callback must not use storage.
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn notify_deduction_wake(&self) {
         let wake = self
             .deduction_wake
@@ -566,7 +472,6 @@ impl Shared {
         }
     }
 
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn set_notification_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         *self
             .notification_wake
@@ -574,7 +479,6 @@ impl Shared {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(wake);
     }
 
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn notify_notification_wake(&self) {
         let wake = self
             .notification_wake
@@ -627,7 +531,6 @@ impl SettingsClient {
         Arc::clone(&self.shared.secret_store)
     }
 
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn enqueue_auth(&self, work: auth::rebuild::WriterWork) {
         let mut queue = self.shared.queue.lock().unwrap_or_else(stop_poisoned_queue);
         if queue.closed || queue.restoring {
@@ -673,7 +576,6 @@ impl SettingsClient {
     }
     /// The print-file snapshot store the files/content route captures into
     /// and the assignment route redeems from.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn print_file_snapshots(&self) -> Arc<checkoff_progress::print_file::SnapshotStore> {
         Arc::clone(&self.shared.restoration.snapshots)
     }
@@ -744,7 +646,6 @@ impl Drop for ReaderCheckout {
 impl WriterOwner {
     /// The owned data directory's `repos` directory, where accepted Source
     /// snapshots live.
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn repos_dir(&self) -> Result<PathBuf> {
         Ok(self
             .lease
@@ -778,7 +679,6 @@ impl WriterOwner {
 
     /// Enforces feature choices for new Spoolman deductions on every worker.
     /// Call this constructor again on reopen to retain admission enforcement.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn open_with_job_feature_admission(
         directory: &Path,
         limits: Limits,
@@ -886,12 +786,10 @@ impl WriterOwner {
         let (mut connection, ready) = schema::initialize(&path, version, seed_timestamp)?;
         filaments::cleanup_temporary_files(lease.data_dir());
         jobs::recover(&mut connection)?;
-        #[cfg(feature = "desktop_rebuild")]
         {
             jobs::kit_bundle::recover(&connection, lease.data_dir())?;
             send_queue::recover(&mut connection)?;
         }
-        #[cfg(feature = "desktop_rebuild")]
         let event_feed = domain_events::Feed::open(&connection)?;
         let mut idle = Vec::new();
         for _ in 0..limits.readers {
@@ -912,9 +810,7 @@ impl WriterOwner {
         });
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue {
-                #[cfg(feature = "desktop_rebuild")]
                 auth_ready: VecDeque::new(),
-                #[cfg(feature = "desktop_rebuild")]
                 next: QueueClass::Normal,
                 closed: false,
                 restoring: false,
@@ -922,9 +818,7 @@ impl WriterOwner {
             }),
             changed: Condvar::new(),
             capacity: limits.queued_writes,
-            #[cfg(feature = "desktop_rebuild")]
             domain_events: event_feed,
-            #[cfg(feature = "desktop_rebuild")]
             restoration: restore::activation::Context {
                 activity: Arc::default(),
                 snapshots: Arc::default(),
@@ -935,13 +829,9 @@ impl WriterOwner {
             deduction_wake: Default::default(),
             notification_wake: Default::default(),
             job_admission: Mutex::new(None),
-            #[cfg(feature = "desktop_rebuild")]
             orphaned_source_leases: Mutex::new(Vec::new()),
-            #[cfg(feature = "desktop_rebuild")]
             job_subscriptions: jobs::JobSubscriptions::new(),
-            #[cfg(feature = "desktop_rebuild")]
             import_epoch: std::sync::atomic::AtomicU64::new(0),
-            #[cfg(feature = "desktop_rebuild")]
             import_quota: Mutex::new(None),
             secret_store: Arc::new(secret_store::SecretStore::open(lease.data_dir())),
         });
@@ -949,25 +839,6 @@ impl WriterOwner {
         let mut state = WriterState::new(lease.data_dir(), Arc::clone(&shared.secret_store));
         let join = thread::spawn(move || {
             loop {
-                #[cfg(not(feature = "desktop_rebuild"))]
-                let (envelope, admission) = {
-                    let mut queue = worker.queue.lock().expect("Writer admission poisoned");
-                    while queue.pending.is_empty() && !queue.closed {
-                        queue = worker
-                            .changed
-                            .wait(queue)
-                            .expect("Writer admission poisoned");
-                    }
-                    match queue.pending.pop_front() {
-                        Some(envelope) => {
-                            let admission = writer_admission::Deadline::at_dequeue();
-                            worker.changed.notify_all();
-                            (envelope, admission)
-                        }
-                        None => break,
-                    }
-                };
-                #[cfg(feature = "desktop_rebuild")]
                 let scheduled = {
                     let mut queue = worker.queue.lock().unwrap_or_else(stop_poisoned_queue);
                     loop {
@@ -1002,11 +873,9 @@ impl WriterOwner {
                         }
                     }
                 };
-                #[cfg(feature = "desktop_rebuild")]
                 let Some((scheduled, admission)) = scheduled else {
                     break;
                 };
-                #[cfg(feature = "desktop_rebuild")]
                 let envelope = match scheduled {
                     Scheduled::Normal(envelope) => envelope,
                     Scheduled::Auth(work) => {
@@ -1021,17 +890,14 @@ impl WriterOwner {
                         continue;
                     }
                 };
-                #[cfg(feature = "desktop_rebuild")]
                 state.catalog.reap(std::mem::take(
                     &mut *worker
                         .orphaned_source_leases
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
                 ));
-                #[cfg(feature = "desktop_rebuild")]
                 let authority_changed = matches!(envelope, Envelope::Auth { .. });
                 match envelope {
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::NativeSecrets { command, reply } => {
                         let _ = reply.send(native_secrets::execute(
                             &mut connection,
@@ -1040,7 +906,6 @@ impl WriterOwner {
                             admission,
                         ));
                     }
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::Features { command, reply } => {
                         let _ = reply.send(features::execute(&mut connection, command, admission));
                     }
@@ -1050,7 +915,6 @@ impl WriterOwner {
                         message,
                         admission,
                     ),
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::AppSettings { command, reply } => {
                         reply.send(app_settings::execute(
                             &mut connection,
@@ -1059,11 +923,9 @@ impl WriterOwner {
                             admission,
                         ));
                     }
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::BuildGraph { command, reply } => {
                         reply.send(build_graph::execute(&mut connection, command, admission));
                     }
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::Publication { command, reply } => {
                         let _ = reply.send(plan_publication::execute(
                             &mut connection,
@@ -1072,7 +934,6 @@ impl WriterOwner {
                             admission,
                         ));
                     }
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::RequiredUnits { command, reply } => {
                         let _ = reply.send(required_units::execute(
                             &mut connection,
@@ -1080,7 +941,6 @@ impl WriterOwner {
                             admission,
                         ));
                     }
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::Uploads { command, reply } => {
                         let _ = reply.send(uploads::run(
                             &mut connection,
@@ -1090,7 +950,6 @@ impl WriterOwner {
                             &worker,
                         ));
                     }
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::Checkoff { command, reply } => {
                         let (batch, single) =
                             (command.is_verify_batch(), command.is_single_verify());
@@ -1114,15 +973,12 @@ impl WriterOwner {
                         }
                         let _ = reply.send(response);
                     }
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::Plates { command, reply } => {
                         let _ = reply.send(plates::execute(&mut connection, command, admission));
                     }
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::WorkingDraft { command, reply } => {
                         let _ = reply.send(working_drafts::execute(&mut connection, command));
                     }
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::WorkingDraftWrite { command } => {
                         working_drafts::write(
                             &mut connection,
@@ -1131,7 +987,6 @@ impl WriterOwner {
                             state.tokens.as_mut(),
                         );
                     }
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::Workflow { command, reply } => {
                         let _ = reply.send(read_model::build_workflow::execute(
                             &mut connection,
@@ -1139,11 +994,9 @@ impl WriterOwner {
                             command,
                         ));
                     }
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::Farm { command, reply } => {
                         let _ = reply.send(read_model::farm::execute(&mut connection, command));
                     }
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::SendQueue { command, reply } => {
                         let _ = reply.send(send_queue::writes::execute(
                             &mut connection,
@@ -1152,16 +1005,13 @@ impl WriterOwner {
                             &worker.job_subscriptions,
                         ));
                     }
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::PrintGrams { command, reply } => {
                         let _ =
                             reply.send(print_grams::execute(&mut connection, command, admission));
                     }
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::History { command, reply } => {
                         let _ = reply.send(read_model::history::execute(&mut connection, command));
                     }
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::DomainEvents { command, reply } => {
                         let _ = reply.send(domain_events::execute(
                             &mut connection,
@@ -1169,7 +1019,6 @@ impl WriterOwner {
                             command,
                         ));
                     }
-                    #[cfg(feature = "desktop_rebuild")]
                     Envelope::Planning { command, reply } => {
                         let _ = reply.send(read_model::planning::execute(&mut connection, command));
                     }
@@ -1203,7 +1052,6 @@ impl WriterOwner {
                     }
                     Envelope::Jobs { command, reply } => {
                         // A cancel can settle an import's reservation.
-                        #[cfg(feature = "desktop_rebuild")]
                         let cancels = matches!(
                             &command,
                             jobs::Command::User {
@@ -1216,12 +1064,9 @@ impl WriterOwner {
                             command,
                             effect_policy,
                             admission,
-                            #[cfg(feature = "desktop_rebuild")]
                             &worker.job_subscriptions,
-                            #[cfg(feature = "desktop_rebuild")]
                             &mut state.catalog,
                         );
-                        #[cfg(feature = "desktop_rebuild")]
                         if cancels && result.is_ok() {
                             worker.import_epoch.fetch_add(1, Ordering::AcqRel);
                         }
@@ -1236,9 +1081,6 @@ impl WriterOwner {
                         policy,
                         reply,
                     } => {
-                        #[cfg(not(feature = "desktop_rebuild"))]
-                        let result = auth::execute(&mut connection, command, policy, admission);
-                        #[cfg(feature = "desktop_rebuild")]
                         let result = jobs::authority_change(
                             &mut connection,
                             &worker.job_subscriptions,
@@ -1250,18 +1092,15 @@ impl WriterOwner {
                         control(&mut connection, &worker, &mut state, command)
                     }
                 }
-                #[cfg(feature = "desktop_rebuild")]
                 worker
                     .domain_events
                     .after_write(&connection, authority_changed);
             }
             drop(connection);
-            #[cfg(feature = "desktop_rebuild")]
             worker.domain_events.wake();
         });
         Ok((
             Self {
-                #[cfg(feature = "desktop_rebuild")]
                 restore: shared.restoration.activity.clone(),
                 client: SettingsClient { shared, readers },
                 join: Some(join),
@@ -1408,12 +1247,10 @@ impl WriterOwner {
         if self.join.is_none() && self.lease.is_none() {
             return Ok(());
         }
-        #[cfg(feature = "desktop_rebuild")]
         self.client.shared.job_subscriptions.stop_owner();
         // Close restore, writer and reader admission before waiting on any
         // of them, then wait for all of them against one deadline. Restore
         // work runs in `.pp-restore`, which the next owner clears.
-        #[cfg(feature = "desktop_rebuild")]
         self.restore.refuse_new();
         {
             let mut queue = self
@@ -1437,7 +1274,7 @@ impl WriterOwner {
             self.client.readers.changed.notify_all();
         }
         let deadline = Instant::now() + self.drain;
-        #[cfg(all(test, unix, feature = "desktop_rebuild"))]
+        #[cfg(all(test, unix))]
         if let Some(lease) = &self.lease {
             restore::admission_closed(lease.data_dir(), deadline);
         }
@@ -1459,7 +1296,6 @@ impl WriterOwner {
             }
             readers.active
         };
-        #[cfg(feature = "desktop_rebuild")]
         let restore_active = self.restore.wait_until(deadline);
         if let Some(join) = self.join.take() {
             join.join().map_err(|_| anyhow!("Writer join failed"))?;
@@ -1469,7 +1305,6 @@ impl WriterOwner {
             "Reader checkouts still active after {}s: {remaining_readers}; ownership retained until process exit",
             self.drain.as_secs()
         );
-        #[cfg(feature = "desktop_rebuild")]
         ensure!(
             restore_active == 0,
             "Restore work still active after {}s: {restore_active}; ownership retained until process exit",
@@ -1486,12 +1321,11 @@ impl WriterOwner {
     }
     /// The directory lease this owner holds until shutdown, for a Rust-only
     /// runtime's desktop state files next to the database.
-    #[cfg(feature = "desktop_rebuild")]
     pub fn lease(&self) -> Option<&lease::StorageLease> {
         self.lease.as_ref()
     }
     /// Shortens the shutdown drain so tests need no real 5 s waits.
-    #[cfg(all(test, unix, feature = "desktop_rebuild"))]
+    #[cfg(all(test, unix))]
     pub(crate) fn set_drain(&mut self, drain: Duration) {
         self.drain = drain;
     }

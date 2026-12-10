@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Debug, Clone)]
 pub(crate) struct BuildSummaryFacts {
     pub id: i64,
@@ -28,7 +27,6 @@ pub(crate) struct BuildSummaryFacts {
     pub due_date: Option<String>,
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Debug, Clone)]
 pub(crate) enum AcceptedProgressFacts {
     Ready {
@@ -43,8 +41,9 @@ pub(crate) enum AcceptedProgressFacts {
 
 #[derive(Debug, Clone)]
 pub(crate) enum FreshnessFacts {
-    #[cfg(feature = "desktop_rebuild")]
-    Unavailable { code: String },
+    Unavailable {
+        code: String,
+    },
     Current {
         accepted_input_set_id: i64,
         accepted_at: String,
@@ -101,7 +100,6 @@ pub struct CapturedContext {
     pub required_units: Vec<UnitHistory>,
     pub plate_revisions: Vec<PlateRef>,
     /// The facts `workflow` was resolved from, for the workflow read.
-    #[cfg(feature = "desktop_rebuild")]
     #[serde(skip)]
     pub(crate) facts: Facts,
 }
@@ -340,7 +338,6 @@ fn untracked_reason_json(reason: &UntrackedReasonFacts) -> Value {
 
 fn freshness_json(freshness: &FreshnessFacts) -> Value {
     match freshness {
-        #[cfg(feature = "desktop_rebuild")]
         FreshnessFacts::Unavailable { code } => json!({"status":"unavailable","code":code}),
         FreshnessFacts::Current {
             accepted_input_set_id,
@@ -577,7 +574,6 @@ fn freshness(
     Ok((value, attached))
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn accepted_progress_facts(accepted: &AcceptedRead) -> AcceptedProgressFacts {
     match accepted {
         AcceptedRead::Ready { snapshot } => {
@@ -600,7 +596,6 @@ fn accepted_progress_facts(accepted: &AcceptedRead) -> AcceptedProgressFacts {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn summary_facts(
     id: i64,
     profile: &Row,
@@ -629,7 +624,6 @@ fn summary_facts(
     })
 }
 
-#[cfg(feature = "desktop_rebuild")]
 pub(super) fn capture_build_summary(
     tx: &Transaction<'_>,
     tenant: &str,
@@ -848,14 +842,11 @@ fn jobs(
         ("printer.send_queue", false),
         ("printer.checkoff_links", true),
     ] {
-        #[cfg(feature = "desktop_rebuild")]
         let table = if link {
             None
         } else {
             crate::send_queue::rows(tx, tenant)?
         };
-        #[cfg(not(feature = "desktop_rebuild"))]
-        let table = None;
         let values = match table {
             Some(values) => values,
             None => setting(tx, tenant, key, b)?
@@ -1166,7 +1157,6 @@ pub(super) fn capture(
         profile_summary_v2,
         profile_summary: json!({"kind":"found","summary":{"header":header,"progress":progress}}),
         workflow: json!({"kind":"ready","workspace":workflow::resolve(&f)?}),
-        #[cfg(feature = "desktop_rebuild")]
         facts: f,
         history,
         required_units: units,
@@ -1348,16 +1338,9 @@ fn validate_current_plates(
             .len()
             .saturating_mul(footprints.len().saturating_sub(1))
             / 2;
-        #[cfg(feature = "desktop_rebuild")]
         super::graph::budget_check(
             pair_checks <= 1_000_000,
             crate::build_graph::BudgetResource::PlateOverlapChecks,
-        )?;
-        #[cfg(not(feature = "desktop_rebuild"))]
-        check(
-            pair_checks <= 1_000_000,
-            "artifact_linkage",
-            "Accepted Plate overlap validation budget exceeded",
         )?;
         for (idx, a) in footprints.iter().enumerate() {
             for other in &footprints[idx + 1..] {
@@ -1426,7 +1409,30 @@ fn json_into(out: &mut Vec<u8>, value: &(impl serde::Serialize + ?Sized)) {
     let _ = serde_json::to_writer(out, value);
 }
 
-#[cfg(all(test, feature = "desktop_rebuild"))]
+pub(super) fn draft_freshness_current(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    id: i64,
+    b: &mut Budget,
+) -> Result<bool> {
+    let p = required(
+        one(
+            tx,
+            "build_profiles",
+            "id=?1 AND tenant_id=?2",
+            &[&id, &tenant],
+            "profile",
+            b,
+        )?,
+        "profile",
+    )?;
+    Ok(matches!(
+        freshness(tx, tenant, id, &p, b)?.0,
+        FreshnessFacts::Current { .. }
+    ))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::build_graph::{BudgetResource, Failure};
@@ -1677,28 +1683,4 @@ mod tests {
             }
         }
     }
-}
-
-#[cfg(feature = "desktop_rebuild")]
-pub(super) fn draft_freshness_current(
-    tx: &Transaction<'_>,
-    tenant: &str,
-    id: i64,
-    b: &mut Budget,
-) -> Result<bool> {
-    let p = required(
-        one(
-            tx,
-            "build_profiles",
-            "id=?1 AND tenant_id=?2",
-            &[&id, &tenant],
-            "profile",
-            b,
-        )?,
-        "profile",
-    )?;
-    Ok(matches!(
-        freshness(tx, tenant, id, &p, b)?.0,
-        FreshnessFacts::Current { .. }
-    ))
 }

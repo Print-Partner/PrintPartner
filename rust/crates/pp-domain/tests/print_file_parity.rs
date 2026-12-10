@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! Replays the Node classifier goldens in
 //! `fixtures/parity/print-file-classification/cases.json` through
 //! `pp_domain::print_file`. Regenerate from `web/` with

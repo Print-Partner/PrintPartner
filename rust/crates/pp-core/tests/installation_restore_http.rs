@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! `POST /api/v2/installation/restore/stage` and `POST /api/v2/installation/restore`
 //! (GRE-1161) on a disposable, Rust-owned installation: a backup made and
 //! downloaded through the mounted routes is staged and restored, and the

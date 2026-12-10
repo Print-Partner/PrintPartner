@@ -165,9 +165,7 @@ STEPS = [
          requires=(("git", None), ("node", "v22.23.3")), node22=True),
     cargo("clippy", "clippy", "clippy",
           CARGO.format("clippy") + " --all-targets --keep-going -- -D warnings"),
-    # The limits scan builds with the feature off and on. PR CI does not: the
-    # feature-off build is out of the pull-request job (GRE-1649).
-    Step("clippy-limits", "Clippy complexity limits, both feature modes",
+    Step("clippy-limits", "Clippy complexity limits",
          ("python3 -B -m unittest discover -s rust/scripts -p test_clippy_limits.py -v",
           "python3 -B rust/scripts/check-clippy-limits.py"),
          (),
@@ -185,7 +183,7 @@ STEPS = [
 ]
 
 
-# --fast leaves the full nextest and dual-feature clippy-limits passes out and
+# --fast leaves the full nextest and clippy-limits passes out and
 # runs FAST_NEXTEST in place of nextest, skipping unaffected heavy steps.
 FAST_LEAVES_OUT = ("nextest", "clippy-limits")
 FAST_NEXTEST = "nextest-affected"
@@ -380,7 +378,7 @@ def main(argv=None, env=None, run=run_bash, affected=affected_nextest_filter,
          changed_paths=branch_changed_paths):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--fast", action="store_true",
-                        help="leave out full nextest and dual-feature clippy-limits; skip unaffected "
+                        help="leave out full nextest and clippy-limits; skip unaffected "
                              "heavy steps and run affected nextest on the default build")
     parser.add_argument("--list", action="store_true", help="print the steps and exit")
     parser.add_argument("--only", help="comma-separated step ids to run")

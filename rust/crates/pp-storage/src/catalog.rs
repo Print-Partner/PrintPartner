@@ -1,14 +1,9 @@
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) mod activity;
-#[cfg(feature = "desktop_rebuild")]
 pub mod cover;
-#[cfg(feature = "desktop_rebuild")]
 mod location;
-#[cfg(feature = "desktop_rebuild")]
 mod rebuild;
-#[cfg(feature = "desktop_rebuild")]
 pub use activity::SourceActivityEvent;
-#[cfg(all(test, feature = "desktop_rebuild"))]
+#[cfg(test)]
 pub(crate) fn source_activity(
     tx: &Transaction<'_>,
     tenant: &str,
@@ -16,11 +11,10 @@ pub(crate) fn source_activity(
 ) -> Result<Vec<SourceActivityEvent>> {
     activity::list(tx, tenant, limit)
 }
-#[cfg(all(test, feature = "desktop_rebuild"))]
+#[cfg(test)]
 pub(crate) fn source_categories(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<String>> {
     categories::load(tx, tenant)
 }
-#[cfg(feature = "desktop_rebuild")]
 pub use rebuild::{
     BulkCategoryResult, CatalogAccess, CatalogFailure, CatalogKeyAccess, CategoryNode,
     CategorySettings, IMPORT_RULE_BODY_LIMIT, NumericCategoryCommand,
@@ -109,27 +103,21 @@ fn nullable<'de, D: serde::Deserializer<'de>>(
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     List {},
-    #[cfg(feature = "desktop_rebuild")]
     SourceActivity {
         limit: u8,
     },
-    #[cfg(feature = "desktop_rebuild")]
     GetCategoriesWithTree {},
-    #[cfg(feature = "desktop_rebuild")]
     SaveCategoriesWithTree {
         categories: Vec<String>,
         replacements: HashMap<String, Option<String>>,
     },
-    #[cfg(feature = "desktop_rebuild")]
     CreateCatalogSource {
         source: CreateSource,
     },
-    #[cfg(feature = "desktop_rebuild")]
     UpdateCatalogSource {
         id: i64,
         patch: SourcePatch,
     },
-    #[cfg(feature = "desktop_rebuild")]
     ApplyNumericCategory {
         command: NumericCategoryCommand,
     },
@@ -172,7 +160,6 @@ pub enum Request {
         id: i64,
         settings: naming::NamingCommand,
     },
-    #[cfg(feature = "desktop_rebuild")]
     PreviewNaming {
         relative_path: String,
         profile: Option<NamingOverride>,
@@ -185,14 +172,9 @@ pub enum Request {
 pub use naming::{
     FolderRule, FunctionalClass, NamingCommand, NamingProfile, Quantity, Role, RoleId, Slug,
 };
-#[cfg(feature = "desktop_rebuild")]
 pub use naming::{NamingOverride, NamingPreview, QuantityOverride, RoleOverride, SlugOverride};
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-/// The schema needs `pp_contracts`, which only `desktop_rebuild` brings in.
-#[cfg_attr(
-    all(feature = "codegen", feature = "desktop_rebuild"),
-    derive(schemars::JsonSchema)
-)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
 pub struct SourceSummary {
     pub id: i64,
     pub name: String,
@@ -201,66 +183,65 @@ pub struct SourceSummary {
     pub source_type: String,
     pub role: String,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<String>")
     )]
     pub category: Option<String>,
     pub branch: String,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<String>")
     )]
     pub tag: Option<String>,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<String>")
     )]
     pub local_path: Option<String>,
     pub content_available: bool,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<String>")
     )]
     pub last_synced_at: Option<String>,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<String>")
     )]
     pub last_commit_sha: Option<String>,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<i64>")
     )]
     pub current_source_revision_id: Option<i64>,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<String>")
     )]
     pub docs_url: Option<String>,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<String>")
     )]
     pub manifest_community_slug: Option<String>,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<Map<String, Value>>")
     )]
     pub metadata: Option<Map<String, Value>>,
     pub naming_use_defaults: bool,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<String>")
     )]
     pub update_status: Option<String>,
     #[cfg_attr(
-        all(feature = "codegen", feature = "desktop_rebuild"),
+        feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<String>")
     )]
     pub update_checked_at: Option<String>,
     pub doc_count: i64,
     /// Present only while the desktop rebuild runtime flag is on.
-    #[cfg(feature = "desktop_rebuild")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_metadata_version: Option<i64>,
 }
@@ -276,13 +257,9 @@ pub enum Deletion {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Outcome {
-    #[cfg(feature = "desktop_rebuild")]
     Preview(NamingPreview),
-    #[cfg(feature = "desktop_rebuild")]
     Activity(Vec<SourceActivityEvent>),
-    #[cfg(feature = "desktop_rebuild")]
     Categories(CategorySettings),
-    #[cfg(feature = "desktop_rebuild")]
     BulkCategory(BulkCategoryResult),
     Source(Option<Box<SourceSummary>>),
     Sources(Vec<SourceSummary>),
@@ -311,20 +288,16 @@ pub(super) enum Reply {
     Released,
 }
 /// Another live lease already holds work on this Source.
-#[cfg(feature = "desktop_rebuild")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceBusy;
-#[cfg(feature = "desktop_rebuild")]
 impl std::fmt::Display for SourceBusy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Source work is already active")
     }
 }
-#[cfg(feature = "desktop_rebuild")]
 impl std::error::Error for SourceBusy {}
 pub(super) struct State {
     /// Distinguishes this writer's tokens from those of an earlier writer.
-    #[cfg(feature = "desktop_rebuild")]
     incarnation: String,
     issued_high_water: u64,
     active: HashMap<u64, SourceBinding>,
@@ -354,18 +327,15 @@ pub(crate) struct SourceBinding {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SourceWorkProof {
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) incarnation: String,
     pub(crate) token: u64,
 }
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) enum IssuedTokenState<'a> {
     Active(&'a SourceBinding),
     Retired,
     NeverIssued,
     WrongIncarnation,
 }
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) enum Retirement {
     RetiredNow,
     AlreadyRetired,
@@ -381,7 +351,6 @@ impl State {
         secret_store: Arc<crate::secret_store::SecretStore>,
     ) -> Self {
         Self {
-            #[cfg(feature = "desktop_rebuild")]
             incarnation: loop {
                 let bytes = rand::random::<[u8; 32]>();
                 if bytes.iter().any(|byte| *byte != 0) {
@@ -394,7 +363,6 @@ impl State {
             secret_store,
         }
     }
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn after_restore(&mut self) {
         let issued = self.issued_high_water;
         *self = Self::with_secret_store(self.directory.clone(), Arc::clone(&self.secret_store));
@@ -407,7 +375,6 @@ impl State {
             .values()
             .any(|binding| binding.tenant == tenant && binding.id == id)
     }
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn incarnation(&self) -> &str {
         &self.incarnation
     }
@@ -422,7 +389,6 @@ impl State {
         self.active.insert(token, SourceBinding { tenant, id });
     }
     /// Drops the bindings of leases whose release could not be queued.
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn reap(&mut self, tokens: Vec<u64>) {
         for token in tokens {
             self.active.remove(&token);
@@ -431,12 +397,10 @@ impl State {
     pub(crate) fn proof(&self, token: u64) -> Result<SourceWorkProof> {
         ensure!(self.active.contains_key(&token), "Unknown work lease");
         Ok(SourceWorkProof {
-            #[cfg(feature = "desktop_rebuild")]
             incarnation: self.incarnation.clone(),
             token,
         })
     }
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn classify_issued(&self, incarnation: &str, token: u64) -> IssuedTokenState<'_> {
         if incarnation != self.incarnation {
             return IssuedTokenState::WrongIncarnation;
@@ -450,7 +414,6 @@ impl State {
             IssuedTokenState::NeverIssued
         }
     }
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn retire_issued(
         &mut self,
         proof: &SourceWorkProof,
@@ -472,7 +435,6 @@ pub struct SourceWorkLease {
     client: SettingsClient,
     proof: Option<SourceWorkProof>,
 }
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn lease(client: SettingsClient, proof: SourceWorkProof) -> SourceWorkLease {
     SourceWorkLease {
         client,
@@ -575,13 +537,7 @@ impl SourceCatalogClient {
         cancelled: &AtomicBool,
         wait: Duration,
     ) -> Result<CatalogReply> {
-        #[cfg(feature = "desktop_rebuild")]
         rebuild::request_size(&request)?;
-        #[cfg(not(feature = "desktop_rebuild"))]
-        ensure!(
-            serde_json::to_vec(&request)?.len() <= 1024 * 1024,
-            "Catalog request too large"
-        );
         let (reply, rx) = mpsc::channel();
         let command = Command::Run {
             authority: self.authority.duplicate(),
@@ -669,7 +625,6 @@ pub(crate) fn begin_job_work(
     }
 }
 impl SourceWorkLease {
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn proof(&self) -> Result<SourceWorkProof> {
         self.proof
             .clone()
@@ -677,7 +632,6 @@ impl SourceWorkLease {
     }
     /// Forgets a token the writer already retired, so dropping the lease
     /// sends no release.
-    #[cfg(feature = "desktop_rebuild")]
     pub(crate) fn consume_retired(&mut self) -> Result<()> {
         ensure!(self.proof.take().is_some(), "Lease already released");
         Ok(())
@@ -694,12 +648,7 @@ impl SourceWorkLease {
             &AtomicBool::new(false),
             Duration::from_secs(5),
         )?;
-        #[cfg(not(feature = "desktop_rebuild"))]
-        {
-            self.proof = None;
-        }
         reply.recv()??;
-        #[cfg(feature = "desktop_rebuild")]
         {
             self.proof = None;
         }
@@ -715,7 +664,6 @@ impl Drop for SourceWorkLease {
                 &AtomicBool::new(false),
                 Duration::ZERO,
             );
-            #[cfg(feature = "desktop_rebuild")]
             if queued.is_err() {
                 self.client
                     .shared
@@ -725,8 +673,6 @@ impl Drop for SourceWorkLease {
                     .push(token);
                 self.client.shared.changed.notify_all();
             }
-            #[cfg(not(feature = "desktop_rebuild"))]
-            drop(queued);
         }
     }
 }
@@ -736,7 +682,6 @@ pub(super) fn execute(
     command: Command,
     admission: crate::writer_admission::Deadline,
 ) -> Result<Reply> {
-    #[cfg(feature = "desktop_rebuild")]
     if let Command::End(token) = command {
         match state.classify_issued(&state.incarnation, token) {
             IssuedTokenState::Active(_) => {
@@ -759,7 +704,6 @@ pub(super) fn execute(
         Command::BeginJob { lease, source_id } => {
             let (tenant, id) = crate::jobs::claimed_source(&tx, &lease, source_id)?;
             require(&tx, &tenant, id)?;
-            #[cfg(feature = "desktop_rebuild")]
             ensure!(!state.source_busy(&tenant, id), SourceBusy);
             let token = state.next_token()?;
             tx.commit()?;
@@ -769,7 +713,6 @@ pub(super) fn execute(
         Command::Begin { authority, id } => {
             let tenant = authority.tenant(&tx)?;
             require(&tx, &tenant, id)?;
-            #[cfg(feature = "desktop_rebuild")]
             ensure!(!state.source_busy(&tenant, id), SourceBusy);
             let token = state.next_token()?;
             tx.commit()?;
@@ -785,7 +728,6 @@ pub(super) fn execute(
     }
 }
 use crate::read_model::views::js_trim as trim;
-#[cfg(feature = "desktop_rebuild")]
 const CATALOG_METADATA_VERSION: &str = "catalog_metadata_version";
 
 fn metadata(raw: Option<String>) -> Option<Map<String, Value>> {
@@ -796,7 +738,6 @@ fn metadata(raw: Option<String>) -> Option<Map<String, Value>> {
         })
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn catalog_metadata_version_of(map: &Map<String, Value>) -> i64 {
     match map.get(CATALOG_METADATA_VERSION) {
         Some(Value::Number(number)) => number.as_i64().filter(|value| *value >= 0).unwrap_or(0),
@@ -804,7 +745,6 @@ fn catalog_metadata_version_of(map: &Map<String, Value>) -> i64 {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn publish_catalog_metadata_version(metadata: &mut Option<Map<String, Value>>) -> Option<i64> {
     let version = metadata
         .as_ref()
@@ -816,7 +756,6 @@ fn publish_catalog_metadata_version(metadata: &mut Option<Map<String, Value>>) -
     Some(version)
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn stamp_catalog_metadata_version(map: &mut Map<String, Value>, current: i64) -> Result<()> {
     map.shift_remove(CATALOG_METADATA_VERSION);
     let next = current.checked_add(1).ok_or_else(|| {
@@ -828,7 +767,6 @@ fn stamp_catalog_metadata_version(map: &mut Map<String, Value>, current: i64) ->
     Ok(())
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn stored_catalog_metadata_version(tx: &Transaction<'_>, tenant: &str, id: i64) -> Result<i64> {
     let raw: Option<String> = tx.query_row(
         "SELECT metadata_json FROM projects WHERE tenant_id=?1 AND id=?2",
@@ -841,7 +779,6 @@ fn stored_catalog_metadata_version(tx: &Transaction<'_>, tenant: &str, id: i64) 
         .unwrap_or(0))
 }
 /// `categories::normalize` over WTF-8. Lone surrogates are not whitespace, so trimming stops at them.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn normalize_category_path(category: &[u8]) -> Vec<u8> {
     use crate::read_model::views::JS_SPACE as js_space;
     category
@@ -865,7 +802,6 @@ pub(crate) fn normalize_category_path(category: &[u8]) -> Vec<u8> {
 }
 fn read_source(row: &rusqlite::Row<'_>) -> rusqlite::Result<SourceSummary> {
     let metadata = metadata(row.get(15)?);
-    #[cfg(feature = "desktop_rebuild")]
     let (metadata, catalog_metadata_version) = {
         let mut metadata = metadata;
         let version = publish_catalog_metadata_version(&mut metadata);
@@ -924,7 +860,6 @@ fn read_source(row: &rusqlite::Row<'_>) -> rusqlite::Result<SourceSummary> {
             .and_then(Value::as_str)
             .map(str::to_owned),
         metadata,
-        #[cfg(feature = "desktop_rebuild")]
         catalog_metadata_version,
     })
 }
@@ -938,11 +873,9 @@ pub(crate) fn get(tx: &Transaction<'_>, tenant: &str, id: i64) -> Result<Option<
         )
         .optional()?)
 }
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn validate_capture_existing(tx: &Transaction<'_>, tenant: &str, id: i64) -> Result<()> {
     require(tx, tenant, id).map(drop)
 }
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn validate_capture_create(
     tx: &Transaction<'_>,
     tenant: &str,
@@ -1011,7 +944,6 @@ pub fn find_source_by_name<'a>(
         })
 }
 fn save_metadata(tx: &Transaction<'_>, tenant: &str, id: i64, m: Map<String, Value>) -> Result<()> {
-    #[cfg(feature = "desktop_rebuild")]
     let m = {
         let mut m = m;
         let current = stored_catalog_metadata_version(tx, tenant, id)?;
@@ -1031,7 +963,6 @@ pub(crate) fn patch(
     p: SourcePatch,
 ) -> Result<SourceSummary> {
     let mut row = require(tx, tenant, id)?;
-    #[cfg(feature = "desktop_rebuild")]
     if let Some(expected) = p.metadata_version {
         let current = row.catalog_metadata_version.unwrap_or(0);
         if expected != current {
@@ -1097,7 +1028,6 @@ pub(crate) fn patch(
         m.shift_remove("remote_checked_at");
         m.shift_remove("sync_error");
     }
-    #[cfg(feature = "desktop_rebuild")]
     if metadata_changed {
         let current = row.catalog_metadata_version.unwrap_or(0);
         let map = row.metadata.get_or_insert_default();
@@ -1161,13 +1091,10 @@ pub(crate) fn run(
     request: Request,
 ) -> Result<Outcome> {
     Ok(match request {
-        #[cfg(feature = "desktop_rebuild")]
         Request::SourceActivity { limit } => Outcome::Activity(activity::list(tx, tenant, limit)?),
-        #[cfg(feature = "desktop_rebuild")]
         Request::GetCategoriesWithTree {} => {
             Outcome::Categories(CategorySettings::new(categories::load(tx, tenant)?))
         }
-        #[cfg(feature = "desktop_rebuild")]
         Request::SaveCategoriesWithTree {
             categories,
             replacements,
@@ -1177,17 +1104,14 @@ pub(crate) fn run(
             categories,
             replacements,
         )?)),
-        #[cfg(feature = "desktop_rebuild")]
         Request::CreateCatalogSource { source } => {
             let source = rebuild::create(tx, tenant, source)?;
             Outcome::Source(Some(Box::new(create_source(tx, state, tenant, source)?)))
         }
-        #[cfg(feature = "desktop_rebuild")]
         Request::UpdateCatalogSource { id, patch: p } => {
             let p = rebuild::update(tx, tenant, id, p)?;
             Outcome::Source(Some(Box::new(patch(tx, tenant, id, p)?)))
         }
-        #[cfg(feature = "desktop_rebuild")]
         Request::ApplyNumericCategory { command } => {
             Outcome::BulkCategory(rebuild::apply_numeric_category(tx, tenant, command)?)
         }
@@ -1271,7 +1195,6 @@ pub(crate) fn run(
         Request::SaveNaming { id, settings } => {
             Outcome::Data(naming::save(tx, tenant, id, settings)?)
         }
-        #[cfg(feature = "desktop_rebuild")]
         Request::PreviewNaming {
             relative_path,
             profile,
@@ -1303,7 +1226,6 @@ fn create_source(
 /// Runs `POST /sources`' checks on a new Source without writing: its GitHub
 /// location rules and name check. [`insert_source`] stores the Source it
 /// answers.
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn check_new_source(
     tx: &Transaction<'_>,
     tenant: &str,
@@ -1351,7 +1273,6 @@ fn stamped_create_metadata(metadata: Option<Map<String, Value>>) -> Result<Optio
     let Some(metadata) = metadata else {
         return Ok(None);
     };
-    #[cfg(feature = "desktop_rebuild")]
     let metadata = {
         let mut metadata = metadata;
         metadata.shift_remove(CATALOG_METADATA_VERSION);
@@ -1414,7 +1335,6 @@ fn delete(tx: &Transaction<'_>, state: &State, tenant: &str, id: i64) -> Result<
     if state.source_busy(tenant, id) || crate::jobs::source_reserved(tx, tenant, id)? {
         return Ok(Deletion::ActiveWork);
     }
-    #[cfg(feature = "desktop_rebuild")]
     if crate::uploads::source_reserved(tx, tenant, id)? {
         return Ok(Deletion::ActiveWork);
     }

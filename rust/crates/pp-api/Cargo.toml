@@ -6,19 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-default = ["desktop_rebuild"]
-desktop_rebuild = [
-    "pp-storage/desktop_rebuild",
-    "dep:http-body",
-    "dep:ryu-js",
-    "dep:pp-services",
-    "pp-services/desktop_rebuild",
-    "dep:rmcp",
-    "dep:serde_path_to_error",
-    "axum/multipart",
-    "time/formatting",
-]
-codegen = ["desktop_rebuild", "dep:schemars", "pp-storage/codegen"]
+codegen = ["dep:schemars", "pp-storage/codegen"]
 
 [[bin]]
 name = "export-rust-client"
@@ -26,24 +14,24 @@ required-features = ["codegen"]
 
 [dependencies]
 pp-storage = { path = "../pp-storage", default-features = false }
-pp-services = { path = "../pp-services", optional = true }
-rmcp = { version = "=3.9.0", default-features = false, features = ["server", "transport-streamable-http-server"], optional = true }
+pp-services = { path = "../pp-services" }
+rmcp = { version = "=3.9.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 anyhow.workspace = true
 log = "=0.4.34"
-axum.workspace = true
+axum = { workspace = true, features = ["multipart"] }
 tower = { version = "=0.5.3", default-features = false }
-http-body = { version = "=1.0.1", optional = true }
+http-body = "=1.0.1"
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_path_to_error = { workspace = true, optional = true }
+serde_path_to_error.workspace = true
 sha2.workspace = true
 hex.workspace = true
 base64 = "=0.22.1"
 getrandom = "=0.3.4"
-time = { version = "=0.3.55", features = ["std", "parsing"] }
+time = { version = "=0.3.55", features = ["std", "parsing", "formatting"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json", "form", "stream"] }
-ryu-js = { version = "=1.0.2", optional = true }
+ryu-js = "=1.0.2"
 schemars = { version = "=0.8.22", optional = true }
 rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
@@ -51,7 +39,7 @@ lettre = { version = "=0.11.23", default-features = false, features = ["builder"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
-# Test-only opt-in: lets tests open unmarked directories in desktop_rebuild builds.
+# Test-only opt-in: lets tests open unmarked directories.
 pp-storage = { path = "../pp-storage", default-features = false, features = ["test-unmarked-writer"] }
 rusqlite.workspace = true
 tempfile = "=3.27.0"
@@ -63,8 +51,6 @@ pp-testkit = { path = "../pp-testkit" }
 
 [[test]]
 name = "printer_probe"
-required-features = ["desktop_rebuild"]
 
 [[test]]
 name = "first_run"
-required-features = ["desktop_rebuild"]

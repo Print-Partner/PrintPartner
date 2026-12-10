@@ -1,13 +1,10 @@
 use super::AcceptedRead;
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) use super::context::{
     AcceptedProgressFacts, BuildSummaryFacts, FreshnessFacts, StaleReasonFacts,
     UntrackedReasonFacts,
 };
-#[cfg(feature = "desktop_rebuild")]
 use crate::manifest_text::{ManifestText, OptionGroupId, PartManifestMetadata, read_manifest_text};
 
-#[cfg(feature = "desktop_rebuild")]
 pub(crate) fn build_summary(
     tx: &Transaction<'_>,
     tenant: &str,
@@ -57,7 +54,6 @@ pub(super) fn check(ok: bool, code: &'static str, message: &str) -> Result<()> {
         .into())
     }
 }
-#[cfg(feature = "desktop_rebuild")]
 pub(super) fn budget_check(ok: bool, resource: crate::build_graph::BudgetResource) -> Result<()> {
     anyhow::ensure!(
         ok,
@@ -272,7 +268,6 @@ pub struct Part {
     pub manifest_source: Option<String>,
     /// Lossless manifest metadata. The scalar fields above are `None` when
     /// the stored text is not valid Unicode; JSON bodies write this instead.
-    #[cfg(feature = "desktop_rebuild")]
     #[serde(skip)]
     pub manifest: PartManifestMetadata,
     pub artifact: Artifact,
@@ -285,11 +280,10 @@ pub(super) struct Row(
     Arc<[String]>,
     Vec<Value>,
     &'static str,
-    #[cfg(feature = "desktop_rebuild")] PartManifestMetadata,
+    PartManifestMetadata,
 );
 impl Row {
     pub(super) fn same_field(&self, other: &Self, key: &str) -> bool {
-        #[cfg(feature = "desktop_rebuild")]
         match key {
             "requirement" => return self.3.requirement == other.3.requirement,
             "option_group_id" => return self.3.option_group_id == other.3.option_group_id,
@@ -419,7 +413,6 @@ fn select(columns: &[String], table: &str) -> (String, Vec<String>) {
     let measured = columns
         .iter()
         .filter(|c| {
-            #[cfg(feature = "desktop_rebuild")]
             if matches!(c.as_str(), "requirement" | "option_group_id") {
                 return true;
             }
@@ -483,10 +476,8 @@ fn convert<'a>(
     // Only the manifest columns below read the table name.
     let _ = table;
     let mut values = Vec::with_capacity(names.len());
-    #[cfg(feature = "desktop_rebuild")]
     let mut manifest = PartManifestMetadata::default();
     for (i, name) in names.iter().enumerate() {
-        #[cfg(feature = "desktop_rebuild")]
         if matches!(table, "parts" | "plan_revision_parts" | "plan_draft_parts") {
             let manifest_error = |error: anyhow::Error| -> rusqlite::Error {
                 integrity_error("manifest_text", error.to_string())
@@ -536,7 +527,6 @@ fn convert<'a>(
             }
         });
     }
-    #[cfg(feature = "desktop_rebuild")]
     {
         manifest.manifest_source = names
             .iter()
@@ -544,13 +534,7 @@ fn convert<'a>(
             .and_then(|i| values[i].as_str())
             .map(str::to_owned);
     }
-    Ok(Row(
-        names.clone(),
-        values,
-        code,
-        #[cfg(feature = "desktop_rebuild")]
-        manifest,
-    ))
+    Ok(Row(names.clone(), values, code, manifest))
 }
 pub(super) fn rows(
     tx: &Transaction<'_>,
@@ -714,24 +698,12 @@ pub(super) fn scanned_keys(
         .collect())
 }
 /// Adds rows and text bytes to the read's budget and fails once it is spent.
-#[cfg(feature = "desktop_rebuild")]
 fn charge(budget: &mut Budget, rows: usize, bytes: usize, _code: &'static str) -> Result<()> {
     use crate::build_graph::BudgetResource;
     budget.rows = budget.rows.saturating_add(rows);
     budget.bytes = budget.bytes.saturating_add(bytes);
     budget_check(budget.rows <= 200_000, BudgetResource::GraphRows)?;
     budget_check(budget.bytes <= 64 * 1024 * 1024, BudgetResource::GraphBytes)
-}
-/// Adds rows and text bytes to the read's budget and fails once it is spent.
-#[cfg(not(feature = "desktop_rebuild"))]
-fn charge(budget: &mut Budget, rows: usize, bytes: usize, code: &'static str) -> Result<()> {
-    budget.rows = budget.rows.saturating_add(rows);
-    budget.bytes = budget.bytes.saturating_add(bytes);
-    check(
-        budget.rows <= 200_000 && budget.bytes <= 64 * 1024 * 1024,
-        code,
-        "Accepted Plan batch read budget exceeded",
-    )
 }
 pub(super) fn one(
     tx: &Transaction<'_>,
@@ -864,45 +836,6 @@ pub(super) fn object(fields: Vec<(&str, Value)>) -> String {
             .join(",")
     )
 }
-#[cfg(not(feature = "desktop_rebuild"))]
-fn canonical_part(r: &Row) -> Result<String> {
-    let fields = [
-        "part_key",
-        "relative_path",
-        "filename",
-        "source_layer",
-        "status",
-        "role_inferred",
-        "role_override",
-        "filament_color_id",
-        "filament_custom_hex",
-        "spoolman_spool_id",
-        "quantity_inferred",
-        "quantity_override",
-        "quantity_effective",
-        "included",
-        "notes",
-        "github_blob_url",
-        "geometry_same",
-        "requirement",
-        "option_group_id",
-        "manifest_source",
-        "artifact_digest",
-    ];
-    let mut values = Vec::new();
-    for k in fields {
-        values.push((
-            k,
-            match k {
-                "included" => json!(r.b(k)?),
-                "geometry_same" => json!(r.ob(k)?),
-                _ => r.v(k).clone(),
-            },
-        ));
-    }
-    Ok(object(values))
-}
-#[cfg(feature = "desktop_rebuild")]
 fn canonical_part(r: &Row) -> Result<String> {
     let fields = [
         "part_key",
@@ -1433,7 +1366,6 @@ pub(crate) fn read(
             requirement: r.os("requirement")?,
             option_group_id: r.os("option_group_id")?,
             manifest_source: r.os("manifest_source")?,
-            #[cfg(feature = "desktop_rebuild")]
             manifest: r.3.clone(),
             artifact,
             units: Vec::new(),
@@ -1653,6 +1585,6 @@ pub(crate) fn read(
     })
 }
 
-#[cfg(all(test, feature = "desktop_rebuild"))]
+#[cfg(test)]
 #[path = "review_tests.rs"]
 mod review_tests;

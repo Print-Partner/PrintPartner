@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use tauri::Url;
 
 pub mod autostart;
-#[cfg(feature = "desktop_rebuild")]
 pub mod bambu_connect;
 pub use autostart::LaunchArgs;
 pub mod browser;
@@ -20,7 +19,6 @@ pub use linux as platform;
 pub mod macos;
 #[cfg(target_os = "macos")]
 pub use macos as platform;
-#[cfg(feature = "desktop_rebuild")]
 pub mod native_actions;
 #[cfg(not(target_os = "linux"))]
 mod rfd_dialogs;
@@ -30,7 +28,6 @@ mod unix;
 pub mod windows;
 #[cfg(windows)]
 pub use windows as platform;
-#[cfg(feature = "desktop_rebuild")]
 pub mod origin_change;
 pub mod tray;
 pub mod webkitgtk_env;
@@ -42,7 +39,6 @@ pub fn desktop_data_dir(
     if let Some(data) = explicit_data {
         return Ok(data);
     }
-    #[cfg(feature = "desktop_rebuild")]
     if pp_core::DesktopRebuild::from_build().enabled() {
         use pp_core::layout::{DirectoryLayout, LayoutEnvironment};
 
@@ -323,7 +319,6 @@ mod tests {
         assert!(stdout.contains("1 passed; 0 failed"), "{stdout}");
     }
 
-    #[cfg(feature = "desktop_rebuild")]
     #[test]
     fn ticket_t_12_portable_launcher_store() {
         let mut command = selector_child("tests::portable_launcher_store_in_child");
@@ -331,7 +326,6 @@ mod tests {
         assert_selector_child(command);
     }
 
-    #[cfg(feature = "desktop_rebuild")]
     #[test]
     #[ignore = "runs in an isolated subprocess with explicit environment"]
     fn portable_launcher_store_in_child() {
@@ -428,28 +422,27 @@ mod tests {
     #[ignore = "runs in an isolated subprocess with explicit environment"]
     fn launcher_selection_in_child() {
         let case = std::env::var("PP_SELECTOR_CASE").unwrap();
-        let compiled = cfg!(feature = "desktop_rebuild");
         let mut home = PathBuf::from(abs!("/users/existing-owner"));
         let mut explicit = None;
         let mut expected: Result<PathBuf, &str> =
             Ok(abs!("/users/existing-owner/.print-partner").into());
         let mut expected_calls = 1;
         match case.as_str() {
-            "portable" | "portable-unavailable" if compiled => {
+            "portable" | "portable-unavailable" => {
                 expected = Ok(abs!("/portable/Print Partner/data").into());
                 expected_calls = 0;
             }
-            "invalid-portable-unavailable" | "invalid-portable" if compiled => {
+            "invalid-portable-unavailable" | "invalid-portable" => {
                 expected = Err("Invalid PP_PORTABLE_DIR directory");
                 expected_calls = 0;
             }
-            "legacy" | "portable" | "invalid-portable" => {}
-            "unavailable" | "portable-unavailable" | "invalid-portable-unavailable" => {
+            "legacy" => {}
+            "unavailable" => {
                 expected = Err("Desktop home directory unavailable");
             }
             "relative-home" | "relative-home-enabled" => {
                 home = "relative-home".into();
-                expected = Err(if compiled && case == "relative-home-enabled" {
+                expected = Err(if case == "relative-home-enabled" {
                     "Invalid home directory"
                 } else {
                     "Desktop home directory unavailable"
@@ -457,7 +450,7 @@ mod tests {
             }
             "parent-home" | "parent-home-enabled" => {
                 home = abs!("/users/../existing-owner").into();
-                expected = if compiled && case == "parent-home-enabled" {
+                expected = if case == "parent-home-enabled" {
                     Err("Invalid home directory")
                 } else {
                     Ok(abs!("/users/../existing-owner/.print-partner").into())
@@ -475,7 +468,7 @@ mod tests {
             }
             "nonunicode-portable" | "nonunicode-home" | "nonunicode-override" => {
                 match case.as_str() {
-                    "nonunicode-portable" if compiled => {
+                    "nonunicode-portable" => {
                         expected = Ok(Path::new(abs!("/portable")).join(nonunicode()).join("data"));
                         expected_calls = 0;
                     }
@@ -798,7 +791,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "desktop_rebuild")]
     #[test]
     fn ticket_t_68_sponsor_capability_has_only_the_bound_remote_action() {
         let mut context = generated_context();
@@ -806,7 +798,6 @@ mod tests {
         crate::native_actions::verify_authority(context);
     }
 
-    #[cfg(feature = "desktop_rebuild")]
     #[test]
     fn bambu_native_capability_is_absent_until_added_to_the_bound_webview() {
         crate::bambu_connect::proof::verify_authority(&mut generated_context());

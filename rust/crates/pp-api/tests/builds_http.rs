@@ -1,7 +1,6 @@
 use pp_storage::{Limits, WriterOwner};
 use reqwest::{Client, Method};
 use serde_json::Value;
-#[cfg(feature = "desktop_rebuild")]
 use serde_json::json;
 use std::{
     path::Path,
@@ -149,166 +148,6 @@ const READ_PATHS: &[&str] = &[
     "/api/v2/plans/1",
 ];
 
-/// Without `desktop_rebuild`, Plan build HTTP is not linked into pp-api.
-/// Linear keeps these names so `cargo test -p pp-api` (no features) still discovers them.
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn build_reads_flag_off_are_404() {
-    let (directory, owner) = open();
-    let snapshot = files(&directory);
-    let before = profiles(&directory);
-    let mut server = Server::spawn(bind().await, axum::Router::new()).await;
-    for path in READ_PATHS {
-        for method in [Method::GET, Method::HEAD] {
-            let (status, body) = server.send(method, path, &[]).await;
-            assert_eq!(status, 404, "{path}");
-            assert!(body.get("profiles").is_none() && body.get("id").is_none());
-        }
-    }
-    server.stop().await;
-    assert_eq!(files(&directory), snapshot);
-    assert_eq!(profiles(&directory), before);
-    shutdown(owner, directory);
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn build_reads_are_authenticated_and_tenant_scoped() {
-    let (directory, owner) = open();
-    let snapshot = files(&directory);
-    let before = profiles(&directory);
-    let mut server = Server::spawn(bind().await, axum::Router::new()).await;
-    let (status, body) = server.send(Method::GET, "/plans", &[]).await;
-    assert_eq!(status, 404);
-    assert!(body.get("profiles").is_none());
-    server.stop().await;
-    assert_eq!(files(&directory), snapshot);
-    assert_eq!(profiles(&directory), before);
-    shutdown(owner, directory);
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn build_create_matches_node_contract() {
-    let (directory, owner) = open();
-    let snapshot = files(&directory);
-    let before = profiles(&directory);
-    let mut server = Server::spawn(bind().await, axum::Router::new()).await;
-    let (status, body) = server
-        .send_json(
-            Method::POST,
-            "/plans",
-            &[],
-            &serde_json::json!({"name":"X"}),
-        )
-        .await;
-    assert_eq!(status, 404);
-    assert!(body.get("id").is_none());
-    server.stop().await;
-    assert_eq!(files(&directory), snapshot);
-    assert_eq!(profiles(&directory), before);
-    shutdown(owner, directory);
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn build_delete_refusal_preserves_plan() {
-    let (directory, owner) = open();
-    let snapshot = files(&directory);
-    let before = profiles(&directory);
-    let mut server = Server::spawn(bind().await, axum::Router::new()).await;
-    let (status, body) = server.send(Method::DELETE, "/plans/1", &[]).await;
-    assert_eq!(status, 404);
-    assert!(body.get("id").is_none());
-    server.stop().await;
-    assert_eq!(files(&directory), snapshot);
-    assert_eq!(profiles(&directory), before);
-    shutdown(owner, directory);
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn build_layer_read_preserves_stale_reasons() {
-    let (directory, owner) = open();
-    let snapshot = files(&directory);
-    let before = profiles(&directory);
-    let mut server = Server::spawn(bind().await, axum::Router::new()).await;
-    let (status, body) = server.send(Method::GET, "/plans/1/layers", &[]).await;
-    assert_eq!(status, 404);
-    assert!(body.get("layers").is_none());
-    server.stop().await;
-    assert_eq!(files(&directory), snapshot);
-    assert_eq!(profiles(&directory), before);
-    shutdown(owner, directory);
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn build_touch_uses_existing_command() {
-    let (directory, owner) = open();
-    let snapshot = files(&directory);
-    let before = profiles(&directory);
-    let mut server = Server::spawn(bind().await, axum::Router::new()).await;
-    let (status, body) = server.send(Method::POST, "/plans/1/touch", &[]).await;
-    assert_eq!(status, 404);
-    assert!(body.get("id").is_none());
-    server.stop().await;
-    assert_eq!(files(&directory), snapshot);
-    assert_eq!(profiles(&directory), before);
-    shutdown(owner, directory);
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn build_layer_mutations_are_atomic() {
-    let (directory, owner) = open();
-    let snapshot = files(&directory);
-    let before = profiles(&directory);
-    let mut server = Server::spawn(bind().await, axum::Router::new()).await;
-    let (status, body) = server
-        .send_json(
-            Method::PUT,
-            "/plans/1/layers/base",
-            &[],
-            &serde_json::json!({"project_id": 1, "expected_base_project_id": null}),
-        )
-        .await;
-    assert_eq!(status, 404);
-    assert!(body.get("layers").is_none());
-    server.stop().await;
-    assert_eq!(
-        (files(&directory), profiles(&directory)),
-        (snapshot, before)
-    );
-    shutdown(owner, directory);
-}
-
-#[cfg(not(feature = "desktop_rebuild"))]
-#[tokio::test]
-async fn build_layer_wrong_owner_has_no_effects() {
-    let (directory, owner) = open();
-    let snapshot = files(&directory);
-    let before = profiles(&directory);
-    let mut server = Server::spawn(bind().await, axum::Router::new()).await;
-    let (status, body) = server
-        .send_json(
-            Method::POST,
-            "/plans/1/layers",
-            &[],
-            &serde_json::json!({"project_id": 1}),
-        )
-        .await;
-    assert_eq!(status, 404);
-    assert!(body.get("layers").is_none());
-    server.stop().await;
-    assert_eq!(
-        (files(&directory), profiles(&directory)),
-        (snapshot, before)
-    );
-    shutdown(owner, directory);
-}
-
-#[cfg(feature = "desktop_rebuild")]
 fn policy() -> pp_storage::auth::AuthPolicy {
     use pp_storage::auth::*;
     AuthPolicy {
@@ -318,7 +157,6 @@ fn policy() -> pp_storage::auth::AuthPolicy {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn register(server: &Server, email: &str) -> String {
     let registered = server
         .client
@@ -338,7 +176,6 @@ async fn register(server: &Server, email: &str) -> String {
         .to_owned()
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn assert_progress_shape(body: &Value, prefix: &str) {
     // Node's /api/v1 keeps the legacy unit counts; `/` and /api/v2 send
     // `accepted_progress`.
@@ -354,7 +191,6 @@ fn assert_progress_shape(body: &Value, prefix: &str) {
     }
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn assert_summary_shape(body: &Value, prefix: &str, id: i64, name: &str) {
     assert_eq!(body["id"], id);
     assert_eq!(body["name"], name);
@@ -370,7 +206,6 @@ fn assert_summary_shape(body: &Value, prefix: &str, id: i64, name: &str) {
 }
 
 /// Real `enabled=false` path: `build_router` with a non-opt-in `PP_DESKTOP_REBUILD`.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn build_reads_flag_off_are_404() {
     use pp_api::builds::{BuildHttpConfig, build_router};
@@ -411,7 +246,6 @@ async fn build_reads_flag_off_are_404() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn build_reads_are_authenticated_and_tenant_scoped() {
     use pp_api::{
@@ -680,7 +514,6 @@ async fn build_reads_are_authenticated_and_tenant_scoped() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 async fn spawn_builds_with_auth(
     owner: &Arc<Mutex<WriterOwner>>,
     tenant: &str,
@@ -735,7 +568,6 @@ async fn spawn_builds_with_auth(
     (server, cookie_a, cookie_b)
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn assert_created_shape(body: &Value, prefix: &str, name: &str) {
     assert_eq!(body["name"], name);
     assert!(body["id"].as_i64().unwrap() > 0);
@@ -752,7 +584,6 @@ fn assert_created_shape(body: &Value, prefix: &str, name: &str) {
 
 /// A create or layer body that is not a JSON object cannot be read at all, so
 /// it is a malformed request; Node's 400 detail is kept.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn problem_response_unreadable_build_bodies_are_malformed() {
     let (directory, owner) = open();
@@ -784,7 +615,6 @@ async fn problem_response_unreadable_build_bodies_are_malformed() {
 }
 
 /// POST /plans matches Node: summary fields plus `layers`, duplicate/base refusals.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn build_create_matches_node_contract() {
     let (directory, owner) = open();
@@ -878,7 +708,6 @@ async fn build_create_matches_node_contract() {
 }
 
 /// DELETE refusals leave Plan rows and files unchanged; success returns 204.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn build_delete_refusal_preserves_plan() {
     let (directory, owner) = open();
@@ -980,7 +809,6 @@ async fn build_delete_refusal_preserves_plan() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn last_used_and_config(directory: &Path, id: i64) -> (Option<String>, Option<String>) {
     let db = rusqlite::Connection::open_with_flags(
         directory.join("print-partner.db"),
@@ -996,7 +824,6 @@ fn last_used_and_config(directory: &Path, id: i64) -> (Option<String>, Option<St
     .unwrap()
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn seed_base_layer(directory: &Path, tenant: &str, profile_id: i64, source_name: &str) -> i64 {
     let db = rusqlite::Connection::open(directory.join("print-partner.db")).unwrap();
     db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -1015,7 +842,6 @@ fn seed_base_layer(directory: &Path, tenant: &str, profile_id: i64, source_name:
 }
 
 /// GET layers returns ordered layer detail; detail/touch keep domain freshness reasons.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn build_layer_read_preserves_stale_reasons() {
     use pp_storage::{
@@ -1154,7 +980,6 @@ async fn build_layer_read_preserves_stale_reasons() {
 }
 
 /// POST touch drives `BuildCommand::Touch`: bumps last_used_at only.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn build_touch_uses_existing_command() {
     let (directory, owner) = open();
@@ -1244,7 +1069,6 @@ async fn build_touch_uses_existing_command() {
     shutdown(owner, directory);
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn layer_rows(directory: &Path, profile_id: i64) -> Vec<(i64, String, Option<i64>)> {
     let db = rusqlite::Connection::open_with_flags(
         directory.join("print-partner.db"),
@@ -1266,7 +1090,6 @@ fn layer_rows(directory: &Path, profile_id: i64) -> Vec<(i64, String, Option<i64
         .unwrap()
 }
 
-#[cfg(feature = "desktop_rebuild")]
 fn seed_project(directory: &Path, tenant: &str, name: &str) -> i64 {
     let db = rusqlite::Connection::open(directory.join("print-partner.db")).unwrap();
     db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -1279,7 +1102,6 @@ fn seed_project(directory: &Path, tenant: &str, name: &str) -> i64 {
 }
 
 /// One graph command per request; duplicate/missing refusals leave rows/files unchanged.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn build_layer_mutations_are_atomic() {
     let (directory, owner) = open();
@@ -1438,7 +1260,6 @@ async fn build_layer_mutations_are_atomic() {
 }
 
 /// Cross-tenant / unauthenticated mutate answers refusal and leaves rows/files unchanged.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn build_layer_wrong_owner_has_no_effects() {
     let (directory, owner) = open();
@@ -1536,7 +1357,6 @@ async fn build_layer_wrong_owner_has_no_effects() {
 }
 
 /// GRE-1866: enforces `expected_base_project_id` across bare mismatches, `400` omissions, concurrent races, and moves.
-#[cfg(feature = "desktop_rebuild")]
 #[tokio::test]
 async fn set_base_guards_expected_base_under_races_and_rejects_omission() {
     let (d, owner) = open();

@@ -444,7 +444,6 @@ pub(super) fn verify_batch(
         },
     }));
     save_receipts(tx, tenant, &receipts)?;
-    #[cfg(feature = "desktop_rebuild")]
     {
         super::farm_log::append_burst(tx, tenant, &response)?;
         // Each bed's confirmed units, with the Build its verified link names.
@@ -725,7 +724,6 @@ pub(super) fn undo_batch(tx: &Transaction<'_>, tenant: &str, token: &str, repos:
         )?;
     }
     let undone_at = mark_undone(tx, tenant, (KEY, RETIRED_KEY), &mut receipts, position)?;
-    #[cfg(feature = "desktop_rebuild")]
     {
         super::farm_log::append_undo(tx, tenant, token, &receipts[position]["response"])?;
         crate::spoolman_deductions::remove_burst(tx, tenant, token)?;

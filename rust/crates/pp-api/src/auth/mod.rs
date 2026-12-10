@@ -15,7 +15,7 @@ pub(crate) use wire::{
     AuthStatus, CurrentUser, Health, RedeemPasswordReset, RegisterRequest, RequestPasswordReset,
     ResetRequested, SignInRequest, SignedIn, SignedOut,
 };
-#[cfg(all(test, feature = "desktop_rebuild"))]
+#[cfg(test)]
 pub(crate) use {provider::network, wire::Failure};
 
 #[doc(hidden)]
@@ -104,9 +104,6 @@ fn test_backend(
     owner: &pp_storage::WriterOwner,
     policy: pp_storage::auth::AuthPolicy,
 ) -> AuthBackend {
-    #[cfg(feature = "desktop_rebuild")]
     let client = owner.rebuild_auth_with_policy(policy, Default::default());
-    #[cfg(not(feature = "desktop_rebuild"))]
-    let client = owner.auth_with_policy(policy);
     client.unwrap().into()
 }

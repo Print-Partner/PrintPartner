@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use axum::{
     Router,
     body::Bytes,

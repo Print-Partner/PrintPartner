@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! GRE-1091: match suggestions read the disposable accepted-plate fixture
 //! on disk and write nothing.
 use pp_storage::{

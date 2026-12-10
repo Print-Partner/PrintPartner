@@ -1,4 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
 //! `POST /api/v2/printers/probe` through the composed `product_router`, with
 //! the gateway's checked driver classifying a recorded loopback Moonraker.
 //! The recorded printer only answers; nothing contacts a real printer.

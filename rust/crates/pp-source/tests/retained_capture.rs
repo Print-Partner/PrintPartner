@@ -1,5 +1,3 @@
-#![cfg(feature = "desktop_rebuild")]
-
 use pp_source::{
     Error, LocalFiles, SourcePath,
     retained_capture::{

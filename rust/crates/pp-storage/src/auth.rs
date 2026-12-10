@@ -960,7 +960,7 @@ pub(super) fn execute(
         create_session(tx, user, provider, policy, lifetimes.session_seconds)
     };
     let outcome = match command {
-        Command::WithLifetimes { .. } => bail!(AuthFailure::Storage),
+        Command::WithLifetimes { .. } | Command::LanAuthReady => bail!(AuthFailure::Storage),
         Command::Status => {
             return Ok(Reply::Outcome(Outcome::Status(policy::status(
                 &tx, policy,
@@ -1148,7 +1148,6 @@ pub(super) fn execute(
         } => pairing::redeem(&tx, &code, &source, device, open_session)?,
         Command::ListDevices(session) => pairing::list(&tx, &session)?,
         Command::RevokeDevice { session, device_id } => pairing::revoke(&tx, &session, &device_id)?,
-        Command::LanAuthReady => bail!(AuthFailure::Storage),
     };
     tx.commit()?;
     Ok(Reply::Outcome(outcome))

@@ -288,8 +288,7 @@ impl Payload {
             Self::ExportKitBundle { .. } => JobKind::ExportKitBundle,
             Self::ExportAcceptedPlate3mf { .. } => JobKind::ExportAcceptedPlate3mf,
             Self::ExportDirect3mf { .. } => JobKind::ExportDirect3mf,
-            Self::PrinterUpload { .. } => JobKind::PrinterUpload,
-            Self::PrinterStart(_) => JobKind::PrinterUpload,
+            Self::PrinterUpload { .. } | Self::PrinterStart(_) => JobKind::PrinterUpload,
             Self::SuppliedSourceImport { .. } => JobKind::SuppliedSourceImport,
         }
     }

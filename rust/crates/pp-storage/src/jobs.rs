@@ -1971,13 +1971,12 @@ pub(crate) fn execute(
         }
     };
     let terminal = match &decision {
-        TransactionDecision::Outcome(Outcome::Job(job, LocalCommit::Committed)) => {
-            job.state.terminal()
-        }
-        TransactionDecision::Outcome(Outcome::SourceSyncHalted(job)) => job.state.terminal(),
-        TransactionDecision::Outcome(Outcome::SourceSyncFinish(_, LocalCommit::Committed)) => true,
-        TransactionDecision::Refused(CommittedRefusal { job, .. }) => job.state.terminal(),
-        TransactionDecision::LocalScanCompleted(_) => true,
+        TransactionDecision::Outcome(
+            Outcome::Job(job, LocalCommit::Committed) | Outcome::SourceSyncHalted(job),
+        )
+        | TransactionDecision::Refused(CommittedRefusal { job, .. }) => job.state.terminal(),
+        TransactionDecision::Outcome(Outcome::SourceSyncFinish(_, LocalCommit::Committed))
+        | TransactionDecision::LocalScanCompleted(_) => true,
         _ => false,
     };
     if terminal {
@@ -2458,8 +2457,9 @@ pub(crate) fn user(
                         EffectOutcome::Confirmed(stored) => {
                             ensure!(stored == &receipt, "Receipt mismatch")
                         }
-                        EffectOutcome::Unresolved => effect.confirm(receipt.clone())?,
-                        EffectOutcome::Observed(_) => effect.confirm(receipt.clone())?,
+                        EffectOutcome::Unresolved | EffectOutcome::Observed(_) => {
+                            effect.confirm(receipt.clone())?
+                        }
                         EffectOutcome::Denied => return Err(anyhow!("Effect already resolved")),
                     }
                     subject_receipt = Some(receipt.clone());

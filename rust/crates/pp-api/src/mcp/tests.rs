@@ -94,17 +94,17 @@ struct McpServer {
 }
 
 impl McpServer {
-    async fn start(flag: Option<&str>) -> Self {
-        Self::routed(flag, "default").await
+    async fn start() -> Self {
+        Self::routed("default").await
     }
 
-    async fn routed(flag: Option<&str>, tenant: &str) -> Self {
-        Self::open(flag, tenant, "", |config| config).await
+    async fn routed(tenant: &str) -> Self {
+        Self::open(tenant, "", |config| config).await
     }
 
-    /// The flag on for `default`, with `seed` run on the fixture first.
+    /// Serves `default`, with `seed` run on the fixture first.
     async fn seeded(seed: &str) -> Self {
-        Self::open(Some("1"), "default", seed, |config| config).await
+        Self::open("default", seed, |config| config).await
     }
 
     async fn seeded_with_uploads(
@@ -125,49 +125,31 @@ impl McpServer {
                 &directory.to_string_lossy().replace('\'', "''"),
             ))
             .unwrap();
-        Self::serve_with(
-            directory,
-            Some("1"),
-            "default",
-            |config| config,
-            None,
-            uploads,
-        )
-        .await
+        Self::serve_with(directory, "default", |config| config, None, uploads).await
     }
 
     async fn configured(
-        flag: Option<&str>,
         tenant: &str,
         configure: impl FnOnce(McpHttpConfig) -> McpHttpConfig,
     ) -> Self {
-        Self::open(flag, tenant, "", configure).await
+        Self::open(tenant, "", configure).await
     }
 
     async fn open(
-        flag: Option<&str>,
         tenant: &str,
         seed: &str,
         configure: impl FnOnce(McpHttpConfig) -> McpHttpConfig,
     ) -> Self {
-        Self::open_watching(flag, tenant, seed, configure, None).await
+        Self::open_watching(tenant, seed, configure, None).await
     }
 
-    /// The flag on for `default`, `seed` run first, printers observed
+    /// Serves `default`, `seed` run first, printers observed
     /// through `observations`.
     async fn watching(seed: &str, observations: Arc<dyn crate::farm::FarmObservations>) -> Self {
-        Self::open_watching(
-            Some("1"),
-            "default",
-            seed,
-            |config| config,
-            Some(observations),
-        )
-        .await
+        Self::open_watching("default", seed, |config| config, Some(observations)).await
     }
 
     async fn open_watching(
-        flag: Option<&str>,
         tenant: &str,
         seed: &str,
         configure: impl FnOnce(McpHttpConfig) -> McpHttpConfig,
@@ -187,23 +169,21 @@ impl McpServer {
                 &directory.to_string_lossy().replace('\'', "''"),
             ))
             .unwrap();
-        Self::serve(directory, flag, tenant, configure, observations).await
+        Self::serve(directory, tenant, configure, observations).await
     }
 
     /// Serves the data in `directory` on a fresh loopback port.
     async fn serve(
         directory: crate::scratch::Scratch,
-        flag: Option<&str>,
         tenant: &str,
         configure: impl FnOnce(McpHttpConfig) -> McpHttpConfig,
         observations: Option<Arc<dyn crate::farm::FarmObservations>>,
     ) -> Self {
-        Self::serve_with(directory, flag, tenant, configure, observations, None).await
+        Self::serve_with(directory, tenant, configure, observations, None).await
     }
 
     async fn serve_with(
         directory: crate::scratch::Scratch,
-        flag: Option<&str>,
         tenant: &str,
         configure: impl FnOnce(McpHttpConfig) -> McpHttpConfig,
         observations: Option<Arc<dyn crate::farm::FarmObservations>>,
@@ -213,7 +193,7 @@ impl McpServer {
             .unwrap()
             .0;
         let (listener, origin) = mcp_rpc::listen().await;
-        let config = configure(McpHttpConfig::from_startup(&origin, tenant, flag).unwrap());
+        let config = configure(McpHttpConfig::new(&origin, tenant).unwrap());
         let explicit = config.explicit_listener;
         let (router, _) = match (observations, uploads) {
             (Some(observations), None) => {
@@ -247,7 +227,7 @@ impl McpServer {
     }
 
     /// Stops serving, shuts the writer down and serves the same data
-    /// directory again, flag on for `default`, as a process restart would.
+    /// directory again for `default`, as a process restart would.
     async fn restart(self) -> Self {
         let Self {
             client,
@@ -262,7 +242,7 @@ impl McpServer {
             .await
             .unwrap()
             .unwrap();
-        Self::serve(directory, Some("1"), "default", |config| config, None).await
+        Self::serve(directory, "default", |config| config, None).await
     }
 
     async fn auth(&self, request: auth::Request) -> auth::Outcome {
@@ -411,7 +391,7 @@ impl Drop for Serving {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ticket_t_16_mcp_requires_a_resolved_key() {
-    let server = McpServer::start(Some("1")).await;
+    let server = McpServer::start().await;
     let (_, key) = server.create_key().await;
     assert!(key.starts_with("ppk_"));
     let bearer = format!("Bearer {key}");
@@ -460,7 +440,7 @@ async fn ticket_t_16_mcp_requires_a_resolved_key() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ticket_t_16_mcp_accepts_a_ppk_key_until_it_is_revoked() {
-    let server = McpServer::start(Some("1")).await;
+    let server = McpServer::start().await;
     let (key_id, key) = server.create_key().await;
     let bearer = format!("Bearer {key}");
     for (path, headers) in [
@@ -505,7 +485,7 @@ async fn ticket_t_16_mcp_accepts_a_ppk_key_until_it_is_revoked() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ticket_t_16_mcp_refuses_foreign_origin_and_host() {
-    let server = McpServer::start(Some("1")).await;
+    let server = McpServer::start().await;
     let (_, key) = server.create_key().await;
     let bearer = format!("Bearer {key}");
     let host = server.origin.strip_prefix("http://").unwrap().to_owned();
@@ -531,7 +511,7 @@ async fn ticket_t_16_mcp_refuses_foreign_origin_and_host() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ticket_t_16_mcp_lists_tools_and_write_tools_only_propose() {
-    let server = McpServer::start(Some("1")).await;
+    let server = McpServer::start().await;
     let (_, key) = server.create_key().await;
     let bearer = format!("Bearer {key}");
     let (status, body, session) = server
@@ -595,22 +575,9 @@ async fn ticket_t_16_mcp_lists_tools_and_write_tools_only_propose() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ticket_t_16_mcp_is_absent_without_the_rebuild_flag() {
-    let server = McpServer::start(None).await;
-    let (_, key) = server.create_key().await;
-    let bearer = format!("Bearer {key}");
-    for path in ["/mcp", "/api/v1/mcp"] {
-        let (status, _, _) = server
-            .post(path, &[("authorization", bearer.as_str())], &initialize())
-            .await;
-        assert_eq!(status, 404, "{path}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ticket_t_16_mcp_refuses_a_key_from_another_tenant() {
     // The fixture session's key belongs to `default`; this listener routes `other`.
-    let server = McpServer::routed(Some("1"), "other").await;
+    let server = McpServer::routed("other").await;
     let (_, key) = server.create_key().await;
     let bearer = format!("Bearer {key}");
     for path in ["/mcp", "/api/v1/mcp"] {
@@ -628,7 +595,7 @@ async fn ticket_t_16_mcp_refuses_a_key_from_another_tenant() {
 /// `Authorization` value.
 async fn budgeted(explicit: bool) -> (McpServer, Arc<rate_limit::ManualClock>, String) {
     let clock = rate_limit::ManualClock::new();
-    let server = McpServer::configured(Some("1"), "default", |config| {
+    let server = McpServer::configured("default", |config| {
         config
             .with_budget(3, Duration::from_secs(60), clock.clone())
             .explicit_listener(explicit)

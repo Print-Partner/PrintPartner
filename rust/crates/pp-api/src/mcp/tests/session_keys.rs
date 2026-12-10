@@ -359,7 +359,7 @@ fn expire(server: &McpServer, key_id: &str) {
 /// opens a fresh session but cannot reach the old one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_session_key_credential_gate_and_rotation() {
-    let server = McpServer::start(Some("1")).await;
+    let server = McpServer::start().await;
     let (expired_id, expired) = server.create_key().await;
     let (revoked_id, revoked) = server.create_key().await;
     let (rotated_id, rotated) = server.create_key().await;

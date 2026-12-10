@@ -36,10 +36,10 @@ struct Server {
     task: tokio::task::JoinHandle<()>,
 }
 impl Server {
-    async fn start(flag: Option<&str>) -> Self {
+    async fn start() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let config = DraftHttpConfig::from_startup(&origin, "default", flag).unwrap();
+        let config = DraftHttpConfig::new(&origin, "default").unwrap();
         let routes = Router::new()
             .route("/plans/{id}/drafts", get(probe))
             .route("/plans/{id}/drafts/{draft_id}/parts", patch(probe))
@@ -165,31 +165,19 @@ fn startup_config_accepts_only_loopback_origins_and_bounded_tenants() {
 }
 
 #[tokio::test]
-async fn runtime_gate_is_exact_and_mounts_both_prefixes() {
-    let flags = [
-        None,
-        Some(""),
-        Some("0"),
-        Some("false"),
-        Some("TRUE"),
-        Some(" true "),
-        Some("yes"),
-    ];
-    for flag in flags.into_iter().chain([Some("1"), Some("true")]) {
-        let s = Server::start(flag).await;
-        let enabled = matches!(flag, Some("1" | "true"));
-        for (prefix, edit) in [
-            ("", false),
-            ("", true),
-            ("/api/v2", false),
-            ("/api/v2", true),
-        ] {
-            let (status, _) = s.send(prefix, edit, SESSION).await;
-            assert_eq!(status, if enabled { 200 } else { 404 }, "{flag:?}");
-        }
-        let (status, _) = s.send("", false, &[("Host", "wrong.test")]).await;
-        assert_eq!(status, if enabled { 403 } else { 404 });
+async fn mounts_both_prefixes() {
+    let s = Server::start().await;
+    for (prefix, edit) in [
+        ("", false),
+        ("", true),
+        ("/api/v2", false),
+        ("/api/v2", true),
+    ] {
+        let (status, _) = s.send(prefix, edit, SESSION).await;
+        assert_eq!(status, 200, "{prefix} {edit}");
     }
+    let (status, _) = s.send("", false, &[("Host", "wrong.test")]).await;
+    assert_eq!(status, 403);
 }
 
 /// `method | headers | status | detail`; headers are `name=value` joined by `,`.
@@ -218,7 +206,7 @@ GET   | Cookie=pp_session=                                      | 401 | Authenti
 
 #[tokio::test]
 async fn admission_rejects_ambiguous_credentials_hosts_and_origins() {
-    let s = Server::start(Some("true")).await;
+    let s = Server::start().await;
     for row in REFUSALS.trim().lines() {
         let [method, headers, status, detail] =
             row.split('|').map(str::trim).collect::<Vec<_>>()[..]
@@ -327,7 +315,7 @@ impl Server {
 
 #[tokio::test]
 async fn bodies_are_bounded_by_method_and_patch_limit() {
-    let s = Server::start(Some("1")).await;
+    let s = Server::start().await;
     let large = vec![b'x'; 3 * 1024 * 1024];
     assert_eq!(
         s.body(Method::PATCH, large.into()).await,
@@ -372,7 +360,7 @@ async fn bodies_are_bounded_by_method_and_patch_limit() {
 
 #[tokio::test]
 async fn stalled_bodies_exhaust_admission_then_release_it() {
-    let s = Server::start(Some("1")).await;
+    let s = Server::start().await;
     let mut stalls = Vec::new();
     for _ in 0..64 {
         stalls.push(s.stall().await);
@@ -461,17 +449,16 @@ struct ReadServer {
     directory: crate::scratch::Scratch,
 }
 impl ReadServer {
-    async fn start(flag: Option<&str>, tenant: &str) -> Self {
-        Self::open(flag, tenant, None, "", 8 * 1024 * 1024).await
+    async fn start(tenant: &str) -> Self {
+        Self::open(tenant, None, "", 8 * 1024 * 1024).await
     }
     async fn start_held(hold: Arc<dyn Fn() + Send + Sync>) -> Self {
-        Self::open(Some("true"), "default", Some(hold), "", 8 * 1024 * 1024).await
+        Self::open("default", Some(hold), "", 8 * 1024 * 1024).await
     }
     async fn start_limited(body_limit: usize, setup: &str) -> Self {
-        Self::open(Some("true"), "default", None, setup, body_limit).await
+        Self::open("default", None, setup, body_limit).await
     }
     async fn open(
-        flag: Option<&str>,
         tenant: &str,
         hold: Option<Arc<dyn Fn() + Send + Sync>>,
         setup: &str,
@@ -489,11 +476,10 @@ impl ReadServer {
                 .execute_batch(setup)
                 .unwrap();
         }
-        Self::serve(directory, flag, tenant, hold, body_limit).await
+        Self::serve(directory, tenant, hold, body_limit).await
     }
     async fn serve(
         directory: crate::scratch::Scratch,
-        flag: Option<&str>,
         tenant: &str,
         hold: Option<Arc<dyn Fn() + Send + Sync>>,
         body_limit: usize,
@@ -503,7 +489,7 @@ impl ReadServer {
             .0;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let config = DraftHttpConfig::from_startup(&origin, tenant, flag)
+        let config = DraftHttpConfig::new(&origin, tenant)
             .unwrap()
             .with_limits(body_limit, Duration::from_millis(100))
             .unwrap();
@@ -563,7 +549,7 @@ impl ReadServer {
     /// Shuts the writer down and serves the same database again.
     async fn restart(self) -> Self {
         let directory = self.stopped().await;
-        Self::serve(directory, Some("true"), "default", None, 8 * 1024 * 1024).await
+        Self::serve(directory, "default", None, 8 * 1024 * 1024).await
     }
     /// Drops the client's pooled connections, stops the server once no
     /// connection task holds the router, and shuts the writer down. axum's
@@ -637,7 +623,7 @@ fn abandon_body(lifecycle: u64) -> Value {
 
 #[tokio::test]
 async fn listing_and_workspace_have_literal_wire_contracts() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let expected = json!({"profile_id":1,"drafts":[
         {"draft_id":1,"state":"consumed","lifecycle_version":1,
          "snapshot_digest":"3912383330ef528d51a15c351d69eaffd856d7e8dc582ddfc66bf0bf5053b2b0",
@@ -694,7 +680,7 @@ async fn listing_and_workspace_have_literal_wire_contracts() {
 
 #[tokio::test]
 async fn missing_resources_cross_tenant_reads_and_invalid_ids_are_hidden() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let missing = json!({"detail":"Plan not found","code":"profile_not_found"});
     for profile in [2, 999] {
         for (method, suffix, body) in [
@@ -764,7 +750,7 @@ async fn missing_resources_cross_tenant_reads_and_invalid_ids_are_hidden() {
 
 #[tokio::test]
 async fn api_keys_record_use_and_reject_foreign_or_revoked() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let (key_id, secret) = create_key(&server).await;
     let last_used = || {
         server
@@ -839,7 +825,7 @@ async fn api_keys_record_use_and_reject_foreign_or_revoked() {
         );
     }
     server.close().await;
-    let foreign = ReadServer::start(Some("true"), "foreign").await;
+    let foreign = ReadServer::start("foreign").await;
     let (_, foreign_key) = create_key(&foreign).await;
     assert_eq!(
         json_reply(
@@ -885,7 +871,7 @@ fn create_key(server: &ReadServer) -> impl std::future::Future<Output = (String,
 
 #[tokio::test]
 async fn corrupt_draft_reads_hide_the_stored_detail() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     server
         .sql()
         .execute(
@@ -901,28 +887,6 @@ async fn corrupt_draft_reads_hide_the_stored_detail() {
         );
         assert!(!body.to_string().contains("private fixture detail"));
     }
-    server.close().await;
-}
-
-#[tokio::test]
-async fn disabled_gate_mounts_no_draft_reads() {
-    let server = ReadServer::start(None, "default").await;
-    let status = server
-        .request(Method::GET, "/plans/1/drafts")
-        .send()
-        .await
-        .unwrap()
-        .status();
-    assert_eq!(status, 404);
-    assert_eq!(
-        server
-            .sql()
-            .query_row("SELECT state FROM plan_drafts WHERE id=2", [], |row| {
-                row.get::<_, String>(0)
-            })
-            .unwrap(),
-        "open"
-    );
     server.close().await;
 }
 
@@ -1196,7 +1160,7 @@ fn limits_can_only_be_lowered() {
 
 #[tokio::test]
 async fn edits_persist_and_preserve_node_conflict_shapes() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let before = json_reply(server.request(Method::GET, "/plans/1/drafts/2"), 200).await;
     // Node 409 is `{code}` plus `workspace` only — no synthetic detail.
     let mut expected = json!({"code":"draft_changed","workspace":before});
@@ -1266,7 +1230,7 @@ async fn edits_persist_and_preserve_node_conflict_shapes() {
 
 #[tokio::test]
 async fn api_key_patch_skips_origin_and_rejects_foreign_or_revoked() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let (key_id, secret) = create_key(&server).await;
     let patch = |secret: &str| {
         server
@@ -1329,7 +1293,7 @@ async fn api_key_patch_skips_origin_and_rejects_foreign_or_revoked() {
 /// root; the problem still names the failing field (ERR-03).
 #[tokio::test]
 async fn problem_response_edit_field_errors_name_the_member() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let one = |decision: Value| json!({"expected_snapshot_digest": DIGEST, "decision": decision});
     let included = |value: Value| json!({"kind":"set_included","draft_part_ids":[4],"value":value});
     let cases = [
@@ -1531,13 +1495,13 @@ async fn present_edit_matches_node_conflict_and_domain_shapes() {
 
 #[tokio::test]
 async fn abandon_persists_and_preserves_node_conflict_shapes() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let abandoned = json!({
         "draft_id":2,"state":"abandoned","lifecycle_version":1,
         "snapshot_digest":DIGEST,"base":{"revision_id":1,"plan_version":1}
     });
     for prefix in ["", "/api/v2"] {
-        let server = ReadServer::start(Some("true"), "default").await;
+        let server = ReadServer::start("default").await;
         assert_eq!(
             json_reply(
                 server
@@ -1611,7 +1575,7 @@ async fn abandon_persists_and_preserves_node_conflict_shapes() {
 
 #[tokio::test]
 async fn abandon_bounds_and_typed_bodies_reject_before_mutation() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     for body in [
         "{",
         "null",
@@ -1913,7 +1877,7 @@ async fn accept_preview_lists_changes_and_checks_then_accept_refuses_its_stale_r
 
 #[tokio::test]
 async fn accept_preview_refusals_match_accept() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     // The fixture draft differs from its base and has no Required-unit
     // selection yet, so Accept would refuse it.
     assert_eq!(
@@ -2277,7 +2241,7 @@ fn rows<T, C: FromIterator<T>>(
 
 #[tokio::test]
 async fn reconciliation_selects_once_replays_by_key_and_refuses_conflicts() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let path = "/api/v2/plans/1/drafts/2/reconciliation";
     let selected = json_reply(
         reconcile_request(&server, path, Some(" select-1 "))
@@ -2344,7 +2308,7 @@ async fn reconciliation_selects_once_replays_by_key_and_refuses_conflicts() {
 
 #[tokio::test]
 async fn reconciliation_refuses_bad_keys_bodies_and_targets_without_writing() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let path = "/plans/1/drafts/2/reconciliation";
     let before = logical_database(&server.sql());
     let invalid_request = json!({"detail":"Request is invalid","code":"invalid_request"});
@@ -2430,7 +2394,7 @@ async fn reconciliation_refuses_bad_keys_bodies_and_targets_without_writing() {
 
 #[tokio::test]
 async fn reconciliation_under_write_contention_is_transaction_unavailable() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let holder = server.sql();
     holder.execute_batch("BEGIN IMMEDIATE").unwrap();
     let started = std::time::Instant::now();
@@ -2510,7 +2474,7 @@ fn with_source_revision(server: &ReadServer) {
 #[tokio::test]
 async fn ticket_t_61_publication_lifecycle_routes_refuse_bad_keys_bodies_and_targets_without_writing()
  {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     with_source_revision(&server);
     let before = logical_database(&server.sql());
     let invalid = json!({"detail":"Request is invalid","code":"invalid_request"});
@@ -2577,7 +2541,7 @@ async fn ticket_t_61_publication_lifecycle_routes_refuse_bad_keys_bodies_and_tar
 
 #[tokio::test]
 async fn ticket_t_61_publication_recompute_creates_and_selects_a_draft_once_per_key() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     with_source_revision(&server);
     let body = json!({"apply_manifest":false});
     let created = json_reply(
@@ -2627,7 +2591,7 @@ async fn ticket_t_61_publication_recompute_creates_and_selects_a_draft_once_per_
 
 #[tokio::test]
 async fn ticket_t_61_publication_rebase_refusals_carry_node_workspaces_without_writing() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     with_source_revision(&server);
     let workspace = json_reply(server.request(Method::GET, "/plans/1/drafts/2"), 200).await;
     let before = logical_database(&server.sql());
@@ -2663,7 +2627,7 @@ async fn ticket_t_61_publication_rebase_refusals_carry_node_workspaces_without_w
 
 #[tokio::test]
 async fn ticket_t_61_publication_accept_selects_an_unselected_draft_and_publishes_once() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let path = "/api/v2/plans/1/drafts/2/apply";
     let workspace = json_reply(server.request(Method::GET, "/plans/1/drafts/2"), 200).await;
     let before = logical_database(&server.sql());
@@ -2750,7 +2714,7 @@ fn observed(digest: &Value) -> Value {
 
 #[tokio::test]
 async fn refresh_routes_recover_stale_autosave_and_return_the_exact_successor() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let revision = server.directory.join("repos/1/revisions/refreshed");
     std::fs::create_dir_all(&revision).unwrap();
     for file in ["bracket.stl", "excluded.stl", "gear.stl"] {
@@ -2857,7 +2821,7 @@ fn draft_assignment_count(server: &ReadServer, draft_id: i64) -> i64 {
 
 #[tokio::test]
 async fn autosave_accept_preserves_mixed_included_units_at_1004_assignments() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     with_source_revision(&server);
 
     let baseline = json_reply(
@@ -2987,7 +2951,7 @@ async fn autosave_accept_preserves_mixed_included_units_at_1004_assignments() {
 
 #[tokio::test]
 async fn autosave_refuses_2001_assignments_with_typed_error_and_full_rollback() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     with_source_revision(&server);
     let baseline = json_reply(
         keyed(&server, "/plans/1/drafts/save", Some("baseline-2000")).json(
@@ -3032,7 +2996,7 @@ async fn autosave_refuses_2001_assignments_with_typed_error_and_full_rollback() 
 
 #[tokio::test]
 async fn ticket_t_61_autosave_writes_the_open_draft_once_per_key_and_never_publishes() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     with_source_revision(&server);
     let accepted = accepted_rows(&server);
     let identities = part_identities(&server);
@@ -3132,7 +3096,7 @@ async fn ticket_t_61_autosave_writes_the_open_draft_once_per_key_and_never_publi
 
 #[tokio::test]
 async fn ticket_t_61_autosave_receipt_replays_after_restart() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     with_source_revision(&server);
     let body = autosave_body(observed(&json!(DIGEST)), 4);
     let path = "/plans/1/drafts/save";
@@ -3226,7 +3190,7 @@ async fn ticket_t_61_autosave_creates_a_final_state_draft_when_none_is_open() {
 
 #[tokio::test]
 async fn ticket_t_61_autosave_refusals_write_nothing() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     with_source_revision(&server);
     let before = logical_database(&server.sql());
     let body = autosave_body(observed(&json!(DIGEST)), 4);

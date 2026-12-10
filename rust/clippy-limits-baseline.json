@@ -1,5 +1,5 @@
 {
-  "clippy::cognitive_complexity": 34,
-  "clippy::too_many_lines": 265,
+  "clippy::cognitive_complexity": 33,
+  "clippy::too_many_lines": 262,
   "clippy::match_same_arms": 12
 }

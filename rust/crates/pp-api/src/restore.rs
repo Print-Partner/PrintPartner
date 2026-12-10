@@ -1,5 +1,5 @@
 //! `POST /api/v2/installation/restore/stage` and `POST /api/v2/installation/restore` (GRE-1161).
-//! [`crate::backup::backup_router`] mounts them behind its gate, so they exist.
+//! [`crate::backup::backup_router`] mounts them with the backup routes.
 //!
 //! Stage streams an uploaded backup archive into
 //! [`pp_storage::restore::InstallationClient::begin_upload`] and stages it.

@@ -66,7 +66,7 @@ async fn only_lists_opted_in_tools_and_refuses_disabled_calls() {
         (Some(Fake { search: false }), [false, true]),
         (Some(Fake { search: true }), [true, true]),
     ] {
-        let server = McpServer::configured(Some("1"), "default", |mut config| {
+        let server = McpServer::configured("default", |mut config| {
             config.web_discovery = discovery.map(|fake| Arc::new(fake) as Arc<dyn Discovery>);
             config
         })
@@ -99,7 +99,7 @@ async fn only_lists_opted_in_tools_and_refuses_disabled_calls() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guide_intake_is_bounded_and_keeps_untrusted_provenance_without_writing() {
-    let server = McpServer::configured(Some("1"), "default", |mut config| {
+    let server = McpServer::configured("default", |mut config| {
         config.web_discovery = Some(Arc::new(Fake { search: false }));
         config
     })
@@ -186,7 +186,7 @@ async fn guide_intake_is_bounded_and_keeps_untrusted_provenance_without_writing(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn authenticated_web_reads_preserve_provenance_without_storing_evidence() {
-    let server = McpServer::configured(Some("1"), "default", |mut config| {
+    let server = McpServer::configured("default", |mut config| {
         config.web_discovery = Some(Arc::new(Fake { search: true }));
         config
     })

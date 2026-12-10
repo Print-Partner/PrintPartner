@@ -56,7 +56,7 @@ impl Served {
             .unwrap();
         let reads = || Arc::new(owner.source_reads().unwrap());
         let router = mcp_router(
-            McpHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
+            McpHttpConfig::new(&origin, "default").unwrap(),
             auth.clone(),
             McpClients {
                 sources: owner.source_files(policy).unwrap(),

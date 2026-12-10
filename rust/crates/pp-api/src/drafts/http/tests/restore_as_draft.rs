@@ -595,7 +595,7 @@ async fn restore_as_draft_replays_a_draft_closed_before_its_selection() {
 
 #[tokio::test]
 async fn restore_as_draft_refuses_to_drop_printed_units() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     // Revision 2 grows the bracket to 4 units and all of them are printed.
     accept_bracket_quantity(&server, 4).await;
     server

@@ -1,7 +1,6 @@
 //! T-61 (required units) route aliases (GRE-1178).
 //! `PUT /plans/{id}/drafts/{draft_id}/reconciliation` and its `/api/v2` alias
-//! switch together: with `PP_DESKTOP_REBUILD` off `draft_router` mounts
-//! neither, and with it on both reach the one Rust writer. A key committed
+//! both reach the one Rust writer. A key committed
 //! through one alias replays through the other without a second row, and
 //! another tenant's session writes nothing through either.
 use super::*;
@@ -47,9 +46,9 @@ fn database(directory: &Path) {
         .unwrap();
 }
 
-fn router(owner: &WriterOwner, flag: Option<&str>) -> Router {
+fn router(owner: &WriterOwner) -> Router {
     crate::drafts::draft_router(
-        crate::drafts::DraftHttpConfig::from_startup(ORIGIN, "default", flag).unwrap(),
+        crate::drafts::DraftHttpConfig::new(ORIGIN, "default").unwrap(),
         owner
             .working_drafts_with_observations(
                 policy(),
@@ -143,33 +142,13 @@ fn selection(directory: &Path) -> (i64, Vec<Option<String>>) {
 }
 
 #[tokio::test]
-async fn ticket_t_61_reconciliation_aliases_are_unmounted_while_the_flag_is_off() {
-    for flag in [None, Some("0"), Some("false")] {
-        let directory = tempfile::tempdir().unwrap();
-        database(directory.path());
-        let owner = WriterOwner::open(directory.path(), Limits::default())
-            .unwrap()
-            .0;
-        let router = router(&owner, flag);
-        let before = written(directory.path());
-        for path in [ROOT, V2] {
-            let (status, _) = send_loopback(&router, path, Some("flag-off"), DIGEST, OWNER).await;
-            assert_eq!(status, 404, "{flag:?} {path} is mounted");
-        }
-        assert_eq!(written(directory.path()), before, "{flag:?} wrote rows");
-        drop(router);
-        owner.shutdown().unwrap();
-    }
-}
-
-#[tokio::test]
-async fn ticket_t_61_reconciliation_aliases_share_one_writer_while_the_flag_is_on() {
-    for flag in ["1", "true"] {
+async fn ticket_t_61_reconciliation_aliases_share_one_writer() {
+    {
         let directory = tempfile::tempdir().unwrap();
         let dir = directory.path();
         database(dir);
         let owner = WriterOwner::open(dir, Limits::default()).unwrap().0;
-        let router = router(&owner, Some(flag));
+        let router = router(&owner);
         let untouched = written(dir);
 
         // Both aliases are mounted and refuse a request without a key.
@@ -177,7 +156,7 @@ async fn ticket_t_61_reconciliation_aliases_share_one_writer_while_the_flag_is_o
             let (status, _) = send_loopback(&router, path, None, DIGEST, OWNER).await;
             assert!(
                 (400..500).contains(&status) && status != 404,
-                "{flag} {path}: {status}"
+                "{path}: {status}"
             );
         }
         assert_eq!(written(dir), untouched);
@@ -185,10 +164,7 @@ async fn ticket_t_61_reconciliation_aliases_share_one_writer_while_the_flag_is_o
         // Another tenant's session is refused on both aliases and writes nothing.
         for path in [ROOT, V2] {
             let (status, _) = send_loopback(&router, path, Some("shared"), DIGEST, OTHER).await;
-            assert_eq!(
-                status, 404,
-                "{flag} {path} let another tenant reach Build 1"
-            );
+            assert_eq!(status, 404, "{path} let another tenant reach Build 1");
         }
         assert_eq!(written(dir), untouched);
 

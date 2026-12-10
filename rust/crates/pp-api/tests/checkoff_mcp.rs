@@ -104,7 +104,7 @@ impl Served {
             owner.accepted_reads_with_policy(mcp_rpc::policy()).unwrap(),
         ))
         .merge(mcp_router(
-            McpHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
+            McpHttpConfig::new(&origin, "default").unwrap(),
             auth.clone(),
             McpClients {
                 sources: owner.source_files(mcp_rpc::policy()).unwrap(),

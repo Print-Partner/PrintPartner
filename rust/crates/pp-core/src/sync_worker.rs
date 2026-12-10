@@ -838,11 +838,11 @@ mod tests {
         let auth = owner.lock().unwrap().auth_with_policy(policy()).unwrap();
         let jobs = owner.lock().unwrap().jobs(policy()).unwrap();
         let router = admit_catalog_routes(
-            CatalogHttpConfig::from_startup(&origin, "default", policy(), Some("true")).unwrap(),
+            CatalogHttpConfig::new(&origin, "default", policy()).unwrap(),
             Arc::clone(&owner),
         )
         .merge(jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("true")).unwrap(),
+            JobsHttpConfig::new(&origin, "default").unwrap(),
             jobs,
         ))
         .merge(auth_router(
@@ -1160,11 +1160,11 @@ mod tests {
             .unwrap();
         let admin = pp_api::admin::AdminHttpConfig::new(&origin, "default").unwrap();
         let router = admit_catalog_routes(
-            CatalogHttpConfig::from_startup(&origin, "default", policy(), Some("true")).unwrap(),
+            CatalogHttpConfig::new(&origin, "default", policy()).unwrap(),
             Arc::clone(&owner),
         )
         .merge(jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("true")).unwrap(),
+            JobsHttpConfig::new(&origin, "default").unwrap(),
             jobs,
         ))
         .merge(auth_router(

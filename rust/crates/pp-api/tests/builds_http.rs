@@ -139,15 +139,6 @@ fn shutdown(owner: Arc<Mutex<WriterOwner>>, directory: Scratch) {
     drop(directory);
 }
 
-const READ_PATHS: &[&str] = &[
-    "/plans",
-    "/plans/1",
-    "/api/v1/plans",
-    "/api/v1/plans/1",
-    "/api/v2/plans",
-    "/api/v2/plans/1",
-];
-
 fn policy() -> pp_storage::auth::AuthPolicy {
     use pp_storage::auth::*;
     AuthPolicy {
@@ -203,47 +194,6 @@ fn assert_summary_shape(body: &Value, prefix: &str, id: i64, name: &str) {
     assert!(body.get("archived_at").is_some());
     assert!(body.get("last_used_at").is_some());
     assert!(body.get("layers").is_none());
-}
-
-/// Real `enabled=false` path: `build_router` with a non-opt-in `PP_DESKTOP_REBUILD`.
-#[tokio::test]
-async fn build_reads_flag_off_are_404() {
-    use pp_api::builds::{BuildHttpConfig, build_router};
-    let (directory, owner) = open();
-    let before = profiles(&directory);
-    let snapshot = files(&directory);
-    for flag in [
-        None,
-        Some(""),
-        Some("0"),
-        Some("false"),
-        Some("TRUE"),
-        Some(" true "),
-    ] {
-        let bound = bind().await;
-        let origin = format!("http://{}", bound.local_addr().unwrap());
-        let config = BuildHttpConfig::from_startup(&origin, "default", flag).unwrap();
-        let router = build_router(
-            config,
-            owner
-                .lock()
-                .unwrap()
-                .build_graph_with_policy(policy())
-                .unwrap(),
-        );
-        let mut server = Server::spawn(bound, router).await;
-        for path in READ_PATHS {
-            for method in [Method::GET, Method::HEAD] {
-                let (status, body) = server.send(method, path, &[]).await;
-                assert_eq!(status, 404, "{flag:?} {path}");
-                assert!(body.get("profiles").is_none() && body.get("id").is_none());
-            }
-        }
-        server.stop().await;
-    }
-    assert_eq!(files(&directory), snapshot);
-    assert_eq!(profiles(&directory), before);
-    shutdown(owner, directory);
 }
 
 #[tokio::test]
@@ -322,11 +272,7 @@ async fn build_reads_are_authenticated_and_tenant_scoped() {
     };
     let mut server = Server::spawn(
         bound,
-        build_router(
-            BuildHttpConfig::from_startup(&origin, &tenant_a, Some("1")).unwrap(),
-            graph,
-        )
-        .merge(auth_router(
+        build_router(BuildHttpConfig::new(&origin, &tenant_a).unwrap(), graph).merge(auth_router(
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
@@ -552,11 +498,7 @@ async fn spawn_builds_with_auth(
     };
     let server = Server::spawn(
         bound,
-        build_router(
-            BuildHttpConfig::from_startup(&origin, tenant, Some("1")).unwrap(),
-            graph,
-        )
-        .merge(auth_router(
+        build_router(BuildHttpConfig::new(&origin, tenant).unwrap(), graph).merge(auth_router(
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,

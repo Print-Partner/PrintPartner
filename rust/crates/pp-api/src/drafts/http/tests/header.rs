@@ -69,7 +69,7 @@ fn draft_header(server: &ReadServer, draft: i64) -> Option<(String, Option<Strin
 
 #[tokio::test]
 async fn gre_1197_header_save_writes_the_open_draft_once_and_never_reaches_the_build() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let accepted = accepted_rows(&server);
     let build = build_header(&server);
     let workspace = json_reply(server.request(Method::GET, "/plans/1/drafts/2"), 200).await;
@@ -171,7 +171,7 @@ async fn gre_1197_header_save_writes_the_open_draft_once_and_never_reaches_the_b
 
 #[tokio::test]
 async fn gre_1197_header_receipts_replay_the_first_answer_and_refuse_a_reused_key() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let open = observed(&json!(DIGEST));
     let first = json_reply(
         put(
@@ -261,7 +261,7 @@ async fn gre_1197_header_receipts_replay_the_first_answer_and_refuse_a_reused_ke
 
 #[tokio::test]
 async fn gre_1197_header_save_creates_a_draft_when_none_is_open() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     with_source_revision(&server);
     json_reply(
         server
@@ -335,7 +335,7 @@ async fn gre_1197_header_save_creates_a_draft_when_none_is_open() {
 
 #[tokio::test]
 async fn gre_1197_header_save_refuses_bad_headers_versions_bases_and_keys_without_writing() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let before = logical_database(&server.sql());
     let open = observed(&json!(DIGEST));
     let invalid = |field: &str, reason: &str| json!({"code": "invalid_header", "field": field, "reason": reason});
@@ -427,7 +427,7 @@ async fn gre_1197_header_save_refuses_bad_headers_versions_bases_and_keys_withou
 /// its header.
 #[tokio::test]
 async fn gre_1197_autosave_keeps_and_recompute_carries_the_draft_header() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     with_source_revision(&server);
     let open = observed(&json!(DIGEST));
     let saved = json_reply(
@@ -468,7 +468,7 @@ async fn gre_1197_autosave_keeps_and_recompute_carries_the_draft_header() {
 
 #[tokio::test]
 async fn order_edits_create_a_draft_and_preview_three_header_changes() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     with_source_revision(&server);
     json_reply(
         server

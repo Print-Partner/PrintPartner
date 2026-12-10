@@ -263,7 +263,7 @@ impl Fx {
             let auth_cfg =
                 AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                     .unwrap();
-            let mcp_cfg = McpHttpConfig::from_startup(&origin, "default", Some("1"))
+            let mcp_cfg = McpHttpConfig::new(&origin, "default")
                 .unwrap()
                 .explicit_listener(true);
             auth_router(
@@ -273,18 +273,18 @@ impl Fx {
                 ResetMailer::disabled(),
             )
             .merge(build_router(
-                BuildHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
+                BuildHttpConfig::new(&origin, "default").unwrap(),
                 g.build_graph_with_observations(p, reads.clone(), Default::default())
                     .unwrap(),
             ))
             .merge(draft_router(
-                DraftHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
+                DraftHttpConfig::new(&origin, "default").unwrap(),
                 g.working_drafts_with_observations(p, reads, Default::default())
                     .unwrap(),
                 ac,
             ))
             .merge(jobs_router(
-                JobsHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
+                JobsHttpConfig::new(&origin, "default").unwrap(),
                 g.jobs(p).unwrap(),
             ))
             .merge(printer_stream_router(
@@ -298,7 +298,7 @@ impl Fx {
                 g.app_settings_with_policy(p).unwrap(),
             ))
             .merge(admit_catalog_routes(
-                CatalogHttpConfig::from_startup(&origin, "default", p, Some("1")).unwrap(),
+                CatalogHttpConfig::new(&origin, "default", p).unwrap(),
                 Arc::clone(&owner),
             ))
             .merge(test_router(&g, mcp_cfg, p).0)
@@ -379,7 +379,7 @@ async fn ticket_t_15_guards_mcp_and_product_routers_admission() {
 
     let lb_mcp = test_router(
         &fx.owner.as_ref().unwrap().lock().unwrap(),
-        McpHttpConfig::from_startup(&fx.origin, "default", Some("1")).unwrap(),
+        McpHttpConfig::new(&fx.origin, "default").unwrap(),
         pol(),
     )
     .0;

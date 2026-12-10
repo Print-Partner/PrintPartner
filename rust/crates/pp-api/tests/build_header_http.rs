@@ -130,7 +130,7 @@ fn open(root: &Path, seed: &str) -> (WriterOwner, Router) {
         session_tenant: pp_storage::auth::SessionTenantPolicy::AccountTenant,
         first_user: pp_storage::auth::FirstUserTenant::NewUser,
     };
-    let config = BuildHttpConfig::from_startup(ORIGIN, "default", Some("1")).unwrap();
+    let config = BuildHttpConfig::new(ORIGIN, "default").unwrap();
     let router = build_router(config, owner.build_graph_with_policy(policy).unwrap());
     (owner, router)
 }

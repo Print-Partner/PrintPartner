@@ -41,10 +41,6 @@ impl LoopbackOrigin {
     }
 }
 
-pub fn rebuild_flag_enabled(flag: Option<&str>) -> bool {
-    matches!(flag, Some("1" | "true"))
-}
-
 /// Checks the configured API-key tenant that rebuild surfaces route keys to.
 /// The value is the installation's single Tenant, as defined by the **Tenant**
 /// entry in the

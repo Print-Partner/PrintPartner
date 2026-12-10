@@ -1,6 +1,5 @@
 use crate::loopback::{
-    LoopbackOrigin, PresentedCredential, admit, principal, rebuild_flag_enabled,
-    require_api_key_tenant,
+    LoopbackOrigin, PresentedCredential, admit, principal, require_api_key_tenant,
 };
 use anyhow::Result;
 use axum::{
@@ -37,26 +36,18 @@ pub struct BuildHttpConfig {
     origin: String,
     host: String,
     api_key_tenant: String,
-    enabled: bool,
     body_limit: usize,
     wait: Duration,
 }
 
 impl BuildHttpConfig {
-    /// A config whose routes mount. GRE-2204 retired the `PP_DESKTOP_REBUILD` switch.
     pub fn new(origin: &str, api_key_tenant: &str) -> Result<Self> {
-        Self::from_startup(origin, api_key_tenant, Some("1"))
-    }
-
-    /// `flag` is the mount setting: only exactly `1` or `true` mount the routes.
-    pub fn from_startup(origin: &str, api_key_tenant: &str, flag: Option<&str>) -> Result<Self> {
         let listener = LoopbackOrigin::parse(origin)?;
         require_api_key_tenant(api_key_tenant)?;
         Ok(Self {
             origin: listener.origin,
             host: listener.host,
             api_key_tenant: api_key_tenant.into(),
-            enabled: rebuild_flag_enabled(flag),
             body_limit: DEFAULT_BODY_LIMIT,
             wait: Duration::from_millis(100),
         })
@@ -126,16 +117,12 @@ impl SummaryContract {
     }
 }
 
-/// Mounts Plan list/detail GET+HEAD, create/delete, layer list/mutate, touch,
-/// kit-manifest ReadKit plus SaveKit (`PUT`), plan-manifest-builder ReadBuilder,
-/// variant-dimensions GET+HEAD plus variant-selection `POST` (GRE-1221), and
-/// Plan features GET+PATCH plus decision append `POST` (GRE-1243) at `/`, `/api/v1`, and `/api/v2` when `PP_DESKTOP_REBUILD` was exactly `1` or
-/// `true`. Otherwise mounts nothing. Jobs stay unregistered. `/api/v1` answers
-/// with the legacy Plan summary (see [`SummaryContract`]).
+/// Mounts Plan list/detail GET+HEAD, create/delete, layer list/mutate, touch, kit-manifest ReadKit
+/// plus SaveKit (`PUT`), plan-manifest-builder ReadBuilder, variant-dimensions GET+HEAD plus
+/// variant-selection `POST` (GRE-1221), and Plan features GET+PATCH plus decision append `POST`
+/// (GRE-1243) at `/`, `/api/v1`, and `/api/v2`. Jobs stay unregistered. `/api/v1` answers with the
+/// legacy Plan summary (see [`SummaryContract`]).
 pub fn build_router(config: BuildHttpConfig, client: BuildGraphClient) -> Router {
-    if !config.enabled {
-        return Router::new();
-    }
     let app = App {
         config,
         client,

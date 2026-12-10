@@ -1,6 +1,5 @@
 use crate::loopback::{
-    LoopbackOrigin, PresentedCredential, admit, principal, rebuild_flag_enabled,
-    require_api_key_tenant,
+    LoopbackOrigin, PresentedCredential, admit, principal, require_api_key_tenant,
 };
 use anyhow::{Result, ensure};
 use axum::{
@@ -47,26 +46,19 @@ pub struct DraftHttpConfig {
     origin: String,
     host: String,
     api_key_tenant: String,
-    enabled: bool,
     body_limit: usize,
     /// Storage wait; read and edit handlers consume it.
     wait: Duration,
 }
 
 impl DraftHttpConfig {
-    /// A config whose routes mount. GRE-2204 retired the `PP_DESKTOP_REBUILD` switch.
     pub fn new(origin: &str, api_key_tenant: &str) -> Result<Self> {
-        Self::from_startup(origin, api_key_tenant, Some("1"))
-    }
-
-    pub fn from_startup(origin: &str, api_key_tenant: &str, flag: Option<&str>) -> Result<Self> {
         let listener = LoopbackOrigin::parse(origin)?;
         require_api_key_tenant(api_key_tenant)?;
         Ok(Self {
             origin: listener.origin,
             host: listener.host,
             api_key_tenant: api_key_tenant.into(),
-            enabled: rebuild_flag_enabled(flag),
             body_limit: 8 * 1024 * 1024,
             wait: Duration::from_millis(100),
         })
@@ -90,16 +82,12 @@ struct Guard {
     admission: Arc<Semaphore>,
 }
 
-/// Mounts `routes` at the root and `/api/v2` behind loopback admission when
-/// `PP_DESKTOP_REBUILD` was exactly `1` or `true` at startup. Otherwise
-/// nothing is mounted and every request falls through to 404.
+/// Mounts `routes` at the root and `/api/v2` behind loopback admission is mounted and every request
+/// falls through to 404.
 ///
 /// The guard buffers each body before routing, so Axum's 2 MiB extractor
 /// default is disabled and the guard's limits are authoritative.
 pub fn admit_draft_routes(config: DraftHttpConfig, routes: Router) -> Router {
-    if !config.enabled {
-        return Router::new();
-    }
     let guard_state = Guard {
         config,
         admission: Arc::new(Semaphore::new(ADMISSION_PERMITS)),
@@ -271,9 +259,6 @@ fn mount(
     auth: RebuildAuthClient,
     #[cfg(test)] hold: Option<WorkerHold>,
 ) -> Router {
-    if !config.enabled {
-        return Router::new();
-    }
     let app = App {
         client,
         auth,

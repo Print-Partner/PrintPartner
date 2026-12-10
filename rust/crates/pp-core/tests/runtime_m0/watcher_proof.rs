@@ -2,7 +2,7 @@
 //! GRE-449 / GRE-335: the Rust-only launcher start polls the Moonraker hosts
 //! stored in the `integrations` setting and serves their status through the
 //! gateway, with no Node child, no Node fallback and no Checkoff or queue
-//! writes. The child process holds the explicit `PP_DESKTOP_REBUILD` value.
+//! writes.
 use super::{desktop_cookie, launch, request, temporary};
 use axum::http::StatusCode;
 use pp_core::CoreRuntime;
@@ -31,14 +31,13 @@ async fn ticket_t_4_watcher_proof_rust_only_runtime_polls_stored_hosts() {
     let _ = std::fs::remove_dir_all(data);
 }
 
-/// Runs the ignored test `test` in a child process with `PP_DESKTOP_REBUILD=1`
-/// and `PP_PROOF_DATA` naming `data`, and returns its standard output.
+/// Runs the ignored test `test` in a child process with `PP_PROOF_DATA` naming
+/// `data`, and returns its standard output.
 pub(super) async fn run_in_child(test: &str, data: &Path) -> String {
     let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
     child
         .args(["--ignored", "--exact", test, "--nocapture"])
         .env("PP_PROOF_DATA", data)
-        .env("PP_DESKTOP_REBUILD", "1")
         .kill_on_drop(true);
     let output = tokio::time::timeout(Duration::from_secs(240), child.output())
         .await

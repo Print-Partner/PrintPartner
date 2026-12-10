@@ -35,7 +35,7 @@ async fn launcher_recovers_printer_jobs_that_never_admitted_an_effect() {
 }
 
 #[tokio::test]
-#[ignore = "run by the pre-effect recovery proof with the rebuild gate set"]
+#[ignore = "run by the pre-effect recovery proof"]
 async fn recovery_in_child() {
     let data = proof_data();
     let mut printer = Printer::start().await;

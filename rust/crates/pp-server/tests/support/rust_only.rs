@@ -18,8 +18,7 @@ pub fn server_binary() -> PathBuf {
     }
 }
 
-/// `--data`, `--web` and `--commit` for a Rust-only start on `data`. The
-/// caller sets `PP_DESKTOP_REBUILD=1`.
+/// `--data`, `--web` and `--commit` for a Rust-only start on `data`.
 pub fn start_args(data: &Path) -> [OsString; 6] {
     let bundle = release::launch(data.to_path_buf()).bundle;
     [
@@ -60,7 +59,6 @@ impl Server {
         let mut command = child_process::command(server_binary());
         command
             .env_remove("PP_LISTEN_ADDR")
-            .env("PP_DESKTOP_REBUILD", "1")
             .args(start_args(&data))
             .args(["--status-file".as_ref(), status.as_os_str()]);
         if let Some(address) = listen {

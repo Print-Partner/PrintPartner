@@ -17,7 +17,6 @@ mod origin;
 pub mod perf_launch;
 pub mod perf_seed;
 mod preferences;
-mod rebuild;
 pub mod redact;
 pub mod rust_release;
 mod rust_startup;
@@ -68,8 +67,6 @@ mod origin_tests;
 
 #[cfg(test)]
 mod tests;
-
-pub use rebuild::DesktopRebuild;
 
 pub use drain::{ShutdownGate, TrackedShutdownWork};
 pub use pp_gateway::MUTATION_DRAIN;
@@ -230,7 +227,6 @@ impl CoreHandle {
 }
 
 pub struct CoreRuntime {
-    desktop_rebuild: DesktopRebuild,
     rust_only: bool,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     completion: Option<tokio::sync::oneshot::Receiver<ShutdownReceipt>>,
@@ -263,7 +259,7 @@ struct Resources {
 /// Which runtimes a start may choose between.
 #[derive(Clone, Copy)]
 enum Selection {
-    /// The shipped launchers: Rust only with both rebuild gates on. Update
+    /// The shipped launchers: Rust only. Update
     /// checks stay off and never read the update-check environment, the
     /// runtime binds no explicit listener, and the local-desktop routes
     /// (Bambu Connect handoff, slicer inbox) are mounted.
@@ -342,11 +338,7 @@ impl ShutdownReceipt {
 /// Only [`Selection::Server`], the headless `pp-server`, checks for server
 /// updates and keeps serving after sign-out. The desktop launcher does
 /// neither.
-async fn start_rust_resources(
-    input: DesktopLaunch,
-    desktop_rebuild: DesktopRebuild,
-    selection: Selection,
-) -> Result<Resources> {
+async fn start_rust_resources(input: DesktopLaunch, selection: Selection) -> Result<Resources> {
     let (listen, server_updates) = (selection.listen(), selection.server_updates());
     fn prepare_data_dir(data_dir: &Path) -> Result<PathBuf> {
         let data_dir = pp_storage::lease::prepare_directory(data_dir)?;
@@ -411,12 +403,8 @@ async fn start_rust_resources(
         rebuild_api::desktop_policy(),
         notifications::CheckedNotificationTransport::new()?,
     )?;
-    let kit_bundle_worker = production::kit_bundle::KitBundleWorker::new(
-        desktop_rebuild,
-        &writer,
-        rebuild_api::desktop_policy(),
-    )?
-    .context("Rust kit bundle worker needs the rebuild setting")?;
+    let kit_bundle_worker =
+        production::kit_bundle::KitBundleWorker::new(&writer, rebuild_api::desktop_policy())?;
     let revocations = pp_api::printer_stream::SessionRevocations::default();
     let status_routes = printer_status::StatusRoutes::new(&writer, &origin, send_worker.waker())?
         .with_revocations(revocations.clone());
@@ -430,7 +418,6 @@ async fn start_rust_resources(
     // through this slot, bound when the gateway hands out its status port.
     let farm = printer_status::LateFarm::default();
     let product = rebuild_api::product_router_with_updates(
-        desktop_rebuild,
         Arc::clone(&writer),
         &origin,
         community_manifests.as_deref(),
@@ -440,7 +427,6 @@ async fn start_rust_resources(
             .with_revocations(revocations)
             .with_sharing(Arc::clone(&sharing)),
     )?
-    .context("Rust product routes need the rebuild setting")?
     .merge(uploads)
     .merge(profile_routes);
     let (status, receiver) = tokio::sync::watch::channel(RustStatus::Starting);
@@ -553,9 +539,8 @@ async fn start_imports(
 }
 
 impl CoreRuntime {
-    /// The start desktop launchers use. With the `desktop_rebuild` feature
-    /// compiled in, the Rust writer owns the data directory and the gateway
-    /// serves the `pp-api` routers. Fails closed otherwise.
+    /// The start desktop launchers use. The Rust writer owns the data directory
+    /// and the gateway serves the `pp-api` routers.
     pub async fn start_for_launcher(input: DesktopLaunch) -> Result<Self> {
         Self::start_selected(input, Selection::Launcher).await
     }
@@ -570,11 +555,6 @@ impl CoreRuntime {
     }
 
     async fn start_selected(input: DesktopLaunch, selection: Selection) -> Result<Self> {
-        let desktop_rebuild = DesktopRebuild::from_build();
-        anyhow::ensure!(
-            desktop_rebuild.enabled(),
-            "Node compatibility runtime has been retired; build with `desktop_rebuild`"
-        );
         {
             fn with_lease<R>(
                 writer: &Arc<std::sync::Mutex<pp_storage::WriterOwner>>,
@@ -604,14 +584,13 @@ impl CoreRuntime {
                         }
                     };
                     runtime.block_on(async move {
-                        let mut resources =
-                            match start_rust_resources(input, desktop_rebuild, selection).await {
-                                Ok(resources) => resources,
-                                Err(error) => {
-                                    let _ = started.send(Err(error));
-                                    return;
-                                }
-                            };
+                        let mut resources = match start_rust_resources(input, selection).await {
+                            Ok(resources) => resources,
+                            Err(error) => {
+                                let _ = started.send(Err(error));
+                                return;
+                            }
+                        };
                         let requested_by_gateway = resources.gateway.shutdown_requested();
                         let requested_by_adapter = requested_by_gateway.clone();
                         let (preferences, mut commands) = preferences::Client::channel();
@@ -694,7 +673,6 @@ impl CoreRuntime {
             let (origin, handle, launch, shutdown_requested, origin_change, runtime_dir, lan) =
                 startup.await.context("Core owner startup failed")??;
             Ok(Self {
-                desktop_rebuild,
                 rust_only: true,
                 stop: Some(stop),
                 completion: Some(completion),
@@ -709,10 +687,6 @@ impl CoreRuntime {
             })
         }
     }
-    pub fn desktop_rebuild(&self) -> DesktopRebuild {
-        self.desktop_rebuild
-    }
-
     /// True when no Node child runs and Rust owns the data directory.
     pub fn rust_only(&self) -> bool {
         self.rust_only

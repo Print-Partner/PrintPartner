@@ -1,33 +1,26 @@
 //! `POST /api/v2/installation/backup` and `GET /api/v2/installation/backup/archive`
-//! (GRE-1371) on a disposable installation, and the absence of these and the
-//! GRE-1161 restore routes with the flag off.
+//! (GRE-1371) on a disposable installation.
 
 #[path = "support/installation.rs"]
 mod support_installation;
 
-use pp_core::{DesktopRebuild, rebuild_api::product_router};
 use pp_storage::{Limits, WriterOwner, archive};
 use reqwest::Method;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{
-    io::Read,
-    path::Path,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{io::Read, path::Path, time::Duration};
 use support_installation::Server;
 
 const SOURCE: &[u8] = b"solid a\nendsolid a\n";
 
 /// A disposable data directory with one Source file, served with `flag`.
-async fn start(flag: Option<&str>) -> Server {
+async fn start() -> Server {
     let root = pp_testkit::private_temp_dir(None).unwrap();
     let data = root.path().join("data");
     let owner = WriterOwner::open(&data, Limits::default()).unwrap().0;
     pp_testkit::create_private_dir_all(&data.join("repos/source-a")).unwrap();
     std::fs::write(data.join("repos/source-a/part.stl"), SOURCE).unwrap();
-    Server::start(owner, data, root, flag).await
+    Server::start(owner, data, root).await
 }
 
 fn export_dirs(data: &Path) -> Vec<String> {
@@ -55,26 +48,6 @@ fn entry_bytes(archive: &[u8], name: &str) -> Vec<u8> {
     let mut bytes = Vec::new();
     entry.read_to_end(&mut bytes).unwrap();
     bytes
-}
-
-#[tokio::test]
-async fn product_router_is_absent_when_the_rebuild_flag_is_off() {
-    let root = pp_testkit::private_temp_dir(None).unwrap();
-    let owner = WriterOwner::open(root.path(), Limits::default()).unwrap().0;
-    let owner = Arc::new(Mutex::new(owner));
-    for flag in [None, Some("0"), Some("false"), Some("TRUE")] {
-        assert!(
-            product_router(
-                DesktopRebuild::from_value(flag),
-                Arc::clone(&owner),
-                "http://127.0.0.1:9",
-                None,
-            )
-            .unwrap()
-            .is_none(),
-            "{flag:?}"
-        );
-    }
 }
 
 async fn refused_without_a_session(server: &Server, path: &str, method: Method) {
@@ -365,7 +338,7 @@ async fn assert_bound_to_digest(server: &Server, archive: &str, old: &str, kept:
 
 #[tokio::test]
 async fn an_authenticated_client_creates_and_downloads_one_backup() {
-    let server = start(Some("1")).await;
+    let server = start().await;
     let create = "/api/v2/installation/backup";
     let archive = "/api/v2/installation/backup/archive";
     refused_without_a_session(&server, create, Method::POST).await;

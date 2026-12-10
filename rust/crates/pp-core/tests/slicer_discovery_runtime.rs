@@ -8,12 +8,9 @@ use pp_api::{
     NetworkAdmission, accepted::AcceptedHttpConfig, auth::auth_router,
     exports::exports_router_with_slicer, serving::Serving,
 };
-use pp_core::{
-    DesktopRebuild,
-    rebuild_api::{
-        AuthHttpConfig, CookieTransport, LocalInbox, ProviderClient, ResetMailer, desktop_policy,
-        product_router,
-    },
+use pp_core::rebuild_api::{
+    AuthHttpConfig, CookieTransport, LocalInbox, ProviderClient, ResetMailer, desktop_policy,
+    product_router,
 };
 use pp_services::native_slicers::{Handoff, NativeRoots};
 use pp_storage::{Limits, WriterOwner, auth::rebuild::AuthLifetimes, ownership_marker::WriterGate};
@@ -275,14 +272,7 @@ async fn ticket_t_44_discovery_runtime_refuses_headless_and_network_admission() 
     let owner = Arc::new(Mutex::new(owner));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let detached_router = product_router(
-        DesktopRebuild::from_value(Some("1")),
-        Arc::clone(&owner),
-        &origin,
-        None,
-    )
-    .unwrap()
-    .unwrap();
+    let detached_router = product_router(Arc::clone(&owner), &origin, None).unwrap();
     let mut detached_serving = Serving::start(listener, detached_router);
     let client = Client::builder().no_proxy().build().unwrap();
     let detached_reply = client

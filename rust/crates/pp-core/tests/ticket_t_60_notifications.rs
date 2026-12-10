@@ -6,7 +6,6 @@ use axum::{
     routing::any,
 };
 use pp_core::{
-    DesktopRebuild,
     notifications::{CheckedNotificationTransport, NotificationWorker},
     rebuild_api::{desktop_policy, product_router},
 };
@@ -446,14 +445,7 @@ async fn product_router_mounts_notification_routes() {
     let owner = Arc::new(Mutex::new(owner));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let router = product_router(
-        DesktopRebuild::from_value(Some("1")),
-        Arc::clone(&owner),
-        &origin,
-        None,
-    )
-    .unwrap()
-    .unwrap();
+    let router = product_router(Arc::clone(&owner), &origin, None).unwrap();
     let mut server = pp_api::serving::Serving::start(listener, router);
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
 

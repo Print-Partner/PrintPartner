@@ -199,7 +199,6 @@ async fn oversized_replacement_document_refuses_before_the_saved_port_moves() {
             "--nocapture",
         ])
         .env("PP_SLICE0_DATA", &data)
-        .env("PP_DESKTOP_REBUILD", "1")
         .kill_on_drop(true)
         .output()
         .await
@@ -214,7 +213,7 @@ async fn oversized_replacement_document_refuses_before_the_saved_port_moves() {
 }
 
 #[tokio::test]
-#[ignore = "runs in an isolated subprocess with PP_DESKTOP_REBUILD=1"]
+#[ignore = "runs in an isolated subprocess"]
 async fn oversized_replacement_document_in_child() {
     let data = std::path::PathBuf::from(std::env::var_os("PP_SLICE0_DATA").unwrap());
     let source = launch(data.clone()).bundle.web_root;

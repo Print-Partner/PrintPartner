@@ -23,7 +23,7 @@ async fn runtime_preserves_observed_upload_after_dispatch_session_is_revoked() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "run by the original-authority proof with the rebuild gate set"]
+#[ignore = "run by the original-authority proof"]
 async fn revoked_session_in_child() {
     let data = proof_data();
     let printer = FaultPrinter::start_with_read_probes().unwrap();

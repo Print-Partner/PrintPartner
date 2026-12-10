@@ -1,8 +1,7 @@
 //! `POST /api/v2/installation/restore/stage` and `POST /api/v2/installation/restore`
 //! (GRE-1161) on a disposable, Rust-owned installation: a backup made and
 //! downloaded through the mounted routes is staged and restored, and the
-//! database and files come back with their IDs, drafts and History. Their
-//! absence with the flag off is in `installation_backup_http.rs`.
+//! database and files come back with their IDs, drafts and History.
 
 #[path = "support/installation.rs"]
 mod support_installation;
@@ -33,7 +32,7 @@ async fn start() -> Server {
     let installation = Installation::with_builds_drafts_and_history().unwrap();
     let data = installation.path().canonicalize().unwrap();
     let opened = WriterOwner::open_with_gate(&data, Limits::default(), WriterGate::SwitchOn);
-    Server::start(opened.unwrap().0, data, installation, Some("1")).await
+    Server::start(opened.unwrap().0, data, installation).await
 }
 
 /// Sends an installation route's request; its answer is never cacheable.
@@ -303,7 +302,7 @@ async fn legacy_assistant_chat_and_feedback_round_trip_without_http_routes() {
 
     let (owner, _) =
         WriterOwner::open_with_gate(&data, Limits::default(), WriterGate::SwitchOn).unwrap();
-    let mut server = Server::start(owner, data, root, Some("1")).await;
+    let mut server = Server::start(owner, data, root).await;
     let archive = downloaded_backup(&server).await;
     let removed = Connection::open(&database)
         .unwrap()

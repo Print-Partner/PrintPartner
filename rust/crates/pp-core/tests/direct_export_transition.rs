@@ -33,7 +33,6 @@ async fn ticket_t_28_recovery_direct_export_uses_one_launcher_owner() {
     child
         .args(["--ignored", "--exact", "direct_export_in_child"])
         .env("PP_DIRECT_EXPORT_DATA", data.path())
-        .env("PP_DESKTOP_REBUILD", "1")
         .kill_on_drop(true);
     let result = tokio::time::timeout(Duration::from_secs(120), child.output())
         .await

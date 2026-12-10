@@ -4,7 +4,6 @@
 mod support_jobs;
 
 mod with_feature {
-    use pp_core::DesktopRebuild;
     use pp_core::rebuild_api::{job_router, router};
     use pp_storage::{
         Limits, WriterOwner,
@@ -107,22 +106,8 @@ mod with_feature {
     async fn serve(owner: &WriterOwner) -> Server {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let jobs = job_router(
-            DesktopRebuild::from_value(Some("1")),
-            owner,
-            policy(),
-            &origin,
-            "default",
-        )
-        .unwrap()
-        .expect("flag on mounts jobs");
-        let auth = router(
-            DesktopRebuild::from_value(Some("1")),
-            owner,
-            routes(&origin),
-        )
-        .unwrap()
-        .expect("flag on mounts auth");
+        let jobs = job_router(owner, policy(), &origin, "default").unwrap();
+        let auth = router(owner, routes(&origin)).unwrap();
         Server::spawn(listener, auth.merge(jobs)).await
     }
 
@@ -237,17 +222,6 @@ mod with_feature {
     #[tokio::test]
     async fn runtime_jobs_ws_requires_current_listener() {
         let (owner, directory) = open();
-        assert!(
-            job_router(
-                DesktopRebuild::from_value(None),
-                &owner,
-                policy(),
-                "http://127.0.0.1:9",
-                "default",
-            )
-            .unwrap()
-            .is_none()
-        );
         let server = serve(&owner).await;
         let (cookie, token) = register(&server, "job-listener@example.test").await;
         let job_id = enqueue(&owner, &token);

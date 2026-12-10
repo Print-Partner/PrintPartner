@@ -6,12 +6,9 @@
 
 use axum::http::Method;
 use pp_api::{problem::without_envelope, serving::Serving};
-use pp_core::{
-    DesktopRebuild,
-    rebuild_api::{
-        AuthHttpConfig, AuthRoutes, CookieTransport, ProviderClient, ResetMailer, desktop_policy,
-        draft_router, job_router, product_router, read_router,
-    },
+use pp_core::rebuild_api::{
+    AuthHttpConfig, AuthRoutes, CookieTransport, ProviderClient, ResetMailer, desktop_policy,
+    draft_router, job_router, product_router, read_router,
 };
 use pp_gateway::{
     Gateway, HostReadError, MoonrakerHost, MoonrakerHosts, RustStatus, ServedUi, SignOut,
@@ -375,13 +372,8 @@ impl ComposedServer {
             .0;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let rb = DesktopRebuild::from_value(Some("1"));
-        let drafts = draft_router(rb, &owner, policy, lifetimes, &origin, tenant, None)
-            .unwrap()
-            .unwrap();
-        let jobs = job_router(rb, &owner, policy, &origin, tenant)
-            .unwrap()
-            .unwrap();
+        let drafts = draft_router(&owner, policy, lifetimes, &origin, tenant, None).unwrap();
+        let jobs = job_router(&owner, policy, &origin, tenant).unwrap();
         let owner = Arc::new(Mutex::new(owner));
         let http = AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, multi, None, reset)
             .unwrap();
@@ -392,9 +384,7 @@ impl ComposedServer {
             providers: ProviderClient::disabled(),
             mail: ResetMailer::disabled(),
         };
-        let reads = read_router(rb, Arc::clone(&owner), auth, &origin, tenant, None)
-            .unwrap()
-            .unwrap();
+        let reads = read_router(Arc::clone(&owner), auth, &origin, tenant, None).unwrap();
         let serving = Serving::start(listener, reads.merge(drafts).merge(jobs));
         Self {
             api: ApiClient::new(origin),
@@ -448,14 +438,7 @@ impl GatewayHarness {
         ));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let product = product_router(
-            DesktopRebuild::from_value(Some("1")),
-            Arc::clone(&owner),
-            &origin,
-            None,
-        )
-        .unwrap()
-        .unwrap();
+        let product = product_router(Arc::clone(&owner), &origin, None).unwrap();
         let (_tx, rx) = tokio::sync::watch::channel(RustStatus::Ready);
         let ui = ServedUi::Replacement(std::sync::Arc::new(std::collections::BTreeMap::from([(
             "index.html".to_owned(),

@@ -73,12 +73,10 @@ fn import_arguments_are_checked_before_the_source_is_read() {
     );
 }
 
-/// `pp-server import --from <folder> --data unused --dry-run` with the
-/// retired `PP_DESKTOP_REBUILD` set to `switch`: the exit code, stdout and
-/// stderr.
-fn import_dry_run(switch: &str, folder: &std::path::Path) -> (Option<i32>, String, String) {
+/// `pp-server import --from <folder> --data unused --dry-run`: the exit code,
+/// stdout and stderr.
+fn import_dry_run(folder: &std::path::Path) -> (Option<i32>, String, String) {
     let output = child_process::command(binary())
-        .env("PP_DESKTOP_REBUILD", switch)
         .args(["import", "--dry-run", "--data", "unused", "--from"])
         .arg(folder)
         .output()
@@ -96,7 +94,7 @@ fn import_dry_run_exits_0_with_the_report_and_1_with_the_reason() {
     use pp_testkit::{Fixture, Installation, node_installation};
     let node = Installation::create(Fixture::NodeSchema34).unwrap();
     node_installation::populate(node.path()).unwrap();
-    let (code, report, error) = import_dry_run("1", node.path());
+    let (code, report, error) = import_dry_run(node.path());
     assert_eq!((code, error.as_str()), (Some(0), ""), "{report}");
     assert!(
         report.contains("3 Builds, 2 Sources, 2 printers, 2 unmatched prints."),
@@ -112,7 +110,6 @@ fn import_dry_run_exits_0_with_the_report_and_1_with_the_reason() {
     let parent = tempfile::tempdir().unwrap();
     let destination = parent.path().join("rust");
     let output = child_process::command(binary())
-        .env("PP_DESKTOP_REBUILD", "1")
         .args(["import", "--from"])
         .arg(node.path())
         .arg("--data")
@@ -127,22 +124,14 @@ fn import_dry_run_exits_0_with_the_report_and_1_with_the_reason() {
     assert!(destination.join(".pp-rust-owned.json").is_file());
     assert!(destination.join("import-report.json").is_file());
 
-    // GRE-2204: the retired switch changes nothing.
-    let (code, report, error) = import_dry_run("0", node.path());
-    assert_eq!((code, error.as_str()), (Some(0), ""), "{report}");
-    assert!(
-        report.contains("3 Builds, 2 Sources, 2 printers, 2 unmatched prints."),
-        "{report}"
-    );
-
     let rust = Installation::create(Fixture::RustMarked).unwrap();
-    let (code, report, error) = import_dry_run("1", rust.path());
+    let (code, report, error) = import_dry_run(rust.path());
     assert_eq!((code, report.as_str()), (Some(1), ""));
     assert!(
         error.starts_with("import refused: The folder has a .pp-rust-owned.json"),
         "{error}"
     );
-    let (code, _, error) = import_dry_run("1", &rust.path().join("missing"));
+    let (code, _, error) = import_dry_run(&rust.path().join("missing"));
     assert_eq!(code, Some(1));
     assert!(
         error.starts_with("import failed: ") && error.contains("missing: "),

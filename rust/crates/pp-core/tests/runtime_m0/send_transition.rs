@@ -26,7 +26,7 @@ async fn ticket_t_28_recovery_printer_queue_uses_one_rust_owner() {
 }
 
 #[tokio::test]
-#[ignore = "run by the printer queue transition proof with the rebuild gate set"]
+#[ignore = "run by the printer queue transition proof"]
 async fn boundary_in_child() {
     let data = proof_data();
     let printers = Printers::start();

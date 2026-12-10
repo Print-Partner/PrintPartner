@@ -1,4 +1,4 @@
-use crate::{DesktopRebuild, diagnostics};
+use crate::diagnostics;
 use anyhow::{Result, anyhow};
 use axum::Router;
 use pp_api::{
@@ -116,8 +116,7 @@ impl RebuildDraftOwner {
     }
 }
 
-/// Opted-in rebuild HTTP storage clients. Constructed only when the stored
-/// `DesktopRebuild` setting is on.
+/// Rebuild HTTP storage clients.
 ///
 /// Catalog HTTP is not a precomposed client: `admit_catalog_routes` takes the
 /// shared `WriterOwner` and builds a credentialed `SourceCatalogClient` per
@@ -139,20 +138,15 @@ impl RebuildHttpClients {
 /// with Node's filesystem policy for `policy` and the community manifests in
 /// `community_manifests` (the bundle's, from
 /// `crate::VerifiedBundle::community_manifests_dir`; `None` reads them as missing).
-/// Returns `None` before creating any client unless the stored setting is on.
 /// Catalog admission uses `admit_catalog_routes(owner)` from `read_router`.
 pub fn clients(
-    rebuild: DesktopRebuild,
     owner: &WriterOwner,
     policy: AuthPolicy,
     lifetimes: AuthLifetimes,
     community_manifests: Option<&Path>,
-) -> Result<Option<RebuildHttpClients>> {
-    if !rebuild.enabled() {
-        return Ok(None);
-    }
+) -> Result<RebuildHttpClients> {
     let reads: Arc<dyn DraftReads> = Arc::new(source_reads(owner, policy, community_manifests)?);
-    Ok(Some(RebuildHttpClients {
+    Ok(RebuildHttpClients {
         auth: owner.rebuild_auth_with_policy(policy, lifetimes)?,
         drafts: owner.working_drafts_with_observations(
             policy,
@@ -160,7 +154,7 @@ pub fn clients(
             PreparationLimits::default(),
         )?,
         builds: owner.build_graph_with_observations(policy, reads, PreparationLimits::default())?,
-    }))
+    })
 }
 
 /// The Source reader `clients` gives drafts and Builds.
@@ -179,22 +173,9 @@ fn source_reads(
 }
 
 /// Rust HTTP routes for the desktop rebuild, served by the rebuild auth client.
-/// Returns `None` before creating any client unless the stored setting is on.
-pub fn router(
-    rebuild: DesktopRebuild,
-    owner: &WriterOwner,
-    auth: AuthRoutes,
-) -> Result<Option<Router>> {
-    if !rebuild.enabled() {
-        return Ok(None);
-    }
+pub fn router(owner: &WriterOwner, auth: AuthRoutes) -> Result<Router> {
     let client = owner.rebuild_auth_with_policy(auth.policy, auth.lifetimes)?;
-    Ok(Some(auth_router(
-        auth.http,
-        client,
-        auth.providers,
-        auth.mail,
-    )))
+    Ok(auth_router(auth.http, client, auth.providers, auth.mail))
 }
 
 /// The printer Checkoff routes and the print-file assignment routes, which
@@ -234,22 +215,18 @@ fn accepted_routes(
 /// planning and decisions, Build workflow and task feed, legal documents, custom filaments,
 /// GitHub branch and tag listings,
 /// the domain event stream and key-only MCP) from one
-/// `WriterOwner` when the stored rebuild setting is on. Aliases share that
-/// owner. Returns `None` before creating clients or mounting when the setting
-/// is off. Does not cut over production gateway ownership (GRE-593).
+/// `WriterOwner`. Aliases share that owner. Does not cut over production gateway ownership (GRE-593).
 ///
 /// `origin` must match `auth.http`'s listener origin. `api_key_tenant` is the
 /// configured API-key tenant for build and catalog admission.
 pub fn read_router(
-    rebuild: DesktopRebuild,
     owner: Arc<Mutex<WriterOwner>>,
     auth: AuthRoutes,
     origin: &str,
     api_key_tenant: &str,
     community_manifests: Option<&Path>,
-) -> Result<Option<Router>> {
+) -> Result<Router> {
     read_router_with_updates(
-        rebuild,
         owner,
         auth,
         origin,
@@ -530,17 +507,13 @@ fn source_file_routes(
 }
 
 fn read_router_with_updates(
-    rebuild: DesktopRebuild,
     owner: Arc<Mutex<WriterOwner>>,
     auth: AuthRoutes,
     origin: &str,
     api_key_tenant: &str,
     community_manifests: Option<&Path>,
     runtime: RuntimeInputs,
-) -> Result<Option<Router>> {
-    if !rebuild.enabled() {
-        return Ok(None);
-    }
+) -> Result<Router> {
     let policy = auth.policy;
     let (
         RebuildHttpClients {
@@ -564,8 +537,7 @@ fn read_router_with_updates(
             .lock()
             .map_err(|_| anyhow!("rebuild owner lock poisoned"))?;
         (
-            clients(rebuild, &guard, policy, auth.lifetimes, community_manifests)?
-                .ok_or_else(|| anyhow!("flag on constructs clients"))?,
+            clients(&guard, policy, auth.lifetimes, community_manifests)?,
             guard.accepted_reads_with_policy(policy)?,
             guard.build_history(policy)?,
             guard.build_planning(policy, source_reads(&guard, policy, None)?)?,
@@ -679,41 +651,39 @@ fn read_router_with_updates(
         source_uploads: runtime.source_uploads,
         farm: mcp_farm(farm_clients, runtime.farm, settings)?,
     };
-    Ok(Some(
-        http_metrics.observe(
-            auth_router(auth.http, auth_client.clone(), auth.providers, auth.mail)
-                .merge(builds)
-                .merge(catalog)
-                .merge(accepted)
-                .merge(handoff)
-                .merge(board)
-                .merge(history_router(config.clone(), history_client))
-                .merge(planning)
-                .merge(workflow)
-                .merge(diagnostics::router(
-                    &owner,
-                    policy,
-                    admin_files,
-                    endpoint,
-                    farm_observations,
-                    http_metrics.clone(),
-                )?)
-                .merge(admin)
-                .merge(modules)
-                .merge(events)
-                .merge(checkoff)
-                .merge(plates)
-                .merge(kit_catalog)
-                .merge(path_hints)
-                .merge(recipe)
-                .merge(kit_import)
-                .merge(product_proposal_routes(
-                    config,
-                    mcp_config(origin, api_key_tenant)?,
-                    auth_client,
-                    proposal_clients,
-                )),
-        ),
+    Ok(http_metrics.observe(
+        auth_router(auth.http, auth_client.clone(), auth.providers, auth.mail)
+            .merge(builds)
+            .merge(catalog)
+            .merge(accepted)
+            .merge(handoff)
+            .merge(board)
+            .merge(history_router(config.clone(), history_client))
+            .merge(planning)
+            .merge(workflow)
+            .merge(diagnostics::router(
+                &owner,
+                policy,
+                admin_files,
+                endpoint,
+                farm_observations,
+                http_metrics.clone(),
+            )?)
+            .merge(admin)
+            .merge(modules)
+            .merge(events)
+            .merge(checkoff)
+            .merge(plates)
+            .merge(kit_catalog)
+            .merge(path_hints)
+            .merge(recipe)
+            .merge(kit_import)
+            .merge(product_proposal_routes(
+                config,
+                mcp_config(origin, api_key_tenant)?,
+                auth_client,
+                proposal_clients,
+            )),
     ))
 }
 
@@ -728,72 +698,59 @@ impl pp_api::mcp::McpReviewObserver for crate::review_observations::SnapshotRevi
 }
 
 /// Compose completed draft read, write and Accept routers from one
-/// `WriterOwner` when the stored rebuild setting is on. Root and `/api/v2`
-/// aliases share that client's executor. Returns `None` before creating
-/// clients or mounting when the setting is off. Does not cut over production
+/// `WriterOwner`. Root and `/api/v2` aliases share that client's executor. Does not cut over production
 /// gateway ownership (GRE-593) and does not fall back to Node on Rust failure.
 ///
 /// `origin` is the loopback listener origin. `api_key_tenant` is the configured
 /// API-key tenant for draft admission.
 pub fn draft_router(
-    rebuild: DesktopRebuild,
     owner: &WriterOwner,
     policy: AuthPolicy,
     lifetimes: AuthLifetimes,
     origin: &str,
     api_key_tenant: &str,
     community_manifests: Option<&Path>,
-) -> Result<Option<Router>> {
-    if !rebuild.enabled() {
-        return Ok(None);
-    }
+) -> Result<Router> {
     let RebuildHttpClients {
         auth,
         drafts,
         builds: _,
-    } = clients(rebuild, owner, policy, lifetimes, community_manifests)?
-        .ok_or_else(|| anyhow!("flag on constructs clients"))?;
-    Ok(Some(api_draft_router(
+    } = clients(owner, policy, lifetimes, community_manifests)?;
+    Ok(api_draft_router(
         DraftHttpConfig::new(origin, api_key_tenant)?,
         drafts,
         auth,
-    )))
+    ))
 }
 
-/// Compose the completed jobs list, read-one, and `/ws/jobs/{id}` router when
-/// the stored rebuild setting is on. The listener `origin` is the current
+/// Compose the completed jobs list, read-one, and `/ws/jobs/{id}` router.
+/// The listener `origin` is the current
 /// bind. A request for another host or origin is refused before subscribe.
-/// Returns `None` before creating a jobs client when the setting is off.
 /// Owner shutdown closes live sockets through the existing subscription
 /// registry. Production gateway cutover stays with GRE-593, and the shutdown
 /// drain algorithm stays with GRE-448.
 pub fn job_router(
-    rebuild: DesktopRebuild,
     owner: &WriterOwner,
     policy: AuthPolicy,
     origin: &str,
     api_key_tenant: &str,
-) -> Result<Option<Router>> {
-    job_router_with_kit_wake(rebuild, owner, policy, origin, api_key_tenant, None)
+) -> Result<Router> {
+    job_router_with_kit_wake(owner, policy, origin, api_key_tenant, None)
 }
 
 fn job_router_with_kit_wake(
-    rebuild: DesktopRebuild,
     owner: &WriterOwner,
     policy: AuthPolicy,
     origin: &str,
     api_key_tenant: &str,
     kit_wake: Option<Arc<tokio::sync::Notify>>,
-) -> Result<Option<Router>> {
-    if !rebuild.enabled() {
-        return Ok(None);
-    }
+) -> Result<Router> {
     let client = owner.jobs(policy)?;
-    Ok(Some(jobs_router_with_kit_wake(
+    Ok(jobs_router_with_kit_wake(
         JobsHttpConfig::new(origin, api_key_tenant)?,
         client,
         kit_wake,
-    )))
+    ))
 }
 
 /// The single-user auth policy the Rust-only runtime serves.
@@ -825,16 +782,13 @@ pub(crate) fn installation_backup_router(
 /// The product routes a Rust-only runtime mounts in the gateway: the read
 /// routers, the draft routers and the jobs router, all from one owner.
 /// `community_manifests` is the bundle's
-/// `crate::VerifiedBundle::community_manifests_dir`. Returns `None` before
-/// creating any client unless the stored setting is on.
+/// `crate::VerifiedBundle::community_manifests_dir`.
 pub fn product_router(
-    rebuild: DesktopRebuild,
     owner: Arc<Mutex<WriterOwner>>,
     origin: &str,
     community_manifests: Option<&Path>,
-) -> Result<Option<Router>> {
+) -> Result<Router> {
     product_router_with_updates(
-        rebuild,
         owner,
         origin,
         community_manifests,
@@ -843,15 +797,11 @@ pub fn product_router(
 }
 
 pub(crate) fn product_router_with_updates(
-    rebuild: DesktopRebuild,
     owner: Arc<Mutex<WriterOwner>>,
     origin: &str,
     community_manifests: Option<&Path>,
     runtime: RuntimeInputs,
-) -> Result<Option<Router>> {
-    if !rebuild.enabled() {
-        return Ok(None);
-    }
+) -> Result<Router> {
     let policy = desktop_policy();
     let lifetimes = AuthLifetimes::default();
     let settings = {
@@ -882,7 +832,6 @@ pub(crate) fn product_router_with_updates(
             .map_err(|_| anyhow!("rebuild owner lock poisoned"))?;
         (
             draft_router(
-                rebuild,
                 &guard,
                 policy,
                 lifetimes,
@@ -891,7 +840,6 @@ pub(crate) fn product_router_with_updates(
                 community_manifests,
             )?,
             job_router_with_kit_wake(
-                rebuild,
                 &guard,
                 policy,
                 origin,
@@ -903,7 +851,6 @@ pub(crate) fn product_router_with_updates(
     let backups = installation_backup_router(&owner, origin)?;
     let http_metrics = runtime.http_metrics.clone();
     let reads = read_router_with_updates(
-        rebuild,
         owner,
         auth,
         origin,
@@ -911,7 +858,7 @@ pub(crate) fn product_router_with_updates(
         community_manifests,
         runtime,
     )?;
-    Ok(reads.zip(drafts).zip(jobs).map(|((reads, drafts), jobs)| {
+    Ok({
         // The one product-wide fallback (GRE-1419). It sits outside every
         // family's gate, so an unmatched path answers 404 without taking an
         // admission permit or checking Origin or credentials. Setting it
@@ -924,7 +871,7 @@ pub(crate) fn product_router_with_updates(
                 .merge(backups)
                 .fallback(|| async { axum::http::StatusCode::NOT_FOUND }),
         )
-    }))
+    })
 }
 
 /// `POST /sources/{id}/upload-files` for the Rust-only runtime, over its one
@@ -1000,15 +947,7 @@ mod tests {
 
     /// The flag-on client bundle over `owner` with the desktop policy.
     fn enabled_clients(owner: &WriterOwner) -> RebuildHttpClients {
-        clients(
-            DesktopRebuild::from_value(Some("1")),
-            owner,
-            desktop_policy(),
-            lifetimes(),
-            None,
-        )
-        .unwrap()
-        .expect("flag on constructs clients")
+        clients(owner, desktop_policy(), lifetimes(), None).unwrap()
     }
 
     /// A fresh writer plus a loopback listener and its origin.
@@ -1022,88 +961,6 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         (owner, directory, listener, origin)
-    }
-
-    #[test]
-    fn runtime_setting_off_registers_no_routes() {
-        let (owner, directory) = owner();
-        for value in [None, Some("0"), Some("false"), Some("TRUE")] {
-            let rebuild = DesktopRebuild::from_value(value);
-            assert!(
-                router(rebuild, &owner, routes("http://127.0.0.1:9"))
-                    .unwrap()
-                    .is_none(),
-                "{value:?}"
-            );
-        }
-        owner.shutdown().unwrap();
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    /// S0-02: with the feature on and `PP_DESKTOP_REBUILD` unset, no Rust
-    /// product route answers. Every mount entry point returns no router.
-    #[test]
-    fn s0_02_switch_unset_mounts_no_rust_product_route() {
-        let origin = "http://127.0.0.1:9";
-        let rebuild = DesktopRebuild::from_value(None);
-        assert!(!rebuild.enabled());
-        let (owner, directory) = owner();
-        assert!(router(rebuild, &owner, routes(origin)).unwrap().is_none());
-        assert!(
-            draft_router(
-                rebuild,
-                &owner,
-                desktop_policy(),
-                lifetimes(),
-                origin,
-                "default",
-                None
-            )
-            .unwrap()
-            .is_none()
-        );
-        assert!(
-            job_router(rebuild, &owner, desktop_policy(), origin, "default")
-                .unwrap()
-                .is_none()
-        );
-        let owner = Arc::new(Mutex::new(owner));
-        assert!(
-            read_router(
-                rebuild,
-                Arc::clone(&owner),
-                routes(origin),
-                origin,
-                "default",
-                None
-            )
-            .unwrap()
-            .is_none()
-        );
-        let owner = Arc::into_inner(owner).unwrap().into_inner().unwrap();
-        owner.shutdown().unwrap();
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn application_host_flag_off_constructs_no_rebuild_clients() {
-        let (owner, directory) = owner();
-        for value in [None, Some("0"), Some("false"), Some("TRUE")] {
-            assert!(
-                clients(
-                    DesktopRebuild::from_value(value),
-                    &owner,
-                    desktop_policy(),
-                    lifetimes(),
-                    None,
-                )
-                .unwrap()
-                .is_none(),
-                "{value:?}"
-            );
-        }
-        owner.shutdown().unwrap();
-        std::fs::remove_dir_all(directory).unwrap();
     }
 
     /// GRE-1056: `clients` reads Sources with the community manifests root it
@@ -1489,13 +1346,11 @@ mod tests {
     #[tokio::test]
     async fn client_routes_match_registrations() {
         let (owner, directory, listener, origin) = bound().await;
-        let rebuild = DesktopRebuild::from_value(Some("1"));
         let (policy, lifetimes) = (desktop_policy(), lifetimes());
-        let drafts = draft_router(rebuild, &owner, policy, lifetimes, &origin, "default", None);
-        let jobs = job_router(rebuild, &owner, policy, &origin, "default");
+        let drafts = draft_router(&owner, policy, lifetimes, &origin, "default", None);
+        let jobs = job_router(&owner, policy, &origin, "default");
         let owner = Arc::new(std::sync::Mutex::new(owner));
         let reads = read_router_with_updates(
-            rebuild,
             Arc::clone(&owner),
             routes(&origin),
             &origin,
@@ -1513,9 +1368,8 @@ mod tests {
             listener,
             reads
                 .unwrap()
-                .unwrap()
-                .merge(drafts.unwrap().unwrap())
-                .merge(jobs.unwrap().unwrap())
+                .merge(drafts.unwrap())
+                .merge(jobs.unwrap())
                 .merge(farm)
                 .merge(uploads)
                 .merge(backups),
@@ -1594,13 +1448,7 @@ mod tests {
     #[tokio::test]
     async fn runtime_setting_on_serves_auth_through_the_rebuild_client() {
         let (owner, directory, listener, origin) = bound().await;
-        let router = router(
-            DesktopRebuild::from_value(Some("1")),
-            &owner,
-            routes(&origin),
-        )
-        .unwrap()
-        .unwrap();
+        let router = router(&owner, routes(&origin)).unwrap();
         let mut server = serve(listener, router);
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         // `/auth/status` says only whether the owner account is still missing.
@@ -1682,20 +1530,16 @@ mod tests {
     fn product_router_with_updates_and_read_router_complete_without_deadlock() {
         let (owner, directory) = owner();
         let owner = Arc::new(Mutex::new(owner));
-        let rebuild = DesktopRebuild::from_value(Some("1"));
         let origin = "http://127.0.0.1:9";
         let product = product_router_with_updates(
-            rebuild,
             Arc::clone(&owner),
             origin,
             None,
             RuntimeInputs::detached(),
         )
         .unwrap();
-        assert!(product.is_some());
         drop(product);
         let reads = read_router_with_updates(
-            rebuild,
             Arc::clone(&owner),
             routes(origin),
             origin,
@@ -1704,7 +1548,6 @@ mod tests {
             RuntimeInputs::detached(),
         )
         .unwrap();
-        assert!(reads.is_some());
         drop(reads);
         let owner = Arc::into_inner(owner).expect("routers dropped");
         owner.into_inner().unwrap().shutdown().unwrap();
@@ -1716,13 +1559,11 @@ mod tests {
         let (owner, directory, listener, origin) = bound().await;
         let owner = Arc::new(Mutex::new(owner));
         let router = product_router_with_updates(
-            DesktopRebuild::from_value(Some("1")),
             Arc::clone(&owner),
             &origin,
             None,
             RuntimeInputs::detached(),
         )
-        .unwrap()
         .unwrap();
         let mut server = serve(listener, router);
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -1803,13 +1644,11 @@ mod tests {
         let (owner, directory, listener, origin) = bound().await;
         let owner = Arc::new(Mutex::new(owner));
         let router = product_router_with_updates(
-            DesktopRebuild::from_value(Some("1")),
             Arc::clone(&owner),
             &origin,
             None,
             RuntimeInputs::detached(),
         )
-        .unwrap()
         .unwrap();
         let mut server = serve(listener, router);
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -1878,7 +1717,6 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let router = product_router_with_updates(
-            DesktopRebuild::from_value(Some("1")),
             Arc::clone(&owner),
             &origin,
             None,
@@ -1890,7 +1728,6 @@ mod tests {
                 ..RuntimeInputs::detached()
             },
         )
-        .unwrap()
         .unwrap();
         let mut server = serve(listener, router);
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -1947,13 +1784,11 @@ mod tests {
         let (owner, directory, listener, origin) = bound().await;
         let owner = Arc::new(Mutex::new(owner));
         let router = product_router_with_updates(
-            DesktopRebuild::from_value(Some("1")),
             Arc::clone(&owner),
             &origin,
             None,
             RuntimeInputs::detached(),
         )
-        .unwrap()
         .unwrap();
         let mut server = serve(listener, router);
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -2052,13 +1887,11 @@ mod tests {
         let owner = Arc::new(Mutex::new(owner));
         let farm = crate::printer_status::LateFarm::default();
         let router = product_router_with_updates(
-            DesktopRebuild::from_value(Some("1")),
             Arc::clone(&owner),
             &origin,
             None,
             RuntimeInputs::running(crate::Selection::Launcher, &farm).unwrap(),
         )
-        .unwrap()
         .unwrap();
         let mut server = serve(listener, router);
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -2095,13 +1928,11 @@ mod tests {
         let (owner, directory, listener, origin) = bound().await;
         let owner = Arc::new(Mutex::new(owner));
         let router = product_router_with_updates(
-            DesktopRebuild::from_value(Some("1")),
             Arc::clone(&owner),
             &origin,
             None,
             RuntimeInputs::detached(),
         )
-        .unwrap()
         .unwrap();
         let mut server = serve(listener, router);
         let client = reqwest::Client::builder().no_proxy().build().unwrap();

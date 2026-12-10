@@ -16,7 +16,6 @@ use std::{
 
 fn run_startup_until_exit_or_timeout(data: &Path) -> Output {
     let mut child = child_process::command(rust_only::server_binary())
-        .env("PP_DESKTOP_REBUILD", "1")
         .env("PP_LISTEN_ADDR", "127.0.0.1:0")
         .args(rust_only::start_args(data))
         .stdout(Stdio::piped())
@@ -33,7 +32,6 @@ fn run_startup_until_exit_or_timeout(data: &Path) -> Output {
 
 fn import(from: &Path, data: &Path) -> Output {
     child_process::command(rust_only::server_binary())
-        .env("PP_DESKTOP_REBUILD", "1")
         .args(["import".as_ref(), "--from".as_ref(), from.as_os_str()])
         .args(["--data".as_ref(), data.as_os_str()])
         .output()

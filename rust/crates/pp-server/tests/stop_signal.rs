@@ -64,7 +64,6 @@ fn stop_signal_finishes_the_shutdown_and_releases_storage() {
     command
         // Rust-only start with no Node child.
         .env_remove("PP_LISTEN_ADDR")
-        .env("PP_DESKTOP_REBUILD", "1")
         .args(["--data".as_ref(), data.as_os_str()])
         .args(["--web".as_ref(), bundle.web_root.as_os_str()])
         .args(["--commit", &bundle.commit])

@@ -23,7 +23,6 @@ async fn ticket_t_28_recovery_spoolman_routes_reach_the_launched_worker() {
             "--ignored",
             "--nocapture",
         ])
-        .env("PP_DESKTOP_REBUILD", "1")
         .kill_on_drop(true);
     let output = timeout(Duration::from_secs(120), child.output())
         .await
@@ -41,7 +40,7 @@ async fn ticket_t_28_recovery_spoolman_routes_reach_the_launched_worker() {
 }
 
 #[tokio::test]
-#[ignore = "runs with the rebuild gate set in an isolated subprocess"]
+#[ignore = "runs in an isolated subprocess"]
 async fn boundary_in_child() {
     lost_reply_and_aliases().await;
     explicit_retry().await;

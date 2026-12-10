@@ -1,10 +1,6 @@
 //! Included by every installation HTTP test binary.
 
-use pp_api::admin::AdminHttpConfig;
-use pp_core::{
-    DesktopRebuild,
-    rebuild_api::{desktop_policy, product_router},
-};
+use pp_core::rebuild_api::product_router;
 use pp_storage::WriterOwner;
 use reqwest::Method;
 use serde_json::json;
@@ -27,26 +23,17 @@ pub struct Server {
 }
 
 impl Server {
-    /// Serves the product routes when `flag` is exactly `1` or `true` and
-    /// registers the owner account; otherwise serves the backup router alone,
-    /// with no session.
-    pub async fn start(
-        owner: WriterOwner,
-        data: PathBuf,
-        root: impl Any + Send + Sync,
-        flag: Option<&str>,
-    ) -> Self {
-        let mut server = Self::serve(owner, data, Box::new(root), flag).await;
-        if matches!(flag, Some("1" | "true")) {
-            let account = json!({"email": "owner@example.test", "password": "password-1234"});
-            let request = server
-                .request(Method::POST, "/auth/register")
-                .json(&account);
-            let signed_in = request.send().await.unwrap();
-            assert_eq!(signed_in.status(), 200);
-            let set_cookie = signed_in.headers()["set-cookie"].to_str().unwrap();
-            server.cookie = pp_testkit::session_cookie(set_cookie);
-        }
+    /// Serves the product routes and registers the owner account.
+    pub async fn start(owner: WriterOwner, data: PathBuf, root: impl Any + Send + Sync) -> Self {
+        let mut server = Self::serve(owner, data, Box::new(root)).await;
+        let account = json!({"email": "owner@example.test", "password": "password-1234"});
+        let request = server
+            .request(Method::POST, "/auth/register")
+            .json(&account);
+        let signed_in = request.send().await.unwrap();
+        assert_eq!(signed_in.status(), 200);
+        let set_cookie = signed_in.headers()["set-cookie"].to_str().unwrap();
+        server.cookie = pp_testkit::session_cookie(set_cookie);
         server
     }
 
@@ -54,23 +41,11 @@ impl Server {
         owner: WriterOwner,
         data: PathBuf,
         root: Box<dyn Any + Send + Sync>,
-        flag: Option<&str>,
     ) -> Self {
         let owner = Arc::new(Mutex::new(owner));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let on = matches!(flag, Some("1" | "true"));
-        let router = if on {
-            let rebuild = DesktopRebuild::from_value(flag);
-            product_router(rebuild, Arc::clone(&owner), &origin, None)
-                .unwrap()
-                .expect("flag on mounts the product routes")
-        } else {
-            let reads = owner.lock().unwrap();
-            let reads = reads.accepted_reads_with_policy(desktop_policy()).unwrap();
-            let config = AdminHttpConfig::new(&origin, "default").unwrap();
-            pp_api::backup::backup_router(config, Arc::clone(&owner), reads)
-        };
+        let router = product_router(Arc::clone(&owner), &origin, None).unwrap();
         Self {
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
             cookie: String::new(),

@@ -4,7 +4,7 @@
 //! cancelled, new tracked work and HTTP requests are refused while the drain
 //! runs, the drain gives up after five seconds, and a timed-out drain keeps
 //! the storage lock until the owning process exits. Each case runs in a child
-//! process that holds `PP_DESKTOP_REBUILD=1`.
+//! process.
 use super::watcher_proof::{proof_data, run_in_child, start_rust_only};
 use super::{launch, request};
 use axum::http::StatusCode;

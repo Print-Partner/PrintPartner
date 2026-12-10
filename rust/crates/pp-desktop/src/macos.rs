@@ -41,8 +41,6 @@ pub fn reopen_requested(event: &tauri::RunEvent) -> bool {
 ///
 /// # Safety
 /// Call only during single-threaded process startup.
-pub unsafe fn configure_webview_env(
-    _rebuild: pp_core::DesktopRebuild,
-) -> crate::webkitgtk_env::WebKitGtkEnvOutcome {
+pub unsafe fn configure_webview_env() -> crate::webkitgtk_env::WebKitGtkEnvOutcome {
     crate::webkitgtk_env::WebKitGtkEnvOutcome::SkippedNonLinux
 }

@@ -27,7 +27,7 @@ async fn ticket_t_28_recovery_launcher_never_replays_an_unanswered_print_start()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "run by the launcher print-start recovery proof with the rebuild gate set"]
+#[ignore = "run by the launcher print-start recovery proof"]
 async fn lost_start_in_child() {
     let data = proof_data();
     let printer = FaultPrinter::start_with_read_probes().unwrap();

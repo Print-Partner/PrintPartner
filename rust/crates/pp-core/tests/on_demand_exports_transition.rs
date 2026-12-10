@@ -31,7 +31,6 @@ async fn ticket_t_28_recovery_checklist_and_stl_pack_share_the_launcher_owner() 
     let mut process = tokio::process::Command::new(std::env::current_exe().unwrap());
     let run = process
         .args(["--ignored", "--exact", "on_demand_exports_child"])
-        .env("PP_DESKTOP_REBUILD", "1")
         .env("PP_ON_DEMAND_EXPORTS_DATA", data.path())
         .kill_on_drop(true)
         .output();

@@ -28,7 +28,7 @@ impl Server {
     async fn restart(self) -> Self {
         let (data, root, cookie) = self.shutdown().await;
         let opened = WriterOwner::open_with_gate(&data, Limits::default(), WriterGate::SwitchOn);
-        let mut server = Self::serve(opened.unwrap().0, data, root, Some("1")).await;
+        let mut server = Self::serve(opened.unwrap().0, data, root).await;
         server.cookie = cookie;
         server
     }
@@ -40,7 +40,7 @@ async fn start() -> Server {
     let installation = Installation::create(Fixture::Empty).unwrap();
     let data = installation.path().canonicalize().unwrap();
     let opened = WriterOwner::open_with_gate(&data, Limits::default(), WriterGate::SwitchOn);
-    Server::start(opened.unwrap().0, data, installation, Some("1")).await
+    Server::start(opened.unwrap().0, data, installation).await
 }
 
 async fn answer(request: reqwest::RequestBuilder) -> (u16, Value) {

@@ -81,7 +81,7 @@ impl Fixture {
         let bound = bind().await;
         let origin = format!("http://{}", bound.local_addr().unwrap());
         let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
-        let config = JobsHttpConfig::from_startup(&origin, &tenant_a, Some("1")).unwrap();
+        let config = JobsHttpConfig::new(&origin, &tenant_a).unwrap();
         let wake = with_wake.then(|| Arc::new(tokio::sync::Notify::new()));
         let server = crate::serving::Serving::start(
             bound,

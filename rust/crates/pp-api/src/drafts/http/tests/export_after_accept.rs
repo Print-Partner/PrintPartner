@@ -37,7 +37,7 @@ async fn checklist(server: &ReadServer) -> (u16, String, String) {
 
 #[tokio::test]
 async fn gre_1447_checklist_states_the_version_a_new_accept_makes() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     with_source_revision(&server);
     let (status, name, page) = checklist(&server).await;
     assert_eq!(status, 200, "{page}");
@@ -61,7 +61,7 @@ async fn gre_1447_checklist_states_the_version_a_new_accept_makes() {
 
 #[tokio::test]
 async fn gre_1525_pack_holds_the_quantities_a_new_accept_makes() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     with_source_revision(&server);
     // The bytes the fixture's accepted SHA-256 digests pin.
     let files = [

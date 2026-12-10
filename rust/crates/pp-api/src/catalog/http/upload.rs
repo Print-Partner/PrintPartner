@@ -95,16 +95,13 @@ pub trait SourceUploads: Send + Sync + 'static {
 
 /// Mounts `POST /sources/{id}/upload-files` and `POST /sources/{id}/upload-zip`
 /// at `/` and `/api/v1` behind the
-/// catalog's guard when `PP_DESKTOP_REBUILD` was on at startup. The body has
+/// catalog's guard. The body has
 /// no fixed limit; [`SourceUploads::check_space`] bounds it.
 pub fn admit_upload_routes(
     config: super::CatalogHttpConfig,
     owner: Arc<Mutex<WriterOwner>>,
     uploads: Arc<dyn SourceUploads>,
 ) -> Router {
-    if !config.enabled {
-        return Router::new();
-    }
     let routes = Router::new()
         .route("/sources/{id}/upload-files", post(upload_files))
         .route("/sources/{id}/upload-zip", post(upload_zip));

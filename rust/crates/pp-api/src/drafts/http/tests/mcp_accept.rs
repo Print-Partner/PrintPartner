@@ -27,7 +27,7 @@ impl Mcp {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let (router, auth) = test_router(
             &server.owner,
-            configure(McpHttpConfig::from_startup(&origin, "default", Some("1")).unwrap()),
+            configure(McpHttpConfig::new(&origin, "default").unwrap()),
             policy(),
         );
         let task = tokio::spawn(async move {
@@ -510,7 +510,7 @@ async fn gre_1236_mcp_refuses_a_stale_proposal_and_keeps_it_pending() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gre_1236_mcp_proposes_nothing_when_accept_would_refuse() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let mcp = Mcp::start(&server).await;
     let (failed, no_brief) = mcp
         .call(

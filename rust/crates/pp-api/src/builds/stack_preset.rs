@@ -287,7 +287,7 @@ mod tests {
         );
         let builds = owner.build_graph_with_observations(policy, reads, PreparationLimits::default()).unwrap();
         let kc = owner.kit_catalog(policy).unwrap();
-        let router = build_router(BuildHttpConfig::from_startup(ORIGIN, "default", Some("1")).unwrap(), builds);
+        let router = build_router(BuildHttpConfig::new(ORIGIN, "default").unwrap(), builds);
         (owner, kc, router)
     }
 

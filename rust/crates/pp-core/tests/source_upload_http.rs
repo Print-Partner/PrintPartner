@@ -64,8 +64,7 @@ impl Server {
             data.clone(),
             settings,
         ));
-        let config =
-            CatalogHttpConfig::from_startup(&origin, "default", desktop_policy(), Some("1"));
+        let config = CatalogHttpConfig::new(&origin, "default", desktop_policy());
         let uploads = admit_upload_routes(config.unwrap(), Arc::clone(&owner), uploads);
         let rebuild = DesktopRebuild::from_value(Some("1"));
         let product = product_router(rebuild, Arc::clone(&owner), &origin, None).unwrap();

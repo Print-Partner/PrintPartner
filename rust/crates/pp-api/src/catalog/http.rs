@@ -30,22 +30,10 @@ pub struct CatalogHttpConfig {
     host: String,
     api_key_tenant: String,
     policy: AuthPolicy,
-    enabled: bool,
 }
 
 impl CatalogHttpConfig {
-    /// A config whose routes mount. GRE-2204 retired the `PP_DESKTOP_REBUILD` switch.
     pub fn new(origin: &str, api_key_tenant: &str, policy: AuthPolicy) -> Result<Self> {
-        Self::from_startup(origin, api_key_tenant, policy, Some("1"))
-    }
-
-    /// `flag` is the mount setting: only exactly `1` or `true` mount the routes.
-    pub fn from_startup(
-        origin: &str,
-        api_key_tenant: &str,
-        policy: AuthPolicy,
-        flag: Option<&str>,
-    ) -> Result<Self> {
         let url = reqwest::Url::parse(origin)?;
         ensure!(
             url.path() == "/"
@@ -79,7 +67,6 @@ impl CatalogHttpConfig {
             host,
             api_key_tenant: api_key_tenant.into(),
             policy,
-            enabled: matches!(flag, Some("1" | "true")),
         })
     }
 }
@@ -91,13 +78,11 @@ struct App {
     covers: Option<Arc<dyn cover::DynCoverFetcher>>,
 }
 
-/// Mounts Source list, detail, create, metadata patch, delete, bulk category,
-/// import-rules, cover, maintenance 501, Source activity, Source category
-/// settings, Source naming get/put, global STL naming get/put, and STL naming
-/// preview at `/` and `/api/v1` when `PP_DESKTOP_REBUILD` was exactly `1` or
-/// `true` at startup. Otherwise nothing is mounted. Loose-file and ZIP upload
-/// are [`upload::admit_upload_routes`]. Location stays unregistered. Sync is
-/// `POST /jobs/sync`.
+/// Mounts Source list, detail, create, metadata patch, delete, bulk category, import-rules, cover,
+/// maintenance 501, Source activity, Source category settings, Source naming get/put, global STL
+/// naming get/put, and STL naming preview at `/` and `/api/v1`. Loose-file and ZIP
+/// upload are [`upload::admit_upload_routes`]. Location stays unregistered. Sync is `POST
+/// /jobs/sync`.
 pub fn admit_catalog_routes(config: CatalogHttpConfig, owner: Arc<Mutex<WriterOwner>>) -> Router {
     admit_routes(config, owner, None)
 }
@@ -117,9 +102,6 @@ fn admit_routes(
     owner: Arc<Mutex<WriterOwner>>,
     covers: Option<Arc<dyn cover::DynCoverFetcher>>,
 ) -> Router {
-    if !config.enabled {
-        return Router::new();
-    }
     let routes = Router::new()
         .route("/sources/activity", get(list_activity))
         .route("/sources/maintenance", get(maintenance_unsupported))

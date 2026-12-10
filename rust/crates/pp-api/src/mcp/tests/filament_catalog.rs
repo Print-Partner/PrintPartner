@@ -14,7 +14,7 @@ const IMPORTED: &str = r##"{"filaments":[
 ]}"##;
 
 async fn fixture(body: &str) -> (McpServer, PathBuf, String) {
-    let server = McpServer::start(Some("1")).await;
+    let server = McpServer::start().await;
     let store = server._directory.join("custom_filaments.json");
     std::fs::write(&store, body).unwrap();
     let bearer = format!("Bearer {}", server.create_key().await.1);

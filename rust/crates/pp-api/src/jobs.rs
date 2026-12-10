@@ -10,8 +10,7 @@
 //! closes when the job is terminal or the stream is revoked.
 //! `HEAD` on that route admits the same way and does not subscribe.
 use crate::loopback::{
-    LoopbackOrigin, PresentedCredential, admit, principal, rebuild_flag_enabled,
-    require_api_key_tenant,
+    LoopbackOrigin, PresentedCredential, admit, principal, require_api_key_tenant,
 };
 use anyhow::Result;
 use axum::{
@@ -55,25 +54,17 @@ pub struct JobsHttpConfig {
     origin: String,
     host: String,
     api_key_tenant: String,
-    enabled: bool,
     wait: Duration,
 }
 
 impl JobsHttpConfig {
-    /// A config whose routes mount. GRE-2204 retired the `PP_DESKTOP_REBUILD` switch.
     pub fn new(origin: &str, api_key_tenant: &str) -> Result<Self> {
-        Self::from_startup(origin, api_key_tenant, Some("1"))
-    }
-
-    /// `flag` is the mount setting: only exactly `1` or `true` mount the routes.
-    pub fn from_startup(origin: &str, api_key_tenant: &str, flag: Option<&str>) -> Result<Self> {
         let listener = LoopbackOrigin::parse(origin)?;
         require_api_key_tenant(api_key_tenant)?;
         Ok(Self {
             origin: listener.origin,
             host: listener.host,
             api_key_tenant: api_key_tenant.into(),
-            enabled: rebuild_flag_enabled(flag),
             wait: Duration::from_millis(100),
         })
     }
@@ -106,10 +97,9 @@ impl Drop for Cancellation {
     }
 }
 
-/// Mounts `GET`/`HEAD` `/api/v1/jobs`, read-one aliases `/jobs/{id}` and
-/// `/api/v1/jobs/{id}`, `/ws/jobs/{id}`, `POST /jobs/sync` (also under
-/// `/api/v1`), and the kit-bundle export submission and download aliases when
-/// `PP_DESKTOP_REBUILD` was exactly `1` or `true`. Otherwise mounts nothing.
+/// Mounts `GET`/`HEAD` `/api/v1/jobs`, read-one aliases `/jobs/{id}` and `/api/v1/jobs/{id}`,
+/// `/ws/jobs/{id}`, `POST /jobs/sync` (also under `/api/v1`), and the kit-bundle export submission
+/// and download aliases.
 pub fn jobs_router(config: JobsHttpConfig, client: AtomicJobClient) -> Router {
     jobs_router_with_kit_wake(config, client, None)
 }
@@ -121,9 +111,6 @@ pub fn jobs_router_with_kit_wake(
     client: AtomicJobClient,
     kit_wake: Option<Arc<tokio::sync::Notify>>,
 ) -> Router {
-    if !config.enabled {
-        return Router::new();
-    }
     let app = App {
         config,
         client,

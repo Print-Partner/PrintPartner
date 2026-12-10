@@ -276,7 +276,7 @@ pub(crate) struct ServerOptions {
 /// allowlists are off in every runtime, so a LAN peer with a valid key is
 /// answered too.
 fn mcp_config(origin: &str, api_key_tenant: &str) -> Result<McpHttpConfig> {
-    Ok(McpHttpConfig::from_startup(origin, api_key_tenant, Some("1"))?.explicit_listener(true))
+    Ok(McpHttpConfig::new(origin, api_key_tenant)?.explicit_listener(true))
 }
 
 /// What only a running runtime gives the product routes: the server
@@ -593,11 +593,11 @@ fn read_router_with_updates(
     // Draft HTTP uses `draft_router` (GRE-820) from the same owner when composed
     // separately; MCP's Plan Accept uses this bundle's draft client (GRE-1236).
     let builds = build_router(
-        BuildHttpConfig::from_startup(origin, api_key_tenant, Some("1"))?,
+        BuildHttpConfig::new(origin, api_key_tenant)?,
         builds_client.clone(),
     );
     let catalog = admit_catalog_routes_with_covers(
-        CatalogHttpConfig::from_startup(origin, api_key_tenant, policy, Some("1"))?,
+        CatalogHttpConfig::new(origin, api_key_tenant, policy)?,
         Arc::clone(&owner),
         cover::CoverTransport::new()?,
     );
@@ -754,7 +754,7 @@ pub fn draft_router(
     } = clients(rebuild, owner, policy, lifetimes, community_manifests)?
         .ok_or_else(|| anyhow!("flag on constructs clients"))?;
     Ok(Some(api_draft_router(
-        DraftHttpConfig::from_startup(origin, api_key_tenant, Some("1"))?,
+        DraftHttpConfig::new(origin, api_key_tenant)?,
         drafts,
         auth,
     )))
@@ -790,7 +790,7 @@ fn job_router_with_kit_wake(
     }
     let client = owner.jobs(policy)?;
     Ok(Some(jobs_router_with_kit_wake(
-        JobsHttpConfig::from_startup(origin, api_key_tenant, Some("1"))?,
+        JobsHttpConfig::new(origin, api_key_tenant)?,
         client,
         kit_wake,
     )))
@@ -936,7 +936,7 @@ pub(crate) fn upload_router(
     uploads: Arc<dyn pp_api::catalog::SourceUploads>,
 ) -> Result<Router> {
     Ok(pp_api::catalog::admit_upload_routes(
-        CatalogHttpConfig::from_startup(origin, DESKTOP_TENANT, desktop_policy(), Some("1"))?,
+        CatalogHttpConfig::new(origin, DESKTOP_TENANT, desktop_policy())?,
         owner,
         uploads,
     ))

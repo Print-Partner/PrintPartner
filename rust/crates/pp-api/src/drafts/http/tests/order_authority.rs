@@ -39,7 +39,7 @@ fn orders(server: &ReadServer) -> Vec<(i64, String, Option<String>)> {
 
 #[tokio::test]
 async fn order_authority_accept_and_preview_refuse_an_order_another_build_holds() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     server
         .sql()
         .execute_batch(
@@ -210,7 +210,7 @@ fn loser_rows(server: &ReadServer, profile: i64) -> [i64; 3] {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn order_authority_two_concurrent_accepts_of_one_order_publish_exactly_one() {
     for round in 0..4 {
-        let server = ReadServer::start(Some("true"), "default").await;
+        let server = ReadServer::start("default").await;
         propose_order(&server, "PO-9");
         let (second, second_body) = second_build(&server, "po-9").await;
         let before = [loser_rows(&server, 1), loser_rows(&server, 3)];

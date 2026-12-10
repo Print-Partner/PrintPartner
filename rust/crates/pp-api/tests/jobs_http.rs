@@ -313,10 +313,7 @@ async fn jobs_list_matches_node_filters() {
     let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
     let mut server = Server::spawn(
         bound,
-        jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
-            jobs,
-        ),
+        jobs_router(JobsHttpConfig::new(&origin, "default").unwrap(), jobs),
     )
     .await;
     let headers = [("Cookie", cookie.as_str())];
@@ -371,7 +368,7 @@ async fn jobs_list_matches_node_filters() {
 }
 
 #[tokio::test]
-async fn jobs_list_flag_off_and_wrong_tenant_are_refused() {
+async fn jobs_list_needs_a_session_and_hides_other_users_jobs() {
     use pp_api::{
         auth::{AuthHttpConfig, CookieTransport, ProviderClient, ResetMailer, auth_router},
         jobs::{JobsHttpConfig, jobs_router},
@@ -383,32 +380,6 @@ async fn jobs_list_flag_off_and_wrong_tenant_are_refused() {
     use std::{sync::atomic::AtomicBool, time::Duration};
 
     let (directory, owner) = open();
-    let snapshot = files(&directory);
-    let before = job_rows(&directory);
-    for flag in [None, Some(""), Some("0"), Some("false"), Some("TRUE")] {
-        let bound = bind().await;
-        let origin = format!("http://{}", bound.local_addr().unwrap());
-        let jobs = owner.lock().unwrap().jobs(policy()).unwrap();
-        let mut server = Server::spawn(
-            bound,
-            jobs_router(
-                JobsHttpConfig::from_startup(&origin, "default", flag).unwrap(),
-                jobs,
-            ),
-        )
-        .await;
-        for method in [Method::GET, Method::HEAD] {
-            let (status, body) = server.send(method, "/api/v1/jobs", &[]).await;
-            assert_eq!(status, 404, "{flag:?}");
-            assert!(body.get("jobs").is_none());
-        }
-        server.stop().await;
-    }
-    assert_eq!(
-        (files(&directory), job_rows(&directory)),
-        (snapshot, before)
-    );
-
     let chosen = policy();
     let bound = bind().await;
     let origin = format!("http://{}", bound.local_addr().unwrap());
@@ -457,10 +428,7 @@ async fn jobs_list_flag_off_and_wrong_tenant_are_refused() {
     let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
     let mut server = Server::spawn(
         bound,
-        jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("true")).unwrap(),
-            jobs,
-        ),
+        jobs_router(JobsHttpConfig::new(&origin, "default").unwrap(), jobs),
     )
     .await;
     let (status, body) = server.send(Method::GET, "/api/v1/jobs", &[]).await;
@@ -562,10 +530,7 @@ async fn jobs_list_refuses_wrong_tenant_api_key() {
     let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
     let mut server = Server::spawn(
         bound,
-        jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
-            jobs,
-        ),
+        jobs_router(JobsHttpConfig::new(&origin, "default").unwrap(), jobs),
     )
     .await;
     for method in [Method::GET, Method::HEAD] {
@@ -599,10 +564,7 @@ async fn jobs_list_refuses_wrong_tenant_api_key() {
     let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
     let mut server = Server::spawn(
         bound,
-        jobs_router(
-            JobsHttpConfig::from_startup(&origin, &tenant, Some("1")).unwrap(),
-            jobs,
-        ),
+        jobs_router(JobsHttpConfig::new(&origin, &tenant).unwrap(), jobs),
     )
     .await;
     let (status, body) = server
@@ -681,10 +643,7 @@ async fn jobs_list_refuses_foreign_host_and_origin() {
     let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
     let mut server = Server::spawn(
         bound,
-        jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("true")).unwrap(),
-            jobs,
-        ),
+        jobs_router(JobsHttpConfig::new(&origin, "default").unwrap(), jobs),
     )
     .await;
     for method in [Method::GET, Method::HEAD] {
@@ -845,10 +804,7 @@ async fn job_detail_aliases_match() {
     let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
     let mut server = Server::spawn(
         bound,
-        jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
-            jobs,
-        ),
+        jobs_router(JobsHttpConfig::new(&origin, "default").unwrap(), jobs),
     )
     .await;
     let headers = [("Cookie", cookie_a.as_str())];
@@ -895,8 +851,6 @@ async fn job_detail_aliases_match() {
         (files(&directory), job_rows(&directory)),
         (snapshot, before)
     );
-    // Flag-off 404 for these aliases is covered by feature-off stubs and
-    // `jobs_list_flag_off_and_wrong_tenant_are_refused` (empty router).
     server.stop().await;
     shutdown(owner, directory);
 }
@@ -943,10 +897,7 @@ async fn job_detail_api_key_matches_cookie() {
     let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
     let mut server = Server::spawn(
         bound,
-        jobs_router(
-            JobsHttpConfig::from_startup(&origin, &tenant_a, Some("1")).unwrap(),
-            jobs,
-        ),
+        jobs_router(JobsHttpConfig::new(&origin, &tenant_a).unwrap(), jobs),
     )
     .await;
     let bearer_a = format!("Bearer {key_a}");
@@ -1023,10 +974,7 @@ async fn job_detail_mutations_unregistered() {
     let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
     let mut server = Server::spawn(
         bound,
-        jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
-            jobs,
-        ),
+        jobs_router(JobsHttpConfig::new(&origin, "default").unwrap(), jobs),
     )
     .await;
     let headers = [("Cookie", cookie.as_str())];
@@ -1109,10 +1057,7 @@ async fn job_detail_head_has_no_body_and_keeps_status() {
     let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
     let mut server = Server::spawn(
         bound,
-        jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("true")).unwrap(),
-            jobs,
-        ),
+        jobs_router(JobsHttpConfig::new(&origin, "default").unwrap(), jobs),
     )
     .await;
     for path in [format!("/api/v1/jobs/{job_id}"), format!("/jobs/{job_id}")] {
@@ -1208,10 +1153,7 @@ async fn job_response_refusal_releases_permit() {
     let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
     let mut server = Server::spawn(
         bound,
-        jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
-            jobs,
-        ),
+        jobs_router(JobsHttpConfig::new(&origin, "default").unwrap(), jobs),
     )
     .await;
     let headers = [("Cookie", cookie.as_str())];
@@ -1283,10 +1225,7 @@ async fn retained_job_response_preserves_public_json() {
     let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
     let mut server = Server::spawn(
         bound,
-        jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("true")).unwrap(),
-            jobs,
-        ),
+        jobs_router(JobsHttpConfig::new(&origin, "default").unwrap(), jobs),
     )
     .await;
     let headers = [("Cookie", cookie.as_str())];
@@ -1393,7 +1332,7 @@ async fn job_ws_rejects_invalid_origin_or_principal() {
     let mut server = Server::spawn(
         bound,
         jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
+            JobsHttpConfig::new(&origin, "default").unwrap(),
             jobs.clone(),
         ),
     )
@@ -1402,7 +1341,7 @@ async fn job_ws_rejects_invalid_origin_or_principal() {
     let mut wrong_listener = Server::spawn(
         bound,
         jobs_router(
-            JobsHttpConfig::from_startup("http://127.0.0.1:1", "default", Some("1")).unwrap(),
+            JobsHttpConfig::new("http://127.0.0.1:1", "default").unwrap(),
             jobs,
         ),
     )
@@ -1512,7 +1451,7 @@ async fn job_ws_head_does_not_subscribe() {
     let mut server = Server::spawn(
         bound,
         jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
+            JobsHttpConfig::new(&origin, "default").unwrap(),
             jobs.clone(),
         ),
     )
@@ -1636,10 +1575,7 @@ async fn job_ws_delivers_initial_and_terminal_snapshot() {
     let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
     let mut server = Server::spawn(
         bound,
-        jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
-            jobs,
-        ),
+        jobs_router(JobsHttpConfig::new(&origin, "default").unwrap(), jobs),
     )
     .await;
     let mut socket = open_socket(&server, &format!("/ws/jobs/{job_id}"), Some(&cookie)).await;
@@ -1700,10 +1636,7 @@ async fn job_ws_revocation_closes_without_further_data() {
     let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
     let mut server = Server::spawn(
         bound,
-        jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
-            jobs,
-        ),
+        jobs_router(JobsHttpConfig::new(&origin, "default").unwrap(), jobs),
     )
     .await;
     let mut socket = open_socket(&server, &format!("/ws/jobs/{job_id}"), Some(&cookie)).await;
@@ -1755,10 +1688,7 @@ async fn job_ws_reconnect_returns_authoritative_snapshot() {
     let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
     let mut server = Server::spawn(
         bound,
-        jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
-            jobs,
-        ),
+        jobs_router(JobsHttpConfig::new(&origin, "default").unwrap(), jobs),
     )
     .await;
     let mut lagged = open_socket(&server, &format!("/ws/jobs/{job_id}"), Some(&cookie)).await;
@@ -1823,10 +1753,7 @@ async fn job_ws_subscribe_during_commits_loses_and_repeats_nothing() {
     let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
     let mut server = Server::spawn(
         bound,
-        jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
-            jobs,
-        ),
+        jobs_router(JobsHttpConfig::new(&origin, "default").unwrap(), jobs),
     )
     .await;
     let path = format!("/ws/jobs/{job_id}");
@@ -1950,10 +1877,7 @@ async fn jobs_router_shutdown_closes_subscriptions() {
     let jobs = owner.lock().unwrap().jobs(chosen).unwrap();
     let mut server = Server::spawn(
         bound,
-        jobs_router(
-            JobsHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
-            jobs,
-        ),
+        jobs_router(JobsHttpConfig::new(&origin, "default").unwrap(), jobs),
     )
     .await;
     let path = format!("/ws/jobs/{job_id}");

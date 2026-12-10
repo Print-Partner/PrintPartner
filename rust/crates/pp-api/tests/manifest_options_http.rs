@@ -129,18 +129,6 @@ fn shutdown(owner: Arc<Mutex<WriterOwner>>, directory: Scratch) {
     drop(directory);
 }
 
-const KIT_PATHS: &[&str] = &[
-    "/plans/1/kit-manifest",
-    "/api/v1/plans/1/kit-manifest",
-    "/api/v2/plans/1/kit-manifest",
-];
-
-const BUILDER_PATHS: &[&str] = &[
-    "/plans/1/plan-manifest-builder",
-    "/api/v1/plans/1/plan-manifest-builder",
-    "/api/v2/plans/1/plan-manifest-builder",
-];
-
 fn policy() -> pp_storage::auth::AuthPolicy {
     use pp_storage::auth::*;
     AuthPolicy {
@@ -208,44 +196,6 @@ fn read_kit_storage(owner: &Mutex<WriterOwner>, token: &str, build: i64) -> Valu
         }
         other => panic!("{other:?}"),
     }
-}
-
-#[tokio::test]
-async fn kit_manifest_read_flag_off_is_404() {
-    use pp_api::builds::{BuildHttpConfig, build_router};
-    let (directory, owner) = open();
-    let before = profiles(&directory);
-    let snapshot = files(&directory);
-    for flag in [None, Some(""), Some("0"), Some("false"), Some("TRUE")] {
-        let bound = bind().await;
-        let origin = format!("http://{}", bound.local_addr().unwrap());
-        let router = build_router(
-            BuildHttpConfig::from_startup(&origin, "default", flag).unwrap(),
-            owner
-                .lock()
-                .unwrap()
-                .build_graph_with_policy(policy())
-                .unwrap(),
-        );
-        let mut server = Server::spawn(bound, router).await;
-        for path in KIT_PATHS {
-            let (status, body) = server.send(Method::GET, path, &[]).await;
-            assert_eq!(status, 404, "{flag:?} {path}");
-            assert!(body.get("kit").is_none());
-            let (status, body) = server.send(Method::PUT, path, &[]).await;
-            assert_eq!(status, 404, "PUT {flag:?} {path}");
-            assert!(body.get("kit").is_none());
-        }
-        for path in BUILDER_PATHS {
-            let (status, body) = server.send(Method::GET, path, &[]).await;
-            assert_eq!(status, 404, "{flag:?} {path}");
-            assert!(body.get("profile_id").is_none());
-        }
-        server.stop().await;
-    }
-    assert_eq!(files(&directory), snapshot);
-    assert_eq!(profiles(&directory), before);
-    shutdown(owner, directory);
 }
 
 #[tokio::test]
@@ -340,11 +290,7 @@ async fn kit_manifest_read_matches_storage() {
     };
     let mut server = Server::spawn(
         bound,
-        build_router(
-            BuildHttpConfig::from_startup(&origin, &tenant_a, Some("1")).unwrap(),
-            graph,
-        )
-        .merge(auth_router(
+        build_router(BuildHttpConfig::new(&origin, &tenant_a).unwrap(), graph).merge(auth_router(
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
@@ -612,11 +558,7 @@ async fn kit_manifest_save_rejects_unknown_selection() {
     };
     let mut server = Server::spawn(
         bound,
-        build_router(
-            BuildHttpConfig::from_startup(&origin, &tenant, Some("1")).unwrap(),
-            graph,
-        )
-        .merge(auth_router(
+        build_router(BuildHttpConfig::new(&origin, &tenant).unwrap(), graph).merge(auth_router(
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
@@ -729,11 +671,7 @@ async fn kit_manifest_save_rejects_changed_basis() {
     };
     let mut server = Server::spawn(
         bound,
-        build_router(
-            BuildHttpConfig::from_startup(&origin, &tenant, Some("1")).unwrap(),
-            graph,
-        )
-        .merge(auth_router(
+        build_router(BuildHttpConfig::new(&origin, &tenant).unwrap(), graph).merge(auth_router(
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
@@ -945,11 +883,7 @@ async fn builder_read_retries_one_changed_observation() {
     };
     let mut server = Server::spawn(
         bound,
-        build_router(
-            BuildHttpConfig::from_startup(&origin, &tenant, Some("1")).unwrap(),
-            graph,
-        )
-        .merge(auth_router(
+        build_router(BuildHttpConfig::new(&origin, &tenant).unwrap(), graph).merge(auth_router(
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
@@ -1068,11 +1002,7 @@ async fn builder_read_zero_variants_honors_cancellation() {
     };
     let mut server = Server::spawn(
         bound,
-        build_router(
-            BuildHttpConfig::from_startup(&origin, &tenant, Some("1")).unwrap(),
-            graph,
-        )
-        .merge(auth_router(
+        build_router(BuildHttpConfig::new(&origin, &tenant).unwrap(), graph).merge(auth_router(
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap(),
             auth,
@@ -1163,7 +1093,7 @@ impl pp_storage::working_drafts::observation::DraftReads for ScriptedReads {
 }
 
 /// One owner with a Build (with checkout) and a second account in another
-/// tenant, served by the flag-on Build router merged with auth.
+/// tenant, served by the Build router merged with auth.
 struct BuilderFixture {
     server: Server,
     owner: Arc<Mutex<WriterOwner>>,
@@ -1261,17 +1191,15 @@ impl BuilderFixture {
         };
         let server = Server::spawn(
             bound,
-            build_router(
-                BuildHttpConfig::from_startup(&origin, &tenant, Some("1")).unwrap(),
-                graph,
-            )
-            .merge(auth_router(
-                AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
-                    .unwrap(),
-                auth,
-                ProviderClient::disabled(),
-                ResetMailer::disabled(),
-            )),
+            build_router(BuildHttpConfig::new(&origin, &tenant).unwrap(), graph).merge(
+                auth_router(
+                    AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
+                        .unwrap(),
+                    auth,
+                    ProviderClient::disabled(),
+                    ResetMailer::disabled(),
+                ),
+            ),
         )
         .await;
         Self {

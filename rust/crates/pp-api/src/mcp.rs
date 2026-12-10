@@ -31,8 +31,7 @@
 
 use crate::accepted::AcceptedHttpConfig;
 use crate::loopback::{
-    LoopbackOrigin, PresentedCredential, admit, principal, rebuild_flag_enabled,
-    require_api_key_tenant,
+    LoopbackOrigin, PresentedCredential, admit, principal, require_api_key_tenant,
 };
 use anyhow::Result;
 use axum::{
@@ -83,7 +82,6 @@ pub struct McpHttpConfig {
     origin: String,
     host: String,
     api_key_tenant: String,
-    enabled: bool,
     explicit_listener: bool,
     wait: Duration,
     limit: u32,
@@ -97,14 +95,13 @@ pub struct McpHttpConfig {
 }
 
 impl McpHttpConfig {
-    pub fn from_startup(origin: &str, api_key_tenant: &str, flag: Option<&str>) -> Result<Self> {
+    pub fn new(origin: &str, api_key_tenant: &str) -> Result<Self> {
         let listener = LoopbackOrigin::parse(origin)?;
         require_api_key_tenant(api_key_tenant)?;
         Ok(Self {
             origin: listener.origin,
             host: listener.host,
             api_key_tenant: api_key_tenant.into(),
-            enabled: rebuild_flag_enabled(flag),
             explicit_listener: false,
             wait: Duration::from_millis(100),
             limit: rate_limit::LIMIT,
@@ -260,15 +257,11 @@ pub struct McpFarm {
 /// inline uploads reach MCP handlers instead of hitting `rmcp`'s 4 MiB default.
 const MAX_MCP_REQUEST_BODY_BYTES: usize = 96 * 1024 * 1024;
 
-/// Mounts the MCP transport at `/mcp` and `/api/v1/mcp` when the rebuild flag
-/// was on at startup. Otherwise nothing is mounted. `get_build_workflow` reads
+/// Mounts the MCP transport at `/mcp` and `/api/v1/mcp`. `get_build_workflow` reads
 /// `workflow` and Plan Accept uses `drafts` and `planning`, each with the
 /// request's API key. Checkoff proposals apply through `progress`; `builds`
 /// serves `list_plans` and `accepted` serves `get_remaining`.
 pub fn mcp_router(config: McpHttpConfig, auth: RebuildAuthClient, clients: McpClients) -> Router {
-    if !config.enabled {
-        return Router::new();
-    }
     // `admit` in the guard is the authoritative Host and Origin check. rmcp's
     // own allowlists repeat the same exact listener values, except on the
     // explicit listener, whose authority varies with the client's address.

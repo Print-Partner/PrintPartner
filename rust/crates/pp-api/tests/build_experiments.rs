@@ -13,17 +13,17 @@ use auth_policy::policy;
 fn open() -> (Installation, WriterOwner, axum::Router) {
     let data = Installation::with_authenticated_fixture().unwrap();
     let owner = WriterOwner::open(data.path(), Limits::default()).unwrap().0;
-    let router = router(&owner, Some("true"));
+    let router = router(&owner);
     (data, owner, router)
 }
 
-fn router(owner: &WriterOwner, flag: Option<&str>) -> axum::Router {
+fn router(owner: &WriterOwner) -> axum::Router {
     build_router(
-        BuildHttpConfig::from_startup(loopback::ORIGIN, "default", flag).unwrap(),
+        BuildHttpConfig::new(loopback::ORIGIN, "default").unwrap(),
         owner.build_graph_with_policy(policy()).unwrap(),
     )
     .merge(pp_api::drafts::draft_router(
-        pp_api::drafts::DraftHttpConfig::from_startup(loopback::ORIGIN, "default", flag).unwrap(),
+        pp_api::drafts::DraftHttpConfig::new(loopback::ORIGIN, "default").unwrap(),
         owner
             .working_drafts_with_observations(
                 policy(),
@@ -101,7 +101,7 @@ async fn verify_restart_and_delete(data: &Installation, owner: WriterOwner, buil
     let owner = WriterOwner::open(data.path(), Limits::default()).unwrap().0;
     let db = Connection::open(data.database_path()).unwrap();
     fixtures::assert_restricted_and_archive(&db, build).unwrap();
-    let app = router(&owner, Some("true"));
+    let app = router(&owner);
     assert_eq!(fixtures::manifest_count(&db, build).unwrap(), 1);
     assert_eq!(send(&app, "DELETE", "/plans/1", None).await.0, 409);
     assert_eq!(
@@ -120,7 +120,7 @@ async fn verify_restart_and_delete(data: &Installation, owner: WriterOwner, buil
 }
 
 #[tokio::test]
-async fn duplicate_refuses_invalid_names_missing_builds_and_flag_off_without_writes() {
+async fn duplicate_refuses_invalid_names_and_missing_builds_without_writes() {
     let (data, owner, app) = open();
     let before = bytes(&data);
     for (path, body, status) in [
@@ -144,18 +144,6 @@ async fn duplicate_refuses_invalid_names_missing_builds_and_flag_off_without_wri
             "{path}"
         );
     }
-    let off = router(&owner, None);
-    assert_eq!(
-        send(
-            &off,
-            "POST",
-            "/plans/1/duplicate",
-            Some(r#"{"name":"Off"}"#)
-        )
-        .await
-        .0,
-        404
-    );
     let unauth = loopback::send(
         &app,
         "POST",
@@ -166,7 +154,6 @@ async fn duplicate_refuses_invalid_names_missing_builds_and_flag_off_without_wri
     .await;
     assert_eq!(unauth.0.as_u16(), 401);
     assert_eq!(bytes(&data), before);
-    drop(off);
     drop(app);
     owner.shutdown().unwrap();
 }
@@ -514,19 +501,6 @@ async fn promote_supports_override_blocks_unpromoted_sibling_and_guards_refusals
     assert_eq!(conflict.1["code"], "duplicate_order");
     assert_eq!(conflict.1["builds"][0]["profile_id"], third_id);
 
-    let off = router(&owner, None);
-    assert_eq!(
-        send(
-            &off,
-            "POST",
-            &format!("/plans/{child_a}/promote"),
-            Some("{}")
-        )
-        .await
-        .0,
-        404
-    );
-    drop(off);
     assert_eq!(
         loopback::send(
             &app,
@@ -822,7 +796,7 @@ async fn promote_covers_parent_draft_checkoff_accepted_child_and_no_draft_child(
     let data = Installation::with_authenticated_fixture().unwrap();
     std::fs::create_dir_all(data.path().join("repos/1/revisions/fixture")).unwrap();
     let owner = WriterOwner::open(data.path(), Limits::default()).unwrap().0;
-    let app = router(&owner, Some("true"));
+    let app = router(&owner);
     let db = Connection::open(data.database_path()).unwrap();
     fixtures::prepare_parent(&db).unwrap();
     db.execute(
@@ -954,7 +928,7 @@ async fn promote_order_normalization_schema_56_upgrade_and_input_validation_edge
         .unwrap();
     assert!(pre.is_none());
 
-    let app = router(&owner, Some("true"));
+    let app = router(&owner);
     let blocked = send(
         &app,
         "GET",
@@ -991,9 +965,6 @@ async fn promote_order_normalization_schema_56_upgrade_and_input_validation_edge
     for bad_id in ["0", "-1", "abc"] {
         assert_eq!(prom(&app, bad_id, "{}").await.0, 404);
     }
-    let off = router(&owner, Some("0"));
-    assert_eq!(prom(&off, &cid, "{}").await.0, 404);
-    drop(off);
 
     let c8 = prom(&app, &cid, r#"{"order_number":" po\t8 "}"#).await;
     assert_eq!(c8.0, 409);

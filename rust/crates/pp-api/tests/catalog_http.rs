@@ -17,9 +17,6 @@ use std::{
 mod scratch;
 use scratch::Scratch;
 
-#[path = "../../pp-storage/tests/common/process.rs"]
-mod child_process;
-
 fn policy() -> AuthPolicy {
     AuthPolicy {
         registration: RegistrationPolicy::FirstAccountOnly,
@@ -235,159 +232,6 @@ fn stored_rows(directory: &Path) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn catalog_reads_flag_off_are_404() {
-    use pp_api::catalog::{CatalogHttpConfig, admit_catalog_routes};
-    let (directory, owner) = open();
-    let before = {
-        let guard = owner.lock().unwrap();
-        seed(&guard)
-    };
-    let snapshot = files(&directory);
-    for flag in [
-        None,
-        Some(""),
-        Some("0"),
-        Some("false"),
-        Some("TRUE"),
-        Some(" true "),
-    ] {
-        let (bound, origin) = listener().await;
-        let router = admit_catalog_routes(
-            CatalogHttpConfig::from_startup(&origin, "default", policy(), flag).unwrap(),
-            Arc::clone(&owner),
-        );
-        let mut server = Server::spawn(bound, router).await;
-        refuse_mounted_reads(&server).await;
-        server.stop().await;
-    }
-    assert_eq!(files(&directory), snapshot);
-    assert_eq!(list(&owner.lock().unwrap()), before);
-    shutdown(owner, directory);
-}
-
-async fn refuse_mounted_reads(server: &Server) {
-    for path in [
-        "/sources",
-        "/sources/1",
-        "/api/v1/sources",
-        "/api/v1/sources/1",
-        "/sources/activity",
-        "/api/v1/sources/activity",
-        "/sources/maintenance",
-        "/api/v1/sources/maintenance",
-        "/sources/1/cover",
-        "/api/v1/sources/1/cover",
-        "/sources/1/import-rules",
-        "/api/v1/sources/1/import-rules",
-        "/sources/1/naming",
-        "/api/v1/sources/1/naming",
-        "/settings/source-categories",
-        "/api/v1/settings/source-categories",
-        "/settings/stl-naming",
-        "/api/v1/settings/stl-naming",
-    ] {
-        let (status, body) = server.send(Method::GET, path, &[]).await;
-        assert_eq!(status, 404, "{path}");
-        assert!(
-            body.get("sources").is_none()
-                && body.get("name").is_none()
-                && body.get("categories").is_none()
-                && body.get("events").is_none()
-                && body.get("rules").is_none()
-                && body.get("use_defaults").is_none()
-                && body.get("effective").is_none()
-                && body.get("profile").is_none()
-        );
-    }
-    for path in ["/sources/1", "/api/v1/sources/1"] {
-        let (status, body) = server
-            .exchange(
-                Method::PATCH,
-                path,
-                &[],
-                Some(&json!({"name":"Stolen","metadata":{"note":"stolen"}})),
-            )
-            .await;
-        assert_eq!(status, 404, "{path}");
-        assert!(body.get("name").is_none());
-    }
-    let (status, _) = server.send(Method::POST, "/sources", &[]).await;
-    assert_eq!(status, 404);
-    for path in ["/sources/bulk-category", "/api/v1/sources/bulk-category"] {
-        let (status, _) = server
-            .exchange(
-                Method::POST,
-                path,
-                &[],
-                Some(&json!({"source_ids": [1], "category": "Mods"})),
-            )
-            .await;
-        assert_eq!(status, 404, "{path}");
-    }
-    for path in [
-        "/settings/stl-naming/preview",
-        "/api/v1/settings/stl-naming/preview",
-    ] {
-        let (status, body) = server
-            .exchange(
-                Method::POST,
-                path,
-                &[],
-                Some(&json!({"relative_path":"gear.stl"})),
-            )
-            .await;
-        assert_eq!(status, 404, "{path}");
-        assert!(body.get("role").is_none() && body.get("filename").is_none());
-    }
-    for path in ["/sources/1", "/api/v1/sources/1"] {
-        let (status, body) = server.send(Method::DELETE, path, &[]).await;
-        assert_eq!(status, 404, "{path}");
-        assert!(body.get("name").is_none());
-    }
-    for path in [
-        "/settings/source-categories",
-        "/api/v1/settings/source-categories",
-    ] {
-        let (status, body) = server
-            .exchange(
-                Method::PUT,
-                path,
-                &[],
-                Some(&json!({"categories":["Stolen"],"replacements":{}})),
-            )
-            .await;
-        assert_eq!(status, 404, "{path}");
-        assert!(body.get("categories").is_none());
-    }
-    for path in ["/sources/1/naming", "/api/v1/sources/1/naming"] {
-        let (status, body) = server
-            .exchange(Method::PUT, path, &[], Some(&json!({"use_defaults":true})))
-            .await;
-        assert_eq!(status, 404, "{path}");
-        assert!(body.get("use_defaults").is_none() && body.get("effective").is_none());
-    }
-    for path in ["/sources/1/import-rules", "/api/v1/sources/1/import-rules"] {
-        let (status, body) = server
-            .exchange(Method::PUT, path, &[], Some(&json!({"rules":["parts/"]})))
-            .await;
-        assert_eq!(status, 404, "{path}");
-        assert!(body.get("rules").is_none());
-    }
-    for path in ["/settings/stl-naming", "/api/v1/settings/stl-naming"] {
-        let (status, body) = server
-            .exchange(
-                Method::PUT,
-                path,
-                &[],
-                Some(&json!({"profile":{"quantity":{"default":2}}})),
-            )
-            .await;
-        assert_eq!(status, 404, "{path}");
-        assert!(body.get("profile").is_none());
-    }
-}
-
-#[tokio::test]
 async fn catalog_reads_match_existing_source_metadata() {
     use pp_api::{
         auth::{AuthHttpConfig, CookieTransport, ProviderClient, ResetMailer, auth_router},
@@ -401,7 +245,7 @@ async fn catalog_reads_match_existing_source_metadata() {
     let (bound, origin) = listener().await;
     let auth = owner.lock().unwrap().auth_with_policy(policy()).unwrap();
     let router = admit_catalog_routes(
-        CatalogHttpConfig::from_startup(&origin, "default", policy(), Some("true")).unwrap(),
+        CatalogHttpConfig::new(&origin, "default", policy()).unwrap(),
         Arc::clone(&owner),
     )
     .merge(auth_router(
@@ -571,7 +415,7 @@ async fn serve(account_tenant: bool) -> (Scratch, Arc<Mutex<WriterOwner>>, Serve
     use pp_api::catalog::{CatalogHttpConfig, admit_catalog_routes};
     serve_with(account_tenant, |origin, owner, chosen| {
         admit_catalog_routes(
-            CatalogHttpConfig::from_startup(origin, "default", chosen, Some("1")).unwrap(),
+            CatalogHttpConfig::new(origin, "default", chosen).unwrap(),
             owner,
         )
     })
@@ -712,7 +556,7 @@ async fn catalog_patch_wrong_owner_is_refused() {
         catalog::{CatalogHttpConfig, admit_catalog_routes},
     };
     let router = admit_catalog_routes(
-        CatalogHttpConfig::from_startup(&origin, "default", account, Some("true")).unwrap(),
+        CatalogHttpConfig::new(&origin, "default", account).unwrap(),
         Arc::clone(&owner),
     )
     .merge(auth_router(
@@ -781,7 +625,7 @@ async fn catalog_delete_wrong_owner_is_refused() {
         catalog::{CatalogHttpConfig, admit_catalog_routes},
     };
     let router = admit_catalog_routes(
-        CatalogHttpConfig::from_startup(&origin, "default", account, Some("true")).unwrap(),
+        CatalogHttpConfig::new(&origin, "default", account).unwrap(),
         Arc::clone(&owner),
     )
     .merge(auth_router(
@@ -1665,7 +1509,7 @@ async fn catalog_categories_are_tenant_scoped() {
         catalog::{CatalogHttpConfig, admit_catalog_routes},
     };
     let router = admit_catalog_routes(
-        CatalogHttpConfig::from_startup(&origin, "default", account, Some("true")).unwrap(),
+        CatalogHttpConfig::new(&origin, "default", account).unwrap(),
         Arc::clone(&owner),
     )
     .merge(auth_router(
@@ -1820,28 +1664,6 @@ async fn catalog_delete_unreferenced_source_succeeds() {
 
 #[tokio::test]
 async fn catalog_patch_stale_metadata_is_conflict() {
-    if !matches!(
-        std::env::var("PP_DESKTOP_REBUILD").ok().as_deref(),
-        Some("1" | "true")
-    ) {
-        let output = child_process::command(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "catalog_patch_stale_metadata_is_conflict",
-                "--test-threads=1",
-            ])
-            .env("PP_DESKTOP_REBUILD", "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "stdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
-    }
-
     let fixture = node_fixture();
     let (directory, owner, mut server, cookie) = serve(false).await;
     let (status, created) = server
@@ -1894,28 +1716,6 @@ async fn catalog_patch_stale_metadata_is_conflict() {
 
 #[tokio::test]
 async fn catalog_patch_non_integer_metadata_version_is_rejected() {
-    if !matches!(
-        std::env::var("PP_DESKTOP_REBUILD").ok().as_deref(),
-        Some("1" | "true")
-    ) {
-        let output = child_process::command(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "catalog_patch_non_integer_metadata_version_is_rejected",
-                "--test-threads=1",
-            ])
-            .env("PP_DESKTOP_REBUILD", "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "stdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
-    }
-
     let fixture = node_fixture();
     let (directory, owner, mut server, cookie) = serve(false).await;
     let (status, created) = server
@@ -1960,32 +1760,8 @@ async fn catalog_patch_non_integer_metadata_version_is_rejected() {
     shutdown(owner, directory);
 }
 
-fn require_rebuild_child(test_name: &str) -> bool {
-    if matches!(
-        std::env::var("PP_DESKTOP_REBUILD").ok().as_deref(),
-        Some("1" | "true")
-    ) {
-        return true;
-    }
-    let output = child_process::command(std::env::current_exe().unwrap())
-        .args(["--exact", test_name, "--test-threads=1"])
-        .env("PP_DESKTOP_REBUILD", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "stdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    false
-}
-
 #[tokio::test]
 async fn catalog_bulk_category_and_maintenance_match_node() {
-    if !require_rebuild_child("catalog_bulk_category_and_maintenance_match_node") {
-        return;
-    }
     let (directory, owner, mut server, cookie) = serve(false).await;
     let (unauth, _) = server.send(Method::GET, "/sources/maintenance", &[]).await;
     assert_eq!(unauth, 401);
@@ -2069,9 +1845,6 @@ async fn catalog_bulk_category_and_maintenance_match_node() {
 
 #[tokio::test]
 async fn catalog_cover_serves_repo_remote_and_reuses_cache() {
-    if !require_rebuild_child("catalog_cover_serves_repo_remote_and_reuses_cache") {
-        return;
-    }
     use pp_api::catalog::{
         CatalogHttpConfig, CoverFetcher, CoverFuture, admit_catalog_routes_with_covers,
     };
@@ -2100,7 +1873,7 @@ async fn catalog_cover_serves_repo_remote_and_reuses_cache() {
     let (dl_clone, img_clone) = (Arc::clone(&downloads), remote_png.clone());
     let (directory, owner, mut server, cookie) = serve_with(false, move |origin, owner, chosen| {
         admit_catalog_routes_with_covers(
-            CatalogHttpConfig::from_startup(origin, "default", chosen, Some("1")).unwrap(),
+            CatalogHttpConfig::new(origin, "default", chosen).unwrap(),
             owner,
             MockCoverFetcher {
                 downloads: Arc::clone(&dl_clone),

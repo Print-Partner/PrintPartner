@@ -57,7 +57,7 @@ fn snapshot_headers(server: &ReadServer) -> Vec<(i64, Header)> {
 
 #[tokio::test]
 async fn gre_1207_accept_copies_the_draft_header_to_the_build_once() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let before = build_header(&server);
     propose(&server, "Renamed kit");
     let receipt = json_reply(
@@ -101,7 +101,7 @@ async fn gre_1207_accept_copies_the_draft_header_to_the_build_once() {
 
 #[tokio::test]
 async fn gre_1207_accept_without_a_header_row_leaves_the_build_header() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     let before = build_header(&server);
     json_reply(
         keyed(&server, APPLY, Some("h-1")).json(&apply_body(DIGEST, 0)),
@@ -121,7 +121,7 @@ async fn gre_1207_accept_without_a_header_row_leaves_the_build_header() {
 
 #[tokio::test]
 async fn gre_1207_accept_refuses_a_name_another_build_has_without_writing() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     server
         .sql()
         .execute(
@@ -204,7 +204,7 @@ async fn gre_1207_accept_refuses_a_header_saved_after_the_preview() {
 
 #[tokio::test]
 async fn gre_1120_build_header_read_answers_without_a_draft() {
-    let server = ReadServer::start(Some("true"), "default").await;
+    let server = ReadServer::start("default").await;
     server
         .sql()
         .execute(

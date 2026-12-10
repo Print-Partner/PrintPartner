@@ -774,10 +774,7 @@ mod ticket_t_10_fixtures {
         let (cookie, done, failed, _) = seed_jobs(&owner).await;
         let jobs = owner.jobs(ACCOUNT_POLICY).unwrap();
         let served = Served::start(|origin| {
-            jobs_router(
-                JobsHttpConfig::from_startup(origin, "default", Some("1")).unwrap(),
-                jobs,
-            )
+            jobs_router(JobsHttpConfig::new(origin, "default").unwrap(), jobs)
         })
         .await
         .unwrap();
@@ -1047,10 +1044,7 @@ mod ticket_t_10_fixtures {
         };
         let jobs = owner.jobs(ACCOUNT_POLICY).unwrap();
         let served = Served::start(|origin| {
-            jobs_router(
-                JobsHttpConfig::from_startup(origin, "default", Some("1")).unwrap(),
-                jobs,
-            )
+            jobs_router(JobsHttpConfig::new(origin, "default").unwrap(), jobs)
         })
         .await
         .unwrap();
@@ -1133,7 +1127,7 @@ mod ticket_t_10_fixtures {
         /// SQL the generator ran on the database before this request.
         #[serde(default)]
         sql: Option<String>,
-        /// `false` when Node ran this request with `PP_DESKTOP_REBUILD` unset.
+        /// `false` when Node ran this request with its rebuild flag unset.
         #[serde(default)]
         rebuild: Option<bool>,
     }
@@ -1235,10 +1229,7 @@ mod ticket_t_10_fixtures {
         let cookie = register(&owner, "plans-http@example.test").await;
         let graph = owner.build_graph_with_policy(ACCOUNT_POLICY).unwrap();
         let served = Served::start(|origin| {
-            build_router(
-                BuildHttpConfig::from_startup(origin, "default", Some("1")).unwrap(),
-                graph,
-            )
+            build_router(BuildHttpConfig::new(origin, "default").unwrap(), graph)
         })
         .await
         .unwrap();
@@ -1462,7 +1453,7 @@ mod ticket_t_10_fixtures {
             .unwrap();
         let served = Served::start(|origin| {
             draft_router(
-                DraftHttpConfig::from_startup(origin, "default", Some("1")).unwrap(),
+                DraftHttpConfig::new(origin, "default").unwrap(),
                 drafts,
                 auth,
             )
@@ -1514,10 +1505,7 @@ mod ticket_t_10_fixtures {
         let owner = open_seeded(&sandbox, &fixture);
         let graph = owner.build_graph_with_policy(ACCOUNT_POLICY).unwrap();
         let served = Served::start(|origin| {
-            build_router(
-                BuildHttpConfig::from_startup(origin, "default", Some("1")).unwrap(),
-                graph,
-            )
+            build_router(BuildHttpConfig::new(origin, "default").unwrap(), graph)
         })
         .await
         .unwrap();
@@ -1607,10 +1595,7 @@ mod ticket_t_10_fixtures {
         let owner = open_seeded(&sandbox, &fixture);
         let graph = owner.build_graph_with_policy(ACCOUNT_POLICY).unwrap();
         let served = Served::start(|origin| {
-            build_router(
-                BuildHttpConfig::from_startup(origin, "default", Some("1")).unwrap(),
-                graph,
-            )
+            build_router(BuildHttpConfig::new(origin, "default").unwrap(), graph)
         })
         .await
         .unwrap();
@@ -1681,10 +1666,7 @@ mod ticket_t_10_fixtures {
             .build_graph_with_observations(ACCOUNT_POLICY, reads, PreparationLimits::default())
             .unwrap();
         let served = Served::start(|origin| {
-            build_router(
-                BuildHttpConfig::from_startup(origin, "default", Some("1")).unwrap(),
-                graph,
-            )
+            build_router(BuildHttpConfig::new(origin, "default").unwrap(), graph)
         })
         .await
         .unwrap();
@@ -1726,10 +1708,7 @@ mod ticket_t_10_fixtures {
             .build_graph_with_observations(ACCOUNT_POLICY, reads, PreparationLimits::default())
             .unwrap();
         let served = Served::start(|origin| {
-            build_router(
-                BuildHttpConfig::from_startup(origin, "default", Some("1")).unwrap(),
-                graph,
-            )
+            build_router(BuildHttpConfig::new(origin, "default").unwrap(), graph)
         })
         .await
         .unwrap();
@@ -1806,8 +1785,8 @@ mod ticket_t_10_fixtures {
     /// database, through the Build router merged with the planning router that
     /// serves `GET /plans/{id}/decisions`, as `pp-core` composes them. After
     /// each write the Plan's stored layer text, or the decision rows it added,
-    /// must equal Node's. A case Node ran with the flag off goes to a router
-    /// built with the flag off, which mounts nothing.
+    /// must equal Node's. The 4 cases Node ran with its rebuild flag off are
+    /// skipped: Rust always mounts these routes (GRE-2204).
     fn last_decision(database: &std::path::Path) -> i64 {
         rusqlite::Connection::open(database)
             .unwrap()
@@ -1868,21 +1847,13 @@ mod ticket_t_10_fixtures {
             .unwrap();
         let served = Served::start(|origin| {
             build_router(
-                BuildHttpConfig::from_startup(origin, "default", Some("1")).unwrap(),
+                BuildHttpConfig::new(origin, "default").unwrap(),
                 graph.clone(),
             )
             .merge(planning_router(
                 AcceptedHttpConfig::new(origin, "default").unwrap(),
                 planning,
             ))
-        })
-        .await
-        .unwrap();
-        let unmounted = Served::start(|origin| {
-            build_router(
-                BuildHttpConfig::from_startup(origin, "default", None).unwrap(),
-                graph,
-            )
         })
         .await
         .unwrap();
@@ -1898,15 +1869,6 @@ mod ticket_t_10_fixtures {
                     .unwrap();
             }
             if case.rebuild == Some(false) {
-                let (actual, changed) =
-                    send_case(&unmounted, FIXTURE_COOKIE, &sandbox, case, &case.path).await;
-                assert_eq!(
-                    (actual.status, &actual.body),
-                    (404, &Value::Null),
-                    "{}",
-                    case.id
-                );
-                assert_eq!(changed, Vec::<String>::new(), "{}: flag off wrote", case.id);
                 off += 1;
                 continue;
             }
@@ -1939,7 +1901,6 @@ mod ticket_t_10_fixtures {
         }
         assert_malformed_body_needs_a_session(&served, &sandbox).await;
         served.stop().await.unwrap();
-        unmounted.stop().await.unwrap();
         owner.shutdown().unwrap();
         let report = ledger.finish().unwrap();
         print_report("plan-features-decisions", &report);
@@ -2119,8 +2080,7 @@ mod ticket_t_10_fixtures {
         let owner = Arc::new(Mutex::new(open_seeded(&sandbox, &fixture)));
         let served = Served::start(|origin| {
             admit_catalog_routes(
-                CatalogHttpConfig::from_startup(origin, "default", ACCOUNT_POLICY, Some("1"))
-                    .unwrap(),
+                CatalogHttpConfig::new(origin, "default", ACCOUNT_POLICY).unwrap(),
                 Arc::clone(&owner),
             )
         })

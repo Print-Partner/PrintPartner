@@ -1,10 +1,11 @@
 import type { FarmPrinterList } from "@print-partner/rust-client";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useModule } from "../core/modules";
 import { readCore } from "../core/rust";
 import { useConnection } from "../frame/connection";
+import { DetailSheet } from "../frame/DetailSheet";
 import { queryScreenState } from "../screen/queryState";
 import { LoadedAt, ScreenTemplate, type ScreenState } from "../screen/ScreenTemplate";
 import { PrinterStatus } from "../status/PrinterStatus";
@@ -109,41 +110,81 @@ function StreamNotice({ stream, readAt }: { stream: PrinterStreamView; readAt: n
   );
 }
 
-function PrintersTable({ rows }: { rows: Row[] }) {
+function PrinterDetails({ row, onClose }: { row: Row; onClose: () => void }) {
   return (
-    <table className="pp-farm-table" aria-label="Printers">
-      <thead>
-        <tr>
-          <th scope="col">Printer</th>
-          <th scope="col">Status</th>
-          <th scope="col">Execution</th>
-          <th scope="col">Bed</th>
-          <th scope="col">Last heard</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row) => (
-          <tr key={row.id} data-printer={row.id}>
-            <th scope="row">
-              {row.name}
-              <span className="pp-fact-detail">{row.model ?? "Model not loaded"}</span>
-            </th>
-            <td>
-              <PrinterStatus state={row.state.display} />
-              {row.reason && (
-                <span className="pp-fact-detail">{reasonText(row.reason, row.kind)}</span>
-              )}
-            </td>
-            <td>
-              {EXECUTION_WORDS[row.state.execution]}
-              {row.progress !== null && <span className="num"> {row.progress}%</span>}
-            </td>
-            <td>{BED_WORDS[row.state.bed_clear]}</td>
-            <td>{row.lastHeardAt ? <Time iso={row.lastHeardAt} /> : <span className="pp-muted">Never</span>}</td>
+    <DetailSheet title={row.name} onClose={onClose}>
+      <dl className="pp-sheet-facts">
+        <dt>Model</dt>
+        <dd>{row.model ?? "Model not loaded"}</dd>
+        <dt>Status</dt>
+        <dd>
+          <PrinterStatus state={row.state.display} />
+          {row.reason && <span className="pp-fact-detail">{reasonText(row.reason, row.kind)}</span>}
+        </dd>
+        <dt>Execution</dt>
+        <dd>
+          {EXECUTION_WORDS[row.state.execution]}
+          {row.progress !== null && <span className="num"> {row.progress}%</span>}
+        </dd>
+        <dt>Bed</dt>
+        <dd>{BED_WORDS[row.state.bed_clear]}</dd>
+        <dt>Last heard</dt>
+        <dd>{row.lastHeardAt ? <Time iso={row.lastHeardAt} /> : "Never"}</dd>
+      </dl>
+    </DetailSheet>
+  );
+}
+
+function PrintersTable({ rows }: { rows: Row[] }) {
+  const [openId, setOpenId] = useState<string | null>(null);
+  // The sheet follows the live row, so it shows the stream's latest state while open.
+  const open = rows.find((row) => row.id === openId);
+  return (
+    <>
+      <table className="pp-farm-table" aria-label="Printers">
+        <thead>
+          <tr>
+            <th scope="col">Printer</th>
+            <th scope="col">Status</th>
+            <th scope="col">Execution</th>
+            <th scope="col">Bed</th>
+            <th scope="col">Last heard</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.id} data-printer={row.id}>
+              <th scope="row">
+                <button
+                  type="button"
+                  className="pp-row-open"
+                  aria-haspopup="dialog"
+                  onClick={() => setOpenId(row.id)}
+                >
+                  {row.name}
+                </button>
+                <span className="pp-fact-detail">{row.model ?? "Model not loaded"}</span>
+              </th>
+              <td data-label="Status">
+                <PrinterStatus state={row.state.display} />
+                {row.reason && (
+                  <span className="pp-fact-detail">{reasonText(row.reason, row.kind)}</span>
+                )}
+              </td>
+              <td data-label="Execution">
+                {EXECUTION_WORDS[row.state.execution]}
+                {row.progress !== null && <span className="num"> {row.progress}%</span>}
+              </td>
+              <td data-label="Bed">{BED_WORDS[row.state.bed_clear]}</td>
+              <td data-label="Last heard">
+                {row.lastHeardAt ? <Time iso={row.lastHeardAt} /> : <span className="pp-muted">Never</span>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {open && <PrinterDetails row={open} onClose={() => setOpenId(null)} />}
+    </>
   );
 }
 

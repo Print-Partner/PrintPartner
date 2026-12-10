@@ -1,0 +1,53 @@
+/* Travel and requeue chip (GRE-2210). Uses only tokens from tokens.css. */
+.pp-travel-chip-cue {
+  display: inline-flex;
+  align-items: center;
+}
+
+.pp-travel-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--status-pill-height);
+  padding: 0 var(--status-pill-padding-x);
+  border: var(--filament-swatch-border-width) solid var(--line-strong);
+  border-radius: var(--status-pill-radius);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.pp-travel-chip[data-motion="full"][data-kind="travel"] {
+  animation: pp-travel-in var(--motion-duration-slow) var(--motion-ease-out);
+}
+
+.pp-travel-chip[data-motion="full"][data-kind="requeue"] {
+  animation: pp-requeue-in var(--motion-duration-slow) var(--motion-ease-out);
+}
+
+/* Reduced motion: no movement, the chip appears at once with its edge lit. */
+.pp-travel-chip[data-motion="reduced"] {
+  border-color: var(--interaction-focus-ring);
+}
+
+@keyframes pp-travel-in {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+}
+
+@keyframes pp-requeue-in {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-travel-chip,
+  .pp-travel-chip[data-motion] {
+    animation-duration: 0ms;
+    transition-duration: 0ms;
+  }
+}

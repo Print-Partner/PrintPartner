@@ -26,6 +26,7 @@ import {
   type Pick,
   type Unit,
 } from "./beds";
+import { checkoffQuery, REFRESH_MS } from "./checkoffQuery";
 import { ClearBeds } from "./ClearBeds";
 import { TonightTaskList } from "./TonightTaskList";
 import { tonightItems } from "./tonightSort";
@@ -33,18 +34,9 @@ import { tonightItems } from "./tonightSort";
 type CheckoffResult = CheckoffResultList["results"][number];
 type FarmPrinter = FarmPrinterList["printers"][number];
 
-/** Today rereads results and printer links this often, so a print that ends or a link that drops shows up. */
-const REFRESH_MS = 30_000;
 
 const nothingMarked = (printer: string) =>
   `Nothing was marked on ${printer}: that confirm had already been undone elsewhere. Confirm the bed again.`;
-
-const checkoffQuery = {
-  queryKey: ["core", "checkoff"],
-  queryFn: ({ signal }: { signal: AbortSignal }) =>
-    readCore("listPrinterCheckoff", {}, signal, undefined, { rejectRedirect: true }),
-  refetchInterval: REFRESH_MS,
-} as const;
 
 const printersQuery = {
   queryKey: ["core", "printers"],

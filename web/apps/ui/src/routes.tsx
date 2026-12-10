@@ -29,6 +29,7 @@ import { ApplyPanel } from "./proposals/ApplyPanel";
 import { DestinationScreen, NotFound, StatesSpecimen } from "./screen/screens";
 import { SettingsScreen } from "./settings/SettingsScreen";
 import { PRINTER_DISPLAY_STATES, PrinterStatus } from "./status/PrinterStatus";
+import { BedClearNotifier } from "./today/BedClearNotifier";
 import { TodayScreen } from "./today/TodayScreen";
 import { TypeSpecimen } from "./type/TypeSpecimen";
 
@@ -67,6 +68,7 @@ export const routes: RouteObject[] = [
     path: "/",
     element: (
       <LibraryJobsProvider>
+        <BedClearNotifier />
         <Frame />
       </LibraryJobsProvider>
     ),

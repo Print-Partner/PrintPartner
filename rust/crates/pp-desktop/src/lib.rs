@@ -6,9 +6,12 @@ use tauri::Url;
 
 pub mod autostart;
 pub mod bambu_connect;
+pub mod bed_clear;
 pub use autostart::LaunchArgs;
 pub mod browser;
+pub mod command_menu;
 pub mod connected;
+pub mod desktop_bridge;
 pub mod downloads;
 pub mod focus;
 #[cfg(target_os = "linux")]
@@ -761,6 +764,11 @@ mod tests {
     #[test]
     fn bambu_native_capability_is_absent_until_added_to_the_bound_webview() {
         crate::bambu_connect::proof::verify_authority(&mut generated_context());
+    }
+
+    #[test]
+    fn desktop_bridge_capability_is_absent_until_added_to_the_bound_webview() {
+        crate::desktop_bridge::verify_authority(&mut generated_context());
     }
 
     #[test]

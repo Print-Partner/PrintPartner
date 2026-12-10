@@ -3,11 +3,13 @@ import { useQuery } from "@tanstack/react-query";
 import { useId, type ReactNode } from "react";
 import { healthQuery } from "../core/modules";
 import { BackupsSection } from "./BackupsSection";
+import { DesktopNotificationsSection } from "./DesktopNotificationsSection";
 import { DevicesSection } from "./DevicesSection";
 import { IntegrationsSection } from "./IntegrationsSection";
 import { ModuleList } from "./ModulesSection";
 import { PrintersSection } from "./PrintersSection";
 import { useConnection } from "../frame/connection";
+import { nativeDesktop } from "../frame/nativeDesktop";
 import { queryScreenState } from "../screen/queryState";
 import { ScreenTemplate, type ScreenState } from "../screen/ScreenTemplate";
 
@@ -19,6 +21,9 @@ const SECTIONS = [
   { id: "sharing", label: "Sharing and devices" },
   { id: "backups", label: "Backups" },
 ] as const;
+
+/** Only the desktop app has this section; its choice is saved there (GRE-2207). */
+const DESKTOP_SECTION = { id: "notifications", label: "Desktop notifications" } as const;
 
 type Modules = NonNullable<Health["modules"]>;
 
@@ -33,6 +38,7 @@ function Section({ id, label, children }: { id: string; label: string; children:
 }
 
 function Sections({ modules }: { modules: Modules }) {
+  const desktop = nativeDesktop();
   return (
     <>
       <Section id="modules" label="Modules">
@@ -49,6 +55,11 @@ function Sections({ modules }: { modules: Modules }) {
           ) : <BackupsSection />}
         </Section>
       ))}
+      {desktop && (
+        <Section id={DESKTOP_SECTION.id} label={DESKTOP_SECTION.label}>
+          <DesktopNotificationsSection desktop={desktop} />
+        </Section>
+      )}
     </>
   );
 }
@@ -57,7 +68,7 @@ function SectionLinks() {
   return (
     <nav aria-label="Settings sections" className="pp-tabs">
       <ul>
-        {SECTIONS.map((s) => (
+        {[...SECTIONS, ...(nativeDesktop() ? [DESKTOP_SECTION] : [])].map((s) => (
           <li key={s.id}>
             <a className="pp-tab" href={`#${s.id}`}>
               {s.label}

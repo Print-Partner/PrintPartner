@@ -54,12 +54,9 @@ pub struct DraftHttpConfig {
 }
 
 impl DraftHttpConfig {
+    /// A config whose routes mount. GRE-2204 retired the `PP_DESKTOP_REBUILD` switch.
     pub fn new(origin: &str, api_key_tenant: &str) -> Result<Self> {
-        Self::from_startup(
-            origin,
-            api_key_tenant,
-            std::env::var("PP_DESKTOP_REBUILD").ok().as_deref(),
-        )
+        Self::from_startup(origin, api_key_tenant, Some("1"))
     }
 
     pub fn from_startup(origin: &str, api_key_tenant: &str, flag: Option<&str>) -> Result<Self> {

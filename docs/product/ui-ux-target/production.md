@@ -25,6 +25,19 @@ Numbers preserve the [product build order](../ui-ux-target.md#build-order); Line
 
 `/builds/:id/production` lists this Build's sends: queue items whose `profile_id` is the Build, newest first, without removed ones. Each row shows the file, the printer, Upload only or Upload and start print, the time, and a state: Not sent (`queued`), Sending, Sent (`done`), Failed with the stored error, or Outcome unknown. While a row is Sending the list reads the queue every 3 seconds. With the Farm Module off the tab shows the Module-off state and no sheet.
 
+### Job & Parts (GRE-2213)
+
+Above the sends, the tab shows this Build's running prints (`watching`) and failed prints (`host_failed`, or a host outcome of `failed`) from `GET /api/v2/printer-checkoff`, failed first. Each card names the plate file, the printer, the status and the unit count, and lists the plate's Parts one line per Part with its units. A failed plate's Parts show without an extra click.
+
+Filament warnings come from the Build's filament shortfalls (`GET /api/v2/plans/{id}/filament-shortfalls`, read only while a card shows) and the printer's `loaded_filaments`:
+
+- **Wrong material or color loaded** when every loaded slot reports a filament and none is the one the plate's Parts need. A slot that reports no filament, or a printer with no slots, makes the answer Unknown, never wrong.
+- **Short in Spoolman** when Spoolman's grams are strictly less than the plate needs. The plate's grams are each Part's recorded grams per remaining unit times its units on the plate; with any Part unrecorded they are unknown and no shortfall shows.
+- **Loaded spool run-out** reads, for example, `S-11 runs out at 71%` only when the loaded spool's remaining grams and the plate's grams are both known. The core does not report loaded-spool grams yet, so it reads Unknown.
+- **Spoolman off** replaces the stock lines and hides Refresh stock. Unreachable Spoolman reads Stock: Unknown with the reason.
+
+A plate's Part list or the Plan's Parts table with more than 120 rows renders only the rows near the viewport against the page's own scroll, with spacer rows for the rest; there is no inner scroll box. A row that held focus stays mounted, so an unsaved edit in it is kept. The Overview's Filament section adds a Loaded fact per filament: the printer and slot holding it, Not loaded with the mismatch, or Unknown.
+
 "Send a file" opens a sheet with the file (`.gcode`, `.gco` or `.bgcode`; anything else is refused before a request), a Moonraker or PrusaLink printer from `GET /api/v2/printers` with its current state, and Upload only or Upload and start print. Upload only is selected each time the sheet opens.
 
 - **Checkoff units (GRE-1896):** when a file is chosen, the sheet sends it to the core's preview, `POST /api/v2/printer-send-queue/checkoff-preview`, which reads the file's object names and matches them to this Build's units still to print ([Checkoff units a send links](../../send-queue.md#checkoff-units-a-send-links-gre-1896)). The sheet lists the matched units per Part, for example `bracket.stl × 2`, and the names that matched none. It says the send links no units and records no grams when nothing matches, when the core cannot decode a binary G-code file (`unsupported`) or reads it as damaged (`unreadable`), when the file names more than 10,000 objects or prints more units than one send can link, and when the preview fails. Choosing another file or closing the sheet aborts a preview still running, and Send waits until the preview answers. When the preview succeeded, Add sends `link_checkoff` with the preview's `binding`, and the core links the same units from the bytes it stages. If they changed meanwhile, Add answers 409 `send_units_changed`: nothing is queued, the sheet shows the reason and reads the preview again, and the next Send carries the new binding. After a failed preview Add sends no `link_checkoff`. The preview queues nothing and sends nothing to a printer.

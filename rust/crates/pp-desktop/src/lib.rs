@@ -43,7 +43,7 @@ pub fn desktop_data_dir(
         return Ok(data);
     }
     #[cfg(feature = "desktop_rebuild")]
-    if pp_core::DesktopRebuild::from_env().enabled() {
+    if pp_core::DesktopRebuild::from_build().enabled() {
         use pp_core::layout::{DirectoryLayout, LayoutEnvironment};
 
         let environment = LayoutEnvironment::from_env();
@@ -327,7 +327,6 @@ mod tests {
     #[test]
     fn ticket_t_12_portable_launcher_store() {
         let mut command = selector_child("tests::portable_launcher_store_in_child");
-        command.env("PP_DESKTOP_REBUILD", "1");
         command.env("PP_PORTABLE_DIR", abs!("/portable/Print Partner"));
         assert_selector_child(command);
     }
@@ -356,27 +355,12 @@ mod tests {
         assert_selector_child(command);
     }
 
+    /// GRE-2204: a `desktop_rebuild` build selects the layout store whatever
+    /// the retired `PP_DESKTOP_REBUILD` holds, so a double-clicked launch with
+    /// no environment opens the same folder as a scripted one.
     #[test]
     fn ticket_t_12_launcher_selection_gates_and_overrides() {
-        for runtime in [
-            None,
-            Some(""),
-            Some("0"),
-            Some("false"),
-            Some("TRUE"),
-            Some(" true "),
-            Some("yes"),
-        ] {
-            let mut command = selector_child("tests::launcher_selection_in_child");
-            command.env("PP_SELECTOR_CASE", "legacy");
-            command.env("PP_PORTABLE_DIR", abs!("/portable/Print Partner"));
-            command.env("XDG_DATA_HOME", "invalid-relative");
-            if let Some(runtime) = runtime {
-                command.env("PP_DESKTOP_REBUILD", runtime);
-            }
-            assert_selector_child(command);
-        }
-        for runtime in ["1", "true"] {
+        for runtime in [None, Some("0"), Some("1")] {
             for (case, portable) in [
                 ("portable", Some(abs!("/portable/Print Partner"))),
                 (
@@ -396,20 +380,28 @@ mod tests {
             ] {
                 let mut command = selector_child("tests::launcher_selection_in_child");
                 command.env("PP_SELECTOR_CASE", case);
-                command.env("PP_DESKTOP_REBUILD", runtime);
+                if let Some(runtime) = runtime {
+                    command.env("PP_DESKTOP_REBUILD", runtime);
+                }
                 if let Some(portable) = portable {
                     command.env("PP_PORTABLE_DIR", portable);
                 }
                 assert_selector_child(command);
             }
         }
-        for case in [
-            "unavailable",
-            "relative-home",
-            "parent-home",
-            "absolute-override",
-            "relative-override",
-        ] {
+        // Without the feature, PP_PORTABLE_DIR is never read.
+        let off_cases: &[&str] = if pp_core::DesktopRebuild::from_build().enabled() {
+            &[]
+        } else {
+            &[
+                "unavailable",
+                "relative-home",
+                "parent-home",
+                "absolute-override",
+                "relative-override",
+            ]
+        };
+        for case in off_cases {
             let mut command = selector_child("tests::launcher_selection_in_child");
             command.env("PP_SELECTOR_CASE", case);
             command.env("PP_PORTABLE_DIR", "invalid-relative");
@@ -422,7 +414,6 @@ mod tests {
         ] {
             let mut command = selector_child("tests::launcher_selection_in_child");
             command.env("PP_SELECTOR_CASE", case);
-            command.env("PP_DESKTOP_REBUILD", "1");
             if case == "nonunicode-portable" {
                 command.env(
                     "PP_PORTABLE_DIR",

@@ -1,6 +1,7 @@
 import { useEffect, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { CHECKOFF_EMPTY_HINT } from "../frame/workflowHelp";
 import { MutationButton } from "../screen/ScreenTemplate";
+import { BedPlateDetail } from "./BedPlateDetail";
 import {
   listWords,
   lowerFirst,
@@ -123,6 +124,8 @@ export function ClearBeds({
 }) {
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [anchor, setAnchor] = useState<string | null>(null);
+  // One plate's detail is open at a time across every bed card.
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const slots: Slot[] = beds.flatMap((bed) =>
     bed.pending.map((unit) => ({ key: slotKey(bed, unit), bed, unit })),
   );
@@ -203,6 +206,12 @@ export function ClearBeds({
                 {linkNote(bed.result.printer_id) &&
                   `. ${linkNote(bed.result.printer_id)}, so confirm by hand what came off.`}
               </p>
+              <BedPlateDetail
+                bed={bed}
+                ordinal={index + 1}
+                open={expandedId === bed.result.id}
+                onToggle={(open) => setExpandedId(open ? bed.result.id : null)}
+              />
               <ul aria-label={`What confirming ${bed.printer} marks`} className="pp-diff">
                 {unitDiff(bed.pending).map((line) => (
                   <li key={line.id}>{line.text}</li>

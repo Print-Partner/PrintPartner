@@ -10,6 +10,7 @@ import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import { BambuConnectHandoff } from "./BambuConnectHandoff";
 import { BuildTabs, type WorkspaceContext } from "./BuildWorkspace";
 import { ExportActions } from "./ExportActions";
+import { JobPartsPanel } from "./JobPartsPanel";
 import { ManagedPlatesHandoff } from "./ManagedPlatesHandoff";
 import { SendRowActions } from "./SendRowActions";
 import { SendSheet, type SendOutcome } from "./SendSheet";
@@ -91,8 +92,9 @@ function OutcomeNotice({ outcome }: { outcome: SendOutcome | null }) {
 }
 
 /**
- * The Production tab: this Build's sends and "Send a file". Nothing is sent when the tab
- * opens or reloads; only the sheet's Send or the confirmation's Start print sends.
+ * The Production tab: this Build's running and failed prints with their Parts and filament
+ * warnings, its sends, and "Send a file". Nothing is sent when the tab opens or reloads; only
+ * the sheet's Send or the confirmation's Start print sends.
  */
 export function BuildProduction() {
   const { id } = useOutletContext<WorkspaceContext>();
@@ -146,6 +148,7 @@ export function BuildProduction() {
             <ExportActions build={id} />
             <ManagedPlatesHandoff key={`plates-${id}`} build={id} />
             <BambuConnectHandoff key={id} build={id} />
+            {farm?.state === "on" && <JobPartsPanel build={id} printers={byId} />}
           </>
         }
         state={state}

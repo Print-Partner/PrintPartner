@@ -43,15 +43,12 @@ pub struct BuildHttpConfig {
 }
 
 impl BuildHttpConfig {
+    /// A config whose routes mount. GRE-2204 retired the `PP_DESKTOP_REBUILD` switch.
     pub fn new(origin: &str, api_key_tenant: &str) -> Result<Self> {
-        Self::from_startup(
-            origin,
-            api_key_tenant,
-            std::env::var("PP_DESKTOP_REBUILD").ok().as_deref(),
-        )
+        Self::from_startup(origin, api_key_tenant, Some("1"))
     }
 
-    /// `flag` is the process `PP_DESKTOP_REBUILD` value captured at startup.
+    /// `flag` is the mount setting: only exactly `1` or `true` mount the routes.
     pub fn from_startup(origin: &str, api_key_tenant: &str, flag: Option<&str>) -> Result<Self> {
         let listener = LoopbackOrigin::parse(origin)?;
         require_api_key_tenant(api_key_tenant)?;

@@ -797,14 +797,6 @@ fn metadata(raw: Option<String>) -> Option<Map<String, Value>> {
 }
 
 #[cfg(feature = "desktop_rebuild")]
-fn metadata_guard_enabled() -> bool {
-    matches!(
-        std::env::var("PP_DESKTOP_REBUILD").ok().as_deref(),
-        Some("1" | "true")
-    )
-}
-
-#[cfg(feature = "desktop_rebuild")]
 fn catalog_metadata_version_of(map: &Map<String, Value>) -> i64 {
     match map.get(CATALOG_METADATA_VERSION) {
         Some(Value::Number(number)) => number.as_i64().filter(|value| *value >= 0).unwrap_or(0),
@@ -814,9 +806,6 @@ fn catalog_metadata_version_of(map: &Map<String, Value>) -> i64 {
 
 #[cfg(feature = "desktop_rebuild")]
 fn publish_catalog_metadata_version(metadata: &mut Option<Map<String, Value>>) -> Option<i64> {
-    if !metadata_guard_enabled() {
-        return None;
-    }
     let version = metadata
         .as_ref()
         .map(catalog_metadata_version_of)
@@ -1025,10 +1014,8 @@ fn save_metadata(tx: &Transaction<'_>, tenant: &str, id: i64, m: Map<String, Val
     #[cfg(feature = "desktop_rebuild")]
     let m = {
         let mut m = m;
-        if metadata_guard_enabled() {
-            let current = stored_catalog_metadata_version(tx, tenant, id)?;
-            stamp_catalog_metadata_version(&mut m, current)?;
-        }
+        let current = stored_catalog_metadata_version(tx, tenant, id)?;
+        stamp_catalog_metadata_version(&mut m, current)?;
         m
     };
     tx.execute(
@@ -1045,9 +1032,7 @@ pub(crate) fn patch(
 ) -> Result<SourceSummary> {
     let mut row = require(tx, tenant, id)?;
     #[cfg(feature = "desktop_rebuild")]
-    if metadata_guard_enabled()
-        && let Some(expected) = p.metadata_version
-    {
+    if let Some(expected) = p.metadata_version {
         let current = row.catalog_metadata_version.unwrap_or(0);
         if expected != current {
             return Err(CatalogFailure::Conflict.into());
@@ -1113,7 +1098,7 @@ pub(crate) fn patch(
         m.shift_remove("sync_error");
     }
     #[cfg(feature = "desktop_rebuild")]
-    if metadata_changed && metadata_guard_enabled() {
+    if metadata_changed {
         let current = row.catalog_metadata_version.unwrap_or(0);
         let map = row.metadata.get_or_insert_default();
         stamp_catalog_metadata_version(map, current)?;
@@ -1369,10 +1354,8 @@ fn stamped_create_metadata(metadata: Option<Map<String, Value>>) -> Result<Optio
     #[cfg(feature = "desktop_rebuild")]
     let metadata = {
         let mut metadata = metadata;
-        if metadata_guard_enabled() {
-            metadata.shift_remove(CATALOG_METADATA_VERSION);
-            metadata.insert(CATALOG_METADATA_VERSION.into(), json!(1));
-        }
+        metadata.shift_remove(CATALOG_METADATA_VERSION);
+        metadata.insert(CATALOG_METADATA_VERSION.into(), json!(1));
         metadata
     };
     Ok(Some(json::metadata(&metadata)?))

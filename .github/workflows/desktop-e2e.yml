@@ -56,10 +56,9 @@ jobs:
           PP_DESKTOP_RELEASE_MANIFEST: ${{ runner.temp }}/desktop-stage/bundle-manifest.json
         run: |
           set -euo pipefail
-          # The desktop runtime is Rust only: pp-desktop needs desktop_rebuild, and
-          # wdio.conf.ts launches it with PP_DESKTOP_REBUILD=1.
-          cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop --features desktop-e2e,desktop_rebuild
-          cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop --release --features desktop_rebuild
+          # pp-desktop builds the Rust runtime by default (GRE-2204).
+          cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop --features desktop-e2e
+          cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop --release
       - name: Prove the release binary excludes the embedded driver
         run: |
           set -euo pipefail

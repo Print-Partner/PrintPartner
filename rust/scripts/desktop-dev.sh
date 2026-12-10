@@ -9,7 +9,5 @@ VITE_PRINT_PARTNER_DESKTOP=1 npm --prefix "$repo/web" run build
 npm --prefix "$repo/web" run build --workspace @print-partner/ui
 python3 "$repo/rust/scripts/stage-desktop.py" --web "$repo/web" --output "$stage" --commit "$(git -C "$repo" rev-parse HEAD)"
 export PP_DESKTOP_RELEASE_MANIFEST="$stage/bundle-manifest.json"
-# The core starts only as the Rust-only runtime: the Cargo feature and the
-# runtime switch are both required (docs/desktop-rebuild.md).
-cargo build --manifest-path "$repo/rust/Cargo.toml" --locked -p pp-desktop --features desktop_rebuild
-PP_DESKTOP_REBUILD=1 exec "$repo/rust/target/debug/pp-desktop" --dev-stage "$stage" --data "$data"
+cargo build --manifest-path "$repo/rust/Cargo.toml" --locked -p pp-desktop
+exec "$repo/rust/target/debug/pp-desktop" --dev-stage "$stage" --data "$data"

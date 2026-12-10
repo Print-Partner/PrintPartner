@@ -581,9 +581,8 @@ async fn start_imports(
 
 impl CoreRuntime {
     /// The start desktop launchers use. With the `desktop_rebuild` feature
-    /// compiled in and `PP_DESKTOP_REBUILD` exact `1` or `true`, the Rust
-    /// writer owns the data directory and the gateway serves the `pp-api`
-    /// routers. Fails closed otherwise.
+    /// compiled in, the Rust writer owns the data directory and the gateway
+    /// serves the `pp-api` routers. Fails closed otherwise.
     pub async fn start_for_launcher(input: DesktopLaunch) -> Result<Self> {
         Self::start_selected(input, Selection::Launcher).await
     }
@@ -598,10 +597,10 @@ impl CoreRuntime {
     }
 
     async fn start_selected(input: DesktopLaunch, selection: Selection) -> Result<Self> {
-        let desktop_rebuild = DesktopRebuild::from_env();
+        let desktop_rebuild = DesktopRebuild::from_build();
         anyhow::ensure!(
             desktop_rebuild.enabled(),
-            "Node compatibility runtime has been retired; build with `desktop_rebuild` and set `PP_DESKTOP_REBUILD=1`"
+            "Node compatibility runtime has been retired; build with `desktop_rebuild`"
         );
         #[cfg(not(feature = "desktop_rebuild"))]
         {

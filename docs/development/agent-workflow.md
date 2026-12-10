@@ -236,7 +236,7 @@ Run the real app at the PR head and look at the change. Mocked tests passing doe
 - `rust/crates/pp-desktop` needs native execution for window, tray, protocol, and OS behavior. Browser evidence is not native acceptance.
 - `slicer-sidecar` uses a synthetic slicer in tests. Never send a real print.
 
-Before launching, write down the exact HEAD, operation owner, fixture, expected result, feature modes, time budget, and cleanup. Use fresh data and free loopback ports. Leave `PP_DESKTOP_REBUILD` unset unless the task tests the Rust-only runtime. The image crates already compile `desktop_rebuild`.
+Before launching, write down the exact HEAD, operation owner, fixture, expected result, feature modes, time budget, and cleanup. Use fresh data and free loopback ports. The image crates and `pp-desktop` compile `desktop_rebuild` by default, and nothing reads `PP_DESKTOP_REBUILD` (GRE-2204).
 
 ### Web UI
 
@@ -331,17 +331,17 @@ Open the screenshot and confirm it shows the Builds page and the dialog, not a l
 
 `scripts/evidence/run.sh` runs every step below in one command and cleans up after itself; see [the harness README](../../scripts/evidence/README.md). The manual steps follow.
 
-`verify.py` builds `pp-server` with its default features, which include `desktop_rebuild` (GRE-1646). That binary refuses to start unless `PP_DESKTOP_REBUILD` is `1` or `true`; the Node-backed runtime was retired in GRE-1115. For the replacement UI (`web/apps/ui`), start it Rust-only on a copy of a synthetic dataset:
+`verify.py` builds `pp-server` with its default features, which include `desktop_rebuild` (GRE-1646). The Node-backed runtime was retired in GRE-1115. For the replacement UI (`web/apps/ui`), start it Rust-only on a copy of a synthetic dataset:
 
 ```sh
 cargo build --locked --manifest-path rust/Cargo.toml -p pp-server
 (cd web && npm run fixture:synthetic -- --seed 1138 "$SEED_DIR")
-PP_DESKTOP_REBUILD=1 python3 scripts/verify-rust-gateway/verify.py launch \
+python3 scripts/verify-rust-gateway/verify.py launch \
   --binary rust/target/debug/pp-server --seed "$SEED_DIR" \
   --credential-file "$PRIVATE_DIR/credential.json" >"$LOG" 2>&1 &
 ```
 
-`--binary` needs the `rust/bundle-manifest.json` and web build that the binary was built against; see `build()` in `verify.py`. `--seed` refuses a directory without `SYNTHETIC-DATASET.json`, copies it into the launcher's private temporary data directory, and, when `PP_DESKTOP_REBUILD` is `1` or `true`, writes the Rust [ownership marker](../storage.md#ownership-marker-format) into that copy in the compact form. Rust-only startup refuses a non-empty directory without one. The helper's own build includes `desktop_rebuild`, so `--seed` with `PP_DESKTOP_REBUILD` set can use that build. Pass `--binary` only to start a binary you already built. A binary from `--no-default-features` lacks the feature and refuses the marked copy. The seed is never changed, and the copy is removed at shutdown.
+`--binary` needs the `rust/bundle-manifest.json` and web build that the binary was built against; see `build()` in `verify.py`. `--seed` refuses a directory without `SYNTHETIC-DATASET.json`, copies it into the launcher's private temporary data directory, and writes the Rust [ownership marker](../storage.md#ownership-marker-format) into that copy in the compact form. Rust-only startup refuses a non-empty directory without one. The helper's own build includes `desktop_rebuild`, so `--seed` can use that build. Pass `--binary` only to start a binary you already built. A binary from `--no-default-features` lacks the feature and refuses the marked copy. The seed is never changed, and the copy is removed at shutdown.
 
 The gateway serves the built replacement UI (`web/apps/ui/dist`, measured in `rust/bundle-manifest.json`), so build it before the binary: `npm --prefix web run build --workspace @print-partner/ui`.
 

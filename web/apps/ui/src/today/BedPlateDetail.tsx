@@ -34,11 +34,15 @@ function partLines(bed: Bed) {
 }
 
 /**
- * The accessible name of a plate's trigger: "Plate N · % · printer · start to end". The
- * core records when a print ended but not when it started, so start reads "Not recorded".
+ * The trigger's text and accessible name: "Plate N · % · printer · start to end". The core
+ * records when a print ended but not when it started, so start reads "Not recorded".
  */
-export const plateLabel = (bed: Bed, ordinal: number) =>
-  `Plate ${ordinal} · ${resolvedPercent(bed)}% confirmed · ${bed.printer} · ${NOT_RECORDED} to ${when(bed.result.completed_at)}`;
+export const plateSummary = (bed: Bed, ordinal: number) => [
+  `Plate ${ordinal}`,
+  `${resolvedPercent(bed)}% confirmed`,
+  bed.printer,
+  `${NOT_RECORDED} to ${when(bed.result.completed_at)}`,
+];
 
 /**
  * One bed's plate as a disclosure: a trigger bar that expands the stored plan and plate
@@ -98,17 +102,11 @@ export function BedPlateDetail({
         className="pp-plate-trigger"
         aria-expanded={open}
         aria-controls={panelId}
-        aria-label={plateLabel(bed, ordinal)}
         onClick={() => onToggle(!open)}
         onKeyDown={onTriggerKey}
       >
         <span className="pp-plate-chevron" aria-hidden="true" />
-        <span className="pp-plate-summary" aria-hidden="true">
-          <span className="pp-plate-title">{`Plate ${ordinal}`}</span>
-          <span>{`${resolvedPercent(bed)}% confirmed`}</span>
-          <span>{bed.printer}</span>
-          <span>{`${NOT_RECORDED} to ${when(bed.result.completed_at)}`}</span>
-        </span>
+        <span className="pp-plate-summary">{plateSummary(bed, ordinal).join(" · ")}</span>
       </button>
       <section
         id={panelId}

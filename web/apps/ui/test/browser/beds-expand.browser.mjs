@@ -26,22 +26,24 @@ async function checkViewport(browser, url, viewport) {
     const second = page.getByRole("button", { name: /^Plate 2 · / });
     await first.waitFor({ timeout: 20_000 });
 
-    const scrollBefore = await page.evaluate(() => window.scrollY);
+    const scrollBefore = await page.evaluate(() => globalThis.scrollY);
     await first.focus();
     await page.keyboard.press("Enter");
-    if ((await first.getAttribute("aria-expanded")) !== "true") problems.push("Enter did not expand");
+    if ((await first.getAttribute("aria-expanded")) !== "true")
+      problems.push("Enter did not expand");
     const region = page.getByRole("region", { name: /^Plate 1 · / });
     if (!(await region.isVisible())) problems.push("plate 1 region not visible after Enter");
     if (!(await region.getByText("Not recorded").first().isVisible())) {
       problems.push("expanded detail lacks the Not recorded fallback");
     }
-    if ((await page.evaluate(() => window.scrollY)) !== scrollBefore) {
+    if ((await page.evaluate(() => globalThis.scrollY)) !== scrollBefore) {
       problems.push("expanding moved the scroll position");
     }
-    if (!page.url().endsWith("/today")) problems.push(`expanding changed the route to ${page.url()}`);
+    if (!page.url().endsWith("/today"))
+      problems.push(`expanding changed the route to ${page.url()}`);
 
     const durations = await region.evaluate((el) => {
-      const style = getComputedStyle(el);
+      const style = globalThis.getComputedStyle(el);
       return [style.animationDuration, style.transitionDuration];
     });
     if (durations.some((d) => d !== "0s")) {
@@ -49,21 +51,28 @@ async function checkViewport(browser, url, viewport) {
     }
 
     const overflow = await page.evaluate(
-      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      () =>
+        globalThis.document.documentElement.scrollWidth -
+        globalThis.document.documentElement.clientWidth,
     );
     if (overflow > 0) problems.push(`horizontal overflow of ${overflow}px while expanded`);
 
     await second.focus();
     await page.keyboard.press("Space");
-    if ((await second.getAttribute("aria-expanded")) !== "true") problems.push("Space did not expand");
+    if ((await second.getAttribute("aria-expanded")) !== "true")
+      problems.push("Space did not expand");
     if ((await first.getAttribute("aria-expanded")) !== "false") {
       problems.push("plate 1 stayed open after plate 2 expanded");
     }
 
-    await page.getByRole("region", { name: /^Plate 2 · / }).getByRole("link").focus();
+    await page
+      .getByRole("region", { name: /^Plate 2 · / })
+      .getByRole("link")
+      .focus();
     await page.keyboard.press("Escape");
-    if ((await second.getAttribute("aria-expanded")) !== "false") problems.push("Esc did not collapse");
-    const focused = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+    if ((await second.getAttribute("aria-expanded")) !== "false")
+      problems.push("Esc did not collapse");
+    const focused = await page.evaluate(() => globalThis.document.activeElement?.textContent);
     if (!focused?.startsWith("Plate 2 · ")) problems.push(`Esc left focus on ${focused}`);
 
     if (errors.length) problems.push(`page errors: ${errors.join("; ")}`);

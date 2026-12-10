@@ -49,17 +49,9 @@
 }
 
 .pp-plate-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 12px;
   min-width: 0;
-  color: var(--text-muted);
+  font-weight: var(--font-weight-medium);
   font-variant-numeric: var(--font-numeric);
-}
-
-.pp-plate-title {
-  color: var(--text);
-  font-weight: var(--font-weight-semibold);
 }
 
 .pp-plate-panel {

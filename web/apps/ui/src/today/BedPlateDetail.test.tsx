@@ -71,10 +71,10 @@ describe("Beds plates expand in place", () => {
   it("names the trigger Plate N · % · printer · start to end and starts collapsed", () => {
     renderBeds([result("r1", "p1"), result("r2", "p2", { resolved_unit_count: 1 })]);
     const first = trigger(1);
-    expect(first.getAttribute("aria-label")).toMatch(
+    expect(first.textContent).toMatch(
       new RegExp(`^Plate 1 · 0% confirmed · Voron 2\\.4 · ${NOT_RECORDED} to .+2026`),
     );
-    expect(trigger(2).getAttribute("aria-label")).toMatch(/^Plate 2 · 33% confirmed · Trident · /);
+    expect(trigger(2).textContent).toMatch(/^Plate 2 · 33% confirmed · Trident · /);
     expect(first.getAttribute("aria-expanded")).toBe("false");
     const panel = document.getElementById(first.getAttribute("aria-controls")!);
     expect(panel?.hidden).toBe(true);
@@ -135,11 +135,12 @@ describe("Beds plates expand in place", () => {
     expect(fact("Started")).toBe(NOT_RECORDED);
     expect(fact("Ended")).toBe(NOT_RECORDED);
     const parts = within(region).getByRole("list", { name: "Parts on plate 1" });
-    expect(within(parts).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-      "frame.stl: units 1 and 2",
-      "Part 2: unit 1",
-    ]);
-    expect(trigger(1).getAttribute("aria-label")).toBe(
+    expect(
+      within(parts)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["frame.stl: units 1 and 2", "Part 2: unit 1"]);
+    expect(trigger(1).textContent).toBe(
       `Plate 1 · 0% confirmed · Voron 2.4 · ${NOT_RECORDED} to ${NOT_RECORDED}`,
     );
   });

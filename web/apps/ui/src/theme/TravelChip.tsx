@@ -3,7 +3,7 @@ import "./travel-chip.css";
 import { useReducedMotion } from "./useReducedMotion";
 
 /** `travel` moves something on to its next place; `requeue` sends it back to wait. */
-export type TravelKind = "travel" | "requeue";
+type TravelKind = "travel" | "requeue";
 
 export interface TravelChipProps {
   /** Short visible name of the thing that moved, such as "Left arm". */

@@ -5,8 +5,8 @@
 > **The Docker image no longer runs this Node server.** Since GRE-1115 the
 > released image is `Dockerfile.rust`, which runs `pp-server`. Install and run it
 > with [docs/INSTALL.md](../docs/INSTALL.md) and [docs/docker.md](../docs/docker.md).
-> The Node server sections below are pre-cutover reference until GRE-1115 removes
-> `web/apps/server`; its source stays at the commit in
+> GRE-1115 deleted `web/apps/server`. The Node server sections below are
+> pre-cutover reference; its source stays at the commit in
 > [Historical archives](../docs/history/README.md#pre-cutover-node-reference).
 
 ## Self-host (default)

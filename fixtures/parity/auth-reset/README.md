@@ -1,5 +1,7 @@
 # Reset-request parity (GRE-864)
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../../../docs/history/README.md)).
+
 `node.json` records the public `POST /auth/forgot-password` contract from `web/apps/server/src/routes/auth.ts` for three cases: a known account whose loopback mail is accepted, an unknown account, and a known account whose loopback mail is rejected. The three public responses are the same generic body. The golden also records delivery and reset-token counts, and the mail-failure error class. It does not record addresses, tokens, or provider text.
 
 `generate.mjs` builds the real Fastify app over a disposable data directory and a loopback SMTP fake. Regenerate or verify from the repo root with Node 22.23.3 after `npm --prefix web ci --ignore-scripts`:

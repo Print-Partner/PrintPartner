@@ -7,7 +7,7 @@ A pull request, a push to `main`, and a merge group run four parts (GRE-1649):
 3. `ui` in `.github/workflows/web-ci.yml`: replacement UI lint, UI and generated Rust client tests, and a build of the replacement UI. The same workflow runs `ui-package` (non-required until A11; Node 24.21.0 with Chromium and WebKitGTK, `@print-partner/rust-client` `typecheck` and `test`, `knip`, and `@print-partner/ui` `typecheck`, `lint`, `test`, `build`, and `test:browser`), `ci-pins`, and `release-audit` on every ready PR, push and merge group.
 4. `rust image` and `rust image (arm64)` in `.github/workflows/rust-image.yml`: build `Dockerfile.rust` and run `scripts/docker-rust-smoke.py`, which includes sign-in, when image inputs change on a pull request (and on every push to `main` and merge group). `rust image` runs on `ubuntu-latest` (amd64) and `rust image (arm64)` on the native `ubuntu-24.04-arm` runner, so each architecture is built and run on its own hardware (GRE-1295).
 
-The general Linux Rust job runs `npm --prefix web run build` and `rust/scripts/build-desktop-manifest.py` to generate the compile input that `pp-compat` embeds. Node parity and the legacy desktop smoke and packaging workflows remain dispatch-only. For desktop pull requests, see [Linux desktop check](#linux-desktop-check).
+The general Linux Rust job runs `npm --prefix web run build` and `rust/scripts/build-desktop-manifest.py` to generate the compile input that `pp-core` embeds. Node parity and the legacy desktop smoke and packaging workflows remain dispatch-only. For desktop pull requests, see [Linux desktop check](#linux-desktop-check).
 
 The nightly schedule (`37 7 * * *`) and a manual dispatch of Rust cross-OS build the workspace on `windows-latest` and `macos-26`. Those legs are named `rust (windows)` and `rust (macos)`. They compile with `cargo build --locked --workspace`. They do not run nextest, and they do not run on pull requests, pushes, or merge groups. A manual dispatch does not also run the Linux nextest job. A nightly `rust (macos)` failure opens the `ci-macos-main` issue. The daily-loop test runs on each push to `main`; see [Daily loop](#daily-loop).
 
@@ -234,7 +234,7 @@ PATH="$PWD/.venv/bin:$PATH" just ci --only python-lint
 ## Duplicated code
 
 `just ci` caps duplicated tokens with jscpd 5.4.2. There is no hosted duplication job.
-It scans the whole Node server and React UI app directories, shared web packages,
+It scans the shared web packages,
 all Rust crates including `pp-server` and `pp-desktop`, and the Python sidecar.
 It reads JavaScript, TypeScript, Rust and Python. Tests count as source,
 including the UI's `test/` tree.
@@ -350,7 +350,7 @@ Each Linux part runs these steps. `check` stops after clippy. A `m/n` part skips
 1. Install the toolchain. A part that runs nextest also installs nextest 0.9.148.
 2. `cargo fmt --all --check`. A format failure skips the rest of that part.
 3. Install the GTK and WebKit packages and `mold`.
-4. Install Node 22.23.3 for the storage fixtures and Node 24.21.0, then build the desktop web assets and write `rust/bundle-manifest.json`. `pp-compat` embeds this file at compile time.
+4. Install Node 22.23.3 for the storage fixtures and Node 24.21.0, then build the desktop web assets and write `rust/bundle-manifest.json`. `pp-core` embeds this file at compile time.
 5. On `check` and `1/1`: `cargo clippy --workspace --all-targets --keep-going -- -D warnings`, with default features.
 6. On `m/n` and `1/1`: `cargo nextest run --workspace --no-fail-fast --no-tests=warn --partition hash:m/n -E "$NEXTEST_FILTER"`, with default features.
 
@@ -600,7 +600,7 @@ cargo nextest run --manifest-path rust/Cargo.toml --locked --workspace --no-fail
 
 `just ci` builds both items below in its `web-assets` step unless that step is skipped. A direct workspace `cargo nextest` run needs both first:
 
-- `rust/bundle-manifest.json`. Git ignores it, so a fresh worktree has none, and the `pp-compat` build script stops the build with `Generate the measured desktop manifest before building Rust`. Run the three commands above, or `just ci --only web-assets`. `PP_DESKTOP_RELEASE_MANIFEST` can name a manifest in another place.
+- `rust/bundle-manifest.json`. Git ignores it, so a fresh worktree has none, and the `pp-core` build script stops the build with `Generate the measured desktop manifest before building Rust`. Run the three commands above, or `just ci --only web-assets`. `PP_DESKTOP_RELEASE_MANIFEST` can name a manifest in another place.
 - `web/node_modules`, from `npm --prefix web ci`. Tests that start Node with `--import tsx` from the `web` directory, such as `pp-storage`'s `advisory_lock`, fail with `ERR_MODULE_NOT_FOUND` without it.
 
 A plain workspace command compiles `desktop_rebuild` for the image crates. `--features desktop_rebuild` still turns that feature on for `pp-desktop` and `pp-drivers`. Those two stay off by default. `--no-default-features` builds the old path. Hosted CI runs the plain command only. Doctests are not a CI step. `just ci` still runs the Clippy limits scan, which builds both feature modes, on Linux.
@@ -629,7 +629,7 @@ These failures are common:
 
 `rust/.config/nextest.toml` sets both rules below in the `default` profile, which CI and `just ci` use.
 
-Tests that start real Node children run in the `process-heavy` test group, and at most two of them run at once. The group holds every `pp-core` `runtime_m0` test, the `gateway_mount` binary in `pp-core` and the `server_binary_routes` binary in `pp-server` (both formerly `slice0_mount`), and `pp-server`'s `stop_signal` and `bootstrap_url` tests. On a busy runner, four of these at once timed out (GRE-956). Other tests keep running on the remaining threads. To see which tests a build puts in the group, run `cargo nextest show-config test-groups --manifest-path rust/Cargo.toml`.
+Tests that start real server processes run in the `process-heavy` test group, and at most two of them run at once. The group holds every `pp-core` `runtime_m0` test, the `gateway_mount` binary in `pp-core` and the `server_binary_routes` binary in `pp-server` (both formerly `slice0_mount`), and `pp-server`'s `stop_signal` and `bootstrap_url` tests. On a busy runner, four of these at once timed out (GRE-956). Other tests keep running on the remaining threads. To see which tests a build puts in the group, run `cargo nextest show-config test-groups --manifest-path rust/Cargo.toml`.
 
 A test that fails at random goes on the flaky list, the override with `retries = 1`. The rules:
 

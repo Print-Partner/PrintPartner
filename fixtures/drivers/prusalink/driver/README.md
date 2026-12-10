@@ -1,5 +1,7 @@
 # PrusaLink driver fixtures (T-22, GRE-361)
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../../../../docs/history/README.md)).
+
 - `digest-vectors.json` lists Digest challenges and requests: header, username,
   password, method, URI, nonce count and a fixed client nonce.
 - `node-oracle-digest.json` is what `web/apps/server/src/integrations/digest-auth.ts`

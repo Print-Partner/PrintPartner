@@ -1,5 +1,7 @@
 # TypeScript outbound calls and offline behavior
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../history/README.md)).
+
 Static inventory for GRE-563, inspected at `af7c984` (the source revision in this worktree). Paths and line numbers below refer to that revision, except the password-reset row, which GRE-864 updated to the current lines. This document adds no runtime changes or live offline-test results.
 
 The `apps/web` rows and [Browser-to-engine calls](#browser-to-engine-calls) describe the old UI, which GRE-1115 deleted.

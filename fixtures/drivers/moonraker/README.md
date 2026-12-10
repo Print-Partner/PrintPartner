@@ -1,5 +1,7 @@
 # Moonraker status fixtures
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../../../docs/history/README.md)).
+
 These saved Moonraker response payloads are simulator fixtures based on the
 existing TypeScript adapter examples and PrinterHostStatus contract. They are
 not hardware captures. Controlled physical-printer status-only evidence remains

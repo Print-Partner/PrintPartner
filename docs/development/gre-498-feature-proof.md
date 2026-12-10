@@ -1,5 +1,7 @@
 # GRE-498 feature toggle proof pack
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../history/README.md)).
+
 Parent ticket [GRE-498](https://linear.app/greetz/issue/GRE-498) requires tests per feature
 and verify screenshots for the **default** UI (all four optional modules off) versus a
 **fully enabled** account and Plan. This document indexes the committed proof artifacts

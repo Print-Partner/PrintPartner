@@ -1,5 +1,7 @@
 # Accepted Plate 3MF validation
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](history/README.md)).
+
 Print Partner writes deterministic 3MF Core packages from one immutable
 accepted Plate revision. The files are slicer input, not full PrusaSlicer,
 OrcaSlicer, or Bambu Studio project files.

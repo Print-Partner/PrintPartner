@@ -25,10 +25,12 @@ python3 -B -m unittest discover -s scripts/perf-baseline -p 'test_*.py' -v
 
 ## What it does
 
+GRE-1115 retired the Node runtime, so a `pp-server` built from `main` refuses the Node start in step 3. The comparison runs only with a `pp-server` built from a commit before GRE-1115.
+
 1. Generates the synthetic installation with seed 388 (`npm --prefix web run fixture:synthetic`, see [Synthetic installations](../storage.md#synthetic-installations)). Its "Synthetic Build Anchor 100u15p" has 100 Required units on 15 Plates, the shape of Build 22.
 2. Starts five Moonraker simulators on `127.0.0.1`. They answer the recorded status body and 404 for every other path, so nothing can start a print. A Node-runtime start creates one printer per simulator through `POST /api/v1/integrations`; Rust has no route that creates printers. That seeded directory is the copy source for every run.
 3. Runs 10 rounds. Each round starts each runtime once, Node first in odd rounds and Rust first in even rounds. Each start gets a fresh copy (`copy.mts`), a fresh `pp-server` process from the same binary, and a fresh login:
-   - Node: `PP_DESKTOP_REBUILD` unset. The Rust gateway supervises the Node child and proxies every product request to it, so Node numbers include that loopback hop. This is the product path today.
+   - Node: `PP_DESKTOP_REBUILD` unset. The Rust gateway supervises the Node child and proxies every product request to it, so Node numbers include that loopback hop. This was the product path until GRE-1115.
    - Rust: `PP_DESKTOP_REBUILD=1`, with the Rust ownership marker written into the copy and the single account registered on it, as [Agent and contributor workflow](agent-workflow.md#replacement-ui-on-a-rust-only-core) describes. Registration is not timed; the 5 s settle before the idle window lets its password hashing finish.
 4. Before each start it waits, up to `--quiet-timeout`, for the 1-minute load average to fall to `--max-load`, and records the load it starts at.
 

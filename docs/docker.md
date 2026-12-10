@@ -34,7 +34,7 @@ A Rust-only start checks the release without Node. `pp-core` calls `pp_core::rus
 - The replacement UI's file list and digests match exactly. The inventory must include `index.html`, at most 1 MiB.
 - The community manifests' file list and digests match exactly.
 
-It does not measure the Node executable, the Node backend, the workspace packages or `node_modules`, so `pp-server` needs no `--node` in this mode. The Node-backed start still runs the full `verify_bundle` and still requires `--node`.
+It does not measure the Node executable, the Node backend, the workspace packages or `node_modules`, so `pp-server` needs no `--node` in this mode. The Node-backed start, which ran the full `verify_bundle` and required `--node`, was retired in GRE-1115.
 
 ## Run
 

@@ -60,7 +60,7 @@ def is_link(path):
 
     npm creates workspace links as junctions on Windows. pathlib's is_symlink()
     is false for a junction, but Rust's FileType::is_symlink() is true, so
-    pp-compat's release verifier counts it as a link. Both treat the two kinds
+    pp-core's release verifier (rust_release.rs) counts it as a link. Both treat the two kinds
     the same way.
     """
     return path.is_symlink() or is_junction(path)

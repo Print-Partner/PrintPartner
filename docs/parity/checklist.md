@@ -1,5 +1,7 @@
 # Rust parity evidence
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../history/README.md)).
+
 [GRE-1958](https://linear.app/greetz/issue/GRE-1958) compared the checked-in
 surfaces at [`c9a3df0ab0a37f6edd8698421987c250fe653c8a`](https://github.com/Print-Partner/PrintPartner/tree/c9a3df0ab0a37f6edd8698421987c250fe653c8a).
 This is a source snapshot, not a work queue or a cutover sign-off. Node stays

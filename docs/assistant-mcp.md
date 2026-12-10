@@ -130,7 +130,7 @@ Example stdio configuration for the Rust-only Docker image, which ships `pp-serv
 
 ### Node stdio server for an offline data copy
 
-The Node server package still contains its own stdio transport, which opens a data directory itself. Use it only with a stopped Node installation or a copy of its data directory, never a live one. It refuses a Rust-owned data directory ([Storage](storage.md)).
+GRE-1115 deleted the Node server package. Its stdio transport, which opens a data directory itself, runs only from a checkout of `4acbe1a9` ([History](history/README.md)). Use it only with a stopped Node installation or a copy of its data directory, never a live one. It refuses a Rust-owned data directory ([Storage](storage.md)).
 
 ```bash
 cd web

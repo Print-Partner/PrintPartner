@@ -166,7 +166,6 @@ All Rust-only HTTP, WebSocket, and MCP endpoints are admitted by [`pp-gateway`](
 ### Cleared GRE-454 decisions (2026-12-05)
 
 - Keep the explicit literal-IP listener admission rule in [`rust/crates/pp-net/src/inbound.rs`](../rust/crates/pp-net/src/inbound.rs) (literal IPv4/IPv6 + port, no DNS names, no `Forwarded`/`X-Forwarded-*`, exact `Origin == http://{Host}`, `Sec-Fetch-Site: cross-site` refused); do not add a configured-origin allowlist.
-- Keep `web/apps/server` (direct Node deployment) frozen and out of scope per [AGENTS.md](../AGENTS.md).
 - Native macOS process isolation proof (`GRE-347`) was canceled; GRE-454 covers HTTP, WebSocket, CSP, iframe/capability isolation, and MCP guard fixtures.
 
 Checks:

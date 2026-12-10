@@ -1,7 +1,7 @@
 # GRE-410: durable job states on authoritative streams
 
 `JobRecord::snapshot` maps every durable state to one of the contract's five
-statuses (`JobStatus` in `web/packages/contracts/src/index.ts`): `queued` is
+statuses (`JobStatus`, formerly in `web/packages/contracts/src/index.ts`; GRE-1115 deleted that package): `queued` is
 `pending`; `running` and `effect_admitted` are `running`; `uploaded_only` and
 `succeeded` are `done`; `failed` and `reconciliation_required` are `error`;
 `cancelled` is `cancelled`. An interrupted attempt has an explicit outcome:

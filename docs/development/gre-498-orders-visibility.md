@@ -1,5 +1,7 @@
 # Orders visibility in Build and Checkoff
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../history/README.md)).
+
 With `PP_DESKTOP_REBUILD` set to exactly `1` or `true`, the server advertises
 the `tenant_feature_toggles` capability. The web app then shows a Plan's
 customer request only when Orders is enabled for that Plan. This applies to:

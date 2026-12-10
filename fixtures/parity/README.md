@@ -189,7 +189,7 @@ Golden for `web/apps/server/src/services/custom-filaments.ts`.
 
 - **Shipped entries: 0.** The TS source contains no built-in custom filament list. Custom filaments are user data in `custom_filaments.json` under the data dir, created through `addCustomFilament`. The golden records the empty shipped catalog and the entry shape.
 - **Flags: none.** The entry type has no flag field.
-- The vitest check `web/apps/server/src/services/custom-filaments.parity.test.ts` confirms the golden against TS: an empty store lists zero entries, and an added entry has exactly the fields listed in `entry_fields`.
+- The vitest check `web/apps/server/src/services/custom-filaments.parity.test.ts`, deleted with the Node server in GRE-1115, confirmed the golden against TS: an empty store lists zero entries, and an added entry has exactly the fields listed in `entry_fields`.
 
 ### Filaments flagged by West3D
 

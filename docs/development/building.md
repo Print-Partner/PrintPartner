@@ -2,7 +2,7 @@
 
 The repository has two build trees:
 
-- `web/` holds the React web UI and the Node server that the Rust core replaces.
+- `web/` holds the React web UI (`web/apps/ui`), the generated Rust client and the scripts that run the pinned pre-cutover Node source. GRE-1115 deleted the Node server.
 - `rust/` holds the Rust workspace. [Architecture](../architecture.md#crates-and-allowed-edges) lists its crates.
 
 ## Web

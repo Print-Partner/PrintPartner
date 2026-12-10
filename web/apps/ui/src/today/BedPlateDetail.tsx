@@ -37,7 +37,7 @@ function partLines(bed: Bed) {
  * The trigger's text and accessible name: "Plate N · % · printer · start to end". The core
  * records when a print ended but not when it started, so start reads "Not recorded".
  */
-export const plateSummary = (bed: Bed, ordinal: number) => [
+const plateSummary = (bed: Bed, ordinal: number) => [
   `Plate ${ordinal}`,
   `${resolvedPercent(bed)}% confirmed`,
   bed.printer,

@@ -1,24 +1,5 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-
-const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
-
-function reducedMotionQuery(): MediaQueryList | null {
-  return typeof window.matchMedia === "function" ? window.matchMedia(REDUCED_MOTION_QUERY) : null;
-}
-
-function subscribe(onChange: () => void): () => void {
-  const query = reducedMotionQuery();
-  query?.addEventListener("change", onChange);
-  return () => query?.removeEventListener("change", onChange);
-}
-
-const prefersReducedMotion = () => reducedMotionQuery()?.matches ?? false;
-const serverSnapshot = () => false;
-
-/** True while the system asks for reduced motion. */
-function usePrefersReducedMotion(): boolean {
-  return useSyncExternalStore(subscribe, prefersReducedMotion, serverSnapshot);
-}
+import { useEffect, useState, type ReactNode } from "react";
+import { useReducedMotion } from "./useReducedMotion";
 
 /**
  * Wraps something that just moved, such as a part that went to a plate. With full
@@ -30,7 +11,7 @@ function usePrefersReducedMotion(): boolean {
  * mounts, so the region mounts empty and receives `message` on the next tick.
  */
 export function MotionCue({ message, children }: { message: string; children: ReactNode }) {
-  const reduced = usePrefersReducedMotion();
+  const reduced = useReducedMotion();
   const [announced, setAnnounced] = useState("");
   useEffect(() => {
     const timer = setTimeout(() => setAnnounced(message), 0);

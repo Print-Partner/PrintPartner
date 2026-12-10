@@ -68,6 +68,7 @@ import {
   type PlanData,
   type PreviewChanges,
 } from "./plan";
+import { VirtualizedPartsList } from "./VirtualizedPartsList";
 
 // History restores into the Plan cache by this key.
 export { planKey };
@@ -635,18 +636,21 @@ function PartsTable({
             <th scope="col">Quantity</th>
           </tr>
         </thead>
-        <tbody>
-          {parts.map((part) => (
+        <VirtualizedPartsList
+          as="tbody"
+          columns={4}
+          items={parts}
+          getKey={(part) => part.draft_part_id}
+          renderItem={(part) => (
             <MemoPartRow
-              key={part.draft_part_id}
               part={part}
               writes={writes}
               reasonId={reasonId}
               locked={locked}
               edits={edits}
             />
-          ))}
-        </tbody>
+          )}
+        />
       </table>
     </section>
   );

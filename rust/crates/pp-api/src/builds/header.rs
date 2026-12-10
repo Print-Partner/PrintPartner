@@ -41,6 +41,18 @@ async fn apply(
     .await
 }
 
+/// The client contract's body for `PATCH /api/v2/plans/{id}`: a rename. The
+/// route trims the name, refuses a blank one with 400 "Profile name is
+/// required" and another Build's name with 409 `duplicate_build_name`. It
+/// also reads Node's `special_request`, `archived` and `touch_last_used`
+/// fields, which the generated client does not send.
+#[derive(Debug, serde::Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct RenameBuildRequest {
+    pub name: String,
+}
+
 pub(super) async fn update(
     State(app): State<App>,
     Path(id): Path<String>,

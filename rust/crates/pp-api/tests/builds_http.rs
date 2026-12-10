@@ -921,6 +921,62 @@ async fn build_layer_read_preserves_stale_reasons() {
     shutdown(owner, directory);
 }
 
+/// BE-1 (GRE-2214): the client's `renameBuild` trims the name, refuses a
+/// blank name and another Build's name, and writes nothing when it refuses.
+#[tokio::test]
+async fn build_rename_trims_and_refuses_blank_and_taken_names() {
+    let (directory, owner) = open();
+    let (mut server, cookie_a, _cookie_b) = spawn_builds_with_auth(&owner, "default").await;
+    let cookie = [("Cookie", cookie_a.as_str())];
+    let mut ids = Vec::new();
+    for name in ["Alpha", "Beta"] {
+        let (status, created) = server
+            .send_json(
+                Method::POST,
+                "/api/v2/plans",
+                &cookie,
+                &json!({"name": name}),
+            )
+            .await;
+        assert_eq!(status, 200, "{created}");
+        ids.push(created["id"].as_i64().unwrap());
+    }
+    let path = format!("/api/v2/plans/{}", ids[0]);
+
+    let (status, body) = server
+        .send_json(Method::PATCH, &path, &cookie, &json!({"name": "  Gamma  "}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_summary_shape(&body, "/api/v2", ids[0], "Gamma");
+
+    // Keeping its own name is not a duplicate.
+    let (status, body) = server
+        .send_json(Method::PATCH, &path, &cookie, &json!({"name": "Gamma"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+
+    let before = profiles(&directory);
+    let (status, body) = server
+        .send_json(Method::PATCH, &path, &cookie, &json!({"name": " \t "}))
+        .await;
+    assert_eq!(
+        (status, body["detail"].as_str()),
+        (400, Some("Profile name is required"))
+    );
+    let (status, body) = server
+        .send_json(Method::PATCH, &path, &cookie, &json!({"name": " Beta "}))
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        (body["code"].as_str(), body["name"].as_str()),
+        (Some("duplicate_build_name"), Some("Beta"))
+    );
+    assert_eq!(profiles(&directory), before);
+
+    server.stop().await;
+    shutdown(owner, directory);
+}
+
 /// POST touch drives `BuildCommand::Touch`: bumps last_used_at only.
 #[tokio::test]
 async fn build_touch_uses_existing_command() {

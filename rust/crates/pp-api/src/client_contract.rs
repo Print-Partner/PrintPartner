@@ -261,6 +261,15 @@ pub const CLIENT_ROUTES: &[ClientRoute] = &[
             "AcceptDraftReceipt",
         )
     },
+    // Renames a Build. The name is trimmed; a blank name is refused with 400 and
+    // another Build's name with 409 `duplicate_build_name`. Both write nothing.
+    route(
+        "renameBuild",
+        "PATCH",
+        "/api/v2/plans/{id}",
+        Some("RenameBuildRequest"),
+        "ProfileSummary",
+    ),
     route(
         "duplicateBuild",
         "POST",
@@ -885,6 +894,10 @@ pub(crate) mod codegen {
         schema(
             "DuplicateBuildRequest",
             schemars::schema_for!(crate::builds::DuplicateBuildRequest),
+        )?;
+        schema(
+            "RenameBuildRequest",
+            schemars::schema_for!(crate::builds::RenameBuildRequest),
         )?;
         schema("ExperimentCopy", schemars::schema_for!(ExperimentCopy))?;
         schema(
@@ -1746,6 +1759,19 @@ pub(crate) mod codegen {
         ] {
             cases.push(request::<crate::builds::DuplicateBuildRequest>(
                 "DuplicateBuildRequest",
+                name,
+                value,
+            ));
+        }
+        for (name, value) in [
+            ("named", json!({"name": UNICODE})),
+            ("blank", json!({"name": "   "})),
+            ("missing", json!({})),
+            ("null-name", json!({"name": null})),
+            ("extra-field", json!({"name": "Renamed", "archived": true})),
+        ] {
+            cases.push(request::<crate::builds::RenameBuildRequest>(
+                "RenameBuildRequest",
                 name,
                 value,
             ));

@@ -122,6 +122,7 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
         "registerOwner",
         || json!({"email": "second@example.com", "password": "password-1234"}),
     ),
+    ("renameBuild", || json!({"name": "Client contract rename"})),
     (
         "replaceKitCatalog",
         || json!({"catalog": {"version": 1, "bases": {}, "addon_categories": {}, "stack_presets": {}}}),

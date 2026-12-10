@@ -1,0 +1,47 @@
+/* Inline Build rename (GRE-2214). Uses only tokens from theme/tokens.css. */
+
+.pp-rename {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+form.pp-rename {
+  display: grid;
+  max-width: 32rem;
+}
+
+.pp-rename-open {
+  display: inline-grid;
+  place-items: center;
+  min-width: var(--touch-target-min);
+  padding: 0;
+}
+
+.pp-rename-reason,
+.pp-rename-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.pp-rename-note {
+  flex-basis: 100%;
+}
+
+.pp-rename-name {
+  color: var(--text);
+  font-weight: var(--font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+/* Read by screen readers only: the word for the arrow in "old → new". */
+.pp-rename-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

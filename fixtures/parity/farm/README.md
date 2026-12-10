@@ -1,5 +1,7 @@
 # Farm helper parity targets
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../../../docs/history/README.md)).
+
 These input/output goldens are the targets for the Print Partner Desktop Rust
 port of the TypeScript farm helpers in `web/apps/server/src/services/`:
 

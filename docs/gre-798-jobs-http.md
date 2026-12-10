@@ -1,5 +1,7 @@
 # GRE-798: authenticate job WebSocket upgrades
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](history/README.md)).
+
 With the default-off `desktop_rebuild` feature compiled, `GET` and `HEAD`
 `/ws/jobs/{id}` mount only when the stored `PP_DESKTOP_REBUILD` value is
 exactly `1` or `true`. Otherwise that route answers 404. List and read-one

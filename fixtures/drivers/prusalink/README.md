@@ -1,5 +1,7 @@
 # PrusaLink response fixtures
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../../../docs/history/README.md)).
+
 Seven synthetic, sanitized HTTP responses based on the shapes consumed by the
 TypeScript PrusaLink adapter and its existing tests. These are compatibility
 examples, not captures from a physical printer or an authoritative firmware spec.

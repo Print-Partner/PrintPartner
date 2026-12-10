@@ -1,5 +1,7 @@
 # Login and registration failure parity
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../../../docs/history/README.md)).
+
 `node.json` records 14 responses from the registered Node authentication handlers.
 The Rust test sends the same requests to the landed `pp_api::auth::auth_router`
 over an ephemeral IPv4 loopback listener. It compares the HTTP status, the

@@ -1,5 +1,7 @@
 # Orders admission for Plan edits
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../history/README.md)).
+
 With `PP_DESKTOP_REBUILD` set to exactly `1` or `true`, `PATCH /plans/:id`
 requires Orders access when the payload includes `special_request`. This also
 applies to `/api/v1/plans/:id` and `/api/v2/plans/:id`. Null and empty strings

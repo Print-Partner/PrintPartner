@@ -1,5 +1,7 @@
 # Password-change parity (GRE-873)
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../../../docs/history/README.md)).
+
 `node.json` records public `POST /auth/change-password` responses from
 `web/apps/server/src/routes/auth.ts`, plus whether the old and new passwords
 still authenticate before and after each request.

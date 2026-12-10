@@ -136,14 +136,14 @@ will autosave into a draft and require an explicit Accept.
 - [Cargo cache trust for same-repository PRs](development/cargo-cache-trust.md)
 - [PR Evidence workflow trust](development/pr-evidence-trust.md)
 
-## Node server
+## Retired Node server
 
-These pages describe the Node server that the Rust core replaces. Its multi-user, hosted planning, and Postgres modes do not carry over to the Rust core.
+These pages describe the Node server that GRE-1115 retired; its source stays at `4acbe1a9` ([History](history/README.md)). Its multi-user, hosted planning, and Postgres modes do not carry over to the Rust core.
 
 - [Deployment reference](../web/DEPLOY.md)
 - [Invite-beta hosted planning](../web/DEPLOY.md#invite-beta-hosted-planning)
 - [Hosted tenant storage](hosted-storage.md)
-- [Single-process guarantees](architecture/background-work-guarantees.md): what one Node server process guarantees for the send queue and backup restore.
+- [Single-process guarantees](architecture/background-work-guarantees.md): what one Node server process guaranteed for the send queue and backup restore.
 
 ## Records
 

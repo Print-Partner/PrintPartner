@@ -1,5 +1,7 @@
 # Moonraker driver fixtures (T-21, GRE-360)
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../../../../docs/history/README.md)).
+
 Simulator bodies shaped after Moonraker's documented HTTP responses. They are
 not hardware captures.
 

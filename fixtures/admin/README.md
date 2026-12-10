@@ -1,5 +1,7 @@
 # Admin route fixtures (T-62-admin, GRE-438)
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../../docs/history/README.md)).
+
 - `settings-cases.json` lists the seeded `integrations` setting and 52
   requests to the date format, build tracking and default Spoolman routes.
   `settings-oracle.json` records Node's reply and stored rows after each one.

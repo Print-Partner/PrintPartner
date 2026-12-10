@@ -1,5 +1,7 @@
 # GRE-1001: end the job row when the session socket closes
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](history/README.md)).
+
 When health reports `tenant_feature_toggles`, `JobProvider` does not poll
 `GET /jobs/{id}`. A 1008 close other than `Job not found` used to stop
 reconnects and leave the row running. `stl-export` has no deadline, so that

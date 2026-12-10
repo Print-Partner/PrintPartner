@@ -1,5 +1,7 @@
 # Preparation hint search
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../history/README.md)).
+
 Preparation checks hint rules in shipped-then-custom order. Each rule searches
 scanned paths in their existing order and stops at its first match, like Node's
 `scannedPaths.some(...)` in `web/apps/server/src/services/path-hints.ts`.

@@ -4,7 +4,7 @@
 
 ## Route-by-route audit and retirement table
 
-`web/apps/server/src/routes/backups.ts` defines eight legacy routes, mounted at root `/` in `web/apps/server/src/app.ts` only when not mapped to a desktop tenant (`!mappedDesktopTenant()`). On the Rust-only runtime, neither root `/backups*` nor `/api/v1/backups*` prefixes exist; all sixteen method/path pairs return `404`.
+`web/apps/server/src/routes/backups.ts` (at `4acbe1a9`) defined eight legacy routes, mounted at root `/` in `web/apps/server/src/app.ts` only when not mapped to a desktop tenant (`!mappedDesktopTenant()`). On the Rust-only runtime, neither root `/backups*` nor `/api/v1/backups*` prefixes exist; all sixteen method/path pairs return `404`.
 
 | Legacy Node route (`backups.ts`) | Rust-only status | Replacement or retirement rationale |
 | --- | --- | --- |

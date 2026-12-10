@@ -1,5 +1,7 @@
 # GRE-822: route browser job state through snapshots
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](history/README.md)).
+
 `JobProvider` reads `/health` through `useHealthQuery`. When that response
 includes `tenant_feature_toggles`, the stored `PP_DESKTOP_REBUILD` value is
 exactly `1` or `true`, and the job row follows the socket. A dropped socket

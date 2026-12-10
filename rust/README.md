@@ -1,6 +1,6 @@
 # Protected runtime foundation
 
-The [desktop rebuild flag](../docs/desktop-rebuild.md) gates the GRE-595 rebuild and defaults to off.
+The [desktop rebuild flag](../docs/desktop-rebuild.md) gates the GRE-595 rebuild; that page lists its defaults.
 
 The Rust lint ratchet runs with ast-grep 0.50.0:
 
@@ -21,7 +21,7 @@ and other rules retain their original text. Diagnostics use original source
 spelling and byte positions. Qualified `self`, `crate`, and single-parent
 `super` aliases resolve module imports rather than block-local bindings.
 
-This workspace runs the existing React application behind a Rust loopback gateway. The real Node compatibility server owns all admitted domain operations and listens only on a private Unix socket. This is an unsigned Linux proof. It is not a Tauri build or a Rust-only backend release.
+This workspace serves the React UI in `web/apps/ui` from a Rust loopback gateway that mounts the Rust product routers. GRE-1115 retired the Node compatibility server; `pp-server` and `pp-desktop` refuse to start unless both rebuild gates are on.
 
 Use Rust 1.99.0 and Node 24.21.0. From the repository root:
 
@@ -67,6 +67,8 @@ little value today. Reassess that interface when the helper next changes or
 more crates need it, together with its callers and process-lint rules.
 
 ## Runtime details
+
+Much of this section was written for the Node-backed runtime that GRE-1115 retired. Statements about the Node child, its restarts, `--node`, and Node-owned operations describe that retired path; [Storage](../docs/storage.md) and [Architecture](../docs/architecture.md) hold the current rules.
 
 The launcher takes `--data`, `--web`, `--node` and `--commit`. It prints only the clean origin. Automated fixtures may explicitly request `--test-credential-file` to receive the one-use bootstrap URL in a newly created 0600 file. Treat that file as a credential and delete it after use. The native shell takes the same launch capability directly from CoreRuntime. Its default store is `~/.print-partner`, reusing existing desktop data in place. Startup failures print allowlisted diagnostic codes and OS error numbers to stderr before showing the error dialog; arbitrary paths, URLs and backend error payloads are omitted.
 
@@ -129,6 +131,8 @@ not followed, HTTPS is refused and replies are capped at 2 MiB (Node allows
 8 MiB for directory listings).
 
 ## Moonraker status seed (GRE-335)
+
+This section records the GRE-335 design, which ran beside the Node backend that GRE-1115 retired.
 
 The desktop gateway starts status monitoring independently of browser requests
 and window visibility. Node retains storage ownership and provides a private,

@@ -106,8 +106,8 @@ On an evidence-enabled Linux development environment:
    to prepare verified runtime resources and isolated temporary data.
 2. Verify the full tray lifecycle and capture the window and tray menu:
 
-   - Close the window: it hides to the tray while the core and Node child stay
-     alive. Record their process identities before and after closing.
+   - Close the window: it hides to the tray while the core stays
+     alive. Record its process identity before and after closing.
    - Trigger **Show Print Partner**: it restores the same window. Record the
      window identity before closing and after restoring it.
    - Trigger **Quit Print Partner**: the app exits with status `0`; verify that

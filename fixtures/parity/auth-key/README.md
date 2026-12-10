@@ -1,5 +1,7 @@
 # Settings API-key parity (GRE-866)
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../../../docs/history/README.md)).
+
 `node.json` records Node's `/settings/api-keys` contract. `generate.mjs` runs the real Fastify routes from `web/apps/server/src/routes/api-key-management.ts` and `validateApiKey` against a temporary data directory, through a fixed list of steps:
 
 - List, create, revoke and regenerate requests. Each step records the status and the complete response body.

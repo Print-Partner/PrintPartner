@@ -1,5 +1,7 @@
 # Farm-filament slot-state TS goldens (GRE-575)
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../../../docs/history/README.md)).
+
 These fixtures record the current, frozen TypeScript behavior in
 `web/apps/server/src/services/farm-filament.ts`,
 specifically `slotFilamentStatus` and the empty-slot branch in

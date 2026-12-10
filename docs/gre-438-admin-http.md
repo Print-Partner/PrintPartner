@@ -1,5 +1,7 @@
 # GRE-438: admin routes over HTTP
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](history/README.md)).
+
 With the default-off `desktop_rebuild` feature compiled, `pp_api::admin`
 mounts these `GET` and `HEAD` routes at `/` and `/api/v1`, where Node
 registers its core routes, only when stored `PP_DESKTOP_REBUILD` is exactly `1`

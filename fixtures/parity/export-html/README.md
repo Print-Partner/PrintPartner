@@ -1,5 +1,7 @@
 # HTML checklist parity fixtures
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../../../docs/history/README.md)).
+
 These accepted export captures are rendered through the TypeScript production
 `materializeAcceptedChecklistHtml` entrypoint in
 `web/apps/server/src/services/export-html.ts`. No renderer is mocked or copied.

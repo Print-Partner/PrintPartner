@@ -331,7 +331,7 @@ Open the screenshot and confirm it shows the Builds page and the dialog, not a l
 
 `scripts/evidence/run.sh` runs every step below in one command and cleans up after itself; see [the harness README](../../scripts/evidence/README.md). The manual steps follow.
 
-`verify.py` builds `pp-server` with its default features, which include `desktop_rebuild` (GRE-1646). That binary stays on the Node-backed runtime unless `PP_DESKTOP_REBUILD` is `1` or `true`. For the replacement UI (`web/apps/ui`), start it Rust-only on a copy of a synthetic dataset:
+`verify.py` builds `pp-server` with its default features, which include `desktop_rebuild` (GRE-1646). That binary refuses to start unless `PP_DESKTOP_REBUILD` is `1` or `true`; the Node-backed runtime was retired in GRE-1115. For the replacement UI (`web/apps/ui`), start it Rust-only on a copy of a synthetic dataset:
 
 ```sh
 cargo build --locked --manifest-path rust/Cargo.toml -p pp-server

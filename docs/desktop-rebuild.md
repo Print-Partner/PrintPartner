@@ -1,5 +1,7 @@
 # Desktop rebuild flag
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](history/README.md)).
+
 > **Plan status:** This page documents the existing `desktop_rebuild` flag and
 > D-series work. Its screen sequence is historical; the current product target
 > and replacement build order live in [Architecture](architecture.md) and

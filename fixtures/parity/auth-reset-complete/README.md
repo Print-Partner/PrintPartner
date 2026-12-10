@@ -1,5 +1,7 @@
 # Reset-completion parity (GRE-872)
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../../../docs/history/README.md)).
+
 `node.json` records how Node's `POST /auth/reset-password` in `web/apps/server/src/routes/auth.ts` completes a reset, and what authentication state follows. `generate.mjs` builds the real Fastify app over a disposable data dir with SMTP off and dev reset links on, so no mail leaves the process. Reset requests themselves belong to GRE-864.
 
 The golden holds 18 labeled steps and one observation per step. Each observation records:

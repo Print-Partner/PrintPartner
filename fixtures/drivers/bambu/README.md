@@ -1,5 +1,7 @@
 # Bambu LAN MQTT status fixtures
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../../../docs/history/README.md)).
+
 These are test-derived status payloads and one synthetic AMS example for the
 LAN MQTT `pushall` status request, not recordings from a live printer. Only the relevant `print`
 fields are retained; these are not complete firmware reports.

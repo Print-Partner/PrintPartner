@@ -1,5 +1,7 @@
 # Home Assistant adapter fixtures
 
+> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../../../docs/history/README.md)).
+
 Synthetic payloads for the Rust port of
 `web/apps/server/src/integrations/adapters/home-assistant.ts`. These fixtures
 contain no credentials, hostnames, or installation-specific webhook identifiers.

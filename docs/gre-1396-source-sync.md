@@ -1,6 +1,6 @@
 # GRE-1396: Source snapshot cap, duplicate names, and part slugs
 
-These rules apply to the Node server. The Rust naming preview and working-draft
+These rules applied to the Node server, which GRE-1115 retired. The Rust naming preview and working-draft
 preparation share `naming::strip_markers` and `naming::quantity_capture`, so
 drafts use the slug and quantity the preview shows.
 

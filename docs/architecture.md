@@ -77,19 +77,14 @@ protection and Spoolman shortfall tasks in this program. These stay out:
 
 ## Current state and transition
 
-The shipped gateway still supervises Node through `pp-compat` and a private
-channel: a Unix socket on macOS and Linux, and on Windows a named pipe that Rust
-creates with a current-user DACL and `PIPE_REJECT_REMOTE_CLIENTS` and Node dials
-into. Rust owns the directory lock and process lifetime; Node owns live domain
-operations. On Unix, Node runs in its own process group with a parent-death
-watcher; on Windows it is created inside a Job Object with
-`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so the kernel terminates it and its
-children when the core exits, however it exits. Rust storage, HTTP routers, and jobs already have substantial tested
-implementations behind `desktop_rebuild`. With both gates on, `pp-server` and
-`pp-desktop` now start without a Node child and mount the read, draft and jobs
-routers in the gateway as a sibling router composed by `pp-core`
+GRE-1115 retired the Node runtime. `pp-server` and `pp-desktop` start only
+with both rebuild gates on (`desktop_rebuild` compiled in and
+`PP_DESKTOP_REBUILD` exactly `1` or `true`) and refuse to start otherwise. They
+run no Node child and mount the Rust routers in the gateway as a sibling router
+composed by `pp-core`
 ([Rust-only product entry point](desktop-rebuild.md#rust-only-product-entry-point)).
-That mode is for disposable data until refusal of Node-used directories lands.
+The pre-cutover Node source stays retrievable at commit `4acbe1a9` for the
+data-format oracles ([History](history/README.md)).
 A registered router is not a delivered operation.
 
 Re-scope, approved by the owner on 2026-11-08. The plan is on the Notion
@@ -364,7 +359,7 @@ client. Neither is a prerequisite to the first useful screen. OpenAPI need not
 be hand-maintained, and Specta is not limited to Tauri invoke. Choose one
 generation authority after wire tests prove tagged unions, omitted/null values,
 Unicode, unknown keys, safe integer/ID representation, errors and event versions.
-Generation runs without Node server or live data and fails CI on drift.
+Generation runs without live data and fails CI on drift.
 
 ## Live events and client state
 
@@ -516,8 +511,8 @@ The baseline Rust schema ceilings are 35 without the Cargo feature and 42 with
 it. In a rebuild build, the Rust storage writer opens only with the runtime
 switch on, and only a directory that carries the durable ownership marker
 `.pp-rust-owned.json` or is empty, in which case it writes the marker before
-any schema. It refuses a non-empty unmarked directory unchanged. The Node-backed
-runtime refuses any marked directory. Rust-only startup makes this decision
+any schema. It refuses a non-empty unmarked directory unchanged. The retired
+Node runtime refused any marked directory. Rust-only startup makes this decision
 before release verification and source-sync admission, so a
 refused directory sees none of them. See [Storage](storage.md#ownership-marker-decision).
 Opening a marked directory with the rebuild build can migrate data even though
@@ -544,10 +539,12 @@ None of it starts before the owner has walked [the daily loop](product/daily-loo
 except where a `daily-loop` ticket already rewrites the code. Each step is its
 own ticket and PR series, and each must leave `main` shippable.
 
-1. **Delete what served Node.** `pp-compat`, the gateway's proxy and ownership
-   code, `fixtures/parity`, the Node 22 schema oracle and the scripts that
-   drive Node go with Node under GRE-1115. Removing the `desktop_rebuild`
-   gates is part of the same retirement and needs its own approval.
+1. **Delete what served Node.** Done under GRE-1115: `pp-compat`, the
+   gateway's proxy and ownership code, the old UI, the Node server, the
+   contracts and domain packages and the scripts that drive Node are gone.
+   The recorded `fixtures/parity` goldens stay frozen, and the Node 22 schema
+   oracle runs from the pinned commit `4acbe1a9`. Removing the
+   `desktop_rebuild` gates needs its own approval (RET-04).
 2. **Remove the Node-shape readers.** Once the import (GRE-412) has converted
    their inputs, delete the `js_*` coercion helpers and replace loosely typed
    rows such as `checkoff_progress::links::Link` with structs.

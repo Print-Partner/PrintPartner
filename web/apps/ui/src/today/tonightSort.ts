@@ -9,17 +9,17 @@ type FarmPrinter = FarmPrinterList["printers"][number];
  * read carries loaded filament but no spool weight, so no printer lands in it until the
  * core reports one.
  */
-export const TONIGHT_TIERS = [
+const TONIGHT_TIERS = [
   "failed",
   "paused",
   "bed_to_clear",
   "spool_light",
   "printing",
 ] as const;
-export type Severity = (typeof TONIGHT_TIERS)[number];
+type Severity = (typeof TONIGHT_TIERS)[number];
 
 /** The one next step a tile offers. It only navigates: every write it leads to asks first. */
-export interface NextAction {
+interface NextAction {
   label: "Re-queue" | "Clear bed" | "Swap spool" | "Inspect";
   to: string;
 }

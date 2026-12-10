@@ -37,7 +37,6 @@ async fn profile_sync_transition_serves_rust_profile_sync() {
     let child = tokio::process::Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "profile_sync_transition_in_child"])
         .env("PP_PROFILE_SYNC_PROOF", &sandbox)
-        .env("PP_DESKTOP_REBUILD", "1")
         .kill_on_drop(true)
         .output();
     let output = timeout(Duration::from_secs(180), child)
@@ -55,7 +54,6 @@ async fn profile_sync_transition_serves_rust_profile_sync() {
 #[tokio::test]
 #[ignore = "run by profile_sync_transition_serves_rust_profile_sync in Rust-only mode"]
 async fn profile_sync_transition_in_child() {
-    assert_eq!(std::env::var("PP_DESKTOP_REBUILD").as_deref(), Ok("1"));
     let root = PathBuf::from(std::env::var_os("PP_PROFILE_SYNC_PROOF").unwrap());
     let data = pp_storage::lease::prepare_directory(&root.join("data")).unwrap();
     let (orca, instance) = (root.join("orca"), root.join("instance"));

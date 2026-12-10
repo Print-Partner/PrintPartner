@@ -12,11 +12,8 @@ pub enum SponsorAction {
 }
 
 impl SponsorAction {
-    pub fn from_startup(gate: pp_core::DesktopRebuild, origin: AllowedOrigin) -> Self {
-        Self::new(
-            gate.enabled() && crate::platform::sponsor_opener().is_some(),
-            origin,
-        )
+    pub fn from_startup(origin: AllowedOrigin) -> Self {
+        Self::new(crate::platform::sponsor_opener().is_some(), origin)
     }
 
     fn new(enabled: bool, origin: AllowedOrigin) -> Self {

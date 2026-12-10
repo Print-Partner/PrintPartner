@@ -37,11 +37,9 @@ pub fn reopen_requested(_event: &tauri::RunEvent) -> bool {
 /// # Safety
 /// Call only during single-threaded process startup before spawning threads or
 /// initializing GTK/WebKitGTK.
-pub unsafe fn configure_webview_env(
-    rebuild: pp_core::DesktopRebuild,
-) -> crate::webkitgtk_env::WebKitGtkEnvOutcome {
+pub unsafe fn configure_webview_env() -> crate::webkitgtk_env::WebKitGtkEnvOutcome {
     // SAFETY: forwarded from caller's single-threaded startup invariant.
-    unsafe { crate::webkitgtk_env::apply_for_startup(rebuild) }
+    unsafe { crate::webkitgtk_env::apply_for_startup() }
 }
 
 /// A modal information dialog, run on the calling (main) thread.

@@ -1,5 +1,4 @@
 use super::kit_recipe::{encode_accepted, project};
-use crate::DesktopRebuild;
 use pp_services::kit::{build_editable_kit_bundle, kit_bundle_zip};
 use pp_storage::{
     WriterOwner,
@@ -27,19 +26,12 @@ pub struct KitBundleWorker {
 }
 
 impl KitBundleWorker {
-    pub fn new(
-        gate: DesktopRebuild,
-        owner: &WriterOwner,
-        policy: AuthPolicy,
-    ) -> anyhow::Result<Option<Self>> {
-        if !gate.enabled() {
-            return Ok(None);
-        }
+    pub fn new(owner: &WriterOwner, policy: AuthPolicy) -> anyhow::Result<Self> {
         let store = KitJobStore::new(owner, policy, crate::uploads::worker_admission())?;
-        Ok(Some(Self {
+        Ok(Self {
             store: Arc::new(store),
             wake: Arc::new(Notify::new()),
-        }))
+        })
     }
 
     pub fn waker(&self) -> Arc<Notify> {

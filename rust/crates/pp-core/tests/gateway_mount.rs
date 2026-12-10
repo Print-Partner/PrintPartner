@@ -9,7 +9,7 @@ mod mcp_gateway;
 
 mod with_feature {
     use pp_core::{
-        DesktopRebuild, VerifiedBundle,
+        VerifiedBundle,
         rebuild_api::{desktop_policy, product_router},
     };
     use pp_storage::{
@@ -63,7 +63,7 @@ mod with_feature {
     }
 
     impl Fixture {
-        async fn start(value: &str) -> Self {
+        async fn start() -> Self {
             let root = pp_testkit::private_temp_dir(None).unwrap().keep();
             let data = root.join("data");
             pp_testkit::create_private_dir_all(&data).unwrap();
@@ -73,14 +73,8 @@ mod with_feature {
             // The same call the Rust-only runtime makes: the bundle names the
             // community manifests directory.
             let manifests = bundle(&root).community_manifests_dir();
-            let product = product_router(
-                DesktopRebuild::from_value(Some(value)),
-                Arc::clone(&owner),
-                &origin,
-                manifests.as_deref(),
-            )
-            .unwrap()
-            .expect("both gates on mount the product routes");
+            let product =
+                product_router(Arc::clone(&owner), &origin, manifests.as_deref()).unwrap();
             let (_status, receiver) = tokio::sync::watch::channel(pp_gateway::RustStatus::Ready);
             let hosts = Arc::new(pp_core::printer_status::StoredMoonrakerHosts::new(
                 owner.lock().unwrap().client(),
@@ -245,7 +239,7 @@ mod with_feature {
     }
 
     /// The mounted routes inherit the gateway's Host and Origin checks.
-    async fn refuses_foreign_host_and_origin(fixture: &Fixture, value: &str) {
+    async fn refuses_foreign_host_and_origin(fixture: &Fixture) {
         use reqwest::Method;
         let own = Some(fixture.origin.as_str());
         let foreign = Some("http://evil.example");
@@ -291,7 +285,7 @@ mod with_feature {
                 "Invalid Origin",
             ),
         ] {
-            let label = format!("{value} {method} {path} host={host:?} origin={origin:?}");
+            let label = format!("{method} {path} host={host:?} origin={origin:?}");
             let (got, body) = fixture.send(method, path, host, origin).await;
             assert_eq!(got, status, "{label}: {body}");
             assert!(body.contains(detail), "{label}: {body}");
@@ -362,29 +356,9 @@ mod with_feature {
         head.lines().next().unwrap().to_owned()
     }
 
-    #[test]
-    fn slice0_mount_runtime_setting_off_mounts_nothing() {
-        let root = pp_testkit::private_temp_dir(None).unwrap();
-        let owner = open(root.path());
-        for value in [None, Some(""), Some("0"), Some("false"), Some("TRUE")] {
-            assert!(
-                product_router(
-                    DesktopRebuild::from_value(value),
-                    Arc::clone(&owner),
-                    "http://127.0.0.1:9",
-                    None,
-                )
-                .unwrap()
-                .is_none(),
-                "{value:?}"
-            );
-        }
-        close(owner);
-    }
-
     #[tokio::test]
     async fn desktop_update_check_is_disabled_in_default_composition() {
-        let fixture = Fixture::start("1").await;
+        let fixture = Fixture::start().await;
         let session = fixture.register().await;
         let (status, body) = fixture
             .get("/settings/update-check?refresh=1", Some(&session))
@@ -398,106 +372,103 @@ mod with_feature {
 
     #[tokio::test]
     async fn slice0_mount_routes_answer_through_the_gateway() {
-        for value in ["1", "true"] {
-            let fixture = Fixture::start(value).await;
-            let routes = [
-                "/api/v1/plans".to_owned(),
-                "/api/v1/plans/1".to_owned(),
-                "/api/v2/plans/1/drafts".to_owned(),
-                "/api/v1/jobs".to_owned(),
-            ];
-            // Desktop admission alone is not a session: Rust auth answers 401.
-            for path in &routes {
-                let (status, body) = fixture.get(path, None).await;
-                assert_eq!(status, 401, "{value} {path} {body}");
-                assert_eq!(body["detail"], "Authentication required", "{path}");
-            }
-            assert!(
-                upgrade(&fixture, "/ws/jobs/1", &fixture.desktop)
-                    .await
-                    .contains(" 401 "),
-                "{value}"
-            );
-            // Without the desktop cookie the gateway refuses first.
-            let response = fixture
-                .client
-                .get(format!("{}/api/v1/plans", fixture.origin))
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(response.status(), 401);
-
-            refuses_foreign_host_and_origin(&fixture, value).await;
-            // None of the refused registrations reached storage.
-            let data = fixture.root.join("data");
-            assert_eq!(accounts(&data), 0, "{value}");
-            let session = fixture.register().await;
-            assert_eq!(accounts(&data), 1, "{value}");
-            let token = session.strip_prefix("pp_session=").unwrap().to_owned();
-            let plan = create_plan(&fixture.owner, &token);
-            let (status, body) = fixture.get("/api/v1/plans", Some(&session)).await;
-            assert_eq!(status, 200, "{body}");
-            assert_eq!(body["profiles"][0]["id"], plan);
-            let (status, body) = fixture
-                .get(&format!("/api/v1/plans/{plan}"), Some(&session))
-                .await;
-            assert_eq!(status, 200, "{body}");
-            assert_eq!(body["name"], "Slice Zero", "{body}");
-            let (status, body) = fixture
-                .get(&format!("/api/v2/plans/{plan}/drafts"), Some(&session))
-                .await;
-            assert_eq!(status, 200, "{body}");
-            let job = enqueue(&fixture.owner, &token);
-            let (status, body) = fixture.get("/api/v1/jobs", Some(&session)).await;
-            assert_eq!(status, 200, "{body}");
-            assert!(body.to_string().contains(&job), "{body}");
-            let both = format!("{}; {session}", fixture.desktop);
-            let line = upgrade(&fixture, &format!("/ws/jobs/{job}"), &both).await;
-            assert!(line.starts_with("HTTP/1.1 101"), "{line}");
-
-            // The bundle's community manifests directory reaches the reads.
-            let checkout = fixture.root.join("checkout");
-            std::fs::create_dir_all(checkout.join("toolhead/custom")).unwrap();
-            std::fs::create_dir_all(checkout.join("toolhead/stock")).unwrap();
-            std::fs::write(checkout.join("toolhead/custom/b.stl"), b"solid b").unwrap();
-            std::fs::write(checkout.join("toolhead/stock/a.stl"), b"solid a").unwrap();
-            add_community_layer(&fixture.root.join("data"), &checkout, plan);
-            let builder = format!("/api/v1/plans/{plan}/plan-manifest-builder");
-            let (status, missing) = fixture.get(&builder, Some(&session)).await;
-            assert_eq!(status, 200, "{missing}");
-            let manifests = bundle(&fixture.root).community_manifests_dir().unwrap();
-            assert_eq!(
-                manifests,
-                fixture.root.join("web").join("dist").join("manifests")
-            );
-            std::fs::create_dir_all(&manifests).unwrap();
-            std::fs::write(
-                manifests.join(format!("{SLUG}.yaml")),
-                "selections:\n  toolhead: custom\n",
-            )
-            .unwrap();
-            let (status, present) = fixture.get(&builder, Some(&session)).await;
-            assert_eq!(status, 200, "{present}");
-            assert_ne!(missing, present, "community manifest read as missing");
-            assert!(present.to_string().contains("custom"), "{present}");
-
-            assert_unrouted_paths_return_404(&fixture, &session).await;
-
-            // Logout revokes the Rust session as well as the desktop one.
-            assert!(session_valid(&fixture.owner, &token));
-            let response = fixture
-                .client
-                .post(format!("{}/auth/logout", fixture.origin))
-                .header("origin", &fixture.origin)
-                .header("cookie", &both)
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(response.status(), 200);
-            assert!(first_cookie(&response).starts_with("pp_session="));
-            assert!(!session_valid(&fixture.owner, &token), "{value}");
-            fixture.stop().await;
+        let fixture = Fixture::start().await;
+        let routes = [
+            "/api/v1/plans".to_owned(),
+            "/api/v1/plans/1".to_owned(),
+            "/api/v2/plans/1/drafts".to_owned(),
+            "/api/v1/jobs".to_owned(),
+        ];
+        // Desktop admission alone is not a session: Rust auth answers 401.
+        for path in &routes {
+            let (status, body) = fixture.get(path, None).await;
+            assert_eq!(status, 401, "{path} {body}");
+            assert_eq!(body["detail"], "Authentication required", "{path}");
         }
+        assert!(
+            upgrade(&fixture, "/ws/jobs/1", &fixture.desktop)
+                .await
+                .contains(" 401 ")
+        );
+        // Without the desktop cookie the gateway refuses first.
+        let response = fixture
+            .client
+            .get(format!("{}/api/v1/plans", fixture.origin))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 401);
+
+        refuses_foreign_host_and_origin(&fixture).await;
+        // None of the refused registrations reached storage.
+        let data = fixture.root.join("data");
+        assert_eq!(accounts(&data), 0);
+        let session = fixture.register().await;
+        assert_eq!(accounts(&data), 1);
+        let token = session.strip_prefix("pp_session=").unwrap().to_owned();
+        let plan = create_plan(&fixture.owner, &token);
+        let (status, body) = fixture.get("/api/v1/plans", Some(&session)).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["profiles"][0]["id"], plan);
+        let (status, body) = fixture
+            .get(&format!("/api/v1/plans/{plan}"), Some(&session))
+            .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["name"], "Slice Zero", "{body}");
+        let (status, body) = fixture
+            .get(&format!("/api/v2/plans/{plan}/drafts"), Some(&session))
+            .await;
+        assert_eq!(status, 200, "{body}");
+        let job = enqueue(&fixture.owner, &token);
+        let (status, body) = fixture.get("/api/v1/jobs", Some(&session)).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(body.to_string().contains(&job), "{body}");
+        let both = format!("{}; {session}", fixture.desktop);
+        let line = upgrade(&fixture, &format!("/ws/jobs/{job}"), &both).await;
+        assert!(line.starts_with("HTTP/1.1 101"), "{line}");
+
+        // The bundle's community manifests directory reaches the reads.
+        let checkout = fixture.root.join("checkout");
+        std::fs::create_dir_all(checkout.join("toolhead/custom")).unwrap();
+        std::fs::create_dir_all(checkout.join("toolhead/stock")).unwrap();
+        std::fs::write(checkout.join("toolhead/custom/b.stl"), b"solid b").unwrap();
+        std::fs::write(checkout.join("toolhead/stock/a.stl"), b"solid a").unwrap();
+        add_community_layer(&fixture.root.join("data"), &checkout, plan);
+        let builder = format!("/api/v1/plans/{plan}/plan-manifest-builder");
+        let (status, missing) = fixture.get(&builder, Some(&session)).await;
+        assert_eq!(status, 200, "{missing}");
+        let manifests = bundle(&fixture.root).community_manifests_dir().unwrap();
+        assert_eq!(
+            manifests,
+            fixture.root.join("web").join("dist").join("manifests")
+        );
+        std::fs::create_dir_all(&manifests).unwrap();
+        std::fs::write(
+            manifests.join(format!("{SLUG}.yaml")),
+            "selections:\n  toolhead: custom\n",
+        )
+        .unwrap();
+        let (status, present) = fixture.get(&builder, Some(&session)).await;
+        assert_eq!(status, 200, "{present}");
+        assert_ne!(missing, present, "community manifest read as missing");
+        assert!(present.to_string().contains("custom"), "{present}");
+
+        assert_unrouted_paths_return_404(&fixture, &session).await;
+
+        // Logout revokes the Rust session as well as the desktop one.
+        assert!(session_valid(&fixture.owner, &token));
+        let response = fixture
+            .client
+            .post(format!("{}/auth/logout", fixture.origin))
+            .header("origin", &fixture.origin)
+            .header("cookie", &both)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert!(first_cookie(&response).starts_with("pp_session="));
+        assert!(!session_valid(&fixture.owner, &token));
+        fixture.stop().await;
     }
 
     /// The mounted routes refuse a non-loopback peer themselves, not only
@@ -507,14 +478,7 @@ mod with_feature {
         use tower::ServiceExt;
         let root = pp_testkit::private_temp_dir(None).unwrap();
         let owner = open(root.path());
-        let product = product_router(
-            DesktopRebuild::from_value(Some("1")),
-            Arc::clone(&owner),
-            "http://127.0.0.1:9",
-            None,
-        )
-        .unwrap()
-        .unwrap();
+        let product = product_router(Arc::clone(&owner), "http://127.0.0.1:9", None).unwrap();
         for path in ["/api/v1/plans", "/api/v1/jobs", "/api/v2/plans/1/drafts"] {
             let mut request = axum::http::Request::builder()
                 .uri(path)
@@ -563,7 +527,7 @@ mod with_feature {
     /// to the same running gateway.
     #[tokio::test]
     async fn health_modules_list_every_module_and_follow_changes_without_restart() {
-        let fixture = Fixture::start("1").await;
+        let fixture = Fixture::start().await;
         let (_, modules) = health_modules(&fixture, None).await;
         let names = ["farm", "spoolman", "orders", "bambu", "assembly_tracking"];
         let defaults: Vec<Value> = names.map(|name| off(name, "default_off")).to_vec();
@@ -605,7 +569,7 @@ mod with_feature {
     /// body, and neither does any URL.
     #[tokio::test]
     async fn health_modules_canary_payload_has_no_secrets_urls_or_customer_data() {
-        let fixture = Fixture::start("1").await;
+        let fixture = Fixture::start().await;
         let session = fixture.register().await;
         let token = session.strip_prefix("pp_session=").unwrap().to_owned();
         let plan_name = "Canary Customer Order 7f3a";
@@ -720,7 +684,7 @@ mod with_feature {
     /// stored keys the route does not own stay.
     #[tokio::test]
     async fn module_route_turns_each_module_on_and_off_and_health_follows() {
-        let fixture = Fixture::start("1").await;
+        let fixture = Fixture::start().await;
         let session = fixture.register().await;
         put(&fixture, "feature_toggles", r#"{"farm":true,"kept_key":7}"#);
         let plan_layer = r#"{"orders":false}"#;
@@ -781,7 +745,7 @@ mod with_feature {
     /// Node's 500 and stay as stored, as `/health` reports them.
     #[tokio::test]
     async fn module_route_refuses_without_writing() {
-        let fixture = Fixture::start("1").await;
+        let fixture = Fixture::start().await;
         let session = fixture.register().await;
         let on_body = r#"{"on": true}"#;
         let (status, _) = set_module(&fixture, None, "farm", on_body).await;
@@ -831,29 +795,12 @@ mod with_feature {
         fixture.stop().await;
     }
 
-    /// With the rebuild flag off the route is not mounted, so nothing in Rust
-    /// writes a Module and Node keeps `PATCH /settings/features`.
-    #[tokio::test]
-    async fn module_route_is_absent_with_the_flag_off() {
-        let root = pp_testkit::private_temp_dir(None).unwrap();
-        let owner = open(root.path());
-        let product = product_router(
-            DesktopRebuild::from_value(Some("0")),
-            Arc::clone(&owner),
-            "http://127.0.0.1:9",
-            None,
-        )
-        .unwrap();
-        assert!(product.is_none(), "no product route, this one included");
-        close(owner);
-    }
-
     /// A module read that cannot get a reader within its 100 ms wait must not
     /// fail liveness: `/health` still answers 200 with its other fields and
     /// every module `setting_unreadable`, and recovers when readers free up.
     #[tokio::test]
     async fn health_answers_200_with_modules_unreadable_when_the_reader_pool_is_saturated() {
-        let fixture = Fixture::start("1").await;
+        let fixture = Fixture::start().await;
         put(&fixture, "feature_toggles", r#"{"farm":true}"#);
         let settings = fixture.owner.lock().unwrap().client();
         let held: Vec<_> = (0..4)
@@ -879,7 +826,7 @@ mod with_feature {
     /// GRE-1353 on the Node-backed start with the product routes mounted.
     #[tokio::test]
     async fn mcp_answers_through_the_gateway_on_its_api_key_and_never_a_cookie() {
-        let fixture = Fixture::start("1").await;
+        let fixture = Fixture::start().await;
         let session = fixture.register().await;
         let cookies = format!("{}; {session}", fixture.desktop);
         let bearer = super::mcp_gateway::bearer(&fixture.client, &fixture.origin, &cookies).await;

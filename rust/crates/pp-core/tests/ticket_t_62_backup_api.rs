@@ -9,10 +9,7 @@ mod support_installation;
 mod support_installation_response;
 
 use pp_api::admin::AdminHttpConfig;
-use pp_core::{
-    DesktopRebuild,
-    rebuild_api::{desktop_policy, product_router},
-};
+use pp_core::rebuild_api::{desktop_policy, product_router};
 use pp_storage::{
     Limits, WriterOwner,
     archive::{self, MetadataScope},
@@ -85,10 +82,10 @@ impl HeldOwner {
     }
 }
 
-async fn restart_server(server: Server, flag: &str) -> Server {
+async fn restart_server(server: Server) -> Server {
     let (data, root, cookie) = server.shutdown().await;
     let opened = WriterOwner::open_with_gate(&data, Limits::default(), WriterGate::SwitchOn);
-    let mut restarted = Server::serve(opened.unwrap().0, data, root, Some(flag)).await;
+    let mut restarted = Server::serve(opened.unwrap().0, data, root).await;
     restarted.cookie = cookie;
     restarted
 }
@@ -99,11 +96,11 @@ fn open_marked_owner(data: &Path) -> WriterOwner {
         .0
 }
 
-async fn start_seeded(flag: &str) -> Server {
+async fn start_seeded() -> Server {
     let installation = Installation::with_builds_drafts_and_history().unwrap();
     let data = installation.path().canonicalize().unwrap();
     let owner = open_marked_owner(&data);
-    Server::start(owner, data, installation, Some(flag)).await
+    Server::start(owner, data, installation).await
 }
 
 async fn install_json(request: reqwest::RequestBuilder) -> (u16, Value) {
@@ -546,36 +543,6 @@ async fn assert_legacy_routes_404(
 }
 
 #[tokio::test]
-async fn ticket_t_62_backup_api_flag_off_routes_absent_and_no_dirs_created() {
-    let root = pp_testkit::private_temp_dir(None).unwrap();
-    let data = root.path().join("data");
-    pp_testkit::create_private_dir_all(&data).unwrap();
-    let owner = open_marked_owner(&data);
-    let owner = Arc::new(Mutex::new(owner));
-
-    for flag in [None, Some("0"), Some("false"), Some("TRUE"), Some("")] {
-        let router = product_router(
-            DesktopRebuild::from_value(flag),
-            Arc::clone(&owner),
-            "http://127.0.0.1:9",
-            None,
-        )
-        .unwrap();
-        assert!(
-            router.is_none(),
-            "product_router must return None when flag={flag:?}"
-        );
-    }
-
-    assert!(!data.join(".pp-restore").exists());
-    assert!(!data.join("backups").exists());
-    assert!(dir_names(&data.join("backups"), "export-").is_empty());
-
-    let owner = Arc::into_inner(owner).unwrap().into_inner().unwrap();
-    owner.shutdown().unwrap();
-}
-
-#[tokio::test]
 async fn ticket_t_62_backup_api_lifecycle_digest_guard_and_zero_secret_leakage() {
     let installation = Installation::with_builds_drafts_and_history().unwrap();
     let data = installation.path().canonicalize().unwrap();
@@ -614,7 +581,7 @@ async fn ticket_t_62_backup_api_lifecycle_digest_guard_and_zero_secret_leakage()
     }
 
     let owner = open_marked_owner(&data);
-    let mut server = Server::start(owner, data.clone(), (), Some("1")).await;
+    let mut server = Server::start(owner, data.clone(), ()).await;
     let pre_session_token = session_token_from_cookie(&server.cookie);
     let pre_api_key = create_api_key(&server).await;
 
@@ -726,7 +693,7 @@ async fn ticket_t_62_backup_api_lifecycle_digest_guard_and_zero_secret_leakage()
         .to_vec();
     assert_eq!(hex::encode(Sha256::digest(&archive2_bytes)), sha2);
 
-    // 5) Also exercise pp_api::backup::backup_router directly with PP_DESKTOP_REBUILD="true".
+    // 5) Also exercise pp_api::backup::backup_router directly.
     let (d_origin, mut d_serving) = start_direct_backup_router(&server.owner).await;
     let d_hdrs = [
         ("Origin", d_origin.as_str()),
@@ -798,7 +765,7 @@ async fn ticket_t_62_backup_api_lifecycle_digest_guard_and_zero_secret_leakage()
 
 #[tokio::test]
 async fn ticket_t_62_backup_api_slot_and_restore_exclusion() {
-    let mut server = start_seeded("1").await;
+    let mut server = start_seeded().await;
 
     assert_eq!(post_backup(&server).await.0, 200);
     let archive_bytes = dl_backup(&server).await;
@@ -924,7 +891,7 @@ async fn ticket_t_62_backup_api_slot_and_restore_exclusion() {
 
 #[tokio::test]
 async fn ticket_t_62_backup_api_limits_and_security_boundaries() {
-    let server = start_seeded("1").await;
+    let server = start_seeded().await;
 
     // 1) Missing/bogus session (401), foreign Origin (403), missing Origin (403), and foreign Host (403).
     for (method, path) in INSTALLATION_ROUTES {
@@ -1072,7 +1039,7 @@ async fn ticket_t_62_backup_api_limits_and_security_boundaries() {
 
 #[tokio::test]
 async fn ticket_t_62_backup_api_consumer_refresh_coherent_rollback_and_restart_recovery() {
-    let mut server = start_seeded("true").await;
+    let mut server = start_seeded().await;
     let data = server.data.clone();
 
     put_ok(&server, "/api/v2/modules/orders", json!({ "on": true })).await;
@@ -1232,7 +1199,7 @@ async fn ticket_t_62_backup_api_consumer_refresh_coherent_rollback_and_restart_r
     assert_eq!(snapshot_kept_state(&data), backed_up_state);
 
     // 3) Full Server / WriterOwner shutdown & reopen preserves restored state and clears transient slots.
-    let mut server = restart_server(server, "true").await;
+    let mut server = restart_server(server).await;
     let plans_url = format!("{}/api/v2/plans", server.origin);
     assert_eq!(
         req(
@@ -1269,7 +1236,7 @@ async fn ticket_t_62_backup_api_consumer_refresh_coherent_rollback_and_restart_r
 #[tokio::test]
 async fn ticket_t_62_backup_api_legacy_node_routes_retired_404() {
     // 1) Directly against pp_core::rebuild_api::product_router.
-    let server = start_seeded("1").await;
+    let server = start_seeded().await;
     std::fs::create_dir_all(server.data.join("backups")).unwrap();
     std::fs::write(server.data.join("backups/a.tar.gz"), b"legacy-archive").unwrap();
     assert_legacy_routes_404(
@@ -1293,14 +1260,7 @@ async fn ticket_t_62_backup_api_legacy_node_routes_retired_404() {
     let owner = Arc::new(Mutex::new(open_marked_owner(&data)));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let product = product_router(
-        DesktopRebuild::from_value(Some("1")),
-        Arc::clone(&owner),
-        &origin,
-        None,
-    )
-    .unwrap()
-    .unwrap();
+    let product = product_router(Arc::clone(&owner), &origin, None).unwrap();
     let (_status, receiver) = tokio::sync::watch::channel(pp_gateway::RustStatus::Ready);
     let hosts = Arc::new(pp_core::printer_status::StoredMoonrakerHosts::new(
         owner.lock().unwrap().client(),

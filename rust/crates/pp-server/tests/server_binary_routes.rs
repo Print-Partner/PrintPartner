@@ -1,5 +1,5 @@
-//! The shipped `pp-server` binary with both rebuild gates on serves the Rust
-//! product routes without a Node child.
+//! The shipped `pp-server` binary serves the Rust product routes without a
+//! Node child.
 
 #[path = "../../pp-storage/tests/common/process.rs"]
 mod child_process;
@@ -66,7 +66,7 @@ fn check_children(server: u32) {
     assert_eq!(children, [], "Rust-only pp-server started a process");
 }
 
-fn run(value: &str, root: &Path) {
+fn run(root: &Path) {
     let bundle = release::launch(root.join("data")).bundle;
     let credentials = root.join("credentials.json");
     let mut command = child_process::command(child_process::bin_exe("pp-server"));
@@ -77,7 +77,6 @@ fn run(value: &str, root: &Path) {
         .args(["--web".as_ref(), bundle.web_root.as_os_str()])
         .args(["--commit", &bundle.commit])
         .args(["--test-credential-file".as_ref(), credentials.as_os_str()])
-        .env("PP_DESKTOP_REBUILD", value)
         // A pinned latest version answers the update check with no outbound
         // request; the repository shows the server read its environment.
         .env_remove("PRINT_PARTNER_UPDATE_CHECK")
@@ -250,39 +249,32 @@ fn rust_routes(origin: &str, desktop: &str) -> String {
 
 #[test]
 fn slice0_mount_server_binary_serves_rust_routes() {
-    assert!(
-        pp_core::DesktopRebuild::from_value(Some("1")).enabled(),
-        "pp-server must be built with desktop_rebuild"
-    );
-    for value in ["1", "true"] {
-        // The root used to be `pp-slice0-server-<value>-<pid>` under the temp
-        // directory, created recursively and then chmodded, so a directory
-        // already at that name was reused, re-moded, and deleted. Put one
-        // there and check the test leaves it alone.
-        let old_name =
-            std::env::temp_dir().join(format!("pp-slice0-server-{value}-{}", std::process::id()));
-        let planted = std::fs::create_dir(&old_name).is_ok();
-        if planted {
-            set_mode(&old_name, 0o755);
-            let keep = old_name.join("keep");
-            std::fs::write(&keep, b"x").unwrap();
-            // `fs::write` is masked. umask 0400 leaves mode 0266, which the
-            // owner cannot read back. chmod is not masked.
-            set_mode(&keep, 0o644);
-        }
-        // Storage refuses a data directory other accounts can write to, so
-        // the root is a new, empty 0o700 directory under any umask.
-        let root = pp_testkit::private_temp_dir(None).unwrap();
-        assert_ne!(root.path(), old_name);
-        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
-        assert_mode(root.path(), 0o700);
-        run(value, root.path());
-        root.close().unwrap();
-        if planted {
-            assert_mode(&old_name, 0o755);
-            assert_eq!(std::fs::read(old_name.join("keep")).unwrap(), b"x");
-            std::fs::remove_dir_all(&old_name).unwrap();
-        }
+    // The root used to be `pp-slice0-server-<value>-<pid>` under the temp
+    // directory, created recursively and then chmodded, so a directory
+    // already at that name was reused, re-moded, and deleted. Put one
+    // there and check the test leaves it alone.
+    let old_name = std::env::temp_dir().join(format!("pp-slice0-server-1-{}", std::process::id()));
+    let planted = std::fs::create_dir(&old_name).is_ok();
+    if planted {
+        set_mode(&old_name, 0o755);
+        let keep = old_name.join("keep");
+        std::fs::write(&keep, b"x").unwrap();
+        // `fs::write` is masked. umask 0400 leaves mode 0266, which the
+        // owner cannot read back. chmod is not masked.
+        set_mode(&keep, 0o644);
+    }
+    // Storage refuses a data directory other accounts can write to, so
+    // the root is a new, empty 0o700 directory under any umask.
+    let root = pp_testkit::private_temp_dir(None).unwrap();
+    assert_ne!(root.path(), old_name);
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    assert_mode(root.path(), 0o700);
+    run(root.path());
+    root.close().unwrap();
+    if planted {
+        assert_mode(&old_name, 0o755);
+        assert_eq!(std::fs::read(old_name.join("keep")).unwrap(), b"x");
+        std::fs::remove_dir_all(&old_name).unwrap();
     }
 }
 

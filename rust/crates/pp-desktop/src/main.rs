@@ -36,9 +36,7 @@ fn main() -> std::process::ExitCode {
         eprintln!("core_log_unavailable: subscriber_already_installed");
     }
     // SAFETY: single-threaded startup before Tokio or GTK/WebKitGTK initializes.
-    let _ = unsafe {
-        pp_desktop::platform::configure_webview_env(pp_core::DesktopRebuild::from_build())
-    };
+    let _ = unsafe { pp_desktop::platform::configure_webview_env() };
     match run(&core_log) {
         Ok(code) => std::process::ExitCode::from(code),
         Err(error) => {
@@ -164,12 +162,8 @@ fn run(core_log: &pp_core::CoreLog) -> Result<u8> {
         let browser_origin = origin.clone();
         let launch_url = core.take_launch_target()?.into_url();
         let (sponsor, origin_bridge, bambu_connect) = {
-            let enabled = core.desktop_rebuild().enabled();
-            let sponsor = pp_desktop::native_actions::SponsorAction::from_startup(
-                core.desktop_rebuild(),
-                origin.clone(),
-            );
-            let origin_bridge = if enabled {
+            let sponsor = pp_desktop::native_actions::SponsorAction::from_startup(origin.clone());
+            let origin_bridge = {
                 pp_desktop::origin_change::require_fresh_bootstrap(
                     core.origin_change(),
                     &launch_url,
@@ -188,10 +182,8 @@ fn run(core_log: &pp_core::CoreLog) -> Result<u8> {
                     preferences.as_ref(),
                     core.origin_change(),
                 )
-            } else {
-                pp_desktop::origin_change::OriginBridge::disabled()
             };
-            let bambu_connect = if enabled {
+            let bambu_connect = {
                 let data = data
                     .canonicalize()
                     .context("Desktop data directory unavailable")?;
@@ -199,8 +191,6 @@ fn run(core_log: &pp_core::CoreLog) -> Result<u8> {
                     origin.clone(),
                     data,
                 ))
-            } else {
-                None
             };
             (sponsor, origin_bridge, bambu_connect)
         };

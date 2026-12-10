@@ -72,7 +72,6 @@ async fn ticket_t_15_guards_product_router_admits_a_lan_peer_only_with_network_a
             .0,
     ));
     let routes = product_router_with_updates(
-        crate::DesktopRebuild::from_value(Some("1")),
         owner.clone(),
         LOOPBACK_ORIGIN,
         None,
@@ -84,7 +83,6 @@ async fn ticket_t_15_guards_product_router_admits_a_lan_peer_only_with_network_a
             ..RuntimeInputs::detached()
         },
     )
-    .unwrap()
     .unwrap();
 
     // The owner registers from loopback, where no marker is needed.

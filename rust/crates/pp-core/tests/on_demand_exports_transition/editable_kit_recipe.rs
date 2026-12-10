@@ -1,9 +1,6 @@
-use pp_core::{
-    DesktopRebuild,
-    production::{
-        kit_bundle::KitBundleWorker,
-        kit_recipe::{encode_accepted, project},
-    },
+use pp_core::production::{
+    kit_bundle::KitBundleWorker,
+    kit_recipe::{encode_accepted, project},
 };
 use pp_services::kit::{build_editable_kit_bundle, kit_bundle_zip, kit_json_text, stringify};
 use pp_storage::{
@@ -513,13 +510,7 @@ fn durable_kit_job_publishes_both_modes_and_recovers_uncommitted_files() {
         first_user: FirstUserTenant::NewUser,
     };
     let running = AtomicBool::new(false);
-    let gate = DesktopRebuild::from_value(Some("1"));
-    assert!(
-        KitBundleWorker::new(DesktopRebuild::default(), &owner, policy)
-            .unwrap()
-            .is_none()
-    );
-    let worker = KitBundleWorker::new(gate, &owner, policy).unwrap().unwrap();
+    let worker = KitBundleWorker::new(&owner, policy).unwrap();
     let credential = || JobCredential::Session(Secret::new(token.expose().to_owned()));
     let enqueue = |owner: &WriterOwner, key: &str, profile_id, include_print_progress| {
         let JobOutcome::Job(job, _) = owner
@@ -599,7 +590,7 @@ fn durable_kit_job_publishes_both_modes_and_recovers_uncommitted_files() {
         jobs.read_public(JobCredential::Session(outsider), accepted, &running, WAIT)
             .is_err()
     );
-    let worker = KitBundleWorker::new(gate, &owner, policy).unwrap().unwrap();
+    let worker = KitBundleWorker::new(&owner, policy).unwrap();
     let run = |job: &str| {
         let attempt = worker.claim(&running, WAIT).unwrap().unwrap();
         assert_eq!(attempt.job.job_id, job);

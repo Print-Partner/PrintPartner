@@ -1,6 +1,6 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use pp_core::first_run::{self, AttemptResult};
-use pp_core::{DesktopRebuild, node_import};
+use pp_core::node_import;
 use std::path::PathBuf;
 
 const USAGE: &str = "Usage: pp-server import --from <Node data folder or backup archive> --data <destination> [--dry-run]
@@ -49,10 +49,6 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
-    ensure!(
-        DesktopRebuild::from_build().enabled(),
-        "pp-server import needs a desktop_rebuild build"
-    );
     match command {
         Command::DryRun(from, data) => match node_import::dry_run(&from, data.as_deref()) {
             Ok(report) => print!("{report}"),

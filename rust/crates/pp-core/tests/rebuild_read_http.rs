@@ -2,7 +2,6 @@
 
 mod with_feature {
     use pp_api::problem::without_envelope;
-    use pp_core::DesktopRebuild;
     use pp_core::rebuild_api::{
         AuthHttpConfig, AuthRoutes, CookieTransport, ProviderClient, RebuildReadOwner, ResetMailer,
         read_router,
@@ -185,15 +184,13 @@ mod with_feature {
         let bound = bind().await;
         let origin = format!("http://{}", bound.local_addr().unwrap());
         let router = read_router(
-            DesktopRebuild::from_value(Some("1")),
             Arc::clone(owner),
             auth_routes(&origin),
             &origin,
             "default",
             None,
         )
-        .unwrap()
-        .expect("flag on mounts read routers");
+        .unwrap();
         Server::spawn(bound, router).await
     }
 
@@ -465,16 +462,7 @@ mod with_feature {
             ..auth_routes(&origin)
         };
         let lifetimes = routes.lifetimes;
-        let router = read_router(
-            DesktopRebuild::from_value(Some("1")),
-            Arc::clone(&owner),
-            routes,
-            &origin,
-            "default",
-            None,
-        )
-        .unwrap()
-        .expect("flag on mounts read routers");
+        let router = read_router(Arc::clone(&owner), routes, &origin, "default", None).unwrap();
         let mut server = Server::spawn(bound, router).await;
         let cookie = format!("pp_session={SESSION}");
         let session = [("Cookie", cookie.as_str())];
@@ -678,32 +666,6 @@ mod with_feature {
         );
         assert_eq!(files(&directory), snapshot);
         assert_eq!(profiles(&directory), before);
-
-        for value in [None, Some("0"), Some("false"), Some("TRUE")] {
-            assert!(
-                read_router(
-                    DesktopRebuild::from_value(value),
-                    Arc::clone(&owner),
-                    auth_routes("http://127.0.0.1:9"),
-                    "http://127.0.0.1:9",
-                    "default",
-                    None,
-                )
-                .unwrap()
-                .is_none(),
-                "{value:?}"
-            );
-        }
-        assert_eq!(files(&directory), snapshot);
-        assert_eq!(profiles(&directory), before);
-
-        let mut server = Server::spawn(bind().await, axum::Router::new()).await;
-        for path in ["/plans", "/sources"] {
-            let (status, body) = server.json(Method::GET, path, &[], None).await;
-            assert_eq!(status, 404, "{path}");
-            assert!(body.get("profiles").is_none() && body.get("sources").is_none());
-        }
-        server.stop().await;
 
         let mut server = serve_reads(&owner).await;
         let before = profiles(&directory);

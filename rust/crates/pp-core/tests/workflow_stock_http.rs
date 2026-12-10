@@ -9,7 +9,6 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use pp_core::DesktopRebuild;
 use pp_core::rebuild_api::{
     AuthHttpConfig, AuthRoutes, CookieTransport, ProviderClient, ResetMailer, read_router,
 };
@@ -168,16 +167,7 @@ impl Harness {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let routes = auth_routes(&origin);
         let lifetimes = routes.lifetimes;
-        let router = read_router(
-            DesktopRebuild::from_value(Some("1")),
-            Arc::clone(&owner),
-            routes,
-            &origin,
-            "default",
-            None,
-        )
-        .unwrap()
-        .expect("flag on mounts read routers");
+        let router = read_router(Arc::clone(&owner), routes, &origin, "default", None).unwrap();
         let serving = pp_api::serving::Serving::start(listener, router);
 
         let auth = owner

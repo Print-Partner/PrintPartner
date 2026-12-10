@@ -147,7 +147,6 @@ mod tests {
                 .unwrap();
         let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let routes = crate::rebuild_api::product_router_with_updates(
-            crate::DesktopRebuild::from_value(Some("1")),
             owner.clone(),
             &origin,
             None,
@@ -159,7 +158,6 @@ mod tests {
                 ..crate::rebuild_api::RuntimeInputs::detached()
             },
         )
-        .unwrap()
         .unwrap();
         let hosts = Arc::new(crate::printer_status::StoredMoonrakerHosts::new(
             owner.lock().unwrap().client(),
@@ -809,7 +807,6 @@ mod ticket_t_39_tests {
         ));
         let owner = Arc::new(Mutex::new(writer));
         let routes = crate::rebuild_api::product_router_with_updates(
-            crate::DesktopRebuild::from_value(Some("1")),
             owner.clone(),
             &origin,
             None,
@@ -817,7 +814,6 @@ mod ticket_t_39_tests {
                 .with_revocations(revocations)
                 .with_sharing(sharing),
         )
-        .unwrap()
         .unwrap();
         let (_, status) = tokio::sync::watch::channel(RustStatus::Ready);
         let gateway = Gateway::start_rust_only(

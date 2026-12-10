@@ -82,8 +82,7 @@ struct Guard {
     admission: Arc<Semaphore>,
 }
 
-/// Mounts `routes` at the root and `/api/v2` behind loopback admission is mounted and every request
-/// falls through to 404.
+/// Mounts `routes` at the root and `/api/v2` behind loopback admission.
 ///
 /// The guard buffers each body before routing, so Axum's 2 MiB extractor
 /// default is disabled and the guard's limits are authoritative.

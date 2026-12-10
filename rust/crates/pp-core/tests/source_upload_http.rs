@@ -7,7 +7,6 @@ use pp_api::{
     problem::without_envelope,
 };
 use pp_core::{
-    DesktopRebuild,
     rebuild_api::{desktop_policy, product_router},
     source_acquisition::SourceAcquisitions,
     source_uploads::{IMPORT_QUOTA, IMPORT_SLOTS, SourceUploadService},
@@ -66,9 +65,8 @@ impl Server {
         ));
         let config = CatalogHttpConfig::new(&origin, "default", desktop_policy());
         let uploads = admit_upload_routes(config.unwrap(), Arc::clone(&owner), uploads);
-        let rebuild = DesktopRebuild::from_value(Some("1"));
-        let product = product_router(rebuild, Arc::clone(&owner), &origin, None).unwrap();
-        let serving = pp_api::serving::Serving::start(listener, uploads.merge(product.unwrap()));
+        let product = product_router(Arc::clone(&owner), &origin, None).unwrap();
+        let serving = pp_api::serving::Serving::start(listener, uploads.merge(product));
         let mut server = Self {
             client: Client::builder().no_proxy().build().unwrap(),
             cookie: String::new(),

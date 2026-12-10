@@ -38,7 +38,6 @@ async fn kit_bundle_aliases_and_worker_run_in_rust_only_launcher() {
                 "--nocapture",
             ])
             .env("PP_KIT_PROOF_DATA", &directory)
-            .env("PP_DESKTOP_REBUILD", "1")
             .kill_on_drop(true)
             .output(),
     )
@@ -57,11 +56,6 @@ async fn kit_bundle_aliases_and_worker_run_in_rust_only_launcher() {
 #[tokio::test]
 #[ignore = "run by the Rust-only launcher proof"]
 async fn kit_bundle_boundary_in_child() {
-    assert_eq!(
-        std::env::var("PP_DESKTOP_REBUILD").as_deref(),
-        Ok("1"),
-        "expected rebuild gate enabled"
-    );
     let data = PathBuf::from(std::env::var_os("PP_KIT_PROOF_DATA").unwrap());
     prove_rust_publication(&data).await;
 }

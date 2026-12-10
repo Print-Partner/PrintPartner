@@ -3,7 +3,7 @@ use super::{
     assert_one_put, confirm, desktop_policy, get_deduction, http_client, post_answer, prepared,
     requests,
 };
-use pp_core::{DesktopRebuild, rebuild_api::product_router};
+use pp_core::rebuild_api::product_router;
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Mutex},
@@ -27,17 +27,8 @@ impl Runtime {
             DeductionWorker::new(&owner, desktop_policy(), SpoolmanInventory::new().unwrap())
                 .unwrap();
         let owner = Arc::new(Mutex::new(owner));
-        let api = Api::serve(|origin| {
-            product_router(
-                DesktopRebuild::from_value(Some("1")),
-                Arc::clone(&owner),
-                origin,
-                None,
-            )
-            .unwrap()
-            .unwrap()
-        })
-        .await;
+        let api =
+            Api::serve(|origin| product_router(Arc::clone(&owner), origin, None).unwrap()).await;
         Self { api, worker, owner }
     }
 

@@ -21,7 +21,7 @@ async fn ticket_t_28_recovery_source_sync_aliases_keep_one_rust_owner() {
 }
 
 #[tokio::test]
-#[ignore = "run by the source sync transition proof with the rebuild gate set"]
+#[ignore = "run by the source sync transition proof"]
 async fn source_sync_boundary_in_child() {
     let data = proof_data();
     let mut receipts = Vec::new();

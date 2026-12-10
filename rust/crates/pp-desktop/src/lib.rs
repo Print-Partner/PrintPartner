@@ -39,20 +39,15 @@ pub fn desktop_data_dir(
     if let Some(data) = explicit_data {
         return Ok(data);
     }
-    if pp_core::DesktopRebuild::from_build().enabled() {
-        use pp_core::layout::{DirectoryLayout, LayoutEnvironment};
+    use pp_core::layout::{DirectoryLayout, LayoutEnvironment};
 
-        let environment = LayoutEnvironment::from_env();
-        let home = if environment.portable_root.is_some() {
-            PathBuf::new()
-        } else {
-            home()?
-        };
-        return Ok(DirectoryLayout::resolve(platform::HOST, &home, &environment)?.store);
-    }
-    let home = home()?;
-    ensure!(home.is_absolute(), "Desktop home directory unavailable");
-    Ok(home.join(".print-partner"))
+    let environment = LayoutEnvironment::from_env();
+    let home = if environment.portable_root.is_some() {
+        PathBuf::new()
+    } else {
+        home()?
+    };
+    Ok(DirectoryLayout::resolve(platform::HOST, &home, &environment)?.store)
 }
 
 /// The startup error dialog's title and text. An incompatible-storage refusal
@@ -296,7 +291,6 @@ mod tests {
             "--test-threads=1",
         ]);
         for name in [
-            "PP_DESKTOP_REBUILD",
             "PP_PORTABLE_DIR",
             "APPDATA",
             "LOCALAPPDATA",
@@ -349,56 +343,30 @@ mod tests {
         assert_selector_child(command);
     }
 
-    /// GRE-2204: a `desktop_rebuild` build selects the layout store whatever
-    /// the retired `PP_DESKTOP_REBUILD` holds, so a double-clicked launch with
-    /// no environment opens the same folder as a scripted one.
     #[test]
     fn ticket_t_12_launcher_selection_gates_and_overrides() {
-        for runtime in [None, Some("0"), Some("1")] {
-            for (case, portable) in [
-                ("portable", Some(abs!("/portable/Print Partner"))),
-                (
-                    "portable-unavailable",
-                    Some(abs!("/portable/Print Partner")),
-                ),
-                ("invalid-portable", Some("")),
-                ("invalid-portable", Some("relative")),
-                ("invalid-portable", Some(abs!("/safe/../other"))),
-                ("invalid-portable-unavailable", Some("relative")),
-                ("legacy", None),
-                ("unavailable", None),
-                ("relative-home-enabled", None),
-                ("parent-home-enabled", None),
-                ("absolute-override", Some("relative")),
-                ("relative-override", Some("")),
-            ] {
-                let mut command = selector_child("tests::launcher_selection_in_child");
-                command.env("PP_SELECTOR_CASE", case);
-                if let Some(runtime) = runtime {
-                    command.env("PP_DESKTOP_REBUILD", runtime);
-                }
-                if let Some(portable) = portable {
-                    command.env("PP_PORTABLE_DIR", portable);
-                }
-                assert_selector_child(command);
-            }
-        }
-        // Without the feature, PP_PORTABLE_DIR is never read.
-        let off_cases: &[&str] = if pp_core::DesktopRebuild::from_build().enabled() {
-            &[]
-        } else {
-            &[
-                "unavailable",
-                "relative-home",
-                "parent-home",
-                "absolute-override",
-                "relative-override",
-            ]
-        };
-        for case in off_cases {
+        for (case, portable) in [
+            ("portable", Some(abs!("/portable/Print Partner"))),
+            (
+                "portable-unavailable",
+                Some(abs!("/portable/Print Partner")),
+            ),
+            ("invalid-portable", Some("")),
+            ("invalid-portable", Some("relative")),
+            ("invalid-portable", Some(abs!("/safe/../other"))),
+            ("invalid-portable-unavailable", Some("relative")),
+            ("legacy", None),
+            ("unavailable", None),
+            ("relative-home-enabled", None),
+            ("parent-home-enabled", None),
+            ("absolute-override", Some("relative")),
+            ("relative-override", Some("")),
+        ] {
             let mut command = selector_child("tests::launcher_selection_in_child");
             command.env("PP_SELECTOR_CASE", case);
-            command.env("PP_PORTABLE_DIR", "invalid-relative");
+            if let Some(portable) = portable {
+                command.env("PP_PORTABLE_DIR", portable);
+            }
             assert_selector_child(command);
         }
         for case in [
@@ -440,21 +408,13 @@ mod tests {
             "unavailable" => {
                 expected = Err("Desktop home directory unavailable");
             }
-            "relative-home" | "relative-home-enabled" => {
+            "relative-home-enabled" => {
                 home = "relative-home".into();
-                expected = Err(if case == "relative-home-enabled" {
-                    "Invalid home directory"
-                } else {
-                    "Desktop home directory unavailable"
-                });
+                expected = Err("Invalid home directory");
             }
-            "parent-home" | "parent-home-enabled" => {
+            "parent-home-enabled" => {
                 home = abs!("/users/../existing-owner").into();
-                expected = if case == "parent-home-enabled" {
-                    Err("Invalid home directory")
-                } else {
-                    Ok(abs!("/users/../existing-owner/.print-partner").into())
-                };
+                expected = Err("Invalid home directory");
             }
             "absolute-override" | "relative-override" => {
                 let data = PathBuf::from(if case == "absolute-override" {

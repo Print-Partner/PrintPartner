@@ -68,7 +68,7 @@ async fn imported_self_host_exports_never_substitute_staged_bytes() {
 }
 
 #[tokio::test]
-#[ignore = "run by the self-host export transition proof with the rebuild gate set"]
+#[ignore = "run by the self-host export transition proof"]
 async fn exports_in_child() {
     let printer = UploadPrinter::start(UPLOAD, 201, b"{}").unwrap();
     let source = node_installation(printer.url());

@@ -29,7 +29,6 @@ async fn ticket_t_28_recovery_supplied_import_uses_one_launcher_owner() {
             "--ignored",
             "--nocapture",
         ])
-        .env("PP_DESKTOP_REBUILD", "1")
         .kill_on_drop(true)
         .output();
     let output = timeout(Duration::from_secs(150), invocation)
@@ -41,7 +40,7 @@ async fn ticket_t_28_recovery_supplied_import_uses_one_launcher_owner() {
 }
 
 #[tokio::test]
-#[ignore = "runs in an isolated subprocess with the rebuild gate on"]
+#[ignore = "runs in an isolated subprocess"]
 async fn supplied_import_in_child() {
     let directory = pp_testkit::private_temp_dir(None).unwrap();
     let data = directory.path().canonicalize().unwrap().join("data");

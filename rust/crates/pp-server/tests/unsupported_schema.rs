@@ -540,10 +540,7 @@ async fn refusals_exit_without_restarts(binary: &Path, build: &str) {
             ("--commit", &commit),
             ("--status-file", &status),
         ]);
-        let env: &[(&str, &str)] = &[
-            ("PP_DESKTOP_REBUILD", "1"),
-            ("PP_LISTEN_ADDR", "127.0.0.1:0"),
-        ];
+        let env: &[(&str, &str)] = &[("PP_LISTEN_ADDR", "127.0.0.1:0")];
         let refusal = IncompatibleSchema {
             found,
             oldest: OLDEST_UPGRADABLE,
@@ -608,7 +605,6 @@ async fn production_gate_is_on(binary: &Path) {
     let output = launch(
         binary,
         &[
-            ("PP_DESKTOP_REBUILD", "1"),
             ("PP_LISTEN_ADDR", "127.0.0.1:0"),
         ],
         &args(&[

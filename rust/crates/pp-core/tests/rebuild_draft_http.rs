@@ -2,7 +2,6 @@
 
 mod with_feature {
     use pp_api::problem::without_envelope;
-    use pp_core::DesktopRebuild;
     use pp_core::rebuild_api::{RebuildDraftOwner, draft_router};
     use pp_storage::{
         Limits, WriterOwner,
@@ -187,7 +186,6 @@ mod with_feature {
         let bound = bind().await;
         let origin = format!("http://{}", bound.local_addr().unwrap());
         let router = draft_router(
-            DesktopRebuild::from_value(Some("1")),
             &owner,
             policy(),
             AuthLifetimes::default(),
@@ -195,8 +193,7 @@ mod with_feature {
             "default",
             None,
         )
-        .unwrap()
-        .expect("flag on mounts draft routers");
+        .unwrap();
         let mut server = Server::spawn(bound, router).await;
 
         let mut listed = Vec::new();
@@ -281,38 +278,9 @@ mod with_feature {
         let before = draft_row(&directory);
         let before_included = included(&directory, 5);
 
-        for value in [None, Some("0"), Some("false"), Some("TRUE")] {
-            assert!(
-                draft_router(
-                    DesktopRebuild::from_value(value),
-                    &owner,
-                    policy(),
-                    AuthLifetimes::default(),
-                    "http://127.0.0.1:9",
-                    "default",
-                    None,
-                )
-                .unwrap()
-                .is_none(),
-                "{value:?}"
-            );
-        }
-        assert_eq!(files(&directory), snapshot);
-        assert_eq!(draft_row(&directory), before);
-
-        // Empty router: no Node process and no draft mounts.
-        let mut empty = Server::spawn(bind().await, axum::Router::new()).await;
-        for path in ["/plans/1/drafts", "/api/v2/plans/1/drafts/2/parts"] {
-            let (status, body) = empty.json(Method::GET, path, None).await;
-            assert_eq!(status, 404, "{path}");
-            assert!(body.get("drafts").is_none() && body.get("code").is_none());
-        }
-        empty.stop().await;
-
         let bound = bind().await;
         let origin = format!("http://{}", bound.local_addr().unwrap());
         let router = draft_router(
-            DesktopRebuild::from_value(Some("1")),
             &owner,
             policy(),
             AuthLifetimes::default(),
@@ -320,7 +288,6 @@ mod with_feature {
             "default",
             None,
         )
-        .unwrap()
         .unwrap();
         let mut server = Server::spawn(bound, router).await;
 

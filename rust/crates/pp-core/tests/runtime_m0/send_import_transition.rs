@@ -29,7 +29,7 @@ async fn imported_queue_preserves_intent_without_replaying_a_send() {
 }
 
 #[tokio::test]
-#[ignore = "the parent runs this with the rebuild gate set"]
+#[ignore = "the parent runs this in a subprocess"]
 async fn proof_in_child() {
     let printer = RoutedPrinter::start(vec![(UPLOAD.into(), 201, b"{}".to_vec())]).unwrap();
     let source = node_queue(printer.url());

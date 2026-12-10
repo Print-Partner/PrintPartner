@@ -32,7 +32,6 @@ async fn ticket_gre_1679_only_the_desktop_own_install_has_the_share_switch() {
     child
         .args(["--ignored", "--exact", "share_switch_in_child"])
         .env("PP_SHARE_SWITCH_DATA", data.path().join("data"))
-        .env("PP_DESKTOP_REBUILD", "1")
         .kill_on_drop(true);
     let result = tokio::time::timeout(Duration::from_secs(120), child.output())
         .await

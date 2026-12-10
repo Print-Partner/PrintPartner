@@ -1,12 +1,10 @@
 //! Linux WebKitGTK startup environment defaults (GRE-1112, GTK-01).
 //!
 //! WebKitGTK's DMABUF renderer fails or blanks on several Linux GPU driver and
-//! compositor combinations. When the desktop rebuild gates are on, the Linux
-//! shell defaults `WEBKIT_DISABLE_DMABUF_RENDERER=1` before spawning worker
+//! compositor combinations. The Linux shell defaults `WEBKIT_DISABLE_DMABUF_RENDERER=1` before spawning worker
 //! threads or initializing GTK/WebKitGTK, only when the user has not already
 //! set that variable, and records a redacted log event when it does.
 
-use pp_core::DesktopRebuild;
 use std::ffi::OsStr;
 
 /// Environment variable that disables WebKitGTK's DMABUF renderer.
@@ -18,27 +16,18 @@ pub const DMABUF_RENDERER_DISABLED_VALUE: &str = "1";
 /// Outcome of the WebKitGTK startup environment check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebKitGtkEnvOutcome {
-    /// Linux + rebuild enabled + variable unset: set `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
+    /// Linux + variable unset: set `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
     AppliedDefault,
-    /// Linux + rebuild enabled + variable already present in the environment: left untouched.
+    /// Linux + variable already present in the environment: left untouched.
     PreservedUserValue,
-    /// The build lacks `desktop_rebuild`: left untouched.
-    SkippedRebuildDisabled,
     /// Non-Linux platform: left untouched.
     SkippedNonLinux,
 }
 
 /// Pure decision rule for [`apply_for_startup`].
-pub fn decide(
-    is_linux: bool,
-    rebuild: DesktopRebuild,
-    existing: Option<&OsStr>,
-) -> WebKitGtkEnvOutcome {
+pub fn decide(is_linux: bool, existing: Option<&OsStr>) -> WebKitGtkEnvOutcome {
     if !is_linux {
         return WebKitGtkEnvOutcome::SkippedNonLinux;
-    }
-    if !rebuild.enabled() {
-        return WebKitGtkEnvOutcome::SkippedRebuildDisabled;
     }
     if existing.is_some() {
         return WebKitGtkEnvOutcome::PreservedUserValue;
@@ -46,8 +35,8 @@ pub fn decide(
     WebKitGtkEnvOutcome::AppliedDefault
 }
 
-/// Apply the Linux WebKitGTK DMABUF default in a `desktop_rebuild` build
-/// and the user has not set `WEBKIT_DISABLE_DMABUF_RENDERER`.
+/// Apply the Linux WebKitGTK DMABUF default when the user has not set
+/// `WEBKIT_DISABLE_DMABUF_RENDERER`.
 ///
 /// Logs a redacted tracing event only when the shell sets the variable; user-set
 /// values are never logged or overwritten.
@@ -55,9 +44,9 @@ pub fn decide(
 /// # Safety
 /// Call only during single-threaded process startup, before spawning any threads
 /// (including the Tokio runtime) and before initializing GTK or WebKitGTK.
-pub unsafe fn apply_for_startup(rebuild: DesktopRebuild) -> WebKitGtkEnvOutcome {
+pub unsafe fn apply_for_startup() -> WebKitGtkEnvOutcome {
     let existing = std::env::var_os(DMABUF_RENDERER_ENV);
-    let outcome = decide(cfg!(target_os = "linux"), rebuild, existing.as_deref());
+    let outcome = decide(cfg!(target_os = "linux"), existing.as_deref());
     if outcome == WebKitGtkEnvOutcome::AppliedDefault {
         // SAFETY: the caller guarantees no other threads are running yet.
         unsafe {
@@ -79,11 +68,7 @@ mod tests {
     use std::ffi::OsString;
     use std::path::Path;
 
-    fn rebuild_compiled() -> bool {
-        DesktopRebuild::from_value(Some("1")).enabled()
-    }
-
-    fn run_child(case: &str, rebuild_env: Option<&str>, dmabuf_env: Option<&OsStr>) {
+    fn run_child(case: &str, dmabuf_env: Option<&OsStr>) {
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command.args([
             "--ignored",
@@ -92,12 +77,8 @@ mod tests {
             "--nocapture",
             "--test-threads=1",
         ]);
-        command.env_remove("PP_DESKTOP_REBUILD");
         command.env_remove(DMABUF_RENDERER_ENV);
         command.env("PP_WEBKITGTK_ENV_CASE", case);
-        if let Some(value) = rebuild_env {
-            command.env("PP_DESKTOP_REBUILD", value);
-        }
         if let Some(value) = dmabuf_env {
             command.env(DMABUF_RENDERER_ENV, value);
         }
@@ -129,45 +110,20 @@ mod tests {
 
     #[test]
     fn webkitgtk_env_decision_table() {
-        let on = DesktopRebuild::from_value(Some("1"));
-        let off = DesktopRebuild::from_value(None);
-
-        assert_eq!(
-            decide(false, on, None),
-            WebKitGtkEnvOutcome::SkippedNonLinux
-        );
-        assert_eq!(
-            decide(true, off, None),
-            WebKitGtkEnvOutcome::SkippedRebuildDisabled
-        );
-
-        let expected_unset = if rebuild_compiled() {
-            WebKitGtkEnvOutcome::AppliedDefault
-        } else {
-            WebKitGtkEnvOutcome::SkippedRebuildDisabled
-        };
-        assert_eq!(decide(true, on, None), expected_unset);
-
-        let expected_present = if rebuild_compiled() {
-            WebKitGtkEnvOutcome::PreservedUserValue
-        } else {
-            WebKitGtkEnvOutcome::SkippedRebuildDisabled
-        };
+        assert_eq!(decide(false, None), WebKitGtkEnvOutcome::SkippedNonLinux);
+        assert_eq!(decide(true, None), WebKitGtkEnvOutcome::AppliedDefault);
         for existing in ["0", "1", "", "custom"] {
             assert_eq!(
-                decide(true, on, Some(OsStr::new(existing))),
-                expected_present,
+                decide(true, Some(OsStr::new(existing))),
+                WebKitGtkEnvOutcome::PreservedUserValue,
                 "existing={existing:?}"
             );
         }
     }
 
-    /// GRE-2204: the retired `PP_DESKTOP_REBUILD` value changes nothing.
     #[test]
     fn webkitgtk_env_sets_default_when_unset_and_logs_redacted() {
-        for flag in [None, Some(""), Some("0"), Some("1"), Some("true")] {
-            run_child("unset", flag, None);
-        }
+        run_child("unset", None);
     }
 
     #[test]
@@ -178,7 +134,7 @@ mod tests {
             ("user-empty", ""),
             ("user-canary", "Bearer canary_secret_gtk01_value"),
         ] {
-            run_child(case, Some("1"), Some(OsStr::new(value)));
+            run_child(case, Some(OsStr::new(value)));
         }
     }
 
@@ -189,15 +145,14 @@ mod tests {
         let core_log = pp_core::CoreLog::buffered();
         assert!(core_log.install());
 
-        let rebuild = DesktopRebuild::from_build();
         // SAFETY: this child test runs with --test-threads=1 before spawning threads.
-        let outcome = unsafe { apply_for_startup(rebuild) };
+        let outcome = unsafe { apply_for_startup() };
 
         let data = private_temp_dir();
         core_log.attach(data.path()).unwrap();
         let log_text = read_core_log(data.path());
         let env_after = std::env::var_os(DMABUF_RENDERER_ENV);
-        let active = cfg!(target_os = "linux") && rebuild_compiled();
+        let active = cfg!(target_os = "linux");
 
         match case.as_str() {
             "unset" if active => {
@@ -218,12 +173,7 @@ mod tests {
                 assert_eq!(applied["level"], 30);
             }
             "unset" => {
-                let expected = if cfg!(target_os = "linux") {
-                    WebKitGtkEnvOutcome::SkippedRebuildDisabled
-                } else {
-                    WebKitGtkEnvOutcome::SkippedNonLinux
-                };
-                assert_eq!(outcome, expected);
+                assert_eq!(outcome, WebKitGtkEnvOutcome::SkippedNonLinux);
                 assert_eq!(env_after, None);
                 assert!(!log_text.contains("webkitgtk_env_applied"));
             }
@@ -235,12 +185,10 @@ mod tests {
                     "user-canary" => "Bearer canary_secret_gtk01_value",
                     _ => unreachable!(),
                 };
-                let expected_outcome = if !cfg!(target_os = "linux") {
-                    WebKitGtkEnvOutcome::SkippedNonLinux
-                } else if rebuild_compiled() {
+                let expected_outcome = if cfg!(target_os = "linux") {
                     WebKitGtkEnvOutcome::PreservedUserValue
                 } else {
-                    WebKitGtkEnvOutcome::SkippedRebuildDisabled
+                    WebKitGtkEnvOutcome::SkippedNonLinux
                 };
                 assert_eq!(outcome, expected_outcome);
                 assert_eq!(env_after, Some(OsString::from(expected_value)));

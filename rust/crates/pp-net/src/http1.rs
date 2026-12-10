@@ -94,8 +94,12 @@ struct Returning<T> {
 }
 
 impl<T: Unpin> Returning<T> {
-    fn io(&mut self) -> Pin<&mut T> {
-        Pin::new(self.io.as_mut().expect("transport is present until drop"))
+    /// The transport leaves only in `drop`, so no poll should find it gone.
+    /// One that does gets an I/O error, not a panic.
+    fn io(&mut self) -> io::Result<Pin<&mut T>> {
+        self.io.as_mut().map(Pin::new).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotConnected, "transport already returned")
+        })
     }
 }
 
@@ -113,7 +117,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for Returning<T> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        self.io().poll_read(cx, buf)
+        self.io()?.poll_read(cx, buf)
     }
 }
 
@@ -123,7 +127,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Returning<T> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        self.io().poll_write(cx, buf)
+        self.io()?.poll_write(cx, buf)
     }
 
     fn poll_write_vectored(
@@ -131,7 +135,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Returning<T> {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        self.io().poll_write_vectored(cx, bufs)
+        self.io()?.poll_write_vectored(cx, bufs)
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -139,10 +143,38 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Returning<T> {
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.io().poll_flush(cx)
+        self.io()?.poll_flush(cx)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.io().poll_shutdown(cx)
+        self.io()?.poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::Waker;
+
+    #[test]
+    fn a_poll_after_the_transport_left_is_an_io_error() {
+        let mut gone = Returning::<std::io::Cursor<Vec<u8>>> {
+            io: None,
+            back: None,
+        };
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut bytes = [0; 1];
+        let mut buf = ReadBuf::new(&mut bytes);
+        let read = Pin::new(&mut gone).poll_read(&mut cx, &mut buf);
+        assert!(
+            matches!(read, Poll::Ready(Err(ref error)) if error.kind() == io::ErrorKind::NotConnected),
+            "{read:?}"
+        );
+        let write = Pin::new(&mut gone).poll_write(&mut cx, b"x");
+        assert!(
+            matches!(write, Poll::Ready(Err(ref error)) if error.kind() == io::ErrorKind::NotConnected),
+            "{write:?}"
+        );
+        assert!(!gone.is_write_vectored());
     }
 }

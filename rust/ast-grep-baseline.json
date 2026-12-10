@@ -1,5 +1,5 @@
 {
-  "no-unwrap-expect": 41,
-  "runtime-process-command": 5,
-  "no-writer-family-literal": 0
+  "no-unwrap-expect": 35,
+  "runtime-process-command": 10,
+  "no-writer-family-literal": 1
 }

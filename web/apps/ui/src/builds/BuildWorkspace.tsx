@@ -11,6 +11,7 @@ import { queryScreenState } from "../screen/queryState";
 import { NotFound } from "../screen/screens";
 import { LoadedAt, ModuleOff, ScreenTemplate } from "../screen/ScreenTemplate";
 import { FilamentSection } from "./FilamentSection";
+import { InlineBuildRename } from "./InlineBuildRename";
 import { dateText, freshnessText, progressText } from "./format";
 
 /**
@@ -201,7 +202,7 @@ function OverviewBody({ build, layers }: BuildData) {
   );
 }
 
-/** The Overview tab: what the Build is and how far along, read only. */
+/** The Overview tab: what the Build is and how far along. Only the name is editable here. */
 export function BuildOverview() {
   const { id } = useOutletContext<WorkspaceContext>();
   const connection = useConnection();
@@ -213,7 +214,12 @@ export function BuildOverview() {
   return (
     <ScreenTemplate
       title={name}
-      subnav={<BuildTabs id={id} />}
+      subnav={
+        <>
+          {query.data && <InlineBuildRename key={id} build={query.data.build} />}
+          <BuildTabs id={id} />
+        </>
+      }
       state={queryScreenState(query, connection)}
       renderData={(data) => <OverviewBody {...data} />}
       empty={{ message: "" }}

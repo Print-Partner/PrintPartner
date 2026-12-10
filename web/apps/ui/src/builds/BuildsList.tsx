@@ -7,6 +7,7 @@ import { useModule } from "../core/modules";
 import { tasksByBuild, tasksQuery, type Task, type UnavailableBuild } from "../core/workflow";
 import { BuildSourceThumb, useVisibleBuildIds } from "./buildThumb";
 import { CreateBuild } from "./CreateBuildDialog";
+import { InlineBuildRename } from "./InlineBuildRename";
 import { FIRST_BUILD_STEPS } from "./planCopy";
 
 type FeedEntries = ReadonlyMap<number, Task | UnavailableBuild>;
@@ -213,12 +214,12 @@ function BuildsTable({
             <th scope="row">
               <span className="pp-build-mark">
                 <BuildSourceThumb buildId={build.id} active={visible.has(build.id)} />
-                <span>
+                <InlineBuildRename build={build}>
                   <Link to={`/builds/${build.id}`} className="pp-link" data-row={row}>
                     {build.name}
                   </Link>
                   {build.archived_at && <span className="pp-tag">Archived</span>}
-                </span>
+                </InlineBuildRename>
               </span>
             </th>
             {showOrder && (

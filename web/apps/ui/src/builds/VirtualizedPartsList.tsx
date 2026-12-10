@@ -11,7 +11,7 @@ import {
 import "./job-parts.css";
 
 /** Lists at or below this many rows render whole: nothing to gain, and find-in-page keeps working. */
-export const VIRTUALIZE_ABOVE = 120;
+const VIRTUALIZE_ABOVE = 120;
 /** Rows rendered before the page's geometry is measured (first paint, jsdom, SSR). */
 export const INITIAL_ROWS = 40;
 const OVERSCAN = 12;

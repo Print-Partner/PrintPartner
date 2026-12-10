@@ -23,25 +23,25 @@ type Job = CheckoffResultList["results"][number];
 type Need = Extract<FilamentShortfalls, { kind: "ready" }>["filaments"][number];
 
 /** The same read Today makes, so both screens share one cache entry. */
-export const checkoffQuery = {
+const checkoffQuery = {
   queryKey: ["core", "checkoff"],
   queryFn: ({ signal }: { signal: AbortSignal }) =>
     readCore("listPrinterCheckoff", {}, signal, undefined, { rejectRedirect: true }),
   refetchInterval: 30_000,
 } as const;
 
-export const failed = (job: Job) => job.state === "host_failed" || job.host_outcome === "failed";
+const failed = (job: Job) => job.state === "host_failed" || job.host_outcome === "failed";
 /** Jobs the panel shows: running ones and ones the printer reported failed. */
-export const shownJob = (job: Job) => job.state === "watching" || failed(job);
+const shownJob = (job: Job) => job.state === "watching" || failed(job);
 
-export interface PlatePart {
+interface PlatePart {
   partId: number;
   filename: string;
   units: number;
 }
 
 /** The plate's Parts, one line per Part, in the order the plate lists them. */
-export function platePartsOf(job: Job): PlatePart[] {
+function platePartsOf(job: Job): PlatePart[] {
   const byId = new Map<number, PlatePart>();
   for (const unit of job.units) {
     const row = byId.get(unit.part_id);

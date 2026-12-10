@@ -40,7 +40,7 @@ export type SpoolmanStock =
   | { kind: "unknown"; reason: string }
   | { kind: "stock"; grams: number; spoolCount: number };
 
-export type LoadedUnknownReason = "no_printer" | "no_slots" | "slot_unreported";
+type LoadedUnknownReason = "no_printer" | "no_slots" | "slot_unreported";
 
 export type FilamentWarning =
   | {

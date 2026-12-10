@@ -205,7 +205,6 @@ fn review(root: &Path, session: &str) -> Refusal {
         .arg(root)
         .arg("1")
         .env("PP_READ_SESSION", session)
-        .env("PP_DESKTOP_REBUILD", "1")
         .env("PP_REVIEW_OBSERVATIONS", &observations)
         .output()
         .unwrap();

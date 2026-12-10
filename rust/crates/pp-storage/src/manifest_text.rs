@@ -1,7 +1,4 @@
 //! UTF-16 manifest text carriers and their JSON and SQLite encodings.
-//!
-//! Available only with `desktop_rebuild`. Runtime consumers must also check
-//! `PP_DESKTOP_REBUILD` before exposing desktop rebuild behavior.
 
 use anyhow::{Result, bail, ensure};
 use rusqlite::types::{Value, ValueRef};

@@ -21,7 +21,7 @@ macOS ships first. Windows and Linux ship before 1.0. CI will build and test the
 
 An own install is the desktop app with its own data directory on that computer. It is not a [Connected app](#connected-app): it has no `connected-app.json`, so it remembers no other install's address, and it does not need a Docker install to be running. GRE-1678 covers macOS and Linux; GRE-1680 covers Windows.
 
-- **Runtime.** The app starts the Rust core in the same process (`CoreRuntime::start_for_launcher`). `pp-desktop` builds with `desktop_rebuild` by default and reads no runtime switch (GRE-2204), so a double-clicked app starts. A `--no-default-features` build shows "Print Partner could not start". No Node process runs, and the bundle ships no Node.
+- **Runtime.** The app starts the Rust core in the same process (`CoreRuntime::start_for_launcher`). `pp-desktop` reads no runtime switch, so a double-clicked app starts. No Node process runs, and the bundle ships no Node.
 - **Screens.** `rust/scripts/stage-desktop.py` ships the replacement UI from `web/apps/ui/dist` (`npm --prefix web run build --workspace @print-partner/ui`), and the core serves it. The stage refuses to build without it, and a release without it refuses to start.
 - **Data.** `~/.print-partner` (`%USERPROFILE%\.print-partner` on Windows) holds the database, files, logs and the `.pp-rust-owned.json` marker. A new or empty directory starts a new library. The app refuses a Node-era directory that has no marker ([Storage](storage.md#ownership-marker-decision)).
 - **First run.** A new library shows "Set up Print Partner". Enter an email and a password, choose Create account, and Today opens. After Quit and a second launch the same library opens at Today, or at sign-in if the session ended.
@@ -59,13 +59,13 @@ The stage holds only static files and `release.json`, with no Node runtime or `n
 
 CI builds the Windows binary (`desktop (windows)`). `rust (windows tests)` runs the own install's launcher start and the Share on network tests on Windows (GRE-1680 rows). It then stages the desktop, builds `pp-desktop` against that stage, and runs `rust/scripts/own-install-launch.py`. That script launches the own install twice on a new data directory with `--test-exit-seconds`. Each launch must hide the window to the tray, show it again, and exit 0 with a clean shutdown proof. The second launch must find the first launch's ownership marker, and no `share-on-network.json` may be written. Creating the owner account and reaching Today need a person, since there is no Windows packaged smoke yet, so that step is still a manual check on a real Windows computer.
 
-A double-click launch starts the Rust runtime: GRE-2204 retired the `PP_DESKTOP_REBUILD` switch. Signing and installers are out of scope for GRE-1678 and GRE-1680. If an unsigned Windows build will not launch, that is a signing decision (GRE-1108), not a workaround to choose here.
+A double-click launch starts the Rust runtime. Signing and installers are out of scope for GRE-1678 and GRE-1680. If an unsigned Windows build will not launch, that is a signing decision (GRE-1108), not a workaround to choose here.
 
 The packaged smoke's `own-install` scenario checks this on Linux and macOS: no data directory, the owner account, Today, quit, reopen, Today again with the same marker and owner account, and no `connected-app.json` after either launch ([Packaged-app smoke](development/packaged-smoke.md#scenarios)).
 
 ## Linux WebKitGTK
 
-On Linux, WebKitGTK's DMABUF renderer fails or blanks on several GPU driver and compositor combinations. In a `desktop_rebuild` build, `pp-desktop` sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` during single-threaded startup before Tokio or GTK/WebKitGTK starts, only when the user has not already set `WEBKIT_DISABLE_DMABUF_RENDERER` (GRE-1112). Any user-supplied value, including `0` or an empty string, is kept untouched and never logged. When the shell applies the default, it writes a redacted `webkitgtk_env_applied` event to `core.log`. Builds without `desktop_rebuild` and runs without `PP_DESKTOP_REBUILD=1` or `true` do not touch the variable.
+On Linux, WebKitGTK's DMABUF renderer fails or blanks on several GPU driver and compositor combinations. `pp-desktop` sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` during single-threaded startup before Tokio or GTK/WebKitGTK starts, only when the user has not already set `WEBKIT_DISABLE_DMABUF_RENDERER` (GRE-1112). Any user-supplied value, including `0` or an empty string, is kept untouched and never logged. When the shell applies the default, it writes a redacted `webkitgtk_env_applied` event to `core.log`.
 
 The replacement UI renders managed Plate previews as inline SVG with a text equivalent rather than WebGL, and keeps Three.js out of its initial import graph; see [Managed Plates and local slicer handoff](product/ui-ux-target/production.md#managed-plates-and-local-slicer-handoff-gre-1990).
 
@@ -73,12 +73,12 @@ CI runs Linux WebKitGTK checks under `xvfb-run` with software rendering (`libgl1
 
 ## Linux package
 
-`rust/scripts/desktop-deb.sh` builds the Linux `.deb` from a completed stage, the way `desktop-bundle.sh` builds the macOS app. Both take `PP_TAURI` for the Tauri CLI command and pass extra arguments such as `--features desktop_rebuild` to `tauri build`:
+`rust/scripts/desktop-deb.sh` builds the Linux `.deb` from a completed stage, the way `desktop-bundle.sh` builds the macOS app. Both take `PP_TAURI` for the Tauri CLI command and pass extra arguments to `tauri build`:
 
 ```sh
 npm --prefix web run build --workspace @print-partner/ui   # optional: the stage then ships the replacement UI
 python3 rust/scripts/stage-desktop.py --web web --output /tmp/pp-stage --commit "$(git rev-parse HEAD)"
-PP_DESKTOP_STAGE=/tmp/pp-stage rust/scripts/desktop-deb.sh   # add --features desktop_rebuild for the rebuild build
+PP_DESKTOP_STAGE=/tmp/pp-stage rust/scripts/desktop-deb.sh
 ```
 
 `PP_TAURI` names the Tauri CLI command and defaults to `cargo tauri`; use tauri-cli 2.12.1. The package lands in `${CARGO_TARGET_DIR:-rust/target}/release/bundle/deb`; the helper refuses `--target`, `--debug` and `--profile`, which would move it. The helper runs `tauri build --bundles deb`, then `assemble-linux-deb.py`. The stage has no symlinks, which Tauri's deb bundler would skip, so the package needs no repair. The checker unpacks the `.deb` and refuses it unless its `desktop-runtime` tree equals the stage (the top-level entries come from the stage's `bundle-config.json` mapping; files are compared by SHA-256 and mode, directories by mode; stage modes are first normalized the way Tauri's bundler writes them: directories 0755, files 0755 when owner-executable, else 0644). It also refuses a stage that holds a link. It does not change the `.deb`. The package installs `usr/bin/pp-desktop` and the runtime under `usr/lib/Print Partner/desktop-runtime`. Its tests run with `python3 rust/scripts/assemble-linux-deb.py --self-test`.

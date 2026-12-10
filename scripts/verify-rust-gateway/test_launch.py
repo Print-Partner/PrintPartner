@@ -273,7 +273,7 @@ class StartupStopTest(unittest.TestCase):
         child = subprocess.Popen([sys.executable, "-c", "pass"], stdout=subprocess.PIPE, text=True)
         child.wait()
 
-        def start_leaving_owner_marker(_binary, _root, _node, _commit, fixture, _errors, *_args, **_kwargs):
+        def start_leaving_owner_marker(_binary, _root, _commit, fixture, _errors, *_args, **_kwargs):
             runtime = fixture / "runtime"
             runtime.mkdir()
             (fixture / "data").mkdir()
@@ -1122,9 +1122,9 @@ sys.path.insert(0, {str(HELPER.parent)!r})
 import verify
 verify.build = lambda *_: Path({str(binary)!r})
 original = verify.start_server
-def start(binary, root, node, commit, fixture, *args, **kwargs):
+def start(binary, root, commit, fixture, *args, **kwargs):
     Path({str(data_path)!r}).write_text(str(fixture / 'data'))
-    return original(binary, root, node, commit, fixture, *args, **kwargs)
+    return original(binary, root, commit, fixture, *args, **kwargs)
 verify.start_server = start
 verify.main()
 """

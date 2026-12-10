@@ -15,8 +15,6 @@
 //!
 //! The client also serves the Build's Production setup (GRE-421), which
 //! Plates are packed by and whose route change reads the Accepted Plan.
-//!
-//! Compiled with `desktop_rebuild`; service callers must check `PP_DESKTOP_REBUILD`.
 
 mod arrange;
 mod artifacts;

@@ -1,6 +1,4 @@
 //! Saves Plan choices atomically and preserves receipts if capture fails after commit.
-//!
-//! Compiled with `desktop_rebuild`; service callers must check `PP_DESKTOP_REBUILD`.
 use super::*;
 use crate::plan_publication::{
     self as publication, AuthenticatedPublicationContext, PublicationRequests,

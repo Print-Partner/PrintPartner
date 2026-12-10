@@ -3,8 +3,6 @@
 //! Required-unit reconciliation whose row is the durable receipt, in one
 //! immediate transaction. Autosave never publishes and never closes a draft:
 //! Accept (`POST .../drafts/:draftId/apply`) is the only publisher.
-//!
-//! Compiled with `desktop_rebuild`; service callers must check `PP_DESKTOP_REBUILD`.
 use super::save::{
     Checked, Refusal, accepted_base, canonical_inputs, changes, choices, copy_credential,
     observed_draft, prepare_new, tenant_actor,

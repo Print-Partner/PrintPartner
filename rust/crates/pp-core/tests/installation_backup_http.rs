@@ -13,7 +13,7 @@ use support_installation::Server;
 
 const SOURCE: &[u8] = b"solid a\nendsolid a\n";
 
-/// A disposable data directory with one Source file, served with `flag`.
+/// A disposable data directory with one Source file, served by a test gateway.
 async fn start() -> Server {
     let root = pp_testkit::private_temp_dir(None).unwrap();
     let data = root.path().join("data");

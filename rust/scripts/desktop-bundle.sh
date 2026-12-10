@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the unsigned macOS app from a completed stage. PP_TAURI names the Tauri
-# CLI command (default: cargo tauri); extra arguments go to tauri build, for
-# example --features desktop_rebuild. Options that move the bundle are refused.
+# CLI command (default: cargo tauri); extra arguments go to tauri build.
+# Options that move the bundle are refused.
 set -euo pipefail
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 stage="${PP_DESKTOP_STAGE:?Set PP_DESKTOP_STAGE to a completed target-native stage}"

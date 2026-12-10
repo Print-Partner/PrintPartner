@@ -23,10 +23,8 @@ import re
 import subprocess
 
 TICKET_NAME = re.compile(r"(^|/)(ticket_t?_?\d|gre[-_]?\d|slice\d)", re.I)
-CFG_ATTR = re.compile(r"#\[cfg\([^\]]*desktop_rebuild[^\]]*\)\]")
 PUB_FN = re.compile(r"^\s*pub (async )?fn ", re.M)
 PUB_TYPE = re.compile(r"^\s*pub (struct|enum|trait) ", re.M)
-GATE = '#[cfg(feature = "desktop_rebuild")]'
 AVOID_WORDS = ("tenant", "profile")
 RUST_OWNED_SURFACES = (
     "rust/crates/pp-domain/src", "rust/crates/pp-api-types/src",
@@ -161,8 +159,7 @@ def envelope_variants(lib):
     env = re.search(r"\nenum Envelope \{\n(.*?)\n\}\n", lib, re.S)
     if not env:
         return []
-    return re.findall(r"^    (?:#\[cfg\(feature = \"desktop_rebuild\"\)\]\n    )?([A-Z][A-Za-z]+)(?: \{|\()",
-                      env.group(1), re.M)
+    return re.findall(r"^    ([A-Z][A-Za-z]+)(?: \{|\()", env.group(1), re.M)
 
 
 def writer_loop_span(lib):
@@ -173,21 +170,6 @@ def writer_loop_span(lib):
         return None
     end = next((i for i in range(start, len(src)) if src[i].strip() == "drop(connection);"), None)
     return None if end is None else end - start + 1
-
-
-def gated_arm_lines(lib):
-    """First and last line numbers of the gate attributes inside `match envelope`."""
-    first = last = None
-    in_match = False
-    for number, line in enumerate(lib.splitlines(), start=1):
-        if line.startswith("                match envelope {"):
-            in_match = True
-        elif in_match and line == "                }":
-            break
-        elif in_match and line.startswith(" " * 20 + GATE):
-            first = first or number
-            last = number
-    return first, last
 
 
 ARM_CLOSE = re.compile(r" {20}\},?\s*$")
@@ -204,24 +186,21 @@ def body_lines(header, rest):
 
 
 def envelope_arms(body):
-    """(variant, body lines, gated) for each arm of the writer's `match envelope` block."""
-    arms, current, pending_gate = [], None, False
+    """(variant, body lines) for each arm of the writer's `match envelope` block."""
+    arms, current = [], None
 
     def close():
         if current:
-            name, gated, header, rest = current
-            arms.append((name, body_lines(header, rest), gated))
+            name, header, rest = current
+            arms.append((name, body_lines(header, rest)))
 
     for line in body.splitlines():
-        if line.startswith(" " * 20 + GATE):
-            pending_gate = True
-            continue
         arm = re.match(r" {20}Envelope::([A-Za-z]+)", line)
         if arm:
             close()
-            current, pending_gate = (arm.group(1), pending_gate, line, []), False
+            current = (arm.group(1), line, [])
         elif current:
-            current[3].append(line)
+            current[2].append(line)
     close()
     return arms
 
@@ -256,12 +235,9 @@ def writer_rows(repo, src):
     commits = len(repo.log(30, "--oneline", "--", LIB).splitlines())
     row("pp-storage/src/lib.rs commits in the 30 days to the revision date", commits,
         f"git log {repo.rev} --since=<rev date - 30d> --until=<rev date> --oneline -- {LIB} | wc -l")
-    env = re.search(r"\nenum Envelope \{\n(.*?)\n\}\n", lib, re.S)
-    env = env.group(1) if env else ""
     # Brace variants, and tuple variants such as `Publication(plan_publication::Dispatch),`.
     variants = envelope_variants(lib)
-    gated = len(re.findall(r'#\[cfg\(feature = "desktop_rebuild"\)\]\n    [A-Z][A-Za-z]+(?: \{|\()', env))
-    row("`Envelope` variants (gated)", f"{len(variants)} ({gated})", "parse `enum Envelope` in lib.rs")
+    row("`Envelope` variants", len(variants), "parse `enum Envelope` in lib.rs")
     since = repo.window(7)[0]
     before = repo.git("rev-list", "-1", since.replace("--since", "--before"), repo.sha).strip()
     earlier = envelope_variants(repo.git("show", f"{before}:{LIB}")) if before else []
@@ -272,19 +248,16 @@ def writer_rows(repo, src):
     span = writer_loop_span(lib)
     row("Writer thread closure lines (`thread::spawn` to `drop(connection)`)", span or "not found",
         "lines between those two anchors in lib.rs")
-    first, last = gated_arm_lines(lib)
-    row("Gated arms of `match envelope`, line range", f"{first} to {last}" if first else "not found",
-        "first and last `#[cfg(feature = \"desktop_rebuild\")]` inside the match")
     block = re.search(r"\n {16}match envelope \{\n(.*?)\n {16}\}\n", lib, re.S)
     if not block:
-        row("Writer `match envelope` block lines / gated arms longer than one line", "not found",
+        row("Writer `match envelope` block lines / arms longer than one line", "not found",
             "parse the `match envelope` block in lib.rs")
     else:
         arms = envelope_arms(block.group(1))
-        over = sorted(((n, c) for n, c, g in arms if g and c > 1), key=lambda a: -a[1])
+        over = sorted(((n, c) for n, c in arms if c > 1), key=lambda a: -a[1])
         longest = ", ".join(f"{n} {c}" for n, c in over[:4])
-        row("Writer `match envelope` block lines / gated arms whose body is longer than one line",
-            f"{block.group(1).count(chr(10)) + 1} / {len(over)} of {sum(1 for a in arms if a[2])} ({longest})",
+        row("Writer `match envelope` block lines / arms whose body is longer than one line",
+            f"{block.group(1).count(chr(10)) + 1} / {len(over)} of {len(arms)} ({longest})",
             "parse the match envelope block in lib.rs; body lines exclude a braced arm's { and } lines")
     env_files = [p for p in src if p != LIB and "Envelope::" in repo.text(p)]
     row("pp-storage src files outside lib.rs that name `Envelope::`", len(env_files),
@@ -293,24 +266,6 @@ def writer_rows(repo, src):
         lib_lines_per_family_commit(repo),
         f"git log {repo.rev} --since=<rev date - 30d> --until=<rev date> --numstat -- "
         "rust/crates/pp-storage/src, grouped by commit")
-
-
-def gate_rows(repo, by_crate):
-    cfg_src = Counter()
-    cfg_all = 0
-    for name, paths in by_crate.items():
-        for path in paths:
-            count = len(CFG_ATTR.findall(repo.text(path)))
-            cfg_all += count
-            if "/src/" in path:
-                cfg_src[name] += count
-    row("`#[cfg(..desktop_rebuild..)]` attributes in src (top 5)",
-        ", ".join(f"{c} {n}" for c, n in cfg_src.most_common(5)),
-        "regex '#\\[cfg\\([^]]*desktop_rebuild[^]]*\\)\\]' over <crate>/src")
-    row("same, all src / including tests", f"{sum(cfg_src.values()):,} / {cfg_all:,}",
-        "same over rust/crates/*/src and rust/crates")
-    jobs = "rust/crates/pp-storage/src/jobs.rs"
-    row("same, in pp-storage/src/jobs.rs", len(CFG_ATTR.findall(repo.text(jobs))), f"same over {jobs}")
 
 
 def naming_rows(repo, rust):
@@ -557,7 +512,6 @@ def revision_rows(repo):
         by_crate[crate(path)].append(path)
     src = storage_rows(repo, rust, by_crate)
     writer_rows(repo, src)
-    gate_rows(repo, by_crate)
     naming_rows(repo, rust)
     docs_rows(repo)
     size_rows(repo, rust)

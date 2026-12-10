@@ -360,9 +360,8 @@ def build(root, node, commit):
     return binary
 
 
-def start_server(binary, root, node, commit, fixture, errors, credentials=None, isolated=False):
-    args = [str(binary), "--data", str(fixture / "data"), "--web", str(root / "web"),
-            "--node", node, "--commit", commit]
+def start_server(binary, root, commit, fixture, errors, credentials=None, isolated=False):
+    args = [str(binary), "--data", str(fixture / "data"), "--web", str(root / "web"), "--commit", commit]
     if credentials is not None:
         args += ["--test-credential-file", str(credentials)]
     # A new session keeps terminal Ctrl-C from reaching pp-server before its signal handlers exist.
@@ -438,7 +437,7 @@ def verify(root):
             # Signals stay held until cleanup ends, so a stop can never skip it. A stop during
             # the proof stops pp-server at once and is raised after cleanup.
             held["active"] = True
-            process = start_server(binary, root, node, commit, fixture, errors, credentials)
+            process = start_server(binary, root, commit, fixture, errors, credentials)
             runtime_dir = None
             held["on_stop"] = lambda: signal_server(process)
             try:
@@ -656,7 +655,7 @@ def serve(binary, root, node, commit, credentials, seed=None):
             # pp-server writes its bootstrap into the private fixture; launch publishes it below.
             internal = fixture / "bootstrap.json"
             held["active"] = True
-            process = start_server(binary, root, node, commit, fixture, errors, internal, isolated=True)
+            process = start_server(binary, root, commit, fixture, errors, internal, isolated=True)
             try:
                 origin = read_origin(process, errors)
                 runtime_dir = Path(json.loads(internal.read_text())["runtime_dir"])
@@ -741,8 +740,6 @@ def main():
         parser.error(f"--binary is not an executable file: {args.binary}")
     if args.seed is not None and args.mode != "launch":
         parser.error("--seed applies only to launch")
-    # build() compiles pp-server with its default features, which include
-    # desktop_rebuild (GRE-1646). A --binary from --no-default-features lacks it.
     if args.seed is not None:
         check_seed(args.seed)
     root = args.repo.resolve() if args.repo is not None else default_repo_root()

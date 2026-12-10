@@ -8,9 +8,9 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 - Owns request admission for its routes: loopback Host/Origin checks (or a `NetworkAdmission` extension from the explicit headless listener), credential extraction (session cookie or API key), body limits, rate limits, and bounded concurrency.
 - Owns the auth HTTP surface: login, registration, sessions, API keys, password reset mail, and GitHub/Discord OAuth.
-- Under `desktop_rebuild`, adapts Builds, drafts, Sources (catalog), Accepted Plan Checkoff, admin/legal reads, jobs, and MCP onto storage clients, matching the Node responses. It also serves Build history, a Rust-only route with no Node counterpart ([Build history](../../../docs/build-history.md)).
+- Adapts Builds, drafts, Sources (catalog), Accepted Plan Checkoff, admin/legal reads, jobs, and MCP onto storage clients, matching the Node responses. It also serves Build history, a Rust-only route with no Node counterpart ([Build history](../../../docs/build-history.md)).
 - Owns the route list and DTO schemas that `web/packages/rust-client` is generated from.
-- Depends on `pp-storage`; `pp-services` only with `desktop_rebuild`.
+- Depends on `pp-storage` and `pp-services`.
 
 ## Not responsible for
 
@@ -24,7 +24,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 | Module | Entry points |
 | --- | --- |
-| `auth` | `auth_router(AuthHttpConfig, impl Into<AuthBackend>, ProviderClient, ResetMailer)`. `AuthBackend` is `Pool(AuthClient)` or, with `desktop_rebuild`, `Rebuild(RebuildAuthClient)`. `ProviderClient::disabled` or `ProviderClient::with_client(...)`; `ResetMailer::disabled` or `ResetMailer::with_connector(SmtpConfig, Arc<dyn SmtpConnector>)`; `OAuthCredentials`, `CookieTransport`, `Delivery`. |
+| `auth` | `auth_router(AuthHttpConfig, impl Into<AuthBackend>, ProviderClient, ResetMailer)`. `AuthBackend` is `Pool(AuthClient)` or `Rebuild(RebuildAuthClient)`. `ProviderClient::disabled` or `ProviderClient::with_client(...)`; `ResetMailer::disabled` or `ResetMailer::with_connector(SmtpConfig, Arc<dyn SmtpConnector>)`; `OAuthCredentials`, `CookieTransport`, `Delivery`. |
 | `builds` | `build_router(BuildHttpConfig, BuildGraphClient)`: Plan list/detail/create/delete, layers, kit manifest. |
 | `drafts` | `draft_router(DraftHttpConfig, WorkingDraftClient, RebuildAuthClient)` and `admit_draft_routes`. |
 | `catalog` | `admit_catalog_routes(CatalogHttpConfig, Arc<Mutex<WriterOwner>>)` and `admit_catalog_routes_with_covers(..., CoverFetcher)`: Sources, bulk category updates, covers (`GET /sources/{id}/cover`), import rules, STL naming, and `GET /sources/maintenance` (501 `source_maintenance_unsupported`). Source create reads a typed `CreateSourceRequest`. `catalog::contract` holds `CLIENT_ROUTES` for `createSource`, `readJob` (`JobSnapshot`), `uploadSourceZip` (`SourceUploadAccepted`, no request DTO; the route answers 202), `listGithubBranches` (`GithubBranchList`) and `startSourceSync` (`StartSourceSyncRequest`, `SourceSyncAccepted`); with `codegen`, `client_document` adds their schemas and fixtures to the base contract. |
@@ -47,10 +47,10 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `client_contract` | Base metadata: `CLIENT_ROUTES`, `ClientRoute`, `ClientAuth`. With `codegen`: `document` and `document_bytes` return the base contract, excluding the probe and send queue extensions. |
 | `send_queue` | `send_queue_router(AcceptedHttpConfig, SendQueueClient, ReadClient, SendTargets)`: Add to queue, Send now, Send ready, Reconcile and Remove under `/api/v2/printer-send-queue` ([Send queue storage](../../../docs/send-queue.md#routes-gre-365)), and the Checkoff units preview, which reads the Build's Accepted Plan through the `ReadClient` ([Checkoff units a send links](../../../docs/send-queue.md#checkoff-units-a-send-links-gre-1896)). Typed answers `QueuedSendReceipt`, `SendNowReceipt` and `SendUnitsPreview`, request `ReconcileSendRequest`, and `CLIENT_ROUTES` for five of the routes. With `codegen`: `client_document` adds their metadata, schemas and fixtures to the base contract. |
 | `printer_host::probe` | `printer_probe_router`, `PrinterProbePort`, request/result DTOs and `CLIENT_ROUTE` for authenticated `POST /api/v2/printers/probe`. With `codegen`: `client_document` adds probe metadata, schemas and fixtures to the base contract. |
-| `problem` | With `desktop_rebuild` only (feature off, just an identity `without_envelope`): `Problem`, `FieldError`, `ProblemType` (stable types, `title`, `classify`) and their bounds, plus the one builder for error responses: `response`, `coded`, `typed`, `overloaded`, `build`, the `layer` backstop each router mounts, `parse_body` for field errors, and `without_envelope` for Node comparisons. See [Problem responses](../../../docs/problem-responses.md). |
+| `problem` | `Problem`, `FieldError`, `ProblemType` (stable types, `title`, `classify`) and their bounds, plus the one builder for error responses: `response`, `coded`, `typed`, `overloaded`, `build`, the `layer` backstop each router mounts, `parse_body` for field errors, and `without_envelope` for Node comparisons. See [Problem responses](../../../docs/problem-responses.md). |
 | `fixtures` | Node/Rust parity runner: `Sandbox`, `Served`, `Exchange`, `Ledger`, `Labels` (`StateGraph` lives in `pp-testkit`). |
 
-Every module except `auth` needs `desktop_rebuild`. Each `*HttpConfig::new(origin, api_key_tenant)` takes a loopback origin and always mounts its router (GRE-2217, GRE-2218); `CatalogHttpConfig::new` also takes an `AuthPolicy`. The private `loopback` module holds the shared Host/Origin and credential checks.
+Each `*HttpConfig::new(origin, api_key_tenant)` takes a loopback origin and always mounts its router (GRE-2217, GRE-2218); `CatalogHttpConfig::new` also takes an `AuthPolicy`. The private `loopback` module holds the shared Host/Origin and credential checks.
 
 Binaries:
 
@@ -63,20 +63,17 @@ Binaries:
 - Tokio: handlers are async; reset mail is sent on spawned tasks; `tokio::sync::Semaphore` bounds admission.
 - Files: `fixtures::Sandbox` creates and removes a `0700` directory (`pp_testkit::StateGraph` hashes files and opens SQLite read-only in `pp-testkit`). `auth-http-fixture` opens a `WriterOwner` in its directory; `export-rust-client` writes `PATH`.
 
-Cargo features:
-
-- `desktop_rebuild` (default on; `--no-default-features` builds the auth-only crate): compiles every module except `auth`, switches `auth` errors to problem responses, adds `pp-services`, `rmcp`, `http-body`, `ryu-js`, `serde_path_to_error`, and forwards to `pp-storage/desktop_rebuild`.
-- `codegen`: implies `desktop_rebuild`, adds `schemars`, forwards to `pp-storage/codegen`, and enables `export-rust-client`.
+Cargo feature `codegen` adds `schemars`, forwards to `pp-storage/codegen`, and enables `export-rust-client`.
 
 Route DTOs and client routes live once in `export-rust-client`; regenerate `web/packages/rust-client` with its generator instead of hand-editing TypeScript copies. Map every new storage family error through `ToProblem` in `src/problem/` ([New code](../../AGENTS.md#new-code)).
 
 ## Tests
 
-- `tests/auth_*_parity.rs`: replay Node exchanges from `fixtures/parity/auth-*` at the repo root. `auth_authorization_start`, `auth_key_regenerate`, `auth_oauth`, `auth_password_change`, and `auth_session` need `desktop_rebuild`.
+- `tests/auth_*_parity.rs`: replay Node exchanges from `fixtures/parity/auth-*` at the repo root.
 - `tests/auth_http.rs`: auth router behavior.
-- `src/problem/tests.rs` and, with `desktop_rebuild`, `src/problem/tests/canary.rs` (`-E 'test(problem_response)'`): problem envelope, extractor rejections, field-error bounds, and the leak canary.
-- `tests/builds_http.rs`, `catalog_http.rs`, `jobs_http.rs`, `manifest_options_http.rs`: mostly `desktop_rebuild`-gated tests against `fixtures/parity/*-http` and related directories.
-- `tests/node_fixture_replay.rs`, `accepted_plan_checkoff_http.rs`, `admin_http.rs`: gated parity suites.
+- `src/problem/tests.rs` and `src/problem/tests/canary.rs` (`-E 'test(problem_response)'`): problem envelope, extractor rejections, field-error bounds, and the leak canary.
+- `tests/builds_http.rs`, `catalog_http.rs`, `jobs_http.rs`, `manifest_options_http.rs`: tests against `fixtures/parity/*-http` and related directories.
+- `tests/node_fixture_replay.rs`, `accepted_plan_checkoff_http.rs`, `admin_http.rs`: parity suites.
 - Unit tests: `src/auth/tests/` (provider and SMTP, with `tests/fixtures/loopback-*.der`), `src/drafts/http/tests.rs`, `src/mcp/tests.rs`. Lib tests share scratch helpers from `pp-storage/tests/common`.
 - Sandbox permissions: tests opening `WriterOwner` require `umask 0022` and a `0700` `TMPDIR` ([Sandbox test environment](../../AGENTS.md#sandbox-test-environment)).
 - Dev-dependencies: `tokio-rustls`, `rusqlite`, `tempfile`.

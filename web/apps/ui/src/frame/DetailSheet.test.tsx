@@ -33,11 +33,15 @@ function Harness({
 }
 
 function openSheet(props: Parameters<typeof Harness>[0] = {}) {
-  render(<Harness {...props} />);
+  const view = render(<Harness {...props} />);
   const opener = screen.getByRole("button", { name: "Open details" });
   opener.focus();
   fireEvent.click(opener);
-  return { opener, sheet: screen.getByRole("dialog", { name: "Synthetic printer" }) };
+  return {
+    opener,
+    sheet: screen.getByRole("dialog", { name: "Synthetic printer" }),
+    rerender: (next: Parameters<typeof Harness>[0]) => view.rerender(<Harness {...next} />),
+  };
 }
 
 afterEach(() => {
@@ -143,5 +147,75 @@ describe("HoldConfirmButton", () => {
     act(() => vi.advanceTimersByTime(2000));
     fireEvent.click(button, { detail: 0 });
     expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("ignores a second pointer, so releasing the first early cancels the only hold", () => {
+    vi.useFakeTimers();
+    const onConfirm = vi.fn();
+    openSheet({ onConfirm });
+    const button = holdButton();
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+    act(() => vi.advanceTimersByTime(200));
+    fireEvent.pointerDown(button, { button: 0, pointerId: 2 });
+    act(() => vi.advanceTimersByTime(200));
+    // The second finger lifting does not end the first finger's hold.
+    fireEvent.pointerUp(button, { pointerId: 2 });
+    expect(button.getAttribute("data-holding")).toBe("true");
+    fireEvent.pointerUp(button, { pointerId: 1 });
+    fireEvent.click(button, { detail: 1 });
+    act(() => vi.advanceTimersByTime(2000));
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(button.getAttribute("data-holding")).toBeNull();
+  });
+
+  it("cancels a hold when Print Partner goes offline mid-hold", () => {
+    vi.useFakeTimers();
+    const onConfirm = vi.fn();
+    const { rerender } = openSheet({ onConfirm });
+    fireEvent.pointerDown(holdButton(), { button: 0, pointerId: 1 });
+    act(() => vi.advanceTimersByTime(400));
+    rerender({ status: "offline", onConfirm });
+    act(() => vi.advanceTimersByTime(2000));
+    expect(onConfirm).not.toHaveBeenCalled();
+    const button = holdButton();
+    expect(button.getAttribute("data-holding")).toBeNull();
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+
+    // Back online, the keyboard confirms at once: nothing from the dropped hold lingers.
+    rerender({ status: "online", onConfirm });
+    fireEvent.click(holdButton(), { detail: 0 });
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["pointerLeave", fireEvent.pointerLeave],
+    ["pointerCancel", fireEvent.pointerCancel],
+  ] as const)("still confirms from the keyboard after a hold ends by %s", (_, end) => {
+    vi.useFakeTimers();
+    const onConfirm = vi.fn();
+    openSheet({ onConfirm });
+    const button = holdButton();
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+    act(() => vi.advanceTimersByTime(300));
+    end(button, { pointerId: 1 });
+    act(() => vi.advanceTimersByTime(2000));
+    expect(onConfirm).not.toHaveBeenCalled();
+    fireEvent.click(button, { detail: 0 });
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels a hold when the button loses focus", () => {
+    vi.useFakeTimers();
+    const onConfirm = vi.fn();
+    openSheet({ onConfirm });
+    const button = holdButton();
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+    act(() => vi.advanceTimersByTime(300));
+    fireEvent.blur(button);
+    act(() => vi.advanceTimersByTime(2000));
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(button.getAttribute("data-holding")).toBeNull();
+    fireEvent.click(button, { detail: 0 });
+    expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 });

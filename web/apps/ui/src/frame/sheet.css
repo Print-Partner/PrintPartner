@@ -4,8 +4,10 @@
  * theme/tokens.css.
  */
 
+/* Above every in-page popover, such as the Queue filter menus (z-index 10). */
 .pp-sheet-backdrop {
   position: fixed;
+  z-index: 20;
   inset: 0;
   background: color-mix(in srgb, var(--surface-sunken) 70%, transparent);
 }
@@ -13,6 +15,7 @@
 /* Wide windows: a panel on the right, full height, beside the screen it came from. */
 .pp-sheet {
   position: fixed;
+  z-index: 21;
   top: 0;
   right: 0;
   bottom: 0;

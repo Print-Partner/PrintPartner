@@ -1081,3 +1081,49 @@ fn path_hints_converts_valid_absent_and_malformed() {
         );
     }
 }
+
+#[test]
+fn a_queue_row_without_a_queue_state_is_dropped_and_named() {
+    let folder = node_folder();
+    let row = |id: &str, state: serde_json::Value| {
+        serde_json::json!({
+            "id": id,
+            "filename": "a.gcode",
+            "artifact_path": "exports/a.gcode",
+            "printer_id": "p-moon",
+            "state": state,
+            "created_at": "2026-11-05T12:00:00.000Z",
+            "updated_at": "2026-11-05T12:00:00.000Z"
+        })
+    };
+    put(
+        &folder,
+        "printer.send_queue",
+        &serde_json::json!([
+            row("paused", "paused".into()),
+            row("numbered", 3.into()),
+            row("kept", "done".into()),
+        ]),
+    );
+    let report = run(folder.path()).unwrap();
+    let text = report.to_string();
+    for line in [
+        "printer.send_queue index 0: state is not a queue state = 1",
+        "printer.send_queue index 1: state is not a queue state = 1",
+    ] {
+        assert!(text.contains(line), "{line} missing from:\n{text}");
+    }
+    assert!(!text.contains("would refuse"), "{text}");
+    let parent = tempfile::tempdir().unwrap();
+    let destination = parent.path().join("rust");
+    import(folder.path(), &destination).unwrap();
+    let connection = Connection::open(destination.join("print-partner.db")).unwrap();
+    let ids: Vec<String> = connection
+        .prepare("SELECT id FROM printer_send_queue ORDER BY position")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(|row| row.unwrap())
+        .collect();
+    assert_eq!(ids, ["kept"]);
+}

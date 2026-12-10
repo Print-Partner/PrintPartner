@@ -619,13 +619,16 @@ fn one_queue_item(
         ));
         return None;
     };
-    let state = row.get("state").and_then(Value::as_str);
-    if !state.is_some_and(|state| QUEUE_STATES.contains(&state)) {
+    let Some(state) = row
+        .get("state")
+        .and_then(Value::as_str)
+        .filter(|state| QUEUE_STATES.contains(state))
+    else {
         notes.note(&format!(
             "printer.send_queue index {index}: state is not a queue state"
         ));
         return None;
-    }
+    };
     let id = field_text(row, "id");
     let filename = field_text(row, "filename");
     let artifact = field_text(row, "artifact_path");
@@ -648,7 +651,7 @@ fn one_queue_item(
     // The row keeps the stored path. The import rewrites it once the
     // destination folder exists; the report only counts the decision.
     let artifact_path = queue_path(artifact, source, index, notes)?;
-    let (state, error) = queue_error(state.unwrap(), row, notes);
+    let (state, error) = queue_error(state, row, notes);
     Some(QueueItem {
         id: id.to_owned(),
         filename: filename.to_owned(),

@@ -15,7 +15,8 @@ use serde_json::{Map, Value, json};
 use std::path::Path;
 
 const CATEGORIES: &str = "source_categories";
-const FILE: &str = "custom_filaments.json";
+/// The Node custom filament file, read from the source and staged in the copy.
+pub(super) const FILE: &str = "custom_filaments.json";
 const METADATA_KEYS: [&str; 7] = [
     "category",
     "sync_required",
@@ -77,7 +78,7 @@ fn projects(connection: &Connection, notes: &mut Notes) -> Result<(), ImportErro
 fn metadata_text(raw: &str, notes: &mut Notes) -> String {
     let Ok(Value::Object(map)) = serde_json::from_str(raw) else {
         notes.note("projects.metadata_json is not an object");
-        return serde_json::to_string(&json!({"raw": raw})).expect("object");
+        return json!({"raw": raw}).to_string();
     };
     let mut out = Map::new();
     for (key, value) in map {
@@ -91,7 +92,7 @@ fn metadata_text(raw: &str, notes: &mut Notes) -> String {
         };
         out.insert(key, value);
     }
-    serde_json::to_string(&out).expect("object")
+    Value::Object(out).to_string()
 }
 
 fn category_value(value: Value, notes: &mut Notes) -> Value {
@@ -130,7 +131,7 @@ fn paths_text(raw: &str, notes: &mut Notes) -> String {
         }
         rules.push(rule);
     }
-    serde_json::to_string(&rules).expect("list")
+    Value::from(rules).to_string()
 }
 
 fn categories(connection: &Connection, notes: &mut Notes) -> Result<(), ImportError> {
@@ -191,7 +192,7 @@ fn category_text(raw: &str, notes: &mut Notes) -> String {
             out.push(prefix);
         }
     }
-    serde_json::to_string(&out).expect("list")
+    Value::from(out).to_string()
 }
 
 fn events(connection: &Connection, notes: &mut Notes) -> Result<(), ImportError> {
@@ -232,7 +233,7 @@ fn event_text(id: i64, raw: &str, notes: &mut Notes) -> String {
         }
         out.insert(key, value);
     }
-    serde_json::to_string(&out).expect("object")
+    Value::Object(out).to_string()
 }
 
 fn read_store(documents: &Path) -> Result<Option<String>, ImportError> {
@@ -246,41 +247,39 @@ fn read_store(documents: &Path) -> Result<Option<String>, ImportError> {
 
 fn store(text: &str, notes: &mut Notes) -> Option<String> {
     if serde_json::from_str::<Value>(text).is_ok_and(|value| value.is_null()) {
-        notes.fault("custom_filaments.json is null");
+        notes.fault(&format!("{FILE} is null"));
         return None;
     }
     let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) else {
-        notes.note("custom_filaments.json is not a store");
+        notes.note(&format!("{FILE} is not a store"));
         return Some(r#"{"filaments":[]}"#.to_owned());
     };
     let mut kept = Map::new();
     for (key, value) in &map {
         if key != "filaments" {
-            notes.note(&format!("dropped custom_filaments.json {key}"));
+            notes.note(&format!("dropped {FILE} {key}"));
             continue;
         }
         kept.insert(key.clone(), value.clone());
     }
     let Some(entries) = kept.get("filaments").and_then(Value::as_array) else {
         if map.contains_key("filaments") {
-            notes.fault("custom_filaments.json filaments is not a list");
+            notes.fault(&format!("{FILE} filaments is not a list"));
             return None;
         }
-        notes.note("custom_filaments.json is not a store");
+        notes.note(&format!("{FILE} is not a store"));
         return Some(r#"{"filaments":[]}"#.to_owned());
     };
     let mut filaments = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         let Some(fields) = entry.as_object() else {
-            notes.fault(&format!(
-                "custom_filaments.json index {index}: is not an object"
-            ));
+            notes.fault(&format!("{FILE} index {index}: is not an object"));
             return None;
         };
         let entry = one_filament(fields, index, notes)?;
         filaments.push(entry);
     }
-    Some(serde_json::to_string(&json!({"filaments": filaments})).expect("store"))
+    Some(json!({"filaments": filaments}).to_string())
 }
 
 fn one_filament(
@@ -291,19 +290,17 @@ fn one_filament(
     let mut out = Map::new();
     for (key, value) in fields {
         if !FILAMENT_KEYS.contains(&key.as_str()) {
-            notes.note(&format!("kept custom_filaments.json {key}"));
+            notes.note(&format!("kept {FILE} {key}"));
             out.insert(key.clone(), value.clone());
             continue;
         }
         let Some(text) = value.as_str() else {
-            notes.fault(&format!(
-                "custom_filaments.json index {index}: {key} is not text"
-            ));
+            notes.fault(&format!("{FILE} index {index}: {key} is not text"));
             return None;
         };
         let trimmed = js_trim(text);
         if trimmed != text {
-            notes.note("custom_filaments.json trimmed");
+            notes.note(&format!("{FILE} trimmed"));
         }
         out.insert(key.clone(), Value::String(trimmed.to_owned()));
     }

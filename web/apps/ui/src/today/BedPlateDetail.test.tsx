@@ -97,6 +97,18 @@ describe("Beds plates expand in place", () => {
     expect(button.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("toggles once for a held Enter or Space, ignoring key repeats", () => {
+    renderBeds([result("r1", "p1")]);
+    const button = trigger(1);
+    fireEvent.keyDown(button, { key: "Enter" });
+    fireEvent.keyDown(button, { key: "Enter", repeat: true });
+    fireEvent.keyDown(button, { key: "Enter", repeat: true });
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.keyDown(button, { key: " " });
+    fireEvent.keyDown(button, { key: " ", repeat: true });
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("keeps one plate open: expanding plate 2 collapses plate 1", () => {
     renderBeds([result("r1", "p1"), result("r2", "p2")]);
     fireEvent.click(trigger(1));

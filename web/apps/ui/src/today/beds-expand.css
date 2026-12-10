@@ -1,0 +1,115 @@
+/* Beds plates expand in place (GRE-2211). Tokens only, from theme/tokens.css. */
+
+.pp-plate {
+  margin: 8px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--status-pill-radius);
+  background: var(--surface-base);
+  min-width: 0;
+}
+
+.pp-plate-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--touch-target-min);
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--status-pill-radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-md);
+  text-align: left;
+  cursor: pointer;
+}
+
+.pp-plate-trigger:hover {
+  background: var(--surface-overlay);
+}
+
+.pp-plate-trigger:focus-visible {
+  outline: 2px solid var(--interaction-focus-ring);
+  outline-offset: 2px;
+}
+
+.pp-plate-chevron {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--text-muted);
+  border-bottom: 2px solid var(--text-muted);
+  transform: rotate(-45deg);
+  transition: transform var(--motion-duration-base) var(--motion-ease-out);
+}
+
+.pp-plate[data-open] .pp-plate-chevron {
+  transform: rotate(45deg);
+}
+
+.pp-plate-summary {
+  min-width: 0;
+  font-weight: var(--font-weight-medium);
+  font-variant-numeric: var(--font-numeric);
+}
+
+.pp-plate-panel {
+  padding: 4px 12px 12px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  animation: pp-plate-open var(--motion-duration-base) var(--motion-ease-out);
+}
+
+.pp-plate-panel[hidden] {
+  display: none;
+}
+
+.pp-plate-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 8px 16px;
+  margin: 8px 0;
+}
+
+.pp-plate-facts div {
+  min-width: 0;
+}
+
+.pp-plate-facts dt {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.pp-plate-facts dd {
+  margin: 0;
+  font-variant-numeric: var(--font-numeric);
+}
+
+.pp-plate-file {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.pp-plate-parts {
+  margin: 8px 0;
+  padding-left: 1.25rem;
+  font-variant-numeric: var(--font-numeric);
+}
+
+@keyframes pp-plate-open {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-plate-chevron,
+  .pp-plate-panel {
+    transition-duration: 0ms;
+    animation-duration: 0ms;
+  }
+}

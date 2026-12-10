@@ -14,7 +14,6 @@ form needs a person or UI automation and is not checked here.
 """
 import argparse
 import json
-import os
 import pathlib
 import subprocess
 import sys
@@ -28,7 +27,6 @@ def launch(binary, stage, data, seconds):
     result = subprocess.run(
         [str(binary), '--dev-stage', str(stage), '--data', str(data),
          '--test-exit-seconds', str(seconds)],
-        env={**os.environ, 'PP_DESKTOP_REBUILD': '1'},
         capture_output=True, text=True, timeout=seconds + 180,
     )
     sys.stderr.write(result.stderr)

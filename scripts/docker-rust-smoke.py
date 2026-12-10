@@ -207,11 +207,11 @@ def inspect_image(image):
     config = json.loads(docker("image", "inspect", image).stdout)[0]["Config"]
     if config["User"] != "1000:1000":
         raise SystemExit(f"image user is {config['User']!r}, expected 1000:1000")
-    if "PP_DESKTOP_REBUILD=1" not in config["Env"]:
-        raise SystemExit("image does not set PP_DESKTOP_REBUILD=1")
+    if any(entry.startswith("PP_DESKTOP_REBUILD=") for entry in config["Env"]):
+        raise SystemExit("image sets the retired PP_DESKTOP_REBUILD switch")
     if "PP_LISTEN_ADDR=0.0.0.0:8080" not in config["Env"]:
         raise SystemExit("image does not set PP_LISTEN_ADDR=0.0.0.0:8080")
-    log(f"image user {config['User']}, PP_DESKTOP_REBUILD=1, healthcheck {config['Healthcheck']['Test']}")
+    log(f"image user {config['User']}, healthcheck {config['Healthcheck']['Test']}")
     found = docker(
         "run", "--rm", "--entrypoint", "/bin/sh", image, "-c",
         "for tool in node nodejs npm npx python python3 corepack; do command -v $tool; done; "

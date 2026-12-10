@@ -279,7 +279,7 @@ mod writer {
             .unwrap_or_else(|| panic!("not an ownership refusal: {error:#}"))
     }
 
-    /// The three writer refusal kinds, each on a directory without lease files.
+    /// The two writer refusal kinds, each on a directory without lease files.
     fn writer_refusals() -> Vec<(Installation, WriterGate)> {
         vec![
             (
@@ -289,10 +289,6 @@ mod writer {
             (
                 Installation::create(Fixture::MarkedCorrupt).unwrap(),
                 WriterGate::SwitchOn,
-            ),
-            (
-                Installation::create(Fixture::Empty).unwrap(),
-                WriterGate::SwitchOff,
             ),
         ]
     }
@@ -308,7 +304,7 @@ mod writer {
             assert_unchanged(&installation, &before);
         }
         kinds.dedup();
-        assert_eq!(kinds.len(), 3, "not-empty, invalid marker and switch off");
+        assert_eq!(kinds.len(), 2, "not-empty and invalid marker");
     }
 
     /// A lease file that existed before a refused open stays, with the same
@@ -485,32 +481,13 @@ mod writer {
         }
     }
 
-    #[test]
-    fn switch_off_makes_no_schema_change() {
-        let mut installations: Vec<Installation> = every_marker_spec()
-            .into_iter()
-            .map(|spec| Installation::create(spec).unwrap())
-            .filter(|installation| installation.spec().lease_leftovers.is_none())
-            .collect();
-        installations.extend(copied_node_databases());
-        for installation in installations {
-            let before = snapshot(installation.path());
-            let error = open(&installation, WriterGate::SwitchOff).unwrap_err();
-            assert_eq!(
-                refusal(&error),
-                Some(&OwnershipRefusal::SwitchOff),
-                "{error:#}"
-            );
-            assert_unchanged(&installation, &before);
-        }
-    }
-
     /// Invariant over every fixture, copied Node database and gate: a database
     /// above Node's schema 34 only ever exists next to a valid marker, and a
     /// refused open changes nothing.
     #[test]
     fn invariant_no_unmarked_database_above_the_node_ceiling() {
-        for gate in [WriterGate::SwitchOn, WriterGate::SwitchOff] {
+        {
+            let gate = WriterGate::SwitchOn;
             let mut installations: Vec<Installation> = every_marker_spec()
                 .into_iter()
                 .map(|spec| Installation::create(spec).unwrap())
@@ -534,7 +511,7 @@ mod writer {
                 // Compare bytes before reading the schema: a reader of a WAL
                 // database may checkpoint it.
                 match &opened {
-                    Ok(()) => assert!(marked && gate == WriterGate::SwitchOn),
+                    Ok(()) => assert!(marked),
                     Err(_) => assert_unchanged(&installation, &before),
                 }
                 let version = schema_version(&installation.database_path());
@@ -558,7 +535,8 @@ mod writer {
             live_owner_record(),
         )
         .unwrap();
-        for gate in [WriterGate::SwitchOn, WriterGate::SwitchOff] {
+        {
+            let gate = WriterGate::SwitchOn;
             let before = snapshot(installation.path());
             let error = open(&installation, gate).unwrap_err();
             assert!(

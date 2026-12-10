@@ -41,13 +41,13 @@ Use a disposable copy of the production data folder or full backup archive with 
 Run the dry run first against the stopped Node folder (or full backup archive for installations within the 20 GiB / 100,000-entry archive limits; see [Dry-running a large installation from a snapshot](node-import.md#dry-running-a-large-installation-from-a-snapshot)):
 
 ```sh
-PP_DESKTOP_REBUILD=1 pp-server import --from <stopped-node-dir-or-backup.tar.gz> --data <new-rust-dir> --dry-run
+pp-server import --from <stopped-node-dir-or-backup.tar.gz> --data <new-rust-dir> --dry-run
 ```
 
 Verify the dry run exits `0`, lists zero unknown stored JSON shapes, zero non-`default` tenants, zero extra accounts, and zero missing current Source revisions. Then run the one-time import into a new empty directory:
 
 ```sh
-PP_DESKTOP_REBUILD=1 pp-server import --from <stopped-node-dir-or-backup.tar.gz> --data <new-rust-dir>
+pp-server import --from <stopped-node-dir-or-backup.tar.gz> --data <new-rust-dir>
 ```
 
 Check all post-import gates before starting `pp-server`:
@@ -60,10 +60,10 @@ Check all post-import gates before starting `pp-server`:
 
 ## Rust-only validation, go/no-go, and restart (Step 5)
 
-Start `pp-server` in Rust-only mode (`PP_DESKTOP_REBUILD=1`) pointed at `<new-rust-dir>`:
+Start `pp-server` pointed at `<new-rust-dir>`:
 
 ```sh
-PP_DESKTOP_REBUILD=1 PP_LISTEN_ADDR=127.0.0.1:8080 \
+PP_LISTEN_ADDR=127.0.0.1:8080 \
   pp-server --data <new-rust-dir> --web web --commit <pinned-sha> --status-file /tmp/pp-server.status.json
 ```
 

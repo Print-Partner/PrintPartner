@@ -199,9 +199,9 @@ def mark_rust_owned(data_dir):
 
 
 class Server:
-    """One pp-server process. `runtime` is "node" (PP_DESKTOP_REBUILD unset:
-    the gateway supervises the Node child) or "rust" (PP_DESKTOP_REBUILD=1:
-    Rust only, no Node child)."""
+    """One pp-server process. `runtime` labels the samples, "node" or "rust".
+    GRE-1115 retired the Node runtime and GRE-2204 the PP_DESKTOP_REBUILD
+    switch, so both labels now start the Rust runtime."""
 
     def __init__(self, binary, runtime, data_dir, scratch, node, commit):
         self.binary, self.runtime, self.data_dir = binary, runtime, Path(data_dir)
@@ -215,9 +215,6 @@ class Server:
         credential = self.scratch / "credential.json"
         credential.unlink(missing_ok=True)
         env = dict(os.environ)
-        env.pop("PP_DESKTOP_REBUILD", None)
-        if self.runtime == "rust":
-            env["PP_DESKTOP_REBUILD"] = "1"
         self.stderr = (self.scratch / "server.stderr").open("ab")
         self.spawned_at = time.perf_counter()
         self.process = subprocess.Popen(

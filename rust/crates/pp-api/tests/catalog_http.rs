@@ -628,9 +628,11 @@ fn assert_source(actual: &Value, expected: &Value, directory: &Path) {
         .join("repos")
         .join(id.to_string());
     assert_eq!(actual["local_path"].as_str(), path.to_str());
+    // `local_path`, `id`, and Rust's `catalog_metadata_version` stamp (GRE-2204).
+    let extra = usize::from(actual.get("catalog_metadata_version").is_some());
     assert_eq!(
         actual.as_object().unwrap().len(),
-        expected.as_object().unwrap().len() + 2
+        expected.as_object().unwrap().len() + 2 + extra
     );
 }
 

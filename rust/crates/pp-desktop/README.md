@@ -30,7 +30,7 @@ The binary is `pp-desktop` (`src/main.rs`). Arguments, parsed by `LaunchArgs::pa
 | `focus` | `FocusServer`, `request`, `owned_by_another_desktop`. |
 | `platform` (`linux`, `macos` or `windows`) | What differs by OS: the opener and its reveal arguments, the bundled stage path, whether open-at-login is offered, native dialogs (Windows asks with its own `MessageBoxW` confirm, Cancel the default), the stop signal and the focus endpoint. Shared code calls `platform::…` and names no OS. |
 | `tray` | Status text and badge (`status`, `badge`, `Tone`), menu IDs, `toggle_open_at_login`, and the Share on network texts (`share_status`, `SHARE_CONSENT`, `shared_message`, `share_failed_message`, `ok_cancel_text`, `firewall_hint`). `src/share.rs` in the binary binds the switch to the tray and asks with `platform::confirm` before it turns on. |
-| `webkitgtk_env` | Linux startup default for `WEBKIT_DISABLE_DMABUF_RENDERER=1` when `desktop_rebuild` and `PP_DESKTOP_REBUILD` are on and the user did not set it, with redacted `core.log` recording (GRE-1112). |
+| `webkitgtk_env` | Linux startup default for `WEBKIT_DISABLE_DMABUF_RENDERER=1` in a `desktop_rebuild` build when the user did not set it, with redacted `core.log` recording (GRE-1112). |
 | `native_actions` (`desktop_rebuild`) | `SponsorAction` and the `open_sponsor` command. |
 | `bambu_connect` (`desktop_rebuild`) | `open_bambu_connect` opens only an import link for an existing file in the local Rust staging area. |
 | `origin_change` (`desktop_rebuild`) | `OriginBridge`, `user_notice`, `require_fresh_bootstrap`, and the `sync_portable_settings` command. |
@@ -49,13 +49,13 @@ Tauri commands: `main.rs` calls `invoke_handler` only with `desktop_rebuild`. Co
 - Child processes: `xdg-open`, `/usr/bin/open` or `rundll32` for browser handoff and the log folder. The Sponsor launcher has a five-second timeout.
 - One multi-thread Tokio runtime, shared with Tauri. Native dialogs use GTK on Linux and `rfd` elsewhere.
 - Stop signals: Ctrl+C everywhere, SIGTERM on Linux and macOS, Ctrl+Break and a console close on Windows. Each starts the same core shutdown.
-- Env: with `desktop_rebuild`, `PP_DESKTOP_REBUILD` (through `pp_core::DesktopRebuild::from_env`) and, when it is on, `PP_PORTABLE_DIR`, `APPDATA`, `LOCALAPPDATA`, `XDG_*_HOME` (through `pp_core::layout::LayoutEnvironment`), and on Linux `WEBKIT_DISABLE_DMABUF_RENDERER` (defaulted to `1` only when unset). With `desktop-e2e`, `PP_DESKTOP_E2E_MARKER`.
+- Env: with `desktop_rebuild`, `PP_PORTABLE_DIR`, `APPDATA`, `LOCALAPPDATA`, `XDG_*_HOME` (through `pp_core::layout::LayoutEnvironment`), and on Linux `WEBKIT_DISABLE_DMABUF_RENDERER` (defaulted to `1` only when unset). With `desktop-e2e`, `PP_DESKTOP_E2E_MARKER`.
 - Build: `pp-core`'s build script embeds `PP_DESKTOP_RELEASE_MANIFEST`, defaulting to `rust/bundle-manifest.json`. The build fails when neither exists.
 - Windows MSVC builds link the Visual C++ runtime dynamically: `build.rs` turns off tauri-build's static runtime, whose stub `msvcrt.lib` on the link search path broke every workspace doctest link. A Windows installer must ship the VC++ redistributable or build the whole binary with `+crt-static`.
 
 Features (both default off):
 
-- `desktop_rebuild`: enables `pp-core/desktop_rebuild`, the gated modules and commands, and the portable data layout. It also needs `PP_DESKTOP_REBUILD=1` or `true` at runtime.
+- `desktop_rebuild` (default on, GRE-2204): enables `pp-core/desktop_rebuild`, the gated modules and commands, and the portable data layout. No runtime switch is read.
 - `desktop-e2e`: adds the `tauri-plugin-wdio-webdriver` plugin. A release build with it fails to compile.
 
 ## Single-instance focus
@@ -86,9 +86,9 @@ Install Rust 1.99.0 and Node 24.21.0 to build the web assets. Install the worksp
 bash rust/scripts/desktop-dev.sh
 ```
 
-The command builds the trusted React assets and the replacement UI (`web/apps/ui`), creates a new stage, embeds its measured inventory, builds `pp-desktop` with `desktop_rebuild`, and starts one native window as the Rust-only runtime (`PP_DESKTOP_REBUILD=1`) with isolated temporary data. The window shows the replacement UI: the first-run owner form on a new data directory, then Today. Set `PP_DEV_DATA` to a directory to keep that library across runs; [Own install](../../../docs/desktop.md#own-install) uses it. Set `PP_DEV_STAGE` to a new directory to retain its staged files. The stage command refuses to overwrite an existing directory.
+The command builds the trusted React assets and the replacement UI (`web/apps/ui`), creates a new stage, embeds its measured inventory, builds `pp-desktop`, and starts one native window as the Rust-only runtime with isolated temporary data. The window shows the replacement UI: the first-run owner form on a new data directory, then Today. Set `PP_DEV_DATA` to a directory to keep that library across runs; [Own install](../../../docs/desktop.md#own-install) uses it. Set `PP_DEV_STAGE` to a new directory to retain its staged files. The stage command refuses to overwrite an existing directory.
 
-Closing the window hides it while core continues. The tray has Show, Open in browser, service status, View logs, Reveal log folder, a guarded Restart service action, Open data folder, Back up now in the Rust-only runtime (see [Desktop](../../../docs/desktop.md#behavior-today)), and Quit. Quit and supported OS exits wait for the consuming core shutdown before the process returns. Navigation stays at the exact core origin and popups are denied. The enabled rebuild shell can show a plain notice when a saved port was busy, restore the three portable browser preferences on that new address, and open the Sponsor action. Both need `desktop_rebuild` at build time and `PP_DESKTOP_REBUILD` set to `1` or `true`. Downloads are covered under "Verify downloads" below. Other external handoff flows still need a validated native UX.
+Closing the window hides it while core continues. The tray has Show, Open in browser, service status, View logs, Reveal log folder, a guarded Restart service action, Open data folder, Back up now in the Rust-only runtime (see [Desktop](../../../docs/desktop.md#behavior-today)), and Quit. Quit and supported OS exits wait for the consuming core shutdown before the process returns. Navigation stays at the exact core origin and popups are denied. The enabled rebuild shell can show a plain notice when a saved port was busy, restore the three portable browser preferences on that new address, and open the Sponsor action. Both need a `desktop_rebuild` build, the default. Downloads are covered under "Verify downloads" below. Other external handoff flows still need a validated native UX.
 
 View logs reads a bounded recent history and removes unknown events and fields before display. It remains available when the compatibility service stops. Restart service admits one request per crash-guard episode. Local crash records retain only known failure categories and numeric exit codes or signals. They contain no backend messages, paths, credentials, or panic payloads.
 
@@ -148,7 +148,7 @@ The `Desktop runtime` workflow keeps only its source-artifact checks; its Node-b
 
 ## Verify the native Sponsor action
 
-The native Sponsor action supports Linux and macOS only. Windows support is deferred. Build with `--features desktop_rebuild` and enable the runtime with `PP_DESKTOP_REBUILD=1` or `true`. Both gates and a supported platform are required. Other platforms receive no Sponsor capability or bridge. The shell injects a nullary Sponsor bridge into its main document at the exact core HTTP origin. Ordinary web sessions retain the browser popup behavior. A native error displays a toast with the public Sponsors address and does not retry through a popup.
+The native Sponsor action supports Linux and macOS only. Windows support is deferred. It needs a `desktop_rebuild` build, the default, and a supported platform. Other platforms receive no Sponsor capability or bridge. The shell injects a nullary Sponsor bridge into its main document at the exact core HTTP origin. Ordinary web sessions retain the browser popup behavior. A native error displays a toast with the public Sponsors address and does not retry through a popup.
 
 The action opens only `https://github.com/sponsors/poitee` in the OS browser. JavaScript cannot supply a destination. Its remote capability grants only `allow-open-sponsor` to the `main` webview at the captured loopback host and port. The command also checks the captured runtime gate, current origin, window label, and webview label. Local application URLs and general shell, filesystem, opener, and window commands receive no permission. The browser launcher has a five-second timeout and kills its child on cancellation. A timeout cannot prove the browser failed to open. Linux `xdg-open` may remain running until the browser exits, even after opening the page. The toast therefore reports that browser opening could not be confirmed.
 

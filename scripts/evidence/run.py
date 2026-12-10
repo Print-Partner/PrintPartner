@@ -2,7 +2,7 @@
 """Screenshot replacement-UI paths from a Rust-only core on a seeded throwaway data directory.
 
 One run: build (or reuse) pp-server with desktop_rebuild, generate the synthetic dataset,
-start the core with PP_DESKTOP_REBUILD=1 on loopback through verify.py launch, serve the
+start the core on loopback through verify.py launch, serve the
 built replacement UI with vite preview, sign in a throwaway account, run the named setup
 steps, screenshot each path, then stop everything and delete the data. See README.md.
 """
@@ -442,7 +442,7 @@ def session(args, work, out_dir, node, binary):
             prepare_empty_states(seed)
         # verify.py copies the seed into its own temporary data directory under launch_tmp,
         # adds the Rust ownership marker, and removes the copy when it stops.
-        env = dict(os.environ, PP_DESKTOP_REBUILD="1", TMPDIR=str(launch_tmp))
+        env = dict(os.environ, TMPDIR=str(launch_tmp))
         with log.open("w") as handle:
             launcher = spawn(
                 procs, "launcher",
@@ -451,7 +451,7 @@ def session(args, work, out_dir, node, binary):
                  "--credential-file", str(private / "credential.json")],
                 cwd=ROOT, env=env, stdout=handle, stderr=subprocess.STDOUT)
         origin = wait_for_core(log, launcher)
-        say(f"core ready at {origin} (PP_DESKTOP_REBUILD=1)")
+        say(f"core ready at {origin}")
         port = free_port()
         preview = spawn(
             procs, "preview",

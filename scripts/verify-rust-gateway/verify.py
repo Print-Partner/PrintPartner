@@ -614,17 +614,16 @@ def check_seed(seed):
 
 
 def copy_seed(seed, data):
-    # The copy lives in the launch's private temporary directory and is removed with it. A
-    # Rust-only start refuses a non-empty unmarked directory, so that start gets the marker.
+    # The copy lives in the launch's private temporary directory and is removed with it. The
+    # Rust runtime refuses a non-empty unmarked directory, so the copy always gets the marker.
     shutil.copytree(seed, data, symlinks=True)
-    if os.environ.get("PP_DESKTOP_REBUILD") in ("1", "true"):
-        created = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        marker = data / RUST_OWNERSHIP_MARKER
-        if marker.is_symlink() or marker.exists():
-            marker.unlink()
-        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "w") as handle:
-            handle.write(json.dumps({"version": 1, "owner": "rust", "created_at": created}, separators=(",", ":")) + "\n")
+    created = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    marker = data / RUST_OWNERSHIP_MARKER
+    if marker.is_symlink() or marker.exists():
+        marker.unlink()
+    fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(json.dumps({"version": 1, "owner": "rust", "created_at": created}, separators=(",", ":")) + "\n")
 
 
 def launch(root, credentials, binary=None, seed=None):
@@ -743,8 +742,7 @@ def main():
     if args.seed is not None and args.mode != "launch":
         parser.error("--seed applies only to launch")
     # build() compiles pp-server with its default features, which include
-    # desktop_rebuild (GRE-1646). --seed with PP_DESKTOP_REBUILD can use that
-    # build. A --binary from --no-default-features still lacks the feature.
+    # desktop_rebuild (GRE-1646). A --binary from --no-default-features lacks it.
     if args.seed is not None:
         check_seed(args.seed)
     root = args.repo.resolve() if args.repo is not None else default_repo_root()

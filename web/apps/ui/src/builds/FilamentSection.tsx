@@ -2,14 +2,20 @@ import type { DeductionView, FilamentShortfalls } from "@print-partner/rust-clie
 import { useQuery } from "@tanstack/react-query";
 import { useId, type ReactNode } from "react";
 import { deductionsQuery } from "../core/deductions";
+import { useModule } from "../core/modules";
 import { readCore } from "../core/rust";
 import { useConnection } from "../frame/connection";
 import { LoadedAt, ModuleOff, MutationButton } from "../screen/ScreenTemplate";
+import { DeductionFact, DeductionNotices, newestOnSpools } from "./FilamentDeductions";
 import {
-  DeductionFact,
-  DeductionNotices,
-  newestOnSpools,
-} from "./FilamentDeductions";
+  checkFilament,
+  requiredFromNeed,
+  slotFromCore,
+  stockFromNeed,
+  warningText,
+} from "./filamentWarnings";
+import { sendPrintersQuery, type SendPrinter } from "./sends";
+import "./job-parts.css";
 
 type Filament = Extract<FilamentShortfalls, { kind: "ready" }>["filaments"][number];
 type Needed = Filament["grams_needed"];
@@ -19,7 +25,7 @@ type Available = Filament["grams_available"];
  * `GET /api/v2/plans/{id}/filament-shortfalls`. Every read asks Spoolman, so it runs when
  * the Overview opens and when the owner presses Refresh, never on a timer or on focus.
  */
-const filamentShortfallsQuery = (id: number) => ({
+export const filamentShortfallsQuery = (id: number) => ({
   queryKey: ["core", "filament-shortfalls", id],
   queryFn: ({ signal }: { signal: AbortSignal }) =>
     readCore("readFilamentShortfalls", { id }, signal),
@@ -106,12 +112,83 @@ function Amount({ term, text }: { term: string; text: { value: string; basis: st
   );
 }
 
+/** Printers the Farm read answered, or why not: `off` hides the fact entirely. */
+type Loaded = { kind: "off" } | { kind: "unknown" } | { kind: "read"; printers: SendPrinter[] };
+
+/**
+ * Which printers hold this filament now (GRE-2213). A printer that reports a slot without a
+ * filament leaves the answer Unknown; it never reads as "not loaded".
+ */
+function LoadedFact({ filament, loaded }: { filament: Filament; loaded: Loaded }) {
+  if (loaded.kind === "off") return null;
+  let value: string;
+  let basis: string;
+  let warning = false;
+  if (loaded.kind === "unknown") {
+    value = "Unknown";
+    basis = "the printer read has not answered";
+  } else {
+    const required = requiredFromNeed(filament);
+    const checks = loaded.printers.map((printer) => ({
+      printer,
+      check: checkFilament(
+        required,
+        printer.loaded_filaments.map(slotFromCore),
+        stockFromNeed(filament, false),
+      ),
+    }));
+    const holding = checks.filter(({ check }) => check.match);
+    if (holding.length > 0) {
+      value = holding
+        .map(({ printer, check }) => `${printer.name}, slot ${check.match!.slot}`)
+        .join("; ");
+      basis = "loaded now";
+    } else if (checks.length === 0) {
+      value = "Unknown";
+      basis = "no printers are set up";
+    } else if (
+      checks.some(({ check }) => check.warnings.some((w) => w.kind === "loaded_unknown"))
+    ) {
+      value = "Unknown";
+      basis = "a printer reports no filament for a slot";
+    } else {
+      value = "Not loaded";
+      warning = true;
+      basis = checks
+        .map(({ printer, check }) => {
+          const wrong = check.warnings.find((w) => w.kind === "wrong_loaded");
+          return wrong ? `${printer.name}: ${warningText(wrong)}` : printer.name;
+        })
+        .join(" ");
+    }
+  }
+  return (
+    <div className="pp-fact">
+      <dt>Loaded</dt>
+      <dd>
+        <span className={warning ? "pp-loaded-warning" : undefined}>{value}</span>
+        <span className="pp-fact-detail">{basis}</span>
+      </dd>
+    </div>
+  );
+}
+
+/** The Farm's printers and their loaded slots, read once the shortfalls answered `ready`. */
+function useLoaded(ready: boolean): Loaded {
+  const farmOn = useModule("farm")?.state === "on";
+  const printers = useQuery({ ...sendPrintersQuery, enabled: farmOn && ready });
+  if (!farmOn) return { kind: "off" };
+  return printers.data ? { kind: "read", printers: printers.data.printers } : { kind: "unknown" };
+}
+
 function FilamentRow({
   filament,
   deductions,
+  loaded,
 }: {
   filament: Filament;
   deductions: DeductionView[];
+  loaded: Loaded;
 }) {
   const nameId = useId();
   const name = filamentName(filament);
@@ -130,6 +207,7 @@ function FilamentRow({
             <Status filament={filament} />
           </dd>
         </div>
+        <LoadedFact filament={filament} loaded={loaded} />
         {deduction && <DeductionFact deduction={deduction} />}
       </dl>
       <ul className="pp-filament-parts" aria-label={`Parts on ${name}`}>
@@ -146,7 +224,15 @@ function FilamentRow({
   );
 }
 
-function Body({ data, deductions }: { data: FilamentShortfalls; deductions: DeductionView[] }) {
+function Body({
+  data,
+  deductions,
+  loaded,
+}: {
+  data: FilamentShortfalls;
+  deductions: DeductionView[];
+  loaded: Loaded;
+}) {
   switch (data.kind) {
     case "module_off":
       return (
@@ -171,6 +257,7 @@ function Body({ data, deductions }: { data: FilamentShortfalls; deductions: Dedu
                   key={filament.filament_color_id}
                   filament={filament}
                   deductions={deductions}
+                  loaded={loaded}
                 />
               ))}
             </ul>
@@ -197,6 +284,7 @@ export function FilamentSection({ id }: { id: number }) {
     enabled: ready,
     select: (list) => list.deductions.filter((row) => row.profile_id === id),
   });
+  const loaded = useLoaded(ready);
   const refresh = async () => {
     // A read that turns `ready` enables the deduction query, and that reads by itself.
     const wasReady = ready;
@@ -235,7 +323,7 @@ export function FilamentSection({ id }: { id: number }) {
       {ready && deductions.isError && (
         <p className="pp-muted">Could not read deductions: {deductions.error.message}.</p>
       )}
-      {data && <Body data={data} deductions={(ready && deductions.data) || []} />}
+      {data && <Body data={data} deductions={(ready && deductions.data) || []} loaded={loaded} />}
     </section>
   );
 }

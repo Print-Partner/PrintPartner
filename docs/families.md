@@ -9,7 +9,7 @@ partial implementations; they do not prove deferred work.
 Run checks from the repository root. For a row marked **Rust**, use its filter:
 
 ```sh
-cargo nextest run --locked --manifest-path rust/Cargo.toml --workspace --features desktop_rebuild --no-tests=fail -E 'FILTER'
+cargo nextest run --locked --manifest-path rust/Cargo.toml --workspace --no-tests=fail -E 'FILTER'
 ```
 
 For **Index**, run `python3 scripts/check-family-index.py`; this checks paths,

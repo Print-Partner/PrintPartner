@@ -105,7 +105,7 @@ export SCCACHE_DIR=/persist/sccache
 export SCCACHE_SERVER_PORT=4227
 export CARGO_TARGET_DIR=/persist/build-targets/gre-862
 /persist/home/.local/bin/cargo test --manifest-path rust/Cargo.toml --locked -p pp-api --test auth_login_parity -- --nocapture
-/persist/home/.local/bin/cargo test --manifest-path rust/Cargo.toml --locked -p pp-api --test auth_login_parity --features desktop_rebuild -- --nocapture
+/persist/home/.local/bin/cargo test --manifest-path rust/Cargo.toml --locked -p pp-api --test auth_login_parity -- --nocapture
 ```
 
 The target has two tests. The loopback test checks all 14 responses and requires

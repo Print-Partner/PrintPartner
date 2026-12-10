@@ -27,7 +27,6 @@ Run from the repository root with Node 22 and `npm --prefix web ci`:
 ```sh
 node fixtures/parity/auth-key/generate.mjs --check
 cargo test --locked --manifest-path rust/Cargo.toml -p pp-api --test auth_key_parity
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-api --features desktop_rebuild --test auth_key_parity
 ```
 
 Without `--check`, the generator rewrites `node.json`.

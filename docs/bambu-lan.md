@@ -1,6 +1,6 @@
 # Bambu LAN driver (GRE-362)
 
-`pp_drivers::bambu` reads a Bambu Lab printer's status over its LAN MQTT broker, as Node's `integrations/adapters/bambu.ts` does. It is status-only: it never uploads a file or controls a print. The Rust-only runtime's Test connection uses it to pin a printer's certificate ([Pinning in Settings](#pinning-in-settings)), and the status watchers keep a pinned session open to each Bambu printer ([Status watcher](#status-watcher)). Both run only behind `desktop_rebuild` and `PP_DESKTOP_REBUILD`.
+`pp_drivers::bambu` reads a Bambu Lab printer's status over its LAN MQTT broker, as Node's `integrations/adapters/bambu.ts` does. It is status-only: it never uploads a file or controls a print. The Rust-only runtime's Test connection uses it to pin a printer's certificate ([Pinning in Settings](#pinning-in-settings)), and the status watchers keep a pinned session open to each Bambu printer ([Status watcher](#status-watcher)).
 
 ## One status read
 

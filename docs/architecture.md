@@ -73,14 +73,12 @@ protection and Spoolman shortfall tasks in this program. These stay out:
   trees and the read-only Build Machine tab re-entered under GRE-1965 / GRE-1967.
 - Headless modes other than Docker: launchd, systemd and Windows Service.
 - An `/api/v3` namespace, or old route aliases kept only for screen parity.
-- Turning on `desktop_rebuild` or `PP_DESKTOP_REBUILD` by default.
 
 ## Current state and transition
 
-GRE-1115 retired the Node runtime. `pp-server` and `pp-desktop` start only
-with both rebuild gates on (`desktop_rebuild` compiled in and
-`PP_DESKTOP_REBUILD` exactly `1` or `true`) and refuse to start otherwise. They
-run no Node child and mount the Rust routers in the gateway as a sibling router
+GRE-1115 retired the Node runtime, and RET-04 (GRE-2204, GRE-2209, GRE-2219)
+removed the runtime switch and the `desktop_rebuild` feature. `pp-server` and
+`pp-desktop` always start the Rust runtime. They run no Node child and mount the Rust routers in the gateway as a sibling router
 composed by `pp-core`
 ([Rust-only product entry point](desktop-rebuild.md#rust-only-product-entry-point)).
 The pre-cutover Node source stays retrievable at commit `4acbe1a9` for the
@@ -134,11 +132,7 @@ content and state also stay unchanged. The new entry point must not wire screens
 to Node or introduce a mutation fallback. Maintain the old app for correctness
 and data safety until cutover.
 
-GRE-1646 turns the Cargo feature on by default for the crates the Rust-only
-image builds. The runtime opt-in stays exact: `PP_DESKTOP_REBUILD=1` or `true`,
-and it still defaults off outside that image. Test the feature-off build with
-`--no-default-features`, and test the runtime switch on and off.
-[Desktop rebuild](desktop-rebuild.md) remains the implementation/flag reference;
+[Desktop rebuild](desktop-rebuild.md) remains the slice record;
 its parity-first sequencing is superseded by these ADRs.
 
 ## Crates and allowed edges
@@ -259,7 +253,7 @@ use the same operation interface. A transport must not repeat its policy.
 | Optional external slicer jobs | Typed HTTP adapter in existing `pp-drivers`, policy in `pp-services`, job/effect state in `pp-storage`, worker lifetime in core |
 | Home Assistant, webhooks, Discord | `pp-drivers` checked adapters; storage owns configuration, deduplication and durable delivery state; core runs workers |
 | Jobs, cancel, restart recovery | `pp-storage::jobs` claims/fences/recovery; core runs workers; `pp-api` adapts commands and progress |
-| Backup, restore, migration/downgrade refusal | `pp-storage` owns snapshot, archive, activation and lock discipline. `export_backup` writes a full archive under `<data>/backups/` (GRE-1469, GRE-1512). With `PP_DESKTOP_REBUILD` on, `pp-api` mounts `POST /api/v2/installation/backup` and `GET /api/v2/installation/backup/archive` (GRE-1371), and `POST /api/v2/installation/restore/stage` and `POST /api/v2/installation/restore` (GRE-1161). Core quiesces workers and listeners; the shell requests the operation |
+| Backup, restore, migration/downgrade refusal | `pp-storage` owns snapshot, archive, activation and lock discipline. `export_backup` writes a full archive under `<data>/backups/` (GRE-1469, GRE-1512). `pp-api` mounts `POST /api/v2/installation/backup` and `GET /api/v2/installation/backup/archive` (GRE-1371), and `POST /api/v2/installation/restore/stage` and `POST /api/v2/installation/restore` (GRE-1161). Core quiesces workers and listeners; the shell requests the operation |
 | Admin, legal, logs, diagnostics, health | Storage owns settings; gateway/API exposes bounded safe reads; core owns local logging/liveness; shell owns update lifecycle |
 | Reference sharing | Storage owns reference projections, `pp-api` exposes them under [ADR 0004](adr/0004-share-references-without-redistributing-models.md); do not redistribute model bytes or imply LAN admission |
 | Assistant and old API aggregators | AI uses authenticated MCP over the same operations; assistant HTTP routes are not a separate policy engine. Rust routers replace v1/v2 aggregators |
@@ -543,8 +537,8 @@ own ticket and PR series, and each must leave `main` shippable.
    gateway's proxy and ownership code, the old UI, the Node server, the
    contracts and domain packages and the scripts that drive Node are gone.
    The recorded `fixtures/parity` goldens stay frozen, and the Node 22 schema
-   oracle runs from the pinned commit `4acbe1a9`. Removing the
-   `desktop_rebuild` gates needs its own approval (RET-04).
+   oracle runs from the pinned commit `4acbe1a9`. RET-04 removed
+   the `desktop_rebuild` gates.
 2. **Remove the Node-shape readers.** Once the import (GRE-412) has converted
    their inputs, delete the `js_*` coercion helpers and replace loosely typed
    rows such as `checkoff_progress::links::Link` with structs.
@@ -642,8 +636,6 @@ No compile-time, runtime or memory improvement has been measured.
   window and the 90-day pre-cutover copy are set in
   [ADR 0010](adr/0010-whole-runtime-cutover.md). A window never promises
   lossless rollback.
-- Flag retirement conditions/date and responsible issue; `desktop_rebuild` stays
-  default-off until separately approved removal.
 - Final UI/client package names and router; contract exporter after one-family
   comparison; REST version policy, replay/idempotency retention and undo conflicts.
 - LAN TLS/trust UX, device/session lifetimes, supported MCP revisions and whether

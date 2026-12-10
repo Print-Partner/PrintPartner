@@ -2,9 +2,7 @@
 
 The farm reads give Today, Farm and Production the configured printers, the
 printer Checkoff results, the unmatched prints and the send queue (GRE-1125).
-They are part of the replacement Rust API, which mounts only with the
-default-off `desktop_rebuild` feature compiled and `PP_DESKTOP_REBUILD` set to
-`1` or `true`. With the flag off the routes answer 404. The live printer
+They are part of the replacement Rust API. The live printer
 stream, `GET /ws/printers`, is GRE-1014 ([Printer stream](printer-stream.md))
 and sends the same projection.
 
@@ -276,14 +274,14 @@ safe to confirm without the operator.
 ## Tests
 
 ```sh
-cargo test --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib read_model::farm
-cargo test --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test match_suggestions
+cargo test --manifest-path rust/Cargo.toml -p pp-storage --lib read_model::farm
+cargo test --manifest-path rust/Cargo.toml -p pp-storage --test match_suggestions
 cargo test --manifest-path rust/Cargo.toml -p pp-drivers --lib farm_reads
-cargo test --manifest-path rust/Cargo.toml -p pp-core --features desktop_rebuild --test runtime_m0 farm_reads
-cargo test --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib checkoff_progress::reconcile
-cargo test --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test checkoff_reconcile
-cargo test --manifest-path rust/Cargo.toml -p pp-core --features desktop_rebuild --test runtime_m0 checkoff_reconcile
-cargo test --manifest-path rust/Cargo.toml -p pp-core --features desktop_rebuild --lib checkoff_reconcile
-cargo test --manifest-path rust/Cargo.toml -p pp-core --features desktop_rebuild --lib client_routes_match_registrations
+cargo test --manifest-path rust/Cargo.toml -p pp-core --test runtime_m0 farm_reads
+cargo test --manifest-path rust/Cargo.toml -p pp-storage --lib checkoff_progress::reconcile
+cargo test --manifest-path rust/Cargo.toml -p pp-storage --test checkoff_reconcile
+cargo test --manifest-path rust/Cargo.toml -p pp-core --test runtime_m0 checkoff_reconcile
+cargo test --manifest-path rust/Cargo.toml -p pp-core --lib checkoff_reconcile
+cargo test --manifest-path rust/Cargo.toml -p pp-core --lib client_routes_match_registrations
 npm --prefix web run check --workspace @print-partner/rust-client
 ```

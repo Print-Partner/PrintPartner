@@ -25,5 +25,5 @@ builds skip the binary. Password and session policy are unchanged.
 
 ```sh
 CARGO_TARGET_DIR=/persist/targets/<branch> \
-  cargo test --manifest-path rust/Cargo.toml --locked -p pp-api --features desktop_rebuild --test auth_password_change_parity
+  cargo test --manifest-path rust/Cargo.toml --locked -p pp-api --test auth_password_change_parity
 ```

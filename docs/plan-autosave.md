@@ -5,7 +5,7 @@
 Two different operations exist, and each path has one meaning in every runtime:
 
 - `POST /plans/:id/save` is Node's publishing Save, described in the rest of this page. Only the old UI sent it; that UI was deleted in GRE-1115. It stays on Node with its publishing semantics until Node is removed. No Rust router serves `/plans/:id/save` with the flag on or off, so Node remains the only writer of that operation.
-- `POST /plans/{id}/drafts/save` is the Rust draft-only autosave (GRE-418). It exists only with the `desktop_rebuild` Cargo feature and `PP_DESKTOP_REBUILD=1` or `true`, and Node has no route at that path. It writes Plan choices into a working draft and never publishes: Accept (`POST /plans/{id}/drafts/{draft_id}/apply`) is the only path that writes an Accepted Plan.
+- `POST /plans/{id}/drafts/save` is the Rust draft-only autosave (GRE-418). Node has no route at that path. It writes Plan choices into a working draft and never publishes: Accept (`POST /plans/{id}/drafts/{draft_id}/apply`) is the only path that writes an Accepted Plan.
 
 The replacement UI (`web/apps/ui`, UI slice 6, GRE-1120) never calls `/plans/:id/save`. Its Plan tab saves Part edits (Included and quantity) to the draft through `POST /api/v2/plans/{id}/drafts/save` and header edits (name, order number, customer and due date) through `PUT /api/v2/plans/{id}/drafts/header`. It changes the Build only through Accept. The Rust-only image serves that UI. Making the Rust routes the default for every start is the gateway cutover (GRE-593).
 
@@ -25,7 +25,7 @@ Any failure rolls every write back, including the draft creation. Draft and Part
 200 is `{ receipt, workspace }`, where `receipt` is `{ profile_id, draft_id, reconciliation_id, snapshot_digest, saved_at }` and `workspace` is the draft workspace read after the commit, so it is never older than the receipt. Refusals use Node's codes: 404 `profile_not_found`; 409 `accepted_baseline_required`, `base_changed`, `draft_changed`, `inputs_changed` and `idempotency_conflict`; 422 `build_archived`, `part_not_found`, `part_ambiguous`, `no_layers` and `no_stls`; Required-unit refusals as a Part edit answers them. Writer contention is 503 `transaction_unavailable` and any other storage failure is 500 `Plan draft update failed`.
 
 ```sh
-cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail --features pp-storage/desktop_rebuild,pp-api/desktop_rebuild -p pp-storage -p pp-api -E 'test(ticket_t_61_autosave)'
+cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -p pp-storage -p pp-api -E 'test(ticket_t_61_autosave)'
 ```
 
 ### Rapid edits in the replacement UI

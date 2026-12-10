@@ -27,7 +27,7 @@ Run from the repository root with Node 22 and the web dependencies installed.
 node fixtures/parity/auth-authorization-start/generate.mjs
 node fixtures/parity/auth-authorization-start/generate.mjs --check
 PP_SCHEMA_PARITY_NODE=/path/to/node22 cargo test --manifest-path rust/Cargo.toml \
-  -p pp-api --features desktop_rebuild --test auth_authorization_start_parity
+  -p pp-api --test auth_authorization_start_parity
 ```
 
 The Rust tests are entirely behind default-off `desktop_rebuild`. The freshness test invokes Node 22 and `--check`. An explicit `PP_SCHEMA_PARITY_NODE` is authoritative. An invalid explicit executable fails without fallback. Without that variable, the test invokes `node` from PATH and still requires version 22. This slice changes no runtime routing, environment gates, or user behavior.

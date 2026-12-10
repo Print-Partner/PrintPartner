@@ -78,7 +78,7 @@ cargo clippy --manifest-path rust/Cargo.toml -p <crate> --all-targets -- -D warn
 cargo nextest run --manifest-path rust/Cargo.toml -p <crate>   # review fix only
 ```
 
-- Image crates compile `desktop_rebuild` by default, so leave the flag off for them. For `pp-desktop` and `pp-drivers`, pass `--features desktop_rebuild`. `--no-default-features` builds the old path of an image crate.
+- No crate has a `desktop_rebuild` feature; build and test without feature flags.
 - These commands do not build or check the desktop web assets, which `pp-core` embeds and the runtime tests read. If the merge or the fix changed anything under `web/`, run `just ci --only web-assets` first.
 
 For the last two rows, hosted CI at the pushed head is the full check: do not rerun `just ci --fast` or `just ci`. Local runs share each machine's cargo queue and took 80 to 90 minutes when this was decided, and every landing on `main` made open PRs pay that again. If hosted CI fails, fix it and push again; that push is not a review round. In the PR description, list the commands you ran, their summaries, and for the last two rows that hosted CI is the full check. [Run the required checks with one command](ci.md#run-the-required-checks-with-one-command) says what `--fast` leaves out.
@@ -236,7 +236,7 @@ Run the real app at the PR head and look at the change. Mocked tests passing doe
 - `rust/crates/pp-desktop` needs native execution for window, tray, protocol, and OS behavior. Browser evidence is not native acceptance.
 - `slicer-sidecar` uses a synthetic slicer in tests. Never send a real print.
 
-Before launching, write down the exact HEAD, operation owner, fixture, expected result, feature modes, time budget, and cleanup. Use fresh data and free loopback ports. The image crates and `pp-desktop` compile `desktop_rebuild` by default, and nothing reads `PP_DESKTOP_REBUILD` (GRE-2204).
+Before launching, write down the exact HEAD, operation owner, fixture, expected result, feature modes, time budget, and cleanup. Use fresh data and free loopback ports.
 
 ### Web UI
 
@@ -331,7 +331,7 @@ Open the screenshot and confirm it shows the Builds page and the dialog, not a l
 
 `scripts/evidence/run.sh` runs every step below in one command and cleans up after itself; see [the harness README](../../scripts/evidence/README.md). The manual steps follow.
 
-`verify.py` builds `pp-server` with its default features, which include `desktop_rebuild` (GRE-1646). The Node-backed runtime was retired in GRE-1115. For the replacement UI (`web/apps/ui`), start it Rust-only on a copy of a synthetic dataset:
+`verify.py` builds `pp-server` with its default features. The Node-backed runtime was retired in GRE-1115. For the replacement UI (`web/apps/ui`), start it Rust-only on a copy of a synthetic dataset:
 
 ```sh
 cargo build --locked --manifest-path rust/Cargo.toml -p pp-server

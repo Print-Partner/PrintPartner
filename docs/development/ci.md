@@ -3,7 +3,7 @@
 A pull request, a push to `main`, and a merge group run four parts (GRE-1649):
 
 1. `actionlint` and `zizmor` in `.github/workflows/actionlint.yml`, unchanged.
-2. `rust (linux)` in `.github/workflows/rust-cross-os.yml`: `cargo fmt`, `cargo clippy -D warnings`, and `cargo nextest run` on the default build. After GRE-1646 that default is the Rust-only build. The commands do not pass `--features desktop_rebuild` or `--no-default-features`. On `ubuntu-latest` (GRE-1664, rebalanced in GRE-1892) nextest runs as six `hash` partitions, and fmt plus clippy run on a separate part. The required check is the aggregate, still named `rust (linux)`.
+2. `rust (linux)` in `.github/workflows/rust-cross-os.yml`: `cargo fmt`, `cargo clippy -D warnings`, and `cargo nextest run` on the default build. After GRE-1646 that default is the Rust-only build. The commands pass no `--features` or `--no-default-features`. On `ubuntu-latest` (GRE-1664, rebalanced in GRE-1892) nextest runs as six `hash` partitions, and fmt plus clippy run on a separate part. The required check is the aggregate, still named `rust (linux)`.
 3. `ui` in `.github/workflows/web-ci.yml`: replacement UI lint, UI and generated Rust client tests, and a build of the replacement UI. The same workflow runs `ui-package` (non-required until A11; Node 24.21.0 with Chromium and WebKitGTK, `@print-partner/rust-client` `typecheck` and `test`, `knip`, and `@print-partner/ui` `typecheck`, `lint`, `test`, `build`, and `test:browser`), `ci-pins`, and `release-audit` on every ready PR, push and merge group.
 4. `rust image` and `rust image (arm64)` in `.github/workflows/rust-image.yml`: build `Dockerfile.rust` and run `scripts/docker-rust-smoke.py`, which includes sign-in, when image inputs change on a pull request (and on every push to `main` and merge group). `rust image` runs on `ubuntu-latest` (amd64) and `rust image (arm64)` on the native `ubuntu-24.04-arm` runner, so each architecture is built and run on its own hardware (GRE-1295).
 
@@ -56,7 +56,7 @@ Desktop CI on pull requests is the `desktop (linux)` job in `desktop-linux.yml` 
 
 On each ready PR, `scripts/ci-path-filter.py desktop-linux` checks the full PR diff. It selects Rust workspace crates, including `pp-desktop` and its dependencies, plus `desktop/`, desktop workflows, bundle staging and assembly tools, the replacement UI and Rust client, staged package manifests, and shared Cargo, Web package and Linux dependency inputs. A draft or an unrelated diff skips it. An unknown diff runs it. The check is advisory under the current ruleset and runs only on pull requests.
 
-The job installs the Linux Tauri libraries, builds the binary with `desktop_rebuild`, and runs the crate's tests with nextest and the `desktop-linux` profile. The profile excludes four origin-change tests that execute JavaScript in Node and the scratch audit that reruns the whole library test binary. The job uses a compile-only manifest that release verification rejects and starts no application Node process, UI, or desktop app. Installed startup and runtime bundle verification require a measured release and separate smoke testing.
+The job installs the Linux Tauri libraries, builds the binary, and runs the crate's tests with nextest and the `desktop-linux` profile. The profile excludes four origin-change tests that execute JavaScript in Node and the scratch audit that reruns the whole library test binary. The job uses a compile-only manifest that release verification rejects and starts no application Node process, UI, or desktop app. Installed startup and runtime bundle verification require a measured release and separate smoke testing.
 
 To run the build and tests locally with the Linux Tauri libraries, the repository Rust toolchain, and nextest 0.9.148:
 
@@ -445,7 +445,7 @@ The command does not cover these checks:
 
 ## Maintainability report
 
-`just report` prints the measures of the maintainability plan (GRE-1306) as a Markdown table: crate and file sizes, the pp-storage writer seam, `desktop_rebuild` gates, ticket-named tests and docs, cross-crate `#[path]` includes, and the other rows of the plan's Evidence and Measures tables. It is a report, not a check. It exits 0 whatever the numbers are, `just ci` does not run it, and no workflow runs it. Quote its output in a PR or a gate comment when a measure moves.
+`just report` prints the measures of the maintainability plan (GRE-1306) as a Markdown table: crate and file sizes, the pp-storage writer seam, ticket-named tests and docs, cross-crate `#[path]` includes, and the other rows of the plan's Evidence and Measures tables. It is a report, not a check. It exits 0 whatever the numbers are, `just ci` does not run it, and no workflow runs it. Quote its output in a PR or a gate comment when a measure moves.
 
 ```sh
 just report                        # origin/main
@@ -556,7 +556,7 @@ Clippy and fmt do not read the manifest contents. For a lint-only run, `echo '{}
 
 ## Packaged-app smoke
 
-`desktop-packaged-smoke.yml` builds the Linux `.deb` and the macOS app, installs each into a disposable location and launches the installed app on a schema 31 database, in the default build and in the `desktop_rebuild` build. It checks the native window, the persisted Build in the accessibility tree, a clean shutdown and the migrated rows. It starts only from `workflow_dispatch`. It is not a required check, and `just ci` does not run it. [Packaged-app smoke](packaged-smoke.md) explains each step and how to run it locally.
+`desktop-packaged-smoke.yml` builds the Linux `.deb` and the macOS app, installs each into a disposable location and launches the installed app on a schema 31 database, in the default build. It checks the native window, the persisted Build in the accessibility tree, a clean shutdown and the migrated rows. It starts only from `workflow_dispatch`. It is not a required check, and `just ci` does not run it. [Packaged-app smoke](packaged-smoke.md) explains each step and how to run it locally.
 
 ## Read a failure
 

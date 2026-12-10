@@ -32,7 +32,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `http1` | `serve(builder, io, service)` serves with upgrades, then lingers for up to `LINGER` (2 s) unless the connection was upgraded: a 101, or a 2xx to `CONNECT`, the two answers on which hyper upgrades a server connection. The response decides, because a handler that already dropped its upgraded socket hands the transport back too. Dropping its future closes at once. Used by the gateway's listener. `pp-api`'s `auth_admission_parity` harness compiles `src/http1.rs` through `#[path]`, because `pp-api` may not depend on `pp-net`. |
 | `target` | `CanonicalTarget::parse(uri)` and `decode_segment(segment)`. They refuse encoded `/`, `\` or `%`, control characters, `.` and `..` segments, and `//`. |
 
-`HttpGuard::new` accepts a deadline up to 30 s and `max_body` up to 2 MiB; `with_body_limit` allows 8 MiB. URLs must be `http://` with no credentials. Users: `pp-drivers`, `pp-gateway`, and `pp-core` with `desktop_rebuild`. No binaries.
+`HttpGuard::new` accepts a deadline up to 30 s and `max_body` up to 2 MiB; `with_body_limit` allows 8 MiB. URLs must be `http://` with no credentials. Users: `pp-drivers`, `pp-gateway`, and `pp-core`. No binaries.
 
 ## Effects and flags
 

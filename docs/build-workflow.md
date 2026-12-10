@@ -1,8 +1,7 @@
 # Build workflow and task feed
 
 GRE-1123. Today, Build Overview and MCP read one projection, so they cannot
-disagree about a Build's next action. The Rust API serves it only with the
-`desktop_rebuild` Cargo feature and `PP_DESKTOP_REBUILD=1` or `true`.
+disagree about a Build's next action. The Rust API serves it.
 
 | Read | Route | Answers |
 | --- | --- | --- |
@@ -178,7 +177,7 @@ for `BuildInputs { stock }` outside the writer thread.
 
 ## Tests
 
-`cargo nextest run --features desktop_rebuild -E 'test(build_workflow) | test(rebuild_workflow)'`
+`cargo nextest run -E 'test(build_workflow) | test(rebuild_workflow)'`
 
 - `pp-storage/tests/build_workflow.rs` runs on a disposable on-disk copy of
   the Node accepted-Plan fixture: due-date ranking, a confirmed bed and a
@@ -187,7 +186,7 @@ for `BuildInputs { stock }` outside the writer thread.
   adapter, authentication before any answer, and a corrupt Build listed as
   unavailable while the feed still ranks the others.
 - GRE-1089's task-feed checks are the `task_feed_*` tests in the same file,
-  run with `cargo nextest run --features pp-storage/desktop_rebuild,pp-core/desktop_rebuild -E 'test(task_feed)'`:
+  run with `cargo nextest run -E 'test(task_feed)'`:
   - TSK-01 `task_feed_tasks_name_build_kind_reason_and_target`: every task
     has its Build's name, the workflow's kind, label and reason, and a target
     on its own Build and stage.
@@ -218,7 +217,6 @@ for `BuildInputs { stock }` outside the writer thread.
 
 ## Experiments
 
-With `desktop_rebuild` compiled and `PP_DESKTOP_REBUILD=1` or `true`,
 `POST /api/v2/plans/{id}/duplicate` takes `{"name":"Alternative"}` and returns
 201 with `build_id`, `parent_build_id` and nullable `draft_id`. The unprefixed
 Rust route uses this same strict body and response, unlike Node's legacy route.

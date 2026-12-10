@@ -41,7 +41,7 @@ Every golden is byte for byte except one value. The checklist route stamps the w
 
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail \
-  --features pp-storage/desktop_rebuild,pp-core/desktop_rebuild -E 'test(golden_)'
+  -E 'test(golden_)'
 ```
 
 ## Change a golden on purpose

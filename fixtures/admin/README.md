@@ -26,5 +26,5 @@ through the Rust routes. To rewrite the oracle after a deliberate Node change:
 ```sh
 (cd web && UPDATE_ADMIN_ORACLE=1 npm run test -w @print-partner/server -- src/routes/admin-routes.oracle.test.ts)
 cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-api -p pp-storage \
-  --features pp-api/desktop_rebuild,pp-storage/desktop_rebuild --no-tests=fail -E 'test(ticket_t_62_admin)'
+  --no-tests=fail -E 'test(ticket_t_62_admin)'
 ```

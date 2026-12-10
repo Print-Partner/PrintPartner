@@ -36,7 +36,7 @@ just guidance      # checks links in every .md, this file, the repo skills, and 
 
 ## Rules
 
-- Desktop and server builds always run the Rust runtime. GRE-2209 removed the Cargo feature `desktop_rebuild` and GRE-2219 deleted `DesktopRebuild`; nothing reads `PP_DESKTOP_REBUILD`. See [Desktop rebuild flag](docs/desktop-rebuild.md).
+- Desktop and server builds always run the Rust runtime. GRE-2209 removed the Cargo feature `desktop_rebuild` and GRE-2219 deleted `DesktopRebuild`; nothing reads `PP_DESKTOP_REBUILD`. See [Desktop rebuild slices](docs/desktop-rebuild.md).
 - One runtime owns each whole operation: routes, workers, tables, and files. No dual writes, shadow printer sends, or fallback from Rust to Node for mutations.
 - Keep history, immutable Plan/Plate/Required-unit IDs, autosave, and restart recovery intact. Rust owns its stored formats, and the import is the only reader of Node's ([ADR 0016](docs/adr/0016-rust-owns-its-data-formats.md)).
 - Build to the product contract in `docs/`. Match Node on the data a real library holds; its error strings, coercions and ordering are not requirements ([Parity scope](docs/development/definition-of-done.md#parity-scope)).

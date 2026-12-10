@@ -1,6 +1,6 @@
 # Docker image
 
-The image is built from `Dockerfile.rust`. It runs `pp-server` with the `desktop_rebuild` feature compiled in. A version tag publishes the same signed image under two names, `ghcr.io/print-partner/print-partner` and `ghcr.io/print-partner/pp-server` ([Release image](#release-image)). [Install](INSTALL.md) runs it with Docker Compose. The [limits below](#what-the-rust-only-image-cannot-do-yet) apply.
+The image is built from `Dockerfile.rust`. It runs `pp-server`. A version tag publishes the same signed image under two names, `ghcr.io/print-partner/print-partner` and `ghcr.io/print-partner/pp-server` ([Release image](#release-image)). [Install](INSTALL.md) runs it with Docker Compose. The [limits below](#what-the-rust-only-image-cannot-do-yet) apply.
 
 The Node image (`Dockerfile`) was retired under GRE-1115. Releases up to 3.3.0 published it. Its source is at the pre-cutover commit in [Historical archives](history/README.md#pre-cutover-node-reference). Its data imports into this image: see [Importing Node data](#importing-node-data).
 
@@ -8,7 +8,7 @@ The Node image (`Dockerfile`) was retired under GRE-1115. Releases up to 3.3.0 p
 
 - One user. No multi-user accounts, hosted SaaS mode or Postgres.
 - The image runs `pp-server`. There is no launchd, systemd or Windows Service mode.
-- The image crates and `pp-desktop` compile `desktop_rebuild` by default. GRE-2204 retired the `PP_DESKTOP_REBUILD` runtime switch: nothing reads it, and the image does not set it ([Desktop rebuild flag](desktop-rebuild.md)).
+- The image sets no runtime switch: GRE-2204 retired `PP_DESKTOP_REBUILD` and GRE-2209 removed the `desktop_rebuild` feature ([Desktop rebuild slices](desktop-rebuild.md)).
 
 ## Build
 
@@ -21,7 +21,7 @@ Without `PP_COMMIT`, the build records the all-zero commit. That is an unversion
 The build has three stages:
 
 1. `web` (Node 24.21.0): `npm ci`, then `rust/scripts/build-desktop-manifest.py`, which builds the replacement UI (`@print-partner/ui`), stages the shipped community manifests from `manifests/` into `web/dist/manifests`, and writes the measured release manifest, which lists `apps/ui/dist` as `replacement_frontend` and `dist/manifests` as `community_manifests`. The stage fails if `web/apps/ui/dist/index.html` or `web/dist/manifests/registry-index.yaml` is missing.
-2. `rust` (Rust 1.99.0): `cargo build --release -p pp-server`. That crate's default features include `desktop_rebuild`. The manifest is embedded through `PP_DESKTOP_RELEASE_MANIFEST`.
+2. `rust` (Rust 1.99.0): `cargo build --release -p pp-server`. The manifest is embedded through `PP_DESKTOP_RELEASE_MANIFEST`.
 3. `runtime` (Debian bookworm-slim): the `pp-server` binary, the measured replacement UI (`apps/ui/dist`, which it serves), the community manifests (`dist/manifests`), `web/package.json` for the version, `ca-certificates`, `tini`, and the license and notice files in `/usr/share/doc/print-partner/`.
 
 The runtime stage has no Node, npm, npx, Python, GUI or slicer. `scripts/docker-rust-smoke.py` checks this. Every base image is pinned by tag and digest. Release builds pass `PP_APP_VERSION`, `PP_TAG` and `PP_BUILD_DATE` for the OCI labels. `scripts/release.mjs` keeps the `PP_APP_VERSION` default equal to `web/package.json`.

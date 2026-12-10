@@ -57,7 +57,7 @@ intentional differences and
 [Check health parity fixtures](../docs/release.md#check-health-parity-fixtures)
 for release checks.
 
-`pp-api`'s `tests/catalog_http.rs` (under `desktop_rebuild`) still includes
+`pp-api`'s `tests/catalog_http.rs` still includes
 `pp-storage/tests/common/process.rs` through a cross-crate `#[path]` (the auth
 parity tests no longer do). That helper wraps `std::process::Command::new` and
 resolves workspace binary env vars. A move or rename in pp-storage therefore
@@ -84,7 +84,7 @@ The generated manifest measures Node, every frontend and backend build file, com
 
 Operation ownership is immutable per launch. The checked-in gateway manifest admits an initial subset of exact route patterns and explicitly marks Checkoff GET repair as a write. Node owns startup migrations, workers, receipts and file publication. Unregistered routes return JSON 404. MCP stays disabled until valid-key behavior is implemented and verified. Existing accounts require explicit owner mapping and are refused by the compatibility launcher.
 
-The gateway also streams staged SPA assets in chunks of at most 64 KiB. Asset bodies retain request admission until dropped and stop when the gateway cancels responses. GET and HEAD share content types and lengths, and other asset methods return 405. SPA navigation HEAD requests use the same deep-link allowlist as GET. Authentication, path containment and no-store caching still apply. This hardens the existing runtime without enabling `desktop_rebuild`; it does not embed or precompress the SPA.
+The gateway also streams staged SPA assets in chunks of at most 64 KiB. Asset bodies retain request admission until dropped and stop when the gateway cancels responses. GET and HEAD share content types and lengths, and other asset methods return 405. SPA navigation HEAD requests use the same deep-link allowlist as GET. Authentication, path containment and no-store caching still apply. This hardens the existing runtime; it does not embed or precompress the SPA.
 
 Run `cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-gateway -E 'test(ticket_t_11)'` after providing the measured bundle manifest described above. The tests include a slow TCP reader, another simultaneous request and bounded shutdown. They use a gateway with no published Node endpoint and do not prove native packaging or Rust job cutover.
 

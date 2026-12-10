@@ -27,11 +27,7 @@ cargo clippy --manifest-path rust/Cargo.toml --locked --workspace --all-targets 
 cargo build --manifest-path rust/Cargo.toml --locked -p pp-server
 ```
 
-The image crates compile `desktop_rebuild` by default, so `cargo build -p pp-server` and `cargo test -p pp-core` run the Rust-only route. `pp-desktop` and `pp-drivers` stay off unless you pass `--features desktop_rebuild`. `--no-default-features` still builds the old path:
-
-```sh
-cargo check --manifest-path rust/Cargo.toml --locked -p pp-server --no-default-features
-```
+Every build runs the Rust runtime; GRE-2209 removed the `desktop_rebuild` feature, so no feature flags are needed.
 
 The workspace also has these checks:
 

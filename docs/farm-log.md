@@ -2,9 +2,7 @@
 
 The farm log is the Farm screen's record of farm actions across the whole
 fleet, newest first, with the undo each entry allows (GRE-1126). It is part of
-the replacement Rust API, which mounts only with the default-off
-`desktop_rebuild` feature compiled and `PP_DESKTOP_REBUILD` set to `1` or
-`true`. With the flag off the routes answer 404. Node has no such route.
+the replacement Rust API. Node has no such route.
 
 | Route | Body | Generated client |
 | --- | --- | --- |
@@ -146,9 +144,9 @@ or a malformed cursor is a 400.
 ## Tests
 
 ```sh
-cargo test --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test farm_log
-cargo test --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib farm_log
-cargo test --manifest-path rust/Cargo.toml -p pp-api --features desktop_rebuild --test checkoff_bursts_http
-cargo test --manifest-path rust/Cargo.toml -p pp-core --features desktop_rebuild --lib client_routes_match_registrations
+cargo test --manifest-path rust/Cargo.toml -p pp-storage --test farm_log
+cargo test --manifest-path rust/Cargo.toml -p pp-storage --lib farm_log
+cargo test --manifest-path rust/Cargo.toml -p pp-api --test checkoff_bursts_http
+cargo test --manifest-path rust/Cargo.toml -p pp-core --lib client_routes_match_registrations
 npm --prefix web run check --workspace @print-partner/rust-client
 ```

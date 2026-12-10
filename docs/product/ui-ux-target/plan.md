@@ -32,12 +32,12 @@ Status terms and the Rust-only rule are defined in the [contract overview](../ui
 | Need | Contract | Status |
 | --- | --- | --- |
 | Drafts | `GET/PATCH /api/v2/plans/{id}/drafts*` (drafts are mounted under `/api/v2`, not `/api/v1`) | Exists |
-| Assistant decisions | `GET /plans/:id/decisions`, `POST /plans/{id}/decisions` (also at `/api/v1` and `/api/v2`) | Exists in Rust behind `desktop_rebuild` (read GRE-1119, append GRE-1243); History lists them too |
-| Plan feature overrides | `GET` and `PATCH /plans/{id}/features` (also at `/api/v1` and `/api/v2`) | Exists in Node; served from Rust behind `desktop_rebuild` (GRE-1243); see [Plan features and decision append in Rust](../../records/d19-publication-client.md#plan-features-and-decision-append-in-rust-gre-1243) |
-| Accept | `POST /api/v2/plans/{id}/drafts/{draft_id}/apply` with an `Idempotency-Key` | Exists in Rust behind `desktop_rebuild`; the generated client's `acceptDraft` (GRE-1120). The Plan tab sends the previewed `revision`, so a stale Accept is `draft_changed`. Before the preview, the Plan tab settles Required-unit reconciliation through `PUT /api/v2/plans/{id}/drafts/{draft_id}/reconciliation` (`reconcileDraft`, GRE-1276) |
-| Plan tab edits | `PUT /api/v2/plans/{id}/drafts/header`, `POST /api/v2/plans/{id}/drafts/save`, and `GET /api/v2/plans/{id}/drafts/header` for the Build header and Accepted base before any draft | Exists in Rust behind `desktop_rebuild` (GRE-1197, GRE-1120); see [Draft header fields](../../draft-headers.md) |
+| Assistant decisions | `GET /plans/:id/decisions`, `POST /plans/{id}/decisions` (also at `/api/v1` and `/api/v2`) | Exists in Rust (read GRE-1119, append GRE-1243); History lists them too |
+| Plan feature overrides | `GET` and `PATCH /plans/{id}/features` (also at `/api/v1` and `/api/v2`) | Exists in Node; served from Rust (GRE-1243); see [Plan features and decision append in Rust](../../records/d19-publication-client.md#plan-features-and-decision-append-in-rust-gre-1243) |
+| Accept | `POST /api/v2/plans/{id}/drafts/{draft_id}/apply` with an `Idempotency-Key` | Exists in Rust; the generated client's `acceptDraft` (GRE-1120). The Plan tab sends the previewed `revision`, so a stale Accept is `draft_changed`. Before the preview, the Plan tab settles Required-unit reconciliation through `PUT /api/v2/plans/{id}/drafts/{draft_id}/reconciliation` (`reconcileDraft`, GRE-1276) |
+| Plan tab edits | `PUT /api/v2/plans/{id}/drafts/header`, `POST /api/v2/plans/{id}/drafts/save`, and `GET /api/v2/plans/{id}/drafts/header` for the Build header and Accepted base before any draft | Exists in Rust (GRE-1197, GRE-1120); see [Draft header fields](../../draft-headers.md) |
 | Refresh after a Source change | `POST /api/v2/plans/{id}/drafts/{draft_id}/refresh` with an `Idempotency-Key` | The generated client's `refreshDraft` (GRE-1950, GRE-1951); see the [API](../../api.md) |
-| Accept preview with checks | `GET /api/v2/plans/{id}/drafts/{draft_id}/accept-preview` | Exists in Rust behind `desktop_rebuild` (GRE-1207 added the header changes) |
+| Accept preview with checks | `GET /api/v2/plans/{id}/drafts/{draft_id}/accept-preview` | Exists in Rust (GRE-1207 added the header changes) |
 
 ## Delivery slices
 

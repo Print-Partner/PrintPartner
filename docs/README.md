@@ -17,7 +17,7 @@ When two pages disagree, the authority below wins. Goals and decisions in flight
 | Target runtime, crates, allowed edges, operation owners, cutover | [Architecture](architecture.md) |
 | Accepted decisions and what replaced them | [ADR index](adr/README.md) |
 | One crate's or package's interface, effects, flags and tests | Its README, linked from [Architecture](architecture.md#crates-and-allowed-edges) |
-| `desktop_rebuild` feature and the retired `PP_DESKTOP_REBUILD` switch | [Desktop rebuild flag and slice plan](desktop-rebuild.md) |
+| The retired `desktop_rebuild` feature and `PP_DESKTOP_REBUILD` switch | [Desktop rebuild slices](desktop-rebuild.md) |
 | Data directory, single-writer lock, migrations | [Storage](storage.md) |
 | Visual tokens and components | [UI and UX target](product/ui-ux-target.md) and [Replacement UI tokens](product/ui-tokens.md) for the replacement UI |
 | Manifest format | [Manifest format](../manifests/README.md) |
@@ -101,7 +101,7 @@ will autosave into a draft and require an explicit Accept.
 | [Whole-runtime cutover runbook](cutover-runbook.md) | Timed cutover, verification, and rollback steps for moving from Node to the Rust-only runtime. |
 | [Release](release.md) | How releases are built, signed, and published. |
 | [Domain](domain/README.md) | The core model and one page per product area. |
-| [Desktop rebuild flag and slice plan](desktop-rebuild.md) | The `desktop_rebuild` feature and its slices. |
+| [Desktop rebuild slices](desktop-rebuild.md) | The D-series slices that built the Rust runtime. |
 | [Checkoff transaction-start errors](development/checkoff-progress-errors.md) | How Checkoff writes classify SQLite start failures. |
 | [Import worker policy](development/import-worker-policy.md) | How the import worker applies its policy. |
 

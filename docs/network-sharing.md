@@ -171,11 +171,10 @@ All Rust-only HTTP, WebSocket, and MCP endpoints are admitted by [`pp-gateway`](
 Checks:
 
 - `cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(ticket_t_15_guards)' --status-level=pass` covers [`pp-gateway/src/tests/ticket_t_15_guards.rs`](../rust/crates/pp-gateway/src/tests/ticket_t_15_guards.rs), [`pp-api/tests/ticket_t_15_guards.rs`](../rust/crates/pp-api/tests/ticket_t_15_guards.rs), [`pp-api/src/mcp/tests/ticket_t_15_guards.rs`](../rust/crates/pp-api/src/mcp/tests/ticket_t_15_guards.rs), and `pp-core`'s [`network/tests/product_admission.rs`](../rust/crates/pp-core/src/network/tests/product_admission.rs) under default features (`desktop_rebuild`). The `pp-core` test drives the composed product router with no gateway in front: a non-loopback peer without the `NetworkAdmission` marker gets `403`, and with it the product still refuses a missing session (`401`) and a Host or Origin other than the admitted authority (`403`) (GRE-1414).
-- `cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-gateway -p pp-api --no-default-features --no-tests=fail -E 'test(ticket_t_15_guards)' --status-level=pass` covers the gate-free `pp-gateway` and `pp-api` auth guard suites without `desktop_rebuild`.
 
 ## Content security policy
 
-The gateway sets `Content-Security-Policy` on every document and asset it serves. It serves only the replacement `apps/ui` build, which `pp-core` hands it as `pp_gateway::ServedUi::Replacement` when it starts the Rust-only gateway (`desktop_rebuild` with `PP_DESKTOP_REBUILD=1` or `true`). GRE-1115 removed the old `apps/web` build and its policy.
+The gateway sets `Content-Security-Policy` on every document and asset it serves. It serves only the replacement `apps/ui` build, which `pp-core` hands it as `pp_gateway::ServedUi::Replacement` when it starts the Rust-only gateway. GRE-1115 removed the old `apps/web` build and its policy.
 
 - The replacement `apps/ui` build: the policy in [`replacement-csp.txt`](../rust/crates/pp-gateway/src/replacement-csp.txt), for the replacement UI (GRE-1117):
 
@@ -208,7 +207,7 @@ Checks:
 
 ## Optional LAN HTTPS (GRE-378)
 
-`pp-gateway` can serve the LAN listener over HTTPS using `LanListenerControl::enable_https` (`enable_https_using` in tests) while leaving the loopback listener over HTTP. Both default (`desktop_rebuild`) and `--no-default-features` builds include the TLS listener and self-test changes without changing the auth or pairing model:
+`pp-gateway` can serve the LAN listener over HTTPS using `LanListenerControl::enable_https` (`enable_https_using` in tests) while leaving the loopback listener over HTTP. The build includes the TLS listener and self-test changes without changing the auth or pairing model:
 
 - **Bounded PEM validation and canonical material (`pp-net::lan_tls`).** `decode_strict_pem_blocks` rejects PEM inputs larger than `MAX_PEM_BYTES` (64 KiB), `issue_leaf` and `generate_ca` reject generated PEMs exceeding `MAX_PEM_BYTES`, and `ValidatedLanTls` exposes canonical re-encoded certificate chain, private key (`PrivateKeyPem`), and optional CA certificates alongside `platform_root_client_config` and `connect_tls_platform_root`.
 - **Gateway LAN HTTPS listener, atomic runtime snapshot, and WebSocket teardown.** `LanManager` holds one atomic `LanSnapshot` of status and `LanTlsHandle` so `GET /__runtime` reports consistent `lan.https` and `lan.tls` metadata without keys. Accepted TCP streams run `rustls` handshakes behind a listener-scoped concurrency cap (`DEFAULT_MAX_PENDING_TLS_HANDSHAKES`, 32), `TLS_HANDSHAKE_TIMEOUT` (5 s), and listener cancellation, `ServedUi::Replacement` emits `wss://<authority>/ws/printers` in `connect-src`, and `TrackedStream` carries listener-scoped cancellation and `TaskTrackerToken` tracking so `disable()` closes upgraded LAN HTTP/HTTPS WebSockets and frees per-IP permits while keeping loopback streams open.

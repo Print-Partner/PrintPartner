@@ -42,12 +42,12 @@ Modules available in every build:
 | `auth` | `WriterOwner::auth`, `auth_with_policy` return `AuthClient`. `AuthPolicy` and its parts select registration and tenant rules. Users, sessions and API keys. `auth::rebuild` is gated. |
 | `jobs` | `WriterOwner::jobs` (`AtomicJobClient`), `job_worker` (`ServerWorkerClient`), `job_physical_owner`, `retain_jobs`. `WorkerAdmission` caps concurrent claims per kind and resource and sets the lease length; a claim carries an `AttemptLease`. |
 | `catalog` | `source_catalog`, `source_catalog_with_policy`, `local_source_catalog` return `SourceCatalogClient`. |
-| `printer_hosts` (`desktop_rebuild`) | `read(client, wait)` and `project(raw)`: the Moonraker hosts in the `integrations` setting, projected as Node's `/__desktop/moonraker-hosts`. `printer_link(client, wait, printer_id)` and `integration(client, wait, id)` resolve a fleet printer or an integration id as Node's printer-host routes do. Read-only. |
-| `read_model` | `accepted_reads`, `accepted_reads_with_policy` return `ReadClient`. Submodules `views`, `workflow`, and `stock` (`ReadClient::read_stock`, `shortfalls`: Spoolman shortfalls from each send's grams in `print_link_grams`, `measured` or `estimated`, read-only). With `desktop_rebuild`, `build_history(policy)` returns `history::HistoryClient`, a paged read-only Build history ([Build history](../../../docs/build-history.md)). `build_workflow(policy, inputs)` returns `build_workflow::WorkflowClient`, the Build workflow and task feed ([Build workflow](../../../docs/build-workflow.md)). `build_planning(policy, SourceReads)` returns `planning::PlanningClient`, the read-only Build planning and decisions reads ([Build planning and decisions](../../../docs/build-planning.md)). `farm_reads(policy)` returns `farm::FarmClient`, the read-only printers, Checkoff results, unmatched prints, match suggestions (`read_for_suggestions`, `Farm::suggestions`) and send queue ([Farm reads](../../../docs/farm-reads.md)). |
+| `printer_hosts` | `read(client, wait)` and `project(raw)`: the Moonraker hosts in the `integrations` setting, projected as Node's `/__desktop/moonraker-hosts`. `printer_link(client, wait, printer_id)` and `integration(client, wait, id)` resolve a fleet printer or an integration id as Node's printer-host routes do. Read-only. |
+| `read_model` | `accepted_reads`, `accepted_reads_with_policy` return `ReadClient`. Submodules `views`, `workflow`, and `stock` (`ReadClient::read_stock`, `shortfalls`: Spoolman shortfalls from each send's grams in `print_link_grams`, `measured` or `estimated`, read-only). `build_history(policy)` returns `history::HistoryClient`, a paged read-only Build history ([Build history](../../../docs/build-history.md)). `build_workflow(policy, inputs)` returns `build_workflow::WorkflowClient`, the Build workflow and task feed ([Build workflow](../../../docs/build-workflow.md)). `build_planning(policy, SourceReads)` returns `planning::PlanningClient`, the read-only Build planning and decisions reads ([Build planning and decisions](../../../docs/build-planning.md)). `farm_reads(policy)` returns `farm::FarmClient`, the read-only printers, Checkoff results, unmatched prints, match suggestions (`read_for_suggestions`, `Farm::suggestions`) and send queue ([Farm reads](../../../docs/farm-reads.md)). |
 | `archive` | `Request`, `Metadata`, `Scope`, `Limits`, and `validate` for Node's tar.gz backup format. |
 | `lease` | `StorageLease`, `LeaseRelease`, `prepare_directory`. |
 
-Modules behind `#[cfg(feature = "desktop_rebuild")]`:
+Rust-runtime modules:
 
 | Module | Main items |
 | --- | --- |
@@ -55,7 +55,7 @@ Modules behind `#[cfg(feature = "desktop_rebuild")]`:
 | `build_graph` | `build_graph_with_policy`, `build_graph_with_observations` (`BuildGraphClient`); `wire`, `manifest_options`. |
 | `plan_publication` | `publication_with_policy` (`PublicationClient`): the acceptance transaction. |
 | `required_units` | `required_units_with_policy` (`ReconciliationClient`). |
-| `checkoff_progress` | `checkoff_progress`, `checkoff_progress_with_policy` (`ProgressClient`). With `desktop_rebuild`, `Request::FarmLog` and `Request::UndoFarmLogEntry` serve the farm log (`farm_log`, [Farm log](../../../docs/farm-log.md)). `Request::FileRequest` and `Request::AssignFile` back the print-file assignment routes, `print_file::SnapshotStore` holds files/content snapshots, one per database (`SettingsClient::print_file_snapshots`), and `print_file::UploadStore` holds uploaded print files ([Print-file assignment routes](../../../docs/records/d19-publication-client.md#print-file-assignment-routes-gre-1220-gre-1255-gre-1256)). |
+| `checkoff_progress` | `checkoff_progress`, `checkoff_progress_with_policy` (`ProgressClient`). `Request::FarmLog` and `Request::UndoFarmLogEntry` serve the farm log (`farm_log`, [Farm log](../../../docs/farm-log.md)). `Request::FileRequest` and `Request::AssignFile` back the print-file assignment routes, `print_file::SnapshotStore` holds files/content snapshots, one per database (`SettingsClient::print_file_snapshots`), and `print_file::UploadStore` holds uploaded print files ([Print-file assignment routes](../../../docs/records/d19-publication-client.md#print-file-assignment-routes-gre-1220-gre-1255-gre-1256)). |
 | `domain_events` | `domain_events`, `domain_events_with_policy` (`DomainEventsClient`): the transactional domain event log, cursor reads and live wake-ups ([Domain events](../../../docs/domain-events.md)). |
 | `features` | `features_with_policy` (`FeatureClient`), `View`, `Scope`. |
 | `restore` | `WriterOwner::installation` (`InstallationClient`): `begin_upload`, `stage`, `activate`, `Refusal`, `Staged`, `RestoreError`. Stages a full format-2 archive under `<data>/.pp-restore/` and swaps it into place under a journal; `WriterOwner::open` removes every stage and rolls back or finishes an interrupted activation ([Storage](../../../docs/storage.md#whole-installation-restore-staging)). |
@@ -72,7 +72,7 @@ Modules behind `#[cfg(feature = "desktop_rebuild")]`:
 
 Other gated entry points: `WriterOwner::open_with_job_feature_admission`, `job_worker_with_policy`, `catalog_access`, `catalog_key_access`, `rebuild_auth_with_policy`.
 
-Binaries are test fixtures that the parity and process tests run: `storage-fixture`, `auth-fixture`, `jobs-fixture`, `catalog-fixture`, `plan-read-fixture`, and `required-unit-fixture` (needs `desktop_rebuild`). Each takes a data directory argument.
+Binaries are test fixtures that the parity and process tests run: `storage-fixture`, `auth-fixture`, `jobs-fixture`, `catalog-fixture`, `plan-read-fixture`, and `required-unit-fixture`. Each takes a data directory argument.
 
 ## Effects and flags
 
@@ -80,13 +80,12 @@ Binaries are test fixtures that the parity and process tests run: `storage-fixtu
 - A runtime directory `pp-<pid>-<random>` under the system temp directory, removed on shutdown.
 - Threads: one writer thread per `WriterOwner` and a process-wide pool of two auth threads. No Tokio runtime, network, or child processes.
 - `backup` and `create_archive` write a new file outside managed storage and refuse a destination inside it.
-- Env: the catalog metadata version guard reads `PP_DESKTOP_REBUILD` (`1` or `true`). The fixture binaries read `PP_READ_SESSION`, `PP_REVIEW_OBSERVATIONS` and `PP_RECONCILIATION_SESSION`.
+- Env: the fixture binaries read `PP_READ_SESSION`, `PP_REVIEW_OBSERVATIONS` and `PP_RECONCILIATION_SESSION`.
 - Embedded data: `data/schema.json`, `data/filament-catalog.json`, `data/path-hints.yaml`, `data/kit-catalog.yaml`, `data/assistant-domain/_global/merge_conflicts.yaml`, and pinned Node schemas in `data/historical`.
 
 Cargo features:
 
-- `desktop_rebuild` (default on; `--no-default-features` builds the old path): enables the gated modules, the optional `pp-domain`, `pp-contracts` and `saphyr-parser` dependencies, and schema version 42 instead of 35. Runtime callers must also check `PP_DESKTOP_REBUILD`.
-- `codegen`: adds `schemars` schemas for the TypeScript generator without turning on the gated edges.
+- `codegen`: adds `schemars` schemas for the TypeScript generator.
 
 ## Tests
 
@@ -104,7 +103,7 @@ cargo nextest run --manifest-path rust/Cargo.toml -p pp-storage --no-default-fea
 
 ## Editable kit recipe (GRE-2041)
 
-With `desktop_rebuild`, `ReadClient::editable_kit_recipe` captures the saved
+`ReadClient::editable_kit_recipe` captures the saved
 Plan header, layers, parts and typed kit manifest in the same read transaction
 as the credential check. Sources are tenant-scoped and deduplicated in layer
 order. References carry portable URLs and import rules, not local Source
@@ -122,7 +121,7 @@ cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core --test on_
 
 ## Accepted kit progress (GRE-2038)
 
-With `desktop_rebuild`, `ReadClient::accepted_kit_recipe` reads recipe
+`ReadClient::accepted_kit_recipe` reads recipe
 metadata, the verified accepted revision, and Checkoff completion in the same
 read transaction as authorization. It preserves revision Part order and
 Required-unit order. A clean Plan with no accepted basis returns no parts;

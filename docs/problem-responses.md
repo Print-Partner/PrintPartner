@@ -1,6 +1,6 @@
 # Problem responses
 
-Every error from the replacement Rust API (`pp-api`, mounted behind the `desktop_rebuild` feature and `PP_DESKTOP_REBUILD=1|true`) is an RFC 9457 problem document served as `application/problem+json` with `Cache-Control: private, no-store`. The Node compatibility server is unchanged, and with the feature off `pp_api::problem` is not compiled and pp-api errors keep their legacy JSON bodies byte for byte. MCP is out of scope and keeps its own errors: JSON-RPC errors inside the protocol, and plain `{"detail": ...}` `application/json` bodies for its guard refusals on `/mcp` and `/api/v1/mcp` (401, 403, 503, 500; `src/mcp.rs`).
+Every error from the replacement Rust API (`pp-api`) is an RFC 9457 problem document served as `application/problem+json` with `Cache-Control: private, no-store`. MCP is out of scope and keeps its own errors: JSON-RPC errors inside the protocol, and plain `{"detail": ...}` `application/json` bodies for its guard refusals on `/mcp` and `/api/v1/mcp` (401, 403, 503, 500; `src/mcp.rs`).
 
 ```json
 {
@@ -94,4 +94,4 @@ Responses never carry SQL, filesystem paths, driver or provider URLs, or error c
 
 Parity tests compare Rust problem bodies with Node bodies through `pp_api::problem::without_envelope`, which drops `type`, `title` and `status` only when they are consistent.
 
-Run the checks with the `test(problem_response)` nextest filter and `desktop_rebuild` on.
+Run the checks with the `test(problem_response)` nextest filter.

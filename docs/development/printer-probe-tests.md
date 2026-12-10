@@ -6,8 +6,8 @@ They must never contact a real printer or send LAN discovery traffic.
 Address-policy refusal cases must stop before opening a connection.
 
 ```sh
-cargo nextest run --manifest-path rust/Cargo.toml --locked -p pp-api -p pp-drivers --features desktop_rebuild --test printer_probe
-cargo nextest run --manifest-path rust/Cargo.toml --locked -p pp-core --features desktop_rebuild --test printer_probe_http
+cargo nextest run --manifest-path rust/Cargo.toml --locked -p pp-api -p pp-drivers --test printer_probe
+cargo nextest run --manifest-path rust/Cargo.toml --locked -p pp-core --test printer_probe_http
 npm --prefix web run test --workspace @print-partner/rust-client
 (cd web && node --conditions=development --import tsx scripts/probe-connection-oracle.mjs)
 ```

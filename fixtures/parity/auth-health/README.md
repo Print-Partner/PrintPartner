@@ -28,7 +28,6 @@ matching the installed native modules, as the existing CI asset build does.
 
 ```sh
 CARGO_BUILD_JOBS=3 cargo test --manifest-path rust/Cargo.toml --locked -p pp-api --test auth_health_parity
-CARGO_BUILD_JOBS=3 cargo test --manifest-path rust/Cargo.toml --locked -p pp-api --test auth_health_parity --features desktop_rebuild
 ```
 
 Run affected `pp-api` tests and clippy in both feature modes before submitting.

@@ -9,7 +9,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 - Decides which refs, commits and files a GitHub sync uses. Every GitHub read goes through the `GithubPort` trait.
 - Finds Orca Slicer and Bambu Studio profile directories and native macOS app bundles, and parses their profiles into the records Node's profile sync produced.
 - Dispatches MCP tools, prompts and proposals for one session. Mutating tools only propose; `confirm_apply` settles a proposal.
-- Reads and writes the `print-partner-kit` bundle format (`desktop_rebuild` only).
+- Reads and writes the `print-partner-kit` bundle format.
 
 ## Not responsible for
 
@@ -30,10 +30,10 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `native_slicers` | `NativeRoots`, `discover_native_kind`, `discover_macos`. Off macOS, `discover_native_kind` returns `Unsupported`; `NativeRoots::for_home` exists only on macOS. |
 | `profile_sync` | `parse_slicer_json`, `parse_slicer_ini`, `parse_profile_file`, `resolve_inherited`, `read_profile`, `scan_root`, `locate`, `WatchRoot`, `FlatConfig`. Matches Node's JS number and property-order output. `profile_sync::manager` (GRE-437): `ProfileSyncManager` runs one polling watcher per configured root on top of `directories` and hands each poll pass to a caller's `ProfileSyncSink`. |
 | `mcp_domain` | `McpSession<P: DomainPort>` (`list_tools`, `call_tool`, `list_prompts`, `get_prompt`, `pending_ids`), `DomainPort`, `UnportedDomain`, `server_info`, `list_custom_filaments`. The catalog is `src/mcp_domain/catalog.json`. |
-| `kit` (`desktop_rebuild`) | `parse_kit_bundle`, `build_editable_kit_bundle`, `build_accepted_kit_bundle`, `kit_json_text`, `kit_bundle_zip`, `source_refs::collect_kit_bundle_source_refs`. |
-| `notifications` (`desktop_rebuild`) | Outbound notification validation, signing, redaction, and `digest` (opt-in `DigestConfig` disabled by default, window deduplication, PII/path/secret scrubbing, bounded Discord webhook batches). |
+| `kit` | `parse_kit_bundle`, `build_editable_kit_bundle`, `build_accepted_kit_bundle`, `kit_json_text`, `kit_bundle_zip`, `source_refs::collect_kit_bundle_source_refs`. |
+| `notifications` | Outbound notification validation, signing, redaction, and `digest` (opt-in `DigestConfig` disabled by default, window deduplication, PII/path/secret scrubbing, bounded Discord webhook batches). |
 
-`pp-api` uses `mcp_domain` behind its own `desktop_rebuild` feature. No binaries.
+`pp-api` uses `mcp_domain`. No binaries.
 
 Both kit export modes keep typed manifest JSON and part manifest text
 lossless through ZIP creation. Like Node, `kit.json` emits isolated UTF-16
@@ -46,11 +46,6 @@ export guarantee; it does not change the upload parser.
 - Writes files: `McpSession` reads and writes `<data_dir>/custom_filaments.json` when a `propose_add_custom_filament` proposal is applied and a data dir was given.
 - `sync` functions are `async` but use no runtime; network goes through the injected `GithubPort`.
 - No SQLite, sockets or threads.
-
-Cargo features:
-
-- `desktop_rebuild` (default on; `--no-default-features` omits `kit`): compiles `kit`. The default-off runtime switch
-  `PP_DESKTOP_REBUILD` is checked by runtime callers, not by format helpers.
 
 ### Kit-bundle export (GRE-2035)
 
@@ -76,9 +71,9 @@ routing are separate slices.
 - `tests/ticket_t_60_profile_sync.rs`: the profile sync manager's 5-second detection, malformed-file tolerance and reconfiguration.
 - `tests/native_discovery.rs`: profile and bundle discovery on `tests/fixtures/discovery/{present,absent,unsupported}`; most cases are Unix-only.
 - `tests/mcp_dispatch_parity.rs`: replays `fixtures/parity/mcp-proposals/*.json` and diffs `tools/list` against `fixtures/mcp/tools-inventory.json`.
-- `tests/kit_bundle_golden.rs` (`desktop_rebuild`): replays `fixtures/parity/kit-bundle`. Regenerate with `node fixtures/parity/kit-bundle/generate.mjs`.
-- `tests/ticket_t_60_notifications.rs` (`desktop_rebuild`): outbound notification policy, signing, redaction, and single-attempt outcome classification.
-- `tests/ticket_gre_1959_discord_digest.rs` (`desktop_rebuild`): opt-in Discord digest filtering, window grouping/dedup, redaction, bounds, and fake transport delivery.
+- `tests/kit_bundle_golden.rs`: replays `fixtures/parity/kit-bundle`. Regenerate with `node fixtures/parity/kit-bundle/generate.mjs`.
+- `tests/ticket_t_60_notifications.rs`: outbound notification policy, signing, redaction, and single-attempt outcome classification.
+- `tests/ticket_gre_1959_discord_digest.rs`: opt-in Discord digest filtering, window grouping/dedup, redaction, bounds, and fake transport delivery.
 - Unit tests in `src/discovery.rs`, `src/profile_sync.rs`, `src/sync/github_url.rs` and `src/kit/js.rs`.
 
 Fixture paths under `fixtures/` are at the repo root. No `pp-testkit` dev-dependency.

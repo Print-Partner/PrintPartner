@@ -20,7 +20,6 @@ It is ignored on macOS, where runners intermittently reset the probe's upload wi
 node --conditions=development fixtures/parity/auth-admission/generate.mjs
 node --conditions=development fixtures/parity/auth-admission/generate.mjs --check
 CARGO_BUILD_JOBS=3 cargo test --manifest-path rust/Cargo.toml -p pp-api --test auth_admission_parity
-CARGO_BUILD_JOBS=3 cargo test --manifest-path rust/Cargo.toml -p pp-api --test auth_admission_parity --features desktop_rebuild
 ```
 
 Every refusal independently requires unchanged full rows and counts across all principals in `users`, `sessions`,

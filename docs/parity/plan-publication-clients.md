@@ -28,7 +28,7 @@ Regenerating requires Node 22.18 or newer and `npm --prefix web ci --ignore-scri
 
 ```sh
 node fixtures/parity/plan-publication/generate.mjs --check
-cargo test --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib plan_publication::tests::client
+cargo test --manifest-path rust/Cargo.toml -p pp-storage --lib plan_publication::tests::client
 ```
 
 To regenerate `node.json` after a deliberate Node change, run the generator
@@ -98,7 +98,7 @@ draft tests.
 
 ```sh
 umask 022
-CARGO_BUILD_JOBS=3 RUSTC_WRAPPER=sccache CARGO_TARGET_DIR=/tmp/pp-gre-860-target cargo test --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib plan_publication::tests::client::client_matches_node_
+CARGO_BUILD_JOBS=3 RUSTC_WRAPPER=sccache CARGO_TARGET_DIR=/tmp/pp-gre-860-target cargo test --manifest-path rust/Cargo.toml -p pp-storage --lib plan_publication::tests::client::client_matches_node_
 ```
 
 To verify that the comparison consumes the actual result, insert this temporary

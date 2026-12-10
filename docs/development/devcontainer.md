@@ -44,7 +44,7 @@ The root package's Node 22 engine warning is expected during this transition.
 
 Run `bash .devcontainer/smoke.sh` after post-create. It checks both Node versions,
 the Rust tools and Linux libraries, Python venv/pip creation, the pp-domain
-library tests with `desktop_rebuild` off/on, shared React Sponsor-action tests,
+library tests, shared React Sponsor-action tests,
 Node G-code filename matching, and Python sidecar unit/shutdown tests using a
 synthetic slicer. A missing test file fails rather than passing with zero Vitest tests.
 Check the executed counts in Cargo/Vitest output.
@@ -62,7 +62,7 @@ It repeats the fast checks and reuses `local-ci.py --only web-assets --fail-on-s
 to install dependencies, build desktop web assets, and generate the measured
 manifest at the checkout's HEAD, and runs five gateway argument-parser unit
 tests, three gateway CLI-refusal integration tests, and desktop browser-policy
-unit tests with `desktop_rebuild` off/on.
+unit tests.
 Each selected Rust run must execute at least one passing test. Missing matches
 fail even if Cargo exits zero. Budget 20 minutes for a cold build, depending on
 available CPU and registry access. The manifest remains generated and ignored;

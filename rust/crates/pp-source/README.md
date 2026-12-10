@@ -29,7 +29,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `archive` | `ZipInput::open`, `ArchiveLimits`, `SourceRoot::extract_zip`, `ExtractedArchive` (`files`, `receipt`, `discard`). |
 | `media` | `SourceRoot::prepare_media`, `MediaLimits`, `PreparedMedia`, `discover_import_rules`. |
 
-Behind `desktop_rebuild`:
+Capture modules:
 
 - `local_selection`: `LocalFiles::capture`, `local_snapshot_selection`, `stored_bytes`, `discard_owned`, `SourceRoot::verify_published` and `discard_staging`.
 - `observation`: `Inventory` scan and hash under a caller `ReadBudget`.
@@ -48,20 +48,17 @@ Binaries each read one JSON command on stdin (8 MiB cap for `pp-source`, 1 MiB f
 - On Windows only, new names that absolute-path readers reinterpret (`NUL.stl`, `con`, `COM1.txt`, names ending in a dot or space; see `pp_os::is_windows_alias`) are refused: request paths and archive members with `unsafe-path`, revision keys with `invalid-identity`. Generated 3MF names are pp-source's own, so a device stem gets a `_` (`con_.stl`) instead. Linux and macOS accept and generate every name they did before.
 - 3MF preparation (`SourceRoot::prepare_media`) also creates short-lived `pp-source-bind-*` files in `std::env::temp_dir()`, so the system temp directory must be writable.
 - Takes an advisory exclusive lock on each Source's `revisions` directory and on the `.pp-source-archives` and `.pp-source-media` staging parents. Unix locks the directory with `flock`. Windows cannot lock a directory, so it locks the `pp_os::DIR_LOCK_FILE` file (`.pp-os-lock`) inside it, created on first use and left in place.
-- With `desktop_rebuild`: writes `<data_dir>/source-captures` and `.pp-imports` staging, and draws capture IDs from `getrandom`.
+- Writes `<data_dir>/source-captures` and `.pp-imports` staging, and draws capture IDs from `getrandom`.
 - No SQL, network, Tokio or child processes. Threads: on Windows only, snapshot publication keeps the destination handles and flushes them from up to 16 short-lived scoped threads before the manifest is written (`sync_all_parallel`; GRE-1205), then closes them all. Other systems flush each file inline and spawn nothing. The only environment input is the platform's temp directory choice (`TMPDIR` on Unix).
-
-Features: `desktop_rebuild` (default off) enables the three gated modules and the `getrandom` dependency. It does not read `PP_DESKTOP_REBUILD`; `pp-core` enables this feature.
 
 ## Tests
 
-- `tests/`: `snapshots.rs`, `archive.rs`, `media.rs`, `cli.rs` (runs the binaries), `capabilities.rs`, `direct_model_binding.rs`, `source_path_props.rs` (proptest), `retained_capture.rs` (`desktop_rebuild` only). Unit tests sit in most `src` modules.
+- `tests/`: `snapshots.rs`, `archive.rs`, `media.rs`, `cli.rs` (runs the binaries), `capabilities.rs`, `direct_model_binding.rs`, `source_path_props.rs` (proptest), `retained_capture.rs`. Unit tests sit in most `src` modules.
 - Fixtures: `tests/fixtures`, `tests/examples`, and `insta` snapshots in `tests/snapshots`. `tests/support` holds shared helpers.
 - `examples/source_path_corpus.rs` emits the corpus for `rust/tests/source-artifacts/source-path-replay.mjs`.
 
 ```sh
 cargo nextest run --manifest-path rust/Cargo.toml -p pp-source
-cargo nextest run --manifest-path rust/Cargo.toml -p pp-source --features desktop_rebuild
 ```
 
 ## Source snapshots

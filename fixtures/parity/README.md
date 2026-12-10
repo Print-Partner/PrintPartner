@@ -6,9 +6,9 @@ The fixtures are frozen. The `generate.mjs` scripts that captured them ran again
 
 ## Parity runner (GRE-451, T-10-fixtures)
 
-`pp_api::fixtures`, behind the default-off `desktop_rebuild` feature, replays copied fixtures against Rust routers on disposable data directories with no OAuth provider and no mailer. `Ledger` requires each Rust response to equal Node's status, complete JSON body and literal `Set-Cookie` headers, unless the case has a declared `Correction`. A correction names its kind (security, WebSocket, or durable-store) and reason, and holds the literal Rust response. It fails if Rust now matches Node, if it is never used, or if it is declared twice. `StateGraph` records every row of every SQLite table and the SHA-256 of every other file, so a test can compare state changes as well as responses.
+`pp_api::fixtures` replays copied fixtures against Rust routers on disposable data directories with no OAuth provider and no mailer. `Ledger` requires each Rust response to equal Node's status, complete JSON body and literal `Set-Cookie` headers, unless the case has a declared `Correction`. A correction names its kind (security, WebSocket, or durable-store) and reason, and holds the literal Rust response. It fails if Rust now matches Node, if it is never used, or if it is declared twice. `StateGraph` records every row of every SQLite table and the SHA-256 of every other file, so a test can compare state changes as well as responses.
 
-`rust/crates/pp-api/tests/node_fixture_replay.rs` runs `auth-login` (11 exact, 3 security corrections, no state change on any refusal) and `auth-session` (4 exact, 3 clearing-cookie corrections, Node's session row count, and only the `sessions` table changing when that count moves). It also runs `jobs-http`, `jobs-ws`, `plans-http`, `drafts-http`, `layers-http`, `manifest-http`, `manifest-checkouts-http`, `variants-http`, `plan-features-decisions`, `catalog-http` and `accepted-http` (see below). Run it with `cargo nextest run --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --no-tests=fail -E 'binary(=node_fixture_replay)'`.
+`rust/crates/pp-api/tests/node_fixture_replay.rs` runs `auth-login` (11 exact, 3 security corrections, no state change on any refusal) and `auth-session` (4 exact, 3 clearing-cookie corrections, Node's session row count, and only the `sessions` table changing when that count moves). It also runs `jobs-http`, `jobs-ws`, `plans-http`, `drafts-http`, `layers-http`, `manifest-http`, `manifest-checkouts-http`, `variants-http`, `plan-features-decisions`, `catalog-http` and `accepted-http` (see below). Run it with `cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'binary(=node_fixture_replay)'`.
 
 ## jobs-http/node.json (GRE-451)
 
@@ -46,7 +46,7 @@ node fixtures/parity/jobs-ws/generate.mjs --check
 CI runs every GRE-451 generator with `--check` in the Desktop contracts workflow ("Verify GRE-451 parity Node fixtures"), and `scripts/local-ci.py` runs the same commands. PR CI skips the `desktop_rebuild` nextest on self-hosted Linux, so the same workflow also replays the goldens against Rust on the Node 22 leg ("Replay GRE-451 parity fixtures against Rust"):
 
 ```sh
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-api --features desktop_rebuild --test node_fixture_replay
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-api --test node_fixture_replay
 ```
 
 ## planning-http/node.json (GRE-1119)
@@ -230,7 +230,7 @@ From the repo root, after `npm --prefix web ci`:
 
 ```sh
 node fixtures/parity/kit-bundle/generate.mjs [--check]
-cargo nextest run --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --no-tests=fail -E 'test(ticket_t_58_kit)'
+cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(ticket_t_58_kit)'
 ```
 
 ## profile-sync/node.json (GRE-437)

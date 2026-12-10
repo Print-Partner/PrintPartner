@@ -2,8 +2,7 @@
 
 GRE-1088 adds one bounded change feed so the replacement UI can invalidate
 queries instead of polling. This page covers the storage half,
-`pp_storage::domain_events`, and the SSE route that serves it (GRE-1162),
-both compiled only with `desktop_rebuild`. Printer telemetry stays on `/ws/printers` and
+`pp_storage::domain_events`, and the SSE route that serves it (GRE-1162). Printer telemetry stays on `/ws/printers` and
 job progress on the job WebSockets.
 
 ## What is recorded
@@ -102,7 +101,7 @@ is missed.
 
 `pp_api::events::events_router` serves `GET /api/v1/events` as Server-Sent
 Events. `rebuild_api::read_router` mounts it, so the Rust-only runtime
-(`product_router`) serves it when `PP_DESKTOP_REBUILD` is `1` or `true`.
+(`product_router`) serves it.
 There is no Node route and no fallback.
 
 Admission is the Accepted Plan reads' gate: loopback Host and Origin checks,
@@ -155,8 +154,8 @@ responses keep running until the drain finishes.
 
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail \
-  --features pp-storage/desktop_rebuild,pp-core/desktop_rebuild -E 'test(domain_events)'
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild \
+  -E 'test(domain_events)'
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage \
   --lib plan_publication::tests::transaction::transaction_replays_node_outcomes_receipts_and_persisted_rows
 ```
 
@@ -167,8 +166,8 @@ SSE tests are in `pp-api/src/events/tests.rs`, and the mount test is
 `pp-core/tests/rebuild_read_http.rs`:
 
 ```sh
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-api --features desktop_rebuild --lib events::
-cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core --features desktop_rebuild --test rebuild_read_http
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-api --lib events::
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core --test rebuild_read_http
 ```
 
 | Item | Tests |

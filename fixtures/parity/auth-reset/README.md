@@ -19,5 +19,5 @@ The failure case checks the existing GRE-506 log line. The line must be the reda
 CARGO_TARGET_DIR=/persist/targets/gre-864-auth-reset-parity \
   cargo test --manifest-path rust/Cargo.toml --locked -p pp-api --test auth_reset_parity
 CARGO_TARGET_DIR=/persist/targets/gre-864-auth-reset-parity \
-  cargo test --manifest-path rust/Cargo.toml --locked -p pp-api --features desktop_rebuild --test auth_reset_parity
+  cargo test --manifest-path rust/Cargo.toml --locked -p pp-api --test auth_reset_parity
 ```

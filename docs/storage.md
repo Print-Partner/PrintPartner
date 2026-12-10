@@ -69,15 +69,14 @@ The durable ownership marker is `<data-dir>/.pp-rust-owned.json`. The fixtures w
 
 The marker is separate from the `.desktop-owner.json` process lease record. `pp_storage::ownership_marker` reads it without following symlinks and refuses a marker that is not a regular file, is over 1,024 bytes, is empty or truncated, is not JSON, has an unknown or missing key, has a version other than 1, has an owner other than `rust`, or has a `created_at` that is not a real UTC time.
 
-In a `desktop_rebuild` build, `WriterOwner::open`, `open_at` and `open_with_job_feature_admission` take the directory lock first. While the lock is held, and before the schema preflight, storage directories or any schema write, they apply this decision:
+`WriterOwner::open`, `open_at` and `open_with_job_feature_admission` take the directory lock first. While the lock is held, and before the schema preflight, storage directories or any schema write, they apply this decision:
 
-| `PP_DESKTOP_REBUILD` | Marker | Directory | Result |
-| --- | --- | --- | --- |
-| `1` or `true` | valid | any | Open. The marker is not rewritten. |
-| `1` or `true` | absent | empty | Write the marker, then open. |
-| `1` or `true` | absent | not empty | Refuse. Nothing changes. |
-| `1` or `true` | present but invalid | any | Refuse. Nothing changes. |
-| unset or anything else | any | any | Refuse before any write. |
+| Marker | Directory | Result |
+| --- | --- | --- |
+| valid | any | Open. The marker is not rewritten. |
+| absent | empty | Write the marker, then open. |
+| absent | not empty | Refuse. Nothing changes. |
+| present but invalid | any | Refuse. Nothing changes. |
 
 In Rust-only startup only `prepare_data_dir` runs before this decision. It creates the data directory if it is missing (`pp_storage::lease::prepare_directory`) and finishes a lease release that this process failed earlier (`StorageLease::retry_failed_release_if_present`). It creates no schema, marker or other file in an existing directory. Release verification and source-sync admission run after it, and only on an accepted directory; see [Rust-only product entry point](desktop-rebuild.md#rust-only-product-entry-point). `pp-core`'s `rust_startup` tests prove the order on pp-testkit installations, including a copied Node schema 34 database.
 
@@ -91,7 +90,7 @@ A standalone Node lease (from the pinned pre-cutover server) is a `.desktop-leas
 
 Until GRE-1115, the Node-backed runtime (`pp-core` supervising the Node child) took its lease with `ownership_marker::lease_unmarked`, which ran `refuse_marked` while the lock was held and, on refusal, removed the lease files it created. Node itself reads schema 34 and refuses newer databases (`web/apps/server/src/db/client.ts` at `4acbe1a9`).
 
-The test-only Cargo feature `pp-storage/test-unmarked-writer` turns the decision off for `WriterOwner::open` in tests that open unmarked fixture directories. Only `[dev-dependencies]` entries enable it (pp-storage on itself, pp-api and pp-core), and `rust/scripts/check-boundaries.py` refuses it in any feature table, default, or normal dependency, so release builds never contain it. pp-storage also fails to compile with a `compile_error!` if the feature is enabled without `debug_assertions`, so an optimized build with `--features` or `--all-features` cannot ship it. With it on, `WriterOwner::open_with_gate` takes an explicit gate; the marker tests in `rust/crates/pp-storage/tests/ownership_marker.rs` use it on pp-testkit installations and copied Node schema 34 databases. A manual run of a pp-storage fixture binary in a `desktop_rebuild` build adds `--features desktop_rebuild,test-unmarked-writer`.
+The test-only Cargo feature `pp-storage/test-unmarked-writer` turns the decision off for `WriterOwner::open` in tests that open unmarked fixture directories. Only `[dev-dependencies]` entries enable it (pp-storage on itself, pp-api and pp-core), and `rust/scripts/check-boundaries.py` refuses it in any feature table, default, or normal dependency, so release builds never contain it. pp-storage also fails to compile with a `compile_error!` if the feature is enabled without `debug_assertions`, so an optimized build with `--features` or `--all-features` cannot ship it. With it on, `WriterOwner::open_with_gate` takes an explicit gate; the marker tests in `rust/crates/pp-storage/tests/ownership_marker.rs` use it on pp-testkit installations and copied Node schema 34 databases. A manual run of a pp-storage fixture binary adds `--features test-unmarked-writer`.
 
 ## Schema versions
 
@@ -101,8 +100,8 @@ The test-only Cargo feature `pp-storage/test-unmarked-writer` turns the decision
 | --- | --- |
 | No database, an empty file, or no `schema_version` row | `Fresh`: install the full schema. |
 | 31 to 34 (Node; 31 shipped in Print Partner v3.3.0) | `NodeUpgrade`: replay Node's migrations, then the Rust steps. |
-| 35 to 56, `desktop_rebuild` builds only | `RustUpgrade`: run only the later Rust steps. |
-| The build's newest: 35 without `desktop_rebuild`, 57 with it | `Current`: nothing to migrate. |
+| 35 to 56 | `RustUpgrade`: run only the later Rust steps. |
+| The newest, 57 | `Current`: nothing to migrate. |
 | 1 to 30, or above the newest (a value above `u64::MAX` counts as `u64::MAX`) | Refused with `IncompatibleSchema`. |
 
 `ticket_t_7_migrations` opens a fresh directory and Node-built schema 31, 32, 33 and 34 databases through the writer and checks each against its named path.
@@ -147,9 +146,7 @@ cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 't
 ```
 
 It runs two tests: the storage writer refusal in `pp-storage` and the 6
-headless starts on the workspace test build of `pp-server`. `pp-server` builds
-with `desktop_rebuild` by default (GRE-1646), so the headless test runs without
-naming the feature. The test build turns on pp-storage's `test-unmarked-writer`
+headless starts on the workspace test build of `pp-server`. The test build turns on pp-storage's `test-unmarked-writer`
 feature, which skips the ownership marker gate but not schema admission, so the
 refusal is the same one the shipped binary makes.
 
@@ -198,7 +195,7 @@ fails if any reaches the probe's build script or the failure message.
 ## Ownership today
 
 - `pp-storage` owns the SQLite connection, migrations, the bounded settings writer, the read-only pool, the storage lease and safe backups.
-- The desktop rebuild slices moved the application SQL, startup migrations and jobs from the Node server into `pp-storage` behind `desktop_rebuild`; GRE-1115 deleted the Node server. See [Desktop rebuild flag](desktop-rebuild.md).
+- The desktop rebuild slices moved the application SQL, startup migrations and jobs from the Node server into `pp-storage`; GRE-1115 deleted the Node server. See [Desktop rebuild slices](desktop-rebuild.md).
 - `pp-storage::import` is the only Rust code that reads Node's stored shapes on purpose. Today it holds the dry run, the import into a new Rust-owned folder (`import(source, destination)`), and the conversion inventory. See [Node import](node-import.md).
 
 ## Synthetic installations
@@ -277,7 +274,7 @@ The generator does not produce open drafts, Checkoff progress, printer sends, ex
 
 ## Whole-installation restore: staging
 
-With the `desktop_rebuild` feature, `pp_storage::restore` stages a whole-installation restore: the database and every backup root in `archive::FULL_ROOTS`. Staging never changes live files. Confirmed activation, described below, swaps the staged copy into place under the same owner. Create and download are the routes in [Whole-installation backup export](#whole-installation-backup-export) (GRE-1371). Stage and restore are the routes in [Stage and restore routes](#stage-and-restore-routes) (GRE-1161). Build snapshot restore is a separate Plan operation.
+`pp_storage::restore` stages a whole-installation restore: the database and every backup root in `archive::FULL_ROOTS`. Staging never changes live files. Confirmed activation, described below, swaps the staged copy into place under the same owner. Create and download are the routes in [Whole-installation backup export](#whole-installation-backup-export) (GRE-1371). Stage and restore are the routes in [Stage and restore routes](#stage-and-restore-routes) (GRE-1161). Build snapshot restore is a separate Plan operation.
 
 Staging (`WriterOwner::installation`, then `InstallationClient::begin_upload` and `stage`) takes no filesystem path from the caller:
 
@@ -340,7 +337,7 @@ Tests: `pp-storage/src/restore/tests/activation.rs`. They observe stopped admiss
 
 ### Stage and restore routes
 
-With `PP_DESKTOP_REBUILD` exactly `1` or `true`, `backup_router` also mounts two restore routes behind the same gate (GRE-1161, `pp_api::restore`). They are absent otherwise. Both require a session or an API key, and the loopback Host and Origin checks. The client sends no path. One stage or restore runs at a time; a second answers 503 `A restore is already running` with code `restore_busy`. Answers send `Cache-Control: private, no-store`, and refusals are problem documents ([Problem responses](problem-responses.md)) with fixed text: a staging or schema error can name a path, so its detail is logged, not sent.
+`backup_router` also mounts two restore routes (GRE-1161, `pp_api::restore`). Both require a session or an API key, and the loopback Host and Origin checks. The client sends no path. One stage or restore runs at a time; a second answers 503 `A restore is already running` with code `restore_busy`. Answers send `Cache-Control: private, no-store`, and refusals are problem documents ([Problem responses](problem-responses.md)) with fixed text: a staging or schema error can name a path, so its detail is logged, not sent.
 
 `POST /api/v2/installation/restore/stage` takes the backup archive as the request body (`application/gzip`, not a form) and needs `Content-Length`, which becomes `begin_upload`'s limit. The route passes the body to the upload in 1 MiB writes, then calls `stage`, and answers `RestorePreview`: `restore_id`, the archive's `created_at` and `app_version`, its `schema_version`, and the `confirmation` text to repeat. The stage stays until the first of these:
 
@@ -453,7 +450,7 @@ Tests: `pp-storage/src/source_files/tests.rs` (prune), `pp-storage/src/archive/t
 
 ## Whole-installation backup export
 
-With the `desktop_rebuild` feature, `InstallationClient::export_backup(app_version)` writes a full backup archive (format 2, every root in `archive::FULL_ROOTS`, without the [Source thumbnail cache](#backups-leave-the-cache-out)) for the `WriterOwner` that made the client. The caller names no path. The archive is written on the writer thread, as `WriterOwner::create_archive` writes one, so the database snapshot and the files are read while no other write runs.
+`InstallationClient::export_backup(app_version)` writes a full backup archive (format 2, every root in `archive::FULL_ROOTS`, without the [Source thumbnail cache](#backups-leave-the-cache-out)) for the `WriterOwner` that made the client. The caller names no path. The archive is written on the writer thread, as `WriterOwner::create_archive` writes one, so the database snapshot and the files are read while no other write runs.
 
 Each export has its own folder, `<data>/backups/export-<32 hex>/`, which holds the archive and the working copies made for it (the database snapshot and the copy validation checks). Nothing is written under the system temporary directory, which Docker mounts as a 1 GB tmpfs. The returned `BackupFile` holds the archive path, its metadata, its size in bytes, its SHA-256 and its warnings; dropping it removes the folder. `backups` is not a backup root, so no export contains another export.
 
@@ -479,7 +476,7 @@ The operation returns `restore::RestoreError`. A backup that would leave less th
 
 ### Create and download
 
-With `PP_DESKTOP_REBUILD` exactly `1` or `true`, the product router mounts two routes (GRE-1371). They are absent otherwise. Both require a session or an API key, and the loopback Host and Origin checks. The client sends no path. One request runs at a time; a second answers 503 `A backup is already running`. Responses send `Cache-Control: private, no-store`.
+The product router mounts two routes (GRE-1371). Both require a session or an API key, and the loopback Host and Origin checks. The client sends no path. One request runs at a time; a second answers 503 `A backup is already running`. Responses send `Cache-Control: private, no-store`.
 
 `POST /api/v2/installation/backup` calls `export_backup` with this build's version and answers the archive file name, `created_at`, app version, size in bytes, SHA-256 and warnings. The name is `print-partner-backup.tar.gz`. The router keeps that one archive. A later create drops the previous one, which removes its folder. Not enough free disk answers 503 `Not enough free disk space`, with `needed` and `available`. A restore in progress answers 503 `A restore is in progress`.
 
@@ -506,7 +503,7 @@ The storage milestone fills in these sections:
 
 ## Spoolman deduction intent
 
-Schema 49, compiled only with `desktop_rebuild`, adds `spoolman_deductions` and
+Schema 49, adds `spoolman_deductions` and
 `spoolman_deduction_units` (GRE-411). A confirmed Checkoff burst writes, in its
 own transaction, one `pending` row per bed and pinned spool (link grams divided
 by link units, times the confirmed units whose Part pins that spool) or one
@@ -519,7 +516,7 @@ before stamping version 49, as earlier steps do.
 
 ## Spoolman deduction send states
 
-Schema 50, compiled only with `desktop_rebuild`, adds three columns to
+Schema 50, adds three columns to
 `spoolman_deductions` and does not rebuild the table (GRE-1522). `failure` is
 one of `unreachable`, `refused`, `reply_lost`, `interrupted`,
 `integration_missing` or `integration_disabled`, and only on a `failed`,
@@ -594,12 +591,12 @@ Run the launcher receipt and the neighboring worker/recovery tests:
 
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core \
-  --features desktop_rebuild --test spoolman_deduction_send --no-tests=fail
+  --test spoolman_deduction_send --no-tests=fail
 ```
 
 ## Pending MCP actions
 
-Schema 51, compiled only with `desktop_rebuild`, adds the `pending_actions` table
+Schema 51, adds the `pending_actions` table
 and `PendingActionsClient` (GRE-475). Rust MCP uses this queue for staging,
 listing, confirming, and dismissing proposals. Each row stores an action's id, type,
 Build id, label, summary, and opaque JSON parameters, along with `staged_by`
@@ -644,7 +641,7 @@ and index before stamping version 51. A failed step leaves the database at 50.
 
 ## Experiment ancestry
 
-Schema 48, compiled only with `desktop_rebuild`, adds `build_experiments`.
+Schema 48, adds `build_experiments`.
 Its `build_id` is the experiment Build's primary key and references
 `build_profiles(id)` with `ON DELETE CASCADE`. Its `parent_build_id` references
 the same table with `ON DELETE RESTRICT`; an index supports parent lookups.
@@ -661,7 +658,7 @@ Build or its ancestry. See [Experiments](build-workflow.md#experiments).
 
 ## Outbound notifications
 
-Schema 53, compiled only with `desktop_rebuild`, adds `notification_webhooks`
+Schema 53, adds `notification_webhooks`
 and `notification_deliveries` for `pp_storage::notifications` (GRE-436).
 Outbound notifications are opt-in and off by default (`notifications.enabled`
 and `notifications.allow_private_targets` in `app_settings`, both owned by
@@ -682,7 +679,7 @@ ambiguous deliveries. `NotificationsClient::reconcile` moves `unknown` or
 
 ## Writable kit catalog
 
-Schema 54, compiled only with `desktop_rebuild`, adds `kit_catalogs`
+Schema 54, adds `kit_catalogs`
 (`tenant_id` primary key, integer `revision`, validated `catalog_json`, and
 `updated_at`) for `pp_storage::kit_catalog` (`GRE-2065`). Rust never writes
 `kit-catalog.yaml` or `kit-catalog.json` on disk; mutations (`replace`,
@@ -704,7 +701,7 @@ entries in one transaction.
 
 ## Writable path hints
 
-Schema 55, compiled only with `desktop_rebuild`, adds `path_hints`
+Schema 55, adds `path_hints`
 (`tenant_id` primary key, integer `revision`, validated `rules_json`, and
 `updated_at`) for `pp_storage::path_hints` (`GRE-2072`). Rust never writes
 `path-hints.yaml` on disk; mutations (`replace`, `import_document`, and
@@ -732,7 +729,7 @@ After SQLite's online backup writes the temporary snapshot copy `print-partner.d
 4. **Secret tables cleared:** When present in the snapshot schema, `notification_webhooks`, `sessions`, `password_reset_tokens`, and `plan_shares` are emptied (`DELETE FROM ...`).
 5. **Non-secret state preserved:** `users` (accounts and password hashes needed for single-user sign-in after restore) and all non-secret tables and settings (`build_profiles`, `projects`, `printer.fleet`, `assistant_chat_history`, `assistant_feedback`, `printer.checkoff_links`, etc.) remain intact.
 
-Verification: `pp-storage/tests/backup_secret_scrubbing.rs` (both default and `--no-default-features`) and `pp-storage/tests/backup_secret_scrubbing_restore.rs` (`desktop_rebuild`).
+Verification: `pp-storage/tests/backup_secret_scrubbing.rs` and `pp-storage/tests/backup_secret_scrubbing_restore.rs`.
 
 ## Secret store and credential migration
 
@@ -750,4 +747,4 @@ Per [ADR 0018](adr/0018-secrets-outside-database-and-backups.md) (`GRE-2166` Sli
 6. **Idempotent SQLite migration (`WriterOwner::migrate_stored_secrets` and Rust-only startup):** Runs on the writer thread inside an immediate SQLite transaction, copies non-empty `github_pat`, `discord_notify_webhook_url`, `integrations` secret fields / nested secrets / URL-embedded credentials (`integration:<id>:<field>`, `integration:<id>:path:...`, `integration:<id>:url:...`), and `notification_webhooks.secret` rows into `SecretStore` with read-back verification before scrubbing SQLite rows, preserves pre-existing `SecretStore` entries without overwriting newer local credentials across restore, counts empty values as `cleared_empty`, logs only key labels and counts, never auto-runs inside `WriterOwner::open`, and runs automatically during admitted Rust-only startup (`RuntimeInputs::running`).
 7. **Settings UI missing-credential surfacing (`GRE-2168` Slice 2C):** `IntegrationsSection` marks restored integrations lacking local host credentials (`data-credential-status="missing"`) with kind-specific re-entry cues and a non-alert notice banner explaining backup secret exclusion; `PrintersSection` and `SpoolmanDialog` show non-blocking missing-credential hints when editing or viewing affected connections; and `BackupsSection` notes excluded credentials before backup/restore and in `RestoreNote` without failing restore when local secrets are absent.
 
-Verification: `pp-storage/src/secret_store.rs` unit tests (both default and `--no-default-features`), `pp-storage/tests/secret_store_migration.rs` (`desktop_rebuild`), `pp-core/tests/runtime_m0` (`integration_setup`), `pp-api/tests/settings_routes_http.rs`, and `web/apps/ui/src/settings/{Integrations,Printers,Backups,Settings}.test.tsx`.
+Verification: `pp-storage/src/secret_store.rs` unit tests, `pp-storage/tests/secret_store_migration.rs`, `pp-core/tests/runtime_m0` (`integration_setup`), `pp-api/tests/settings_routes_http.rs`, and `web/apps/ui/src/settings/{Integrations,Printers,Backups,Settings}.test.tsx`.

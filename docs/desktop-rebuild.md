@@ -1,21 +1,10 @@
-# Desktop rebuild flag
+# Desktop rebuild slices
 
-> GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](history/README.md)).
+> **Status:** every build runs the Rust runtime. GRE-2204 retired the `PP_DESKTOP_REBUILD` runtime switch, GRE-2209 removed the `desktop_rebuild` Cargo feature, and GRE-2219 deleted `DesktopRebuild`. Where this page says "with `desktop_rebuild`", "with the flag" or "`PP_DESKTOP_REBUILD` exactly `1` or `true`", the behavior now always applies; "flag off" or "legacy" behavior describes Node, which GRE-1115 deleted. The paths and Node commands on this page refer to workspaces that exist only in a checkout of `4acbe1a9` ([History](history/README.md)).
 
-> **GRE-2204:** the `PP_DESKTOP_REBUILD` runtime switch is retired. Nothing reads it: a `desktop_rebuild` build, the default for the image crates and `pp-desktop`, always runs the Rust runtime, including a double-clicked desktop app. Where this page says the switch must be `1` or `true`, read "in a `desktop_rebuild` build". Removing the Cargo feature itself is the follow-up slice.
+> **Plan status:** This page records the D-series work. Its screen sequence is historical; the current product target and replacement build order live in [Architecture](architecture.md) and [the UI target](product/ui-ux-target.md).
 
-> **Plan status:** This page documents the existing `desktop_rebuild` flag and
-> D-series work. Its screen sequence is historical; the current product target
-> and replacement build order live in [Architecture](architecture.md) and
-> [the UI target](product/ui-ux-target.md). GRE-621 keeps its existing D26
-> web-app-shell scope and must not be re-scoped for the replacement UI. Track
-> any missing Rust-only product entry point separately.
-
-GRE-596 adds a build gate and a runtime opt-in for the desktop rebuild in GRE-595. GRE-1646 makes the Cargo feature the default on the crates the Rust-only image builds. The runtime switch still defaults off. The image sets `PP_DESKTOP_REBUILD=1`. `pp-desktop` and `pp-drivers` keep the Cargo feature off unless you name it.
-
-The `desktop_rebuild` Cargo feature is available on `pp-core`, `pp-contracts`, `pp-domain`, `pp-storage`, and `pp-desktop`. The desktop feature enables the core feature. The contracts feature exposes the new `build_identity`, `reconciliation`, `publication`, and `working_drafts` modules. Existing autosave contracts stay available in both builds.
-
-GRE-498 adds the `pp-domain::features` registry and `pp-storage::features` tenant and Plan overrides behind `desktop_rebuild`. The storage client requires an explicit `AuthPolicy`. User choices are account preferences under the current one-account-per-tenant model. `SingleAccountDefault` maps sessions to the `default` tenant.
+GRE-498 adds the `pp-domain::features` registry and `pp-storage::features` tenant and Plan overrides. The storage client requires an explicit `AuthPolicy`. User choices are account preferences under the current one-account-per-tenant model. `SingleAccountDefault` maps sessions to the `default` tenant.
 
 With `PP_DESKTOP_REBUILD` exactly `1` or `true`, health advertises `tenant_feature_toggles` and Settings shows tenant controls for farm, orders, Bambu, and Spoolman. All four default to off. Authenticated `GET` and `PATCH /settings/features` use the existing tenant `feature_toggles` setting at the root and `/api/v1`. Boolean patches save tenant choices. A `null` patch clears a choice to its default. Writes preserve unknown stored values and retry concurrent changes. Corrupt choices fail closed. Plan overrides retain precedence. With the flag off, the capability and controls are absent and these endpoints return 404 before reading or writing feature choices.
 
@@ -39,36 +28,17 @@ Multipart staging still precedes queue admission. Every refusal removes the stag
 
 Enabling one connector type does not admit the other. Non-Bambu and non-Spoolman inspection remains available without reading feature choices.
 
-With `desktop_rebuild`, Rust library callers can open storage with `WriterOwner::open_with_job_feature_admission(directory, limits)`. Every worker from that owner checks `Feature::Spoolman` before admitting a new `SpoolmanDeduction`. Ordinary `open` and `open_at` retain legacy behavior. Repeat the opted-in constructor on each reopen. Storage reads no runtime environment flag.
+Rust library callers can open storage with `WriterOwner::open_with_job_feature_admission(directory, limits)`. Every worker from that owner checks `Feature::Spoolman` before admitting a new `SpoolmanDeduction`. Ordinary `open` and `open_at` retain legacy behavior. Repeat the opted-in constructor on each reopen. Storage reads no runtime environment flag.
 
 Admission resolves the stored job tenant and `PrinterUpload.profile_id` through the existing feature API's owned `build_profiles` Plan. Plan choices override user choices, then default to false. Missing or foreign Plans and corrupt settings return errors. Disabled admission returns typed `JobFailure::FeatureDisabled` before changing the job or renewing its lease. Existing effects can still be confirmed or reconciled after a disable. `Finish(None)` still requires primary printer receipts. This is Rust library enforcement only. No production Spoolman driver or desktop bootstrap wiring is added.
 
-`CoreRuntime` reads `PP_DESKTOP_REBUILD` once at startup and stores the effective setting. `CoreRuntime::desktop_rebuild().enabled()` returns that setting. Only the exact values `1` and `true` enable it, and only when `pp-core` was compiled with `desktop_rebuild`. Missing, non-Unicode, empty, false, and unrecognized values produce false. The setting is process-local and does not change `desktop.toml` or persisted data.
-
-D1 originally left Node-backed `CoreRuntime::start` unchanged alongside `start_for_launcher` and `start_for_server`, described under [Rust-only product entry point](#rust-only-product-entry-point). `CoreRuntime::start` has since been retired, so `start_for_launcher` and `start_for_server` fail closed unless both rebuild gates are on.
-
-Build the native shell with the core gate enabled using its existing staging prerequisites:
-
-```sh
-PP_DESKTOP_REBUILD=true cargo run --locked --manifest-path rust/Cargo.toml -p pp-desktop --features desktop_rebuild
-```
-
-The contracts and core gates can be tested without a native shell:
-
-```sh
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-contracts
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-contracts --no-default-features
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-core --lib
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-core --lib --no-default-features
-```
-
-Core tests isolate environment changes in child processes. They cover absent, disabled, invalid, and enabled values with and without the Cargo feature. The existing autosave consumer tests run in both contract builds. The Rust runtime proof checks the existing authenticated endpoints, source creation, response shapes, and shutdown with the runtime opt-in absent or false.
+`CoreRuntime::start` (Node-backed) is retired. `start_for_launcher` and `start_for_server`, described under [Rust-only product entry point](#rust-only-product-entry-point), always start the Rust runtime and read no switch.
 
 ## Bambu Connect native handoff rehearsal
 
 The staging request writes a print file for a later user action. It does
 not open Bambu Connect. The Rust desktop launcher adds the native command
-capability only when the rebuild is enabled. The capability is bound to
+capability. The capability is bound to
 the main webview and its startup loopback origin; the command also checks
 the enclosing window and the webview's current URL.
 
@@ -88,7 +58,7 @@ invoke an OS handler, or change Node's production ownership.
 
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-desktop \
-  --features desktop_rebuild -E 'test(bambu_) | test(bambu_connect::)'
+  -E 'test(bambu_) | test(bambu_connect::)'
 ```
 
 ## Profile sync (GRE-437)
@@ -113,7 +83,7 @@ See [Recovery transition inventory](recovery-transitions.md) for the
 route and worker boundaries that must be checked before a cutover rehearsal.
 
 `pp-desktop` starts through `CoreRuntime::start_for_launcher`; `pp-server`/Docker uses `CoreRuntime::start_for_server`.
-Both run Rust only with the Cargo feature compiled in and `PP_DESKTOP_REBUILD` exactly `1` or `true`. Desktop update checks are fixed off, with repository, version and cache environment overrides ignored.
+Both run Rust only and read no runtime switch. Desktop update checks are fixed off, with repository, version and cache environment overrides ignored.
 Only the server entry point allows environment-driven update checks. By coordinator decision these checks reject redirects, unlike Node's default fetch; renamed or transferred repositories need their canonical `GITHUB_REPO` name (see [update checks](gre-438-admin-http.md#update-checks-printer-bindings-help-and-openapi)). Rust-only startup proceeds as follows:
 
 - No Node child starts. First `prepare_data_dir` creates the data directory
@@ -226,7 +196,6 @@ Only the server entry point allows environment-driven update checks. By coordina
 
   ```sh
   cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail \
-    --features pp-core/desktop_rebuild,pp-storage/desktop_rebuild,pp-api/desktop_rebuild \
     -E 'test(ticket_t_4_watcher_proof)'
   ```
 - Farm log (GRE-1126): `GET /api/v2/farm-log` pages the fleet's Checkoff
@@ -237,7 +206,6 @@ Only the server entry point allows environment-driven update checks. By coordina
 
   ```sh
   cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail \
-    --features pp-storage/desktop_rebuild,pp-api/desktop_rebuild \
     -E 'binary(farm_log) | test(farm_log)'
   ```
 
@@ -255,7 +223,6 @@ Only the server entry point allows environment-driven update checks. By coordina
 
   ```sh
   cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail \
-    --features pp-core/desktop_rebuild,pp-api/desktop_rebuild \
     -E 'test(ticket_t_21) | test(ticket_t_22)'
   ```
 
@@ -318,13 +285,8 @@ Only the server entry point allows environment-driven update checks. By coordina
   "modules":[{"state":"on","module":"farm"},{"state":"off","module":"spoolman","reason":"default_off"},…]
   ```
 
-Now that Node-backed `CoreRuntime::start` has been retired, `start_for_launcher`
-and `start_for_server` fail closed whenever either rebuild gate is off, refusing
-before spawning child processes or creating a data directory.
-
-The `slice0_mount` tests check that off-gate values (`None`, `0`, `TRUE`)
-refuse with zero child processes and no data directory created, and for
-`PP_DESKTOP_REBUILD=1` and `true`:
+Node-backed `CoreRuntime::start` has been retired; `start_for_launcher` and
+`start_for_server` always start the Rust runtime. The `slice0_mount` tests check:
 
 - the process table, read from `/proc` on Linux and `ps` on macOS, shows no
   descendant of the launcher or `pp-server` process, at start and after the
@@ -336,7 +298,6 @@ refuse with zero child processes and no data directory created, and for
   no Rust route serves.
 
 ```sh
-cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail --features pp-storage/desktop_rebuild,pp-core/desktop_rebuild -E 'test(slice0_mount)'
 cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(slice0_mount)'
 ```
 
@@ -348,7 +309,7 @@ account email, a Plan name and the session token, and finds none of them, no
 `://` and no host address in the body.
 
 ```sh
-cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail --features pp-storage/desktop_rebuild,pp-core/desktop_rebuild -E 'test(health_modules)'
+cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(health_modules)'
 ```
 
 The launcher and `pp-server` tests need the built web assets and
@@ -434,8 +395,8 @@ mutating executor and preparation. Those stay open on GRE-607.
 Run its boundary and accounting proofs with:
 
 ```sh
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test working_draft_observation
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --doc
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --test working_draft_observation
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --doc
 ```
 
 ### D12 YAML parser
@@ -513,7 +474,7 @@ quoted key's colon. That corpus does not assert Rust parity.
 The remaining D12 units are the mutating executor and preparation.
 
 ```sh
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib working_drafts::yaml
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --lib working_drafts::yaml
 ```
 
 ### D12 builder manifest helpers
@@ -569,7 +530,7 @@ absent (zero exemptions on Rust 1.99 / Unicode 17.0).
 Run the helper tests through the same imports D10b uses:
 
 ```sh
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib working_drafts::manifest_tests
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --lib working_drafts::manifest_tests
 ```
 
 ### D12 working-draft read executor
@@ -619,7 +580,7 @@ and removes them when it finishes.
 node --conditions=development --import ./web/node_modules/tsx/dist/loader.mjs \
   rust/crates/pp-storage/tests/fixtures/working-drafts-node.mjs web/apps/server \
   > rust/crates/pp-storage/tests/fixtures/working-drafts-node.jsonl
-cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test working_draft_core
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage --test working_draft_core
 ```
 
 ### D12 working-draft writes
@@ -673,7 +634,7 @@ fixture from the repository root:
 node --conditions=development --import ./web/node_modules/tsx/dist/loader.mjs \
   rust/crates/pp-storage/tests/fixtures/working-draft-writes-node.mjs web/apps/server \
   > rust/crates/pp-storage/tests/fixtures/working-draft-writes-node.jsonl
-cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test working_draft_writes
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage --test working_draft_writes
 ```
 
 `rust/crates/pp-storage/tests/fixtures/mutate-working-drafts.py` runs the
@@ -733,7 +694,7 @@ node --import ./web/node_modules/tsx/dist/loader.mjs --conditions=development \
   > rust/target/preparation-second.jsonl
 cmp rust/target/preparation-first.jsonl rust/target/preparation-second.jsonl
 cmp rust/target/preparation-first.jsonl rust/crates/pp-storage/tests/fixtures/preparation-prereqs-node.jsonl
-cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib -E 'test(preparation_tests)' --test-threads=2
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage --lib -E 'test(preparation_tests)' --test-threads=2
 python3 rust/crates/pp-storage/tests/fixtures/mutate-preparation-prereqs.py
 ```
 
@@ -780,7 +741,7 @@ callers retain the startup `PP_DESKTOP_REBUILD` environment check.
 ```sh
 npx --yes --package=node@22 node --import ./web/node_modules/tsx/dist/loader.mjs --conditions=development rust/crates/pp-storage/tests/fixtures/preparation-trim-node.mjs web/apps/server > /persist/tmp/preparation-trim.jsonl
 cmp /persist/tmp/preparation-trim.jsonl rust/crates/pp-storage/tests/fixtures/preparation-trim-node.jsonl
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test working_draft_preparation_trim
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --test working_draft_preparation_trim
 ```
 
 Tests compare literal Node fingerprints, Parts and digests, propagate resource
@@ -791,7 +752,7 @@ node --import ./web/node_modules/tsx/dist/loader.mjs --conditions=development ru
 node --import ./web/node_modules/tsx/dist/loader.mjs --conditions=development rust/crates/pp-storage/tests/fixtures/working-draft-preparation-node.mjs web/apps/server > /persist/tmp/preparation-second.jsonl
 cmp /persist/tmp/preparation-first.jsonl /persist/tmp/preparation-second.jsonl
 cmp /persist/tmp/preparation-first.jsonl rust/crates/pp-storage/tests/fixtures/working-draft-preparation-node.jsonl
-cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib -E 'test(working_drafts::preparation_tests)' --test-threads=2
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage --lib -E 'test(working_drafts::preparation_tests)' --test-threads=2
 python3 rust/crates/pp-storage/tests/fixtures/mutate-working-draft-preparation.py
 ```
 
@@ -908,8 +869,8 @@ node --import ./web/node_modules/tsx/dist/loader.mjs --conditions=development ru
 node --import ./web/node_modules/tsx/dist/loader.mjs --conditions=development rust/crates/pp-storage/tests/fixtures/working-draft-recompute-node.mjs web/apps/server > /persist/tmp/recompute-second.jsonl
 cmp /persist/tmp/recompute-first.jsonl /persist/tmp/recompute-second.jsonl
 cmp /persist/tmp/recompute-first.jsonl rust/crates/pp-storage/tests/fixtures/working-draft-recompute-node.jsonl
-cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test working_draft_recompute --test-threads=2
-cargo nextest run --release --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test working_draft_recompute -E 'test(cap_sized_assignment_selection) | test(two_cap_sized_drafts) | test(cancellation_before_recompute_of_a_cap_sized)'
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage --test working_draft_recompute --test-threads=2
+cargo nextest run --release --locked --manifest-path rust/Cargo.toml -p pp-storage --test working_draft_recompute -E 'test(cap_sized_assignment_selection) | test(two_cap_sized_drafts) | test(cancellation_before_recompute_of_a_cap_sized)'
 node --import ./web/node_modules/tsx/dist/loader.mjs --conditions=development rust/crates/pp-storage/tests/fixtures/working-draft-recompute-node.mjs web/apps/server --large-carry
 python3 rust/crates/pp-storage/tests/fixtures/mutate-working-draft-recompute.py
 ```
@@ -949,8 +910,8 @@ package checks with and without `desktop_rebuild`:
 
 ```sh
 cargo check -p pp-storage --manifest-path rust/Cargo.toml --locked --no-default-features
-cargo check -p pp-storage --manifest-path rust/Cargo.toml --locked --features desktop_rebuild --tests
-cargo nextest run -p pp-storage --manifest-path rust/Cargo.toml --locked --features desktop_rebuild \
+cargo check -p pp-storage --manifest-path rust/Cargo.toml --locked --tests
+cargo nextest run -p pp-storage --manifest-path rust/Cargo.toml --locked \
   -E 'binary(working_draft_save)'
 ```
 
@@ -1064,7 +1025,7 @@ and unselected, survives a writer restart, and a retry of the same edit only
 selects. Default builds omit the target.
 
 ```sh
-cargo nextest run -p pp-storage --manifest-path rust/Cargo.toml --locked --features desktop_rebuild \
+cargo nextest run -p pp-storage --manifest-path rust/Cargo.toml --locked \
   -E 'binary(working_draft_lifecycle_replay)'
 ```
 
@@ -1118,7 +1079,6 @@ The existing full source suites cover media, direct-model binding, and archive b
 
 ```sh
 cargo test --locked --manifest-path rust/Cargo.toml -p pp-source
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-source --features desktop_rebuild
 ```
 
 D5 retained capture and D28 ZIP acquisition label policy remain separate slices. GRE-784 adds the synchronous supplied-import client; the rest of D3 source acquisition remains deferred. Local selection is outside this audit. This audit introduces no user-visible path and needs no runtime gate. Future rebuild callers must compile behind `desktop_rebuild` and check `PP_DESKTOP_REBUILD` for exactly `1` or `true`.
@@ -1236,7 +1196,7 @@ Final slot cleanup rechecks the pinned directory identity during allocation roll
 
 GRE-344 adds `pp_core::layout` behind the default-off `desktop_rebuild` Cargo feature. `DirectoryLayout::resolve` takes a platform, home path, and `LayoutEnvironment` snapshot. It returns store, auxiliary app data, config, logs, and cache paths without filesystem access. `store` retains `~/.print-partner` outside portable mode, as required by [ADR 0005](adr/0005-desktop-product-identity.md). The existing database and `desktop.toml` belong to `store`. Outside portable mode, `app_data` holds auxiliary state. Portable mode places both `store` and `app_data` in `<root>/data`.
 
-The desktop launcher selects the resolver's `store` only when its own `desktop_rebuild` Cargo feature is compiled and `PP_DESKTOP_REBUILD` is exactly `1` or `true`. With either gate off, it retains the legacy absolute-home check and `~/.print-partner` store. The debug-only `--data` override wins verbatim and skips environment and home lookup, including for a relative path. With both gates on, a present `PP_PORTABLE_DIR` skips home lookup even when the root is invalid. An invalid portable root returns the resolver error without a home fallback. Without a portable root, the enabled selector obtains home once and passes it to the resolver. The server continues to require `--data`. No data migration is included.
+The desktop launcher selects the resolver's `store`. The debug-only `--data` override wins verbatim and skips environment and home lookup, including for a relative path. A present `PP_PORTABLE_DIR` skips home lookup even when the root is invalid. An invalid portable root returns the resolver error without a home fallback. Without a portable root, the enabled selector obtains home once and passes it to the resolver. The server continues to require `--data`. No data migration is included.
 
 macOS auxiliary app data and config use `~/Library/Application Support/com.poitee.printpartner`. Logs use `~/Library/Logs/com.poitee.printpartner`, and cache uses `~/Library/Caches/com.poitee.printpartner`.
 
@@ -1265,7 +1225,7 @@ These are pure path mappings using the host's `Path` semantics. The Linux tests 
 Portable path tests run on Linux, including the macOS and Windows mappings:
 
 ```sh
-cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core --lib --features desktop_rebuild --no-tests=fail -E 'test(layout::tests::ticket_t_12)'
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core --lib --no-tests=fail -E 'test(layout::tests::ticket_t_12)'
 ```
 
 ### Origin recovery and library preferences
@@ -1276,7 +1236,7 @@ CoreRuntime replaces a valid saved port only when binding returns `AddrInUse`. I
 
 `CoreHandle` also offers typed per-field reads and updates for `DesktopSettings`, the six user paths stored in a versioned `desktop-settings.json` sidecar (`PP_EXCHANGE_DIR`, `DOCKER_SOCKET`, `PP_COMPOSE_FILE`, `SLICER_BAMBU_DIR`, `SLICER_ORCA_DIR` and `SLICER_PRUSA_DIR`), so `desktop.toml` keeps only the port. A stored path must be absolute and free of `..`, control characters and more than 4 KiB. It does not have to exist yet. Unknown fields, unsupported versions and invalid paths fail without overwrite. If the file cannot be read at startup, the app still starts without those settings and leaves the file untouched.
 
-With `desktop_rebuild` compiled and `PP_DESKTOP_REBUILD` exactly `1` or `true`, the shell shows that credential-free notice and copies saved sidebar, theme, and printer poll values into the replacement origin before the page reads them. It writes those same keys back to `browser-preferences.json`. Other localStorage keys and IndexedDB stay on the previous origin. The desktop gateway cookie name includes the port, so a replacement opens the one-shot bootstrap URL. The host-only `pp_session` cookie is not scoped to a port, so the shell does not clear it or add a login step. With either gate off, the shell keeps the previous behavior: no notice and no preference script. Focus, tray, and second-instance window behavior stay in GRE-368. These operations do not relocate or rewrite product databases.
+The shell shows that credential-free notice and copies saved sidebar, theme, and printer poll values into the replacement origin before the page reads them. It writes those same keys back to `browser-preferences.json`. Other localStorage keys and IndexedDB stay on the previous origin. The desktop gateway cookie name includes the port, so a replacement opens the one-shot bootstrap URL. The host-only `pp_session` cookie is not scoped to a port, so the shell does not clear it or add a login step. With either gate off, the shell keeps the previous behavior: no notice and no preference script. Focus, tray, and second-instance window behavior stay in GRE-368. These operations do not relocate or rewrite product databases.
 
 ## Review observations
 
@@ -1297,9 +1257,9 @@ GRE-787 adds publish and activate. `work_frozen` claims an exact admitted frozen
 GRE-788 adds `pp_core::source_acquisition::SourceAcquisitions` behind `desktop_rebuild`. It owns a `SourceImports` client and an ingress gate that starts closed. `admit_captured` refuses while ingress is closed and writes no journal row. `recover_before_accepting` closes ingress, finishes interrupted vault deletions, and runs each frozen retained capture through `work_frozen` to `Settled`. An exact admitted match is published, activated and cleaned up. A capture whose journal row is owned or later, or which has no journal row, is removed. A candidate that a stopped process left half-written is discarded, since admission follows the freeze and no journal row refers to it. A capture that conflicts with its journal row, and any malformed capture, stays byte-for-byte unchanged with its journal row; other captures still settle. A malformed slot does not stop the frozen captures beside it from settling. While any capture remains, the call returns `Retained captures require repair (N remaining): <capture id>: <cause>; ...`, naming every remaining capture with its cause (for example a conflicting journal row, a malformed slot, or an import job still held by a stopped attempt until restart recovery requeues it), and ingress stays closed. Otherwise it opens ingress and returns the number of captures reconciled. Journal-only work whose retained capture was already consumed is not resumed here; `resume_imports` settles it. GRE-789 adds bounded acquisition work on top of this gate. `SourceAcquisitions::new` takes a positive `capacity`, and `acquire(CaptureRequest, cancelled)` first reserves the operation key. A key that another acquisition holds, from preflight until its operation is recorded, is refused with `Source acquisition already in progress for this key`. Keys are reserved across tenants, so two tenants using one key at the same moment see the later one refused. Then the request is preflighted: a key whose operation is already recorded replies with that operation as recorded, which may not be settled yet, without reading input or writing anything, even when every slot is held. Otherwise the request takes one capacity slot. With ingress closed it is refused with `Source acquisition ingress is closed`, and with every slot held with `Source acquisition capacity exhausted`. A refused request reads no input and writes no capture, journal row or job. An accepted request writes its files into an owned candidate, binds the capture manifest to the preflighted admission, and freezes it; any failure before the freeze removes the candidate, and a candidate that cannot be removed closes ingress until recovery repairs it. A worker thread then admits the frozen capture and settles it through `work_frozen`; the slot is held until the operation is recorded, and the returned `AcquisitionReply::wait` yields that recorded operation. `recover_before_accepting` refuses with `Source acquisitions are active` while any key is reserved, and leaves ingress as it was. GRE-790 adds `shutdown(budget)`, which returns an `AcquisitionDrain { idle, interrupted, pending }`. Shutdown closes ingress for good. Later acquisitions are refused with `Source acquisition is shutting down` before preflight, including replies for recorded keys, so they read no input and write nothing. Recovery on that instance is refused with `Source acquisitions are shut down`. One budget covers every in-flight acquisition, not one per worker. An acquisition still capturing its input finishes the capture unless its caller cancels it. Every worker is told to stop. A worker that admitted its capture but has not settled it stops without failing the import. It leaves the journal row admitted and the frozen capture retained, records its key in `interrupted`, and its reply is `Source acquisition interrupted by shutdown; retained for recovery`. Shutdown returns when no key is reserved or the budget runs out. Keys still in flight are then listed in `pending` and `idle` is false. Nothing replays interrupted work automatically. A new instance's `recover_before_accepting` settles a retained capture, after a restart when a stopped attempt still holds the import job. A worker stopped after its capture became owned input resumes through import job restart recovery instead. The Rust-only runtime calls these methods at start and stop and from the upload route, all behind `desktop_rebuild`; [Source uploads](source-uploads.md) describes that wiring.
 
 ```sh
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-core --features desktop_rebuild --test source_import_client
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-core --features desktop_rebuild --test source_import_files
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-core --features desktop_rebuild --test source_import_recovery
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-core --test source_import_client
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-core --test source_import_files
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-core --test source_import_recovery
 ```
 
 ### D6 native-secret migration
@@ -1349,8 +1309,8 @@ its other job results inside `InProcessJobRunner`, so Rust tests check those sha
 literals:
 
 ```sh
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib jobs::
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test jobs_model_parity
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --lib jobs::
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --test jobs_model_parity
 ```
 
 ### D16 jobs engine: enqueue and claim
@@ -1391,7 +1351,7 @@ engine's `job_authority_recovery.rs`:
 ```sh
 npm --prefix web ci --ignore-scripts
 node fixtures/parity/jobs-engine/generate.mjs --check
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test jobs_engine_parity --test job_authority_claims
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --test jobs_engine_parity --test job_authority_claims
 ```
 
 ### D16 jobs engine: recovery and public results
@@ -1480,8 +1440,8 @@ never revalidates a running job:
 
 ```sh
 node fixtures/parity/jobs-engine/generate.mjs --check
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test jobs_engine_parity --test job_authority_claims
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib jobs::
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --test jobs_engine_parity --test job_authority_claims
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --lib jobs::
 ```
 
 ### D16 jobs engine: streams, shutdown and Source work
@@ -1522,8 +1482,8 @@ shutdown tests port the reference `job_transport.rs`:
 
 ```sh
 node fixtures/parity/jobs-engine/generate.mjs --check
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test jobs_engine_parity --test job_transport
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib catalog::
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --test jobs_engine_parity --test job_transport
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --lib catalog::
 ```
 
 ### D16 jobs engine: claim-time Source reservation
@@ -1567,7 +1527,7 @@ pattern retains the Source-work lease while matching either build's return type.
 `rust/scripts/migrate-claimed-attempt.py` reruns the mechanical tuple migration.
 
 ```sh
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test durable_jobs --test supplied_imports
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --test durable_jobs --test supplied_imports
 node fixtures/parity/jobs-engine/generate.mjs --check
 ```
 
@@ -1604,8 +1564,8 @@ cancellation cases port the reference engine:
 
 ```sh
 node fixtures/parity/jobs-engine/generate.mjs --check
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test jobs_engine_parity --test supplied_imports --test job_authority_claims
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib jobs::subscriptions::
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --test jobs_engine_parity --test supplied_imports --test job_authority_claims
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --lib jobs::subscriptions::
 ```
 
 ### D14 uploads: import, Source revision and preclaim schema
@@ -1671,7 +1631,7 @@ same way they omit the Plan Apply admissions. The upgrade tests run the real own
 from 35, 37 and 38:
 
 ```sh
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib -- uploads:: tests::ticket_t_7_migrations
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --lib -- uploads:: tests::ticket_t_7_migrations
 ```
 
 ### D14 uploads: upload journal and admission
@@ -1738,10 +1698,9 @@ rebuild behavior also requires `PP_DESKTOP_REBUILD`.
 ```sh
 node fixtures/parity/uploads/generate.mjs --check
 umask 022
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test upload_journal
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test import_phases
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --test upload_journal
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --test import_phases
 cargo check --locked --manifest-path rust/Cargo.toml -p pp-storage --all-targets
-cargo check --locked --manifest-path rust/Cargo.toml -p pp-storage --all-targets --features desktop_rebuild
 ```
 
 ### D14 captured identifiers and payload policy
@@ -1754,9 +1713,8 @@ an admission, and this slice writes no captured journal row. Manifest inspection
 and captured admission stay on later D14 slices.
 
 ```sh
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib uploads::tests::capture_payload
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --lib uploads::tests::capture_payload
 cargo check --locked --manifest-path rust/Cargo.toml -p pp-storage --all-targets
-cargo check --locked --manifest-path rust/Cargo.toml -p pp-storage --all-targets --features desktop_rebuild
 ```
 
 ### D14 captured binding
@@ -1829,11 +1787,10 @@ capture whose files changed. Correlation and refused claims leave journal rows,
 job rows, and the accounting epoch unchanged.
 
 ```sh
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib uploads::tests::capture_preflight
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib uploads::tests::capture_admission
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib uploads::tests::capture_correlation
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --lib uploads::tests::capture_preflight
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --lib uploads::tests::capture_admission
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --lib uploads::tests::capture_correlation
 cargo check --locked --manifest-path rust/Cargo.toml -p pp-storage --all-targets
-cargo check --locked --manifest-path rust/Cargo.toml -p pp-storage --all-targets --features desktop_rebuild
 ```
 
 ### D14 uploads: import phases
@@ -1913,7 +1870,7 @@ observations, so the tests port the reference `source_import_operation.rs` stora
 assertions and its `Postprocessing` wire values:
 
 ```sh
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test import_phases --test upload_journal
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --test import_phases --test upload_journal
 node fixtures/parity/uploads/generate.mjs --check
 ```
 
@@ -1922,8 +1879,7 @@ See [D10a manifest model receipt](records/d10a-manifest-model.md).
 See [D10b manifest observation receipt](records/d10b-manifest-observation.md).
 ## Map one existing account
 
-Build with the `desktop_rebuild` Cargo feature and start with `PP_DESKTOP_REBUILD=1` or `PP_DESKTOP_REBUILD=true`.
-Both gates must be enabled. Node receives the account mode through the verified parent setup pipe.
+This section describes the Node-era mapping flow. Node received the account mode through the verified parent setup pipe.
 A child environment variable cannot enable mapping.
 
 Stop every process that uses the data directory before configuring a mapping.

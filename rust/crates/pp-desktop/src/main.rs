@@ -75,7 +75,10 @@ fn run(core_log: &pp_core::CoreLog) -> Result<u8> {
     let builder = builder.invoke_handler(tauri::generate_handler![
         pp_desktop::bambu_connect::open_bambu_connect,
         pp_desktop::native_actions::open_sponsor,
-        pp_desktop::origin_change::sync_portable_settings
+        pp_desktop::origin_change::sync_portable_settings,
+        pp_desktop::command_menu::sync_native_menu,
+        pp_desktop::bed_clear::notify_bed_clear,
+        pp_desktop::bed_clear::bed_clear_notifications
     ]);
     let app = builder
         .build(tauri::generate_context!())
@@ -205,11 +208,27 @@ fn run(core_log: &pp_core::CoreLog) -> Result<u8> {
         if let Some(action) = &bambu_connect {
             app.add_capability(action.capability())?;
         }
+        // The Commands menu and bed-clear notifications (GRE-2207).
+        let bridge = pp_desktop::desktop_bridge::DesktopBridge::new(origin.clone());
+        app.add_capability(bridge.capability())?;
+        let bridge_script = bridge.initialization_script();
+        app.manage(bridge);
+        app.manage(pp_desktop::command_menu::CommandMenu::default());
+        app.manage(pp_desktop::bed_clear::BedClearNotifications::new(
+            &app.path()
+                .app_config_dir()
+                .context("Desktop home directory unavailable")?,
+            pp_desktop::bed_clear::system_notifier(),
+        ));
+        app.on_menu_event(|app, event| {
+            pp_desktop::command_menu::dispatch(app, event.id.as_ref());
+        });
         let downloads = pp_desktop::downloads::DownloadPolicy::new(
             origin.clone(),
             app.path().download_dir().ok(),
         );
-        let builder = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External(url));
+        let builder = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External(url))
+            .initialization_script(bridge_script);
         let builder = {
             let builder = if let Some(script) = sponsor.initialization_script() {
                 builder.initialization_script(script)

@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { SIGN_IN } from "../auth/next";
 import { writeCore } from "../core/rust";
 import { PrinterStreamProvider } from "../farm/printerStream";
@@ -9,6 +9,7 @@ import { CommandPalette, type Command } from "./CommandPalette";
 import { ConnectionProvider, useConnection } from "./connection";
 import { DESTINATIONS, shortcutLabel } from "./destinations";
 import { HelpDialog } from "./HelpDialog";
+import { useNativeMenu } from "./useNativeMenu";
 import { useCharacterShortcuts, useShortcuts } from "./useShortcuts";
 
 function ConnectionLine() {
@@ -69,6 +70,8 @@ type Overlay = "palette" | "help" | null;
 
 function FrameBody() {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const here = DESTINATIONS.find((d) => pathname === d.path || pathname.startsWith(`${d.path}/`));
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [characterKeys, setCharacterKeys] = useCharacterShortcuts();
   const close = () => setOverlay(null);
@@ -105,6 +108,7 @@ function FrameBody() {
       run: () => setCharacterKeys(!characterKeys),
     },
   ];
+  useNativeMenu(here?.label ?? "Print Partner", commands, here?.path.slice(1));
 
   return (
     <div className="pp-frame">

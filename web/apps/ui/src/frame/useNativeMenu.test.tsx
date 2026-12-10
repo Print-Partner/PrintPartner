@@ -48,6 +48,8 @@ describe("native Commands menu (GRE-2207)", () => {
         { id: "builds", label: "Go to Builds", current: true },
       ],
     });
+    view.unmount();
+    expect(desktop.syncMenu).toHaveBeenLastCalledWith({ screen: "Print Partner", commands: [] });
   });
 
   it("runs the chosen palette command with the latest closures and ignores unknown ids", () => {

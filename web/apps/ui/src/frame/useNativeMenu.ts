@@ -2,6 +2,8 @@ import { useEffect, useRef } from "react";
 import type { Command } from "./CommandPalette";
 import { NATIVE_COMMAND_EVENT, nativeDesktop } from "./nativeDesktop";
 
+const EMPTY = { screen: "Print Partner", commands: [] };
+
 /**
  * Mirrors the palette into the desktop's Commands menu: the list is sent again whenever the
  * screen or a command's label changes, and a chosen item runs the palette command with that
@@ -21,6 +23,8 @@ export function useNativeMenu(screen: string, commands: readonly Command[], curr
     // A refused or failed sync leaves the last menu; the palette still works.
     desktop?.syncMenu(JSON.parse(menu)).catch(() => undefined);
   }, [desktop, menu]);
+  // Signed out or on setup, no palette is shown, so the menu offers nothing.
+  useEffect(() => () => void desktop?.syncMenu(EMPTY).catch(() => undefined), [desktop]);
   useEffect(() => {
     if (!desktop) return;
     const run = (event: Event) => {

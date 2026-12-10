@@ -44,11 +44,6 @@ impl Fixture {
             .unwrap()
     }
 
-    fn rows(&self, table: &str) -> i64 {
-        let sql = format!("SELECT COUNT(*) FROM {table}");
-        self.sql().query_row(&sql, [], |r| r.get(0)).unwrap()
-    }
-
     /// Copies the `host_failed` link under `ids`, one per route alias.
     fn add_host_failed(&self, ids: &[&str]) {
         let mut links = self.links();
@@ -94,7 +89,7 @@ async fn checkoff_single_http_manual_complete_only_for_hand_tracked_prints() {
     let fixture = Fixture::new();
     fixture.add_watching();
     let printed = fixture.printed();
-    let (owner, router) = fixture.open("true");
+    let (owner, router) = fixture.open();
     let complete = |id: &str| format!("/printer-checkoff/{id}/manual-complete");
 
     let (status, missing) = post(&router, &complete("no-such-link"), "", true).await;
@@ -144,28 +139,13 @@ async fn checkoff_single_http_manual_complete_only_for_hand_tracked_prints() {
     owner.shutdown().unwrap();
 }
 
-#[tokio::test]
-async fn checkoff_single_http_routes_are_absent_without_the_flag() {
-    let fixture = Fixture::new();
-    let (owner, router) = fixture.open("0");
-    let (status, _) = post(
-        &router,
-        "/printer-checkoff/link-verify/manual-complete",
-        "",
-        true,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    owner.shutdown().unwrap();
-}
-
 const ALIASES: [&str; 3] = ["", "/api/v1", "/api/v2"];
 
 #[tokio::test]
 async fn checkoff_single_http_dismiss_turns_only_host_failed_links_into_dismissed() {
     let fixture = Fixture::new();
     fixture.add_host_failed(&["failed-v1", "failed-v2"]);
-    let (owner, router) = fixture.open("true");
+    let (owner, router) = fixture.open();
     for alias in ALIASES {
         let path = format!("{alias}/printer-checkoff/dismiss");
         let (status, _) = post(&router, &path, r#"{"link_id":"link-host-failed"}"#, false).await;
@@ -201,7 +181,7 @@ async fn checkoff_single_http_dismiss_turns_only_host_failed_links_into_dismisse
 async fn checkoff_single_http_verify_marks_units_and_refuses_bad_requests_on_every_alias() {
     let fixture = Fixture::new();
     let printed = fixture.printed();
-    let (owner, router) = fixture.open("true");
+    let (owner, router) = fixture.open();
     let first = json!({ "link_id": "link-verify", "decisions": [
         { "part_id": 1, "unit_index": 1, "result": "confirmed" },
         { "part_id": 3, "unit_index": 0, "result": "rejected", "reason": "warping" },
@@ -280,24 +260,5 @@ async fn checkoff_single_http_verify_marks_units_and_refuses_bad_requests_on_eve
     assert_eq!(body["units_confirmed"], 0);
     assert_eq!(body["link"]["state"], "verified");
     assert_eq!(fixture.printed(), printed + 1);
-    owner.shutdown().unwrap();
-}
-
-#[tokio::test]
-async fn checkoff_single_http_verify_and_dismiss_are_absent_without_the_flag() {
-    let fixture = Fixture::new();
-    let (owner, router) = fixture.open("0");
-    let before = (fixture.printed(), fixture.rows("spoolman_deductions"));
-    for alias in ALIASES {
-        for route in ["verify", "dismiss"] {
-            let path = format!("{alias}/printer-checkoff/{route}");
-            let (status, _) = post(&router, &path, r#"{"link_id":"link-verify"}"#, true).await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
-        }
-    }
-    assert_eq!(
-        before,
-        (fixture.printed(), fixture.rows("spoolman_deductions"))
-    );
     owner.shutdown().unwrap();
 }

@@ -35,12 +35,9 @@ struct App {
     client: PlatesClient,
 }
 
-/// The Plate routes at `/` and `/api/v2` when `PP_DESKTOP_REBUILD` was
-/// exactly `1` or `true`; otherwise nothing.
+/// The Plate routes at `/` and `/api/v2`.
 pub fn plates_router(config: AcceptedHttpConfig, client: PlatesClient) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let path = "/plans/{id}/plates/{plate}/units/{token}";
     let routes = Router::new()
         .route("/plans/{id}/plates", get(read))

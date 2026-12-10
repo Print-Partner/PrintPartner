@@ -360,15 +360,15 @@ impl StatusRoutes {
         let tenant = crate::rebuild_api::DESKTOP_TENANT;
         let policy = crate::rebuild_api::desktop_policy();
         Ok(Self {
-            config: AdminHttpConfig::from_startup(origin, tenant, Some("1"))?,
+            config: AdminHttpConfig::new(origin, tenant)?,
             client: owner.accepted_reads_with_policy(policy)?,
-            farm_config: AcceptedHttpConfig::from_startup(origin, tenant, Some("1"))?,
+            farm_config: AcceptedHttpConfig::new(origin, tenant)?,
             farm: owner.farm_reads(policy)?,
-            stream_config: AcceptedHttpConfig::from_startup(origin, tenant, Some("1"))?,
+            stream_config: AcceptedHttpConfig::new(origin, tenant)?,
             settings: owner.client(),
             reads: HostReads::new()?,
             ha: home_assistant::CheckedHaTransport::new()?,
-            send_config: AcceptedHttpConfig::from_startup(origin, tenant, Some("1"))?,
+            send_config: AcceptedHttpConfig::new(origin, tenant)?,
             send_queue: owner.send_queue(policy)?,
             grams: owner.print_grams(tenant),
             checkoff: owner.checkoff_reconcile(policy)?,

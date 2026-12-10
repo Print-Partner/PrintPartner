@@ -48,9 +48,7 @@ pub fn printer_probe_router(
     client: ReadClient,
     port: Arc<dyn PrinterProbePort>,
 ) -> Router {
-    let Some(gate) = Gate::new(config, client) else {
-        return Router::new();
-    };
+    let gate = Gate::new(config, client);
     gate.guard(
         Router::new()
             .route("/api/v2/printers/probe", post(probe))

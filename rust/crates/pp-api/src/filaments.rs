@@ -34,9 +34,7 @@ pub fn filament_router(
     client: FilamentClient,
     reader: Arc<dyn CatalogReader>,
 ) -> Router {
-    let Some((gate, wait)) = Gate::with_wait(config, reads) else {
-        return Router::new();
-    };
+    let (gate, wait) = Gate::with_wait(config, reads);
     let routes = Router::new()
         .route("/filaments/custom", post(add))
         .route("/filaments/custom/{id}", delete(remove))

@@ -425,12 +425,8 @@ fn test_router_watching_uploads(
         )
         .unwrap();
     let accepted = owner.accepted_reads_with_policy(policy).unwrap();
-    let http = crate::accepted::AcceptedHttpConfig::from_startup(
-        &config.origin,
-        &config.api_key_tenant,
-        config.enabled.then_some("1"),
-    )
-    .unwrap();
+    let http =
+        crate::accepted::AcceptedHttpConfig::new(&config.origin, &config.api_key_tenant).unwrap();
     let clients = McpClients {
         builds,
         workflow,

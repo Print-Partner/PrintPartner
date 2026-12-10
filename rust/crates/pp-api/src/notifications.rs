@@ -149,9 +149,7 @@ pub fn notifications_router(
     client: NotificationsClient,
     sender: Arc<dyn NotificationSender>,
 ) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let routes = Router::new()
         .route(
             "/api/v2/notifications/settings",

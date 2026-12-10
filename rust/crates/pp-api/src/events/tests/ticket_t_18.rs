@@ -49,14 +49,13 @@ impl Server {
             AuthHttpConfig::new(&origin, CookieTransport::LoopbackHttp, false, None, false)
                 .unwrap();
         let events = App::open(
-            AcceptedHttpConfig::from_startup(&origin, "default", Some("1")).unwrap(),
+            AcceptedHttpConfig::new(&origin, "default").unwrap(),
             owner.domain_events().unwrap(),
             StreamLimits {
                 heartbeat: Duration::from_secs(60),
                 ..StreamLimits::default()
             },
-        )
-        .unwrap();
+        );
         let app = auth_router(
             config,
             auth,

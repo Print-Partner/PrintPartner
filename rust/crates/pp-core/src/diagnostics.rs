@@ -40,7 +40,7 @@ pub(crate) fn router(
         .map_err(|_| anyhow!("rebuild owner lock poisoned"))?
         .accepted_reads_with_policy(policy)?;
     Ok(diagnostics_router(
-        AdminHttpConfig::from_startup(origin, account, Some("1"))?,
+        AdminHttpConfig::new(origin, account)?,
         reads,
         Arc::new(CoreRecords(files.data_directory().to_owned())),
         observations,

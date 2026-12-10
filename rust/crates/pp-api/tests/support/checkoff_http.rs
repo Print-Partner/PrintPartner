@@ -37,24 +37,21 @@ impl Fixture {
         rusqlite::Connection::open(self.0.join("print-partner.db")).unwrap()
     }
 
-    pub fn open(&self, flag: &str) -> (WriterOwner, Router) {
-        self.open_with(flag, |config, owner| {
-            checkoff_router(config, owner.checkoff_progress().unwrap())
-        })
+    pub fn open(&self) -> (WriterOwner, Router) {
+        self.open_with(|config, owner| checkoff_router(config, owner.checkoff_progress().unwrap()))
     }
 
     /// Opens the writer and mounts `router` with the loopback config.
     pub fn open_with(
         &self,
-        flag: &str,
         router: impl FnOnce(AcceptedHttpConfig, &WriterOwner) -> Router,
     ) -> (WriterOwner, Router) {
         // Some #[path] copies only call open_with() or post(); keep the other
         // helpers live without #[allow].
-        let _: fn(&Self, &str) -> (WriterOwner, Router) = Self::open;
+        let _: fn(&Self) -> (WriterOwner, Router) = Self::open;
         let _ = post_as;
         let owner = WriterOwner::open(&self.0, Limits::default()).unwrap().0;
-        let config = AcceptedHttpConfig::from_startup(ORIGIN, "default", Some(flag)).unwrap();
+        let config = AcceptedHttpConfig::new(ORIGIN, "default").unwrap();
         let router = router(config, &owner);
         (owner, router)
     }

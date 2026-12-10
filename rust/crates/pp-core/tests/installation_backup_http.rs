@@ -58,7 +58,7 @@ fn entry_bytes(archive: &[u8], name: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn routes_are_absent_when_the_rebuild_flag_is_off() {
+async fn product_router_is_absent_when_the_rebuild_flag_is_off() {
     let root = pp_testkit::private_temp_dir(None).unwrap();
     let owner = WriterOwner::open(root.path(), Limits::default()).unwrap().0;
     let owner = Arc::new(Mutex::new(owner));
@@ -75,20 +75,6 @@ async fn routes_are_absent_when_the_rebuild_flag_is_off() {
             "{flag:?}"
         );
     }
-    let server = start(Some("0")).await;
-    for (method, path) in [
-        (Method::POST, "/api/v2/installation/backup"),
-        (Method::GET, "/api/v2/installation/backup/archive"),
-        (Method::POST, "/api/v2/installation/restore/stage"),
-        (Method::POST, "/api/v2/installation/restore"),
-    ] {
-        let (status, response) = server.exchange(method.clone(), path).await;
-        assert_eq!(status, 404, "{method} {path}");
-        assert_eq!(response.text().await.unwrap(), "");
-    }
-    assert!(export_dirs(&server.data).is_empty());
-    assert!(!server.data.join(".pp-restore").exists());
-    server.stop().await;
 }
 
 async fn refused_without_a_session(server: &Server, path: &str, method: Method) {

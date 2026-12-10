@@ -1,6 +1,5 @@
-//! `POST /api/v2/installation/backup` and `GET /api/v2/installation/backup/archive`
-//! (GRE-1371), and the [`crate::restore`] routes (GRE-1161). Mounted only when
-//! `PP_DESKTOP_REBUILD` is exactly `1` or `true`.
+//! `POST /api/v2/installation/backup` and `GET /api/v2/installation/backup/archive` (GRE-1371), and
+//! the [`crate::restore`] routes (GRE-1161).
 //!
 //! Create calls [`pp_storage::restore::InstallationClient::export_backup`], which
 //! writes one full archive under `<data>/backups/`. The router keeps that one
@@ -186,17 +185,13 @@ struct App {
     slot: Arc<Slot>,
 }
 
-/// Mounts the backup and restore routes under `/api/v2` when `config` was
-/// built with `PP_DESKTOP_REBUILD` exactly `1` or `true`. Otherwise the router
-/// is empty.
+/// Mounts the backup and restore routes under `/api/v2`.
 pub fn backup_router(
     config: AdminHttpConfig,
     owner: Arc<Mutex<WriterOwner>>,
     reads: ReadClient,
 ) -> Router {
-    let Some(gate) = Gate::new(config, reads) else {
-        return Router::new();
-    };
+    let gate = Gate::new(config, reads);
     let restore = crate::restore::routes(Arc::clone(&owner));
     let routes = Router::new()
         .route("/installation/backup", post(create))

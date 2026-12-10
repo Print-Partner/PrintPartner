@@ -223,12 +223,9 @@ struct App {
     client: PathHintsClient,
 }
 
-/// Mounts `/api/v2/path-hints`, `/api/v2/path-hints/import`, and
-/// `/api/v2/path-hints/reset` when `PP_DESKTOP_REBUILD` was `1` or `true`.
+/// Mounts `/api/v2/path-hints`, `/api/v2/path-hints/import`, and `/api/v2/path-hints/reset`.
 pub fn path_hints_router(config: AcceptedHttpConfig, client: PathHintsClient) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let routes = Router::new()
         .route(ROUTE_HINTS, get(read).put(replace))
         .route(ROUTE_IMPORT, post(import))
@@ -455,9 +452,9 @@ mod tests {
         send(app, m, p, b, Some(OWNER)).await
     }
 
-    fn mount(data: &Installation, policy: AuthPolicy, flag: Option<&str>) -> (WriterOwner, Router) {
+    fn mount(data: &Installation, policy: AuthPolicy) -> (WriterOwner, Router) {
         let (owner, _) = must(WriterOwner::open(data.path(), Limits::default()), "open writer");
-        let config = must(AcceptedHttpConfig::from_startup(ORIGIN, "default", flag), "config");
+        let config = must(AcceptedHttpConfig::new(ORIGIN, "default"), "config");
         let client = must(owner.path_hints(policy), "path_hints client");
         (owner, path_hints_router(config, client))
     }
@@ -498,15 +495,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn path_hints_auth_flag_and_tenant_isolation() {
+    async fn path_hints_auth_and_tenant_isolation() {
         let data = must(Installation::with_authenticated_fixture(), "fixture");
         add_foreign_session(&data, "path-hints-foreign");
-        let (owner_off, off) = mount(&data, multi_user_policy(), None);
-        assert_eq!(owner_call(&off, "GET", ROUTE_HINTS, None).await.0, 404);
-        drop(off);
-        must(owner_off.shutdown(), "shutdown off");
-
-        let (owner, app) = mount(&data, multi_user_policy(), Some("1"));
+        let (owner, app) = mount(&data, multi_user_policy());
         for cred in [None, Some("pp_session=bogus")] {
             for (m, p, b) in [
                 ("GET", ROUTE_HINTS, None),
@@ -538,7 +530,7 @@ mod tests {
     async fn path_hints_crud_cas_validation_oversize_and_zero_disk_writes() {
         let data = must(Installation::with_authenticated_fixture(), "fixture");
         let policy = AuthPolicy { registration: RegistrationPolicy::FirstAccountOnly, session_tenant: SessionTenantPolicy::SingleAccountDefault, first_user: FirstUserTenant::NewUser };
-        let (owner, app) = mount(&data, policy, Some("1"));
+        let (owner, app) = mount(&data, policy);
 
         let (st, initial) = owner_call(&app, "GET", ROUTE_HINTS, None).await;
         assert_eq!((st, &initial["version"], &initial["revision"], &initial["is_default"], &initial["updated_at"]), (StatusCode::OK, &json!(1), &json!(0), &json!(true), &Value::Null));

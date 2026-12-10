@@ -60,7 +60,7 @@ impl RuntimeServer {
             ResetMailer::disabled(),
         );
         let exports = exports_router_with_slicer(
-            AcceptedHttpConfig::from_startup(&origin, TENANT, Some("1")).unwrap(),
+            AcceptedHttpConfig::new(&origin, TENANT).unwrap(),
             owner.accepted_reads_with_policy(policy).unwrap(),
             slicer,
         );
@@ -310,7 +310,7 @@ async fn ticket_t_44_discovery_runtime_refuses_headless_and_network_admission() 
         .accepted_reads_with_policy(desktop_policy())
         .unwrap();
     let network_router: Router = exports_router_with_slicer(
-        AcceptedHttpConfig::from_startup(&network_origin, TENANT, Some("1")).unwrap(),
+        AcceptedHttpConfig::new(&network_origin, TENANT).unwrap(),
         reads,
         Some(adapter),
     )

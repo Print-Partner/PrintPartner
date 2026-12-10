@@ -121,9 +121,7 @@ pub(crate) fn proposal_fixtures() -> Result<Vec<Value>, serde_json::Error> {
 
 /// Mounts proposal review on the Rust API only, with rebuild HTTP admission.
 pub fn proposal_router(config: AcceptedHttpConfig, clients: McpClients) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let owner = ProductMcp::new(clients.reads(gate.wait()));
     gate.guard(
         Router::new()

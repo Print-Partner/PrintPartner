@@ -80,7 +80,7 @@ struct Server {
 }
 
 impl Server {
-    async fn start(directory: &Path, flag: Option<&str>) -> Self {
+    async fn start(directory: &Path) -> Self {
         std::fs::write(
             directory.join("print-partner.db"),
             include_bytes!("../../pp-storage/tests/fixtures/accepted-plan-node.db"),
@@ -93,7 +93,7 @@ impl Server {
             config,
             reads,
             settings,
-        } = SettingsServer::open(directory, flag).await;
+        } = SettingsServer::open(directory).await;
         let router = github_router(config.clone(), reads.clone(), settings.clone(), StandIn)
             .merge(settings_router(config, reads, settings));
         Self {
@@ -147,7 +147,7 @@ impl Server {
 #[tokio::test(flavor = "multi_thread")]
 async fn branches_and_tags_list_a_repository() {
     let directory = tempfile::tempdir().unwrap();
-    let server = Server::start(directory.path(), Some("1")).await;
+    let server = Server::start(directory.path()).await;
     for prefix in ["", "/api/v1"] {
         let (status, body) = server
             .get(&format!(
@@ -184,7 +184,7 @@ async fn branches_and_tags_list_a_repository() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_private_repository_lists_after_the_token_is_saved() {
     let directory = tempfile::tempdir().unwrap();
-    let server = Server::start(directory.path(), Some("1")).await;
+    let server = Server::start(directory.path()).await;
     let branches = "/api/v1/sources/github-branches?url=https://github.com/private/kit";
     let tags = "/api/v1/sources/github-tags?url=https://github.com/private/kit";
     assert_eq!(server.get(branches).await.0, 404);
@@ -205,7 +205,7 @@ async fn a_private_repository_lists_after_the_token_is_saved() {
 #[tokio::test(flavor = "multi_thread")]
 async fn refusals_are_problems_without_github_text() {
     let directory = tempfile::tempdir().unwrap();
-    let server = Server::start(directory.path(), Some("1")).await;
+    let server = Server::start(directory.path()).await;
     let cases = [
         ("url=https://example.com/maker/kit", 400),
         ("url=not%20a%20url", 400),
@@ -245,16 +245,5 @@ async fn refusals_are_problems_without_github_text() {
         .await
         .unwrap();
     assert_eq!(anonymous.status(), 401);
-    server.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn nothing_is_mounted_with_the_flag_off() {
-    let directory = tempfile::tempdir().unwrap();
-    let server = Server::start(directory.path(), None).await;
-    let (status, _) = server
-        .get("/api/v1/sources/github-branches?url=https://github.com/maker/kit")
-        .await;
-    assert_eq!(status, 404);
     server.stop().await;
 }

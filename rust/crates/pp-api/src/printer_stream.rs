@@ -231,17 +231,14 @@ struct App {
     stream: PrinterStream,
 }
 
-/// Mounts `GET /ws/printers` when `PP_DESKTOP_REBUILD` was exactly `1` or
-/// `true`; otherwise nothing. Admission is `accepted::Gate`, then a storage
-/// read proves the credential before the upgrade.
+/// Mounts `GET /ws/printers`. Admission is `accepted::Gate`, then a storage read proves the
+/// credential before the upgrade.
 pub fn printer_stream_router(
     config: AcceptedHttpConfig,
     client: FarmClient,
     stream: PrinterStream,
 ) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     gate.guard(Router::new().route("/ws/printers", get(connect)))
         .with_state(App {
             gate,

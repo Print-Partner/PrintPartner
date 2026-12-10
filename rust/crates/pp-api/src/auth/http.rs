@@ -64,8 +64,8 @@ impl AuthHttpConfig {
         self.modules = Some((settings, tenant.to_owned()));
         self
     }
-    /// Advertise `tenant_feature_toggles` in `/health`, as Node does when
-    /// `PP_DESKTOP_REBUILD` opts in. The UI keys its rebuild behavior on it.
+    /// Advertise `tenant_feature_toggles` in `/health`. The UI keys its
+    /// rebuild behavior on it.
     #[must_use]
     pub fn with_tenant_feature_toggles(mut self) -> Self {
         self.tenant_feature_toggles = true;

@@ -2,7 +2,7 @@
 //! current revision, for Library (GRE-430 part 1). `GET
 //! /sources/{id}/thumbnail?path=` at the same prefixes: a 256 x 256 PNG of
 //! one of those STL files, cached by storage (GRE-430 part 2a). Rust-only
-//! runtime: the routes mount only when `PP_DESKTOP_REBUILD` is on, behind the
+//! runtime: the routes mount behind the
 //! read gate the Accepted Plan routes use. `GET
 //! /sources/{id}/step-conversion?path=` at the same prefixes: the part tree of
 //! one STEP file, converted once in the background and answered from storage's
@@ -240,11 +240,9 @@ struct PathQuery {
     path: Option<String>,
 }
 
-/// Mounted only when the rebuild flag was on at startup; otherwise empty.
+/// Mounts `GET /sources/{id}/files`.
 pub fn source_files_router(config: AcceptedHttpConfig, client: SourceFilesClient) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let routes = Router::new()
         .route("/sources/{id}/files", get(list))
         .route("/api/v1/sources/{id}/files", get(list))

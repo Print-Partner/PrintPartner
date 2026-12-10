@@ -115,7 +115,7 @@ impl Harness {
         drop(db);
         let reads = owner.accepted_reads().unwrap();
         let (origin, task) = serve(|origin| {
-            let config = AcceptedHttpConfig::from_startup(origin, "default", Some("1")).unwrap();
+            let config = AcceptedHttpConfig::new(origin, "default").unwrap();
             let inventory = Arc::new(SpoolmanInventory::new().unwrap());
             accepted_router(config.with_stock(inventory), reads)
         })

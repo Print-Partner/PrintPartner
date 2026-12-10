@@ -53,16 +53,13 @@ struct App {
     observations: Arc<dyn FarmObservations>,
 }
 
-/// Mounts the farm reads under `/api/v2` when `PP_DESKTOP_REBUILD` was
-/// exactly `1` or `true`; otherwise nothing.
+/// Mounts the farm reads under `/api/v2`.
 pub fn farm_router(
     config: AcceptedHttpConfig,
     client: FarmClient,
     observations: Arc<dyn FarmObservations>,
 ) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let routes = Router::new()
         .route("/printers", get(printers))
         .route("/printer-checkoff", get(checkoff))

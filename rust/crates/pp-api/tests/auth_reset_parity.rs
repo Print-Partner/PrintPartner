@@ -1,8 +1,6 @@
 //! Replays Node's forgot-password golden. Known accounts, unknown accounts, and
 //! a rejected loopback delivery share one public response. The mail-failure log
 //! is the existing redacted class line; this test does not add another logger.
-//! The pooled client runs by default and the rebuild client runs with
-//! `desktop_rebuild`.
 
 use pp_api::auth::{AuthHttpConfig, CookieTransport, ProviderClient, ResetMailer, auth_router};
 use pp_storage::{

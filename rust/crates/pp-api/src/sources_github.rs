@@ -40,19 +40,15 @@ struct RepoQuery {
     url: Option<String>,
 }
 
-/// Mounts both routes at `/` and `/api/v1` when `PP_DESKTOP_REBUILD` was
-/// exactly `1` or `true`; otherwise nothing. The admin gate proves the
-/// credential first and then releases its admission slot, so a slow GitHub
-/// answer does not hold it.
+/// Mounts both routes at `/` and `/api/v1`. The admin gate proves the credential first and then
+/// releases its admission slot, so a slow GitHub answer does not hold it.
 pub fn github_router<C: GithubConnector>(
     config: AdminHttpConfig,
     reads: ReadClient,
     settings: AppSettingsClient,
     github: C,
 ) -> Router {
-    let Some((gate, wait)) = Gate::with_wait(config, reads) else {
-        return Router::new();
-    };
+    let (gate, wait) = Gate::with_wait(config, reads);
     let routes = Router::new()
         .route(
             "/sources/github-branches",

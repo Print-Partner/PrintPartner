@@ -716,7 +716,7 @@ async fn the_next_shortfalls_read_shows_the_lower_grams() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let router = {
-        let config = AcceptedHttpConfig::from_startup(&origin, "default", Some("1")).unwrap();
+        let config = AcceptedHttpConfig::new(&origin, "default").unwrap();
         let inventory = Arc::new(SpoolmanInventory::new().unwrap());
         accepted_router(config.with_stock(inventory), reads)
     };
@@ -766,7 +766,7 @@ struct Api {
 impl Api {
     async fn start(owner: &WriterOwner) -> Self {
         Self::serve(|origin| {
-            let config = AcceptedHttpConfig::from_startup(origin, "default", Some("1")).unwrap();
+            let config = AcceptedHttpConfig::new(origin, "default").unwrap();
             pp_api::spoolman_deductions::spoolman_deductions_router(
                 config,
                 owner.spoolman_deductions(desktop_policy()).unwrap(),

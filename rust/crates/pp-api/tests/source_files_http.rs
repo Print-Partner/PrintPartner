@@ -57,9 +57,9 @@ fn installation(root: &Path) -> String {
     COOKIE.into()
 }
 
-fn router(root: &Path, flag: &str) -> (WriterOwner, Router) {
+fn router(root: &Path) -> (WriterOwner, Router) {
     let owner = WriterOwner::open(root, Limits::default()).unwrap().0;
-    let config = AcceptedHttpConfig::from_startup(ORIGIN, "default", Some(flag)).unwrap();
+    let config = AcceptedHttpConfig::new(ORIGIN, "default").unwrap();
     let router = source_files_router(config, owner.source_files(POLICY).unwrap());
     (owner, router)
 }
@@ -68,7 +68,7 @@ fn router(root: &Path, flag: &str) -> (WriterOwner, Router) {
 async fn lists_the_current_revisions_files_at_both_prefixes() {
     let root = tempfile::tempdir().unwrap();
     let cookie = installation(root.path());
-    let (_owner, router) = router(root.path(), "1");
+    let (_owner, router) = router(root.path());
     let expected = json!({
         "source_id": 1,
         "revision_id": 1,
@@ -88,7 +88,7 @@ async fn lists_the_current_revisions_files_at_both_prefixes() {
 async fn no_revision_unknown_sources_and_no_session() {
     let root = tempfile::tempdir().unwrap();
     let cookie = installation(root.path());
-    let (_owner, router) = router(root.path(), "1");
+    let (_owner, router) = router(root.path());
     let get = |path: &'static str, cookie: Option<String>| {
         let router = router.clone();
         async move { loopback::send(&router, "GET", path, None, cookie.as_deref()).await }
@@ -109,22 +109,6 @@ async fn no_revision_unknown_sources_and_no_session() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
-#[tokio::test]
-async fn the_route_is_absent_without_the_rebuild_flag() {
-    let root = tempfile::tempdir().unwrap();
-    let cookie = installation(root.path());
-    let (_owner, router) = router(root.path(), "0");
-    let (status, _): (StatusCode, Value) = loopback::send(
-        &router,
-        "GET",
-        "/api/v1/sources/1/files",
-        None,
-        Some(&cookie),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-}
-
 const PART: &[u8] = b"solid part\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 20 0 0\nvertex 0 20 10\nendloop\nendfacet\nendsolid part";
 
 /// The fixture installation with one more file in Source 1's revision, and
@@ -134,7 +118,7 @@ fn with_file(path: &str, bytes: &[u8]) -> (tempfile::TempDir, WriterOwner, Route
     installation(root.path());
     let snapshot = root.path().join("repos/1/revisions/accepted");
     std::fs::write(snapshot.join(path), bytes).unwrap();
-    let (owner, router) = router(root.path(), "1");
+    let (owner, router) = router(root.path());
     (root, owner, router)
 }
 
@@ -268,7 +252,7 @@ async fn each_family_answers_its_refusal_and_a_busy_storage_the_same_way() {
         ..Limits::default()
     };
     let owner = WriterOwner::open(root.path(), limits).unwrap().0;
-    let config = AcceptedHttpConfig::from_startup(ORIGIN, "default", Some("1")).unwrap();
+    let config = AcceptedHttpConfig::new(ORIGIN, "default").unwrap();
     let setup = owner.printer_setup(POLICY).unwrap();
     let router = source_files_router(config.clone(), owner.source_files(POLICY).unwrap())
         .merge(integrations_router(config.clone(), setup.clone()))
@@ -346,7 +330,7 @@ async fn a_step_file_is_converted_once_and_answered_from_the_cache() {
     )
     .unwrap();
     let owner = WriterOwner::open(root.path(), Limits::default()).unwrap().0;
-    let config = AcceptedHttpConfig::from_startup(ORIGIN, "default", Some("1")).unwrap();
+    let config = AcceptedHttpConfig::new(ORIGIN, "default").unwrap();
     let client = owner.source_files(POLICY).unwrap();
     let router = source_files_router(config, client.clone());
 

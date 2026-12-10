@@ -8,8 +8,7 @@ use super::*;
 async fn download(server: &ReadServer, export: &str) -> (u16, String, Vec<u8>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let config =
-        crate::accepted::AcceptedHttpConfig::from_startup(&origin, "default", Some("1")).unwrap();
+    let config = crate::accepted::AcceptedHttpConfig::new(&origin, "default").unwrap();
     let router = crate::exports::exports_router(config, server.owner.accepted_reads().unwrap());
     let mut serving = crate::serving::Serving::start(listener, router);
     let response = server

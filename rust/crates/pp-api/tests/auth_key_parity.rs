@@ -1,9 +1,6 @@
 //! Replays Node's settings API-key contract (`fixtures/parity/auth-key/node.json`)
 //! through `auth_router`. Regenerate the golden with
 //! `node fixtures/parity/auth-key/generate.mjs`.
-//!
-//! Runs on the pooled auth client by default and on the rebuild client with
-//! `desktop_rebuild`.
 
 use pp_api::auth::{AuthHttpConfig, CookieTransport, ProviderClient, ResetMailer, auth_router};
 use pp_storage::auth::rebuild::RebuildAuthClient as Client;

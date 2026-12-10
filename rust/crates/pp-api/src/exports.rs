@@ -51,8 +51,7 @@ struct App {
     three_mf_render: Arc<Semaphore>,
 }
 
-/// Mounts the export routes under `/api/v2` when `PP_DESKTOP_REBUILD` was
-/// exactly `1` or `true`; otherwise nothing.
+/// Mounts the export routes under `/api/v2`.
 pub fn exports_router(config: AcceptedHttpConfig, client: ReadClient) -> Router {
     exports_router_with_slicer(config, client, None)
 }
@@ -63,9 +62,7 @@ pub fn exports_router_with_slicer(
     client: ReadClient,
     slicer: Option<Arc<dyn Handoff>>,
 ) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let mut routes = Router::new()
         .route("/plans/{id}/exports/checklist", get(checklist))
         .route("/plans/{id}/exports/stl-pack", get(pack::stl_pack))

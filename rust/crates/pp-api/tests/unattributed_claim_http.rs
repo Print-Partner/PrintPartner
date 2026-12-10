@@ -1,7 +1,6 @@
 //! GRE-1182 through the mounted Rust routes: claim and dismiss an unattributed
 //! print on a disposable copy of a real SQLite fixture, across a restart, with
-//! the refusals that write nothing and the flag off mounting nothing. Undo of
-//! a dismiss (GRE-1549) reads the list back through the farm reads.
+//! the refusals that write nothing. Undo of a dismiss (GRE-1549) reads the list back through the farm reads.
 use axum::http::StatusCode;
 use checkoff_http::{Fixture, post, send};
 use pp_api::{
@@ -78,7 +77,7 @@ impl Fixture {
 #[tokio::test]
 async fn claim_and_dismiss_http_write_once_and_hold_across_restart() {
     let fixture = Fixture::with_prints();
-    let (owner, router) = fixture.open("1");
+    let (owner, router) = fixture.open();
     let body = serde_json::to_string(&ClaimUnattributedRequest {
         profile_id: 1,
         selected_stl_basenames: Some(vec!["gear.stl".into()]),
@@ -114,7 +113,7 @@ async fn claim_and_dismiss_http_write_once_and_hold_across_restart() {
     assert_eq!(after_claim.3, 1, "one domain event");
     owner.shutdown().unwrap();
 
-    let (owner, router) = fixture.open("true");
+    let (owner, router) = fixture.open();
     let (status, again) = post(
         &router,
         "/printer-checkoff/unattributed/p1/claim",
@@ -160,7 +159,7 @@ async fn claim_and_dismiss_http_write_once_and_hold_across_restart() {
 #[tokio::test]
 async fn claim_http_refuses_before_storage_writes() {
     let fixture = Fixture::with_prints();
-    let (owner, router) = fixture.open("1");
+    let (owner, router) = fixture.open();
     let before = fixture.written();
     let claim = "/printer-checkoff/unattributed/p1/claim";
     let (status, _) = post(&router, claim, r#"{"profile_id":1}"#, false).await;
@@ -212,12 +211,6 @@ async fn claim_http_refuses_before_storage_writes() {
     );
     assert_eq!(fixture.written(), before);
     owner.shutdown().unwrap();
-
-    let (owner, router) = fixture.open("0");
-    let (status, _) = post(&router, claim, r#"{"profile_id":1}"#, true).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "the flag off mounts nothing");
-    assert_eq!(fixture.written(), before);
-    owner.shutdown().unwrap();
 }
 
 /// The Checkoff routes with the farm reads, so the unmatched list is read back
@@ -229,7 +222,7 @@ fn open_with_reads(fixture: &Fixture) -> (pp_storage::WriterOwner, axum::Router)
         session_tenant: SessionTenantPolicy::AccountTenant,
         first_user: FirstUserTenant::NewUser,
     };
-    fixture.open_with("1", |config, owner| {
+    fixture.open_with(|config, owner| {
         checkoff_router(config.clone(), owner.checkoff_progress().unwrap()).merge(farm_router(
             config,
             owner.farm_reads(policy).unwrap(),

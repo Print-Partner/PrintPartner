@@ -589,7 +589,7 @@ fn read_router_with_updates(
         )
     };
     let endpoint = (origin, api_key_tenant);
-    let config = AcceptedHttpConfig::from_startup(origin, api_key_tenant, Some("1"))?;
+    let config = AcceptedHttpConfig::new(origin, api_key_tenant)?;
     // Draft HTTP uses `draft_router` (GRE-820) from the same owner when composed
     // separately; MCP's Plan Accept uses this bundle's draft client (GRE-1236).
     let builds = build_router(
@@ -602,7 +602,7 @@ fn read_router_with_updates(
         cover::CoverTransport::new()?,
     );
     let admin = admin_routes(
-        AdminHttpConfig::from_startup(origin, api_key_tenant, Some("1"))?,
+        AdminHttpConfig::new(origin, api_key_tenant)?,
         &accepted_client,
         admin_files.clone(),
         (filament_client.clone(), app_settings),
@@ -806,19 +806,17 @@ pub fn desktop_policy() -> AuthPolicy {
 }
 
 /// Whole-installation backup create and download (GRE-1371), restore stage
-/// and confirmed restore (GRE-1161). The router is empty unless `flag` is
-/// exactly `1` or `true`.
+/// and confirmed restore (GRE-1161).
 pub(crate) fn installation_backup_router(
     owner: &Arc<Mutex<WriterOwner>>,
     origin: &str,
-    flag: Option<&str>,
 ) -> Result<Router> {
     let reads = owner
         .lock()
         .map_err(|_| anyhow!("rebuild owner lock poisoned"))?
         .accepted_reads_with_policy(desktop_policy())?;
     Ok(pp_api::backup::backup_router(
-        AdminHttpConfig::from_startup(origin, DESKTOP_TENANT, flag)?,
+        AdminHttpConfig::new(origin, DESKTOP_TENANT)?,
         Arc::clone(owner),
         reads,
     ))
@@ -902,7 +900,7 @@ pub(crate) fn product_router_with_updates(
             )?,
         )
     };
-    let backups = installation_backup_router(&owner, origin, Some("1"))?;
+    let backups = installation_backup_router(&owner, origin)?;
     let http_metrics = runtime.http_metrics.clone();
     let reads = read_router_with_updates(
         rebuild,
@@ -1287,14 +1285,14 @@ mod tests {
     /// among them. The send checks never observe or send.
     fn farm_and_host_routes(owner: &WriterOwner, origin: &str) -> Router {
         let (settings, policy) = (owner.client(), desktop_policy());
-        let accepted = AcceptedHttpConfig::from_startup(origin, "default", Some("1")).unwrap();
+        let accepted = AcceptedHttpConfig::new(origin, "default").unwrap();
         let farm = pp_api::farm::farm_router(
             accepted,
             owner.farm_reads(policy).unwrap(),
             Arc::new(NoObservations),
         );
         let reads = owner.accepted_reads_with_policy(policy).unwrap();
-        let config = AdminHttpConfig::from_startup(origin, "default", Some("1")).unwrap();
+        let config = AdminHttpConfig::new(origin, "default").unwrap();
         let hosts = crate::printer_host::StoredPrinterHosts::new(
             settings.clone(),
             HostReads::new().unwrap(),
@@ -1302,7 +1300,7 @@ mod tests {
         );
         let snapshots = settings.print_file_snapshots();
         let sends = pp_api::send_queue::send_queue_router(
-            AcceptedHttpConfig::from_startup(origin, "default", Some("1")).unwrap(),
+            AcceptedHttpConfig::new(origin, "default").unwrap(),
             owner.send_queue(policy).unwrap(),
             reads.clone(),
             Arc::new(NoTargets),
@@ -1510,7 +1508,7 @@ mod tests {
         );
         let farm = farm_and_host_routes(&owner.lock().unwrap(), &origin);
         let uploads = upload_router(Arc::clone(&owner), &origin, Arc::new(NoUploads)).unwrap();
-        let backups = installation_backup_router(&owner, &origin, Some("1")).unwrap();
+        let backups = installation_backup_router(&owner, &origin).unwrap();
         let mut server = serve(
             listener,
             reads

@@ -32,7 +32,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn new(mutation: Option<&str>, flag: Option<&str>) -> Self {
+    async fn new(mutation: Option<&str>) -> Self {
         let directory = Scratch::new("pp-accepted-http-");
         let builder = &mut std::fs::DirBuilder::new();
         #[cfg(unix)]
@@ -49,15 +49,15 @@ impl Fixture {
         if let Some(sql) = mutation {
             mutate(&directory, sql);
         }
-        Self::serve(directory, flag).await
+        Self::serve(directory).await
     }
 
-    async fn serve(directory: Scratch, flag: Option<&str>) -> Self {
+    async fn serve(directory: Scratch) -> Self {
         let owner = WriterOwner::open(&directory, Limits::default()).unwrap().0;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let router = accepted_router(
-            AcceptedHttpConfig::from_startup(&origin, "default", flag).unwrap(),
+            AcceptedHttpConfig::new(&origin, "default").unwrap(),
             owner.accepted_reads().unwrap(),
         );
         let (shutdown, stopped) = tokio::sync::oneshot::channel();
@@ -87,7 +87,7 @@ impl Fixture {
         self.close().await;
         let directory = Scratch::new("pp-accepted-http-unused-");
         let directory = std::mem::replace(&mut self.directory, directory);
-        Self::serve(directory, Some("1")).await
+        Self::serve(directory).await
     }
 
     async fn get(&self, path: &str, headers: &[(&str, &str)]) -> (u16, Value) {
@@ -226,7 +226,7 @@ fn mutate(directory: &std::path::Path, sql: &str) {
 
 #[tokio::test]
 async fn ticket_t_61_read_model_http_checkoff_matches_storage_on_every_alias() {
-    let f = Fixture::new(None, Some("1")).await;
+    let f = Fixture::new(None).await;
     let before = f.dump();
     let direct = f.direct();
     assert_eq!(direct["kind"], "ready");
@@ -270,7 +270,7 @@ async fn ticket_t_61_read_model_http_checkoff_matches_storage_on_every_alias() {
 
 #[tokio::test]
 async fn ticket_t_61_read_model_http_checkoff_requires_a_valid_credential() {
-    let f = Fixture::new(None, Some("1")).await;
+    let f = Fixture::new(None).await;
     let refused = json!({"detail":"Authentication required"});
     for alias in ALIASES {
         let path = format!("{alias}/plans/1/checkoff");
@@ -301,10 +301,9 @@ async fn ticket_t_61_read_model_http_checkoff_requires_a_valid_credential() {
 
 #[tokio::test]
 async fn ticket_t_61_read_model_http_checkoff_missing_and_foreign_are_not_found() {
-    let f = Fixture::new(
-        Some("UPDATE build_profiles SET tenant_id='foreign' WHERE id=1"),
-        Some("1"),
-    )
+    let f = Fixture::new(Some(
+        "UPDATE build_profiles SET tenant_id='foreign' WHERE id=1",
+    ))
     .await;
     let missing = (404, json!({"detail":"Profile not found"}));
     for alias in ALIASES {
@@ -322,10 +321,9 @@ async fn ticket_t_61_read_model_http_checkoff_missing_and_foreign_are_not_found(
 
 #[tokio::test]
 async fn ticket_t_61_read_model_http_checkoff_unavailable_and_corrupt_states() {
-    let dirty = Fixture::new(
-        Some("UPDATE build_profiles SET accepted_plan_revision_id=NULL WHERE id=1"),
-        Some("1"),
-    )
+    let dirty = Fixture::new(Some(
+        "UPDATE build_profiles SET accepted_plan_revision_id=NULL WHERE id=1",
+    ))
     .await;
     assert_eq!(
         dirty.get("/plans/1/checkoff", &[("Cookie", SESSION)]).await,
@@ -335,10 +333,9 @@ async fn ticket_t_61_read_model_http_checkoff_unavailable_and_corrupt_states() {
         )
     );
     dirty.stop().await;
-    let corrupt = Fixture::new(
-        Some("UPDATE plan_revisions SET snapshot_digest=replace(snapshot_digest,'a','b')"),
-        Some("1"),
-    )
+    let corrupt = Fixture::new(Some(
+        "UPDATE plan_revisions SET snapshot_digest=replace(snapshot_digest,'a','b')",
+    ))
     .await;
     let before = corrupt.dump();
     assert_eq!(
@@ -356,31 +353,8 @@ async fn ticket_t_61_read_model_http_checkoff_unavailable_and_corrupt_states() {
 }
 
 #[tokio::test]
-async fn ticket_t_61_read_model_http_flag_off_mounts_nothing() {
-    for flag in [None, Some("0"), Some("TRUE")] {
-        let f = Fixture::new(None, flag).await;
-        for path in ALIASES
-            .iter()
-            .map(|alias| format!("{alias}/plans/1/checkoff"))
-            .chain([
-                "/parts/2/assembled".into(),
-                "/api/v1/parts/2/assembled".into(),
-            ])
-        {
-            // Mounted, this valid session reads the row (200) and a POST is
-            // refused as 405. Unmounted, both reach the empty fallback 404.
-            for method in [Method::GET, Method::POST] {
-                let (status, body) = f.send(method.clone(), &path, &[("Cookie", SESSION)]).await;
-                assert_eq!((status, body.len()), (404, 0), "{flag:?} {method} {path}");
-            }
-        }
-        f.stop().await;
-    }
-}
-
-#[tokio::test]
 async fn ticket_t_61_read_model_http_checkoff_reads_ids_like_node_number() {
-    let f = Fixture::new(None, Some("1")).await;
+    let f = Fixture::new(None).await;
     let expected = f.direct()["body"].clone();
     // Fastify hands `Number()` the decoded segment: whitespace is trimmed, and
     // decimal, exponent, sign and radix forms all name Plan 1.
@@ -420,7 +394,7 @@ async fn ticket_t_61_read_model_http_checkoff_reads_ids_like_node_number() {
 
 #[tokio::test]
 async fn ticket_t_61_read_model_http_checkoff_survives_restart() {
-    let f = Fixture::new(None, Some("1")).await;
+    let f = Fixture::new(None).await;
     let (status, before) = f.get("/plans/1/checkoff", &[("Cookie", SESSION)]).await;
     assert_eq!(status, 200);
     let dump = f.dump();
@@ -437,7 +411,7 @@ async fn ticket_t_61_read_model_http_checkoff_survives_restart() {
 
 #[tokio::test]
 async fn ticket_t_61_read_model_http_assembled_matches_storage_for_every_part() {
-    let f = Fixture::new(None, Some("1")).await;
+    let f = Fixture::new(None).await;
     let before = f.dump();
     let parts = f.direct_assembled();
     // Node finds the Part in the whole snapshot, excluded Parts included.
@@ -508,7 +482,7 @@ async fn ticket_t_61_read_model_http_assembled_states_follow_node() {
         "UPDATE parts SET tenant_id='foreign'",
         "UPDATE build_profiles SET tenant_id='foreign' WHERE id=1",
     ] {
-        let f = Fixture::new(Some(sql), Some("1")).await;
+        let f = Fixture::new(Some(sql)).await;
         assert_eq!(
             f.get("/parts/2/assembled", &[("Cookie", SESSION)]).await,
             missing,
@@ -516,10 +490,9 @@ async fn ticket_t_61_read_model_http_assembled_states_follow_node() {
         );
         f.stop().await;
     }
-    let dirty = Fixture::new(
-        Some("UPDATE build_profiles SET accepted_plan_revision_id=NULL WHERE id=1"),
-        Some("1"),
-    )
+    let dirty = Fixture::new(Some(
+        "UPDATE build_profiles SET accepted_plan_revision_id=NULL WHERE id=1",
+    ))
     .await;
     assert_eq!(
         dirty
@@ -531,10 +504,9 @@ async fn ticket_t_61_read_model_http_assembled_states_follow_node() {
         )
     );
     dirty.stop().await;
-    let corrupt = Fixture::new(
-        Some("UPDATE plan_revisions SET snapshot_digest=replace(snapshot_digest,'a','b')"),
-        Some("1"),
-    )
+    let corrupt = Fixture::new(Some(
+        "UPDATE plan_revisions SET snapshot_digest=replace(snapshot_digest,'a','b')",
+    ))
     .await;
     let before = corrupt.dump();
     assert_eq!(

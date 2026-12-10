@@ -380,12 +380,9 @@ struct App {
     client: KitCatalogClient,
 }
 
-/// Mounts `/api/v2/kit-catalog`, `/api/v2/kit-catalog/import`, and
-/// `/api/v2/kit-catalog/reset` when `PP_DESKTOP_REBUILD` was `1` or `true`.
+/// Mounts `/api/v2/kit-catalog`, `/api/v2/kit-catalog/import`, and `/api/v2/kit-catalog/reset`.
 pub fn kit_catalog_router(config: AcceptedHttpConfig, client: KitCatalogClient) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let routes = Router::new()
         .route(ROUTE_CATALOG, get(read).put(replace))
         .route(ROUTE_IMPORT, post(import))
@@ -682,9 +679,9 @@ pub(crate) mod tests {
         }
     }
 
-    fn mount(data: &Installation, policy: AuthPolicy, flag: Option<&str>) -> (WriterOwner, Router) {
+    fn mount(data: &Installation, policy: AuthPolicy) -> (WriterOwner, Router) {
         let (owner, _) = WriterOwner::open(data.path(), Limits::default()).unwrap();
-        let config = AcceptedHttpConfig::from_startup(ORIGIN, "default", flag).unwrap();
+        let config = AcceptedHttpConfig::new(ORIGIN, "default").unwrap();
         let router = kit_catalog_router(config, owner.kit_catalog(policy).unwrap());
         (owner, router)
     }
@@ -709,15 +706,10 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn kit_catalog_auth_flag_and_tenant_isolation() {
+    async fn kit_catalog_auth_and_tenant_isolation() {
         let data = Installation::with_authenticated_fixture().unwrap();
         add_foreign_session(&data, "kit-catalog-foreign");
-        let (owner_off, off) = mount(&data, multi_user_policy(), None);
-        assert_eq!(owner_call(&off, "GET", ROUTE_CATALOG, None).await.0, 404);
-        drop(off);
-        owner_off.shutdown().unwrap();
-
-        let (owner, app) = mount(&data, multi_user_policy(), Some("1"));
+        let (owner, app) = mount(&data, multi_user_policy());
         for cred in [None, Some("pp_session=bogus")] {
             for (m, p, b) in [("GET", ROUTE_CATALOG, None), ("PUT", ROUTE_CATALOG, Some("{}")), ("POST", ROUTE_IMPORT, Some("{}")), ("POST", ROUTE_RESET, Some("{}"))] {
                 assert_eq!(send(&app, m, p, b, cred).await.0, 401);
@@ -744,7 +736,7 @@ pub(crate) mod tests {
     async fn kit_catalog_crud_cas_validation_oversize_and_zero_disk_writes() {
         let data = Installation::with_authenticated_fixture().unwrap();
         let policy = AuthPolicy { registration: RegistrationPolicy::FirstAccountOnly, session_tenant: SessionTenantPolicy::SingleAccountDefault, first_user: FirstUserTenant::NewUser };
-        let (owner, app) = mount(&data, policy, Some("1"));
+        let (owner, app) = mount(&data, policy);
 
         let (st, initial) = owner_call(&app, "GET", ROUTE_CATALOG, None).await;
         assert_eq!((st, &initial["version"], &initial["revision"], &initial["is_default"], &initial["updated_at"]), (StatusCode::OK, &json!(1), &json!(0), &json!(true), &Value::Null));

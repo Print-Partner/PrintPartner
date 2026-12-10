@@ -172,7 +172,7 @@ async fn golden_stl_pack_route_is_byte_identical() {
     let root = dir.path();
     initialize_fixture(root);
     let owner = WriterOwner::open(root, StorageLimits::default()).unwrap().0;
-    let config = AcceptedHttpConfig::from_startup(loopback::ORIGIN, "default", Some("1")).unwrap();
+    let config = AcceptedHttpConfig::new(loopback::ORIGIN, "default").unwrap();
     let router = exports_router(config, owner.accepted_reads().unwrap());
     let request = Request::get("/api/v2/plans/1/exports/stl-pack")
         .header("cookie", "pp_session=read-fixture-secret");
@@ -205,7 +205,7 @@ async fn golden_managed_plate_3mf_members_and_placement() {
     let owner = WriterOwner::open(dir.path(), StorageLimits::default())
         .unwrap()
         .0;
-    let config = AcceptedHttpConfig::from_startup(loopback::ORIGIN, "default", Some("1")).unwrap();
+    let config = AcceptedHttpConfig::new(loopback::ORIGIN, "default").unwrap();
     let plates = owner
         .accepted_plates(AuthPolicy {
             registration: RegistrationPolicy::Open,
@@ -339,9 +339,8 @@ fn golden_checklist_html() {
 #[tokio::test]
 async fn golden_checklist_route_normalizes_only_the_generated_time() {
     let fixture = Fixture::new();
-    let (owner, router) = fixture.open_with("1", |config, owner| {
-        exports_router(config, owner.accepted_reads().unwrap())
-    });
+    let (owner, router) =
+        fixture.open_with(|config, owner| exports_router(config, owner.accepted_reads().unwrap()));
     let request = Request::get("/api/v2/plans/1/exports/checklist")
         .header("cookie", "pp_session=required-unit-fixture-secret");
     let response = loopback::respond(&router, request, Vec::new()).await;

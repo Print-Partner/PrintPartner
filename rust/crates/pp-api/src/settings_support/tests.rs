@@ -75,9 +75,9 @@ impl Fixture {
             first_user: FirstUserTenant::NewUser,
         };
         let settings = owner.app_settings_with_policy(policy).unwrap();
-        let mut config = AdminHttpConfig::from_startup(ORIGIN, "default", Some("1")).unwrap();
+        let mut config = AdminHttpConfig::new(ORIGIN, "default").unwrap();
         config.wait = Duration::from_secs(5);
-        let (gate, wait) = Gate::with_wait(config, owner.accepted_reads().unwrap()).unwrap();
+        let (gate, wait) = Gate::with_wait(config, owner.accepted_reads().unwrap());
         Self {
             _directory: directory,
             owner,

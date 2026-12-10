@@ -262,9 +262,7 @@ pub fn diagnostics_router(
     observations: Arc<dyn FarmObservations>,
     http: HttpMetrics,
 ) -> Router {
-    let Some((gate, wait)) = Gate::with_wait(config, client.clone()) else {
-        return Router::new();
-    };
+    let (gate, wait) = Gate::with_wait(config, client.clone());
     let app = App {
         source,
         clear: Arc::new(tokio::sync::Mutex::new(())),

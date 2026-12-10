@@ -60,9 +60,9 @@ fn fixture() -> (Installation, WriterOwner, Arc<Fake>) {
     (data, owner, Arc::default())
 }
 
-fn router(owner: &WriterOwner, fake: Arc<Fake>, flag: Option<&str>) -> axum::Router {
+fn router(owner: &WriterOwner, fake: Arc<Fake>) -> axum::Router {
     printer_probe_router(
-        AdminHttpConfig::from_startup(loopback::ORIGIN, "default", flag).unwrap(),
+        AdminHttpConfig::new(loopback::ORIGIN, "default").unwrap(),
         owner
             .accepted_reads_with_policy(auth_policy::policy())
             .unwrap(),
@@ -77,7 +77,7 @@ const BODY: &str = r#"{"kind":"moonraker","address":"http://fixture.invalid"}"#;
 #[tokio::test]
 async fn invalid_probe_bodies_return_coded_problems_without_calling_the_port() {
     let (_data, owner, fake) = fixture();
-    let app = router(&owner, fake.clone(), Some("1"));
+    let app = router(&owner, fake.clone());
     for (content_type, body, status) in [
         (Some("application/json"), b"{".to_vec(), 400),
         (Some("application/json"), b"{}".to_vec(), 422),
@@ -104,7 +104,7 @@ async fn invalid_probe_bodies_return_coded_problems_without_calling_the_port() {
 #[tokio::test]
 async fn busy_probe_refusals_leave_the_admitted_probe_quota_available() {
     let (_data, owner, fake) = fixture();
-    let app = router(&owner, fake.clone(), Some("1"));
+    let app = router(&owner, fake.clone());
     let active_app = app.clone();
     let active = tokio::spawn(async move {
         loopback::send(
@@ -149,17 +149,10 @@ async fn busy_probe_refusals_leave_the_admitted_probe_quota_available() {
 #[tokio::test]
 async fn authenticated_probe_does_not_write_and_limits_requests_before_network_work() {
     let (data, owner, fake) = fixture();
-    let router = |flag| router(&owner, fake.clone(), flag);
     let body = Some(BODY);
     let cookie = COOKIE;
     let path = PATH;
-    assert_eq!(
-        loopback::send(&router(None), "POST", path, body, cookie)
-            .await
-            .0,
-        404
-    );
-    let app = router(Some("1"));
+    let app = router(&owner, fake.clone());
     let before = [
         data.database_path(),
         data.path().join("print-partner.db-wal"),
@@ -200,7 +193,7 @@ async fn settle() {
 #[tokio::test]
 async fn probe_deadline_uses_eight_seconds_of_paused_time() {
     let (_data, owner, fake) = fixture();
-    let app = router(&owner, fake.clone(), Some("true"));
+    let app = router(&owner, fake.clone());
     let request = tokio::spawn(async move {
         loopback::send(
             &app,

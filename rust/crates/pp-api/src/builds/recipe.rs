@@ -250,11 +250,9 @@ struct App {
     client: ReadClient,
 }
 
-/// Mounts `GET /api/v2/plans/{id}/recipe` when `PP_DESKTOP_REBUILD` was `1` or `true`.
+/// Mounts `GET /api/v2/plans/{id}/recipe`.
 pub fn recipe_router(config: AcceptedHttpConfig, client: ReadClient) -> Router {
-    let Some(gate) = Gate::open(config) else {
-        return Router::new();
-    };
+    let gate = Gate::open(config);
     let routes = Router::new().route(ROUTE_RECIPE, get(read));
     gate.guard(routes).with_state(App { gate, client })
 }
@@ -405,9 +403,9 @@ mod tests {
 
     const OTHER: &str = "pp_session=recipe-foreign";
 
-    fn mount(data: &Installation, policy: AuthPolicy, flag: Option<&str>) -> (WriterOwner, Router) {
+    fn mount(data: &Installation, policy: AuthPolicy) -> (WriterOwner, Router) {
         let (owner, _) = WriterOwner::open(data.path(), Limits::default()).unwrap();
-        let config = AcceptedHttpConfig::from_startup(ORIGIN, "default", flag).unwrap();
+        let config = AcceptedHttpConfig::new(ORIGIN, "default").unwrap();
         let router = recipe_router(config, owner.accepted_reads_with_policy(policy).unwrap());
         (owner, router)
     }
@@ -431,15 +429,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recipe_route_flag_auth_and_tenant_isolation() {
+    async fn recipe_route_auth_and_tenant_isolation() {
         let data = Installation::with_authenticated_fixture().unwrap();
         add_foreign_session(&data, "recipe-foreign");
-        let (owner_off, off) = mount(&data, multi_user_policy(), None);
-        assert_eq!(send(&off, "GET", "/api/v2/plans/1/recipe", None, Some(OWNER)).await.0, 404);
-        drop(off);
-        owner_off.shutdown().unwrap();
-
-        let (owner, app) = mount(&data, multi_user_policy(), Some("1"));
+        let (owner, app) = mount(&data, multi_user_policy());
         for cred in [None, Some("pp_session=bogus")] {
             for path in ["/api/v2/plans/1/recipe", "/api/v2/plans/0/recipe", "/api/v2/plans/abc/recipe"] {
                 assert_eq!(send(&app, "GET", path, None, cred).await.0, 401);
@@ -473,7 +466,7 @@ mod tests {
              VALUES (9010, 'default', 9001, 'frame.stl', 'STLs/frame.stl', 'frame.stl', 'base:Base-Kit', 'base', 'primary', 'black', NULL, 1, 2, 2, 1, 'front', 1, 'required', 'toolhead', 'repo');",
         ).unwrap();
         let policy = AuthPolicy { registration: RegistrationPolicy::FirstAccountOnly, session_tenant: SessionTenantPolicy::SingleAccountDefault, first_user: FirstUserTenant::NewUser };
-        let (owner, app) = mount(&data, policy, Some("1"));
+        let (owner, app) = mount(&data, policy);
         let (st, body) = send(&app, "GET", "/api/v2/plans/9001/recipe", None, Some(OWNER)).await;
         assert_eq!((st, &body["profile_id"], &body["order_number"]), (StatusCode::OK, &json!(9001), &json!("ORD-77")));
         assert_eq!(body["layers"].as_array().map(Vec::len), Some(2));

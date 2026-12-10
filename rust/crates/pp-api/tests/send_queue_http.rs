@@ -112,9 +112,8 @@ struct Queue {
 }
 
 impl Queue {
-    /// The fixture with items `(id, printer, state, error)`, mounted with
-    /// `flag`.
-    fn open(flag: &str, targets: Targets, items: &[(&str, &str, &str, Option<&str>)]) -> Self {
+    /// The fixture with items `(id, printer, state, error)`, mounted.
+    fn open(targets: Targets, items: &[(&str, &str, &str, Option<&str>)]) -> Self {
         let root = tempfile::tempdir().unwrap().keep();
         std::fs::write(root.join("print-partner.db"), DATABASE).unwrap();
         // The Accepted Plan's Source snapshot, so the Plan reads as ready.
@@ -142,7 +141,7 @@ impl Queue {
             .unwrap();
         }
         let targets = Arc::new(targets);
-        let config = AcceptedHttpConfig::from_startup(ORIGIN, "default", Some(flag)).unwrap();
+        let config = AcceptedHttpConfig::new(ORIGIN, "default").unwrap();
         let router = send_queue_router(
             config,
             owner.send_queue(POLICY).unwrap(),
@@ -240,15 +239,8 @@ fn detail(body: &Value) -> &str {
 }
 
 #[tokio::test]
-async fn ticket_t_26_send_queue_routes_mount_only_with_the_flag_and_need_a_session() {
-    let queue = Queue::open("0", Targets::default(), &[("q1", "p-a", "queued", None)]);
-    let (status, _) = queue
-        .send("POST", "/api/v2/printer-send-queue/q1/dispatch", "")
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(queue.item("q1").0, "queued");
-
-    let queue = Queue::open("1", Targets::default(), &[("q1", "p-a", "queued", None)]);
+async fn ticket_t_26_send_queue_routes_need_a_session() {
+    let queue = Queue::open(Targets::default(), &[("q1", "p-a", "queued", None)]);
     let (status, _) = loopback::send(
         &queue.router,
         "POST",
@@ -269,7 +261,6 @@ async fn ticket_t_26_send_now_enqueues_one_upload_and_waits_for_an_idle_printer(
         ..Targets::default()
     };
     let queue = Queue::open(
-        "1",
         targets,
         &[
             ("q1", "p-a", "queued", None),
@@ -350,7 +341,6 @@ async fn ticket_t_26_send_ready_sends_one_item_per_idle_printer() {
         ..Targets::default()
     };
     let queue = Queue::open(
-        "1",
         targets,
         &[
             ("a1", "p-a", "queued", None),
@@ -406,7 +396,6 @@ async fn ticket_t_26_an_unknown_outcome_is_refused_until_the_user_reconciles() {
         ..Targets::default()
     };
     let queue = Queue::open(
-        "1",
         targets,
         &[
             ("lost", "p-a", "error", Some(INTERRUPTED_ERROR)),
@@ -484,7 +473,6 @@ async fn ticket_t_26_an_unknown_outcome_is_refused_until_the_user_reconciles() {
 #[tokio::test]
 async fn ticket_t_26_remove_cancels_a_waiting_item_and_deletes_its_staged_file() {
     let queue = Queue::open(
-        "1",
         Targets::default(),
         &[("q1", "p-a", "queued", None), ("q2", "p-b", "queued", None)],
     );
@@ -518,7 +506,7 @@ async fn ticket_t_26_remove_cancels_a_waiting_item_and_deletes_its_staged_file()
 
 #[tokio::test]
 async fn ticket_t_26_a_send_needs_the_farm_feature() {
-    let queue = Queue::open("1", Targets::default(), &[("q1", "p-a", "queued", None)]);
+    let queue = Queue::open(Targets::default(), &[("q1", "p-a", "queued", None)]);
     queue.store_toggles(r#"{"farm":false}"#);
     let (status, body) = queue
         .send("POST", "/api/v2/printer-send-queue/q1/dispatch", "")
@@ -555,7 +543,7 @@ type Part<'a> = (&'a str, Option<&'a str>, &'a [u8]);
 
 #[tokio::test]
 async fn add_to_queue_stages_the_file_and_queues_an_item_without_sending() {
-    let queue = Queue::open("1", Targets::default(), &[("q1", "p-a", "queued", None)]);
+    let queue = Queue::open(Targets::default(), &[("q1", "p-a", "queued", None)]);
     let before = queue.counts();
     let (status, body) = queue
         .add(&[
@@ -644,7 +632,7 @@ const FILE: Part = ("file", Some("a.gcode"), GCODE);
 
 #[tokio::test]
 async fn add_to_queue_refuses_a_bad_form_or_printer_before_staging() {
-    let queue = Queue::open("1", Targets::default(), &[]);
+    let queue = Queue::open(Targets::default(), &[]);
     let bad = StatusCode::BAD_REQUEST;
     let cases: [(&[Part], StatusCode, &str); 7] = [
         (&[PLAN, FILE], bad, "printer_id is required"),
@@ -688,7 +676,7 @@ async fn add_to_queue_refuses_a_bad_form_or_printer_before_staging() {
 
 #[tokio::test]
 async fn add_to_queue_deletes_the_staged_file_when_storage_refuses_the_item() {
-    let queue = Queue::open("1", Targets::default(), &[]);
+    let queue = Queue::open(Targets::default(), &[]);
     let (status, body) = queue.add(&[PRINTER, ("plan_id", None, b"99"), FILE]).await;
     assert_eq!(
         (status, detail(&body)),
@@ -712,7 +700,7 @@ async fn add_to_queue_deletes_the_staged_file_when_storage_refuses_the_item() {
 
 #[tokio::test]
 async fn add_to_queue_needs_a_valid_session_before_it_reads_the_upload() {
-    let queue = Queue::open("1", Targets::default(), &[]);
+    let queue = Queue::open(Targets::default(), &[]);
     let (content_type, body) = multipart::multipart(&[
         ("printer_id", None, b"p-a"),
         ("profile_id", None, b"1"),
@@ -738,10 +726,7 @@ async fn add_to_queue_needs_a_valid_session_before_it_reads_the_upload() {
 #[tokio::test]
 async fn ticket_t_27_upload_only_routes_are_guarded_and_require_a_boolean() {
     let path = "/api/v2/printer-send-queue/settings/upload-only";
-    let off = Queue::open("false", Targets::default(), &[]);
-    assert_eq!(off.send("GET", path, "").await.0, StatusCode::NOT_FOUND);
     let queue = Queue::open(
-        "1",
         Targets::default(),
         &[("upload-only", "p-a", "queued", None)],
     );
@@ -801,7 +786,6 @@ async fn ticket_t_27_upload_only_routes_are_guarded_and_require_a_boolean() {
 #[tokio::test]
 async fn ticket_t_27_explicit_dispatch_and_drain_override_stale_start_flags() {
     let queue = Queue::open(
-        "true",
         Targets::default(),
         &[("q1", "p-a", "queued", None), ("q2", "p-b", "queued", None)],
     );
@@ -881,7 +865,7 @@ impl Queue {
 
 #[tokio::test]
 async fn gre_1896_preview_and_add_link_the_same_units_from_the_file() {
-    let queue = Queue::open("1", Targets::default(), &[]);
+    let queue = Queue::open(Targets::default(), &[]);
     let before = queue.counts();
     let (preview, binding) = queue.preview().await;
     assert_eq!(
@@ -926,7 +910,7 @@ async fn gre_1896_preview_and_add_link_the_same_units_from_the_file() {
 
 #[tokio::test]
 async fn gre_1896_add_refuses_a_preview_whose_units_changed() {
-    let queue = Queue::open("1", Targets::default(), &[]);
+    let queue = Queue::open(Targets::default(), &[]);
     let (_, binding) = queue.preview().await;
     // bracket.stl unit 1 is printed after the preview.
     rusqlite::Connection::open(queue.root.join("print-partner.db"))
@@ -965,7 +949,7 @@ async fn gre_1896_add_refuses_a_preview_whose_units_changed() {
 
 #[tokio::test]
 async fn gre_1896_a_checkoff_during_add_refuses_it_inside_the_write() {
-    let queue = Queue::open("1", Targets::default(), &[]);
+    let queue = Queue::open(Targets::default(), &[]);
     let (_, binding) = queue.preview().await;
     let database = queue.root.join("print-partner.db");
     // Add reads the units and checks the binding first; this lands after that.
@@ -994,7 +978,7 @@ async fn gre_1896_a_checkoff_during_add_refuses_it_inside_the_write() {
 
 #[tokio::test]
 async fn gre_1896_preview_says_when_the_file_cannot_be_read() {
-    let queue = Queue::open("1", Targets::default(), &[]);
+    let queue = Queue::open(Targets::default(), &[]);
     let preview = "/api/v2/printer-send-queue/checkoff-preview";
     // A binary G-code file whose one G-code block is Heatshrink-compressed.
     let mut heatshrink = b"GCDE\x01\0\0\0\0\0".to_vec();
@@ -1041,7 +1025,7 @@ async fn gre_1896_preview_says_when_the_file_cannot_be_read() {
 
 #[tokio::test]
 async fn gre_1896_add_refuses_checkoff_units_cut_blank_or_broken() {
-    let queue = Queue::open("1", Targets::default(), &[]);
+    let queue = Queue::open(Targets::default(), &[]);
     let unit = r#"{"part_id":1,"unit_index":0,"object_name":"bracket"},"#;
     let cut = format!("[{}", unit.repeat(70 * 1024 / unit.len()));
     // Valid JSON in its first 64 KiB; the field only goes past the limit.

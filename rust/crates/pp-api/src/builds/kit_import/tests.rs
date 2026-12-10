@@ -46,7 +46,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn open(flag: Option<&str>) -> Self {
+    async fn open() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (owner_raw, _) = WriterOwner::open(dir.path(), Limits::default()).unwrap();
         let owner = Arc::new(Mutex::new(owner_raw));
@@ -89,7 +89,7 @@ impl Fixture {
 
         let bound = bind().await;
         let origin = format!("http://{}", bound.local_addr().unwrap());
-        let config = AcceptedHttpConfig::from_startup(&origin, &tenant_a, flag).unwrap();
+        let config = AcceptedHttpConfig::new(&origin, &tenant_a).unwrap();
         let server =
             crate::serving::Serving::start(bound, kit_import_router(config, builds.clone()));
         Self {
@@ -321,27 +321,8 @@ fn valid_bundle(slug: Option<&str>, include_progress: bool) -> Value {
 }
 
 #[tokio::test]
-async fn absent_when_rebuild_flag_is_off() {
-    let fx = Fixture::open(None).await;
-    for path in [ROUTE_KIT_IMPORT, ROUTE_KIT_IMPORT_V1] {
-        let res = fx
-            .upload(
-                path,
-                Some(("Cookie", &fx.cookie_a)),
-                "file",
-                "k.print-partner-kit.zip",
-                kit_zip(&valid_bundle(None, false)),
-                None,
-            )
-            .await;
-        assert_eq!(res.status(), 404, "{path}");
-    }
-    fx.stop().await;
-}
-
-#[tokio::test]
 async fn validation_auth_and_error_mappings() {
-    let fx = Fixture::open(Some("1")).await;
+    let fx = Fixture::open().await;
     for path in [ROUTE_KIT_IMPORT, ROUTE_KIT_IMPORT_V1] {
         let unauth = fx
             .upload(
@@ -433,7 +414,7 @@ async fn validation_auth_and_error_mappings() {
 
 #[tokio::test]
 async fn editable_and_accepted_imports_via_both_aliases_and_tenant_isolation() {
-    let fx = Fixture::open(Some("1")).await;
+    let fx = Fixture::open().await;
     fx.seed_source(
         1,
         &fx.tenant_a,

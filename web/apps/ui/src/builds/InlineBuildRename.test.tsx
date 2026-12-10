@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import axe from "axe-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildsQuery } from "../core/builds";
+import { ConnectionOverride, OFFLINE_REASON, type ConnectionStatus } from "../frame/connection";
 import type { BuildData } from "./BuildWorkspace";
 import { InlineBuildRename } from "./InlineBuildRename";
 
@@ -40,7 +41,8 @@ const taken = (name: string) =>
 
 let client: QueryClient;
 let sent: { method: string; path: string; body: unknown }[];
-let answer: (name: string) => Response;
+let answer: (name: string) => Response | Promise<Response>;
+let connection: ConnectionStatus;
 
 beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -50,6 +52,7 @@ beforeEach(() => {
   client.setQueryData<BuildData>(["core", "build", 7], { build: summary(7, "Dragon"), layers: [] });
   sent = [];
   answer = (name) => json(summary(7, name));
+  connection = "online";
   vi.stubGlobal(
     "fetch",
     vi.fn(async (path: string, init?: RequestInit) => {
@@ -70,32 +73,34 @@ afterEach(() => {
 function Rename() {
   const build = client.getQueryData<BuildData>(["core", "build", 7])!.build;
   return (
-    <main>
-      <h1>Build</h1>
-      <InlineBuildRename build={build}>
-        <span>{build.name}</span>
-      </InlineBuildRename>
-    </main>
+    <ConnectionOverride status={connection}>
+      <main>
+        <h1>Build</h1>
+        <InlineBuildRename build={build}>
+          <span>{build.name}</span>
+        </InlineBuildRename>
+      </main>
+    </ConnectionOverride>
   );
 }
 
-function setup() {
-  const view = render(
+/** Renders the control; `rerender` picks up a changed `connection` or cached Build. */
+function mount() {
+  const tree = () => (
     <QueryClientProvider client={client}>
       <Rename />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(tree());
+  return () => view.rerender(tree());
+}
+
+/** Renders the control and opens the name for editing. */
+function setup() {
+  const rerender = mount();
   fireEvent.click(screen.getByRole("button", { name: "Rename Dragon" }));
   const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Build name" });
-  return {
-    input,
-    rerender: () =>
-      view.rerender(
-        <QueryClientProvider client={client}>
-          <Rename />
-        </QueryClientProvider>,
-      ),
-  };
+  return { input, rerender };
 }
 
 const patches = () => sent.filter((request) => request.method === "PATCH");
@@ -205,5 +210,119 @@ describe("InlineBuildRename", () => {
     expect(client.getQueryData<BuildData>(["core", "build", 7])?.build.name).toBe("Dragon");
     fireEvent.change(input, { target: { value: "Elsewhere 2" } });
     expect(input.getAttribute("aria-invalid")).toBe("false");
+  });
+
+  it("does not resend a refused name or pull focus back when the field loses focus", async () => {
+    answer = () => taken("Elsewhere");
+    const { input } = setup();
+    const after = document.createElement("button");
+    after.textContent = "Elsewhere on the page";
+    document.querySelector("main")!.append(after);
+    fireEvent.change(input, { target: { value: "Elsewhere" } });
+    // Leaving the field saves; the core refuses the name.
+    after.focus();
+    fireEvent.blur(input);
+    await waitFor(() => expect(input.getAttribute("aria-invalid")).toBe("true"));
+    expect(patches()).toHaveLength(1);
+    expect(document.activeElement).toBe(after);
+    // Coming back and leaving again sends nothing more.
+    input.focus();
+    after.focus();
+    fireEvent.blur(input);
+    await act(async () => {});
+    expect(patches()).toHaveLength(1);
+    expect(document.activeElement).toBe(after);
+  });
+
+  it("offline, keeps Rename focusable but disabled with the reason, and sends nothing", async () => {
+    connection = "offline";
+    mount();
+    const rename = screen.getByRole("button", { name: "Rename Dragon" });
+    expect(rename.getAttribute("aria-disabled")).toBe("true");
+    expect(document.getElementById(rename.getAttribute("aria-describedby")!)!.textContent).toBe(
+      OFFLINE_REASON,
+    );
+    rename.focus();
+    expect(document.activeElement).toBe(rename);
+    fireEvent.click(rename);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    await noAxeViolations();
+  });
+
+  it("sends nothing when the core goes offline mid-edit", async () => {
+    const { input, rerender } = setup();
+    fireEvent.change(input, { target: { value: "Wyvern" } });
+    connection = "offline";
+    rerender();
+    expect(document.getElementById(input.getAttribute("aria-describedby")!)!.textContent).toBe(
+      OFFLINE_REASON,
+    );
+    fireEvent.submit(input.closest("form")!);
+    fireEvent.blur(input);
+    await act(async () => {});
+    expect(sent).toEqual([]);
+    expect(screen.getByRole("textbox", { name: "Build name" })).toBe(input);
+    await noAxeViolations();
+  });
+
+  it("shows Undo in flight, refuses a second press, and returns focus to Rename", async () => {
+    const { input, rerender } = setup();
+    fireEvent.change(input, { target: { value: "Wyvern" } });
+    fireEvent.submit(input.closest("form")!);
+    await screen.findByText(/^Renamed/);
+    let release!: (response: Response) => void;
+    answer = () => new Promise((resolve) => (release = resolve));
+    const undo = screen.getByRole("button", { name: "Undo rename" });
+    undo.focus();
+    fireEvent.click(undo);
+    await screen.findByText(/Putting the old name back/);
+    expect(undo.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByRole("status").getAttribute("aria-busy")).toBe("true");
+    fireEvent.click(undo);
+    expect(patches()).toHaveLength(2);
+    await noAxeViolations();
+    await act(async () => release(json(summary(7, "Dragon"))));
+    await screen.findByText("Name restored to Dragon.");
+    rerender();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rename Dragon" }));
+  });
+
+  it("keeps Undo beside a failed undo so it can be tried again", async () => {
+    const { input } = setup();
+    fireEvent.change(input, { target: { value: "Wyvern" } });
+    fireEvent.submit(input.closest("form")!);
+    await screen.findByText(/^Renamed/);
+    answer = () => json({}, 503);
+    fireEvent.click(screen.getByRole("button", { name: "Undo rename" }));
+    await screen.findByText(/^Undo failed\./);
+    const retry = screen.getByRole("button", { name: "Undo rename" });
+    expect(retry.getAttribute("aria-disabled")).toBeNull();
+    await noAxeViolations();
+    answer = (name) => json(summary(7, name));
+    fireEvent.click(retry);
+    await screen.findByText("Name restored to Dragon.");
+    expect(patches().map((request) => request.body)).toEqual([
+      { name: "Wyvern" },
+      { name: "Dragon" },
+      { name: "Dragon" },
+    ]);
+  });
+
+  it("offline, keeps Undo focusable but disabled with the reason", async () => {
+    const { input, rerender } = setup();
+    fireEvent.change(input, { target: { value: "Wyvern" } });
+    fireEvent.submit(input.closest("form")!);
+    await screen.findByText(/^Renamed/);
+    connection = "offline";
+    rerender();
+    const undo = screen.getByRole("button", { name: "Undo rename" });
+    expect(undo.getAttribute("aria-disabled")).toBe("true");
+    expect(document.getElementById(undo.getAttribute("aria-describedby")!)!.textContent).toBe(
+      OFFLINE_REASON,
+    );
+    fireEvent.click(undo);
+    await act(async () => {});
+    expect(patches()).toHaveLength(1);
+    await noAxeViolations();
   });
 });

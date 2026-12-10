@@ -1,4 +1,12 @@
-import { useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 import { OFFLINE_REASON, useConnection } from "./connection";
 
 /** How long a pointer must stay pressed to confirm. */
@@ -7,9 +15,11 @@ const HOLD_MS = 800;
 /**
  * Confirms a consequential action, such as starting a print. A pointer (touch, pen or
  * mouse) must press and hold it for HOLD_MS, so a stray tap on a phone starts nothing;
- * releasing early cancels. The keyboard equivalent is Enter or Space, and assistive
- * technology activates it the same way: those clicks carry no pointer, so they confirm
- * at once. Offline it stays focusable, aria-disabled, with the reason, like MutationButton.
+ * releasing early, leaving the button, losing focus or going offline cancels. Only the
+ * pointer that started a hold can end it; a second finger is ignored. The keyboard
+ * equivalent is Enter or Space, and assistive technology activates it the same way: those
+ * clicks carry no pointer, so they confirm at once. Offline it stays focusable,
+ * aria-disabled, with the reason, like MutationButton.
  */
 export function HoldConfirmButton({
   children,
@@ -22,16 +32,33 @@ export function HoldConfirmButton({
   const hintId = useId();
   const reasonId = useId();
   const timer = useRef<number | null>(null);
-  // A click that ends a pointer press must not confirm again (or confirm an early release).
+  /** The pointer holding the button, while a hold runs. */
+  const holder = useRef<number | null>(null);
+  // The click that ends a pointer press must not confirm again (or confirm an early release).
   const pressed = useRef(false);
   const [holding, setHolding] = useState(false);
 
-  const cancel = () => {
+  const stop = () => {
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
+    holder.current = null;
     setHolding(false);
   };
-  // Unmounting mid-hold confirms nothing.
+  /** Ends a hold that no click will follow, so the next Enter or Space still confirms. */
+  const abandon = () => {
+    stop();
+    pressed.current = false;
+  };
+
+  // Going offline mid-hold cancels it, and unmounting mid-hold confirms nothing.
+  useEffect(() => {
+    if (!offline) return;
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = null;
+    holder.current = null;
+    pressed.current = false;
+    setHolding(false);
+  }, [offline]);
   useEffect(() => {
     const pending = timer;
     return () => {
@@ -39,16 +66,26 @@ export function HoldConfirmButton({
     };
   }, []);
 
-  const start = () => {
-    if (offline) return;
+  const onPointerDown = (event: PointerEvent<HTMLButtonElement>) => {
+    if (offline || event.button !== 0 || timer.current !== null) return;
+    holder.current = event.pointerId;
+    // jsdom and some webviews have no pointer capture; the hold works without it.
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // A pointer that is no longer active cannot be captured.
+    }
     pressed.current = true;
     setHolding(true);
     timer.current = window.setTimeout(() => {
       timer.current = null;
+      holder.current = null;
       setHolding(false);
       onConfirm();
     }, HOLD_MS);
   };
+  const ownPointer = (event: PointerEvent) =>
+    holder.current === null || event.pointerId === holder.current;
   const onClick = (event: MouseEvent) => {
     if (pressed.current) {
       pressed.current = false;
@@ -67,12 +104,12 @@ export function HoldConfirmButton({
         style={{ ["--hold-ms" as string]: `${HOLD_MS}ms` }}
         aria-disabled={offline || undefined}
         aria-describedby={offline ? reasonId : hintId}
-        onPointerDown={(event) => {
-          if (event.button === 0) start();
-        }}
-        onPointerUp={cancel}
-        onPointerLeave={cancel}
-        onPointerCancel={cancel}
+        onPointerDown={onPointerDown}
+        // A release ends the hold; the click that follows it is swallowed.
+        onPointerUp={(event) => ownPointer(event) && stop()}
+        onPointerLeave={(event) => ownPointer(event) && abandon()}
+        onPointerCancel={(event) => ownPointer(event) && abandon()}
+        onBlur={abandon}
         onContextMenu={(event) => event.preventDefault()}
         onClick={onClick}
       >

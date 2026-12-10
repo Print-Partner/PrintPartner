@@ -4,7 +4,7 @@ import type {
   VerifyBatchReceipt,
 } from "@print-partner/rust-client";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { CoreError, RedirectedWrite } from "../core/client";
 import { useModule } from "../core/modules";
@@ -27,6 +27,8 @@ import {
   type Unit,
 } from "./beds";
 import { ClearBeds } from "./ClearBeds";
+import { TonightTaskList } from "./TonightTaskList";
+import { tonightItems } from "./tonightSort";
 
 type CheckoffResult = CheckoffResultList["results"][number];
 type FarmPrinter = FarmPrinterList["printers"][number];
@@ -543,9 +545,38 @@ function RankedTasks({
 }
 
 /**
- * Today: the hero task and the ranked list. Beds waiting for a person come first, and
- * each confirms with one verify-batch request and an Undo. With printer links down the
- * same confirm is the manual checkoff, and prints a down printer was watching stay listed.
+ * Tonight's printers by severity. Hidden while the Farm module is off and when the farm has
+ * no printers, so a fresh install shows only its setup prompt.
+ */
+function Tonight({
+  printers,
+  results,
+}: {
+  printers: UseQueryResult<FarmPrinterList>;
+  results: readonly CheckoffResult[];
+}) {
+  const list = printers.data?.printers;
+  const items = useMemo(() => tonightItems(list ?? [], results), [list, results]);
+  if (list?.length === 0) return null;
+  return (
+    <section aria-labelledby="pp-tonight-title">
+      <h2 id="pp-tonight-title">Tonight</h2>
+      {list ? (
+        <TonightTaskList items={items} />
+      ) : printers.isError ? (
+        <p className="pp-muted">Printer states could not be read.</p>
+      ) : (
+        <p className="pp-muted">Loading printer states.</p>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Today: the hero task, Tonight's printers by severity, and the ranked list. Beds waiting
+ * for a person come first, and each confirms with one verify-batch request and an Undo.
+ * With printer links down the same confirm is the manual checkoff, and prints a down
+ * printer was watching stay listed.
  */
 export function TodayScreen({ firstRunPrompt = null }: { firstRunPrompt?: ReactNode } = {}) {
   const connection = useConnection();
@@ -610,6 +641,7 @@ export function TodayScreen({ firstRunPrompt = null }: { firstRunPrompt?: ReactN
               top && <TopTask task={top} />
             )}
             <UnseenPrints results={unseen} printerName={printerName} linkNote={linkNote} />
+            {farm?.state === "on" && <Tonight printers={printers} results={data.results} />}
             <h2>Ranked tasks</h2>
             <RankedTasks query={tasks} skipTop={beds.length === 0} />
           </>

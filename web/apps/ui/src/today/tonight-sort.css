@@ -1,0 +1,99 @@
+/* Tonight's printers on Today. Colours, type and motion come from theme/tokens.css only. */
+
+.pp-tonight {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 24px;
+  padding: 0;
+  list-style: none;
+}
+
+.pp-tonight-row {
+  min-height: var(--row-height);
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--line-strong);
+  border-radius: var(--status-pill-radius);
+  background: var(--surface-raised);
+  color: var(--text);
+  transition:
+    transform var(--motion-duration-slow) var(--motion-ease-out),
+    opacity var(--motion-duration-base) var(--motion-ease-out);
+}
+
+.pp-tonight-row[data-severity="failed"] {
+  border-left-color: var(--status-danger);
+}
+
+.pp-tonight-row[data-severity="paused"],
+.pp-tonight-row[data-severity="bed_to_clear"],
+.pp-tonight-row[data-severity="spool_light"] {
+  border-left-color: var(--status-attention);
+}
+
+.pp-tonight-row[data-severity="printing"] {
+  border-left-color: var(--status-active);
+}
+
+/* A tile that resolved keeps its slot, dimmed, until the list re-sorts. */
+.pp-tonight-row[data-phase="resolving"] {
+  opacity: 0.6;
+}
+
+.pp-tonight-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.pp-tonight-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--status-pill-height);
+  padding: 0 var(--status-pill-padding-x);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--status-pill-radius);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-medium);
+}
+
+.pp-tonight-mark {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--status-neutral);
+}
+
+.pp-tonight-status[data-severity="failed"] .pp-tonight-mark {
+  background: var(--status-danger);
+}
+
+.pp-tonight-status[data-severity="paused"] .pp-tonight-mark,
+.pp-tonight-status[data-severity="bed_to_clear"] .pp-tonight-mark,
+.pp-tonight-status[data-severity="spool_light"] .pp-tonight-mark {
+  background: var(--status-attention);
+}
+
+.pp-tonight-status[data-severity="printing"] .pp-tonight-mark {
+  background: var(--status-active);
+}
+
+.pp-tonight-name {
+  flex: 1 1 auto;
+  font-weight: var(--font-weight-semibold);
+}
+
+.pp-tonight-reason {
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  line-height: var(--line-height-normal);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-tonight-row {
+    transition-duration: 0ms;
+  }
+}

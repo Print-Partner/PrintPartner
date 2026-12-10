@@ -10,7 +10,7 @@ macOS ships first. Windows and Linux ship before 1.0. CI will build and test the
 
 - Closing the window hides it to the tray. The core keeps running.
 - The tray has Show Print Partner, Open in browser, the service status, View logs, Reveal log folder, Restart service, Open data folder, **Share on network** with the line that shows the shared address, Connect to another install… and Quit. On macOS, Open at login sits just before Quit. A [Connected app](#connected-app) has its own, shorter tray.
-- In the Rust-only runtime (a `desktop_rebuild` build with `PP_DESKTOP_REBUILD` set to `1` or `true`), the tray also has **Back up now** after Open data folder. It makes a full backup with the native archive writer and saves it in your Downloads folder as `print-partner-backup.tar.gz`, or `print-partner-backup (1).tar.gz` and so on when that name is taken. It never replaces a file. While it runs, the item reads *Backing up…* and is disabled. A dialog then shows the saved path, or "Backup failed" with a fixed reason. Without a Downloads folder it reports a failure. Quit chosen during a backup does not quit: it asks you to choose Quit again after the backup finishes. The Node compatibility runtime is retired; **Back up now** is shown when `CoreHandle::offline_backup()` returns `Some` in the Rust-only runtime. See [Tray backup](storage.md#tray-backup).
+- The tray also has **Back up now** after Open data folder. It makes a full backup with the native archive writer and saves it in your Downloads folder as `print-partner-backup.tar.gz`, or `print-partner-backup (1).tar.gz` and so on when that name is taken. It never replaces a file. While it runs, the item reads *Backing up…* and is disabled. A dialog then shows the saved path, or "Backup failed" with a fixed reason. Without a Downloads folder it reports a failure. Quit chosen during a backup does not quit: it asks you to choose Quit again after the backup finishes. The Node compatibility runtime is retired; **Back up now** is shown when `CoreHandle::offline_backup()` returns `Some` in the Rust-only runtime. See [Tray backup](storage.md#tray-backup).
 - Quit waits for the core to shut down before the process exits.
 - The default data directory is `~/.print-partner`. See [Storage](storage.md) and [Own install](#own-install).
 - The web view gets no native commands. Navigation stays on the core's loopback origin, and popups are denied.
@@ -21,7 +21,7 @@ macOS ships first. Windows and Linux ship before 1.0. CI will build and test the
 
 An own install is the desktop app with its own data directory on that computer. It is not a [Connected app](#connected-app): it has no `connected-app.json`, so it remembers no other install's address, and it does not need a Docker install to be running. GRE-1678 covers macOS and Linux; GRE-1680 covers Windows.
 
-- **Runtime.** The app starts the Rust core in the same process (`CoreRuntime::start_for_launcher`). It needs a `desktop_rebuild` build and `PP_DESKTOP_REBUILD=1` in the environment; without either it shows "Print Partner could not start". No Node process runs, and the bundle ships no Node.
+- **Runtime.** The app starts the Rust core in the same process (`CoreRuntime::start_for_launcher`). `pp-desktop` builds with `desktop_rebuild` by default and reads no runtime switch (GRE-2204), so a double-clicked app starts. A `--no-default-features` build shows "Print Partner could not start". No Node process runs, and the bundle ships no Node.
 - **Screens.** `rust/scripts/stage-desktop.py` ships the replacement UI from `web/apps/ui/dist` (`npm --prefix web run build --workspace @print-partner/ui`), and the core serves it. The stage refuses to build without it, and a release without it refuses to start.
 - **Data.** `~/.print-partner` (`%USERPROFILE%\.print-partner` on Windows) holds the database, files, logs and the `.pp-rust-owned.json` marker. A new or empty directory starts a new library. The app refuses a Node-era directory that has no marker ([Storage](storage.md#ownership-marker-decision)).
 - **First run.** A new library shows "Set up Print Partner". Enter an email and a password, choose Create account, and Today opens. After Quit and a second launch the same library opens at Today, or at sign-in if the session ended.
@@ -35,11 +35,11 @@ mkdir -p "$HOME/pp-own-install"
 PP_DEV_DATA="$HOME/pp-own-install" bash rust/scripts/desktop-dev.sh
 ```
 
-That is a debug build with its data in `PP_DEV_DATA`. Quit from the tray and run the command again to reopen the same library. For the packaged app, build the stage with the replacement UI, package with `--features desktop_rebuild` ([Linux package](#linux-package); `rust/scripts/desktop-bundle.sh` on macOS), and launch it with the switch set. The packaged app uses `~/.print-partner`:
+That is a debug build with its data in `PP_DEV_DATA`. Quit from the tray and run the command again to reopen the same library. For the packaged app, build the stage with the replacement UI, package it ([Linux package](#linux-package); `rust/scripts/desktop-bundle.sh` on macOS), and launch it. The packaged app uses `~/.print-partner`:
 
 ```sh
-PP_DESKTOP_REBUILD=1 "rust/target/release/bundle/macos/Print Partner.app/Contents/MacOS/pp-desktop"   # macOS
-PP_DESKTOP_REBUILD=1 pp-desktop                                                                       # Linux, .deb installed
+"rust/target/release/bundle/macos/Print Partner.app/Contents/MacOS/pp-desktop"   # macOS
+pp-desktop                                                                       # Linux, .deb installed
 ```
 
 On Windows, run the same steps as `desktop-dev.sh` from PowerShell at the checkout root, with Node 24.21.0 and Python 3 on `PATH`:
@@ -51,8 +51,7 @@ npm --prefix web run build --workspace '@print-partner/ui'
 $stage = Join-Path $env:TEMP 'pp-stage\runtime'
 python rust/scripts/stage-desktop.py --web web --output $stage --commit (git rev-parse HEAD)
 $env:PP_DESKTOP_RELEASE_MANIFEST = Join-Path $stage 'bundle-manifest.json'
-cargo build --manifest-path rust/Cargo.toml --locked -p pp-desktop --features desktop_rebuild
-$env:PP_DESKTOP_REBUILD = '1'
+cargo build --manifest-path rust/Cargo.toml --locked -p pp-desktop
 rust\target\debug\pp-desktop.exe --dev-stage $stage --data (Join-Path $HOME 'pp-own-install')
 ```
 
@@ -60,13 +59,13 @@ The stage holds only static files and `release.json`, with no Node runtime or `n
 
 CI builds the Windows binary (`desktop (windows)`). `rust (windows tests)` runs the own install's launcher start and the Share on network tests on Windows (GRE-1680 rows). It then stages the desktop, builds `pp-desktop` against that stage, and runs `rust/scripts/own-install-launch.py`. That script launches the own install twice on a new data directory with `--test-exit-seconds`. Each launch must hide the window to the tray, show it again, and exit 0 with a clean shutdown proof. The second launch must find the first launch's ownership marker, and no `share-on-network.json` may be written. Creating the owner account and reaching Today need a person, since there is no Windows packaged smoke yet, so that step is still a manual check on a real Windows computer.
 
-A double-click launch has no `PP_DESKTOP_REBUILD` and does not start. Turning the switch on for the desktop app is a separate decision ([Desktop rebuild flag](desktop-rebuild.md)); signing and installers are out of scope for GRE-1678 and GRE-1680. If an unsigned Windows build will not launch, that is a signing decision (GRE-1108), not a workaround to choose here.
+A double-click launch starts the Rust runtime: GRE-2204 retired the `PP_DESKTOP_REBUILD` switch. Signing and installers are out of scope for GRE-1678 and GRE-1680. If an unsigned Windows build will not launch, that is a signing decision (GRE-1108), not a workaround to choose here.
 
 The packaged smoke's `own-install` scenario checks this on Linux and macOS: no data directory, the owner account, Today, quit, reopen, Today again with the same marker and owner account, and no `connected-app.json` after either launch ([Packaged-app smoke](development/packaged-smoke.md#scenarios)).
 
 ## Linux WebKitGTK
 
-On Linux, WebKitGTK's DMABUF renderer fails or blanks on several GPU driver and compositor combinations. In a `desktop_rebuild` build with `PP_DESKTOP_REBUILD` set to `1` or `true`, `pp-desktop` sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` during single-threaded startup before Tokio or GTK/WebKitGTK starts, only when the user has not already set `WEBKIT_DISABLE_DMABUF_RENDERER` (GRE-1112). Any user-supplied value, including `0` or an empty string, is kept untouched and never logged. When the shell applies the default, it writes a redacted `webkitgtk_env_applied` event to `core.log`. Builds without `desktop_rebuild` and runs without `PP_DESKTOP_REBUILD=1` or `true` do not touch the variable.
+On Linux, WebKitGTK's DMABUF renderer fails or blanks on several GPU driver and compositor combinations. In a `desktop_rebuild` build, `pp-desktop` sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` during single-threaded startup before Tokio or GTK/WebKitGTK starts, only when the user has not already set `WEBKIT_DISABLE_DMABUF_RENDERER` (GRE-1112). Any user-supplied value, including `0` or an empty string, is kept untouched and never logged. When the shell applies the default, it writes a redacted `webkitgtk_env_applied` event to `core.log`. Builds without `desktop_rebuild` and runs without `PP_DESKTOP_REBUILD=1` or `true` do not touch the variable.
 
 The replacement UI renders managed Plate previews as inline SVG with a text equivalent rather than WebGL, and keeps Three.js out of its initial import graph; see [Managed Plates and local slicer handoff](product/ui-ux-target/production.md#managed-plates-and-local-slicer-handoff-gre-1990).
 

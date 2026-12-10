@@ -73,6 +73,6 @@ jobs:
           python3 rust/scripts/build-desktop-manifest.py --compile-only --output "$manifest"
           echo "PP_DESKTOP_RELEASE_MANIFEST=$manifest" >> "$GITHUB_ENV"
       - name: Build the Rust desktop binary
-        run: cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop --features desktop_rebuild
+        run: cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop
       - name: Run the Rust desktop tests
-        run: cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-desktop --features desktop_rebuild --profile desktop-linux --no-tests=fail
+        run: cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-desktop --profile desktop-linux --no-tests=fail

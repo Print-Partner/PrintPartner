@@ -17,7 +17,7 @@ When two pages disagree, the authority below wins. Goals and decisions in flight
 | Target runtime, crates, allowed edges, operation owners, cutover | [Architecture](architecture.md) |
 | Accepted decisions and what replaced them | [ADR index](adr/README.md) |
 | One crate's or package's interface, effects, flags and tests | Its README, linked from [Architecture](architecture.md#crates-and-allowed-edges) |
-| `desktop_rebuild` feature and `PP_DESKTOP_REBUILD` switch | [Desktop rebuild flag and slice plan](desktop-rebuild.md) |
+| `desktop_rebuild` feature and the retired `PP_DESKTOP_REBUILD` switch | [Desktop rebuild flag and slice plan](desktop-rebuild.md) |
 | Data directory, single-writer lock, migrations | [Storage](storage.md) |
 | Visual tokens and components | [UI and UX target](product/ui-ux-target.md) and [Replacement UI tokens](product/ui-tokens.md) for the replacement UI |
 | Manifest format | [Manifest format](../manifests/README.md) |

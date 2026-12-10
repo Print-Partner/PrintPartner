@@ -64,6 +64,6 @@ export TMPDIR="$HOME/.cache/pp-tmp"
 
 ## Guardrails
 
-- GRE-1646 enables `desktop_rebuild` by default on the crates the Rust-only image builds. `pp-desktop` and `pp-drivers` stay off unless named. Do not enable `PP_DESKTOP_REBUILD` by default. The Rust-only image is the one place that sets it.
+- `desktop_rebuild` is on by default on the image crates (GRE-1646) and `pp-desktop` (GRE-2204). `pp-drivers` stays off unless named. Do not read `PP_DESKTOP_REBUILD`: GRE-2204 retired it, and `pp_core::DesktopRebuild::from_build` takes the setting from the build.
 - Do not add mutation fallback to Node or write SQL outside `pp-storage`.
 - Do not send real prints during tests.

@@ -1,5 +1,6 @@
 //! The launcher start that `pp-server` and `pp-desktop` share, with each
-//! runtime value in a child process so the environment stays isolated.
+//! retired `PP_DESKTOP_REBUILD` value in a child process so the environment
+//! stays isolated. GRE-2204: the value no longer changes the start.
 use super::{desktop_cookie, launch, process_tree::descendants, request, temporary};
 use axum::http::StatusCode;
 use pp_core::{CoreRuntime, RuntimeStatus, RustStatus, StatusReceiver};
@@ -8,9 +9,9 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn slice0_mount_launcher_gates() {
-    for value in [None, Some("0"), Some("TRUE"), Some("1"), Some("true")] {
+    for value in [None, Some("0"), Some("1")] {
         let data = temporary("slice0-launcher");
-        let rust = cfg!(feature = "desktop_rebuild") && matches!(value, Some("1" | "true"));
+        let rust = cfg!(feature = "desktop_rebuild");
         let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
         child
             .args([
@@ -53,7 +54,7 @@ async fn slice0_mount_launcher_in_child() {
     let input = launch(data.clone());
     if !rust {
         let error = match CoreRuntime::start_for_launcher(input).await {
-            Ok(_) => panic!("retired Node startup succeeded with PP_DESKTOP_REBUILD off"),
+            Ok(_) => panic!("retired Node startup succeeded without desktop_rebuild"),
             Err(error) => error,
         };
         assert!(

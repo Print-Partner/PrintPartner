@@ -327,8 +327,7 @@ impl fmt::Display for StartRefusal {
 impl std::error::Error for StartRefusal {}
 
 /// Refuses a folder that holds the import's stage or its report, before
-/// startup touches the folder. Only Rust-only startup (`desktop_rebuild` and
-/// `PP_DESKTOP_REBUILD=1`) calls this; a Node-backed start does not. Every
+/// startup touches the folder. Rust-only startup calls this. Every
 /// other folder goes on to the writer's marker decision. An import that
 /// failed while moving its copy into place is a
 /// [`DataFolder::UnmarkedDatabase`] and goes on too: release builds refuse it

@@ -29,7 +29,7 @@ def wait_for(check, label, seconds=45):
     raise AssertionError(f"Timed out waiting for {label}")
 
 
-def verify(binary, stage, output, enabled):
+def verify(binary, stage, output):
     with tempfile.TemporaryDirectory(prefix="pp-native-sponsor-") as temporary:
         root = Path(temporary)
         record = root / "opened.jsonl"
@@ -50,14 +50,13 @@ def verify(binary, stage, output, enabled):
             os.environ,
             PATH=f"{shim}:{os.environ['PATH']}",
             PP_SPONSOR_RECORD=str(record),
-            PP_DESKTOP_REBUILD="1" if enabled else "0",
             PP_DESKTOP_RELEASE_MANIFEST=str(stage / "bundle-manifest.json"),
             TAURI_WEBVIEW_AUTOMATION="true",
             XDG_DATA_HOME=str(root / "xdg-data"),
             XDG_CACHE_HOME=str(root / "xdg-cache"),
         )
         session = None
-        phase = "enabled" if enabled else "disabled"
+        phase = "enabled"
         with (output / f"{phase}-driver.log").open("w") as log:
             driver = subprocess.Popen(
                 ["WebKitWebDriver", f"--port={port}", "--host=127.0.0.1"],
@@ -100,7 +99,7 @@ def verify(binary, stage, output, enabled):
                 }}})
                 session = result["sessionId"]
                 wait_for(lambda: execute("return location.pathname === '/builds' && !!document.querySelector('#root');"), "desktop launch")
-                assert execute("return typeof window.__PRINT_PARTNER_NATIVE_SPONSOR__ === 'function';") is enabled
+                assert execute("return typeof window.__PRINT_PARTNER_NATIVE_SPONSOR__ === 'function';") is True
                 original = execute("return location.href;")
                 execute("window.open(arguments[0], '_blank', 'noopener,noreferrer'); return true;", SPONSOR)
                 time.sleep(0.5)
@@ -109,8 +108,6 @@ def verify(binary, stage, output, enabled):
                 assert execute("return location.href;") == original
                 denied = []
                 names = ["plugin:app|exit", "plugin:window|close", "plugin:webview|create_webview_window", "plugin:fs|read_file", "plugin:shell|execute", "plugin:opener|open_url", "open_url"]
-                if not enabled:
-                    names.append("open_sponsor")
                 for name in names:
                     outcome = execute("""
 const done = arguments[arguments.length - 1];
@@ -119,21 +116,18 @@ window.__TAURI_INTERNALS__.invoke(arguments[0], {}).then(
 """, name, asynchronous=True)
                     assert outcome.get("allowed") is False, (name, outcome)
                     denied.append(name)
-                if enabled:
-                    element = execute("""
+                element = execute("""
 return [...document.querySelectorAll('button')].find(button =>
   button.textContent.trim() === 'Sponsor' && button.getClientRects().length);
 """)
-                    assert element, "Visible production Sponsor button missing"
-                    command(f"/session/{session}/element/{element['element-6066-11e4-a52e-4f735466cecf']}/click", {})
-                    wait_for(lambda: len(opened()) == 1, "native Sponsor opener")
-                    assert opened() == [[SPONSOR]], opened()
-                    time.sleep(0.5)
-                    assert opened() == [[SPONSOR]], "One click must dispatch exactly once"
-                else:
-                    assert opened() == []
+                assert element, "Visible production Sponsor button missing"
+                command(f"/session/{session}/element/{element['element-6066-11e4-a52e-4f735466cecf']}/click", {})
+                wait_for(lambda: len(opened()) == 1, "native Sponsor opener")
+                assert opened() == [[SPONSOR]], opened()
+                time.sleep(0.5)
+                assert opened() == [[SPONSOR]], "One click must dispatch exactly once"
                 (output / f"{phase}.png").write_bytes(base64.b64decode(command(f"/session/{session}/screenshot")))
-                return {"enabled": enabled, "popup_dispatched": False, "denied_commands": denied, "opener_arguments": opened()}
+                return {"enabled": True, "popup_dispatched": False, "denied_commands": denied, "opener_arguments": opened()}
             finally:
                 if session:
                     try:
@@ -158,9 +152,10 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    results = [verify(args.binary.resolve(strict=True), args.stage.resolve(strict=True), args.output, enabled) for enabled in [False, True]]
+    # GRE-2204: the app always runs the Rust runtime, so there is no disabled launch.
+    results = [verify(args.binary.resolve(strict=True), args.stage.resolve(strict=True), args.output)]
     (args.output / "sponsor.json").write_text(json.dumps(results, indent=2) + "\n")
-    print("PASS: disabled native action, denied popups and privileged IPC, fixed Sponsor click")
+    print("PASS: denied popups and privileged IPC, fixed Sponsor click")
 
 
 if __name__ == "__main__":

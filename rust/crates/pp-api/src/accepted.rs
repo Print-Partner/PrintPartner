@@ -57,7 +57,7 @@ pub struct AcceptedHttpConfig {
 }
 
 impl AcceptedHttpConfig {
-    /// `flag` is the process `PP_DESKTOP_REBUILD` value captured at startup.
+    /// `flag` is the mount setting: only exactly `1` or `true` mount the routes.
     pub fn from_startup(origin: &str, api_key_tenant: &str, flag: Option<&str>) -> Result<Self> {
         let listener = LoopbackOrigin::parse(origin)?;
         require_api_key_tenant(api_key_tenant)?;

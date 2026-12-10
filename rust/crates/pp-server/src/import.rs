@@ -11,7 +11,7 @@ The report is printed and saved as import-report.json in the destination.
 
 With --dry-run nothing is written: the report says what an import would
 convert and, when --data is given, whether the import would accept that
-folder. Needs PP_DESKTOP_REBUILD=1. Exits 0 with the report, or 1 with the
+folder. Exits 0 with the report, or 1 with the
 reason the import is refused or failed. An import ends with a line that says
 what the destination now holds.";
 
@@ -50,8 +50,8 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         return Ok(());
     }
     ensure!(
-        DesktopRebuild::from_env().enabled(),
-        "pp-server import needs PP_DESKTOP_REBUILD=1"
+        DesktopRebuild::from_build().enabled(),
+        "pp-server import needs a desktop_rebuild build"
     );
     match command {
         Command::DryRun(from, data) => match node_import::dry_run(&from, data.as_deref()) {

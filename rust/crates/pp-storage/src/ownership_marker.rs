@@ -220,8 +220,6 @@ pub enum OwnershipRefusal {
     NotEmptyUnmarked { first_entry: String },
     /// A present marker that is not valid.
     Marker(MarkerRefusal),
-    /// A `desktop_rebuild` build with `PP_DESKTOP_REBUILD` off.
-    SwitchOff,
     /// The Node-backed runtime found a marker entry.
     RustOwned,
 }
@@ -234,9 +232,6 @@ impl fmt::Display for OwnershipRefusal {
                 "Data directory has data but no {MARKER_FILE} (found {first_entry:?}); Rust does not take over an existing installation"
             ),
             Self::Marker(refusal) => write!(f, "Data directory {MARKER_FILE} refused: {refusal}"),
-            Self::SwitchOff => f.write_str(
-                "Rust storage writer refused: PP_DESKTOP_REBUILD is not on, so Rust makes no schema change",
-            ),
             Self::RustOwned => write!(
                 f,
                 "Data directory is owned by the Rust runtime ({MARKER_FILE}); the Node-backed runtime does not open it"
@@ -418,10 +413,8 @@ compile_error!("test-unmarked-writer must never be built in a release profile");
 /// enforce it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriterGate {
-    /// `PP_DESKTOP_REBUILD` is on: apply the marker decision.
+    /// Apply the marker decision.
     SwitchOn,
-    /// `PP_DESKTOP_REBUILD` is off: refuse before any write.
-    SwitchOff,
     /// Test-only: skip the marker decision, as before markers existed. Absent
     /// from release builds; see the `test-unmarked-writer` feature.
     #[cfg(any(test, feature = "test-unmarked-writer"))]
@@ -429,23 +422,17 @@ pub enum WriterGate {
 }
 
 impl WriterGate {
-    /// The gate [`crate::WriterOwner::open`] uses. In a build with the test
-    /// opt-in this is always [`WriterGate::Unchecked`].
-    pub fn from_env() -> Self {
-        let on = switch_on(std::env::var("PP_DESKTOP_REBUILD").ok().as_deref());
+    /// The gate [`crate::WriterOwner::open`] uses: [`WriterGate::SwitchOn`],
+    /// or [`WriterGate::Unchecked`] in a build with the test opt-in. GRE-2204
+    /// retired the `PP_DESKTOP_REBUILD` switch, so no environment is read.
+    pub fn for_build() -> Self {
         #[cfg(any(test, feature = "test-unmarked-writer"))]
         {
-            let _ = on;
             Self::Unchecked
         }
         #[cfg(not(any(test, feature = "test-unmarked-writer")))]
-        if on { Self::SwitchOn } else { Self::SwitchOff }
+        Self::SwitchOn
     }
-}
-
-/// The runtime switch: exactly `1` or `true`.
-pub fn switch_on(value: Option<&str>) -> bool {
-    matches!(value, Some("1" | "true"))
 }
 
 /// The marker decision for the storage writer. Takes the locked directory, so
@@ -458,7 +445,6 @@ pub(crate) fn admit_writer(locked: &crate::lease::LockedDirectory, gate: WriterG
     match gate {
         #[cfg(any(test, feature = "test-unmarked-writer"))]
         WriterGate::Unchecked => Ok(()),
-        WriterGate::SwitchOff => Err(OwnershipRefusal::SwitchOff.into()),
         WriterGate::SwitchOn => match inspect_in(dir) {
             MarkerState::Valid(_) => Ok(()),
             MarkerState::Refused(refusal) => Err(OwnershipRefusal::Marker(refusal).into()),

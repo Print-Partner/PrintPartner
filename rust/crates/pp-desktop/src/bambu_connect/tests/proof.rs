@@ -50,7 +50,7 @@ impl Fixture {
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .collect::<Vec<_>>();
-        assert_eq!(entries, [self.path.clone()]);
+        assert_eq!(entries, std::slice::from_ref(&self.path));
     }
 }
 
@@ -90,7 +90,7 @@ impl Opener {
             .await
     }
 
-    async fn from_main(
+    async fn invoke_main(
         &mut self,
         action: &BambuConnect,
         fixture: &Fixture,
@@ -105,7 +105,7 @@ async fn explicit_native_request_passes_one_staged_url_to_the_fake_opener() {
     let staged = Fixture::new();
     let action = staged.action(MAIN);
     let mut opener = Opener::default();
-    assert_eq!(opener.from_main(&action, &staged).await, Ok(()));
+    assert_eq!(opener.invoke_main(&action, &staged).await, Ok(()));
     let [opened] = opener.calls.as_slice() else {
         panic!("expected one native open: {:?}", opener.calls);
     };
@@ -131,12 +131,12 @@ async fn opener_failure_is_reported_and_only_a_new_invocation_tries_again() {
         fail: true,
         ..Opener::default()
     };
-    assert_eq!(opener.from_main(&action, &staged).await, Err(OPEN_FAILED));
-    assert_eq!(opener.calls, [staged.link.clone()]);
+    assert_eq!(opener.invoke_main(&action, &staged).await, Err(OPEN_FAILED));
+    assert_eq!(opener.calls, std::slice::from_ref(&staged.link));
     staged.assert_unchanged();
 
     opener.fail = false;
-    assert_eq!(opener.from_main(&action, &staged).await, Ok(()));
+    assert_eq!(opener.invoke_main(&action, &staged).await, Ok(()));
     assert_eq!(opener.calls, [staged.link.clone(), staged.link.clone()]);
     staged.assert_unchanged();
 }
@@ -175,7 +175,7 @@ async fn ineligible_windows_webviews_and_origins_never_reach_the_fake_opener() {
         );
     }
     let relaunched = staged.action(OTHER);
-    assert_eq!(opener.from_main(&relaunched, &staged).await, Err(DENIED));
+    assert_eq!(opener.invoke_main(&relaunched, &staged).await, Err(DENIED));
     assert!(opener.calls.is_empty());
     assert_eq!(
         opener
@@ -189,7 +189,7 @@ async fn ineligible_windows_webviews_and_origins_never_reach_the_fake_opener() {
             .await,
         Ok(())
     );
-    assert_eq!(opener.calls, [staged.link.clone()]);
+    assert_eq!(opener.calls, std::slice::from_ref(&staged.link));
     staged.assert_unchanged();
 }
 
@@ -219,14 +219,14 @@ async fn unavailable_or_unowned_staging_paths_never_reach_the_fake_opener() {
 
     let alias = staged.data.join("hard-link.gcode");
     fs::hard_link(&staged.path, &alias).unwrap();
-    assert_eq!(opener.from_main(&action, &staged).await, Err(DENIED));
+    assert_eq!(opener.invoke_main(&action, &staged).await, Err(DENIED));
     fs::remove_file(alias).unwrap();
     assert!(opener.calls.is_empty());
 
-    assert_eq!(opener.from_main(&action, &staged).await, Ok(()));
+    assert_eq!(opener.invoke_main(&action, &staged).await, Ok(()));
     fs::remove_file(&staged.path).unwrap();
-    assert_eq!(opener.from_main(&action, &staged).await, Err(DENIED));
-    assert_eq!(opener.calls, [staged.link.clone()]);
+    assert_eq!(opener.invoke_main(&action, &staged).await, Err(DENIED));
+    assert_eq!(opener.calls, std::slice::from_ref(&staged.link));
     assert_eq!(fs::read(outside).unwrap(), PRINT);
 }
 
@@ -242,12 +242,12 @@ async fn a_replaced_artifact_or_staging_directory_cannot_redirect_the_opener() {
     let moved = staged.data.join("moved");
     fs::rename(&dir, &moved).unwrap();
     symlink(&moved, &dir).unwrap();
-    assert_eq!(opener.from_main(&action, &staged).await, Err(DENIED));
+    assert_eq!(opener.invoke_main(&action, &staged).await, Err(DENIED));
     fs::remove_file(&dir).unwrap();
     fs::create_dir(&dir).unwrap();
     let original = moved.join(staged.path.file_name().unwrap());
     symlink(&original, &staged.path).unwrap();
-    assert_eq!(opener.from_main(&action, &staged).await, Err(DENIED));
+    assert_eq!(opener.invoke_main(&action, &staged).await, Err(DENIED));
     assert!(opener.calls.is_empty());
     assert_eq!(fs::read(original).unwrap(), PRINT);
 }

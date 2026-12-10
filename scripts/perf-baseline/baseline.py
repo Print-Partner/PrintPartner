@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Node-versus-Rust performance baseline (GRE-388).
 
-Runs one pp-server binary built with `--features desktop_rebuild` twice over
-copies of the same synthetic dataset: with PP_DESKTOP_REBUILD unset (the
-gateway supervises the Node runtime) and with PP_DESKTOP_REBUILD=1 (Rust
-only). Five loopback Moonraker simulators stand in for printers; nothing is
+Runs one pp-server binary twice over copies of the same synthetic dataset,
+labelled "node" and "rust". GRE-1115 retired the Node runtime and GRE-2204
+the PP_DESKTOP_REBUILD switch, so both runs now start the Rust runtime; the
+labels stay for comparison with the recorded baselines. Five loopback Moonraker simulators stand in for printers; nothing is
 sent to a printer. Writes raw samples, metadata and a Markdown table.
 
     python3 scripts/perf-baseline/baseline.py \\

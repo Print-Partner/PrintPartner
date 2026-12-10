@@ -108,7 +108,6 @@ async fn refused_directory_runs_no_startup_step_and_stays_byte_for_byte_unchange
             WriterGate::SwitchOn,
             "invalid marker",
         ),
-        (Fixture::Empty, WriterGate::SwitchOff, "switch off"),
     ];
     for (fixture, gate, kind) in cases {
         let installation = Installation::create(fixture).unwrap();
@@ -123,8 +122,7 @@ async fn refused_directory_runs_no_startup_step_and_stays_byte_for_byte_unchange
             .unwrap_or_else(|| panic!("{fixture:?}: not an ownership refusal: {error:#}"));
         match (kind, refusal) {
             ("not empty", OwnershipRefusal::NotEmptyUnmarked { .. })
-            | ("invalid marker", OwnershipRefusal::Marker(_))
-            | ("switch off", OwnershipRefusal::SwitchOff) => {}
+            | ("invalid marker", OwnershipRefusal::Marker(_)) => {}
             _ => panic!("{fixture:?}: expected {kind}, got {refusal:?}"),
         }
         assert_eq!(

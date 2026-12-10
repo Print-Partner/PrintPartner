@@ -62,4 +62,4 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "PP_DESKTOP_RELEASE_MANIFEST=$manifest" >> $env:GITHUB_ENV
       - name: Build the Rust desktop binary
-        run: cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop --features desktop_rebuild
+        run: cargo build --locked --manifest-path rust/Cargo.toml -p pp-desktop

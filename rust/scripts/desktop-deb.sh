@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Build the Linux .deb from a completed stage and add the runtime symlinks the
 # Tauri deb bundler drops. PP_TAURI names the Tauri CLI command (default:
-# cargo tauri); extra arguments go to tauri build, for example
-# --features desktop_rebuild. The package lands in
+# cargo tauri); extra arguments go to tauri build. The package lands in
 # ${CARGO_TARGET_DIR:-rust/target}/release/bundle/deb; options that move it
 # (--target, --debug, --profile) are refused.
 set -euo pipefail

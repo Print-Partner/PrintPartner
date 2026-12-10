@@ -1,6 +1,6 @@
 id: desktop-rebuild-statement
 language: Rust
-severity: warning
+severity: off
 message: Keep desktop_rebuild gates on modules or items; shrink statement gates.
 files:
   - crates/**/*.rs

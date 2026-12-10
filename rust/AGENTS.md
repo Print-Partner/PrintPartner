@@ -36,7 +36,7 @@ Check new modules and PR diffs against these five failure modes before sending c
 - **Single owner.** Give each SQL table, setting key, file directory, and operation policy one owner. Storage writes go through `pp-storage`, transport mapping lives in `pp-api`, and runtime startup and worker composition live in `pp-core` ([Operation families and write ownership](../docs/architecture.md#operation-families-and-write-ownership)). Never add a second writer or a shadow copy.
 - **One way to do one task.** Move callers to the chosen interface and delete the old path in the same PR. Do not leave an old helper beside its replacement or copy pre-rule patterns such as writer-thread reads or `From<anyhow::Error>` on family error enums.
 - **No importable internals.** Keep transaction seams ([write.rs](crates/pp-storage/src/write.rs), [read.rs](crates/pp-storage/src/read.rs)), raw SQL, and internal state `pub(crate)` or private so external callers cannot skip `authorize`, validation, or transaction bounds. [check-boundaries.py](scripts/check-boundaries.py) enforces crate edges; module visibility enforces internal seams.
-- **No hand-synced lists.** Derive secondary lists from one source or enforce agreement in a check. `pp-api`'s `export-rust-client` generates `web/packages/rust-client`, [check-boundaries.py](scripts/check-boundaries.py) validates `Cargo.toml` edges against `ALLOWED`, and [check-ast-grep.py](scripts/check-ast-grep.py) validates `desktop-rebuild-baseline/` counts against `crates/`.
+- **No hand-synced lists.** Derive secondary lists from one source or enforce agreement in a check. `pp-api`'s `export-rust-client` generates `web/packages/rust-client`, [check-boundaries.py](scripts/check-boundaries.py) validates `Cargo.toml` edges against `ALLOWED`, and [check-ast-grep.py](scripts/check-ast-grep.py) validates [ast-grep-baseline.json](ast-grep-baseline.json) counts against `crates/`.
 - **Deep modules over pass-throughs.** Keep `authorize`, invariant checks, and persistence inside one family method. Do not add single-caller forwarding wrappers or split load, validate, and save into separate public stages that force callers to coordinate them.
 
 ## Ast-grep ratchet
@@ -45,8 +45,7 @@ Check new modules and PR diffs against these five failure modes before sending c
 
 - **No new `no-unwrap-expect` hits.** [ast-grep-baseline.json](ast-grep-baseline.json) pins the count for `no-unwrap-expect`. Place unit tests under `crates/*/src/**/tests.rs`, `crates/*/src/**/tests/**`, or `crates/*/tests/**`, or inside an item or module annotated with `#[cfg(test)]`. Production code returns `Result` or uses combinators instead of `.unwrap()` or `.expect(...)`. If a PR removes an existing hit, lower `ast-grep-baseline.json` to match.
 - **No new `no-writer-family-literal` hits.** [no-writer-family-literal.yml](rules/no-writer-family-literal.yml) flags string literals naming Node-owned families (`covers`, `kit-catalog`, `path-hints`, `manifests`, `thumbs`, `custom_filaments`, `ambrosia_fallback`, `assistant-domain`) outside `crates/*/tests/**` and `crates/*/src/**/tests*`. Inline `#[cfg(test)]` code in a production file is not exempt. Put tests that name those paths in an out-of-line test file, or add `// ast-grep-ignore: no-writer-family-literal -- <reason>` only when Rust legitimately reads that path without writing it.
-- **Feature-gate placement.** [desktop-rebuild-baseline](desktop-rebuild-baseline) stores one JSON file per crate with `module`, `item`, and `statement` counts for `desktop_rebuild` cfg gates. Place new gates on modules (`mod`, `use`) or items (`fn`, `struct`, `enum`, `impl`, `const`, `type`, `trait`), never on statements or `cfg!(feature = "desktop_rebuild")` inside function bodies. `check-ast-grep.py` rejects any increase in `statement` over `origin/main`.
-- **Updating baseline counts.** When a PR adds or removes module or item gates, regenerate the files with `python3 -B rust/scripts/check-ast-grep.py --write-placement-baseline`, then check `git diff rust/desktop-rebuild-baseline/` to verify only the touched crate changed and `statement` did not rise. Never raise `ast-grep-baseline.json` counts in feature or fix PRs.
+- **Updating baseline counts.** Never raise `ast-grep-baseline.json` counts in feature or fix PRs.
 
 ## Sandbox test environment
 
@@ -64,6 +63,6 @@ export TMPDIR="$HOME/.cache/pp-tmp"
 
 ## Guardrails
 
-- `desktop_rebuild` is on by default on the image crates (GRE-1646) and `pp-desktop` (GRE-2204). `pp-drivers` stays off unless named. Do not read `PP_DESKTOP_REBUILD`: GRE-2204 retired it, and `pp_core::DesktopRebuild::from_build` takes the setting from the build.
+- Every build runs the Rust runtime. GRE-2209 removed the `desktop_rebuild` Cargo feature and GRE-2219 deleted `DesktopRebuild`. Do not add a runtime or build switch back, and do not read `PP_DESKTOP_REBUILD`.
 - Do not add mutation fallback to Node or write SQL outside `pp-storage`.
 - Do not send real prints during tests.

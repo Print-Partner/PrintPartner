@@ -15,8 +15,6 @@
 //! reports `unsafe_predecessor`, and a `replace` decision at that gate mints
 //! fresh tokens and retires the printed ones, as Accept's `printed_affected`
 //! preview lists.
-//!
-//! Compiled with `desktop_rebuild`; service callers must check `PP_DESKTOP_REBUILD`.
 use super::save::{
     Refusal, accepted_base, copy_credential, keyed_expectations, observed_draft, tenant_actor,
 };

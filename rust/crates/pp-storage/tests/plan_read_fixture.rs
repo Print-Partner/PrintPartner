@@ -52,7 +52,6 @@ impl Fixture {
             .arg(&self.0)
             .args(["1", "2", "999"])
             .env("PP_READ_SESSION", "read-fixture-secret")
-            .env("PP_DESKTOP_REBUILD", "1")
             .env_remove("PP_REVIEW_OBSERVATIONS");
         if observations {
             command.env("PP_REVIEW_OBSERVATIONS", path);

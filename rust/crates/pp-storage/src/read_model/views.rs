@@ -421,7 +421,6 @@ impl ReviewProjection {
     }
 }
 /// Projects a Review response without losing unpaired manifest surrogates.
-/// Product callers must also check `PP_DESKTOP_REBUILD`.
 pub fn review_json(
     read: &AcceptedRead,
     include_excluded: bool,

@@ -74,14 +74,6 @@ class ClippyLimitsTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 limits.parse_baseline(json.dumps(invalid))
 
-    def test_main_baseline_reads_the_retired_on_counts(self):
-        on = {**baseline(), limits.LINTS[0]: 4}
-        retired = {"off": baseline(), "on": on}
-        self.assertEqual(limits.parse_main_baseline(json.dumps(retired)), on)
-        self.assertEqual(limits.parse_main_baseline(json.dumps(on)), on)
-        with self.assertRaises(ValueError):
-            limits.parse_main_baseline(json.dumps({"on": on}))
-
     def test_deduplicates_lib_and_test_diagnostics_but_keeps_distinct_spans(self):
         hit = diagnostic()
         records = [hit, copy.deepcopy(hit), diagnostic(start=3), FINISHED]

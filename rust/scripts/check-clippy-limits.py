@@ -32,15 +32,6 @@ def parse_baseline(text):
     return parse_counts(json.loads(text))
 
 
-def parse_main_baseline(text):
-    """Read origin/main's baseline, which may still hold the retired off/on modes."""
-    baseline = json.loads(text)
-    # GRE-2209 removed the desktop_rebuild feature; its "on" counts are the build.
-    if isinstance(baseline, dict) and baseline.keys() == {"off", "on"}:
-        return parse_counts(baseline["on"])
-    return parse_counts(baseline)
-
-
 def main_baseline():
     subprocess.run(
         ["git", "rev-parse", "--verify", BASE_REF + "^{commit}"],
@@ -66,7 +57,7 @@ def main_baseline():
         text=True,
         check=True,
     )
-    return parse_main_baseline(shown.stdout)
+    return parse_baseline(shown.stdout)
 
 
 def clippy_command():

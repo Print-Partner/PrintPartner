@@ -7,8 +7,6 @@
 //! Existing duplicates, such as two Builds in copied Node data that already
 //! share an order, are left as they are: [`holders`] reports them, and a Build
 //! keeps an order number it already holds. Nothing merges or rewrites them.
-//!
-//! Compiled with `desktop_rebuild`; service callers must check `PP_DESKTOP_REBUILD`.
 use anyhow::Result;
 pub use pp_contracts::publication::OrderHolder;
 use rusqlite::{Transaction, params};

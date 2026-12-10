@@ -11,8 +11,6 @@
 //! leaves the header alone. Every committed save stores an immutable receipt
 //! under its key, so a retry replays its first answer and a reused key with a
 //! different payload is refused.
-//!
-//! Compiled with `desktop_rebuild`; service callers must check `PP_DESKTOP_REBUILD`.
 use super::save::{
     Refusal, accepted_base, keyed_expectations, observed_draft, prepare_new, tenant_actor,
 };

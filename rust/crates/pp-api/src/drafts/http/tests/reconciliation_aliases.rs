@@ -143,93 +143,91 @@ fn selection(directory: &Path) -> (i64, Vec<Option<String>>) {
 
 #[tokio::test]
 async fn ticket_t_61_reconciliation_aliases_share_one_writer() {
-    {
-        let directory = tempfile::tempdir().unwrap();
-        let dir = directory.path();
-        database(dir);
-        let owner = WriterOwner::open(dir, Limits::default()).unwrap().0;
-        let router = router(&owner);
-        let untouched = written(dir);
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    database(dir);
+    let owner = WriterOwner::open(dir, Limits::default()).unwrap().0;
+    let router = router(&owner);
+    let untouched = written(dir);
 
-        // Both aliases are mounted and refuse a request without a key.
-        for path in [ROOT, V2] {
-            let (status, _) = send_loopback(&router, path, None, DIGEST, OWNER).await;
-            assert!(
-                (400..500).contains(&status) && status != 404,
-                "{path}: {status}"
-            );
-        }
-        assert_eq!(written(dir), untouched);
-
-        // Another tenant's session is refused on both aliases and writes nothing.
-        for path in [ROOT, V2] {
-            let (status, _) = send_loopback(&router, path, Some("shared"), DIGEST, OTHER).await;
-            assert_eq!(status, 404, "{path} let another tenant reach Build 1");
-        }
-        assert_eq!(written(dir), untouched);
-
-        // Committed through the root alias, replayed through /api/v2.
-        let (status, first) = send_loopback(&router, ROOT, Some("shared"), DIGEST, OWNER).await;
-        assert_eq!(status, 200, "{first}");
-        assert_eq!(
-            first["reconciliation"],
-            json!({"kind":"ready","reused_units":6,"new_units":0,"surplus_units":0})
+    // Both aliases are mounted and refuse a request without a key.
+    for path in [ROOT, V2] {
+        let (status, _) = send_loopback(&router, path, None, DIGEST, OWNER).await;
+        assert!(
+            (400..500).contains(&status) && status != 404,
+            "{path}: {status}"
         );
-        let committed = (written(dir), selection(dir));
-        assert_eq!(committed.1.1.len(), 6);
-        assert!(committed.1.1.iter().all(Option::is_some));
-        assert_eq!(
-            send_loopback(&router, V2, Some("shared"), DIGEST, OWNER).await,
-            (200, first.clone())
-        );
-        assert_eq!((written(dir), selection(dir)), committed);
-
-        // Committed through /api/v2, replayed through the root alias.
-        let digest = first["draft"]["snapshot_digest"].as_str().unwrap();
-        let (status, second) = send_loopback(&router, V2, Some("reverse"), digest, OWNER).await;
-        assert_eq!(status, 200, "{second}");
-        assert_ne!(selection(dir).0, committed.1.0);
-        assert_eq!(
-            selection(dir).1,
-            committed.1.1,
-            "a reselection changed tokens"
-        );
-        let reversed = (written(dir), selection(dir));
-        assert_eq!(
-            send_loopback(&router, ROOT, Some("reverse"), digest, OWNER).await,
-            (200, second)
-        );
-        assert_eq!((written(dir), selection(dir)), reversed);
-
-        // The other tenant's own key of the same name reaches nothing either.
-        for path in [ROOT, V2] {
-            assert_eq!(
-                send_loopback(&router, path, Some("reverse"), digest, OTHER)
-                    .await
-                    .0,
-                404
-            );
-        }
-        assert_eq!(written(dir), reversed.0);
-
-        // One row per key: no alias wrote a second copy.
-        let sql = Connection::open(dir.join("print-partner.db")).unwrap();
-        let keys: Vec<(String, i64)> = sql
-            .prepare("SELECT idempotency_key,COUNT(*) FROM plan_draft_required_unit_reconciliations GROUP BY tenant_id,actor_id,idempotency_key ORDER BY 1")
-            .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(
-            keys,
-            [
-                ("baseline".into(), 1),
-                ("reverse".into(), 1),
-                ("shared".into(), 1)
-            ]
-        );
-        drop(router);
-        owner.shutdown().unwrap();
     }
+    assert_eq!(written(dir), untouched);
+
+    // Another tenant's session is refused on both aliases and writes nothing.
+    for path in [ROOT, V2] {
+        let (status, _) = send_loopback(&router, path, Some("shared"), DIGEST, OTHER).await;
+        assert_eq!(status, 404, "{path} let another tenant reach Build 1");
+    }
+    assert_eq!(written(dir), untouched);
+
+    // Committed through the root alias, replayed through /api/v2.
+    let (status, first) = send_loopback(&router, ROOT, Some("shared"), DIGEST, OWNER).await;
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(
+        first["reconciliation"],
+        json!({"kind":"ready","reused_units":6,"new_units":0,"surplus_units":0})
+    );
+    let committed = (written(dir), selection(dir));
+    assert_eq!(committed.1.1.len(), 6);
+    assert!(committed.1.1.iter().all(Option::is_some));
+    assert_eq!(
+        send_loopback(&router, V2, Some("shared"), DIGEST, OWNER).await,
+        (200, first.clone())
+    );
+    assert_eq!((written(dir), selection(dir)), committed);
+
+    // Committed through /api/v2, replayed through the root alias.
+    let digest = first["draft"]["snapshot_digest"].as_str().unwrap();
+    let (status, second) = send_loopback(&router, V2, Some("reverse"), digest, OWNER).await;
+    assert_eq!(status, 200, "{second}");
+    assert_ne!(selection(dir).0, committed.1.0);
+    assert_eq!(
+        selection(dir).1,
+        committed.1.1,
+        "a reselection changed tokens"
+    );
+    let reversed = (written(dir), selection(dir));
+    assert_eq!(
+        send_loopback(&router, ROOT, Some("reverse"), digest, OWNER).await,
+        (200, second)
+    );
+    assert_eq!((written(dir), selection(dir)), reversed);
+
+    // The other tenant's own key of the same name reaches nothing either.
+    for path in [ROOT, V2] {
+        assert_eq!(
+            send_loopback(&router, path, Some("reverse"), digest, OTHER)
+                .await
+                .0,
+            404
+        );
+    }
+    assert_eq!(written(dir), reversed.0);
+
+    // One row per key: no alias wrote a second copy.
+    let sql = Connection::open(dir.join("print-partner.db")).unwrap();
+    let keys: Vec<(String, i64)> = sql
+        .prepare("SELECT idempotency_key,COUNT(*) FROM plan_draft_required_unit_reconciliations GROUP BY tenant_id,actor_id,idempotency_key ORDER BY 1")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        keys,
+        [
+            ("baseline".into(), 1),
+            ("reverse".into(), 1),
+            ("shared".into(), 1)
+        ]
+    );
+    drop(router);
+    owner.shutdown().unwrap();
 }

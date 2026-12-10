@@ -8,9 +8,9 @@
 //! {"version":1,"owner":"rust","created_at":"2026-11-03T00:00:00Z"}
 //! ```
 //!
-//! [`inspect`] reads it without writing. In a `desktop_rebuild` build the
-//! storage writer calls [`admit_writer`] while it holds the directory lease and
-//! before any schema write:
+//! [`inspect`] reads it without writing. The storage writer calls
+//! [`admit_writer`] while it holds the directory lease and before any schema
+//! write:
 //!
 //! | Gate | Marker | Directory | Result |
 //! | --- | --- | --- | --- |
@@ -407,8 +407,7 @@ fn write_marker(dir: &Dir, directory: &Path, marker: &Marker) -> std::io::Result
 #[cfg(all(feature = "test-unmarked-writer", not(debug_assertions)))]
 compile_error!("test-unmarked-writer must never be built in a release profile");
 
-/// How the storage writer treats ownership. Only `desktop_rebuild` builds
-/// enforce it.
+/// How the storage writer treats ownership.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriterGate {
     /// Apply the marker decision.
@@ -421,8 +420,8 @@ pub enum WriterGate {
 
 impl WriterGate {
     /// The gate [`crate::WriterOwner::open`] uses: [`WriterGate::SwitchOn`],
-    /// or [`WriterGate::Unchecked`] in a build with the test opt-in. GRE-2204
-    /// retired the `PP_DESKTOP_REBUILD` switch, so no environment is read.
+    /// or [`WriterGate::Unchecked`] in a build with the test opt-in. It reads
+    /// no environment.
     pub fn for_build() -> Self {
         #[cfg(any(test, feature = "test-unmarked-writer"))]
         {

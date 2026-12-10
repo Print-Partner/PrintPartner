@@ -50,6 +50,11 @@ history, and they reset when the screen is left.
 
 Numbers preserve the [product build order](../ui-ux-target.md#build-order); Linear owns execution state.
 
+Annex K3 and Micron printers need no preset or catalog entry. Each connects
+through a Moonraker integration and shows one state like any other Moonraker
+printer. Its model is the free text entered in Settings > Printers, shown under
+the printer name. GRE-1097 delivered this; `Farm.test.tsx` covers it (GRE-2205).
+
 | # | Slice | Usable result |
 | --- | --- | --- |
 | 3 | Farm printers with honest states and the live pulse line | See every printer, including Annex K3 and Micron |

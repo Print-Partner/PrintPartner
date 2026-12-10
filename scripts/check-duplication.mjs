@@ -14,14 +14,15 @@ const BASELINE_PATH = join(SCRIPT_DIR, "duplication-baseline.json");
 // One entry per app the readiness audit counts. rust/crates holds pp-server,
 // pp-desktop and the libraries they share.
 export const AREAS = {
-  "web/packages": "web/packages",
+  "web/apps/ui": "web/apps/ui",
   rust: "rust/crates",
   "slicer-sidecar": "slicer-sidecar",
 };
 
-// Areas deleted from the tree (the old UI and the Node server, GRE-1115). A base
-// ref's baseline may still list them; their counts are ignored.
-const RETIRED_AREAS = new Set(["web/apps/web", "web/apps/server"]);
+// Areas no longer scanned (GRE-1115): the old UI and the Node server were
+// deleted, and web/packages holds only the generated rust-client (GRE-2203). A
+// base ref's baseline may still list them; their counts are ignored.
+const RETIRED_AREAS = new Set(["web/apps/web", "web/apps/server", "web/packages"]);
 
 // Generated and recorded files repeat by design; their generators are the source of truth.
 const IGNORED = [
@@ -67,12 +68,13 @@ export function hashPrettierInputs(config, ignore) {
 }
 
 // Counts are comparable only when measured the same way. Bump the revision when
-// the scanner arguments or the normalization change.
+// the areas, the scanner arguments or the normalization change.
+// Revision 3 replaced web/packages with web/apps/ui.
 const prettierInputsHash = hashPrettierInputs(
   readFileSync(join(REPO_ROOT, ".prettierrc.json"), "utf8"),
   readFileSync(join(REPO_ROOT, ".prettierignore"), "utf8"),
 );
-export const METHOD = `revision 2; jscpd ${version("jscpd")}; prettier ${version("prettier")}; config ${prettierInputsHash}`;
+export const METHOD = `revision 3; jscpd ${version("jscpd")}; prettier ${version("prettier")}; config ${prettierInputsHash}`;
 
 const SKIPPED_DIRS = new Set(
   IGNORED.filter((glob) => glob.startsWith("**/") && glob.endsWith("/**")).map((glob) => glob.slice(3, -3)),
@@ -151,13 +153,15 @@ export function scan(root = REPO_ROOT) {
 }
 
 // Returns { method, counts }. The first baseline had only counts; its method is null.
+// Only a baseline measured with METHOD must list exactly AREAS: another method
+// may predate an area change, and its counts are never compared.
 export function parseBaseline(text) {
   const parsed = JSON.parse(text);
   const legacy = parsed !== null && typeof parsed === "object" && !("counts" in parsed);
   const { method = null, counts } = legacy ? { counts: parsed } : (parsed ?? {});
   if (!legacy && (typeof method !== "string" || method === "")) throw new Error("baseline method must be a nonempty string");
   const keys = Object.keys(counts ?? {}).filter((area) => !RETIRED_AREAS.has(area)).sort();
-  if (JSON.stringify(keys) !== JSON.stringify(Object.keys(AREAS).sort())) {
+  if (method === METHOD ? JSON.stringify(keys) !== JSON.stringify(Object.keys(AREAS).sort()) : keys.length === 0) {
     throw new Error(`baseline must list exactly these areas: ${Object.keys(AREAS).join(", ")}`);
   }
   for (const [area, count] of Object.entries(counts)) {

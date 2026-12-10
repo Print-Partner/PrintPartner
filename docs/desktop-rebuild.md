@@ -2,6 +2,8 @@
 
 > GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](history/README.md)).
 
+> **GRE-2204:** the `PP_DESKTOP_REBUILD` runtime switch is retired. Nothing reads it: a `desktop_rebuild` build, the default for the image crates and `pp-desktop`, always runs the Rust runtime, including a double-clicked desktop app. Where this page says the switch must be `1` or `true`, read "in a `desktop_rebuild` build". Removing the Cargo feature itself is the follow-up slice.
+
 > **Plan status:** This page documents the existing `desktop_rebuild` flag and
 > D-series work. Its screen sequence is historical; the current product target
 > and replacement build order live in [Architecture](architecture.md) and

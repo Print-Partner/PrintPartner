@@ -17,10 +17,10 @@ the app with a disposable HOME and requires:
    and Plate row unchanged.
 
 With --expect-refusal it instead requires the startup error dialog and a data
-directory whose entries and bytes did not change. The rebuild build refuses an
+directory whose entries and bytes did not change. The app refuses an
 existing installation that has no .pp-rust-owned.json marker (docs/storage.md).
 
-With --own-install it ignores the fixture. It launches the rebuild build with a
+With --own-install it ignores the fixture. It launches the app with a
 HOME that has no data directory, creates the owner account on the replacement
 UI's first-run form and requires Today. It quits, launches again with the same
 HOME and requires Today for the same account: the form must not come back, and
@@ -105,12 +105,9 @@ def wait_for(description, probe, timeout, app):
     raise SmokeFailure(f"timed out after {timeout}s waiting for {description}")
 
 
-def app_env(ui, home, rebuild):
-    return {
-        **ui.env(home),
-        "HOME": str(home),
-        "PP_DESKTOP_REBUILD": "1" if rebuild else "0",
-    }
+def app_env(ui, home):
+    """The launch environment: no PP_DESKTOP_REBUILD, as from a double-click."""
+    return {**ui.env(home), "HOME": str(home)}
 
 
 def verify_database(database, fixture):
@@ -139,8 +136,8 @@ def verify_database(database, fixture):
 
 
 # The ownership marker exactly as docs/storage.md specifies it. The cutover
-# process writes it on the Rust-owned copy of an installation; the rebuild
-# build opens only a marked or empty directory.
+# process writes it on the Rust-owned copy of an installation; the app
+# opens only a marked or empty directory.
 RUST_OWNED_MARKER = b'{"version":1,"owner":"rust","created_at":"2026-11-03T00:00:00Z"}\n'
 
 
@@ -206,7 +203,7 @@ class Launch:
         with self.stdout.open("wb") as out, self.stderr.open("wb") as err:
             self.app = subprocess.Popen(
                 [str(args.app)],
-                env=app_env(ui, home, args.rebuild),
+                env=app_env(ui, home),
                 cwd=home,
                 stdin=subprocess.DEVNULL,
                 stdout=out,
@@ -449,7 +446,7 @@ def run(args):
     root = pathlib.Path(tempfile.mkdtemp(prefix="pp-packaged-smoke-"))
     home = root / "home"
     data = home / ".print-partner"
-    receipt = {"app": str(args.app), "rebuild": args.rebuild, "rustOwned": args.rust_owned}
+    receipt = {"app": str(args.app), "rustOwned": args.rust_owned}
     if args.own_install:
         home.mkdir(mode=0o700)
         receipt["expect"] = "own-install"
@@ -509,7 +506,6 @@ def main(argv):
     parser.add_argument("--app", type=pathlib.Path, required=True, help="installed executable")
     parser.add_argument("--fixture", type=pathlib.Path, help="legacy_fixture.py output")
     parser.add_argument("--output", type=pathlib.Path, required=True, help="evidence directory")
-    parser.add_argument("--rebuild", action="store_true", help="launch with PP_DESKTOP_REBUILD=1")
     parser.add_argument(
         "--rust-owned",
         action="store_true",
@@ -539,7 +535,6 @@ def main(argv):
     if args.own_install:
         if args.rust_owned or args.expect_refusal or args.expect_text:
             parser.error("--own-install starts without a data directory: no fixture expectation")
-        args.rebuild = True
     elif not args.fixture:
         parser.error("--fixture is required without --own-install")
     return run(args)

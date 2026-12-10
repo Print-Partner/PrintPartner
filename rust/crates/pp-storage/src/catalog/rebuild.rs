@@ -204,9 +204,7 @@ pub(super) fn update(
     mut patch: SourcePatch,
 ) -> Result<SourcePatch> {
     let existing = get(tx, tenant, id)?.ok_or(CatalogFailure::NotFound)?;
-    if super::metadata_guard_enabled()
-        && let Some(expected) = patch.metadata_version
-    {
+    if let Some(expected) = patch.metadata_version {
         let current = existing.catalog_metadata_version.unwrap_or(0);
         ensure!(expected == current, CatalogFailure::Conflict);
     }

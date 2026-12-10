@@ -755,14 +755,13 @@ impl WriterOwner {
     }
 
     /// In a `desktop_rebuild` build, applies the ownership marker decision
-    /// ([`ownership_marker`]) with the gate from `PP_DESKTOP_REBUILD` before any
-    /// schema write.
+    /// ([`ownership_marker`]) before any schema write.
     pub fn open(directory: &Path, limits: Limits) -> Result<(Self, SchemaReady)> {
         Self::open_with_effect_policy(
             directory,
             limits,
             jobs::EffectAdmissionPolicy::Legacy,
-            ownership_marker::WriterGate::from_env(),
+            ownership_marker::WriterGate::for_build(),
         )
     }
 
@@ -788,7 +787,7 @@ impl WriterOwner {
             directory,
             limits,
             jobs::EffectAdmissionPolicy::EnforceFeatures,
-            ownership_marker::WriterGate::from_env(),
+            ownership_marker::WriterGate::for_build(),
         )
     }
 
@@ -822,7 +821,7 @@ impl WriterOwner {
             limits,
             seed_timestamp,
             jobs::EffectAdmissionPolicy::Legacy,
-            ownership_marker::WriterGate::from_env(),
+            ownership_marker::WriterGate::for_build(),
         )
     }
 

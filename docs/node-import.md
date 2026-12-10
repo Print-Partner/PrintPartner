@@ -21,10 +21,10 @@ Two decisions shape the later steps:
 ## Dry run
 
 ```sh
-PP_DESKTOP_REBUILD=1 pp-server import --from <Node data folder or backup archive> [--data <destination>] --dry-run
+pp-server import --from <Node data folder or backup archive> [--data <destination>] --dry-run
 ```
 
-The command exists in `desktop_rebuild` builds and needs `PP_DESKTOP_REBUILD=1`, which the Rust-only Docker image sets. `--from` is a stopped Node data folder, or a full backup archive that Node's `POST /backups` wrote: format 2 `full`, or format 1 from Print Partner v3.3.0 and earlier (see [Format 1 archives](#format-1-archives)). With `--data`, the dry run reads that folder and reports whether it is as the import needs (absent, or empty by the ownership-marker rule and without a `.desktop-lease` entry) or would be refused (it holds data, a lease entry, a Rust installation, or a `.pp-rust-owned.json` entry that is not a valid marker, or it cannot be read, for example because it is a file; in the last two cases the report gives the reason). It reads the folder's entries only: it never creates the folder, and it does not check the folder's owner or permissions, which the import and the server check when they open it.
+The command exists in `desktop_rebuild` builds, which include the Docker image. `--from` is a stopped Node data folder, or a full backup archive that Node's `POST /backups` wrote: format 2 `full`, or format 1 from Print Partner v3.3.0 and earlier (see [Format 1 archives](#format-1-archives)). With `--data`, the dry run reads that folder and reports whether it is as the import needs (absent, or empty by the ownership-marker rule and without a `.desktop-lease` entry) or would be refused (it holds data, a lease entry, a Rust installation, or a `.pp-rust-owned.json` entry that is not a valid marker, or it cannot be read, for example because it is a file; in the last two cases the report gives the reason). It reads the folder's entries only: it never creates the folder, and it does not check the folder's owner or permissions, which the import and the server check when they open it.
 
 What it does:
 
@@ -57,7 +57,7 @@ A backup archive is refused with `Invalid backup archive: <reason>` when it brea
 An installation that breaks any of them is dry-run from a folder instead: a filesystem snapshot of the data folder, or a copy of it. The folder path copies the database files to a private folder under `TMPDIR` and lists `repos/` in place, and none of these limits applies to it.
 
 ```sh
-PP_DESKTOP_REBUILD=1 pp-server import --from <copy> --dry-run
+pp-server import --from <copy> --dry-run
 ```
 
 - Point `--from` at the snapshot or copy, never at the live `/data` while Node runs. The dry run writes nothing to its source, but it refuses a folder whose database files change while it copies them, and a copy taken while Node runs keeps any `.desktop-lease`, which is refused under [Refusals](#refusals).
@@ -123,7 +123,7 @@ A value other than `default` in any table, and more than one account, are report
 ## Import
 
 ```sh
-PP_DESKTOP_REBUILD=1 pp-server import --from <Node data folder or backup archive> --data <destination>
+pp-server import --from <Node data folder or backup archive> --data <destination>
 ```
 
 `--data` must be absent, or empty by the ownership-marker rule. Run the dry run first. The import is strict, and it is widened only when a real dry run shows the need (decisions of 2026-11-12). It refuses everything the dry run refuses, and also:
@@ -198,7 +198,7 @@ It leaves out only what the import or the upgrade changes on purpose:
 
 A column or a table the upgrade adds is not compared, because the source has no row for it.
 
-An import that fails removes its stage and leaves the destination without a marker. A refused import can leave the new destination folder behind, empty. One that is killed leaves `.pp-import/` behind, or `import-report.json` and moved files without a marker. The next import refuses that folder until it is emptied. A Rust-only start (`PP_DESKTOP_REBUILD=1`) of `pp-server --data` refuses any unfinished import before it locks, marks, or writes anything there, exiting `78` (`EX_CONFIG`, so restart policies do not loop) with the refusal on stderr and nothing on stdout: `.pp-import/` present, `import-report.json` present without `.pp-rust-owned.json`, or `.pp-rust-owned.json` present with an `import-report.json` that fails to parse as JSON with `"complete": true` within 256 KiB (including `"complete": false`, missing `"complete"`, malformed JSON, non-regular files, oversized files, or unreadable files). It refuses a folder that another import is writing into now for the same reason. It looks through a link at the `--data` path, as the import does. A Node-backed start does not run this check.
+An import that fails removes its stage and leaves the destination without a marker. A refused import can leave the new destination folder behind, empty. One that is killed leaves `.pp-import/` behind, or `import-report.json` and moved files without a marker. The next import refuses that folder until it is emptied. A start of `pp-server --data` refuses any unfinished import before it locks, marks, or writes anything there, exiting `78` (`EX_CONFIG`, so restart policies do not loop) with the refusal on stderr and nothing on stdout: `.pp-import/` present, `import-report.json` present without `.pp-rust-owned.json`, or `.pp-rust-owned.json` present with an `import-report.json` that fails to parse as JSON with `"complete": true` within 256 KiB (including `"complete": false`, missing `"complete"`, malformed JSON, non-regular files, oversized files, or unreadable files). It refuses a folder that another import is writing into now for the same reason. It looks through a link at the `--data` path, as the import does. A Node-backed start does not run this check.
 
 Because `publish` writes and syncs `import-report.json` (and syncs the destination directory) before moving `print-partner.db` and the roots, and keeps `.pp-import/` alive until after `.pp-rust-owned.json` is written, a failure or crash mid-publish leaves `import-report.json` on disk without a marker. First-run setup therefore detects it as an unfinished import (`Unfinished::Unmarked`) instead of a stopped Node installation (`UnmarkedDatabase`) and refuses startup with exit `78`. Only if an unmarked database has neither `.pp-import/` nor `import-report.json` does first-run setup classify it as `UnmarkedDatabase`: a build without `test-unmarked-writer` (every release build) refuses it at the writer's marker check, while a test build with that feature opens it.
 
@@ -217,7 +217,7 @@ The report holds keys, names and counts, plus the printer id and size changes de
 
 ### First-run status
 
-When `desktop_rebuild` is compiled and `PP_DESKTOP_REBUILD` is `1` or `true`,
+When `desktop_rebuild` is compiled,
 authenticated `GET /api/v2/first-run` inspects `import-report.json` in the data
 folder without following links at that file and without writing, returning
 `FirstRunStatus`: `data_state` (`"fresh"` or `"imported"`), `import_summary`

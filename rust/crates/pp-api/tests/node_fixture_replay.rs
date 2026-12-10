@@ -1370,6 +1370,22 @@ mod ticket_t_10_fixtures {
 
     /// Node's generators write their scratch data directory as `{data}`, with
     /// `/` separators, so a Windows path is written the same way.
+    /// Drops Rust's own `catalog_metadata_version` stamp, which GRE-2204 made
+    /// unconditional. These Node fixtures predate it; `catalog_metadata_parity`
+    /// checks the stamp against `stale.json`.
+    fn without_catalog_metadata_version(value: &mut Value) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(without_catalog_metadata_version),
+            Value::Object(fields) => {
+                fields.remove("catalog_metadata_version");
+                fields
+                    .values_mut()
+                    .for_each(without_catalog_metadata_version);
+            }
+            _ => {}
+        }
+    }
+
     fn with_data_placeholder(value: &mut Value, data: &str) {
         match value {
             Value::String(text) if text.contains(data) => {
@@ -1407,6 +1423,7 @@ mod ticket_t_10_fixtures {
         for case in cases {
             let (mut actual, changed) = send_case(served, cookie, sandbox, case, &case.path).await;
             with_data_placeholder(&mut actual.body, data);
+            without_catalog_metadata_version(&mut actual.body);
             ledger
                 .compare(&case.id, &case.node, &actual)
                 .unwrap_or_else(|error| panic!("{error}"));

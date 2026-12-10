@@ -22,7 +22,7 @@ pub enum WebKitGtkEnvOutcome {
     AppliedDefault,
     /// Linux + rebuild enabled + variable already present in the environment: left untouched.
     PreservedUserValue,
-    /// The `desktop_rebuild` build or runtime gate is off: left untouched.
+    /// The build lacks `desktop_rebuild`: left untouched.
     SkippedRebuildDisabled,
     /// Non-Linux platform: left untouched.
     SkippedNonLinux,
@@ -46,7 +46,7 @@ pub fn decide(
     WebKitGtkEnvOutcome::AppliedDefault
 }
 
-/// Apply the Linux WebKitGTK DMABUF default when the rebuild gates are enabled
+/// Apply the Linux WebKitGTK DMABUF default in a `desktop_rebuild` build
 /// and the user has not set `WEBKIT_DISABLE_DMABUF_RENDERER`.
 ///
 /// Logs a redacted tracing event only when the shell sets the variable; user-set
@@ -162,10 +162,11 @@ mod tests {
         }
     }
 
+    /// GRE-2204: the retired `PP_DESKTOP_REBUILD` value changes nothing.
     #[test]
     fn webkitgtk_env_sets_default_when_unset_and_logs_redacted() {
-        for flag in ["1", "true"] {
-            run_child("unset", Some(flag), None);
+        for flag in [None, Some(""), Some("0"), Some("1"), Some("true")] {
+            run_child("unset", flag, None);
         }
     }
 
@@ -182,20 +183,13 @@ mod tests {
     }
 
     #[test]
-    fn webkitgtk_env_stays_off_when_rebuild_gate_is_disabled() {
-        for flag in [None, Some(""), Some("0"), Some("false"), Some("TRUE")] {
-            run_child("gate-off", flag, None);
-        }
-    }
-
-    #[test]
     #[ignore = "runs in an isolated single-threaded subprocess with explicit environment"]
     fn webkitgtk_env_child_runner() {
         let case = std::env::var("PP_WEBKITGTK_ENV_CASE").unwrap();
         let core_log = pp_core::CoreLog::buffered();
         assert!(core_log.install());
 
-        let rebuild = DesktopRebuild::from_env();
+        let rebuild = DesktopRebuild::from_build();
         // SAFETY: this child test runs with --test-threads=1 before spawning threads.
         let outcome = unsafe { apply_for_startup(rebuild) };
 
@@ -252,16 +246,6 @@ mod tests {
                 assert_eq!(env_after, Some(OsString::from(expected_value)));
                 assert!(!log_text.contains("webkitgtk_env_applied"));
                 assert!(!log_text.contains("canary_secret_gtk01_value"));
-            }
-            "gate-off" => {
-                let expected = if cfg!(target_os = "linux") {
-                    WebKitGtkEnvOutcome::SkippedRebuildDisabled
-                } else {
-                    WebKitGtkEnvOutcome::SkippedNonLinux
-                };
-                assert_eq!(outcome, expected);
-                assert_eq!(env_after, None);
-                assert!(!log_text.contains("webkitgtk_env_applied"));
             }
             other => panic!("unknown case: {other}"),
         }

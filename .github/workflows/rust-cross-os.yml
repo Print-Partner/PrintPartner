@@ -341,7 +341,7 @@ jobs:
           run_tests GRE-1799 on 'package(pp-server) & kind(bin) & test(/^health::tests::/)' "${on[@]}"
           run_tests GRE-1680 on 'package(pp-core) & test(/ticket_gre_1679/)' -p pp-core
           run_tests GRE-1680 on 'package(pp-gateway) & test(/ticket_gre_1679|ticket_gre_1680|ticket_t_38_/)' -p pp-gateway
-          run_tests GRE-1680 off 'package(pp-desktop) & test(/ticket_gre_1679|ticket_gre_1680/)' -p pp-desktop
+          run_tests GRE-1680 on 'package(pp-desktop) & test(/ticket_gre_1679|ticket_gre_1680/)' -p pp-desktop
           exit "$failed"
       - name: Stage the desktop and launch the own install twice
         run: |
@@ -349,7 +349,7 @@ jobs:
           stage="$RUNNER_TEMP/pp-stage"
           python3 rust/scripts/stage-desktop.py --web web --output "$stage" --commit "$GITHUB_SHA"
           PP_DESKTOP_RELEASE_MANIFEST="$stage/bundle-manifest.json" \
-            cargo build --manifest-path rust/Cargo.toml --locked -p pp-desktop --features desktop_rebuild
+            cargo build --manifest-path rust/Cargo.toml --locked -p pp-desktop
           python3 rust/scripts/own-install-launch.py --binary rust/target/debug/pp-desktop.exe \
             --stage "$stage" --data "$RUNNER_TEMP/pp-own-install"
 

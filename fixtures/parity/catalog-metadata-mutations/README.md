@@ -57,7 +57,9 @@ mutation slice.
 
 `stale.json` is the flag-on negative case. Generate it with
 `PP_DESKTOP_REBUILD` forced on; the default command deletes that variable before
-it probes, so `node.json` stays the tokenless transcript. A read of an unversioned
+it probes, so `node.json` stays the tokenless transcript. GRE-2204 made the Rust
+stamp unconditional, so the Rust replay of `node.json` drops
+`catalog_metadata_version` before comparing. A read of an unversioned
 row returns `catalog_metadata_version: 0` and omits that key from `metadata`.
 A metadata edit carrying `0` bumps the stored token to `1`. The following naming
 save bumps it again. An edit that still sends `0` returns HTTP 409

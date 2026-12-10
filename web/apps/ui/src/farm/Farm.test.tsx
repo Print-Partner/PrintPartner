@@ -158,6 +158,21 @@ describe("UI3-02 execution and bed are separate facts", () => {
   });
 });
 
+describe("GRE-2205 Annex K3 and Micron are Moonraker printers like any other", () => {
+  it("names each printer with its model and one state", async () => {
+    renderAt("/farm");
+    await screen.findByRole("table", { name: "Printers" });
+    const heading = (name: string) => {
+      const header = within(row(name)).getByRole("rowheader");
+      return [header.firstChild?.textContent, header.querySelector(".pp-fact-detail")?.textContent];
+    };
+    expect(heading("Annex K3")).toEqual(["Annex K3", "K3"]);
+    expect(heading("Micron")).toEqual(["Micron", "Micron"]);
+    expect(cells("Annex K3")[0]).toBe("UnreachableThe printer did not answer its last status check.");
+    expect(cells("Micron")[0]).toBe("Ready");
+  });
+});
+
 describe("UI3-03 the pulse line counts by state from /ws/printers", () => {
   it("counts the snapshot, follows events, and never polls for printers", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

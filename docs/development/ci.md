@@ -233,9 +233,10 @@ PATH="$PWD/.venv/bin:$PATH" just ci --only python-lint
 
 ## Duplicated code
 
-`just ci` caps duplicated tokens with jscpd 5.4.2. There is no hosted duplication job.
-It scans the shared web packages,
+`just ci` caps duplicated tokens with jscpd 5.4.3. There is no hosted duplication job.
+It scans the replacement UI (`web/apps/ui`),
 all Rust crates including `pp-server` and `pp-desktop`, and the Python sidecar.
+`web/packages` holds only the generated Rust client, so it is not scanned.
 It reads JavaScript, TypeScript, Rust and Python. Tests count as source,
 including the UI's `test/` tree.
 Generated TypeScript, fixtures, snapshots, dependencies and build outputs do not.

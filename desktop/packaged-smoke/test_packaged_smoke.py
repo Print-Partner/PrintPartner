@@ -142,7 +142,7 @@ class DataDirectoryTest(unittest.TestCase):
 
 
 def library(home, owners=((smoke.OWNER_EMAIL, "hash"),), marker=smoke.RUST_OWNED_MARKER):
-    """A data directory under home shaped like the one the rebuild build creates."""
+    """A data directory under home shaped like the one the app creates."""
     data = home / ".print-partner"
     data.mkdir(parents=True, exist_ok=True)
     (data / ".pp-rust-owned.json").write_bytes(marker)
@@ -155,6 +155,22 @@ def library(home, owners=((smoke.OWNER_EMAIL, "hash"),), marker=smoke.RUST_OWNED
         )
     connection.commit()
     connection.close()
+
+
+class LaunchEnvironmentTest(unittest.TestCase):
+    """GRE-2204: the smoke launches as a double-click does, with no runtime switch."""
+
+    class UI:
+        def env(self, home):
+            return {"PATH": "/usr/bin"}
+
+    def test_launch_environment_has_no_rebuild_switch(self):
+        env = smoke.app_env(self.UI(), pathlib.Path("/home/smoke"))
+        self.assertEqual(env, {"PATH": "/usr/bin", "HOME": "/home/smoke"})
+
+    def test_rebuild_flag_is_gone(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            smoke.main(["--app", "x", "--output", "y", "--fixture", "z", "--rebuild"])
 
 
 class FakeOwnInstallUI:

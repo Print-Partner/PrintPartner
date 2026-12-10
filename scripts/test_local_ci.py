@@ -372,12 +372,14 @@ class LocalCiTests(unittest.TestCase):
         self.assertIn("agent-guidance", ci.ran)
         self.assertIn("case-collisions", ci.ran)
 
-        # UI-test-only branch runs web-assets, ui-package, workaround-ratchet; skips Rust.
+        # UI-test-only branch runs web-assets, ui-package, workaround-ratchet and
+        # duplication, which scans web/apps/ui; skips Rust.
         ci = LocalCi(self, changed=["web/apps/ui/src/farm/AnswerClearsNotice.test.tsx", "docs/farm-log.md"])
         self.assertEqual(ci("--fast"), 0)
-        for ran in ("web-assets", "ui-package", "workaround-ratchet", "agent-guidance", "case-collisions"):
+        for ran in ("web-assets", "ui-package", "workaround-ratchet", "duplication",
+                    "agent-guidance", "case-collisions"):
             self.assertIn(ran, ci.ran)
-        for skipped in ("fmt", "clippy", "nextest-affected", "duplication"):
+        for skipped in ("fmt", "clippy", "nextest-affected"):
             self.assertEqual(ci.summary[skipped], "SKIP", skipped)
             self.assertNotIn(skipped, ci.ran)
 

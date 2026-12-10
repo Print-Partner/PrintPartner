@@ -21,7 +21,7 @@ export type FilterOption = FilterValue & { count: number };
 
 export const NO_BUILD: FilterValue = { key: "none", label: "No Build" };
 export const NO_KIT: FilterValue = { key: "none", label: "No kit" };
-export const NO_ORDER: FilterValue = { key: "none", label: "No order" };
+const NO_ORDER: FilterValue = { key: "none", label: "No order" };
 
 /** The order filter reads only the stored order field; a blank one counts as no order. */
 export function orderValue(orderNumber: string | null | undefined): FilterValue {

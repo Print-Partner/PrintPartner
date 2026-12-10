@@ -72,7 +72,7 @@ export function FarmSendQueue({
           build === null
             ? NO_BUILD
             : { key: `build:${build}`, label: summary?.name ?? `Build #${build}` },
-        printer: { key: item.printer_id, label: printerNames.get(item.printer_id) ?? item.printer_id },
+        printer: { key: `printer:${item.printer_id}`, label: printerNames.get(item.printer_id) ?? item.printer_id },
         kit: build === null ? NO_KIT : (kits.get(build) ?? { key: "loading", label: "Loading" }),
         order: orderValue(summary?.order_number),
       },

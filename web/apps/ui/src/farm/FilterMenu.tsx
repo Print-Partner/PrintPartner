@@ -5,6 +5,16 @@ type Choice = { key: string | undefined; text: string };
 
 const ITEMS = '[role="menuitemradio"], [role="menuitem"]';
 
+function itemNodes(menu: HTMLElement | null): HTMLElement[] {
+  return [...(menu?.querySelectorAll<HTMLElement>(ITEMS) ?? [])];
+}
+
+/** Focuses the item at `index`, wrapping, so -1 is the last item. */
+function focusItem(menu: HTMLElement | null, index: number) {
+  const nodes = itemNodes(menu);
+  if (nodes.length > 0) nodes[(index + nodes.length) % nodes.length]?.focus();
+}
+
 /**
  * A filter control: a button that opens a menu of radio items, "All" first and then one
  * per value with its count. Arrow keys, Home and End move between items; Enter or Space
@@ -45,18 +55,13 @@ export function FilterMenu({
     choices.findIndex((choice) => choice.key === active),
   );
 
-  const itemNodes = () => [...(menuRef.current?.querySelectorAll<HTMLElement>(ITEMS) ?? [])];
-  const focusItem = (index: number) => {
-    const nodes = itemNodes();
-    if (nodes.length > 0) nodes[(index + nodes.length) % nodes.length]?.focus();
-  };
   const open = openAt !== null;
   const loading = options === "loading";
+  // openAt changes only when the menu opens or closes, so focus moves on open and when the
+  // values arrive, never as counts change.
   useEffect(() => {
-    if (openAt !== null) focusItem(openAt);
-    // Focus moves when the menu opens or its values arrive, not as counts change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, loading]);
+    if (openAt !== null) focusItem(menuRef.current, openAt);
+  }, [openAt, loading]);
 
   const show = (index: number) => {
     onOpen?.();
@@ -78,23 +83,23 @@ export function FilterMenu({
     }
   };
   const onMenuKey = (event: KeyboardEvent) => {
-    const index = itemNodes().indexOf(document.activeElement as HTMLElement);
+    const index = itemNodes(menuRef.current).indexOf(document.activeElement as HTMLElement);
     switch (event.key) {
       case "ArrowDown":
         event.preventDefault();
-        focusItem(index + 1);
+        focusItem(menuRef.current, index + 1);
         break;
       case "ArrowUp":
         event.preventDefault();
-        focusItem(index - 1);
+        focusItem(menuRef.current, index - 1);
         break;
       case "Home":
         event.preventDefault();
-        focusItem(0);
+        focusItem(menuRef.current, 0);
         break;
       case "End":
         event.preventDefault();
-        focusItem(-1);
+        focusItem(menuRef.current, -1);
         break;
       case "Escape":
         event.preventDefault();
@@ -139,6 +144,7 @@ export function FilterMenu({
           id={menuId}
           role="menu"
           aria-label={label}
+          tabIndex={-1}
           className="pp-filter-menu"
           onKeyDown={onMenuKey}
         >

@@ -1,6 +1,7 @@
 #![cfg(feature = "desktop_rebuild")]
 //! Replays the Node job result golden in `fixtures/parity/jobs-model`.
-//! Regenerate it with `node fixtures/parity/jobs-model/generate.mjs`.
+//! The golden is frozen: its generator read `web/packages/contracts`, which
+//! GRE-1115 deleted (see docs/history/README.md).
 use pp_storage::jobs::{CompletedResult, JobKind};
 
 #[test]

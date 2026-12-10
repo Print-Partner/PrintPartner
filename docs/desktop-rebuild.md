@@ -1338,14 +1338,13 @@ its 16-frame mailbox overflows, its credential expires or is revoked, or the own
 At most 128 streams are live. The snapshot changes that expose `public_result` landed
 with D16 (b); the engine and auth revalidation calls landed with D16 (c).
 
-`fixtures/parity/jobs-model/generate.mjs` records Node's parsed accepted-plate and
-direct-3mf results and its verdict on accepted-basis seals. Node builds its other job
-results inside `InProcessJobRunner`, which built-in type stripping cannot load, so Rust
-tests check those shapes as literals. The generator imports zod:
+`fixtures/parity/jobs-model/jobs-model.json` holds Node's parsed accepted-plate and
+direct-3mf results and its verdict on accepted-basis seals. It is frozen: its generator
+read `web/packages/contracts` and was deleted with that package in GRE-1115. Node built
+its other job results inside `InProcessJobRunner`, so Rust tests check those shapes as
+literals:
 
 ```sh
-npm --prefix web ci --ignore-scripts
-node fixtures/parity/jobs-model/generate.mjs --check
 cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib jobs::
 cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test jobs_model_parity
 ```

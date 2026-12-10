@@ -133,7 +133,8 @@ still has to match the filter's list. The ratchet itself runs only in `just ci`.
 
 The `ci-pins` job runs on every non-draft event. It checks action pins, the
 desktop-contracts dispatch rule, and that `desktop-contracts.yml` is still an
-active workflow. It is the guard the old `web` job ran.
+active workflow. That workflow's `npm run contracts:verify` step checks only the
+Rust side of the wire schemas since GRE-1115 deleted the Zod source. It is the guard the old `web` job ran.
 
 The independent `release-audit` job runs `node scripts/audit-public-release.mjs`
 on every non-draft PR, with no path selection and no dependency on `changes`.

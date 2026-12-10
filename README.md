@@ -214,8 +214,7 @@ The monorepo contains these workspaces:
 | Package | Role |
 |---------|------|
 | `@print-partner/ui` | React and Vite client for the Rust core |
-| `@print-partner/contracts` | Shared request and response types |
-| `@print-partner/domain` | Framework-independent planning and export logic |
+| `@print-partner/rust-client` | Typed requests, responses and Zod schemas generated from the Rust routes |
 
 ## Documentation
 

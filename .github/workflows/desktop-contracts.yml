@@ -34,20 +34,9 @@ jobs:
       - name: Verify pinned Node version
         run: test "$(node --version)" = "v${{ matrix.node }}"
       - name: Install locked dependencies
-        run: npm ci && npm rebuild better-sqlite3
-      - name: Build authority packages
-        run: npm run build -w @print-partner/contracts && npm run build -w @print-partner/domain
+        run: npm ci
       - name: Install pinned Rust checks
         run: rustup toolchain install 1.99.0 --profile minimal --component rustfmt --component clippy
-      # PR CI skips the desktop_rebuild nextest on self-hosted Linux, so the
-      # GRE-451 replay of these goldens runs here, once per run.
-      - name: Replay GRE-451 parity fixtures against Rust
-        run: |
-          case "$(node --version)" in
-            v22.*)
-              cargo test --locked --manifest-path ../rust/Cargo.toml -p pp-api --features desktop_rebuild --test node_fixture_replay
-              ;;
-          esac
       - name: Verify contracts and frozen corpus
         run: npm run contracts:verify -- "${RUNNER_TEMP}/contract-receipts"
       - name: Retain per-run parity evidence

@@ -1,6 +1,6 @@
 # @print-partner/rust-client
 
-Typed requests, responses and Zod runtime schemas for the Rust core's HTTP routes, generated from Rust. The replacement UI imports this package instead of `@print-partner/contracts`.
+Typed requests, responses and Zod runtime schemas for the Rust core's HTTP routes, generated from Rust. The replacement UI's only API package.
 
 Current ownership and allowed dependencies: [Architecture](../../../docs/architecture.md) and [ADR 0009](../../../docs/adr/0009-keep-crates-and-deepen-modules.md). [ADR 0007](../../../docs/adr/0007-rust-crate-layout.md) is historical dependency evidence only.
 
@@ -12,7 +12,6 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 ## Not responsible for
 
 - Rust DTOs and route registration: `pp-api-types` and `pp-api`. Change those and regenerate.
-- The hand-maintained Node API types: `@print-partner/contracts` ([README](../contracts/README.md)).
 - `/api/v1` mounts and routes absent from the exported contract.
 
 ## Interface

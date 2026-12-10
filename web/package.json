@@ -12,8 +12,8 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build -w @print-partner/contracts && npm run build -w @print-partner/domain && npm run build -w @print-partner/ui",
-    "test": "npm run test:contract-semantics && npm run test:moonraker-sim && npm run contracts:schemas && npm run test:release && npm run test:build-tools && npm run test -w @print-partner/contracts --if-present && npm run test -w @print-partner/rust-client && npm run test -w @print-partner/domain --if-present",
+    "build": "npm run build -w @print-partner/ui",
+    "test": "npm run test:moonraker-sim && npm run test:release && npm run test:build-tools && npm run test -w @print-partner/rust-client",
     "test:release": "node ../scripts/audit-public-release.mjs && node --test ../scripts/release.test.mjs ../scripts/site-map-docs.test.mjs",
     "test:build-tools": "node --test scripts/atomic-package-build.test.mjs test/daily-loop/steps.test.mjs test/daily-loop/score.test.mjs test/daily-loop/simulator.test.mjs",
     "test:moonraker-sim": "node --test test/moonraker-sim/moonraker-sim.test.mjs",
@@ -25,7 +25,7 @@
     "docs:licenses": "node ../scripts/update-third-party-notices.mjs",
     "lint": "eslint .",
     "format:check": "cd .. && prettier --check --ignore-path .prettierignore \"web/*.{ts,tsx,mts,cts}\" \"web/{apps,packages,scripts}/**/*.{ts,tsx,mts,cts}\"",
-    "typecheck": "npm run build -w @print-partner/contracts && npm run build -w @print-partner/domain && npm run typecheck -w @print-partner/rust-client",
+    "typecheck": "npm run typecheck -w @print-partner/rust-client",
     "quality": "npm run lint && npm run lint:dead && npm run typecheck && npm test && npm run test:workflow-smoke && npm run build && npm run test:browser",
     "lint:dead": "knip --no-gitignore",
     "fixture:storage:export-data": "node scripts/pinned-node.mjs scripts/storage-fixtures/export-data.mts",
@@ -33,11 +33,7 @@
     "fixture:storage:prepare": "node scripts/pinned-node.mjs scripts/storage-fixtures/prepare.mts",
     "fixture:synthetic": "node scripts/pinned-node.mjs scripts/synthetic-dataset/generate.mts",
     "fixture:synthetic:copy": "node scripts/pinned-node.mjs scripts/synthetic-dataset/copy.mts",
-    "contracts:schemas": "node --conditions=development --import tsx scripts/desktop-contracts/schema-check.mjs",
-    "contracts:reverse:generate": "node scripts/rust-contracts/run.mjs --write",
-    "contracts:reverse:verify": "node scripts/rust-contracts/run.mjs --check",
-    "contracts:generate": "node scripts/desktop-contracts/regenerate.mjs",
-    "test:contract-semantics": "node --conditions=development --import tsx --test scripts/desktop-contracts/semantics.test.mjs",
+    "contracts:generate": "cd .. && cargo run --locked --manifest-path rust/Cargo.toml -p pp-api-types --features codegen --bin generate-wire-dtos -- --write && cargo run --locked --manifest-path rust/Cargo.toml -p pp-api-types --features codegen --bin export-rust-contracts -- --write web/scripts/rust-contracts/schemas.json",
     "contracts:verify": "node scripts/desktop-contracts/verify.mjs"
   },
   "devDependencies": {
@@ -55,7 +51,6 @@
     "@octokit/rest": "^22.0.1",
     "@playwright/test": "^1.65.1",
     "adm-zip": "^0.6.1",
-    "ajv": "6.15.0",
     "better-sqlite3": "13.2.0",
     "chokidar": "^4.0.3",
     "dockerode": "^5.0.1",

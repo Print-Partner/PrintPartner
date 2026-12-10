@@ -263,9 +263,6 @@ class ScenarioHelpers(unittest.TestCase):
         self.assertIn(b'name="file"; filename="thumbnail.png"', body)
         self.assertTrue(body.endswith(f"\r\n\r\nPNG\r\n--{boundary}--\r\n".encode()))
 
-    def test_renderer_version_is_read_from_the_contract(self):
-        self.assertRegex(scenarios.renderer_version(), r"^\w+$")
-
     def test_source_layer_names_its_source(self):
         layers = [
             {"layer_type": "addon", "project_id": 9, "project_name": "Extra"},

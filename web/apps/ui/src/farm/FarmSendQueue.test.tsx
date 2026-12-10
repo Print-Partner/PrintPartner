@@ -145,9 +145,10 @@ it("shows sends from two Builds with matching printer names, states and Producti
   const production = within(second).getByRole("link", { name: "Open Production for Synthetic bracket" });
   expect(production.getAttribute("href")).toBe("/builds/5/production");
   expect(queue.queryByText("removed.gcode")).toBeNull();
-  // The only buttons are the filter menus: nothing in the queue sends or changes a send.
+  // The only buttons open filter menus or a send's details: nothing in the queue sends or
+  // changes a send.
   expect(within(queueSection()).getAllByRole("button").map((b) => b.getAttribute("aria-haspopup")))
-    .toEqual(["menu", "menu", "menu", "menu"]);
+    .toEqual(["menu", "menu", "menu", "menu", "dialog", "dialog"]);
   expect(within(printerTable()).getAllByText("Ready")).toHaveLength(2);
   expect(paths().filter((path) => path === QUEUE)).toHaveLength(1);
   expectReadOnly();

@@ -6,7 +6,8 @@ import { writeCore } from "../core/rust";
 import { sendQueueQuery } from "../core/sendQueue";
 import { reason } from "../core/writes";
 import { useConnection } from "../frame/connection";
-import { Dialog } from "../frame/Dialog";
+import { DetailSheet } from "../frame/DetailSheet";
+import { HoldConfirmButton } from "../frame/HoldConfirmButton";
 import { MutationButton } from "../screen/ScreenTemplate";
 import { PrinterStatus } from "../status/PrinterStatus";
 import {
@@ -55,7 +56,8 @@ async function send(
 }
 
 /**
- * The explicit step before any print start, from the sheet or a row. `bedToClear` is true when
+ * The explicit step before any print start, from the sheet or a row. Start print is held to
+ * confirm, so a stray tap on a phone starts nothing. `bedToClear` is true when
  * the printer shows Bed to clear: the core shows that for an idle printer whose bed needs
  * clearing or is not confirmed clear, so the operator confirms it first.
  */
@@ -76,7 +78,7 @@ export function StartConfirm({
   onStart: () => void;
 }) {
   return (
-    <Dialog title="Start this print?" onClose={onCancel}>
+    <DetailSheet title="Start this print?" onClose={onCancel}>
       {bedToClear && (
         <p className="pp-banner" data-kind="attention" role="note">
           The bed needs clearing. Clear it before you start this print.
@@ -96,11 +98,9 @@ export function StartConfirm({
         <button type="button" className="pp-button" onClick={onCancel}>
           Cancel
         </button>
-        <MutationButton primary onClick={onStart}>
-          Start print
-        </MutationButton>
+        <HoldConfirmButton onConfirm={onStart}>Start print</HoldConfirmButton>
       </div>
-    </Dialog>
+    </DetailSheet>
   );
 }
 
@@ -338,7 +338,7 @@ export function SendSheet({
     );
   }
   return (
-    <Dialog title="Send a file" onClose={() => onClose()}>
+    <DetailSheet title="Send a file" onClose={() => onClose()}>
       <div className="pp-field">
         <label htmlFor={ids.file}>Sliced file</label>
         <input
@@ -379,6 +379,6 @@ export function SendSheet({
           </button>
         )}
       </div>
-    </Dialog>
+    </DetailSheet>
   );
 }

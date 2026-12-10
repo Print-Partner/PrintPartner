@@ -1516,8 +1516,11 @@ mod tests {
 
         /// Every Build of `tenant` read in id order through one budget, as the
         /// task feed reads them.
+        /// A fixture database, its revision path, tenant, and a corrupting statement.
+        type Fixture<'a> = (&'a [u8], &'a str, &'a str, &'a str);
+
         fn read_all(
-            (database, repo, tenant, mutation): (&[u8], &str, &str, &str),
+            (database, repo, tenant, mutation): Fixture<'_>,
             mut budget: graph::Budget,
         ) -> String {
             let root = pp_testkit::private_temp_dir(None).unwrap();
@@ -1591,8 +1594,7 @@ mod tests {
         const FIXTURE: &str = "repos/1/revisions/fixture";
 
         /// Fixtures, some corrupted past their triggers, and each one's digest.
-        #[allow(clippy::type_complexity)]
-        const CASES: [(&str, (&[u8], &str, &str, &str), &str); 9] = [
+        const CASES: [(&str, Fixture<'static>, &str); 9] = [
             (
                 "plan",
                 (PLAN, ACCEPTED, "default", ""),

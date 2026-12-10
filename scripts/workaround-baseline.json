@@ -1,5 +1,5 @@
 {
   "todoComments": 0,
-  "eslintDisable": 1,
+  "eslintDisable": 0,
   "rustAllow": 0
 }

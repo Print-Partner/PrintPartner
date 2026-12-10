@@ -26,18 +26,28 @@ function quiet(t) {
 test("baseline must list every area with a nonnegative integer", () => {
   assert.deepEqual(parseBaseline(JSON.stringify(zero())), { method: null, counts: zero() });
   assert.deepEqual(parseBaseline(JSON.stringify(baseline(zero()))), baseline(zero()));
-  for (const bad of [{}, { ...zero(), extra: 0 }, { ...zero(), rust: -1 }, { ...zero(), rust: 1.5 }, { ...zero(), rust: "1" }]) {
+  for (const bad of [{}, { ...zero(), rust: -1 }, { ...zero(), rust: 1.5 }, { ...zero(), rust: "1" }]) {
     assert.throws(() => parseBaseline(JSON.stringify(bad)));
+  }
+  const missingRust = Object.fromEntries(Object.entries(zero()).filter(([area]) => area !== "rust"));
+  for (const bad of [{}, { ...zero(), extra: 0 }, missingRust]) {
+    assert.throws(() => parseBaseline(JSON.stringify(baseline(bad))), /exactly these areas/);
   }
   for (const bad of [{ method: "", counts: zero() }, { method: 1, counts: zero() }, { method: METHOD }]) {
     assert.throws(() => parseBaseline(JSON.stringify(bad)));
   }
 });
 
-test("a base baseline may still list the retired old UI and server areas, which are dropped", () => {
-  const withOldUi = baseline({ ...zero(), "web/apps/web": 32984, "web/apps/server": 112373 });
+test("a base baseline may still list the retired areas, which are dropped", () => {
+  const withOldUi = baseline({ ...zero(), "web/apps/web": 32984, "web/apps/server": 112373, "web/packages": 402 });
   assert.deepEqual(parseBaseline(JSON.stringify(withOldUi)), baseline(zero()));
   assert.throws(() => parseBaseline(JSON.stringify(baseline({ ...zero(), "web/apps/old": 0 }))));
+});
+
+test("a baseline measured another way may predate the current areas", () => {
+  const revision2 = baseline({ "web/packages": 402, rust: 170911, "slicer-sidecar": 60 }, "revision 2");
+  assert.deepEqual(parseBaseline(JSON.stringify(revision2)), baseline({ rust: 170911, "slicer-sidecar": 60 }, "revision 2"));
+  assert.throws(() => parseBaseline(JSON.stringify(baseline({ "web/packages": 402 }, "revision 2"))), /exactly these areas/);
 });
 
 test("formatter config fingerprint ignores checkout line-ending changes", () => {
@@ -55,9 +65,9 @@ test("an empty or malformed jscpd report never passes", () => {
 });
 
 test("compare reports increases and decreases per area", () => {
-  const current = { ...zero(), rust: 2, "web/packages": 0 };
-  const baseline = { ...zero(), rust: 1, "web/packages": 3 };
-  assert.deepEqual(compare(current, baseline), { increased: ["rust"], decreased: ["web/packages"] });
+  const current = { ...zero(), rust: 2, "web/apps/ui": 0 };
+  const baseline = { ...zero(), rust: 1, "web/apps/ui": 3 };
+  assert.deepEqual(compare(current, baseline), { increased: ["rust"], decreased: ["web/apps/ui"] });
 });
 
 test("jscpd thresholds are pinned explicitly", () => {
@@ -137,27 +147,27 @@ test("real jscpd finds a copied block and ignores fixtures", (t) => {
     const lines = Array.from({ length: 12 }, (_, i) => (name.endsWith(".py") ? `v${i} = ${i} * ${i + 7}` : `const v${i} = ${i} * ${i + 7};`));
     writeFileSync(join(root, path, name), `${lines.join("\n")}\n`);
   }
-  mkdirSync(join(root, "web/packages/fixtures"), { recursive: true });
-  writeFileSync(join(root, "web/packages/fixtures/a.ts"), fn("first"));
-  writeFileSync(join(root, "web/packages/fixtures/b.ts"), fn("second"));
-  assert.equal(scan(root)["web/packages"].duplicatedTokens, 0);
-  writeFileSync(join(root, "web/packages/a.ts"), fn("first"));
-  writeFileSync(join(root, "web/packages/b.ts"), fn("second"));
-  const found = scan(root)["web/packages"];
+  mkdirSync(join(root, "web/apps/ui/fixtures"), { recursive: true });
+  writeFileSync(join(root, "web/apps/ui/fixtures/a.ts"), fn("first"));
+  writeFileSync(join(root, "web/apps/ui/fixtures/b.ts"), fn("second"));
+  assert.equal(scan(root)["web/apps/ui"].duplicatedTokens, 0);
+  writeFileSync(join(root, "web/apps/ui/a.ts"), fn("first"));
+  writeFileSync(join(root, "web/apps/ui/b.ts"), fn("second"));
+  const found = scan(root)["web/apps/ui"];
   assert.ok(found.duplicatedTokens >= 50, `expected the copied block, got ${found.duplicatedTokens}`);
   assert.equal(found.clones.length, 1);
-  assert.deepEqual(new Set([found.clones[0].firstFile.name, found.clones[0].secondFile.name]), new Set(["web/packages/a.ts", "web/packages/b.ts"]));
-  writeFileSync(join(root, "web/packages/a.ts"), `${fn("first").replace(/\s+/g, " ")}\n`);
-  writeFileSync(join(root, "web/packages/b.ts"), `${fn("second").replace(/\s+/g, " ")}\n`);
-  assert.equal(scan(root)["web/packages"].duplicatedTokens, found.duplicatedTokens, "line wrapping must not change the baseline");
+  assert.deepEqual(new Set([found.clones[0].firstFile.name, found.clones[0].secondFile.name]), new Set(["web/apps/ui/a.ts", "web/apps/ui/b.ts"]));
+  writeFileSync(join(root, "web/apps/ui/a.ts"), `${fn("first").replace(/\s+/g, " ")}\n`);
+  writeFileSync(join(root, "web/apps/ui/b.ts"), `${fn("second").replace(/\s+/g, " ")}\n`);
+  assert.equal(scan(root)["web/apps/ui"].duplicatedTokens, found.duplicatedTokens, "line wrapping must not change the baseline");
   assert.equal(scan(root).rust.duplicatedTokens, 0);
   // Tests live outside src/ and are often plain JavaScript.
-  const before = scan(root)["web/packages"].duplicatedTokens;
-  mkdirSync(join(root, "web/packages/test"), { recursive: true });
+  const before = scan(root)["web/apps/ui"].duplicatedTokens;
+  mkdirSync(join(root, "web/apps/ui/test"), { recursive: true });
   const js = (name) => fn(name).replace(/: number\[\]/g, "");
-  writeFileSync(join(root, "web/packages/test/a.browser.mjs"), js("first"));
-  writeFileSync(join(root, "web/packages/test/b.browser.mjs"), js("second"));
-  assert.ok(scan(root)["web/packages"].duplicatedTokens >= before + 50, "copied test JavaScript must count");
+  writeFileSync(join(root, "web/apps/ui/test/a.browser.mjs"), js("first"));
+  writeFileSync(join(root, "web/apps/ui/test/b.browser.mjs"), js("second"));
+  assert.ok(scan(root)["web/apps/ui"].duplicatedTokens >= before + 50, "copied test JavaScript must count");
 });
 
 test("formatting a copied block with Prettier does not change the count", (t) => {
@@ -172,10 +182,10 @@ test("formatting a copied block with Prettier does not change the count", (t) =>
   const fields = Array.from({ length: 10 }, (_, i) => `    field${i}: rows.map(row => row.values[${i}] * scale)`);
   const raw = (name) => `export function ${name}(rows: Row[], scale: number) {\n  return {\n${fields.join(",\n")}\n  };\n}\n`;
   const formatted = (name) => raw(name).replace(/row =>/g, "(row) =>").replace(/scale\)\n  \};/, "scale),\n  };");
-  writeFileSync(join(root, "web/packages/a.ts"), raw("first"));
-  writeFileSync(join(root, "web/packages/b.ts"), raw("second"));
-  const before = scan(root)["web/packages"].duplicatedTokens;
+  writeFileSync(join(root, "web/apps/ui/a.ts"), raw("first"));
+  writeFileSync(join(root, "web/apps/ui/b.ts"), raw("second"));
+  const before = scan(root)["web/apps/ui"].duplicatedTokens;
   assert.ok(before >= 50, `expected the copied block, got ${before}`);
-  writeFileSync(join(root, "web/packages/a.ts"), formatted("first"));
-  assert.equal(scan(root)["web/packages"].duplicatedTokens, before);
+  writeFileSync(join(root, "web/apps/ui/a.ts"), formatted("first"));
+  assert.equal(scan(root)["web/apps/ui"].duplicatedTokens, before);
 });

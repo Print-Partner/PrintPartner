@@ -198,7 +198,7 @@ RUST_FAST_STEPS = frozenset({
     "ast-grep", "boundaries", "historical-schema", "fmt", "rust-deps", "clippy", FAST_NEXTEST,
 })
 DUPLICATION_PREFIXES = (
-    "web/packages/", "rust/crates/", "slicer-sidecar/", "scripts/check-duplication",
+    "web/apps/ui/", "rust/crates/", "slicer-sidecar/", "scripts/check-duplication",
 )
 
 

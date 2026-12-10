@@ -131,8 +131,7 @@ export function FilterMenu({
         onClick={() => (open ? close(false) : show(selectedIndex))}
         onKeyDown={onButtonKey}
       >
-        {label}
-        {activeText !== undefined && <span className="pp-filter-value">: {activeText}</span>}
+        {activeText === undefined ? label : `${label}: ${activeText}`}
       </button>
       {open && (
         <div

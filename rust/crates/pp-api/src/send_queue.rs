@@ -18,6 +18,8 @@
 //!   send with an unknown outcome, [`ReconcileSendRequest`], where `job_id`
 //!   is the item's `upload_job_id` the user answered about.
 //! - `DELETE /api/v2/printer-send-queue/{id}` (Remove).
+//! - `POST /api/v2/printer-send-queue/items/{id}/move`, `.../move` (Bulk
+//!   move) and `.../items/{id}/position` (Reorder), GRE-1029: see [`moves`].
 //! - `POST /api/v2/printer-send-queue/checkoff-preview` (GRE-1896): the same
 //!   form's `profile_id` and file, answered with the Checkoff units Add with
 //!   `link_checkoff` would link, [`SendUnitsPreview`]. It writes nothing.
@@ -61,6 +63,7 @@ use std::{
     time::Duration,
 };
 
+pub mod moves;
 mod units;
 pub use units::{SendUnitsPart, SendUnitsPreview, SlicedFileRead};
 
@@ -185,6 +188,15 @@ pub fn send_queue_router(
             get(upload_only).put(set_upload_only),
         )
         .route("/printer-send-queue/drain", post(drain))
+        .route("/printer-send-queue/move", post(moves::move_items))
+        .route(
+            "/printer-send-queue/items/{id}/move",
+            post(moves::move_item),
+        )
+        .route(
+            "/printer-send-queue/items/{id}/position",
+            post(moves::reorder),
+        )
         .route("/printer-send-queue/{id}/dispatch", post(dispatch))
         .route("/printer-send-queue/{id}/reconcile", post(reconcile))
         .route("/printer-send-queue/{id}", delete(remove));
@@ -314,7 +326,7 @@ fn present(reply: Option<anyhow::Result<Reply>>) -> Response {
             detail,
             code,
         })) => refused(status, detail, code),
-        Some(Ok(Reply::Items(_) | Reply::UploadOnly(_))) | None => internal(),
+        Some(Ok(Reply::Items(_) | Reply::UploadOnly(_) | Reply::Moved { .. })) | None => internal(),
         Some(Err(error)) => match error.downcast_ref::<Refusal>() {
             Some(Refusal(status, detail)) => failure(*status, detail),
             None => read_error(&error),
@@ -619,8 +631,11 @@ async fn drain(
                 Reply::Refused { status, detail, .. } if status != 409 => {
                     results.push(json!({ "item_id": id, "error": detail }));
                 }
-                Reply::Refused { .. } | Reply::Item(_) | Reply::Items(_) | Reply::UploadOnly(_) => {
-                }
+                Reply::Refused { .. }
+                | Reply::Item(_)
+                | Reply::Items(_)
+                | Reply::UploadOnly(_)
+                | Reply::Moved { .. } => {}
             }
         }
         Ok(Ok(results))
@@ -649,7 +664,7 @@ fn unsettled(error: &anyhow::Error) -> &'static str {
 /// and checked by `pp-core`'s mounted-route contract test. Add to queue takes
 /// a `multipart/form-data` body, so it lists no request DTO; Send now sends no
 /// body, since the replacement UI never sends `force`.
-pub const CLIENT_ROUTES: [ClientRoute; 5] = [
+pub const CLIENT_ROUTES: [ClientRoute; 8] = [
     route(
         "addQueuedSend",
         "POST",
@@ -692,6 +707,33 @@ pub const CLIENT_ROUTES: [ClientRoute; 5] = [
             "/api/v2/printer-send-queue/{id}",
             None,
             "QueuedSendReceipt",
+        )
+    },
+    ClientRoute {
+        text_params: &["id"],
+        ..route(
+            "moveQueuedSend",
+            "POST",
+            "/api/v2/printer-send-queue/items/{id}/move",
+            Some("MoveSendRequest"),
+            "QueueMoveReceipt",
+        )
+    },
+    route(
+        "moveQueuedSends",
+        "POST",
+        "/api/v2/printer-send-queue/move",
+        Some("BulkMoveSendRequest"),
+        "BulkMoveReceipt",
+    ),
+    ClientRoute {
+        text_params: &["id"],
+        ..route(
+            "reorderQueuedSend",
+            "POST",
+            "/api/v2/printer-send-queue/items/{id}/position",
+            Some("ReorderSendRequest"),
+            "QueueMoveReceipt",
         )
     },
 ];
@@ -810,5 +852,5 @@ pub fn client_document(document: &mut Value) -> Result<(), serde_json::Error> {
     if let Some(fixtures) = document["fixtures"].as_array_mut() {
         fixtures.extend(cases);
     }
-    Ok(())
+    moves::client_document(document, item(SendState::Queued, false))
 }

@@ -1444,7 +1444,10 @@ pub(crate) mod codegen {
             FarmPrinterList { printers },
             CheckoffResultList { results },
             UnmatchedPrintList { prints },
-            SendQueue { items },
+            SendQueue {
+                items,
+                version: 9_007_199_254_740_991,
+            },
         )
     }
 

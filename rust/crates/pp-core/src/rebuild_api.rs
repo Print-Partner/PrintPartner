@@ -1257,7 +1257,14 @@ mod tests {
         let missing_proposed_draft = route.name == "stageDraftProposal"
             && status == 409
             && body["detail"] == "Selected Working Plan not found";
+        // The queue move samples name no configured printer or stored item.
+        let queue_move = matches!(
+            route.name,
+            "moveQueuedSend" | "moveQueuedSends" | "reorderQueuedSend"
+        ) && matches!(status, 404 | 409)
+            && body["detail"].is_string();
         status == 200
+            || queue_move
             || duplicated
             || promoted_non_experiment
             || missing_refresh_draft

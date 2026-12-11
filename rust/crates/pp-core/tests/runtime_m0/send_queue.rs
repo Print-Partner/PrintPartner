@@ -287,7 +287,7 @@ async fn create_build(origin: &str, cookie: &str) -> i64 {
 /// Add sends nothing; Send now uploads once and never starts the print.
 async fn upload_only_sends_once(origin: &str, cookie: &str, build: i64, printers: &Printers) {
     let (_, queue) = call(origin, cookie, "GET", QUEUE).await;
-    assert_eq!(queue, json!({"items": []}));
+    assert_eq!(queue, json!({"items": [], "version": 0}));
     let item = add(origin, cookie, "p-accepting", build, false).await;
     let none = Value::Null;
     assert_eq!(

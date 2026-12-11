@@ -1048,3 +1048,107 @@ async fn gre_1896_add_refuses_checkoff_units_cut_blank_or_broken() {
     }
     assert_eq!(queue.counts(), before);
 }
+
+#[tokio::test]
+async fn gre_1029_move_bulk_move_and_reorder_over_http_never_send() {
+    let items = [
+        ("q1", "p-a", "queued", None),
+        ("q2", "p-a", "queued", None),
+        ("q3", "p-a", "done", None),
+    ];
+    let queue = Queue::open(Targets::default(), &items);
+    let printer = |id: &str, depth: u32| {
+        json!({"id": id, "name": id, "model": "MK4", "bed_width_mm": 250, "bed_depth_mm": depth,
+               "bed_height_mm": 220, "margin_mm": 5, "max_filament_slots": 1, "loaded_filaments": []})
+    };
+    let fleet = json!([
+        printer("p-a", 210),
+        printer("p-b", 210),
+        printer("p-c", 220)
+    ]);
+    rusqlite::Connection::open(queue.root.join("print-partner.db"))
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO app_settings(tenant_id,key,value) VALUES('default','printer.fleet',?1)",
+            [fleet.to_string()],
+        )
+        .unwrap();
+    // The credential comes first, even for a bad body.
+    for path in ["move", "items/q1/move", "items/q1/position"] {
+        let path = format!("/api/v2/printer-send-queue/{path}");
+        for cookie in [None, Some("pp_session=wrong")] {
+            let (status, _) =
+                loopback::send(&queue.router, "POST", &path, Some("{\"x\":1}"), cookie).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        }
+        let (status, _) = queue
+            .send("POST", &path, "{\"expected_version\":0,\"x\":1}")
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+    }
+    let body = |target: &str, version: u64| {
+        json!({"target_printer_id": target, "expected_version": version}).to_string()
+    };
+    let (status, refused) = queue
+        .send(
+            "POST",
+            "/api/v2/printer-send-queue/items/q1/move",
+            &body("p-c", 0),
+        )
+        .await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (StatusCode::CONFLICT, &json!("profile_mismatch"))
+    );
+    let (status, moved) = queue
+        .send(
+            "POST",
+            "/api/v2/printer-send-queue/items/q1/move",
+            &body("p-b", 0),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(
+        (&moved["item"]["printer_id"], &moved["version"]),
+        (&json!("p-b"), &json!(1))
+    );
+    let (status, stale) = queue
+        .send(
+            "POST",
+            "/api/v2/printer-send-queue/items/q2/move",
+            &body("p-b", 0),
+        )
+        .await;
+    assert_eq!(
+        (status, &stale["code"]),
+        (StatusCode::CONFLICT, &json!("version_changed"))
+    );
+
+    let bulk =
+        json!({"item_ids": ["q2", "q3", "zz"], "target_printer_id": "p-b", "expected_version": 1});
+    let (status, bulk) = queue
+        .send("POST", "/api/v2/printer-send-queue/move", &bulk.to_string())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{bulk}");
+    assert_eq!(
+        (&bulk["moved"][0]["id"], &bulk["skipped"], &bulk["version"]),
+        (
+            &json!("q2"),
+            &json!([{"id": "q3", "reason": "not_queued"}, {"id": "zz", "reason": "not_found"}]),
+            &json!(2)
+        )
+    );
+    let top = json!({"to_top": true, "expected_version": 2}).to_string();
+    let (status, top) = queue
+        .send("POST", "/api/v2/printer-send-queue/items/q2/position", &top)
+        .await;
+    assert_eq!(
+        (status, &top["item"]["printer_id"], &top["version"]),
+        (StatusCode::OK, &json!("p-b"), &json!(3))
+    );
+    // Nothing was prepared, dispatched or enqueued.
+    assert_eq!(
+        (*queue.targets.dispatches.lock().unwrap(), queue.counts().1),
+        (0, 0)
+    );
+}

@@ -17,6 +17,8 @@
 //!   dispatch does before it refuses.
 //! - [`Request::Add`] writes a new `queued` item for a staged file
 //!   (GRE-1227).
+//! - [`Request::Move`] and [`Request::Reorder`] (GRE-1029) change an item's
+//!   printer or its place in that printer's queue; see [`moves`].
 //! - [`Request::Get`] and [`Request::Ready`] read what a route checks before
 //!   it dispatches.
 //!
@@ -25,6 +27,7 @@
 //! with 409.
 
 mod enqueue;
+pub mod moves;
 
 pub(crate) use enqueue::checkoff_units;
 pub use enqueue::{BAD_UNITS, NewItem, UNITS_CHANGED};
@@ -110,6 +113,19 @@ pub enum Request {
     Missing {
         id: String,
     },
+    /// Moves each of `ids` that can move to `target_printer_id`, when the
+    /// queue is still at `expected_version`.
+    Move {
+        ids: Vec<String>,
+        target_printer_id: String,
+        expected_version: u64,
+    },
+    /// Puts `id` at `place` among its printer's queued items.
+    Reorder {
+        id: String,
+        place: moves::Place,
+        expected_version: u64,
+    },
     /// The user's answer for an item whose last send has an unknown outcome.
     /// `job_id` is the item's `upload_job_id` the user answered about, so
     /// a late answer never closes a newer send.
@@ -129,6 +145,13 @@ pub enum Reply {
     Dispatched {
         item: Value,
         job_id: String,
+    },
+    /// Move or Reorder: the items that moved, those skipped with a code, and
+    /// the queue version after the call.
+    Moved {
+        moved: Vec<Value>,
+        skipped: Vec<(String, &'static str)>,
+        version: u64,
     },
     /// `code` is the problem code a route adds, when there is one.
     Refused {
@@ -277,6 +300,16 @@ fn transact(
             }
             Request::Remove { id } => remove(&tx, &tenant, &subject, &id)?,
             Request::Missing { id } => missing(&tx, &tenant, &id)?,
+            Request::Move {
+                ids,
+                target_printer_id,
+                expected_version,
+            } => moves::move_items(&tx, &tenant, &ids, &target_printer_id, expected_version)?,
+            Request::Reorder {
+                id,
+                place,
+                expected_version,
+            } => moves::reorder(&tx, &tenant, &id, &place, expected_version)?,
             Request::Reconcile {
                 id,
                 job_id,
@@ -285,8 +318,10 @@ fn transact(
         }
     };
     if !matches!(reply, Reply::Refused { .. }) {
-        if changes_queue {
+        // Move and Reorder raise the version themselves, only on a change.
+        if changes_queue && !matches!(reply, Reply::Moved { .. }) {
             super::trim(&tx, &tenant)?;
+            super::bump(&tx, &tenant)?;
         }
         tx.commit()
             .map_err(|_| anyhow!(JobFailure::CommitUnknown))?;

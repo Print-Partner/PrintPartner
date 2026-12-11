@@ -431,3 +431,40 @@ fn a_replay_candidate_does_not_make_a_new_send_ambiguous() {
         "a replay candidate cannot make a new send ambiguous"
     );
 }
+
+#[test]
+fn gre_2225_the_first_running_status_records_started_at_once() {
+    let mut fresh = link(json!({"started": true}));
+    assert_eq!(fresh["started_at"], Value::Null);
+    assert_eq!(
+        apply(&mut fresh, MarkActive(Some(5.0)), NOW),
+        Some(Change::Active)
+    );
+    assert_eq!(fresh["started_at"], NOW);
+    let later = "2026-11-21T13:00:00.000Z";
+    assert_eq!(
+        apply(&mut fresh, MarkActive(Some(40.0)), later),
+        Some(Change::Active)
+    );
+    assert_eq!(fresh["started_at"], NOW, "a later status keeps the first");
+    let stored = links::public(&fresh);
+    assert_eq!(
+        links::parse(&stored, later).unwrap()["started_at"],
+        NOW,
+        "the stored link keeps it"
+    );
+    let mut before = link(json!({"saw_active": true}));
+    apply(&mut before, MarkActive(Some(60.0)), later);
+    assert_eq!(
+        before["started_at"],
+        Value::Null,
+        "a print seen running before GRE-2225 has no recorded start"
+    );
+    assert!(
+        !links::public(&link(json!({})))
+            .as_object()
+            .unwrap()
+            .contains_key("started_at"),
+        "a link never seen running stores no key"
+    );
+}

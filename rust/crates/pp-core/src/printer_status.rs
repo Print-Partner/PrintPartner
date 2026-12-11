@@ -262,6 +262,10 @@ pub(crate) fn observe(
             .map(|progress| progress.clamp(0.0, 100.0).round() as u8),
         filename: status.filename,
         last_heard_at: last_heard.map(iso_time),
+        remaining_seconds: status
+            .eta_seconds
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+            .map(|seconds| seconds.round() as u64),
         state_since: observations.state_since(id).map(iso_time),
     }
 }

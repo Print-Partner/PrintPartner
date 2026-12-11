@@ -787,11 +787,11 @@ pub(crate) mod codegen {
             build_workflow::{TaskFeed, UnavailableBuild, rank},
             farm::{
                 CheckoffResult, CheckoffResultList, CheckoffResultState, CheckoffUnit, FarmPrinter,
-                FarmPrinterList, FileNameEvidence, HostOutcome, IntegrationKind, LoadedFilament,
-                MatchBasis, MatchConfidence, MatchEvidence, MatchSuggestion, MatchSuggestionList,
-                ObjectListEvidence, PrinterIntegration, PrinterReason, QueuedSend, ResolvedUnit,
-                SendQueue, SendState, SuggestedBuild, SuggestedPlate, TimeWindowEvidence,
-                UnitResult, UnmatchedPrint, UnmatchedPrintList,
+                FarmPrinterList, FileNameEvidence, GramsBasis, HostOutcome, IntegrationKind,
+                LoadedFilament, MatchBasis, MatchConfidence, MatchEvidence, MatchSuggestion,
+                MatchSuggestionList, ObjectListEvidence, PrinterIntegration, PrinterReason,
+                QueuedSend, ResolvedUnit, SendQueue, SendState, SuggestedBuild, SuggestedPlate,
+                TimeWindowEvidence, UnitResult, UnmatchedPrint, UnmatchedPrintList,
             },
             planning::{
                 BuildPlanning, BuildPlanningBrief, BuildPlanningPhase, BuildPlanningReadiness,
@@ -1280,7 +1280,17 @@ pub(crate) mod codegen {
                         } else {
                             String::new()
                         },
+                        material: filled.then(|| "PLA".into()),
+                        color_hex: filled.then(|| "#ff0000".into()),
+                        spool_id: filled.then(|| "spoolman:spoolman-1:spool:7".into()),
+                        spool_name: filled.then(|| UNICODE.into()),
+                        remaining_grams: filled.then_some(812),
                     }],
+                    active_filename: filled.then(|| format!("{UNICODE}.gcode")),
+                    result_id: filled.then(|| "link-0".into()),
+                    started_at: filled.then(|| "2026-11-05T01:00:00.000Z".into()),
+                    elapsed_seconds: filled.then_some(3600),
+                    remaining_seconds: filled.then_some(u64::from(u32::MAX)),
                 }
             })
             .collect();
@@ -1338,6 +1348,17 @@ pub(crate) mod codegen {
                 created_at: "2026-11-05T00:00:00.000Z".into(),
                 completed_at: filled.then(|| "2026-11-05T01:00:00.000Z".into()),
                 applied_at: filled.then(|| "2026-11-05T01:30:00.000Z".into()),
+                started_at: filled.then(|| "2026-11-05T00:10:00.000Z".into()),
+                grams: filled.then_some(13),
+                grams_basis: [
+                    None,
+                    Some(GramsBasis::Estimated),
+                    Some(GramsBasis::Measured),
+                ][index % 3],
+                filament_color_id: filled.then(|| "pla-red".into()),
+                filament_label: filled.then(|| format!("PLA · {UNICODE}")),
+                material: filled.then(|| "PLA".into()),
+                color_hex: filled.then(|| "#ff0000".into()),
             }
         })
         .collect();
@@ -2524,6 +2545,8 @@ pub(crate) mod codegen {
         let need = |grams_needed: GramsNeeded, grams_available, status| FilamentNeed {
             filament_color_id: "spoolman:local:filament:2".into(),
             label: format!("Prusament PLA · {UNICODE}"),
+            material: Some("PLA".into()),
+            color_hex: Some("#112233".into()),
             grams_needed: grams_needed.clone(),
             grams_available,
             status,

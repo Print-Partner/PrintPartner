@@ -76,7 +76,7 @@ started the print.
 
 | Host status | Link change |
 | --- | --- |
-| `printing` or `paused` with the link's file | `saw_active`; `last_progress` rises to the rounded percent |
+| `printing` or `paused` with the link's file | `saw_active`; `last_progress` rises to the rounded percent; `started_at` now the first time (GRE-2225) |
 | `complete` with the link's file or no file name, once the link ran, unless it replays a recorded finish (the fourth rule below) | `awaiting_verify`, `success`, `completed_at` now |
 | `error` with the link's file once it ran, or after it was seen printing | `host_failed`, `failed` |
 | `idle` after the link saw its print run, at 99% or more, not cancelled | `awaiting_verify` (a missed brief `complete`) |
@@ -148,6 +148,24 @@ the two.
 printer is unreachable and `null` when no watcher has heard from it.
 `progress_percent` is a whole percent while printing or paused, else `null`.
 
+GRE-2225 adds facts that are omitted from the body while unknown, never
+guessed:
+
+- `active_filename`: the file the printer reports while printing or paused.
+- `result_id`: the `watching` Checkoff result for that file, as
+  [`/ws/printers`](printer-stream.md) names it.
+- `started_at`: when that result was first seen printing (the reconcile table
+  above). A link seen running before GRE-2225 has none.
+- `elapsed_seconds`: from `started_at` to `last_heard_at`, so it does not move
+  between polls.
+- `remaining_seconds`: the host's own estimate while printing or paused:
+  PrusaLink `time_remaining` or Bambu `mc_remaining_time`. Moonraker's
+  driver reports none, so its printers omit it.
+- Each `loaded_filaments` row adds `color_hex` when the slot holds a catalog
+  colour. `material`, `spool_id`, `spool_name` and `remaining_grams` are
+  Spoolman facts. Farm reads are one SQLite read and never contact Spoolman,
+  so these stay omitted until a Spoolman-backed read supplies them.
+
 `bed_clear` is `clear` only after an operator confirmation: a verified result
 on that printer whose `applied_at` is not older than any later finished print.
 It is `needs_clearing` while printing or paused, when Moonraker reports
@@ -172,7 +190,15 @@ read as cleared. Otherwise it is
   `filename`, `state` (`watching`, `awaiting_verify`, `host_failed`,
   `dismissed`, `verified`; Node's legacy `applied` reads as `verified`),
   `host_outcome`, `unit_count`, `resolved_unit_count`, `units`,
-  `resolved_units`, `created_at`, `completed_at`, `applied_at`. Every stored result, in stored order. As in
+  `resolved_units`, `created_at`, `completed_at`, `applied_at`, and these
+  GRE-2225 facts, each omitted while unknown: `started_at` (see the reconcile
+  table), `grams` and `grams_basis` (`estimated` or `measured`) from the
+  send's `print_link_grams` row, rounded to the nearest gram, and
+  `filament_color_id`, `filament_label`, `color_hex` and `material` when every
+  unit's Part names the same filament. A catalog filament gives its label and
+  colour; any other keeps the Parts' shared custom colour. `material` stays
+  omitted because the catalog names none and this read does not contact
+  Spoolman. Every stored result, in stored order. As in
   Node, a missing `host_outcome` reads `success` for verified and awaiting
   results and `failed` for `host_failed`, and a missing `completed_at` reads
   `applied_at`.

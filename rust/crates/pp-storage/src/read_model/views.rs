@@ -14,7 +14,7 @@ pub struct Color {
     pub hex: String,
 }
 impl Color {
-    fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         if self.product_line.is_empty() {
             self.display_name.clone()
         } else {

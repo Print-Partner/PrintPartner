@@ -49,6 +49,7 @@ fn seen(state: HostState) -> Observation {
         progress_percent: Some(42),
         filename: Some("dir/Plate.gcode".into()),
         last_heard_at: Some("2026-11-05T02:00:00.000Z".into()),
+        remaining_seconds: None,
         state_since: Some("2026-11-05T01:00:00.000Z".into()),
     }
 }
@@ -121,7 +122,8 @@ fn farm_printer_reasons_are_distinct_and_only_enabled_printers_are_observed() {
             "integration": {"id": "moon", "kind": "moonraker"},
             "state": {"execution": "printing", "bed_clear": "needs_clearing", "display": "printing"},
             "reason": null, "last_heard_at": "2026-11-05T02:00:00.000Z", "progress_percent": 42,
-            "loaded_filaments": [{"slot": 1, "filament_color_id": null, "label": ""}]})
+            "loaded_filaments": [{"slot": 1, "filament_color_id": null, "label": ""}],
+            "active_filename": "dir/Plate.gcode"})
     );
     let idle = farm.printers(observe(seen(HostState::Idle)));
     assert_eq!(idle.printers[4].progress_percent, None);
@@ -152,6 +154,7 @@ fn farm_bed_is_clear_only_after_a_verified_result_with_nothing_newer() {
         progress_percent: None,
         filename: Some("direct.gcode".into()),
         last_heard_at: None,
+        remaining_seconds: None,
         state_since: Some("2026-11-05T01:00:00.000Z".into()),
     };
     let direct = farm(json!([verified]), json!([])).printers(observe(direct));
@@ -166,6 +169,7 @@ fn farm_bed_is_clear_only_after_a_verified_result_with_nothing_newer() {
             progress_percent: None,
             filename: Some("Plate.gcode".into()),
             last_heard_at: None,
+            remaining_seconds: None,
             state_since: since.map(Into::into),
         };
         let reprint = farm(json!([verified]), json!([])).printers(observe(reprint));
@@ -482,5 +486,153 @@ fn ticket_t_22_unpolled_prusalink_hosts_never_wait_on_a_status() {
     assert_eq!(
         blank.printers[0].reason,
         Some(PrinterReason::MonitoringNotSupported)
+    );
+}
+
+#[test]
+fn gre_2225_results_carry_recorded_grams_and_one_shared_part_filament() {
+    const BLACK: &str = "abs-matte::black-pantone-7c";
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection
+        .execute_batch(&format!(
+            "CREATE TABLE parts (id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL,
+                 filename TEXT NOT NULL, filament_color_id TEXT, filament_custom_hex TEXT);
+             CREATE TABLE print_link_grams (tenant_id TEXT, link_id TEXT, grams REAL, basis TEXT);
+             INSERT INTO parts VALUES (1, 'default', 'a.stl', ' {BLACK} ', NULL),
+                 (2, 'default', 'b.stl', '{BLACK}', '#123456'),
+                 (3, 'default', 'c.stl', 'spoolman:s:filament:4', '#abcdef'),
+                 (4, 'default', 'd.stl', 'spoolman:s:filament:4', '#abcdef'),
+                 (5, 'default', 'e.stl', 'pla-other', NULL),
+                 (6, 'other', 'f.stl', '{BLACK}', NULL);
+             INSERT INTO print_link_grams VALUES ('default', 'catalog', 12.5, 'measured'),
+                 ('default', 'custom', 3.0, 'estimated'), ('other', 'mixed', 9.0, 'measured');"
+        ))
+        .unwrap();
+    let stored = |id: &str, parts: &[i64]| {
+        let mut stored = link("watching", None, None);
+        stored["id"] = json!(id);
+        stored["units"] = parts
+            .iter()
+            .map(|part| json!({"part_id": part, "unit_index": 0}))
+            .collect();
+        stored
+    };
+    let mut read = farm(
+        json!([
+            stored("catalog", &[1, 2]),
+            stored("custom", &[3, 4]),
+            stored("mixed", &[1, 5]),
+            stored("foreign", &[6]),
+        ]),
+        json!([]),
+    );
+    let tx = connection.transaction().unwrap();
+    read.add_recorded_facts(&tx, "default").unwrap();
+    let facts: Vec<_> = read
+        .checkoff()
+        .results
+        .into_iter()
+        .map(|result| {
+            (
+                result.grams,
+                result.grams_basis,
+                result.filament_color_id,
+                result.filament_label,
+                result.color_hex,
+                result.material,
+            )
+        })
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            (
+                Some(13),
+                Some(GramsBasis::Measured),
+                Some(BLACK.into()),
+                Some("ABS Matte · Black (Pantone 7C)".into()),
+                Some("#c0afa1".into()),
+                None
+            ),
+            (
+                Some(3),
+                Some(GramsBasis::Estimated),
+                Some("spoolman:s:filament:4".into()),
+                None,
+                Some("#abcdef".into()),
+                None
+            ),
+            (None, None, None, None, None, None),
+            (None, None, None, None, None, None),
+        ],
+        "differing filaments, another tenant's Part and another tenant's grams stay null"
+    );
+}
+
+#[test]
+fn gre_2225_a_running_printer_names_its_result_start_and_times() {
+    let mut watching = link("watching", None, None);
+    watching["started_at"] = json!("2026-11-05T01:30:00.000Z");
+    let farm = farm(json!([watching]), json!([]));
+    let mut printing = seen(HostState::Printing);
+    if let Observation::Seen {
+        remaining_seconds, ..
+    } = &mut printing
+    {
+        *remaining_seconds = Some(900);
+    }
+    let moon = &farm.printers(observe(printing.clone())).printers[4];
+    assert_eq!(
+        (
+            moon.active_filename.as_deref(),
+            moon.result_id.as_deref(),
+            moon.started_at.as_deref(),
+            moon.elapsed_seconds,
+            moon.remaining_seconds,
+        ),
+        (
+            Some("dir/Plate.gcode"),
+            Some("l-watching"),
+            Some("2026-11-05T01:30:00.000Z"),
+            Some(1800),
+            Some(900)
+        )
+    );
+    assert_eq!(
+        farm.stream_printers(observe(printing))[4].result_id,
+        moon.result_id
+    );
+    let idle = &farm.printers(observe(seen(HostState::Idle))).printers[4];
+    assert_eq!(
+        (
+            &idle.active_filename,
+            &idle.result_id,
+            &idle.started_at,
+            idle.elapsed_seconds,
+            idle.remaining_seconds
+        ),
+        (&None, &None, &None, None, None),
+        "an idle printer reports no running print"
+    );
+    let loaded = Farm::parse(
+        vec![
+            json!({"id": "p", "max_filament_slots": 2, "loaded_filaments": [
+            {"slot": 1, "filament_color_id": "abs-matte::black-pantone-7c", "label": "Black"},
+            {"slot": 2, "filament_color_id": "pla-red", "label": "Red"}]}),
+        ],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+    )
+    .printers(|_| panic!("not set up"));
+    let slots = &loaded.printers[0].loaded_filaments;
+    assert_eq!(
+        slots
+            .iter()
+            .map(|slot| (slot.color_hex.as_deref(), &slot.material, &slot.spool_id))
+            .collect::<Vec<_>>(),
+        [(Some("#c0afa1"), &None, &None), (None, &None, &None)],
+        "only a catalog colour gives a hex; nothing Spoolman owns is guessed"
     );
 }

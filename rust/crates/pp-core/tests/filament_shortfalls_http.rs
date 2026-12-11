@@ -182,16 +182,21 @@ impl Harness {
 
 /// The expected single filament row inside a Ready body for Plan 1.
 fn ready(body: &Value, available: Value, status: Value, needed: Value) {
-    let label = match available["reason"] == "unreachable"
-        || available["reason"] == "integration_disabled"
-    {
-        true => "",
-        false => "Prusament PLA · Galaxy Black",
+    let unread =
+        available["reason"] == "unreachable" || available["reason"] == "integration_disabled";
+    let label = if unread {
+        ""
+    } else {
+        "Prusament PLA · Galaxy Black"
     };
     let part = json!({"part_id": 2, "filename": "included.stl", "remaining_units": 1,
         "grams_needed": needed});
-    let row = json!({"filament_color_id": "spoolman:local:filament:2", "label": label,
+    let mut row = json!({"filament_color_id": "spoolman:local:filament:2", "label": label,
         "grams_needed": needed, "grams_available": available, "status": status, "parts": [part]});
+    if !unread {
+        row["material"] = json!("PLA");
+        row["color_hex"] = json!("#3d3e3d");
+    }
     let version = body["plan_version"].as_i64().unwrap();
     assert!(version >= 1);
     let expected = json!({"kind": "ready", "profile_id": 1, "revision_id": 1,

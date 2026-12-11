@@ -403,6 +403,11 @@ mod tests {
             last_heard_at: None,
             progress_percent: None,
             loaded_filaments: Vec::new(),
+            active_filename: None,
+            result_id: None,
+            started_at: None,
+            elapsed_seconds: None,
+            remaining_seconds: None,
         }
     }
 
@@ -412,6 +417,7 @@ mod tests {
             progress_percent: None,
             filename: Some("x.gcode".into()),
             last_heard_at: None,
+            remaining_seconds: None,
             state_since: since.map(iso_time),
         }
     }

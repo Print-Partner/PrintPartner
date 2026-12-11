@@ -1,5 +1,5 @@
-//! `desktop_rebuild`-only durable job helpers for printer uploads, job
-//! subscription collection, and recovery/prune integration.
+//! Durable job helpers for printer uploads, job subscription collection, and
+//! recovery/prune integration.
 
 use super::{
     AttemptLease, AuthorityDisposition, AuthorityRefusalPhase, AuthorityRefusalReason,

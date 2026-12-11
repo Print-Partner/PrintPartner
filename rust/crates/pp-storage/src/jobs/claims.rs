@@ -1,12 +1,12 @@
 //! Durable job claiming, lease checks, and resource reservation tracking.
 
 use super::{
-    AttemptLease, DocumentDiagnostics, EffectOperation, EffectOutcome, JobRecord, Outcome, Payload,
-    PersistentState, ResultArtifact, TransactionDecision, WorkerAdmission, decode_row,
-    lease_expiry, now, owned, random, rebuild, recover_in, save,
+    AttemptLease, CancelHold, DocumentDiagnostics, EffectOperation, EffectOutcome, JobRecord,
+    Outcome, Payload, PersistentState, ResultArtifact, TransactionDecision, WorkerAdmission,
+    decode_row, lease_expiry, now, owned, random, rebuild, recover_in, save,
 };
 use anyhow::{Result, ensure};
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use std::ops::ControlFlow;
 
 pub(super) fn claim(
@@ -85,6 +85,32 @@ pub(super) fn claim(
         }
     }
     context.finish_unclaimed(tx, &state)
+}
+
+/// A printer cancel `job_id` that claimed nothing answers why: its printer's
+/// hold, or full admission.
+pub(super) fn held_cancel(
+    tx: &Transaction<'_>,
+    decision: TransactionDecision,
+    job_id: Option<String>,
+) -> Result<TransactionDecision> {
+    let (TransactionDecision::Outcome(Outcome::Claimed(None)), Some(job_id)) = (&decision, job_id)
+    else {
+        return Ok(decision);
+    };
+    let state: Option<String> = tx
+        .query_row(
+            "SELECT other.state FROM durable_jobs other JOIN durable_jobs own ON own.id=?1 AND other.tenant=own.tenant AND other.resource=own.resource AND other.id<>own.id WHERE other.state IN ('running','effect_admitted','reconciliation_required','quarantined') ORDER BY other.state IN ('running','effect_admitted') LIMIT 1",
+            [job_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let hold = match state.as_deref() {
+        None => CancelHold::Busy,
+        Some("running" | "effect_admitted") => CancelHold::InFlight,
+        Some(_) => CancelHold::Unresolved,
+    };
+    Ok(TransactionDecision::Outcome(Outcome::CancelHeld(hold)))
 }
 
 fn finalize_claim(
@@ -180,6 +206,11 @@ pub(super) fn completion_proven(job: &JobRecord, result: Option<&ResultArtifact>
                     && effect.confirmed
                     && effect.receipt.as_ref() == result
             })
+        }),
+        Payload::PrinterCancel { printer_id, .. } => job.effects.iter().any(|effect| {
+            effect.intent.operation == EffectOperation::PrinterCancel
+                && effect.intent.target == *printer_id
+                && effect.confirmed
         }),
         Payload::ExportStlPack { .. }
         | Payload::ExportChecklistHtml { .. }

@@ -112,6 +112,12 @@ fn printer(name: &str) -> Payload {
         unlabeled_names: vec![],
     }
 }
+fn cancel(name: &str) -> Payload {
+    Payload::PrinterCancel {
+        printer_id: name.into(),
+        expected_filename: "candidate.gcode".into(),
+    }
+}
 fn intent(operation: EffectOperation, target: &str) -> EffectIntent {
     EffectIntent {
         operation,
@@ -733,7 +739,11 @@ fn ticket_t_28_recovery_cancel_cannot_undo_acknowledged_effects() {
         .collect();
     assert_eq!(
         external,
-        [JobKind::CheckSourceUpdates, JobKind::PrinterUpload],
+        [
+            JobKind::CheckSourceUpdates,
+            JobKind::PrinterUpload,
+            JobKind::PrinterCancel
+        ],
         "a new external-effect kind needs a case below"
     );
     let cases = [
@@ -749,6 +759,20 @@ fn ticket_t_28_recovery_cancel_cannot_undo_acknowledged_effects() {
             printer("printer-b"),
             EffectOperation::PrinterUploadAndStart,
             "printer-b",
+            true,
+        ),
+        (
+            "cancel-admitted",
+            cancel("printer-c"),
+            EffectOperation::PrinterCancel,
+            "printer-c",
+            false,
+        ),
+        (
+            "cancel-confirmed",
+            cancel("printer-d"),
+            EffectOperation::PrinterCancel,
+            "printer-d",
             true,
         ),
         (
@@ -1152,6 +1176,7 @@ fn ticket_t_28_recovery_every_existing_kind_has_incomplete_intent_policy() {
             tokens: vec![token],
         },
         printer("test-printer"),
+        cancel("test-printer"),
     ];
     // Supplied imports are never enqueued here and advance only through the
     // upload journal's owned phases.
@@ -1173,6 +1198,7 @@ fn ticket_t_28_recovery_every_existing_kind_has_incomplete_intent_policy() {
         let claimed_attempt!(_, mut lease) = worker.claim().unwrap().unwrap();
         let (operation, target) = match kind {
             JobKind::PrinterUpload => (EffectOperation::PrinterUploadAndStart, "test-printer"),
+            JobKind::PrinterCancel => (EffectOperation::PrinterCancel, "test-printer"),
             JobKind::Sync
             | JobKind::ImportScan
             | JobKind::ExtractSourceDocs
@@ -1487,9 +1513,9 @@ fn schema35_auxiliary_indexes_install_and_reopen() {
 #[test]
 fn ticket_t_28_claims_wire_job_kinds_match_existing_contract() {
     let names = JobKind::ALL.map(JobKind::name);
-    assert_eq!(names[10..], ["supplied-source-import"]);
+    assert_eq!(names[11..], ["supplied-source-import"]);
     assert_eq!(
-        names[..10],
+        names[..11],
         [
             "sync",
             "import-scan",
@@ -1500,7 +1526,8 @@ fn ticket_t_28_claims_wire_job_kinds_match_existing_contract() {
             "export-kit-bundle",
             "export-accepted-plate-3mf",
             "export-direct-3mf",
-            "printer-upload"
+            "printer-upload",
+            "printer-cancel"
         ]
     );
     for kind in JobKind::ALL {

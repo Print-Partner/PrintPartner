@@ -70,6 +70,7 @@ pub mod notifications;
 pub mod path_hints;
 pub mod planning;
 pub mod plates;
+pub mod printer_cancel;
 pub mod printer_host;
 pub mod printer_status;
 pub mod printer_stream;

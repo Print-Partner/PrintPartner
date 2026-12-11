@@ -46,6 +46,11 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
                 "target": {"part_key": "client.stl", "relative_path": "client.stl", "source_layer": null},
                 "value": true}]})
     }),
+    // The sample printer id is not stored: 404 before anything is sent.
+    (
+        "cancelPrinterJob",
+        || json!({"expected_filename": "benchy.gcode", "request_id": "client-contract"}),
+    ),
     ("claimUnattributedPrint", || json!({"profile_id": 1})),
     (
         "createBoardNote",

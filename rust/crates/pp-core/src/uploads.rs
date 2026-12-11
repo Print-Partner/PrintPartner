@@ -669,8 +669,9 @@ pub(crate) fn worker_admission() -> WorkerAdmission {
             (JobKind::SuppliedSourceImport, 1),
             (JobKind::Sync, 1),
             (JobKind::ExportKitBundle, 1),
+            (JobKind::PrinterCancel, 2),
         ],
-        total: 7,
+        total: 9,
         per_resource: 1,
         lease_seconds: crate::send_worker::LEASE_SECONDS,
     }

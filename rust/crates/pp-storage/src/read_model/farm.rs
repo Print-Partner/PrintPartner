@@ -837,6 +837,22 @@ impl Farm {
         }
     }
 
+    /// The Checkoff units a cancel of `filename` on `printer_id` affects: the
+    /// units of the results still watching that print (GRE-1128). A cancel
+    /// changes none of them; verify or dismiss decides each one.
+    pub fn watching_units(&self, printer_id: &str, filename: &str) -> Vec<CheckoffUnit> {
+        let filename = normalized_filename(filename);
+        self.results
+            .iter()
+            .filter(|result| {
+                result.printer_id == printer_id
+                    && result.state == CheckoffResultState::Watching
+                    && normalized_filename(&result.filename) == filename
+            })
+            .flat_map(|result| result.units.iter().cloned())
+            .collect()
+    }
+
     pub fn unmatched(&self) -> UnmatchedPrintList {
         UnmatchedPrintList {
             prints: self

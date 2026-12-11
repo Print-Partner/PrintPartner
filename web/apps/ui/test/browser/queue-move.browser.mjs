@@ -57,7 +57,6 @@ function core() {
     ...["q1", "q2", "q3", "q4"].map((id) => send(id, "micron")),
     send("q5", "micron", "done"),
   ];
-  // The queue before each undoable change, newest last.
   const history = [];
   const token = () => (history.push({ items, version }), `tok-${history.length}`);
   return (pathname, request) => {
@@ -69,7 +68,11 @@ function core() {
     const again = /\/items\/([^/]+)\/requeue$/.exec(pathname);
     if (request.method === "POST" && again) {
       const undoToken = token();
-      const item = { ...items.find((i) => i.id === again[1]), id: "q6", state: "queued" };
+      const item = {
+        ...items.find((i) => i.id === again[1]),
+        id: `again-${undoToken}`,
+        state: "queued",
+      };
       items = [...items, item];
       version += 1;
       return { status: 200, body: { item, version, undo_token: undoToken } };
@@ -110,6 +113,30 @@ function core() {
 
 // Each viewport starts from the same queue.
 let current = core();
+
+async function doubleClickAndFocus(page, grid, undo, problems) {
+  let requeues = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("/requeue")) requeues += 1;
+  });
+  const settle = async () => {
+    await page.waitForTimeout(500);
+    return requeues;
+  };
+  const requeue = grid.getByRole("button", { name: "Re-queue: plate-q5.gcode" });
+  await requeue.click();
+  await undo.waitFor({ timeout: 10_000 });
+  await requeue.dblclick({ delay: 100 });
+  if ((await settle()) !== 2) problems.push(`one double click sent ${requeues - 1} re-queues`);
+  await requeue.click();
+  if ((await settle()) !== 3) problems.push("a separate click after a double click sent nothing");
+  await undo.press("Enter");
+  await page
+    .waitForFunction(() => globalThis.document.activeElement?.tagName === "TR", null, {
+      timeout: 10_000,
+    })
+    .catch(() => problems.push("Enter on Undo left focus off the queue rows"));
+}
 
 async function check(browser, origin, viewport) {
   current = core();
@@ -188,13 +215,11 @@ async function check(browser, origin, viewport) {
       problems.push("Alt+Down left q3 above q4");
     }
 
-    // Ctrl+Z takes the reorder back and says so (GRE-2236).
     await page.keyboard.press("Control+z");
     await page
       .getByText(/^Undone: Moved plate-q3\.gcode down/)
       .waitFor({ state: "attached", timeout: 10_000 });
 
-    // Re-queue a sent plate: the requeue chip, the undo hint, and the Undo button.
     await grid.getByRole("button", { name: "Re-queue: plate-q5.gcode" }).click();
     const hint = "plate-q5.gcode re-queued on Micron · 0 units. Undo with Ctrl+Z.";
     await page.getByText(hint).waitFor({ state: "attached", timeout: 10_000 });
@@ -217,13 +242,14 @@ async function check(browser, origin, viewport) {
       .waitFor({ state: "attached", timeout: 10_000 });
     if ((await grid.getByText("plate-q5.gcode").count()) !== 1)
       problems.push("Undo left the re-queued copy");
+    await doubleClickAndFocus(page, grid, undo, problems);
     if (errors.length) problems.push(`page errors: ${errors.join("; ")}`);
   } finally {
     await context.close();
   }
   if (problems.length) throw new Error(`chromium ${size} queue-move: ${problems.join("; ")}`);
   log(
-    `PASS chromium ${size} queue-move: 0px overflow, picker reasons focusable, move, reorder, re-queue and undo announced, axe 0 violations`,
+    `PASS chromium ${size} queue-move: 0px overflow, picker reasons focusable, move, reorder, re-queue and undo announced, one write per double click, focus kept after Undo, axe 0 violations`,
   );
 }
 

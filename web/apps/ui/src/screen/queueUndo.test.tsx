@@ -26,7 +26,7 @@ function offline() {
 it("keeps Undo focusable offline with the reason, and sends nothing", async () => {
   const { fetchMock, wrapper } = offline();
   const { result } = renderHook(() => useRecordUndo(), { wrapper });
-  result.current("tok-1", "Moved 1 plate to Core One 2");
+  result.current("move", "tok-1", "Moved 1 plate to Core One 2");
   const { container } = render(<QueueUndoBar />, { wrapper });
   const undo = await screen.findByRole("button", { name: "Undo" });
   expect(undo.getAttribute("aria-disabled")).toBe("true");

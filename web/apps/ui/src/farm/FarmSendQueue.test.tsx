@@ -138,7 +138,6 @@ it("shows sends from two Builds with matching printer names, states and Producti
   expect(within(first).getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
     "", "spindle.gcode", "Micron", "Not sent", "Move upMove downMove to top",
   ]);
-  // A send that is not queued cannot be selected or reordered; an ended one can be re-queued.
   expect(within(second).getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
     "", "bracket.gcode", "Trident", "Outcome unknown", "Re-queue",
   ]);
@@ -146,9 +145,6 @@ it("shows sends from two Builds with matching printer names, states and Producti
   const production = within(second).getByRole("link", { name: "Open Production for Synthetic bracket" });
   expect(production.getAttribute("href")).toBe("/builds/5/production");
   expect(queue.queryByText("removed.gcode")).toBeNull();
-  // Besides filter menus and details, only the queued send's reorder buttons and the ended
-  // send's Re-queue, which are off until the core reports the queue version; nothing here
-  // sends a print.
   expect(within(queueSection()).getAllByRole("button").map((b) => b.getAttribute("aria-haspopup")))
     .toEqual(["menu", "menu", "menu", "menu", "dialog", null, null, null, "dialog", null]);
   expect(within(printerTable()).getAllByText("Ready")).toHaveLength(2);

@@ -332,8 +332,6 @@ describe("GRE-2228 Cancel print alertdialog", () => {
     expect(posts()).toHaveLength(1);
     fireEvent.click(within(box).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
-    // Cancel never becomes the queue's Undo step (GRE-2236): with the dialog closed, Ctrl+Z
-    // still sends nothing and there is no queue Undo button.
     expect(screen.queryByText(/Last change/)).toBeNull();
     fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
     expect(posts()).toHaveLength(1);

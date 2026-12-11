@@ -718,7 +718,7 @@ describe("Tonight accessibility", () => {
 });
 
 describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
-  const send = (state: "error" | "queued", id: string, profile = 31) => ({
+  const send = (state: "error" | "queued" | "done" | "cancelled", id: string, profile = 31) => ({
     id,
     filename: "link-fail.gcode",
     printer_id: "p-fail",
@@ -734,10 +734,13 @@ describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
     outcome_unknown: false,
   });
 
-  function withQueue(listed: boolean, { profile = 31, versioned = true } = {}) {
+  function withQueue(
+    listed: boolean,
+    { profile = 31, versioned = true, more = [] as ReturnType<typeof send>[] } = {},
+  ) {
     const core = fakeCore();
     const queue: { items: ReturnType<typeof send>[]; version?: number } = {
-      items: listed ? [send("error", "s1", profile)] : [],
+      items: listed ? [send("error", "s1", profile), ...more] : more,
       version: versioned ? 4 : undefined,
     };
     const posts: { path: string; body: unknown }[] = [];
@@ -771,7 +774,6 @@ describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
     expect(posts).toEqual([
       { path: "/api/v2/printer-send-queue/items/s1/requeue", body: { expected_version: 4 } },
     ]);
-    // No bed write: the failed print stays on the bed and Tonight still says Failed.
     expect(printers.find((p) => p.id === "p-fail")?.state.display).toBe("failed");
     expect((await wcag(list)).violations).toEqual([]);
     fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
@@ -782,18 +784,26 @@ describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
     });
   });
 
-  it("keeps the Checkoff link when the queue no longer lists the failed send", async () => {
-    const { posts } = withQueue(false);
-    const list = await tonightList();
-    expect(within(list).getByRole("link", { name: "Re-queue Bambu" }).getAttribute("href")).toBe(
-      "/builds/31/checkoff",
-    );
-    expect(within(list).queryByRole("button", { name: "Re-queue Bambu" })).toBeNull();
-    expect(posts).toEqual([]);
+  it("re-queues the failed send, not a newer removed one with the same printer, Build and file", async () => {
+    const removed = { ...send("cancelled", "s0"), updated_at: "2026-11-06T09:00:00.000Z" };
+    const { posts } = withQueue(true, { more: [removed] });
+    const button = await within(await tonightList()).findByRole("button", {
+      name: "Re-queue Bambu",
+    });
+    fireEvent.keyDown(button, { key: "Q", shiftKey: true });
+    fireEvent.click(button, { detail: 2 });
+    fireEvent.click(button, { detail: 1 });
+    await screen.findByText(/re-queued on Bambu/);
+    expect(posts.map((p) => p.path)).toEqual(["/api/v2/printer-send-queue/items/s1/requeue"]);
   });
 
-  it("keeps the Checkoff link when the same file name was sent for another Build", async () => {
-    const { posts } = withQueue(true, { profile: 99 });
+  it.each([
+    ["the queue no longer lists the failed send", false, {}],
+    ["only a removed send matches", false, { more: [send("cancelled", "s0")] }],
+    ["the same file name was sent for another Build", true, { profile: 99 }],
+    ["two sent sends match", true, { more: [send("done", "s3")] }],
+  ])("keeps the Checkoff link when %s", async (_, listed, options) => {
+    const { posts } = withQueue(listed, options);
     const list = await tonightList();
     await waitFor(() =>
       expect(within(list).getByRole("link", { name: "Re-queue Bambu" }).getAttribute("href")).toBe(

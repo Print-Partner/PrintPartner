@@ -9,13 +9,8 @@ import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { TravelChip } from "../theme/TravelChip";
 import "./queue-undo.css";
 
-/**
- * The queue's one Undo step: the last Move, Bulk move, Reorder or Re-queue the core answered
- * with an `undo_token`. It lives in the query cache, so the Farm and Today read the same step
- * without a provider. Only those four queue writes record it; Cancel print never does, so
- * Ctrl+Z can never bring a cancelled print back.
- */
-type UndoStep = { token: string; summary: string };
+type UndoableWrite = "move" | "reorder" | "re-queue";
+type UndoStep = { token: string; summary: string; write: UndoableWrite };
 const UNDO_KEY = ["ui", "queue-undo"] as const;
 
 const undoQuery = {
@@ -26,7 +21,6 @@ const undoQuery = {
   gcTime: Infinity,
 };
 
-/** Reads the queue again after any queue write, and the Schedule that shows it. */
 async function rereadQueue(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: ["core", "schedule"] });
   await queryClient.invalidateQueries({ queryKey: sendQueueQuery.queryKey });
@@ -36,13 +30,29 @@ async function rereadQueue(queryClient: QueryClient) {
 export function useRecordUndo() {
   const queryClient = useQueryClient();
   return useCallback(
-    (token: string | null | undefined, summary: string) =>
+    (write: UndoableWrite, token: string | null | undefined, summary: string) =>
       queryClient.setQueryData(UNDO_KEY, (): UndoStep | null =>
-        token ? { token, summary } : null,
+        token ? { token, summary, write } : null,
       ),
     [queryClient],
   );
 }
+
+/**
+ * False for the second click of one double click. The first click's write can settle between
+ * the two, so a pending flag alone lets the second through as another write.
+ */
+export const firstClick = (event: { detail: number }) => event.detail <= 1;
+
+export const isRequeueKey = (event: {
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+}) =>
+  event.key.toLowerCase() === "q" &&
+  !(event.ctrlKey || event.metaKey || event.altKey || event.shiftKey);
 
 const UNDO_REFUSED: Record<string, string> = {
   version_changed:
@@ -67,7 +77,6 @@ function useAnnouncer() {
   return [said, say] as const;
 }
 
-/** Ctrl+Z belongs to text fields, selects and open dialogs, which have their own undo. */
 function ownsUndo(target: EventTarget | null) {
   if (document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]')) return true;
   if (!(target instanceof HTMLElement)) return false;
@@ -77,6 +86,10 @@ function ownsUndo(target: EventTarget | null) {
     target instanceof HTMLInputElement && !["checkbox", "radio", "button"].includes(target.type)
   );
 }
+
+const nextControl = (bar: HTMLElement | null) =>
+  bar?.parentElement?.querySelector<HTMLElement>('tr[tabindex="0"]') ??
+  bar?.parentElement?.querySelector<HTMLElement>('[aria-keyshortcuts="Q"], a[href]');
 
 /**
  * The live feedback banner for queue writes: the last change with a visible Undo button, and
@@ -88,42 +101,55 @@ export function QueueUndoBar() {
   const offline = useConnection() === "offline";
   const reasonId = useId();
   const step = useQuery(undoQuery).data;
-  const record = useRecordUndo();
   const [said, say] = useAnnouncer();
   const [problem, setProblem] = useState<string | null>(null);
-  // A new step makes an older refusal stale.
   const token = step?.token;
   const [shownFor, setShownFor] = useState(token);
   if (token !== shownFor) {
     setShownFor(token);
     if (token) setProblem(null);
   }
-  // Set before React re-renders isPending, so a held key or a double click sends one write.
-  const inFlight = useRef(false);
+  const bar = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  const consume = (sent: UndoStep, spent: boolean) => {
+    const now = queryClient.getQueryData<UndoStep | null>(UNDO_KEY);
+    const current = !now || now.token === sent.token;
+    if (spent && now?.token === sent.token) {
+      refocus.current = document.activeElement === button.current;
+      queryClient.setQueryData(UNDO_KEY, null);
+    }
+    return current;
+  };
+  const sending = useRef(false);
   const undo = useMutation({
     mutationFn: ({ token }: UndoStep) => writeCore("undoQueueAction", {}, { undo_token: token }),
     onSuccess: async (queue: SendQueue, done) => {
-      record(null, "");
-      setProblem(null);
-      say(`Undone: ${done.summary}`);
       queryClient.setQueryData(sendQueueQuery.queryKey, queue);
+      if (consume(done, true)) setProblem(null);
+      say(`Undone: ${done.summary}`);
       await rereadQueue(queryClient);
     },
-    onError: async (error) => {
-      const code = error instanceof CoreError ? error.code : undefined;
-      if (code && UNDO_REFUSED[code]) record(null, "");
-      setProblem((code && UNDO_REFUSED[code]) || `Could not undo: ${reason(error)}`);
+    onError: async (error, failed) => {
+      const refusal = error instanceof CoreError ? UNDO_REFUSED[error.code ?? ""] : undefined;
+      if (consume(failed, refusal !== undefined))
+        setProblem(refusal ?? `Could not undo: ${reason(error)}`);
       await rereadQueue(queryClient);
     },
     onSettled: () => {
-      inFlight.current = false;
+      sending.current = false;
     },
   });
+  useEffect(() => {
+    if (token || !refocus.current) return;
+    refocus.current = false;
+    if (document.activeElement === document.body) nextControl(bar.current)?.focus();
+  }, [token]);
   const run = useRef(() => {});
   run.current = () => {
-    if (!step || inFlight.current) return;
+    if (!step || sending.current) return;
     if (offline) return setProblem(OFFLINE_REASON);
-    inFlight.current = true;
+    sending.current = true;
     undo.mutate(step);
   };
   const hasStep = step !== null;
@@ -141,17 +167,18 @@ export function QueueUndoBar() {
   }, [hasStep]);
 
   return (
-    <div className="pp-queue-undo" role="group" aria-label="Queue changes">
+    <div ref={bar} className="pp-queue-undo" role="group" aria-label="Queue changes">
       {step && (
         <p className="pp-queue-undo-step">
           <span>Last change: {step.summary}</span>
           <button
+            ref={button}
             type="button"
             className="pp-button"
             aria-keyshortcuts="Control+Z Meta+Z"
             aria-disabled={offline || undo.isPending || undefined}
             aria-describedby={offline ? reasonId : undefined}
-            onClick={() => run.current()}
+            onClick={(event) => firstClick(event) && run.current()}
           >
             Undo
           </button>
@@ -194,7 +221,6 @@ export function useRequeue() {
   const offline = useConnection() === "offline";
   const record = useRecordUndo();
   const step = useQuery(undoQuery).data;
-  // The chip belongs to its own undo step: it goes when that step is undone or replaced.
   const [chip, setChip] = useState<{
     label: string;
     message: string;
@@ -203,13 +229,13 @@ export function useRequeue() {
   } | null>(null);
   const seq = useRef(0);
   const [problem, setProblem] = useState<string | null>(null);
-  const inFlight = useRef(false);
+  const sending = useRef(false);
   const write = useMutation({
     mutationFn: ({ item, version }: { item: QueuedSend; version: number; printer: string }) =>
       writeCore("requeueQueuedSend", { id: item.id }, { expected_version: version }),
     onSuccess: async (receipt, { item, printer }) => {
       const units = receipt.item.unit_count;
-      record(receipt.undo_token, `Re-queued ${item.filename} on ${printer}`);
+      record("re-queue", receipt.undo_token, `Re-queued ${item.filename} on ${printer}`);
       setProblem(null);
       seq.current += 1;
       setChip({
@@ -228,10 +254,9 @@ export function useRequeue() {
       await rereadQueue(queryClient);
     },
     onSettled: () => {
-      inFlight.current = false;
+      sending.current = false;
     },
   });
-  /** Null when the plate can be re-queued now, else why not. */
   const blocked = (version: number | undefined) =>
     offline
       ? OFFLINE_REASON
@@ -241,8 +266,8 @@ export function useRequeue() {
   const requeue = (item: QueuedSend, printer: string, version: number | undefined) => {
     const why = blocked(version);
     if (why) return setProblem(why);
-    if (version === undefined || inFlight.current) return;
-    inFlight.current = true;
+    if (version === undefined || sending.current) return;
+    sending.current = true;
     write.mutate({ item, version, printer });
   };
   const shown = chip && (chip.token === null || chip.token === step?.token) ? chip : null;

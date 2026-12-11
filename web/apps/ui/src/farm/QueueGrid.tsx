@@ -8,7 +8,13 @@ import { writeCore } from "../core/rust";
 import { sendStatus, type QueuedSend } from "../core/sendQueue";
 import { reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
-import { requeueable, useRecordUndo, useRequeue } from "../screen/queueUndo";
+import {
+  firstClick,
+  isRequeueKey,
+  requeueable,
+  useRecordUndo,
+  useRequeue,
+} from "../screen/queueUndo";
 import { useReducedMotion } from "../theme/useReducedMotion";
 import { MoveToPrinter } from "./MoveToPrinter";
 import { plates } from "./queueMove";
@@ -30,7 +36,8 @@ const CONFLICT =
 
 const isQueued = (row: Row) => row.item.state === "queued";
 
-/** True while focus is in a field that takes typed text. */
+type FocusNext = { id: string; after: "mount" } | { id: string; after: "reread"; version: number };
+
 function typingIn(target: EventTarget) {
   return (
     target instanceof HTMLElement &&
@@ -41,15 +48,6 @@ function typingIn(target: EventTarget) {
   );
 }
 
-/** Q with no modifier: Re-queue the row. */
-const isRequeueKey = (event: KeyboardEvent<HTMLElement>) =>
-  event.key.toLowerCase() === "q" && !event.ctrlKey && !event.metaKey && !event.altKey;
-
-/**
- * Keys the row handles even while focus is on a control inside it (the checkbox after a click,
- * the Re-queue button): Escape, Ctrl/Cmd+A and Q outside text fields, Shift+Up/Down and
- * Alt+Up/Down/Home. Space and Enter stay with the control.
- */
 function rowShortcut(event: KeyboardEvent<HTMLElement>) {
   const { key } = event;
   const arrow = key === "ArrowUp" || key === "ArrowDown";
@@ -59,7 +57,6 @@ function rowShortcut(event: KeyboardEvent<HTMLElement>) {
   return isRequeueKey(event) || ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "a");
 }
 
-/** Queues an ended send again; Q on its row does the same. */
 function RequeueButton(props: {
   filename: string;
   off: boolean;
@@ -74,14 +71,13 @@ function RequeueButton(props: {
       aria-keyshortcuts="Q"
       aria-disabled={props.off || undefined}
       aria-describedby={props.reasonId}
-      onClick={props.onClick}
+      onClick={(event) => firstClick(event) && props.onClick()}
     >
       Re-queue
     </button>
   );
 }
 
-/** Why Re-queue is off, once, for the buttons that point at it. */
 function RequeueReason({ id, reason, rows }: { id: string; reason: string | null; rows: Row[] }) {
   if (!reason || !rows.some((row) => requeueable(row.item))) return null;
   return (
@@ -125,8 +121,7 @@ export function QueueGrid({
   const [notice, setNotice] = useState<string | null>(null);
   const [moved, setMoved] = useState<string | null>(null);
   /** The row that takes focus once it is mounted and the queue read is at least `version`. */
-  // `version` null focuses as soon as the row mounts, with no queue read to wait for.
-  const [focusNext, setFocusNext] = useState<{ id: string; version: number | null } | null>(null);
+  const [focusNext, setFocusNext] = useState<FocusNext | null>(null);
   const recordUndo = useRecordUndo();
   const requeue = useRequeue();
   const requeueReason = useId();
@@ -142,8 +137,8 @@ export function QueueGrid({
   // focusing it earlier loses focus when React moves the row.
   useEffect(() => {
     if (!focusNext) return;
-    const wait = focusNext.version;
-    if (wait !== null && (version === undefined || version < wait)) return;
+    if (focusNext.after === "reread" && (version === undefined || version < focusNext.version))
+      return;
     const listed = rows.some((row) => row.item.id === focusNext.id);
     // A row that left the view (a filter hid it) hands focus to the first row instead.
     const el = rowEls.current.get(listed ? focusNext.id : (rows[0]?.item.id ?? ""));
@@ -181,10 +176,10 @@ export function QueueGrid({
     mutationFn: ({ item, body }: { item: QueuedSend; body: ReorderSendRequest; said: string }) =>
       writeCore("reorderQueuedSend", { id: item.id }, body),
     onSuccess: async (receipt, { item, said }) => {
-      setFocusNext({ id: item.id, version: receipt.version });
+      setFocusNext({ id: item.id, after: "reread", version: receipt.version });
       setMoved(reduced ? null : item.id);
       setSaid(said);
-      recordUndo(receipt.undo_token, said.replace(/\.$/, ""));
+      recordUndo("reorder", receipt.undo_token, said.replace(/\.$/, ""));
       await queryClient.invalidateQueries({ queryKey: ["core", "send-queue"] });
       void queryClient.invalidateQueries({ queryKey: ["core", "schedule"] });
     },
@@ -242,7 +237,7 @@ export function QueueGrid({
     // A row outside the rendered window is pinned, then focused once it mounts.
     const el = rowEls.current.get(next.item.id);
     if (el) el.focus();
-    else setFocusNext({ id: next.item.id, version: null });
+    else setFocusNext({ id: next.item.id, after: "mount" });
     if (!extend) return;
     const from = anchor !== null && rows.some((r) => r.item.id === anchor) ? anchor : row.item.id;
     select(range(from, next.item.id));
@@ -451,12 +446,12 @@ export function QueueGrid({
             setNotice(CONFLICT);
           }}
           onMoved={(summary, undoToken) => {
-            recordUndo(undoToken, summary.replace(/\.$/, ""));
+            recordUndo("move", undoToken, summary.replace(/\.$/, ""));
             setPicking(false);
             clear();
             // The toolbar that opened the picker is gone, so focus returns to the grid's row.
             const back = active ?? queuedIds[0];
-            if (back) setFocusNext({ id: back, version: null });
+            if (back) setFocusNext({ id: back, after: "mount" });
             setSaid(summary);
             setNotice(null);
           }}

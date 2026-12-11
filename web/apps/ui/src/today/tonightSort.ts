@@ -1,4 +1,5 @@
 import type { CheckoffResultList, FarmPrinterList } from "@print-partner/rust-client";
+import type { QueuedSend } from "../core/sendQueue";
 import { filled, loadedSlotFor, slotFromCore } from "../core/filament";
 
 type CheckoffResult = CheckoffResultList["results"][number];
@@ -91,9 +92,27 @@ function current(
   return latest(results, p.id, state);
 }
 
-/** The failed print a failed printer reports, when the Checkoff results hold it. */
-export const failedResult = (results: readonly CheckoffResult[], p: FarmPrinter) =>
-  current(results, p, "host_failed");
+/**
+ * The send that printed a failed printer's plate: the only sent send in the queue with the
+ * failed result's printer, Build and file. A result names no send, so a removed send never
+ * counts and several matches give none.
+ */
+export function failedSend(
+  results: readonly CheckoffResult[],
+  p: FarmPrinter,
+  sends: readonly QueuedSend[],
+): QueuedSend | undefined {
+  const failed = current(results, p, "host_failed");
+  if (!failed) return undefined;
+  const sent = sends.filter(
+    (send) =>
+      (send.state === "done" || send.state === "error") &&
+      send.printer_id === p.id &&
+      send.profile_id === failed.profile_id &&
+      send.filename === failed.filename,
+  );
+  return sent.length === 1 ? sent[0] : undefined;
+}
 
 /** "1 h 5 min", "12 min" or "under a minute". */
 function durationText(seconds: number): string {

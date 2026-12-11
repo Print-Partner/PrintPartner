@@ -17,7 +17,7 @@ import { isAutoRetryableLostSend, lostSend, newKey, resendable } from "../core/w
 import { useConnection } from "../frame/connection";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { queryScreenState } from "../screen/queryState";
-import { QueueUndoBar, requeueable, useRequeue } from "../screen/queueUndo";
+import { firstClick, isRequeueKey, QueueUndoBar, useRequeue } from "../screen/queueUndo";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import {
   CancelPrintButton,
@@ -38,7 +38,7 @@ import {
 } from "./beds";
 import { ClearBeds } from "./ClearBeds";
 import { TonightTaskList } from "./TonightTaskList";
-import { failedResult, tonightItems, type TonightItem } from "./tonightSort";
+import { failedSend, tonightItems, type TonightItem } from "./tonightSort";
 
 type CheckoffResult = CheckoffResultList["results"][number];
 type FarmPrinter = FarmPrinterList["printers"][number];
@@ -568,21 +568,10 @@ function Tonight({
   const reasonId = useId();
   if (list?.length === 0) return null;
   const byId = new Map((list ?? []).map((p) => [p.id, p]));
-  // A failed printer's plate can be re-queued only when the queue still lists the send that
-  // printed it; otherwise its step stays the Checkoff link.
   const sendOf = (item: TonightItem) => {
     const p = byId.get(item.id);
-    const failed = p && item.status === "Failed" ? failedResult(results, p) : undefined;
-    if (!p || !failed) return undefined;
-    return (queue.data?.items ?? [])
-      .filter(
-        (q) =>
-          q.printer_id === p.id &&
-          q.profile_id === failed.profile_id &&
-          q.filename === failed.filename &&
-          requeueable(q),
-      )
-      .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""))[0];
+    if (!p || item.status !== "Failed") return undefined;
+    return failedSend(results, p, queue.data?.items ?? []);
   };
   const requeueRow = (item: TonightItem) => {
     const send = sendOf(item);
@@ -599,7 +588,7 @@ function Tonight({
         aria-keyshortcuts="Q"
         aria-disabled={blocked || requeue.pending ? true : undefined}
         aria-describedby={blocked ? reasonId : undefined}
-        onClick={() => requeueRow(item)}
+        onClick={(event) => firstClick(event) && requeueRow(item)}
       >
         Re-queue
       </button>
@@ -640,8 +629,7 @@ function Tonight({
             controls={controls}
             action={action}
             onRowKey={(item, event) => {
-              if (event.key.toLowerCase() !== "q" || event.ctrlKey || event.metaKey) return;
-              if (event.altKey || !sendOf(item)) return;
+              if (!isRequeueKey(event) || !sendOf(item)) return;
               event.preventDefault();
               if (!event.repeat) requeueRow(item);
             }}

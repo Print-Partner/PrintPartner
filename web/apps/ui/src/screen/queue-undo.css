@@ -1,5 +1,3 @@
-/* Queue Undo banner and Re-queue feedback (GRE-2236). Uses only tokens from theme/tokens.css. */
-
 .pp-queue-undo-step,
 .pp-queue-requeue {
   display: flex;

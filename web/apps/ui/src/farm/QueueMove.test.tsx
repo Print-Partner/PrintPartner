@@ -81,14 +81,13 @@ function serve({
   items?: Item[];
   version?: number | null;
   filaments?: Record<string, string>;
-  answer?: (call: Call) => Response | undefined;
+  answer?: (call: Call) => Response | Promise<Response> | undefined;
   /** Awaited before each queue read once a POST was sent: holds the reread back. */
   hold?: () => Promise<void>;
 } = {}) {
   let queue = items;
   let at = version ?? undefined;
   const posts: Call[] = [];
-  // Queues before each undoable change, by token, as the core keeps them.
   const undo = new Map<string, Item[]>();
   const change = (next: Item[]) => {
     const token = `tok-${posts.length}`;
@@ -194,6 +193,17 @@ const order = () =>
     .getAllByRole("row")
     .slice(1)
     .map((row) => within(row).getByRole("button", { name: /^\w+\.gcode$/ }).textContent);
+const queueAxe = async () =>
+  (
+    await axe.run(screen.getByRole("region", { name: "Send queue" }), {
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag22aa"] },
+    })
+  ).violations;
+const moveToCoreOne2 = async (name: string) => {
+  fireEvent.click(await screen.findByRole("checkbox", { name: `Select ${name}.gcode` }));
+  fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Core One 2" }));
+};
 const announced = () =>
   within(screen.getByRole("region", { name: "Send queue" }))
     .getAllByRole("status")
@@ -404,10 +414,7 @@ it("windows a 500-row queue against the page scroll and passes axe with a select
   expect(screen.getByText("500 selected")).toBeTruthy();
   const last = within(table).getAllByRole("row").at(-1)!;
   expect(Number(last.getAttribute("aria-rowindex"))).toBeLessThan(501);
-  const results = await axe.run(screen.getByRole("region", { name: "Send queue" }), {
-    runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag22aa"] },
-  });
-  expect(results.violations).toEqual([]);
+  expect(await queueAxe()).toEqual([]);
 });
 
 describe("GRE-2237 follow-ups", () => {
@@ -496,9 +503,7 @@ describe("GRE-2237 follow-ups", () => {
   it("closes the picker when its plates leave the queue, and refocuses the grid after a move", async () => {
     const answer = () => json({ moved: [plate("a", "p2")], skipped: [], version: 8 });
     const { setQueue, queryClient } = serve({ answer });
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Select a.gcode" }));
-    fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Core One 2" }));
+    await moveToCoreOne2("a");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(document.activeElement?.tagName).toBe("TR"));
 
@@ -550,9 +555,7 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
             ? json({ items: [plate("a", "p1")], version: 9 })
             : undefined,
     });
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Select a.gcode" }));
-    fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Core One 2" }));
+    await moveToCoreOne2("a");
     await waitFor(() =>
       expect(within(bar()).getByText(/Last change: Moved 1 plate to Core One 2/)).toBeTruthy(),
     );
@@ -583,10 +586,7 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
       await waitFor(() => expect(order()).toContain("f.gcode"));
       expect(posts.map((p) => p.path)).toEqual([`${QUEUE}/items/f/requeue`]);
       expect(posts[0]?.body).toEqual({ expected_version: 7 });
-      const results = await axe.run(screen.getByRole("region", { name: "Send queue" }), {
-        runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag22aa"] },
-      });
-      expect(results.violations).toEqual([]);
+      expect(await queueAxe()).toEqual([]);
       fireEvent.click(within(bar()).getByRole("button", { name: "Undo" }));
       await waitFor(() => expect(undoSaid()).toBe("Undone: Re-queued f.gcode on Core One 1"));
       expect(posts.map((p) => p.path)).toEqual([`${QUEUE}/items/f/requeue`, `${QUEUE}/undo`]);
@@ -619,25 +619,30 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
     await waitFor(() => expect(reads()).toBeGreaterThan(before));
   });
 
-  it("re-queues with Q from the Re-queue button, once per press or double click", async () => {
+  it("re-queues with unmodified Q from the Re-queue button, once per press or double click", async () => {
     const { posts } = serve({
       items: [plate("a", "p1"), plate("f", "p1", "error"), plate("g", "p1", "done")],
     });
     const f = await screen.findByRole("button", { name: "Re-queue: f.gcode" });
     act(() => f.focus());
     fireEvent.keyDown(f, { key: "q", repeat: true });
+    fireEvent.keyDown(f, { key: "Q", shiftKey: true });
     await act(async () => {});
     expect(posts).toEqual([]);
     fireEvent.keyDown(f, { key: "q" });
     await waitFor(() => expect(posts.map((p) => p.path)).toEqual([`${QUEUE}/items/f/requeue`]));
     await within(bar()).findByText(/Last change: Re-queued f\.gcode/);
     const g = screen.getByRole("button", { name: "Re-queue: g.gcode" });
-    act(() => {
-      g.click();
-      g.click();
-    });
+    const again = () => posts.filter((p) => p.path.endsWith("/g/requeue"));
+    fireEvent.click(g, { detail: 1 });
     await within(bar()).findByText(/Last change: Re-queued g\.gcode/);
-    expect(posts.filter((p) => p.path.endsWith("/g/requeue"))).toHaveLength(1);
+    fireEvent.click(g, { detail: 2 });
+    fireEvent.click(within(bar()).getByRole("button", { name: "Undo" }), { detail: 2 });
+    await act(async () => {});
+    expect(posts.map((p) => p.path).slice(1)).toEqual([`${QUEUE}/items/g/requeue`]);
+    fireEvent.click(g, { detail: 1 });
+    await waitFor(() => expect(again()).toHaveLength(2));
+    await waitFor(() => expect(g.getAttribute("aria-disabled")).toBeNull());
     fireEvent.keyDown(document.body, { key: "z", ctrlKey: true, repeat: true });
     await act(async () => {});
     expect(posts.filter((p) => p.path === `${QUEUE}/undo`)).toEqual([]);
@@ -689,7 +694,6 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
       await waitFor(() => expect(chip()).not.toBeNull());
       fireEvent.click(within(bar()).getByRole("button", { name: "Undo" }));
       await waitFor(() => expect(said.filter((text) => text === undone)).toHaveLength(n));
-      // The chip's "Undo with Ctrl+Z" is stale once its change is undone.
       expect(chip()).toBeNull();
     }
     expect(said).toContain("");
@@ -699,7 +703,6 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
     await requeueF(4);
     await waitFor(() => expect(within(bar()).queryByRole("alert")).toBeNull());
     await waitFor(() => expect(chip()).not.toBeNull());
-    // The same plate again: a new chip, so it moves and is said again.
     const first = chip();
     await requeueF(5);
     await waitFor(() => expect(chip()).not.toBe(first));
@@ -707,6 +710,53 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
     await requeueF(6);
     await screen.findByText(/Could not re-queue f\.gcode/);
     expect(chip()).toBeNull();
+  });
+
+  it("keeps a newer step when an older Undo is refused late", async () => {
+    let refuse = () => {};
+    const late = new Promise<Response>((resolve) => {
+      refuse = () => resolve(problem(409, "version_changed"));
+    });
+    const { posts, reads } = serve({
+      items: [plate("a", "p1"), plate("f", "p1", "error"), plate("g", "p1", "done")],
+      answer: ({ path }) => (path === `${QUEUE}/undo` && posts.length === 2 ? late : undefined),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Re-queue: f.gcode" }));
+    fireEvent.click(await within(bar()).findByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: "Re-queue: g.gcode" }));
+    const newer = /Last change: Re-queued g\.gcode/;
+    await within(bar()).findByText(newer);
+    const before = reads();
+    await act(async () => refuse());
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    expect(within(bar()).queryByRole("alert")).toBeNull();
+    expect(within(bar()).getByText(newer)).toBeTruthy();
+    expect(document.querySelector(".pp-travel-chip")?.textContent).toContain("g.gcode");
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await waitFor(() => expect(undoSaid()).toBe("Undone: Re-queued g.gcode on Core One 1"));
+  });
+
+  it("returns focus to the grid when the focused Undo button goes, and takes no other focus", async () => {
+    serve({ items: [plate("a", "p1"), plate("f", "p1", "error")] });
+    const undoButton = async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Re-queue: f.gcode" }));
+      return within(bar()).findByRole("button", { name: "Undo" });
+    };
+    const gone = () =>
+      waitFor(() => expect(within(bar()).queryByRole("button", { name: "Undo" })).toBeNull());
+    const undo = await undoButton();
+    act(() => undo.focus());
+    fireEvent.click(undo);
+    await gone();
+    await waitFor(() => expect(document.activeElement).toBe(rowOf("a")));
+
+    await undoButton();
+    const box = screen.getByRole("checkbox", { name: "Select a.gcode" });
+    act(() => box.focus());
+    fireEvent.keyDown(box, { key: "z", ctrlKey: true });
+    await gone();
+    expect(document.activeElement).toBe(box);
   });
 
   it("leaves Ctrl+Z to text fields and open dialogs", async () => {

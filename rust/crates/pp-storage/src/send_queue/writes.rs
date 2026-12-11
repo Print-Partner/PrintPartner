@@ -21,6 +21,8 @@
 //!   printer or its place in that printer's queue; see [`moves`].
 //! - [`Request::Requeue`] and [`Request::Undo`] (GRE-2234) queue an ended
 //!   item again and take back the last change; see [`undo`].
+//! - [`Request::ReflowPreview`] and [`Request::ReflowApply`] (GRE-1015) plan
+//!   and apply moves off busy or offline printers; see [`reflow`].
 //! - [`Request::Get`] and [`Request::Ready`] read what a route checks before
 //!   it dispatches.
 //!
@@ -30,6 +32,7 @@
 
 mod enqueue;
 pub mod moves;
+pub mod reflow;
 pub mod undo;
 
 pub(crate) use enqueue::checkoff_units;
@@ -156,6 +159,16 @@ pub enum Request {
         job_id: Option<String>,
         printed: bool,
     },
+    /// The ids of the configured printers, whose states Reflow preview reads.
+    ReflowFleet,
+    /// Plans a reflow from `facts` and keeps it; the queue is unchanged.
+    ReflowPreview {
+        facts: reflow::Facts,
+    },
+    /// Applies the kept preview `preview_id`, all of it or none.
+    ReflowApply {
+        preview_id: String,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -183,6 +196,8 @@ pub enum Reply {
         removed: Vec<Value>,
         version: u64,
     },
+    /// Reflow preview or apply.
+    Reflowed(reflow::Reflow),
     /// `code` is the problem code a route adds, when there is one.
     Refused {
         status: u16,
@@ -304,6 +319,7 @@ fn transact(
             | Request::Check { .. }
             | Request::Ready { .. }
             | Request::RequeueCheck { .. }
+            | Request::ReflowFleet
     );
     let reply = if legacy(&tx, &tenant)? {
         LEGACY
@@ -344,6 +360,9 @@ fn transact(
             request @ (Request::Requeue { .. }
             | Request::RequeueCheck { .. }
             | Request::Undo { .. }) => undo::apply(&tx, &tenant, request)?,
+            request @ (Request::ReflowFleet
+            | Request::ReflowPreview { .. }
+            | Request::ReflowApply { .. }) => reflow::run(&tx, &tenant, request)?,
             Request::Reconcile {
                 id,
                 job_id,
@@ -352,8 +371,13 @@ fn transact(
         }
     };
     if !matches!(reply, Reply::Refused { .. }) {
-        // Move, Reorder, Requeue and Undo raise the version themselves.
-        if changes_queue && !matches!(reply, Reply::Moved { .. } | Reply::Undone { .. }) {
+        // Move, Reorder, Requeue, Undo and Reflow raise the version themselves.
+        if changes_queue
+            && !matches!(
+                reply,
+                Reply::Moved { .. } | Reply::Undone { .. } | Reply::Reflowed(_)
+            )
+        {
             super::trim(&tx, &tenant)?;
             super::bump(&tx, &tenant)?;
         }

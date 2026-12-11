@@ -114,7 +114,7 @@ pub struct BulkMoveReceipt {
 
 /// A request body Storage refuses before it runs: 400, with `code` when the
 /// JSON parsed but asked for something impossible.
-fn bad(detail: &'static str, code: Option<&'static str>) -> Reply {
+pub(super) fn bad(detail: &'static str, code: Option<&'static str>) -> Reply {
     Reply::Refused {
         status: 400,
         detail,

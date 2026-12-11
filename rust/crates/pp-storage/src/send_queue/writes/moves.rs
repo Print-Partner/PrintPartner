@@ -45,7 +45,7 @@ pub(super) const STALE: Reply = Reply::Refused {
 /// What makes a sliced file fit a printer.
 type Profile = (String, u32, u32, Option<u32>, Option<String>);
 
-fn profile(printer: &Printer) -> Profile {
+pub(super) fn profile(printer: &Printer) -> Profile {
     (
         printer.model.trim().to_lowercase(),
         printer.bed_width_mm,

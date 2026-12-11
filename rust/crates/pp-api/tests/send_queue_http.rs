@@ -11,7 +11,10 @@ use pp_api::{
 use pp_storage::{
     Limits, WriterOwner,
     auth::{AuthPolicy, FirstUserTenant, RegistrationPolicy, SessionTenantPolicy},
-    send_queue::{INTERRUPTED_ERROR, writes::NOT_PRINTED},
+    send_queue::{
+        INTERRUPTED_ERROR,
+        writes::{NOT_PRINTED, reflow::Availability},
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -110,6 +113,14 @@ impl SendTargets for Targets {
         }
         self.stage(item["filename"].as_str().unwrap(), b"copy")
             .map(Restaged::Copied)
+    }
+
+    fn availability(&self, printer_id: &str) -> Availability {
+        match printer_id {
+            id if self.busy.contains(&id) => Availability::Busy,
+            id if id.starts_with("off") => Availability::Offline,
+            _ => Availability::Idle,
+        }
     }
 
     fn discard(&self, item: &Value) {
@@ -1070,6 +1081,11 @@ async fn gre_1896_add_refuses_checkoff_units_cut_blank_or_broken() {
 /// q5 failed with its staged file gone, q6 removed with a file over the send
 /// limit; p-a and p-b share a profile and p-c has a deeper bed.
 fn moving_queue() -> Queue {
+    moving_queue_with(Vec::new())
+}
+
+/// The moving fixture with the printers in `busy` not idle.
+fn moving_queue_with(busy: Vec<&'static str>) -> Queue {
     let items = [
         ("q1", "p-a", "queued", None),
         ("q2", "p-a", "queued", None),
@@ -1079,6 +1095,7 @@ fn moving_queue() -> Queue {
         ("q6", "p-a", "cancelled", None),
     ];
     let targets = Targets {
+        busy,
         missing: vec!["q5"],
         oversized: vec!["q6"],
         ..Targets::default()
@@ -1352,5 +1369,114 @@ async fn gre_2234_requeue_and_undo_over_http_never_send() {
     assert_eq!(
         (*queue.targets.dispatches.lock().unwrap(), queue.counts().1),
         (0, 0)
+    );
+}
+
+impl Queue {
+    /// Every queue row, every column, in position order.
+    fn snapshot(&self) -> String {
+        rusqlite::Connection::open(self.root.join("print-partner.db"))
+            .unwrap()
+            .query_row(
+                "SELECT json_group_array(json_array(id,position,printer_id,state,host_name,updated_at,upload_job_id,error)) FROM (SELECT * FROM printer_send_queue ORDER BY position)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn gre_1015_reflow_previews_without_writing_and_applies_all_or_nothing() {
+    let queue = moving_queue_with(vec!["p-a"]);
+    let path = "/api/v2/printer-send-queue/reflow";
+    for cookie in [None, Some("pp_session=wrong")] {
+        let (status, _) =
+            loopback::send(&queue.router, "POST", path, Some("{\"x\":1}"), cookie).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    for body in [
+        r#"{"x":1}"#,
+        r#"{"mode":"preview","force":true}"#,
+        r#"{"mode":"apply"}"#,
+    ] {
+        let (status, _) = queue.send("POST", path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let before = queue.snapshot();
+    let (status, preview) = queue.send("POST", path, r#"{"mode":"preview"}"#).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(queue.snapshot(), before, "preview writes no queue row");
+    let pairs = |list: &Value, key: &str| -> Vec<(String, String)> {
+        let list = list.as_array().unwrap().iter();
+        list.map(|m| {
+            (
+                m["item_id"].as_str().unwrap().into(),
+                m[key].as_str().unwrap().into(),
+            )
+        })
+        .collect()
+    };
+    assert_eq!(
+        (&preview["mode"], &preview["queue_version"]),
+        (&json!("preview"), &json!(0))
+    );
+    assert_eq!(
+        pairs(&preview["moves"], "to_printer_id"),
+        [("q1".into(), "p-b".into()), ("q2".into(), "p-b".into())]
+    );
+    // q4's printer is not configured, so nothing shares its profile.
+    assert_eq!(
+        pairs(&preview["skipped"], "reason_code"),
+        [("q4".into(), "profile_mismatch".into())]
+    );
+    let apply = |id: &Value| json!({"mode": "apply", "preview_id": id}).to_string();
+    let (status, missing) = queue.send("POST", path, &apply(&json!("nope"))).await;
+    assert_eq!(
+        (status, &missing["code"]),
+        (StatusCode::NOT_FOUND, &json!("not_found"))
+    );
+
+    // Any queue change after the preview refuses it, and nothing moves.
+    let body = r#"{"target_printer_id":"p-b","expected_version":0}"#;
+    queue
+        .send("POST", "/api/v2/printer-send-queue/items/q2/move", body)
+        .await;
+    let changed = queue.snapshot();
+    let (status, refused) = queue
+        .send("POST", path, &apply(&preview["preview_id"]))
+        .await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (StatusCode::CONFLICT, &json!("queue_changed"))
+    );
+    assert_eq!(queue.snapshot(), changed);
+
+    let (_, preview) = queue.send("POST", path, r#"{"mode":"preview"}"#).await;
+    assert_eq!(preview["queue_version"], json!(1));
+    let (status, applied) = queue
+        .send("POST", path, &apply(&preview["preview_id"]))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert_eq!(
+        (&applied["mode"], &applied["version"]),
+        (&json!("apply"), &json!(2))
+    );
+    assert_eq!(
+        pairs(&applied["moves"], "from_printer_id"),
+        [("q1".into(), "p-a".into())]
+    );
+    let undo = json!({"undo_token": applied["undo_token"]}).to_string();
+    let (status, _) = queue
+        .send("POST", "/api/v2/printer-send-queue/undo", &undo)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let restored: Value = serde_json::from_str(&queue.snapshot()).unwrap();
+    let changed: Value = serde_json::from_str(&changed).unwrap();
+    assert_eq!(restored, changed, "undo restores the queue before apply");
+    assert_eq!(
+        (*queue.targets.dispatches.lock().unwrap(), queue.counts().1),
+        (0, 0),
+        "nothing dispatched"
     );
 }

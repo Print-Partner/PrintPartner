@@ -1138,6 +1138,10 @@ mod tests {
         fn restage(&self, _: &Value) -> std::io::Result<pp_api::send_queue::Restaged> {
             unreachable!("no sample names a queue item")
         }
+
+        fn availability(&self, _: &str) -> pp_storage::send_queue::writes::reflow::Availability {
+            pp_storage::send_queue::writes::reflow::Availability::Offline
+        }
     }
 
     /// The farm read, the printer-host routes and the send queue writes, which
@@ -1260,8 +1264,8 @@ mod tests {
         let missing_proposed_draft = route.name == "stageDraftProposal"
             && status == 409
             && body["detail"] == "Selected Working Plan not found";
-        // The queue move samples name no configured printer, stored item or
-        // undo token.
+        // The queue move samples name no configured printer, stored item,
+        // undo token or reflow preview.
         let queue_move = matches!(
             route.name,
             "moveQueuedSend"
@@ -1269,6 +1273,7 @@ mod tests {
                 | "reorderQueuedSend"
                 | "requeueQueuedSend"
                 | "undoQueueAction"
+                | "reflowSendQueue"
         ) && matches!(status, 404 | 409)
             && body["detail"].is_string();
         status == 200

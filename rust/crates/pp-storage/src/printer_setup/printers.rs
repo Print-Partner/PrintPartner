@@ -83,6 +83,14 @@ pub struct LoadedFilament {
     pub spool_id: Option<String>,
 }
 
+impl Printer {
+    /// The stored nozzle size in mm (`nozzle_mm`), when a row carries one.
+    pub fn nozzle_mm(&self) -> Option<f64> {
+        let nozzle = self.unread.0.get("nozzle_mm")?.as_f64()?;
+        (nozzle.is_finite() && nozzle > 0.0).then_some(nozzle)
+    }
+}
+
 impl LoadedFilament {
     /// An empty slot.
     pub fn empty(slot: u8) -> Self {

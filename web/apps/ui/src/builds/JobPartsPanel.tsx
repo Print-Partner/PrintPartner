@@ -1,8 +1,8 @@
 import type { CheckoffResultList, FilamentShortfalls } from "@print-partner/rust-client";
 import { useQuery } from "@tanstack/react-query";
-import { useId } from "react";
+import { useId, type ReactNode } from "react";
 import { checkoffQuery } from "../core/checkoff";
-import { CancelPrintButton } from "../status/CancelPrintDialog";
+import { CancelPrintButton, useCancelPrint, type CancelTarget } from "../status/CancelPrintDialog";
 import { MutationButton } from "../screen/ScreenTemplate";
 import { filamentShortfallsQuery } from "./FilamentSection";
 import {
@@ -144,11 +144,13 @@ function JobCard({
   printer,
   shortfalls,
   onRefreshStock,
+  onCancel,
 }: {
   job: Job;
   printer: SendPrinter | undefined;
   shortfalls: FilamentShortfalls | undefined;
   onRefreshStock: () => void;
+  onCancel: (target: CancelTarget & { job: NonNullable<CancelTarget["job"]> }) => void;
 }) {
   const headingId = useId();
   const parts = platePartsOf(job);
@@ -190,6 +192,7 @@ function JobCard({
             progress: printer?.progress_percent ?? null,
             job: { filename: job.filename, units: job.units },
           }}
+          onOpen={onCancel}
         />
       )}
       {stockActions && <MutationButton onClick={onRefreshStock}>Refresh stock</MutationButton>}
@@ -239,27 +242,38 @@ export function JobPartsPanel({
   });
   const list = jobs.data ?? [];
   const shortfalls = useQuery({ ...filamentShortfallsQuery(build), enabled: list.length > 0 });
+  // The dialog outlives its card: a cancelled plate leaves this list on the next read.
+  const cancel = useCancelPrint();
+  let body: ReactNode = null;
   if (jobs.isError && !jobs.data) {
-    return <p className="pp-muted">Could not read this Build's prints: {jobs.error.message}.</p>;
+    body = <p className="pp-muted">Could not read this Build's prints: {jobs.error.message}.</p>;
+  } else if (list.length > 0) {
+    body = (
+      <section aria-labelledby={headingId} className="pp-job-parts">
+        <h2 id={headingId}>Job &amp; Parts</h2>
+        {shortfalls.isError && (
+          <p className="pp-muted">
+            Filament: Unknown. Could not read Spoolman: {shortfalls.error.message}.
+          </p>
+        )}
+        {list.map((job) => (
+          <JobCard
+            key={job.id}
+            job={job}
+            printer={printers.get(job.printer_id)}
+            shortfalls={shortfalls.data}
+            onRefreshStock={() => void shortfalls.refetch({ cancelRefetch: false })}
+            onCancel={cancel.open}
+          />
+        ))}
+      </section>
+    );
   }
-  if (list.length === 0) return null;
+  // One shape in every state, so the open dialog is never remounted.
   return (
-    <section aria-labelledby={headingId} className="pp-job-parts">
-      <h2 id={headingId}>Job &amp; Parts</h2>
-      {shortfalls.isError && (
-        <p className="pp-muted">
-          Filament: Unknown. Could not read Spoolman: {shortfalls.error.message}.
-        </p>
-      )}
-      {list.map((job) => (
-        <JobCard
-          key={job.id}
-          job={job}
-          printer={printers.get(job.printer_id)}
-          shortfalls={shortfalls.data}
-          onRefreshStock={() => void shortfalls.refetch({ cancelRefetch: false })}
-        />
-      ))}
-    </section>
+    <>
+      {body}
+      {cancel.dialog}
+    </>
   );
 }

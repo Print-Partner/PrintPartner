@@ -5,7 +5,7 @@ import type {
 } from "@print-partner/rust-client";
 import * as RadixDialog from "@radix-ui/react-dialog";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
 import { newKey, reason } from "../core/writes";
@@ -41,8 +41,18 @@ export function watchingJob(
   return job ? { filename: job.filename, units: job.units } : null;
 }
 
-/** Hosts whose driver can cancel; Bambu is status-only here. */
-const CANCELLABLE = new Set<IntegrationKind>(["moonraker", "prusalink"]);
+/** Why this host type has no cancel here, or null when its driver can cancel. */
+function hostRefusal(kind: IntegrationKind): string | null {
+  switch (kind) {
+    case "moonraker":
+    case "prusalink":
+      return null;
+    case "bambu":
+      return "Bambu printers are status-only here. Cancel the print on the printer.";
+    default:
+      return "Print Partner cannot cancel on this type of printer. Cancel the print on the printer.";
+  }
+}
 const NOT_HEARD = new Set<Execution>(["unreachable", "not_set_up", "manual"]);
 
 /** Why Cancel print is off for this printer, or null when it can be asked. */
@@ -53,9 +63,8 @@ export function cancelRefusal(target: CancelTarget, offline: boolean): string | 
   }
   if (target.kind === null)
     return "This printer has no host link, so Print Partner cannot cancel on it.";
-  if (!CANCELLABLE.has(target.kind)) {
-    return "Bambu printers are status-only here. Cancel the print on the printer.";
-  }
+  const host = hostRefusal(target.kind);
+  if (host) return host;
   if (NOT_HEARD.has(target.execution)) {
     return "Print Partner cannot reach this printer, so it cannot cancel there.";
   }
@@ -108,7 +117,7 @@ type Phase =
   | { kind: "confirm" }
   | { kind: "sending" }
   | { kind: "cancelled"; receipt: PrinterCancelReceipt }
-  | { kind: "unknown"; detail: string | null }
+  | { kind: "unknown" }
   | { kind: "refused"; message: string; retry: boolean };
 
 const sent = "Nothing was sent to the printer.";
@@ -119,7 +128,7 @@ function refusalOf(error: CoreError): Phase {
   switch (error.code) {
     case "cancel_outcome_unknown":
     case "reconciliation_required":
-      return { kind: "unknown", detail };
+      return { kind: "unknown" };
     case "cancel_in_progress":
       return {
         kind: "refused",
@@ -163,13 +172,7 @@ function refusalOf(error: CoreError): Phase {
  * request with a fresh request_id, and an unknown answer is explained and never resent.
  * The bed-clear state and any undo history are left alone.
  */
-function CancelPrintDialog({
-  target,
-  onClose,
-}: {
-  target: CancelTarget & { job: NonNullable<CancelTarget["job"]> };
-  onClose: () => void;
-}) {
+function CancelPrintDialog({ target, onClose }: { target: OpenTarget; onClose: () => void }) {
   const client = useQueryClient();
   const [phase, setPhase] = useState<Phase>({ kind: "confirm" });
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
@@ -186,14 +189,11 @@ function CancelPrintDialog({
         { id: target.printerId },
         { expected_filename: job.filename, request_id: newKey() },
       );
-      next =
-        receipt.outcome === "cancelled"
-          ? { kind: "cancelled", receipt }
-          : { kind: "unknown", detail: receipt.detail };
+      next = receipt.outcome === "cancelled" ? { kind: "cancelled", receipt } : { kind: "unknown" };
     } catch (error) {
       if (error instanceof CoreError) next = refusalOf(error);
       // No answer reached the page: the core may have sent it, so it is not sent again.
-      else next = { kind: "unknown", detail: null };
+      else next = { kind: "unknown" };
     }
     setPhase(next);
     void client.invalidateQueries({ queryKey: ["core", "printers"] });
@@ -228,7 +228,8 @@ function CancelPrintDialog({
             onEscapeKeyDown={(event) => (event.isComposing || busy) && event.preventDefault()}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              opener?.focus();
+              // The trigger may be gone: its row can leave the screen once the print stops.
+              if (opener?.isConnected) opener.focus();
             }}
           >
             <RadixDialog.Title className="pp-dialog-title">
@@ -264,9 +265,9 @@ function CancelPrintDialog({
               )}
               {phase.kind === "unknown" && (
                 <p role="alert" className="pp-banner" data-kind="attention">
-                  Print Partner could not confirm whether {target.printerName} cancelled the print
-                  {phase.detail ? ` (${phase.detail})` : ""}. It will not send the cancel again.
-                  Check the printer itself before you do anything else on it.
+                  Print Partner could not confirm whether {target.printerName} cancelled the print.
+                  It will not send the cancel again. Check the printer itself before you do anything
+                  else on it.
                 </p>
               )}
               {phase.kind === "refused" && (
@@ -283,7 +284,7 @@ function CancelPrintDialog({
                 aria-disabled={busy || undefined}
                 onClick={() => !busy && onClose()}
               >
-                {finished ? "Close" : "Keep printing"}
+                {canHold ? "Keep printing" : "Close"}
               </button>
               {canHold && (
                 <HoldConfirmButton onConfirm={() => void cancel()}>Cancel print</HoldConfirmButton>
@@ -296,13 +297,34 @@ function CancelPrintDialog({
   );
 }
 
+/** A target with the file it names, copied when Cancel print was pressed. */
+type OpenTarget = CancelTarget & { job: NonNullable<CancelTarget["job"]> };
+
+/**
+ * Holds the open dialog for a whole screen, so a refresh that moves the printer out of
+ * printing, or drops the row or trigger, never closes it while a receipt or warning is
+ * shown. `open` copies the target at the press, so its file cannot change while open.
+ */
+export function useCancelPrint() {
+  const [active, setActive] = useState<OpenTarget | null>(null);
+  const open = useCallback((target: OpenTarget) => setActive({ ...target }), []);
+  const dialog = active && <CancelPrintDialog target={active} onClose={() => setActive(null)} />;
+  return { open, dialog };
+}
+
 /**
  * The Cancel print trigger. While cancelling is not possible it stays focusable,
- * aria-disabled, with the reason beside it and as its description.
+ * aria-disabled, with the reason beside it and as its description. Pressing it hands a
+ * copy of the target to the screen's `useCancelPrint`.
  */
-export function CancelPrintButton({ target }: { target: CancelTarget }) {
+export function CancelPrintButton({
+  target,
+  onOpen,
+}: {
+  target: CancelTarget;
+  onOpen: (target: OpenTarget) => void;
+}) {
   const offline = useConnection() === "offline";
-  const [open, setOpen] = useState(false);
   const reasonId = useId();
   const refusal = cancelRefusal(target, offline);
   const job = target.job;
@@ -315,7 +337,7 @@ export function CancelPrintButton({ target }: { target: CancelTarget }) {
         aria-label={`Cancel print on ${target.printerName}`}
         aria-disabled={refusal !== null || undefined}
         aria-describedby={refusal ? reasonId : undefined}
-        onClick={() => refusal === null && setOpen(true)}
+        onClick={() => refusal === null && job && onOpen({ ...target, job })}
       >
         Cancel print
       </button>
@@ -323,9 +345,6 @@ export function CancelPrintButton({ target }: { target: CancelTarget }) {
         <span id={reasonId} className="pp-mutation-reason">
           {refusal}
         </span>
-      )}
-      {open && job && (
-        <CancelPrintDialog target={{ ...target, job }} onClose={() => setOpen(false)} />
       )}
     </span>
   );

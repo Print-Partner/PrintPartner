@@ -10,7 +10,12 @@ import { DetailSheet } from "../frame/DetailSheet";
 import { queryScreenState } from "../screen/queryState";
 import { LoadedAt, ScreenTemplate, type ScreenState } from "../screen/ScreenTemplate";
 import { PrinterStatus } from "../status/PrinterStatus";
-import { CancelPrintButton, watchingJob } from "../status/CancelPrintDialog";
+import {
+  CancelPrintButton,
+  useCancelPrint,
+  watchingJob,
+  type CancelTarget,
+} from "../status/CancelPrintDialog";
 import { FarmSendQueue } from "./FarmSendQueue";
 import { usePrinterStream, type PrinterStreamView, type StreamPrinter } from "./printerStream";
 import { BED_WORDS, EXECUTION_WORDS, reasonText, type IntegrationKind } from "./words";
@@ -113,14 +118,17 @@ function StreamNotice({ stream, readAt }: { stream: PrinterStreamView; readAt: n
 }
 
 type Results = CheckoffResultList["results"] | undefined;
+type OnCancel = (target: CancelTarget & { job: NonNullable<CancelTarget["job"]> }) => void;
 
 function PrinterDetails({
   row,
   results,
+  onCancel,
   onClose,
 }: {
   row: Row;
   results: Results;
+  onCancel: OnCancel;
   onClose: () => void;
 }) {
   return (
@@ -153,13 +161,22 @@ function PrinterDetails({
             progress: row.progress,
             job: watchingJob(results, row.id),
           }}
+          onOpen={onCancel}
         />
       </div>
     </DetailSheet>
   );
 }
 
-function PrintersTable({ rows, results }: { rows: Row[]; results: Results }) {
+function PrintersTable({
+  rows,
+  results,
+  onCancel,
+}: {
+  rows: Row[];
+  results: Results;
+  onCancel: OnCancel;
+}) {
   const [openId, setOpenId] = useState<string | null>(null);
   // The sheet follows the live row, so it shows the stream's latest state while open.
   const open = rows.find((row) => row.id === openId);
@@ -207,7 +224,14 @@ function PrintersTable({ rows, results }: { rows: Row[]; results: Results }) {
           ))}
         </tbody>
       </table>
-      {open && <PrinterDetails row={open} results={results} onClose={() => setOpenId(null)} />}
+      {open && (
+        <PrinterDetails
+          row={open}
+          results={results}
+          onCancel={onCancel}
+          onClose={() => setOpenId(null)}
+        />
+      )}
     </>
   );
 }
@@ -261,6 +285,7 @@ export function FarmScreen() {
   const stream = usePrinterStream();
   const printers = useQuery(printersQuery);
   const results = useQuery({ ...checkoffQuery, enabled: farm?.state === "on" });
+  const cancel = useCancelPrint();
   const asked = useRef(new Set<string>());
   const { data, isFetching, refetch } = printers;
   useEffect(() => {
@@ -286,7 +311,7 @@ export function FarmScreen() {
               <StreamNotice stream={stream} readAt={printers.dataUpdatedAt || undefined} />
             )}
             {stream.printers && <DetailsNotice query={printers} live={stream.status === "live"} />}
-            <PrintersTable rows={rows} results={results.data?.results} />
+            <PrintersTable rows={rows} results={results.data?.results} onCancel={cancel.open} />
             <p>
               <Link to="/farm/match" className="pp-link">
                 Match prints the app could not match
@@ -311,6 +336,7 @@ export function FarmScreen() {
       {farm?.state === "on" && (
         <FarmSendQueue printers={stream.printers ?? printers.data?.printers ?? []} />
       )}
+      {cancel.dialog}
     </>
   );
 }

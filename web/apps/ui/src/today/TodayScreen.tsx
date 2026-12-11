@@ -16,7 +16,12 @@ import { useConnection } from "../frame/connection";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { queryScreenState } from "../screen/queryState";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
-import { CancelPrintButton, watchingJob } from "../status/CancelPrintDialog";
+import {
+  CancelPrintButton,
+  useCancelPrint,
+  watchingJob,
+  type CancelTarget,
+} from "../status/CancelPrintDialog";
 import {
   bedsBlocking,
   bedsToClear,
@@ -544,9 +549,11 @@ function RankedTasks({
 function Tonight({
   printers,
   results,
+  onCancel,
 }: {
   printers: UseQueryResult<FarmPrinterList>;
   results: readonly CheckoffResult[];
+  onCancel: (target: CancelTarget & { job: NonNullable<CancelTarget["job"]> }) => void;
 }) {
   const list = printers.data?.printers;
   const items = useMemo(() => tonightItems(list ?? [], results), [list, results]);
@@ -566,6 +573,7 @@ function Tonight({
           progress: p.progress_percent,
           job: watchingJob(results, p.id),
         }}
+        onOpen={onCancel}
       />
     );
   };
@@ -596,6 +604,7 @@ export function TodayScreen({ firstRunPrompt = null }: { firstRunPrompt?: ReactN
   const tasks = useQuery({ ...tasksQuery, refetchInterval: REFRESH_MS });
   const printers = useQuery({ ...printersQuery, enabled: farm?.state === "on" });
   const checkoff = useCheckoff();
+  const cancel = useCancelPrint();
   const byId = new Map((printers.data?.printers ?? []).map((p) => [p.id, p]));
   const printerName = (id: string) => byId.get(id)?.name ?? id;
   const { keepWaiting } = checkoff;
@@ -613,52 +622,57 @@ export function TodayScreen({ firstRunPrompt = null }: { firstRunPrompt?: ReactN
     return !printer || LINK_DOWN.has(printer.state.execution) ? "Printer link down" : null;
   };
   return (
-    <ScreenTemplate
-      title="Today"
-      subnav={
-        <div className="pp-screen-actions">
-          <PointOfUseHelp topic="today" />
-        </div>
-      }
-      state={queryScreenState(results, connection)}
-      renderData={(data) => {
-        const beds = bedsToClear(data.results, printerName);
-        const unseen = data.results.filter(
-          (r) => r.state === "watching" && linkNote(r.printer_id) !== null,
-        );
-        const top = tasks.data?.tasks[0];
-        const showFirstRunPrompt =
-          results.isSuccess &&
-          beds.length === 0 &&
-          tasks.data !== undefined &&
-          tasks.data.tasks.length === 0;
-        return (
-          <>
-            {tasks.data?.disk_notice ? (
-              <p role="status" className="pp-banner">
-                {tasks.data.disk_notice}
-              </p>
-            ) : null}
-            <CheckoffStatus checkoff={checkoff} />
-            {showFirstRunPrompt && firstRunPrompt}
-            {beds.length > 0 ? (
-              <ClearBeds
-                beds={beds}
-                blocking={bedsBlocking(data.results, printerName, beds)}
-                linkNote={linkNote}
-                confirm={checkoff.confirmPicks}
-              />
-            ) : (
-              top && <TopTask task={top} />
-            )}
-            <UnseenPrints results={unseen} printerName={printerName} linkNote={linkNote} />
-            {farm?.state === "on" && <Tonight printers={printers} results={data.results} />}
-            <h2>Ranked tasks</h2>
-            <RankedTasks query={tasks} skipTop={beds.length === 0} />
-          </>
-        );
-      }}
-      empty={{ message: "Nothing waits for you." }}
-    />
+    <>
+      <ScreenTemplate
+        title="Today"
+        subnav={
+          <div className="pp-screen-actions">
+            <PointOfUseHelp topic="today" />
+          </div>
+        }
+        state={queryScreenState(results, connection)}
+        renderData={(data) => {
+          const beds = bedsToClear(data.results, printerName);
+          const unseen = data.results.filter(
+            (r) => r.state === "watching" && linkNote(r.printer_id) !== null,
+          );
+          const top = tasks.data?.tasks[0];
+          const showFirstRunPrompt =
+            results.isSuccess &&
+            beds.length === 0 &&
+            tasks.data !== undefined &&
+            tasks.data.tasks.length === 0;
+          return (
+            <>
+              {tasks.data?.disk_notice ? (
+                <p role="status" className="pp-banner">
+                  {tasks.data.disk_notice}
+                </p>
+              ) : null}
+              <CheckoffStatus checkoff={checkoff} />
+              {showFirstRunPrompt && firstRunPrompt}
+              {beds.length > 0 ? (
+                <ClearBeds
+                  beds={beds}
+                  blocking={bedsBlocking(data.results, printerName, beds)}
+                  linkNote={linkNote}
+                  confirm={checkoff.confirmPicks}
+                />
+              ) : (
+                top && <TopTask task={top} />
+              )}
+              <UnseenPrints results={unseen} printerName={printerName} linkNote={linkNote} />
+              {farm?.state === "on" && (
+                <Tonight printers={printers} results={data.results} onCancel={cancel.open} />
+              )}
+              <h2>Ranked tasks</h2>
+              <RankedTasks query={tasks} skipTop={beds.length === 0} />
+            </>
+          );
+        }}
+        empty={{ message: "Nothing waits for you." }}
+      />
+      {cancel.dialog}
+    </>
   );
 }

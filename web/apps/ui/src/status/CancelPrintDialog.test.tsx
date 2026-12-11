@@ -15,6 +15,7 @@ import { routes } from "../routes";
 import {
   CancelPrintButton,
   cancelRefusal,
+  useCancelPrint,
   printedText,
   watchingJob,
   type CancelTarget,
@@ -116,18 +117,31 @@ function core(answer: () => Promise<Response> | Response) {
   return { fetchMock, posts };
 }
 
+/** A screen as the real ones hold it: the dialog lives beside the trigger, not in it. */
+function Screen({ t, status }: { t: CancelTarget | null; status: ConnectionStatus }) {
+  const cancel = useCancelPrint();
+  return (
+    <ConnectionOverride status={status}>
+      <main>
+        <h1>Farm</h1>
+        {t && <CancelPrintButton target={t} onOpen={cancel.open} />}
+      </main>
+      {cancel.dialog}
+    </ConnectionOverride>
+  );
+}
+
+let rerenderScreen: (t: CancelTarget | null) => void = () => {};
+
 function renderButton(t: CancelTarget = target(), status: ConnectionStatus = "online") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
+  const tree = (next: CancelTarget | null) => (
     <QueryClientProvider client={client}>
-      <ConnectionOverride status={status}>
-        <main>
-          <h1>Farm</h1>
-          <CancelPrintButton target={t} />
-        </main>
-      </ConnectionOverride>
-    </QueryClientProvider>,
+      <Screen t={next} status={status} />
+    </QueryClientProvider>
   );
+  const view = render(tree(t));
+  rerenderScreen = (next) => view.rerender(tree(next));
   return screen.getByRole("button", { name: "Cancel print on Micron" });
 }
 
@@ -178,6 +192,14 @@ describe("GRE-2228 Cancel print trigger", () => {
   it("is offered on a printing or paused Moonraker or PrusaLink printer", () => {
     expect(cancelRefusal(target(), false)).toBeNull();
     expect(cancelRefusal(target({ execution: "paused", kind: "prusalink" }), false)).toBeNull();
+  });
+
+  it("keeps the Bambu wording for Bambu, and words any other host generically", () => {
+    expect(cancelRefusal(target({ kind: "bambu" }), false)).toContain("Bambu");
+    const future = target({ kind: "octoprint" as unknown as CancelTarget["kind"] });
+    expect(cancelRefusal(future, false)).toBe(
+      "Print Partner cannot cancel on this type of printer. Cancel the print on the printer.",
+    );
   });
 
   it("names the newest watched file on the printer", () => {
@@ -313,7 +335,14 @@ describe("GRE-2228 Cancel print alertdialog", () => {
   it.each<[string, () => Response | Promise<Response>]>([
     [
       "the printer did not answer",
-      () => json(receipt({ outcome: "unknown", detail: "no answer" })),
+      () =>
+        json(
+          receipt({
+            outcome: "unknown",
+            detail:
+              "The cancel may have reached the printer and is never resent. Check the printer.",
+          }),
+        ),
     ],
     ["an earlier cancel is unresolved", () => problem(409, "cancel_outcome_unknown")],
     ["the job needs reconciling", () => problem(409, "reconciliation_required")],
@@ -325,6 +354,8 @@ describe("GRE-2228 Cancel print alertdialog", () => {
     const alert = await within(dialog()).findByRole("alert");
     expect(alert.textContent).toContain("could not confirm whether Micron cancelled");
     expect(alert.textContent).toContain("will not send the cancel again");
+    // The core's own reassurance is not repeated inside the banner.
+    expect(alert.textContent).not.toContain("is never resent");
     expect(within(dialog()).queryByRole("button", { name: "Cancel print" })).toBeNull();
     expect(document.activeElement).toBe(within(dialog()).getByRole("button", { name: "Close" }));
     expect(posts()).toHaveLength(1);
@@ -369,9 +400,27 @@ describe("GRE-2228 Cancel print alertdialog", () => {
     const alert = await within(dialog()).findByRole("alert");
     expect(alert.textContent).toContain(words);
     expect(within(dialog()).queryByRole("button", { name: "Cancel print" })).toBeNull();
-    expect(within(dialog()).getByRole("button", { name: "Keep printing" })).toBeTruthy();
+    expect(within(dialog()).queryByRole("button", { name: "Keep printing" })).toBeNull();
+    expect(document.activeElement).toBe(within(dialog()).getByRole("button", { name: "Close" }));
     expect(posts()).toHaveLength(1);
     expect((await axe.run(document.body, AXE)).violations).toEqual([]);
+  });
+
+  it("keeps the file it opened with when the trigger's target changes or goes away", async () => {
+    const { posts } = core(() => json(receipt()));
+    open();
+    rerenderScreen(target({ job: { filename: "other.gcode", units: [] } }));
+    rerenderScreen(null);
+    expect(dialog().textContent).toContain(FILE);
+    expect(dialog().textContent).not.toContain("other.gcode");
+    confirmByKey();
+    await screen.findByText(/Cancelled\. There is no Undo/);
+    expect(posts()[0]?.body.expected_filename).toBe(FILE);
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    // A new print on the printer later does not open the dialog by itself.
+    rerenderScreen(target({ job: { filename: "next.gcode", units: [] } }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
   it("holds the dialog open while the cancel is in flight", async () => {
@@ -380,7 +429,7 @@ describe("GRE-2228 Cancel print alertdialog", () => {
     open();
     confirmByKey();
     await screen.findByText("Asking Micron to cancel.");
-    const keep = within(dialog()).getByRole("button", { name: "Keep printing" });
+    const keep = within(dialog()).getByRole("button", { name: "Close" });
     expect(keep.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(keep);
     fireEvent.keyDown(dialog(), { key: "Escape" });
@@ -388,6 +437,151 @@ describe("GRE-2228 Cancel print alertdialog", () => {
     answer(json(receipt()));
     await screen.findByText(/Cancelled\. There is no Undo/);
   });
+});
+
+/** The reads every screen makes besides printers and Checkoff; anything else is not found. */
+function otherRead(url: string) {
+  if (url === "/health") return json(HEALTH);
+  if (url === "/api/v2/printer-send-queue") return json({ items: [] });
+  if (url === "/api/v2/tasks") return json({ tasks: [], unavailable: [] });
+  return json({ title: "Not Found", status: 404 }, 404);
+}
+
+/** The composed app at `path`, reading from `fetchMock`, with no query retries. */
+function renderApp(
+  path: string,
+  fetchMock: (url: string, init?: RequestInit) => Promise<Response>,
+) {
+  vi.stubGlobal("fetch", fetchMock);
+  const queryClient = createQueryClient();
+  queryClient.setDefaultOptions({
+    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
+  });
+  render(
+    <App
+      router={createMemoryRouter(routes, { initialEntries: [path] })}
+      queryClient={queryClient}
+    />,
+  );
+  return queryClient;
+}
+
+describe("GRE-2228 Cancel print outlives the print it stopped", () => {
+  const job = (filename: string, state: Job["state"] = "watching"): Job => ({
+    id: `job-${filename}`,
+    profile_id: 2,
+    printer_id: "p1",
+    integration_id: "p1-host",
+    filename,
+    state,
+    host_outcome: null,
+    created_at: "2026-12-01T18:00:00.000Z",
+    completed_at: null,
+    applied_at: null,
+    unit_count: UNITS.length,
+    units: UNITS,
+    resolved_unit_count: 0,
+    resolved_units: [],
+  });
+  const IDLE: Printer["state"] = {
+    execution: "idle",
+    bed_clear: "needs_clearing",
+    display: "bed_to_clear",
+  };
+
+  /** A core whose printer stops and whose Checkoff stops watching the moment the cancel lands. */
+  function stoppingCore(path: string, answer: () => Response) {
+    const state = { printers: [printer("p1", "Micron", PRINTING)], results: [job(FILE)] };
+    let reads = 0;
+    let readsAtPost = 0;
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST" && url === "/api/v2/printers/p1/cancel") {
+        state.printers = [printer("p1", "Micron", IDLE)];
+        state.results = [job(FILE, "awaiting_verify")];
+        readsAtPost = reads;
+        return answer();
+      }
+      if (init?.method && init.method !== "GET") throw new Error(`unexpected write ${url}`);
+      if (url === "/api/v2/printers") return json({ printers: state.printers });
+      if (url === "/api/v2/printer-checkoff") {
+        reads += 1;
+        return json({ results: state.results });
+      }
+      return otherRead(url);
+    });
+    const queryClient = renderApp(path, fetchMock);
+    const posts = () =>
+      fetchMock.mock.calls
+        .filter(([, init]) => init?.method === "POST")
+        .map(([, init]) => JSON.parse(String(init?.body)) as Record<string, string>);
+    return { state, queryClient, posts, rereadSincePost: () => reads > readsAtPost };
+  }
+
+  const micron = { name: "Cancel print on Micron", hidden: true };
+  const SCREENS: [string, string, () => Promise<HTMLElement>][] = [
+    [
+      "Farm",
+      "/farm",
+      async () => {
+        if (!screen.queryByRole("dialog", { name: "Micron" })) {
+          fireEvent.click(await screen.findByRole("button", { name: "Micron" }));
+        }
+        return within(screen.getByRole("dialog", { name: "Micron" })).findByRole("button", micron);
+      },
+    ],
+    ["Today", "/today", () => screen.findByRole("button", micron)],
+    ["Production", "/builds/2/production", () => screen.findByRole("button", micron)],
+  ];
+  const OUTCOMES: [string, () => Response, RegExp][] = [
+    ["a cancel receipt", () => json(receipt()), /Cancelled\. There is no Undo/],
+    [
+      "an unknown outcome",
+      () => json(receipt({ outcome: "unknown" })),
+      /will not send the cancel again/,
+    ],
+  ];
+  const CASES = SCREENS.flatMap(([name, path, find]) =>
+    OUTCOMES.map(([outcome, answer, words]) => ({ name, outcome, path, find, answer, words })),
+  );
+
+  it.each(CASES)(
+    "$name keeps $outcome readable after the printer stops, and opens again only on a press",
+    async ({ path, find, answer, words }) => {
+      const core = stoppingCore(path, answer);
+      const trigger = await find();
+      await waitFor(() => expect(trigger.getAttribute("aria-disabled")).toBeNull());
+      trigger.focus();
+      fireEvent.click(trigger);
+      confirmByKey();
+      await screen.findByText(words);
+      // The cancel rereads Checkoff and the printers; the print is no longer watched.
+      await waitFor(() => expect(core.rereadSincePost()).toBe(true));
+      await act(() => core.queryClient.refetchQueries({ queryKey: ["core"] }));
+      expect(dialog().textContent).toContain(FILE);
+      expect(screen.getByText(words)).toBeTruthy();
+      expect((await axe.run(document.body, AXE)).violations).toEqual([]);
+
+      fireEvent.click(within(dialog()).getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+
+      // A new print starts: the dialog stays shut until Cancel print is pressed again.
+      core.state.printers = [printer("p1", "Micron", PRINTING)];
+      core.state.results = [job("next.gcode")];
+      await act(() => core.queryClient.refetchQueries({ queryKey: ["core"] }));
+      const again = await find();
+      await waitFor(() => expect(again.getAttribute("aria-disabled")).toBeNull());
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+
+      // Once open, a newer file on the printer does not change what the hold names.
+      fireEvent.click(again);
+      core.state.results = [job("drift.gcode")];
+      await act(() => core.queryClient.refetchQueries({ queryKey: ["core"] }));
+      expect(dialog().textContent).toContain("next.gcode");
+      confirmByKey();
+      await waitFor(() => expect(core.posts()).toHaveLength(2));
+      expect(core.posts().map((b) => b.expected_filename)).toEqual([FILE, "next.gcode"]);
+    },
+  );
 });
 
 describe("GRE-2228 Cancel print on the screens", () => {
@@ -412,24 +606,11 @@ describe("GRE-2228 Cancel print on the screens", () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === "POST" && url === "/api/v2/printers/p1/cancel") return json(receipt());
       if (init?.method && init.method !== "GET") throw new Error(`unexpected write ${url}`);
-      if (url === "/health") return json(HEALTH);
       if (url === "/api/v2/printers") return json({ printers });
       if (url === "/api/v2/printer-checkoff") return json({ results });
-      if (url === "/api/v2/printer-send-queue") return json({ items: [] });
-      if (url === "/api/v2/tasks") return json({ tasks: [], unavailable: [] });
-      return json({ title: "Not Found", status: 404 }, 404);
+      return otherRead(url);
     });
-    vi.stubGlobal("fetch", fetchMock);
-    const queryClient = createQueryClient();
-    queryClient.setDefaultOptions({
-      queries: { ...queryClient.getDefaultOptions().queries, retry: false },
-    });
-    render(
-      <App
-        router={createMemoryRouter(routes, { initialEntries: [path] })}
-        queryClient={queryClient}
-      />,
-    );
+    renderApp(path, fetchMock);
     return fetchMock;
   }
 

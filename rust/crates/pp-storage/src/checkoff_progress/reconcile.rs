@@ -167,6 +167,9 @@ fn apply(link: &mut Link, decision: Decision, at: &str) -> Option<Change> {
             if link["saw_active"] == true && (after.is_none() || after == before) {
                 return None;
             }
+            if link["saw_active"] != true && link["started_at"].is_null() {
+                link.insert("started_at".into(), at.into());
+            }
             link.insert("saw_active".into(), true.into());
             if let Some(after) = after {
                 link.insert("last_progress".into(), (after as i64).into());

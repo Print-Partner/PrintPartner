@@ -137,6 +137,7 @@ fn scenario() -> (
     let filament = |label: &str| InventoryFilament {
         label: label.into(),
         hex: None,
+        material: None,
     };
     let spool = |id, filament_id, remaining_g| InventorySpool {
         id,
@@ -435,6 +436,7 @@ fn workflow_stock_maps_shortfalls_and_never_treats_unknown_as_zero() {
     let inv_filament = |label: &str| InventoryFilament {
         label: label.into(),
         hex: None,
+        material: None,
     };
     let inv_spool = |id, filament_id, remaining_g| InventorySpool {
         id,

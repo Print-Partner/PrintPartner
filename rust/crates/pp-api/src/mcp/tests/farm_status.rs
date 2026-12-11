@@ -45,6 +45,7 @@ fn seen(
         progress_percent: progress,
         filename: filename.map(str::to_owned),
         last_heard_at: Some("2026-11-12T12:00:00.000Z".into()),
+        remaining_seconds: None,
         state_since: Some(pp_storage::read_model::farm::iso_time(since)),
     }
 }

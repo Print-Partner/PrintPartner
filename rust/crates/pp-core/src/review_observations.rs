@@ -709,7 +709,7 @@ fn parse_filaments(value: &Value) -> HashMap<i64, InventoryFilament> {
                     })
                 })
                 .unwrap_or_default();
-            let prefix = [vendor, material]
+            let prefix = [vendor, material.clone()]
                 .into_iter()
                 .filter(|value| !value.is_empty())
                 .collect::<Vec<_>>()
@@ -725,7 +725,14 @@ fn parse_filaments(value: &Value) -> HashMap<i64, InventoryFilament> {
                     && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
                 .then(|| format!("#{}", value.to_ascii_lowercase()))
             });
-            Some((id, InventoryFilament { label, hex }))
+            Some((
+                id,
+                InventoryFilament {
+                    label,
+                    hex,
+                    material: Some(material).filter(|material| !material.is_empty()),
+                },
+            ))
         })
         .collect()
 }

@@ -341,6 +341,7 @@ impl crate::accepted::InventoryReader for TestInventory {
                 InventoryFilament {
                     label: "Acme PLA · Night".into(),
                     hex: Some("#112233".into()),
+                    material: Some("PLA".into()),
                 },
             )]
             .into(),

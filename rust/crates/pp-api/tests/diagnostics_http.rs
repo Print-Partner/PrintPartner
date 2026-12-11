@@ -47,6 +47,7 @@ impl FarmObservations for FakeObservations {
             progress_percent: None,
             filename: None,
             last_heard_at: None,
+            remaining_seconds: None,
             state_since: None,
         };
         match integration.id.as_str() {

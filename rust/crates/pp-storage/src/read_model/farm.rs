@@ -63,6 +63,8 @@ pub enum Observation {
         filename: Option<String>,
         /// The last successful response, RFC 3339.
         last_heard_at: Option<String>,
+        /// The host's own estimate of the seconds left in the running print.
+        remaining_seconds: Option<u64>,
         /// When the host entered `state` as this process saw it, RFC 3339.
         /// It binds a `complete` report to one completion: a confirmation
         /// clears it only if applied after this.
@@ -127,6 +129,23 @@ pub struct LoadedFilament {
     )]
     pub filament_color_id: Option<String>,
     pub label: String,
+    /// The slot's material. The catalog names none and farm reads do not
+    /// read Spoolman, so this is omitted until a read supplies it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// `#rrggbb` when the slot holds a catalog colour, else omitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_hex: Option<String>,
+    /// The Spoolman spool loaded in the slot; omitted while unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spool_id: Option<String>,
+    /// That spool's Spoolman name; omitted while unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spool_name: Option<String>,
+    /// Whole grams Spoolman reports left on that spool, rounded down;
+    /// omitted while unknown, never guessed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_grams: Option<u64>,
 }
 
 /// One configured printer with its execution and bed-clear facts.
@@ -158,6 +177,23 @@ pub struct FarmPrinter {
     )]
     pub progress_percent: Option<u8>,
     pub loaded_filaments: Vec<LoadedFilament>,
+    /// The file the printer reports while printing or paused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_filename: Option<String>,
+    /// The watching Checkoff result for that file, as `/ws/printers` names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result_id: Option<String>,
+    /// When that result was first seen printing, RFC 3339.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    /// Seconds from `started_at` to `last_heard_at`; omitted when either is
+    /// unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elapsed_seconds: Option<u64>,
+    /// The printer's own estimate of the seconds left; omitted when it gives
+    /// none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_seconds: Option<u64>,
 }
 
 /// `GET /api/v2/printers` body, in stored order.
@@ -187,6 +223,17 @@ pub enum HostOutcome {
     Success,
     Failed,
     Cancelled,
+}
+
+/// Where a result's filament grams came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
+pub enum GramsBasis {
+    /// The slicer's estimate, read from the file at send.
+    Estimated,
+    /// The printer's measured length at finish.
+    Measured,
 }
 
 /// A verify decision on one unit.
@@ -254,6 +301,32 @@ pub struct CheckoffResult {
         schemars(with = "pp_contracts::RequiredNullable<String>")
     )]
     pub applied_at: Option<String>,
+    /// When the watcher first saw this print running, RFC 3339. Omitted for
+    /// a print not yet seen running, or one seen before GRE-2225 recorded it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    /// Filament grams for all of the send's units, from `print_link_grams`,
+    /// rounded to the nearest gram; omitted when the send recorded none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grams: Option<u64>,
+    /// Where `grams` came from; omitted with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grams_basis: Option<GramsBasis>,
+    /// The units' Part filament when every unit's Part names the same one;
+    /// omitted when they differ, a Part is gone, or none is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filament_color_id: Option<String>,
+    /// The catalog label of that filament; omitted for a filament outside the
+    /// catalog.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filament_label: Option<String>,
+    /// That filament's material. The catalog names none and this read does
+    /// not contact Spoolman, so it is omitted until a read supplies it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// `#rrggbb`: the catalog colour, else the Parts' shared custom colour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_hex: Option<String>,
 }
 
 /// `GET /api/v2/printer-checkoff` body, in stored order.
@@ -536,6 +609,7 @@ pub(crate) fn execute(connection: &mut Connection, command: Command) -> Result<F
         farm.library = Some(MatchLibrary::read(&tx, &tenant, &farm)?);
     }
     farm.name_parts(&tx, &tenant)?;
+    farm.add_recorded_facts(&tx, &tenant)?;
     tx.commit()?;
     Ok(farm)
 }
@@ -919,15 +993,7 @@ impl Farm {
                 };
                 let running = matches!(state, HostState::Printing | HostState::Paused);
                 let result_id = self
-                    .results
-                    .iter()
-                    .find(|result| {
-                        running
-                            && result.printer_id == printer.id
-                            && result.state == CheckoffResultState::Watching
-                            && reported.as_deref().map(normalized_filename)
-                                == Some(normalized_filename(&result.filename))
-                    })
+                    .running_result(&printer.id, running, reported.as_deref())
                     .map(|result| result.id.clone());
                 StreamPrinter {
                     state: match state {
@@ -989,12 +1055,14 @@ impl Farm {
                         }
                     });
                 let (execution, reason) = execution(printer, &integration, observation.as_ref());
-                let (host, progress_percent, last_heard_at) = match &observation {
+                let (host, progress_percent, last_heard_at, remaining_seconds) = match &observation
+                {
                     Some(Observation::Seen {
                         state,
                         progress_percent,
                         filename,
                         last_heard_at,
+                        remaining_seconds,
                         state_since,
                     }) => (
                         Some(Host {
@@ -1004,13 +1072,25 @@ impl Farm {
                         }),
                         *progress_percent,
                         last_heard_at.clone(),
+                        *remaining_seconds,
                     ),
-                    _ => (None, None, None),
+                    _ => (None, None, None, None),
                 };
                 let active = matches!(
                     execution,
                     PrinterExecutionState::Printing | PrinterExecutionState::Paused
                 );
+                let active_filename = host
+                    .and_then(|host| host.filename)
+                    .filter(|_| active)
+                    .map(str::to_owned);
+                let running = self.running_result(&printer.id, active, active_filename.as_deref());
+                let started_at = running.and_then(|result| result.started_at.clone());
+                let elapsed_seconds = instant(last_heard_at.as_deref())
+                    .zip(instant(started_at.as_deref()))
+                    .and_then(|(heard, started)| {
+                        u64::try_from((heard - started) / 1_000_000_000).ok()
+                    });
                 let farm_printer = FarmPrinter {
                     id: printer.id.clone(),
                     name: printer.name.clone(),
@@ -1024,11 +1104,31 @@ impl Farm {
                     last_heard_at,
                     progress_percent: progress_percent.filter(|_| active),
                     loaded_filaments: printer.loaded_filaments.clone(),
+                    result_id: running.map(|result| result.id.clone()),
+                    active_filename,
+                    started_at,
+                    elapsed_seconds,
+                    remaining_seconds: remaining_seconds.filter(|_| active),
                 };
                 let host = host.map(|host| (host.state, host.filename.map(str::to_owned)));
                 (farm_printer, host)
             })
             .collect()
+    }
+
+    /// The watching result for the file `printer_id` reports while `running`.
+    fn running_result(
+        &self,
+        printer_id: &str,
+        running: bool,
+        reported: Option<&str>,
+    ) -> Option<&CheckoffResult> {
+        let reported = reported.map(normalized_filename).filter(|_| running)?;
+        self.results.iter().find(|result| {
+            result.printer_id == printer_id
+                && result.state == CheckoffResultState::Watching
+                && normalized_filename(&result.filename) == reported
+        })
     }
 
     /// Only a verified result (an operator confirmation) makes a bed clear,
@@ -1157,15 +1257,22 @@ fn printer(value: &Value) -> Option<StoredPrinter> {
                     .rev()
                     .find(|row| row["slot"].as_f64() == Some(f64::from(slot)))
             });
+            let filament_color_id = row
+                .and_then(|row| row["filament_color_id"].as_str())
+                .map(str::to_owned);
             LoadedFilament {
                 slot,
-                filament_color_id: row
-                    .and_then(|row| row["filament_color_id"].as_str())
-                    .map(str::to_owned),
+                color_hex: super::views::part_catalog_color(filament_color_id.as_deref())
+                    .map(|color| color.hex.clone()),
+                filament_color_id,
                 label: row
                     .and_then(|row| row["label"].as_str())
                     .unwrap_or_default()
                     .to_owned(),
+                material: None,
+                spool_id: None,
+                spool_name: None,
+                remaining_grams: None,
             }
         })
         .collect();
@@ -1236,6 +1343,13 @@ fn result(value: &Value) -> Option<CheckoffResult> {
         created_at: text(value, "created_at")?,
         completed_at: text(value, "completed_at").or_else(|| text(value, "applied_at")),
         applied_at: text(value, "applied_at"),
+        started_at: text(value, "started_at"),
+        grams: None,
+        grams_basis: None,
+        filament_color_id: None,
+        filament_label: None,
+        material: None,
+        color_hex: None,
     })
 }
 
@@ -1301,6 +1415,7 @@ fn queued_send(value: &Value) -> Option<QueuedSend> {
     })
 }
 
+mod results;
 mod suggestions;
 mod tasks;
 pub use suggestions::{

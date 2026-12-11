@@ -423,7 +423,7 @@ fn file_fields(raw: &Value, now: &str) -> [(&'static str, Value); 5] {
 }
 
 /// The state and timing fields of `parseLink`.
-fn status_fields(raw: &Value, state: &str, now: &str) -> [(&'static str, Value); 9] {
+fn status_fields(raw: &Value, state: &str, now: &str) -> [(&'static str, Value); 10] {
     let host_outcome = match (field(raw, "host_outcome").as_str(), state) {
         (Some(o @ ("unknown" | "success" | "failed" | "cancelled")), _) => Value::from(o),
         (_, "verified" | "awaiting_verify") => "success".into(),
@@ -445,6 +445,8 @@ fn status_fields(raw: &Value, state: &str, now: &str) -> [(&'static str, Value);
         ("host_outcome", host_outcome),
         ("saw_active", truthy(field(raw, "saw_active")).into()),
         ("started", truthy(field(raw, "started")).into()),
+        // When the watcher first saw the print running (GRE-2225); Rust-only.
+        ("started_at", nonempty("started_at").unwrap_or_default()),
         ("last_progress", progress),
         (
             "created_at",

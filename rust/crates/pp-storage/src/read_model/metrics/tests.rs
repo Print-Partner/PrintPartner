@@ -350,6 +350,7 @@ fn farm_module_gate_isolates_plan_overrides_and_fails_closed_on_corrupt_settings
         progress_percent: None,
         filename: None,
         last_heard_at: None,
+        remaining_seconds: None,
         state_since: None,
     };
     let counts =

@@ -84,6 +84,9 @@ pub struct Inventory {
 pub struct InventoryFilament {
     pub label: String,
     pub hex: Option<String>,
+    /// Spoolman's `material` (`PLA`, `PETG`), or `None` when it names none.
+    /// `label` folds it into display text; this keeps it apart.
+    pub material: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +125,14 @@ pub struct FilamentNeed {
     pub filament_color_id: String,
     /// Spoolman's label, else the catalog label, else empty.
     pub label: String,
+    /// Spoolman's material, kept apart from `label`; omitted for a catalog
+    /// colour (the catalog names no material) or an unread inventory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// `#rrggbb` from Spoolman, else from the catalog; omitted when neither
+    /// names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_hex: Option<String>,
     pub grams_needed: GramsNeeded,
     pub grams_available: GramsAvailable,
     pub status: Sufficiency,
@@ -508,7 +519,7 @@ pub fn shortfalls(
                 })
                 .collect();
             let needed = group_need(&parts);
-            let (label, available) = available(&id, integrations, inventories);
+            let (shown, available) = available(&id, integrations, inventories);
             let status = match (needed.known(), &available) {
                 (Some(need), GramsAvailable::Spoolman { grams: have, .. }) if need > *have => {
                     Sufficiency::Short {
@@ -522,7 +533,9 @@ pub fn shortfalls(
             parts.sort_by_key(|part| part.part_id);
             FilamentNeed {
                 filament_color_id: id,
-                label,
+                label: shown.label,
+                material: shown.material,
+                color_hex: shown.color_hex,
                 grams_needed: needed,
                 grams_available: available,
                 status,
@@ -600,14 +613,26 @@ fn group_need(parts: &[(PartNeed, Vec<&str>)]) -> GramsNeeded {
     }
 }
 
+/// How a filament reads: the label plus the structured facts it folds in.
+#[derive(Default)]
+struct Shown {
+    label: String,
+    material: Option<String>,
+    color_hex: Option<String>,
+}
+
 fn available(
     id: &str,
     integrations: &[SpoolmanIntegration],
     inventories: &HashMap<String, Option<Inventory>>,
-) -> (String, GramsAvailable) {
+) -> (Shown, GramsAvailable) {
     let catalog = || {
         super::views::part_catalog_color(Some(id))
-            .map(|color| color.display_name.clone())
+            .map(|color| Shown {
+                label: color.display_name.clone(),
+                material: None,
+                color_hex: Some(color.hex.clone()),
+            })
             .unwrap_or_default()
     };
     let unknown = |reason| GramsAvailable::Unknown { reason };
@@ -615,20 +640,30 @@ fn available(
         return (catalog(), unknown(InventoryUnknown::NotSpoolman));
     };
     match integrations.iter().find(|known| known.id == integration) {
-        None => return (String::new(), unknown(InventoryUnknown::IntegrationMissing)),
+        None => {
+            return (
+                Shown::default(),
+                unknown(InventoryUnknown::IntegrationMissing),
+            );
+        }
         Some(known) if !known.enabled => {
             return (
-                String::new(),
+                Shown::default(),
                 unknown(InventoryUnknown::IntegrationDisabled),
             );
         }
         Some(_) => {}
     }
     let Some(Some(inventory)) = inventories.get(integration) else {
-        return (String::new(), unknown(InventoryUnknown::Unreachable));
+        return (Shown::default(), unknown(InventoryUnknown::Unreachable));
     };
     let Some(filament) = inventory.filaments.get(&filament_id) else {
-        return (String::new(), unknown(InventoryUnknown::FilamentMissing));
+        return (Shown::default(), unknown(InventoryUnknown::FilamentMissing));
+    };
+    let shown = Shown {
+        label: filament.label.clone(),
+        material: filament.material.clone(),
+        color_hex: filament.hex.clone(),
     };
     let spools: Vec<&InventorySpool> = inventory
         .spools
@@ -639,16 +674,11 @@ fn available(
     for spool in &spools {
         match spool.remaining_g {
             Some(grams) if grams.is_finite() => total += grams.max(0.0),
-            _ => {
-                return (
-                    filament.label.clone(),
-                    unknown(InventoryUnknown::SpoolWeightMissing),
-                );
-            }
+            _ => return (shown, unknown(InventoryUnknown::SpoolWeightMissing)),
         }
     }
     (
-        filament.label.clone(),
+        shown,
         GramsAvailable::Spoolman {
             grams: total.floor() as u64,
             spool_ids: spools.iter().map(|spool| spool.id).collect(),

@@ -129,6 +129,10 @@ const optionalMembers = {
   ManualBurstRequest: new Set(["units.*.printed", "units.*.assembled"]),
   RegisterRequest: new Set(["display_name"]),
   RedeemPairingCode: new Set(["device_name"]),
+  // GRE-2225 read enrichments: omitted while unknown (skip_serializing_if).
+  FarmPrinterList: new Set(["printers.*.active_filename", "printers.*.result_id", "printers.*.started_at", "printers.*.elapsed_seconds", "printers.*.remaining_seconds", "printers.*.loaded_filaments.*.material", "printers.*.loaded_filaments.*.color_hex", "printers.*.loaded_filaments.*.spool_id", "printers.*.loaded_filaments.*.spool_name", "printers.*.loaded_filaments.*.remaining_grams"]),
+  CheckoffResultList: new Set(["results.*.started_at", "results.*.grams", "results.*.grams_basis", "results.*.filament_color_id", "results.*.filament_label", "results.*.material", "results.*.color_hex"]),
+  FilamentShortfalls: new Set(["filaments.*.material", "filaments.*.color_hex"]),
   BuildHistoryPage: new Set(["entries.*.undo", "entries.*.undo.reason", "entries.*.undo.detail", "entries.*.undo.scope", "entries.*.restorable"]),
   // Sent only while the desktop rebuild runtime flag is on (skip_serializing_if).
   SourceList: new Set(["sources.*.catalog_metadata_version"]),

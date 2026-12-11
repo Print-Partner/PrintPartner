@@ -3768,7 +3768,7 @@ mod tests {
             "pp-observed-spoolman-unit-{}",
             hex::encode(rand::random::<[u8; 16]>())
         ));
-        std::fs::create_dir_all(&path).unwrap();
+        pp_testkit::create_private_dir_all(&path).unwrap();
         let owner = WriterOwner::open(&path, crate::Limits::default())
             .unwrap()
             .0;

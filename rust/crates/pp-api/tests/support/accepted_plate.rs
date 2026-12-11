@@ -6,8 +6,8 @@ use std::path::Path;
 
 /// A disposable data dir holding a copy of the Node-written fixture.
 pub fn data_dir() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("repos/1/revisions/accepted")).unwrap();
+    let dir = pp_testkit::private_temp_dir(None).unwrap();
+    pp_testkit::create_private_dir_all(&dir.path().join("repos/1/revisions/accepted")).unwrap();
     std::fs::write(
         dir.path().join("print-partner.db"),
         include_bytes!("../../../pp-storage/tests/fixtures/accepted-plate-node.db"),

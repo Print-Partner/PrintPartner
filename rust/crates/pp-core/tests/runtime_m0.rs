@@ -163,7 +163,7 @@ fn temporary(case: &str) -> PathBuf {
 }
 
 fn copy_directory(source: &std::path::Path, target: &std::path::Path) {
-    std::fs::create_dir_all(target).unwrap();
+    pp_testkit::create_private_dir_all(target).unwrap();
     for entry in std::fs::read_dir(source).unwrap() {
         let entry = entry.unwrap();
         let destination = target.join(entry.file_name());

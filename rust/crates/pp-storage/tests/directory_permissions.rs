@@ -230,6 +230,46 @@ fn ticket_t_12_private_store_subprocess() {
     assert!(owner.release().lock_released);
 }
 
+/// GRE-2180: `WriterOwner::open` creates its storage directories `0o700`
+/// under `umask 0002`, so a later open does not refuse them as unsafe.
+#[test]
+fn storage_directories_are_private_under_umask_0002() {
+    let status = child_process::command(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "storage_directories_private_umask_0002_subprocess",
+            "--nocapture",
+        ])
+        .env("PP_GRE2180_UMASK_PROBE", "1")
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn storage_directories_private_umask_0002_subprocess() {
+    if std::env::var_os("PP_GRE2180_UMASK_PROBE").is_none() {
+        return;
+    }
+    unsafe { libc::umask(0o002) };
+    let copy = Copy::new();
+    let (owner, _) = WriterOwner::open(&copy.0, Limits::default()).unwrap();
+    for name in ["repos", "sources", "exports", "thumbs", "covers"] {
+        assert_eq!(
+            std::fs::metadata(copy.0.join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700,
+            "{name}"
+        );
+    }
+    owner.shutdown().unwrap();
+    let (owner, _) = WriterOwner::open(&copy.0, Limits::default()).unwrap();
+    owner.shutdown().unwrap();
+}
+
 #[test]
 fn ticket_t_12_permission_repair_reopens_the_copied_database() {
     let source = Copy::new();

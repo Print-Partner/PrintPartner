@@ -314,7 +314,9 @@ mod writer {
             std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         for (installation, gate) in writer_refusals() {
             for name in ["printpartner.lock", ".desktop-lease"] {
-                let file = std::fs::File::create(installation.path().join(name)).unwrap();
+                let path = installation.path().join(name);
+                pp_testkit::write_private_file(&path, b"").unwrap();
+                let file = std::fs::File::options().write(true).open(&path).unwrap();
                 file.set_modified(modified).unwrap();
             }
             let before = snapshot(installation.path());

@@ -61,7 +61,7 @@ fn assert_reopen_is_noop(directory: &Path) {
     owner.shutdown().unwrap();
     assert_eq!(
         (ready.version, ready.previous_version, ready.backup),
-        (57, 57, None)
+        (58, 58, None)
     );
     assert_eq!(backups(directory), before);
     assert_eq!(live_contents(&directory.join("print-partner.db")), original);
@@ -75,18 +75,18 @@ fn assert_reopen_is_noop(directory: &Path) {
 fn each_upgrade_step_backs_up_its_input_before_writing() {
     let node = include_bytes!("../../tests/fixtures/accepted-plan-node.db");
     let (from34, ready) = upgrade("uploads-from34", node);
-    assert_eq!((ready.version, ready.previous_version), (57, 34));
+    assert_eq!((ready.version, ready.previous_version), (58, 34));
     assert_eq!(
         ready.backup,
-        Some(from34.join("backups/pre-schema34-to-57.db"))
+        Some(from34.join("backups/pre-schema34-to-58.db"))
     );
     let chain = backups(&from34);
     let names: Vec<_> = chain
         .iter()
         .map(|(name, version, _)| (name.clone(), version.clone()))
         .collect();
-    let mut expected = vec![("pre-schema34-to-57.db".to_owned(), "34".to_owned())];
-    expected.extend((38..=57).map(|step| (format!("pre-schema{step}.db"), (step - 1).to_string())));
+    let mut expected = vec![("pre-schema34-to-58.db".to_owned(), "34".to_owned())];
+    expected.extend((38..=58).map(|step| (format!("pre-schema{step}.db"), (step - 1).to_string())));
     assert_eq!(names, expected);
     for (name, version) in [
         ("pre-schema38.db", 37),
@@ -143,14 +143,14 @@ fn each_upgrade_step_backs_up_its_input_before_writing() {
         ("uploads-from38", at38, 38),
         ("uploads-from39", at39, 39),
         ("uploads-from40", at40, 40),
-        ("uploads-from56", &chain.last().unwrap().2, 56),
+        ("uploads-from57", &chain.last().unwrap().2, 57),
     ] {
-        let steps: Vec<u64> = (previous.max(36) + 1..=57).collect();
+        let steps: Vec<u64> = (previous.max(36) + 1..=58).collect();
         let (directory, ready) = upgrade(label, input);
-        assert_eq!((ready.version, ready.previous_version), (57, previous));
+        assert_eq!((ready.version, ready.previous_version), (58, previous));
         // Only the legacy pass to 37 names its copy for the from and to versions.
         let name = |step: u64| match step {
-            37 => format!("pre-schema{previous}-to-57.db"),
+            37 => format!("pre-schema{previous}-to-58.db"),
             _ => format!("pre-schema{step}.db"),
         };
         let first = name(steps[0]);
@@ -172,7 +172,7 @@ fn each_upgrade_step_backs_up_its_input_before_writing() {
 fn restored_database_gets_its_own_legacy_backup() {
     let node = include_bytes!("../../tests/fixtures/accepted-plan-node.db");
     let (directory, ready) = upgrade("uploads-restored", node);
-    let earlier = directory.join("backups/pre-schema34-to-57.db");
+    let earlier = directory.join("backups/pre-schema34-to-58.db");
     assert_eq!(ready.backup.as_ref(), Some(&earlier));
     let kept = std::fs::read(&earlier).unwrap();
     let scratch = directory.join("scratch.db");
@@ -194,8 +194,8 @@ fn restored_database_gets_its_own_legacy_backup() {
     std::fs::write(directory.join("print-partner.db"), &at35).unwrap();
     let (owner, ready) = WriterOwner::open(&directory, Limits::default()).unwrap();
     owner.shutdown().unwrap();
-    assert_eq!((ready.version, ready.previous_version), (57, 35));
-    let own = directory.join("backups/pre-schema35-to-57.db");
+    assert_eq!((ready.version, ready.previous_version), (58, 35));
+    let own = directory.join("backups/pre-schema35-to-58.db");
     assert_eq!(ready.backup.as_ref(), Some(&own));
     assert!(
         std::fs::read(&own).unwrap() == at35,
@@ -258,7 +258,7 @@ fn fresh_database_installs_schema41_without_backups() {
     owner.shutdown().unwrap();
     assert_eq!(
         (ready.version, ready.previous_version, ready.backup),
-        (57, 0, None)
+        (58, 0, None)
     );
     assert!(!directory.join("backups").exists());
     assert_reopen_is_noop(&directory);
@@ -538,7 +538,7 @@ fn step_refuses_drifted_existing_columns_before_its_stamp() {
         "ALTER TABLE projects ADD COLUMN source_configuration_version INTEGER NOT NULL DEFAULT 1",
     );
     let (directory, ready) = upgrade("uploads-column-kept-open", &input);
-    assert_eq!((ready.version, ready.previous_version), (57, 37));
+    assert_eq!((ready.version, ready.previous_version), (58, 37));
     assert_reopen_is_noop(&directory);
 }
 
@@ -566,7 +566,7 @@ const REVISION: &str = "SELECT tenant_id||':'||source_configuration_version||':'
 fn steps_run_after_the_tenant_repair() {
     let input = schema37_input("uploads-repair", &tenant_mismatch_with_provenance());
     let (directory, ready) = upgrade("uploads-repair-open", &input);
-    assert_eq!((ready.version, ready.previous_version), (57, 37));
+    assert_eq!((ready.version, ready.previous_version), (58, 37));
     assert_eq!(
         live(&directory, REVISION),
         "default:3:probe".to_owned().into()
@@ -587,7 +587,7 @@ fn steps_run_after_the_tenant_repair() {
 fn steps_run_after_missing_common_tables_are_restored() {
     let input = schema37_input("uploads-restore", "DROP TABLE source_docs");
     let (directory, ready) = upgrade("uploads-restore-open", &input);
-    assert_eq!((ready.version, ready.previous_version), (57, 37));
+    assert_eq!((ready.version, ready.previous_version), (58, 37));
     assert_eq!(
         live(&directory, "SELECT count(*) FROM source_docs"),
         0.into()
@@ -611,7 +611,7 @@ fn renamed_starter_and_tenant_repair_upgrade_with_the_seed_last() {
     assert_eq!(starters(&database), 0);
     let (owner, ready) = WriterOwner::open(&directory, Limits::default()).unwrap();
     owner.shutdown().unwrap();
-    assert_eq!((ready.version, ready.previous_version), (57, 37));
+    assert_eq!((ready.version, ready.previous_version), (58, 37));
     let first = directory.join("backups/pre-schema38.db");
     assert_eq!(ready.backup, Some(first.clone()));
     assert_eq!(contents(&first), original);
@@ -651,7 +651,7 @@ fn schema40_backup_preserves_the_logical_input() {
     owner.shutdown().unwrap();
     let backup = directory.join("backups/pre-schema40.db");
     assert_eq!(ready.backup, Some(backup.clone()));
-    assert_eq!((ready.version, ready.previous_version), (57, 39));
+    assert_eq!((ready.version, ready.previous_version), (58, 39));
     assert_eq!(version_at(&backup), "39");
     assert_eq!(contents(&backup), original);
     crate::source_scan::validate_schema(
@@ -750,7 +750,7 @@ fn schema40_reopen_refuses_journal_drift_without_writes() {
         format!("{error:#}").contains("Local scan schema mismatch"),
         "{error:#}"
     );
-    assert_eq!(version_at(&database), "57");
+    assert_eq!(version_at(&database), "58");
     assert_eq!(live_contents(&database), original);
     assert_eq!(std::fs::read(&database).unwrap(), bytes);
     assert!(!directory.join("backups").exists());
@@ -781,7 +781,7 @@ fn schema41_backup_preserves_the_logical_input() {
     owner.shutdown().unwrap();
     let backup = directory.join("backups/pre-schema41.db");
     assert_eq!(ready.backup, Some(backup.clone()));
-    assert_eq!((ready.version, ready.previous_version), (57, 40));
+    assert_eq!((ready.version, ready.previous_version), (58, 40));
     assert_eq!(version_at(&backup), "40");
     assert_eq!(contents(&backup), original);
     assert_reopen_is_noop(&directory);

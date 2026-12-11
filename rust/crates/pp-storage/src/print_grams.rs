@@ -49,7 +49,8 @@ pub enum Measurement {
 }
 
 /// Records the slicer's estimate of `grams` for the `units` the send of
-/// `link_id` prints, with the slicer's `grams_per_mm` when known. An
+/// `link_id` prints, with the slicer's `grams_per_mm` and print time in
+/// `duration_seconds` (GRE-2227) when known. An
 /// estimate never replaces anything recorded after a measurement. Returns
 /// whether the stored row changed.
 pub fn record_estimate(
@@ -59,6 +60,7 @@ pub fn record_estimate(
     grams: f64,
     units: u64,
     grams_per_mm: Option<f64>,
+    duration_seconds: Option<u64>,
 ) -> Result<bool> {
     ensure!(positive(grams), "Grams must be a positive number");
     ensure!(units > 0, "A link's grams must cover at least one unit");
@@ -68,10 +70,11 @@ pub fn record_estimate(
         "Grams per millimetre must be a positive number"
     );
     let changed = tx.execute(
-        "INSERT INTO print_link_grams(tenant_id,link_id,grams,units,basis,grams_per_mm,measured_mm,updated_at)
-         VALUES(?1,?2,?3,?4,'estimated',?5,NULL,?6)
+        "INSERT INTO print_link_grams(tenant_id,link_id,grams,units,basis,grams_per_mm,measured_mm,updated_at,estimated_duration_seconds)
+         VALUES(?1,?2,?3,?4,'estimated',?5,NULL,?6,?7)
          ON CONFLICT(tenant_id,link_id) DO UPDATE SET
-           grams=excluded.grams,units=excluded.units,grams_per_mm=excluded.grams_per_mm,updated_at=excluded.updated_at
+           grams=excluded.grams,units=excluded.units,grams_per_mm=excluded.grams_per_mm,updated_at=excluded.updated_at,
+           estimated_duration_seconds=excluded.estimated_duration_seconds
          WHERE print_link_grams.measured_mm IS NULL",
         params![
             tenant,
@@ -79,7 +82,10 @@ pub fn record_estimate(
             grams,
             i64::try_from(units)?,
             grams_per_mm,
-            crate::auth::timestamp(0)
+            crate::auth::timestamp(0),
+            duration_seconds
+                .filter(|seconds| (1..=9_007_199_254_740_991).contains(seconds))
+                .and_then(|seconds| i64::try_from(seconds).ok()),
         ],
     )?;
     Ok(changed != 0)

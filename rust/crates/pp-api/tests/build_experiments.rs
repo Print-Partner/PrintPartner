@@ -912,12 +912,12 @@ async fn promote_order_normalization_schema_56_upgrade_and_input_validation_edge
     drop(db);
     owner.shutdown().unwrap();
 
-    // Rewind Schema 57 -> 56 with existing build_experiments row intact, then reopen to upgrade.
+    // Rewind Schema 58 -> 56 with existing build_experiments row intact, then reopen to upgrade.
     let db = Connection::open(data.database_path()).unwrap();
-    db.execute_batch("ALTER TABLE build_experiments DROP COLUMN promoted_at; UPDATE app_settings SET value='56' WHERE tenant_id='default' AND key='schema_version';").unwrap();
+    db.execute_batch("ALTER TABLE build_experiments DROP COLUMN promoted_at; ALTER TABLE printer_send_queue DROP COLUMN estimated_duration_seconds; ALTER TABLE printer_send_queue DROP COLUMN estimated_grams; ALTER TABLE printer_send_queue DROP COLUMN filament_color_id; ALTER TABLE print_link_grams DROP COLUMN estimated_duration_seconds; UPDATE app_settings SET value='56' WHERE tenant_id='default' AND key='schema_version';").unwrap();
     drop(db);
     let (owner, ready) = WriterOwner::open(data.path(), Limits::default()).unwrap();
-    assert_eq!((ready.version, ready.previous_version), (57, 56));
+    assert_eq!((ready.version, ready.previous_version), (58, 56));
     let db = Connection::open(data.database_path()).unwrap();
     let pre: Option<String> = db
         .query_row(

@@ -100,16 +100,16 @@ The test-only Cargo feature `pp-storage/test-unmarked-writer` turns the decision
 | --- | --- |
 | No database, an empty file, or no `schema_version` row | `Fresh`: install the full schema. |
 | 31 to 34 (Node; 31 shipped in Print Partner v3.3.0) | `NodeUpgrade`: replay Node's migrations, then the Rust steps. |
-| 35 to 56 | `RustUpgrade`: run only the later Rust steps. |
-| The newest, 57 | `Current`: nothing to migrate. |
+| 35 to 57 | `RustUpgrade`: run only the later Rust steps. |
+| The newest, 58 | `Current`: nothing to migrate. |
 | 1 to 30, or above the newest (a value above `u64::MAX` counts as `u64::MAX`) | Refused with `IncompatibleSchema`. |
 
 `ticket_t_7_migrations` opens a fresh directory and Node-built schema 31, 32, 33 and 34 databases through the writer and checks each against its named path.
 
 The refusal is terminal. The version is read from the preflight copy, made in a private `.pp-preflight-<id>` folder inside the data folder, before the integrity check, so a refused database, its `-wal` and its `-journal` keep their bytes. The message names the version found, the supported range and the recovery step:
 
-- Too old: `Incompatible storage: cannot upgrade database schema version 30 (this release opens schema 31 to 57). Install Print Partner v3.3.0, start it once so it upgrades the database, then install this release. The database was not changed.`
-- Too new: `Incompatible storage: database schema version 58 is newer than supported version 57 (this release opens schema 31 to 57). Install the Print Partner release that last opened this data folder, or restore a backup made by this release. The database was not changed.`
+- Too old: `Incompatible storage: cannot upgrade database schema version 30 (this release opens schema 31 to 58). Install Print Partner v3.3.0, start it once so it upgrades the database, then install this release. The database was not changed.`
+- Too new: `Incompatible storage: database schema version 59 is newer than supported version 58 (this release opens schema 31 to 58). Install the Print Partner release that last opened this data folder, or restore a backup made by this release. The database was not changed.`
 
 Each runtime stops on it instead of reopening the database:
 
@@ -713,6 +713,18 @@ When no row exists for `tenant_id`, reads return the embedded shipped default
 with `revision = 0` and `is_default = true`. `working_drafts::source_reads` and
 `manifest_options::observation` read SQLite `path_hints` first before falling
 back to the shipped default.
+
+## Schedule estimates
+
+Schema 58 (`GRE-2227`) adds nullable columns only. `printer_send_queue` gains
+`estimated_duration_seconds` (1 to 9007199254740991), `estimated_grams`
+(positive) and `filament_color_id` (1 to 200 characters), written when an item
+is added: the slicer's time and grams read from the staged file, and the one
+filament every linked unit's Part names. `print_link_grams` gains
+`estimated_duration_seconds`, written with the send's estimate. Every stored
+row keeps its values and reads `NULL` in the new columns; nothing back-fills
+them. Like every step from 38, it copies `backups/pre-schema58.db` first.
+`GET /api/v2/schedule` reads them ([Schedule](api.md#schedule-rust-only)).
 
 ## Backup archive secret scrubbing
 

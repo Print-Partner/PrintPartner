@@ -390,6 +390,8 @@ async fn add(
         (item, file)
     };
     let added = writes(&app, presented, move |writes, targets| {
+        let mut item = item;
+        item.read_estimate(&file);
         let host_name = targets
             .host(&item.printer_id)
             .map_err(|(status, detail)| Refusal(status, detail))?;

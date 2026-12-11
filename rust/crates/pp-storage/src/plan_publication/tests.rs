@@ -432,6 +432,7 @@ fn database() -> Connection {
     connection
         .execute_batch(include_str!("../send_queue/schema.sql"))
         .unwrap();
+    crate::send_queue::install_schedule_columns(&connection, "printer_send_queue").unwrap();
     connection
 }
 
@@ -1249,6 +1250,7 @@ mod transaction {
             .unwrap();
         c.execute_batch(include_str!("../send_queue/schema.sql"))
             .unwrap();
+        crate::send_queue::install_schedule_columns(&c, "printer_send_queue").unwrap();
         c.execute_batch(include_str!("../working_drafts/header_schema.sql"))
             .unwrap();
         c.execute_batch(include_str!("snapshot_header_schema.sql"))

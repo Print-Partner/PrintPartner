@@ -9,6 +9,8 @@
 //!   and Plate per unmatched print with its confidence and evidence (GRE-1091).
 //!   It never confirms one.
 //! - `GET /api/v2/printer-send-queue`: the send queue.
+//! - `GET /api/v2/schedule`: each printer's timeline of its print or bed to
+//!   clear, then its queued sends, with only recorded times (GRE-2227).
 //!
 //! Every route writes nothing and never polls a printer: printer state comes
 //! from the status watchers through [`FarmObservations`]. Admission is
@@ -19,8 +21,14 @@ use crate::{
     loopback::PresentedCredential,
 };
 use axum::{Extension, Router, extract::State, http::StatusCode, response::Response, routing::get};
-use pp_storage::read_model::farm::{Farm, FarmClient, Observation, PrinterIntegration, TooLarge};
-use std::sync::Arc;
+use pp_storage::read_model::{
+    Credential,
+    farm::{Farm, FarmClient, Observation, PrinterIntegration, TooLarge, iso_time},
+};
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::SystemTime,
+};
 
 /// What the status watchers observed for one printer integration. `pp-core`
 /// implements it over the gateway's observation port.
@@ -68,7 +76,8 @@ pub fn farm_router(
             "/printer-checkoff/unattributed/suggestions",
             get(suggestions),
         )
-        .route("/printer-send-queue", get(send_queue));
+        .route("/printer-send-queue", get(send_queue))
+        .route("/schedule", get(schedule));
     gate.guard(Router::new().nest("/api/v2", routes))
         .with_state(App {
             gate,
@@ -106,7 +115,7 @@ async fn suggestions(
     State(app): State<App>,
     Extension(presented): Extension<PresentedCredential>,
 ) -> Response {
-    read_with(app, presented, true, |farm| {
+    read_with(app, presented, FarmClient::read_for_suggestions, |farm| {
         farm.suggestions()
             .map_or_else(internal, |suggestions| ok_json(&suggestions))
     })
@@ -120,29 +129,41 @@ async fn send_queue(
     read(app, presented, |farm| ok_json(&farm.send_queue())).await
 }
 
+async fn schedule(
+    State(app): State<App>,
+    Extension(presented): Extension<PresentedCredential>,
+) -> Response {
+    let observations = app.observations.clone();
+    read_with(app, presented, FarmClient::read_schedule, move |farm| {
+        let now = iso_time(SystemTime::now());
+        ok_json(&farm.schedule(|integration| observations.observe(integration), now))
+    })
+    .await
+}
+
+/// One of [`FarmClient`]'s reads.
+type ReadFarm =
+    fn(&FarmClient, Credential, Arc<AtomicBool>, std::time::Duration) -> anyhow::Result<Farm>;
+
 async fn read(
     app: App,
     presented: PresentedCredential,
     respond: impl FnOnce(Farm) -> Response,
 ) -> Response {
-    read_with(app, presented, false, respond).await
+    read_with(app, presented, FarmClient::read, respond).await
 }
 
 async fn read_with(
     app: App,
     presented: PresentedCredential,
-    for_suggestions: bool,
+    read: ReadFarm,
     respond: impl FnOnce(Farm) -> Response,
 ) -> Response {
     let client = app.client;
     let farm = app
         .gate
         .read(presented, move |credential, cancelled, wait| {
-            if for_suggestions {
-                client.read_for_suggestions(credential, cancelled, wait)
-            } else {
-                client.read(credential, cancelled, wait)
-            }
+            read(&client, credential, cancelled, wait)
         })
         .await;
     let Some(farm) = farm else {

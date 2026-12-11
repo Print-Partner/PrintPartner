@@ -703,7 +703,7 @@ fn schema_50_keeps_a_step_49_database_and_a_failed_step_leaves_it_there() {
              DROP TABLE notification_webhooks;
              DROP TABLE plan_revision_spoolman_colors;
              DROP TABLE pending_actions;
-             ALTER TABLE build_experiments DROP COLUMN promoted_at;
+             ALTER TABLE build_experiments DROP COLUMN promoted_at; ALTER TABLE printer_send_queue DROP COLUMN estimated_duration_seconds; ALTER TABLE printer_send_queue DROP COLUMN estimated_grams; ALTER TABLE printer_send_queue DROP COLUMN filament_color_id; ALTER TABLE print_link_grams DROP COLUMN estimated_duration_seconds;
              UPDATE app_settings SET value='49' WHERE tenant_id='default' AND key='schema_version';
              CREATE TRIGGER reject_schema50 BEFORE UPDATE OF value ON app_settings
              WHEN NEW.tenant_id = 'default' AND NEW.key = 'schema_version' AND NEW.value = '50'
@@ -733,9 +733,9 @@ fn schema_50_keeps_a_step_49_database_and_a_failed_step_leaves_it_there() {
         .execute_batch("DROP TRIGGER reject_schema50")
         .unwrap();
     let (owner, ready) = WriterOwner::open(&fixture.path, Limits::default()).unwrap();
-    assert_eq!((ready.version, ready.previous_version), (57, 49));
+    assert_eq!((ready.version, ready.previous_version), (58, 49));
     drop(owner);
-    assert_eq!(version(&fixture), "57");
+    assert_eq!(version(&fixture), "58");
     assert!(column_present(&fixture, "failure"));
     assert!(column_present(&fixture, "failure_status"));
     assert!(column_present(&fixture, "spool_grams_before"));

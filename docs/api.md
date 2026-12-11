@@ -285,6 +285,23 @@ GRE-2226. Served only by the Rust core with Spoolman stock reads configured, beh
 
 Each spool has `spool_id` (`spoolman:{integration}:spool:{id}`), `integration_id`, `filament_id` (`spoolman:{integration}:filament:{id}`), Spoolman's `name`, `vendor`, `material`, `color_hex`, `remaining_grams` and `initial_grams` (whole grams, rounded down; a negative weight reads 0, and one that is not finite or exceeds 9007199254740991 reads `null`), `location`, `lot_nr`, `comment` and `last_used`, and `loaded_on`: each `{printer_id, printer_name, slot}` whose stored slot names that spool. Every field is present; an unknown value is `null`, never a guess, and a weight Spoolman does not report is never read as zero. A disabled or unreachable integration lists no spools. The read never reserves, deducts or assigns stock. Errors are [problem responses](problem-responses.md).
 
+### Schedule (Rust-only)
+
+```text
+GET /api/v2/schedule
+```
+
+GRE-2227. Served only by the Rust core, behind a session or API key (`readSchedule`, `ScheduleView`). Storage checks the credential and reads the farm settings, the send queue, Build and Part names and the recorded estimates in one SQLite read. Printer state comes from the status watchers' in-memory observations; the read makes no outbound request and writes nothing.
+
+The body has `generated_at` (the server's clock) and `printers`, in the order `GET /api/v2/printers` lists them. Each printer has `printer_id`, `printer_name`, `state`, `loaded_filaments` (as on [the printer read](farm-reads.md#printers)) and `blocks`:
+
+1. `active` when the printer reports a print, or `bed_to_clear` when its bed needs clearing. A `bed_to_clear` block describes the printer's newest awaiting-verify or host-failed Checkoff result.
+2. One `queued` block per `queued` or `sending` send-queue item for that printer, in queue order.
+
+Each block has `id` (the Checkoff result or queue item id; `active:{printer}` or `bed:{printer}` when no result matches), `kind`, `ordinal` (0-based position in `blocks`), `profile_id`, `build_name`, `filename`, `progress_percent`, `started_at`, `estimated_end_at`, `estimated_duration_seconds`, `grams`, `grams_basis`, `filament_color_id`, `filament_label`, `color_hex` and `parts` (`[{part_id, filename, unit_indices}]`, by Part id, indices ascending). Every field is present; an unknown value is `null`, never a guess.
+
+`estimated_duration_seconds` is the slicer's print time read from the sent file (PrusaSlicer, OrcaSlicer and Bambu Studio's `estimated printing time (normal mode)` or `total estimated time`, Cura's `;TIME:`, or a `.bgcode` metadata block), from 1 to 9007199254740991. A file that states no time reads `null`. `estimated_end_at` is set only on `active` blocks: the printer's last report time plus the host's remaining seconds, else `started_at` plus `estimated_duration_seconds`. A queued block has no start or end time. Queued grams are the slicer's estimate, rounded to the nearest gram, with `grams_basis: "estimated"`; the filament fields are set only when every unit's Part names the same filament. Errors are [problem responses](problem-responses.md).
+
 ### Spoolman deductions (Rust-only)
 
 ```text

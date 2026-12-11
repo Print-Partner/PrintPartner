@@ -205,4 +205,8 @@ pub struct PrinterUploadResult {
     /// length too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filament_grams_per_mm: Option<f64>,
+    /// The slicer's print time in seconds read from the sent file, when it
+    /// states one (GRE-2227). Results stored before it read `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_duration_seconds: Option<u64>,
 }

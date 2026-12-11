@@ -50,6 +50,66 @@ pub fn estimate(bytes: &[u8]) -> Option<Estimate> {
     })
 }
 
+/// The largest whole number a JSON reader holds exactly (`2^53 - 1`).
+const MAX_SAFE_SECONDS: u64 = 9_007_199_254_740_991;
+
+/// The slicer's estimated print time in whole seconds (GRE-2227):
+/// PrusaSlicer's `estimated printing time (normal mode)`, OrcaSlicer's and
+/// BambuStudio's `total estimated time`, or Cura's `;TIME:` seconds. Nothing
+/// is guessed: a file without a readable, positive time gives `None`.
+pub fn duration_seconds(bytes: &[u8]) -> Option<u64> {
+    if bytes.starts_with(BGCODE_MAGIC) {
+        return bgcode_metadata(bytes)
+            .iter()
+            .find_map(|text| duration_in(text.lines()));
+    }
+    let head = &bytes[..bytes.len().min(SCAN_BYTES)];
+    let tail = &bytes[bytes.len().saturating_sub(SCAN_BYTES)..];
+    [head, tail]
+        .into_iter()
+        .find_map(|part| duration_in(String::from_utf8_lossy(part).lines()))
+}
+
+/// The first named time among `lines`. Orca writes two times on one line,
+/// separated by `;`, so each segment is read on its own.
+fn duration_in<'a>(lines: impl Iterator<Item = &'a str>) -> Option<u64> {
+    let (mut named, mut cura) = (None, None);
+    for segment in lines.flat_map(|line| line.split(';')) {
+        let Some((key, value)) = segment.trim().split_once(['=', ':']) else {
+            continue;
+        };
+        match key.trim() {
+            "estimated printing time (normal mode)" | "total estimated time" => {
+                named = named.or_else(|| clock(value));
+            }
+            "TIME" => cura = cura.or_else(|| value.trim().parse::<u64>().ok()),
+            _ => {}
+        }
+    }
+    named
+        .or(cura)
+        .filter(|seconds| (1..=MAX_SAFE_SECONDS).contains(seconds))
+}
+
+/// `1d 2h 3m 4s` in seconds. Any other token spoils the value.
+fn clock(value: &str) -> Option<u64> {
+    let mut total: u64 = 0;
+    let mut any = false;
+    for token in value.split_whitespace() {
+        let unit = match token.chars().last()? {
+            'd' => 86_400,
+            'h' => 3_600,
+            'm' => 60,
+            's' => 1,
+            _ => return None,
+        };
+        let amount: u64 = token[..token.len() - 1].parse().ok()?;
+        total = total.checked_add(amount.checked_mul(unit)?)?;
+        any = true;
+    }
+    any.then_some(total)
+}
+
 fn positive(value: f64) -> bool {
     value.is_finite() && value > 0.0
 }
@@ -273,6 +333,40 @@ mod tests {
             b"filament used [g]=3.25\n",
         )]);
         assert_eq!(estimate(&printer_only).map(|e| e.grams), Some(3.25));
+    }
+
+    #[test]
+    fn gre_2227_each_slicers_print_time_is_read_and_never_guessed() {
+        let cases: [(&[u8], Option<u64>); 9] = [
+            (
+                b"; estimated printing time (normal mode) = 1d 2h 3m 4s\n",
+                Some(93_784),
+            ),
+            (
+                b"; model printing time: 1h 25m 4s; total estimated time: 1h 31m 40s\n",
+                Some(5_500),
+            ),
+            (b";FLAVOR:Marlin\n;TIME:6666\nG28\n", Some(6_666)),
+            (b";TIME:60\n; total estimated time: 2m\n", Some(120)),
+            (b"; estimated printing time (normal mode) = 1h n/a\n", None),
+            (b";TIME:0\n", None),
+            (b";TIME:9007199254740992\n", None),
+            (
+                b";TIME:-5\n; total estimated time: 99999999999999999d\n",
+                None,
+            ),
+            (b"G28\n", None),
+        ];
+        for (file, seconds) in cases {
+            let text = String::from_utf8_lossy(file);
+            assert_eq!(duration_seconds(file), seconds, "{text}");
+        }
+        let meta = block(
+            BGCODE_PRINT_METADATA,
+            0,
+            b"estimated printing time (normal mode)=45m 2s\n",
+        );
+        assert_eq!(duration_seconds(&bgcode(&[meta])), Some(2_702));
     }
 
     #[test]

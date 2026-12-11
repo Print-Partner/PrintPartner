@@ -11,7 +11,7 @@ pub(crate) mod working_copy;
 pub use working_copy::InsufficientSpace;
 pub(crate) use working_copy::sweep as sweep_preflight_leftovers;
 
-pub(crate) const CURRENT_VERSION: u64 = 57;
+pub(crate) const CURRENT_VERSION: u64 = 58;
 /// The newest step that writes its own `pre-schema{N}.db` copy. Every step
 /// from 38 does.
 ///
@@ -21,7 +21,7 @@ pub(crate) const CURRENT_VERSION: u64 = 57;
 /// that copy. A restart from 41 may come from a release before the marker,
 /// whose run left `pre-schema38.db` to `pre-schema41.db` and no marker, so an
 /// open from 41 without a marker skips retention.
-pub(crate) const LAST_COPIED_STEP: u64 = 57;
+pub(crate) const LAST_COPIED_STEP: u64 = 58;
 const _: () = assert!(CURRENT_VERSION == LAST_COPIED_STEP);
 /// The last step a release without the run marker installs. Its interrupted
 /// runs can stop at most at 41 with four step copies.
@@ -600,6 +600,12 @@ fn install_steps(
         connection.execute_batch(&trigger.join("\n"))?;
         Ok(connection.execute_batch(include_str!("auth/pairing_schema.sql"))?)
     };
+    // Step 58 (GRE-2227): nullable columns only, so every stored row keeps
+    // its values.
+    let install_schedule_columns: fn(&Connection) -> Result<()> = |connection| {
+        crate::send_queue::install_schedule_columns(connection, "printer_send_queue")?;
+        crate::send_queue::install_schedule_columns(connection, "print_link_grams")
+    };
     for (step, install) in crate::uploads::SCHEMA_STEPS.into_iter().chain([
         (40, install_scan),
         (41, install_sync),
@@ -625,6 +631,7 @@ fn install_steps(
             crate::build_graph::PROMOTION_STEP,
             crate::build_graph::install_promotion,
         ),
+        (crate::send_queue::SCHEDULE_STEP, install_schedule_columns),
     ]) {
         if version < step {
             let target = (populated && step <= LAST_COPIED_STEP)
@@ -782,6 +789,16 @@ fn validate_side_schemas(connection: &Connection, version: u64) -> Result<()> {
         if step == crate::build_graph::SCHEMA_STEP && version >= crate::build_graph::PROMOTION_STEP
         {
             crate::build_graph::install_promotion(&expected)?;
+        }
+        let scheduled = match step {
+            crate::send_queue::SCHEMA_STEP => Some("printer_send_queue"),
+            crate::print_grams::SCHEMA_STEP => Some("print_link_grams"),
+            _ => None,
+        };
+        if let Some(table) = scheduled
+            && version >= crate::send_queue::SCHEDULE_STEP
+        {
+            crate::send_queue::install_schedule_columns(&expected, table)?;
         }
         ensure!(actual == catalog(&expected)?, mismatch);
     }

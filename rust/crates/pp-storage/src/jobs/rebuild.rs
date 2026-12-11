@@ -527,6 +527,7 @@ pub(super) fn link_printer_upload(
                 grams,
                 result.checkoff_units,
                 result.filament_grams_per_mm,
+                result.estimated_duration_seconds,
             )?;
         }
         result.checkoff_link_id = Some(id);

@@ -496,6 +496,13 @@ pub const CLIENT_ROUTES: &[ClientRoute] = &[
         "SendQueue",
     ),
     route(
+        "readSchedule",
+        "GET",
+        "/api/v2/schedule",
+        None,
+        "ScheduleView",
+    ),
+    route(
         "stageBambuConnect",
         "POST",
         "/api/v2/plans/{id}/bambu-connect-handoff",
@@ -1117,6 +1124,8 @@ pub(crate) mod codegen {
             schemars::schema_for!(MatchSuggestionList),
         )?;
         schema("SendQueue", schemars::schema_for!(SendQueue))?;
+        let timeline = schemars::schema_for!(pp_storage::read_model::farm::ScheduleView);
+        schema("ScheduleView", timeline)?;
         schema(
             "BambuConnectStage",
             schemars::schema_for!(crate::exports::bambu_connect::BambuConnectStage),
@@ -2883,6 +2892,7 @@ pub(crate) mod codegen {
             cases.push(request::<CreatePrinterRequest>(dto, name, value));
         }
         cases.extend(loaded_filament_cases()?);
+        cases.extend(schedule_cases()?);
         for (name, value) in [
             ("empty", json!({})),
             ("rename", json!({"name": "Big Voron"})),
@@ -2898,6 +2908,72 @@ pub(crate) mod codegen {
             cases.push(request::<UpdatePrinterRequest>(dto, name, value));
         }
         Ok(cases)
+    }
+
+    /// GRE-2227: the Schedule timeline with every block kind, filled and null.
+    fn schedule_cases() -> Result<Vec<Value>, serde_json::Error> {
+        use pp_storage::read_model::farm::{
+            GramsBasis, ScheduleBlock, ScheduleBlockKind as Kind, SchedulePart, SchedulePrinter,
+            ScheduleView,
+        };
+        let block = |kind, ordinal: u32, filled: bool| {
+            let text = |value: &str| filled.then(|| value.to_owned());
+            let part = |part_id, filename: Option<String>| SchedulePart {
+                part_id,
+                filename,
+                unit_indices: vec![0, u32::MAX],
+            };
+            ScheduleBlock {
+                id: format!("block-{ordinal}"),
+                kind,
+                ordinal,
+                profile_id: filled.then_some(MAX_SAFE),
+                build_name: text(UNICODE),
+                filename: text("plate.gcode"),
+                progress_percent: filled.then_some(100),
+                started_at: text("2026-12-01T10:00:00.000Z"),
+                estimated_end_at: text("2026-12-01T11:00:00.000Z"),
+                estimated_duration_seconds: filled.then_some(MAX_SAFE.unsigned_abs()),
+                grams: filled.then_some(MAX_SAFE.unsigned_abs()),
+                grams_basis: filled.then_some(GramsBasis::Measured),
+                filament_color_id: text("pla-black"),
+                filament_label: text(UNICODE),
+                color_hex: text("#112233"),
+                parts: match filled {
+                    true => vec![part(MAX_SAFE, Some(UNICODE.into())), part(1, None)],
+                    false => Vec::new(),
+                },
+            }
+        };
+        let blocks = [Kind::Active, Kind::BedToClear, Kind::Queued]
+            .into_iter()
+            .zip(0..)
+            .flat_map(|(kind, at)| [block(kind, 2 * at, true), block(kind, 2 * at + 1, false)])
+            .collect();
+        let printers = printer_states()
+            .into_iter()
+            .zip(0..)
+            .map(|(state, at)| SchedulePrinter {
+                printer_id: format!("printer-{at}"),
+                printer_name: UNICODE.into(),
+                state,
+                loaded_filaments: Vec::new(),
+                blocks: Vec::new(),
+            });
+        let mut printers: Vec<_> = printers.collect();
+        printers[0].blocks = blocks;
+        let filled = ScheduleView {
+            generated_at: "2026-12-01T10:30:00.000Z".into(),
+            printers,
+        };
+        let empty = ScheduleView {
+            generated_at: "2026-12-01T10:30:00.000Z".into(),
+            printers: Vec::new(),
+        };
+        Ok(vec![
+            served("ScheduleView", "every-block", filled)?,
+            served("ScheduleView", "no-printers", empty)?,
+        ])
     }
 
     /// GRE-2226: the slot write, its answer and the Fleet Spools read.

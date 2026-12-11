@@ -13,6 +13,7 @@ and sends the same projection.
 | `GET /api/v2/printer-checkoff/unattributed` | `{prints: UnmatchedPrint[]}` | `listUnmatchedPrints`, `UnmatchedPrintList` |
 | `GET /api/v2/printer-checkoff/unattributed/suggestions` | `{suggestions: MatchSuggestion[]}` | `listMatchSuggestions`, `MatchSuggestionList` |
 | `GET /api/v2/printer-send-queue` | `{items: QueuedSend[]}` | `readSendQueue`, `SendQueue` |
+| `GET /api/v2/schedule` | `ScheduleView` | `readSchedule`, `ScheduleView` |
 
 ## Composition and admission
 
@@ -236,6 +237,18 @@ read as cleared. Otherwise it is
   does yet. The artifact path and
   host name stay server-side. Every stored item, in stored order. The send
   routes answer the same type ([Send queue storage](send-queue.md#routes-gre-365)).
+
+## Schedule
+
+`GET /api/v2/schedule` (GRE-2227) composes the printer projection, the
+Checkoff results and the send queue into one timeline per printer: the active
+print or the bed to clear, then the queued and sending items in queue order.
+The same read transaction adds Build names from `build_profiles`, Part file
+names from `parts`, and the slicer estimates stored on `printer_send_queue`
+and `print_link_grams` (schema 58, [Schedule estimates](storage.md#schedule-estimates)).
+An end time comes only from the host's remaining seconds or a recorded start
+plus the slicer's time. Fields and ordering are in
+[the API reference](api.md#schedule-rust-only).
 
 ## Match suggestions
 

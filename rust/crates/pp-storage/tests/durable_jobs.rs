@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const CURRENT_SCHEMA: u64 = 57;
+const CURRENT_SCHEMA: u64 = 58;
 
 #[path = "common/process.rs"]
 mod child_process;

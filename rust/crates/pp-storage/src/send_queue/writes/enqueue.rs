@@ -6,7 +6,7 @@ use super::super::units::{LinkedUnits, SendUnits, StaleUnits, still_current};
 use super::{Reply, farm_refusal, item};
 use crate::read_model::{farm::iso_time, views::js_trim};
 use anyhow::{Result, anyhow};
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 use std::{collections::HashSet, time::SystemTime};
 
@@ -28,6 +28,9 @@ pub struct NewItem {
     link_checkoff: Option<String>,
     /// The units [`NewItem::link`] linked, checked again inside Add's write.
     linked: Option<Box<SendUnits>>,
+    /// The slicer's print time in seconds and grams, read from the staged
+    /// file by [`NewItem::read_estimate`] (GRE-2227).
+    estimate: (Option<u64>, Option<f64>),
 }
 
 const NOT_SLICED: &str = "Only .gcode / .bgcode / .gco files can be sent to a printer";
@@ -114,6 +117,7 @@ impl NewItem {
             link_checkoff,
             linked: None,
             units: units.json,
+            estimate: (None, None),
         })
     }
 
@@ -137,6 +141,13 @@ impl NewItem {
         self.units = linked.json.clone();
         self.linked = Some(Box::new(linked.clone()));
         Ok(())
+    }
+
+    /// Reads the slicer's time and grams from the bytes being queued. A file
+    /// that states neither leaves both unset; nothing is guessed.
+    pub fn read_estimate(&mut self, file: &[u8]) {
+        let grams = crate::slicer_grams::estimate(file).map(|found| found.grams);
+        self.estimate = (crate::slicer_grams::duration_seconds(file), grams);
     }
 
     /// The name the staged file gets on disk, Node's
@@ -225,8 +236,8 @@ pub(super) fn add(
     let id = crate::checkoff_progress::links::uuid();
     let now = iso_time(SystemTime::now());
     tx.execute(
-        "INSERT INTO printer_send_queue(tenant_id,position,id,filename,artifact_path,printer_id,profile_id,match,wait_for_idle,start,state,checkoff_units,host_name,created_at,updated_at)
-         VALUES(?1,(SELECT COALESCE(MAX(position)+1,0) FROM printer_send_queue WHERE tenant_id=?1),?2,?3,?4,?5,?6,?7,?8,?9,'queued',?10,?11,?12,?12)",
+        "INSERT INTO printer_send_queue(tenant_id,position,id,filename,artifact_path,printer_id,profile_id,match,wait_for_idle,start,state,checkoff_units,host_name,created_at,updated_at,estimated_duration_seconds,estimated_grams,filament_color_id)
+         VALUES(?1,(SELECT COALESCE(MAX(position)+1,0) FROM printer_send_queue WHERE tenant_id=?1),?2,?3,?4,?5,?6,?7,?8,?9,'queued',?10,?11,?12,?12,?13,?14,?15)",
         params![
             tenant,
             id,
@@ -240,10 +251,41 @@ pub(super) fn add(
             new.units,
             Some(js_trim(host_name)).filter(|name| !name.is_empty()),
             now,
+            new.estimate.0.and_then(|seconds| i64::try_from(seconds).ok()),
+            new.estimate.1,
+            shared_filament(tx, tenant, &new.units)?,
         ],
     )?;
     let item = item(tx, tenant, &id)?.ok_or_else(|| anyhow!("Added item vanished"))?;
     Ok(Reply::Item(item))
+}
+
+/// The filament every linked unit's Part names, trimmed, or `None` when a
+/// unit names none, a Part is gone, or two differ.
+fn shared_filament(tx: &Transaction<'_>, tenant: &str, units: &str) -> Result<Option<String>> {
+    let units: Vec<Value> = serde_json::from_str(units)?;
+    let mut shared: Option<String> = None;
+    for unit in &units {
+        let Some(part) = unit["part_id"].as_i64() else {
+            return Ok(None);
+        };
+        let color: Option<Option<String>> = tx
+            .query_row(
+                "SELECT filament_color_id FROM parts WHERE tenant_id=?1 AND id=?2",
+                params![tenant, part],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let color = color.flatten().map(|color| js_trim(&color).to_owned());
+        let Some(color) = color.filter(|color| (1..=200).contains(&color.len())) else {
+            return Ok(None);
+        };
+        if shared.as_ref().is_some_and(|known| *known != color) {
+            return Ok(None);
+        }
+        shared = Some(color);
+    }
+    Ok(shared)
 }
 
 #[cfg(test)]

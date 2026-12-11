@@ -1,6 +1,6 @@
 //! GRE-410 (T-28-streams): durable job states reach clients only as the
 //! contract's five statuses, and an interrupted attempt reports an explicit
-//! `error` outcome after restart. With `desktop_rebuild`, the same outcome
+//! `error` outcome after restart. The same outcome
 //! reaches a fresh subscription, a lagged subscriber's polling fallback and
 //! never another tenant, with a bounded registry.
 include!(concat!(

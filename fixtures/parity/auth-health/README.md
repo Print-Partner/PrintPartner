@@ -30,9 +30,9 @@ matching the installed native modules, as the existing CI asset build does.
 CARGO_BUILD_JOBS=3 cargo test --manifest-path rust/Cargo.toml --locked -p pp-api --test auth_health_parity
 ```
 
-Run affected `pp-api` tests and clippy in both feature modes before submitting.
-The feature-mode comparison uses the rebuild auth client directly. It does not
-activate `PP_DESKTOP_REBUILD` or exercise the full mapped desktop application.
+Run affected `pp-api` tests and clippy before submitting. The comparison uses
+the rebuild auth client directly. It does not exercise the full mapped desktop
+application.
 
 ## Intentional differences and legacy behavior
 

@@ -1,5 +1,7 @@
 # GRE-415: read Accepted Plan Checkoff and Part assembled units over HTTP
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 With the default-off `desktop_rebuild` feature compiled, `GET` and `HEAD`
 `/plans/{id}/checkoff` mount at `/`, `/api/v1`, and `/api/v2` only when stored
 `PP_DESKTOP_REBUILD` is exactly `1` or `true`. Otherwise they answer 404.
@@ -50,6 +52,5 @@ has no filament fields.
 
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-api -p pp-core \
-  --features pp-api/desktop_rebuild,pp-core/desktop_rebuild \
   -E 'test(ticket_t_61_read_model) | binary(rebuild_read_http)'
 ```

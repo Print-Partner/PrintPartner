@@ -8,7 +8,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 
 - Speaks the Moonraker and PrusaLink HTTP protocols: connection test, status, filament used, `object_list`, cameras, storage browse, and upload with an optional start flag. Ported from the Node adapters.
 - Runs bounded, cancellable, status-only watchers for the gateway (`moonraker::Watchers`): Moonraker and PrusaLink pollers, and one pinned MQTT session per Bambu host ([Bambu status watcher](../../../docs/bambu-lan.md#status-watcher)).
-- Derives filament slot states and swap verdicts from slot inventory and host status (`farm_filament`, `desktop_rebuild` only).
+- Derives filament slot states and swap verdicts from slot inventory and host status (`farm_filament`).
 
 ## Not responsible for
 
@@ -29,7 +29,7 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 | `moonraker` | `Watchers` (`new`, `with_guard`, `without_node_fallback`, `observations`, `replace`, `status`, `route`, `stop`), `Host`, `Route`, `recorded_status`, limits `MAX_HOSTS` and `MAX_SNAPSHOT_BYTES`. `PrinterObservations` is the read-only port over the latest status per host (`latest`, `all`, `changed`, and `last_heard`: the last successful poll or Bambu report, kept while offline), backed by a `watch` channel so a slow reader never blocks a poller; a stopped host leaves it. `without_node_fallback` (Rust-only runtime) reports HTTPS and redirecting hosts offline (`HTTPS_UNAVAILABLE`, `REDIRECT_UNAVAILABLE`) instead of routing them to Node. No storage or send APIs. |
 | `bambu` | `Config::from_stored`, `Driver::new(guard, config)`; `status(trust)` (one read, for Test connection), `watch(pin, session, report)` (a long-lived pinned session for the watchers), `Session`, `Trust`, `status_from_print`, `PUSHALL_SPACING`. Never pins on its own; never publishes anything but pushall. |
 | `digest` | `parse_www_authenticate`, `authorization`, `cnonce`: RFC 7616 MD5 and MD5-sess, `qop=auth`. |
-| `farm_filament` (`desktop_rebuild`) | `printer_filament_status`, `slot_filament_status`, `host_reports_filament_runout`, `SlotState`, `LOW_FILAMENT_THRESHOLD_G`. Pure; inventory comes through a `SpoolLookup` closure. |
+| `farm_filament` | `printer_filament_status`, `slot_filament_status`, `host_reports_filament_runout`, `SlotState`, `LOW_FILAMENT_THRESHOLD_G`. Pure; inventory comes through a `SpoolLookup` closure. |
 
 `pp-gateway` uses `moonraker`, and `moonraker_driver`'s read methods for the Rust-only printer-host routes. No binaries.
 
@@ -41,10 +41,6 @@ Current ownership and allowed dependencies: [Architecture](../../../docs/archite
 - Files: `UploadSource::Path` reads the file to upload.
 - No SQLite, env vars or child processes.
 
-Cargo features:
-
-- `desktop_rebuild` (default off): compiles `farm_filament` and turns on `pp-api-types/desktop_rebuild`.
-
 ## Tests
 
 - Moonraker lifecycle checks retain each worker task’s handle across replacement, removal and shutdown and assert that it has finished. They do not infer task completion from the recorded printer’s request counter: an in-flight request may reach that counter after the worker has been joined (GRE-1269).
@@ -55,5 +51,4 @@ Cargo features:
 
 ```sh
 cargo nextest run --manifest-path rust/Cargo.toml -p pp-drivers
-cargo nextest run --manifest-path rust/Cargo.toml -p pp-drivers --features desktop_rebuild
 ```

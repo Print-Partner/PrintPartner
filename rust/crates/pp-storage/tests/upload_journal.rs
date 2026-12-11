@@ -4,7 +4,7 @@
 //! fixture port the reference `source_import_codec.rs`.
 //! A targeted claim of a legacy entry (no authority revision) writes no Source
 //! observation. A revisioned entry still records its refusal.
-//! `CARGO_BUILD_JOBS=3 cargo test --manifest-path rust/Cargo.toml --locked -p pp-storage --features desktop_rebuild --test upload_journal legacy_targeted_refusal_writes_no_revisioned_observation`
+//! `CARGO_BUILD_JOBS=3 cargo test --manifest-path rust/Cargo.toml --locked -p pp-storage --test upload_journal legacy_targeted_refusal_writes_no_revisioned_observation`
 use pp_storage::{
     Limits, WriterOwner,
     auth::{self, AuthPolicy, FirstUserTenant, RegistrationPolicy, Secret, SessionTenantPolicy},

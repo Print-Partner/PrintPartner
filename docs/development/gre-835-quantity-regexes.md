@@ -1,5 +1,7 @@
 # Preparation quantity regexes
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 Draft preparation compiles each captured layer's quantity regex once, when
 `capture` builds the layer. It also derives that layer's slug strip regex once.
 The five constant transforms that turn the quantity regex into the strip pattern
@@ -37,9 +39,7 @@ twice, once for each layer.
 Use the fleet Cargo semaphore wrapper with three build jobs and shared sccache.
 
 ```sh
-cargo test --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild preparation
+cargo test --manifest-path rust/Cargo.toml -p pp-storage preparation
 cargo clippy --manifest-path rust/Cargo.toml -p pp-storage --all-targets -- -D warnings
-cargo clippy --manifest-path rust/Cargo.toml -p pp-storage --all-targets --features desktop_rebuild -- -D warnings
 cargo test --manifest-path rust/Cargo.toml -p pp-storage
-cargo test --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild
 ```

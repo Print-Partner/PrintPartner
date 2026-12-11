@@ -1,5 +1,7 @@
 # Source cover, categories, and naming storage and services (GRE-2057)
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 GRE-2057 (Slice 1 of GRE-427) implements Source cover lookup and caching in `pp-storage` and Source cover resolution in `pp-services`, and consolidates import-rule, category-path, and JavaScript whitespace normalization across `pp-storage`.
 
 Slice 2 wires `pp-api`, `pp-core`, and `pp-gateway` (`POST /sources/bulk-category`, `GET /sources/{id}/cover`, `GET /sources/maintenance`, outbound HTTP fetching, and `ownership-manifest.json`).

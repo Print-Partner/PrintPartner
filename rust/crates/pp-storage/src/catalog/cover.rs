@@ -36,7 +36,7 @@ pub const FORMAT_VERSION: u32 = 1;
 pub const MAX_COVER_BYTES: usize = 3_000_000;
 const MAX_META_BYTES: usize = 64 * 1024;
 
-// ast-grep-ignore: no-writer-family-literal -- Rust-only cover cache writer behind desktop_rebuild (live format archived in docs/history/reviewed-operation-resources.md).
+// ast-grep-ignore: no-writer-family-literal -- Rust-only cover cache writer (live format archived in docs/history/reviewed-operation-resources.md).
 const COVERS_DIR: &str = "covers";
 
 #[derive(Debug, thiserror::Error)]

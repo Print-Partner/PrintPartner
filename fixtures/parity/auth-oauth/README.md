@@ -2,7 +2,7 @@
 
 `node.json` records Node's registered auth callbacks for GitHub and Discord. The generator drives `registerAuthRoutes` and keeps provider token, profile, and email HTTP on a loopback fake. Raw client secrets, access tokens, state, and session values never enter the golden.
 
-The Rust consumer drives `auth_router` with the rebuild auth client. `ProviderClient::redirect_exchange_to_loopback_for_tests` points only the exchange URLs at the same kind of loopback fake. Authorize URLs stay on the public providers, and the override rejects any origin that is not bare `http://127.0.0.1:<port>`. The method exists only in `desktop_rebuild` builds. Nothing in the router calls it.
+The Rust consumer drives `auth_router` with the rebuild auth client. `ProviderClient::redirect_exchange_to_loopback_for_tests` points only the exchange URLs at the same kind of loopback fake. Authorize URLs stay on the public providers, and the override rejects any origin that is not bare `http://127.0.0.1:<port>`. The method is a test seam. Nothing in the router calls it.
 
 Both sides cover a missing state, a changed state, a provider token denial, and a successful callback followed by a replay of that same callback. The replay resends the original state and browser cookie.
 
@@ -23,6 +23,6 @@ PP_SCHEMA_PARITY_NODE=/path/to/node22 cargo test --manifest-path rust/Cargo.toml
   -p pp-api --test auth_oauth_parity
 ```
 
-The tests are behind default-off `desktop_rebuild`. The freshness test invokes Node 22. `PP_SCHEMA_PARITY_NODE` selects that executable. Without it, the test invokes `node` from `PATH` and the generator still requires version 22.
+The freshness test invokes Node 22. `PP_SCHEMA_PARITY_NODE` selects that executable. Without it, the test invokes `node` from `PATH` and the generator still requires version 22.
 
 Windows does not run this suite. `.github/workflows/rust-cross-os.yml` excludes `pp-api` from the Windows package scope.

@@ -1,5 +1,7 @@
 # GRE-457 Local Slicer Handoff: Staging & Native Dispatch (`T-45-handoff`)
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 `pp_services::handoff` (`rust/crates/pp-services/src/handoff.rs`) implements hash-verified managed-Plate 3MF staging, allowlisted direct native slicer argument dispatch, and atomic durable handoff history under the `desktop_rebuild` feature.
 
 ## Gate Separation

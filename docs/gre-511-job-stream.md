@@ -26,7 +26,6 @@ umask 022
 export CARGO_TARGET_DIR=/persist/targets/gre-511-job-stream
 export CARGO_BUILD_JOBS=2
 cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test jobs_http job_ws_subscribe_during_commits
-cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --test jobs_http job_ws_subscribe_during_commits
 ```
 
 With the feature off, the filter runs 1 test, the 404 stub. With the feature

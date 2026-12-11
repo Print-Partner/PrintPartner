@@ -1,5 +1,7 @@
 # Preparation path sorting
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 > GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../history/README.md)).
 
 Draft preparation charges both path-key byte lengths to `comparison_work` before
@@ -41,12 +43,12 @@ Install the Node 22 fixture prerequisites as described in the
 ```sh
 export CARGO_BUILD_JOBS=3
 export RUSTC_WRAPPER=/opt/agent-fleet/bin/sccache
-cargo test --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib preparation_path_sort
+cargo test --manifest-path rust/Cargo.toml -p pp-storage --lib preparation_path_sort
 cargo clippy --manifest-path rust/Cargo.toml -p pp-storage --all-targets --no-default-features -- -D warnings
-cargo clippy --manifest-path rust/Cargo.toml -p pp-storage --all-targets --features desktop_rebuild -- -D warnings
+cargo clippy --manifest-path rust/Cargo.toml -p pp-storage --all-targets -- -D warnings
 cargo test --manifest-path rust/Cargo.toml -p pp-storage --no-default-features --lib
-cargo test --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib
-cargo test --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test working_draft_recompute --test working_draft_preparation_trim
+cargo test --manifest-path rust/Cargo.toml -p pp-storage --lib
+cargo test --manifest-path rust/Cargo.toml -p pp-storage --test working_draft_recompute --test working_draft_preparation_trim
 ```
 
 Regenerate the exact response with Node 22 and installed web dependencies:

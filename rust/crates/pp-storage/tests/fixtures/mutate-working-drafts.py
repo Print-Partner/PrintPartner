@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix="pp-working-draft-mutants-", dir=rust / 
     shutil.copytree(rust, scratch, ignore=shutil.ignore_patterns("target"))
     (Path(directory) / "web").symlink_to(rust.parent / "web", target_is_directory=True)
     env = {**os.environ, "CARGO_TARGET_DIR": str(Path(directory) / "target")}
-    command = ["cargo", "nextest", "run", "--locked", "--manifest-path", str(scratch / "Cargo.toml"), "-p", "pp-storage", "--features", "desktop_rebuild", "--test", "working_draft_core", "--test", "working_draft_writes", "--test-threads=2"]
+    command = ["cargo", "nextest", "run", "--locked", "--manifest-path", str(scratch / "Cargo.toml"), "-p", "pp-storage", "--test", "working_draft_core", "--test", "working_draft_writes", "--test-threads=2"]
     baseline = subprocess.run(command, env=env, capture_output=True, text=True)
     if baseline.returncode:
         raise SystemExit(baseline.stdout + baseline.stderr)

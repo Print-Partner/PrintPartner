@@ -106,7 +106,7 @@ def wait_for(description, probe, timeout, app):
 
 
 def app_env(ui, home):
-    """The launch environment: no PP_DESKTOP_REBUILD, as from a double-click."""
+    """The launch environment, as from a double-click: no runtime switch."""
     return {**ui.env(home), "HOME": str(home)}
 
 

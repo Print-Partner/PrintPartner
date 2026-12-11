@@ -15,7 +15,7 @@ The steps cover a missing token, an unknown token, a short replacement password 
 
 Tokens, passwords and sessions appear only as labels. Both sides derive each password from its label, so the golden holds no raw token, password or cookie.
 
-`rust/crates/pp-api/tests/auth_reset_complete_parity.rs` replays the same steps against `pp_api::auth::auth_router`. It uses the pooled auth client by default and the rebuild client with `desktop_rebuild`. A second test puts the consumed token row back before the replay step. That test checks that the golden rejects a backend that accepts a used token twice.
+`rust/crates/pp-api/tests/auth_reset_complete_parity.rs` replays the same steps against `pp_api::auth::auth_router`. It uses the rebuild auth client. A second test puts the consumed token row back before the replay step. That test checks that the golden rejects a backend that accepts a used token twice.
 
 Regenerate or verify from the repo root after `npm --prefix web ci --ignore-scripts`:
 

@@ -1,6 +1,6 @@
 # Checkoff transaction-start errors
 
-With `desktop_rebuild`, Checkoff progress writes classify transaction-start
+Checkoff progress writes classify transaction-start
 failures by the SQLite error code. `SQLITE_BUSY`, including admission deadline
 expiry, returns 503. Every other transaction-start failure returns 500.
 

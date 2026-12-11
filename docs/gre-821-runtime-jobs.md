@@ -1,5 +1,7 @@
 # GRE-821: compose job routes
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 With the default-off `desktop_rebuild` feature compiled,
 `pp_core::rebuild_api::job_router` mounts the completed jobs list, read-one,
 and `/ws/jobs/{id}` router when the stored `PP_DESKTOP_REBUILD` value is
@@ -14,7 +16,6 @@ umask 022
 export CARGO_TARGET_DIR=/persist/targets/gre-821-runtime-jobs
 export CARGO_BUILD_JOBS=2
 cargo test -p pp-core --locked --manifest-path rust/Cargo.toml --test rebuild_jobs_http -- --test-threads=2
-cargo test -p pp-core --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --test rebuild_jobs_http -- --test-threads=2
 ```
 
 With the feature off, the command runs 2 empty tests. With the feature on, the

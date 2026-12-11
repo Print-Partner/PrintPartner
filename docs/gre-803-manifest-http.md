@@ -1,5 +1,7 @@
 # GRE-803: gated plan-manifest-builder ReadBuilder HTTP
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 With the default-off `desktop_rebuild` feature compiled, `GET` and `HEAD`
 `/plans/{id}/plan-manifest-builder` mount at the root, `/api/v1`, and `/api/v2`
 next to the GRE-801/GRE-802 kit-manifest routes, only when the stored
@@ -30,9 +32,9 @@ export CARGO_TARGET_DIR=/persist/targets/gre-803-read-builder
 export CARGO_BUILD_JOBS=2
 
 cargo check -p pp-api --locked --manifest-path rust/Cargo.toml --no-default-features
-cargo check -p pp-api --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --tests
+cargo check -p pp-api --locked --manifest-path rust/Cargo.toml --tests
 cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test manifest_options_http
-cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --test manifest_options_http \
+cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test manifest_options_http \
   builder_read_
 ```
 

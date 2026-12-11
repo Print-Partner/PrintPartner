@@ -1,5 +1,4 @@
-//! T-61 (required units) property tests (GRE-1178). `Cargo.toml` builds them
-//! only with `desktop_rebuild`.
+//! T-61 (required units) property tests (GRE-1178).
 //! `required_unit_histories.rs` replays 24 seeded Node histories. These tests
 //! generate histories from seeds instead: quantity, inclusion and reorder
 //! edits, Source revisions that keep, change, rename, duplicate, remove and

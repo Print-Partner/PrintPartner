@@ -1,5 +1,7 @@
 # GRE-431 Source Watcher Lifecycle (`GRE-2169` / `GRE-2170`)
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 This document records the Rust port of Node's source-watcher scheduler and wake/update coordinator (`web/apps/server/src/services/source-watcher.ts`). Per swarm ruling on `GRE-431`, delivery is split into two slices:
 
 1. **Slice 1 (`GRE-2169`, this PR)**: Pure scheduler, coordinator, and cooperative cancellation state machine in `pp_services::watcher` (`rust/crates/pp-services/src/watcher.rs` and `rust/crates/pp-services/src/watcher/coordinator.rs`) with gate-free proof tests in `rust/crates/pp-services/tests/ticket_t_59_watcher.rs`.

@@ -1,5 +1,7 @@
 # GRE-841 working-draft YAML parity
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 [GRE-841](https://linear.app/greetz/issue/GRE-841/p2-working-draft-yaml-remaining-flow-key-and-verbatim-tag-parity-gaps) lists flow-key and verbatim-tag documents that `Document::parse` read differently from js-yaml 5.4.3. The parser sits behind the default-off `desktop_rebuild` feature. With the feature off, the module is not built and nothing changes.
 
 ## Ticket inputs

@@ -1,5 +1,7 @@
 # GRE-795: serve bounded job lists
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 With the default-off `desktop_rebuild` feature compiled, `GET` and `HEAD`
 `/api/v1/jobs` mount only when the stored `PP_DESKTOP_REBUILD` value is exactly
 `1` or `true`. Otherwise those routes answer 404. Read-one aliases are GRE-796
@@ -22,8 +24,8 @@ umask 022
 export CARGO_TARGET_DIR=/persist/targets/cursor-gre-795
 export CARGO_BUILD_JOBS=2
 cargo check -p pp-api --locked --manifest-path rust/Cargo.toml --no-default-features
-cargo check -p pp-api --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --tests
+cargo check -p pp-api --locked --manifest-path rust/Cargo.toml --tests
 cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test jobs_http jobs_list_
-cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --test jobs_http \
+cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test jobs_http \
   jobs_list_
 ```

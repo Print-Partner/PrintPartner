@@ -1,10 +1,12 @@
 # Performance baseline
 
+> RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209). The recorded runs below keep the commands and settings they used at the time; a current build needs neither.
+
 `scripts/perf-baseline/baseline.py` measures the Node runtime and the Rust-only runtime on the same synthetic data, so the owner's slow operations have a number before budgets are set (GRE-388). It records raw samples; it sets no budget and gates nothing. [`pp-perf`](../../rust/crates/pp-perf/README.md) keeps the Measurement record and the 10% regression comparison for later captures.
 
 ## Run it
 
-Build the web assets, the bundle manifest and a release `pp-server` with the rebuild feature, then run the harness:
+Build the web assets, the bundle manifest and a release `pp-server`, then run the harness:
 
 ```sh
 npm --prefix web ci

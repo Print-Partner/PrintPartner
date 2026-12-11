@@ -30,6 +30,6 @@ PP_SCHEMA_PARITY_NODE=/path/to/node22 cargo test --manifest-path rust/Cargo.toml
   -p pp-api --test auth_authorization_start_parity
 ```
 
-The Rust tests are entirely behind default-off `desktop_rebuild`. The freshness test invokes Node 22 and `--check`. An explicit `PP_SCHEMA_PARITY_NODE` is authoritative. An invalid explicit executable fails without fallback. Without that variable, the test invokes `node` from PATH and still requires version 22. This slice changes no runtime routing, environment gates, or user behavior.
+The freshness test invokes Node 22 and `--check`. An explicit `PP_SCHEMA_PARITY_NODE` is authoritative. An invalid explicit executable fails without fallback. Without that variable, the test invokes `node` from PATH and still requires version 22. This slice changes no runtime routing, environment gates, or user behavior.
 
 Windows does not currently run this suite. `.github/workflows/rust-cross-os.yml` excludes both `pp-api` and `pp-storage` from the Windows `CARGO_SCOPE`, so a green Windows job provides no coverage for these tests. `pp-api` depends on `pp-storage`, whose `src/lib.rs` includes `lease` and `schema` unconditionally. Those modules import `std::os::unix::fs` APIs without a Windows alternative. Windows enablement requires porting those dependencies and changing the CI scope. The suite adds no Unix configuration gate and claims no Windows coverage.

@@ -64,7 +64,7 @@ fn admission() -> WorkerAdmission {
         lease_seconds: 60,
     }
 }
-/// A worker for session-enqueued jobs. With `desktop_rebuild` those jobs keep
+/// A worker for session-enqueued jobs. Those jobs keep
 /// their original credential, and claiming one needs the current policy.
 fn session_worker(owner: &WriterOwner) -> ServerWorkerClient {
     owner.job_worker_with_policy(policy(), admission()).unwrap()

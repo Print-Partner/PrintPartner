@@ -57,17 +57,9 @@ Only the journal state and document and one fenced Source observation change.
 The observation timestamp must fall within the phase call's measured clock
 bounds. All other cells, including quota and job state, must match the snapshot.
 
-The integration target has `#![cfg(feature = "desktop_rebuild")]`.
-`pp-storage` compiles that feature by default. `--no-default-features` executes
-zero tests for this target and does not establish the worker-policy behavior.
-
 ```sh
 cargo test --manifest-path rust/Cargo.toml --locked -p pp-storage --test import_worker_policy
 ```
 
-These are library tests. They do not enable product behavior or change feature
-settings. User-visible rebuild behavior also requires the stored
-`CoreRuntime::desktop_rebuild()` setting derived from `PP_DESKTOP_REBUILD` at
-startup. Only the exact environment values `1` and `true` enable that setting
-when the core was compiled with `desktop_rebuild`. Storage does not read the
-environment flag. See [Desktop rebuild flag](../desktop-rebuild.md).
+These are library tests. They do not change feature settings. Storage reads no
+environment flag. See [Desktop rebuild slices](../desktop-rebuild.md).

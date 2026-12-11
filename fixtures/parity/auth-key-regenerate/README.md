@@ -23,4 +23,4 @@ CARGO_BUILD_JOBS=3 cargo test -p pp-api --test auth_key_regenerate_parity
 
 When `web/node_modules` points to another checkout, run Node with `--preserve-symlinks` so workspace package imports stay in this checkout.
 
-`pp-api` compiles `desktop_rebuild` by default (GRE-1646). `--no-default-features` builds the old path and does not run these tests. The generator prints case counts only. Neither artifact stores generated secrets or credential digests.
+The generator prints case counts only. Neither artifact stores generated secrets or credential digests.

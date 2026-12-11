@@ -145,7 +145,7 @@ def metadata(binary, node, commit, args):
                     "cpu": cpu, "logical_cpus": os.cpu_count(), "memory_kib": mem_kib,
                     "load_avg_at_start": os.getloadavg()},
         "artifact": {"binary": str(binary), "sha256": sha256(binary), "bytes": binary.stat().st_size,
-                     "features": "desktop_rebuild", "profile": "release" if "/release/" in str(binary) else "debug",
+                     "features": "", "profile": "release" if "/release/" in str(binary) else "debug",
                      "bundle_commit": commit, "checkout": sh("git", "rev-parse", "HEAD"),
                      "checkout_dirty": bool(sh("git", "status", "--porcelain"))},
         "toolchain": {"rustc": sh("rustc", "--version"), "node": sh(node, "--version"),
@@ -295,7 +295,7 @@ def write_results(out, meta, samples):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--binary", type=Path, required=True,
-                        help="pp-server built with --features desktop_rebuild")
+                        help="a pp-server build")
     parser.add_argument("--out", type=Path, required=True, help="new directory for results")
     parser.add_argument("--runs", type=int, default=10, help="fresh starts per runtime (default 10)")
     parser.add_argument("--settle-secs", type=float, default=5,

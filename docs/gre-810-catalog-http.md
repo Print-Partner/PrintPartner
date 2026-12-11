@@ -1,5 +1,7 @@
 # Global STL naming defaults HTTP
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 With the default-off `desktop_rebuild` feature compiled, these routes are mounted
 at the root and `/api/v1` only when the stored `PP_DESKTOP_REBUILD` value is
 exactly `1` or `true`. Otherwise they answer 404 and do not open the catalog.
@@ -31,7 +33,6 @@ over a later global save until the Source returns to `use_defaults`.
 
 ```sh
 cargo test --locked --manifest-path rust/Cargo.toml -p pp-api --test catalog_http
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-api --features desktop_rebuild --test catalog_http
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-api --features desktop_rebuild --test catalog_http \
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-api --test catalog_http \
   catalog_global_naming_round_trip catalog_global_naming_preserves_source_override
 ```

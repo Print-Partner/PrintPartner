@@ -1,5 +1,7 @@
 # GRE-801: gated kit-manifest ReadKit HTTP
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 With the default-off `desktop_rebuild` feature compiled, `GET` and `HEAD`
 `/plans/{id}/kit-manifest` mount at the root, `/api/v1`, and `/api/v2` only when
 the stored `PP_DESKTOP_REBUILD` value is exactly `1` or `true`. Otherwise those
@@ -24,8 +26,8 @@ export CARGO_TARGET_DIR=/persist/targets/gre-801-kit-manifest-read-cb26
 export CARGO_BUILD_JOBS=2
 
 cargo check -p pp-api --locked --manifest-path rust/Cargo.toml --no-default-features
-cargo check -p pp-api --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --tests
+cargo check -p pp-api --locked --manifest-path rust/Cargo.toml --tests
 cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test manifest_options_http
-cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --test manifest_options_http \
+cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test manifest_options_http \
   kit_manifest_read_matches_storage kit_manifest_read_flag_off_is_404
 ```

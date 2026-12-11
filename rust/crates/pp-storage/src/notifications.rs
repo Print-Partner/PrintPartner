@@ -1,6 +1,6 @@
 //! Durable outbound notification webhooks and delivery outbox (GRE-436).
 //!
-//! Schema step 53 (compiled only with `desktop_rebuild`) installs
+//! Schema step 53 installs
 //! `notification_webhooks` and `notification_deliveries`. Outbound
 //! notifications are opt-in and off by default (`notifications.enabled` and
 //! `notifications.allow_private_targets` in `app_settings`, owned by

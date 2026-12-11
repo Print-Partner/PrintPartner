@@ -11,4 +11,4 @@ node rust/crates/pp-storage/tests/fixtures/yaml-flow-break-node.mjs > rust/crate
 node rust/crates/pp-storage/tests/fixtures/yaml-flow-break-node.mjs | cmp - rust/crates/pp-storage/tests/fixtures/yaml-flow-break-node.json
 ```
 
-`yaml_flow_break_matches_js_yaml` parses each input through `Document::parse` and compares the result with the expectation as JSON. The test runs with `pp-storage`'s default-off `desktop_rebuild` feature.
+`yaml_flow_break_matches_js_yaml` parses each input through `Document::parse` and compares the result with the expectation as JSON.

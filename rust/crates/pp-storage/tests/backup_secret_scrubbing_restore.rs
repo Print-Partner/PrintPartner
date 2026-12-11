@@ -1,4 +1,4 @@
-//! GRE-2165 (`desktop_rebuild`): end-to-end `InstallationClient::export_backup`
+//! GRE-2165: end-to-end `InstallationClient::export_backup`
 //! secret scrubbing and restore verification into a fresh Rust-owned installation.
 
 use flate2::read::GzDecoder;

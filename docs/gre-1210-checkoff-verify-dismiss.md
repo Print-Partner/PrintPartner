@@ -1,5 +1,7 @@
 # Single-link Checkoff verify and dismiss (GRE-1210)
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 Rust serves Node's `POST /printer-checkoff/verify` and
 `POST /printer-checkoff/dismiss`. Both mount on `/`, `/api/v1` and `/api/v2`
 inside `pp_api::checkoff::checkoff_router`, so they exist only when

@@ -1,6 +1,5 @@
 //! The print-file side of `POST /printer-checkoff/file-assignments` and its
-//! `/preview` (`routes/printer-checkoff.ts`), behind `desktop_rebuild`
-//! (GRE-1220).
+//! `/preview` (`routes/printer-checkoff.ts`) (GRE-1220).
 //!
 //! [`printer`] is Node's `resolveAssignmentPrinter`: the printer a print is
 //! recorded against and what watches it. [`preview`] is

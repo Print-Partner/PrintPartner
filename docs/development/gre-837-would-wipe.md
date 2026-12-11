@@ -1,5 +1,7 @@
 # Preparation would_wipe outcome
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 Preparation drops captured rows whose key does not end in `.stl` before the
 `no_stls` and `would_wipe` checks, the same cut Node's `scanRepo` makes while
 walking the tree. A scan whose remaining rows are empty is `no_stls`, including
@@ -37,9 +39,9 @@ Run from the repository root with the VM cargo wrapper and shared sccache:
 umask 022
 export CARGO_BUILD_JOBS=3
 export CARGO_TARGET_DIR=/persist/targets/gre-837-would-wipe-outcome
-cargo test --manifest-path rust/Cargo.toml --locked -p pp-storage --features desktop_rebuild --lib preparation_
-cargo test --manifest-path rust/Cargo.toml --locked -p pp-storage --features desktop_rebuild --test working_draft_recompute a_profile_without_
-cargo clippy --manifest-path rust/Cargo.toml --locked -p pp-storage --all-targets --features desktop_rebuild -- -D warnings
+cargo test --manifest-path rust/Cargo.toml --locked -p pp-storage --lib preparation_
+cargo test --manifest-path rust/Cargo.toml --locked -p pp-storage --test working_draft_recompute a_profile_without_
+cargo clippy --manifest-path rust/Cargo.toml --locked -p pp-storage --all-targets -- -D warnings
 cargo clippy --manifest-path rust/Cargo.toml --locked -p pp-storage --lib --no-default-features -- -D warnings
 cargo test --manifest-path rust/Cargo.toml --locked -p pp-storage --lib --no-default-features
 ```

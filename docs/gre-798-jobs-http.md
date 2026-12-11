@@ -1,5 +1,7 @@
 # GRE-798: authenticate job WebSocket upgrades
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 > GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](history/README.md)).
 
 With the default-off `desktop_rebuild` feature compiled, `GET` and `HEAD`
@@ -39,8 +41,8 @@ export CARGO_TARGET_DIR=/persist/targets/gre-798-job-ws
 export CARGO_BUILD_JOBS=2
 cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test jobs_http job_ws_rejects_invalid_origin_or_principal
 cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test jobs_http job_ws_head_does_not_subscribe
-cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --test jobs_http job_ws_rejects_invalid_origin_or_principal
-cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --test jobs_http job_ws_head_does_not_subscribe
+cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test jobs_http job_ws_rejects_invalid_origin_or_principal
+cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test jobs_http job_ws_head_does_not_subscribe
 ```
 
 With the feature off, each filter runs 1 test, the 404 stub. With the feature

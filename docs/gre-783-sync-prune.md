@@ -1,5 +1,7 @@
 # GRE-783: guard Sync prune and reconciliation
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 This slice needs the default-off `desktop_rebuild` Cargo feature. It does not
 cut over production Sync and does not read `PP_DESKTOP_REBUILD`.
 
@@ -57,7 +59,7 @@ reports the `reconciliation_required` and `not_run` targets.
 cd rust
 CARGO_BUILD_JOBS=4 RUSTC_WRAPPER=sccache \
 CARGO_TARGET_DIR=/persist/targets/gre-783-sync-prune \
-cargo test --locked -p pp-storage --features desktop_rebuild --lib -- --test-threads=4 \
+cargo test --locked -p pp-storage --lib -- --test-threads=4 \
   sync_prune_refuses_retained_claim \
   sync_reconciliation_uses_batch_owner
 ```

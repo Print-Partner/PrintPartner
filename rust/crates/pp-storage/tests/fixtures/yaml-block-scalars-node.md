@@ -37,4 +37,4 @@ node rust/crates/pp-storage/tests/fixtures/yaml-block-scalars-node.mjs > rust/cr
 node rust/crates/pp-storage/tests/fixtures/yaml-block-scalars-node.mjs | cmp - rust/crates/pp-storage/tests/fixtures/yaml-block-scalars-node.json
 ```
 
-`yaml_block_scalars_match_js_yaml` parses these inputs through `Document::parse` and compares the loaded value with js-yaml's as JSON. The test runs with `pp-storage`'s default-off `desktop_rebuild` feature.
+`yaml_block_scalars_match_js_yaml` parses these inputs through `Document::parse` and compares the loaded value with js-yaml's as JSON.

@@ -1,4 +1,4 @@
-//! Release verification for Rust-only starts (`desktop_rebuild`).
+//! Release verification for Rust-only starts.
 //!
 //! Verifies the embedded bundle identity, the replacement UI inventory
 //! (`web/apps/ui/dist`), and the shipped community manifests. The release has

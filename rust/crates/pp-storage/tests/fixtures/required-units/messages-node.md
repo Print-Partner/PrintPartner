@@ -46,9 +46,8 @@ The storage tests install each input in a saved reconciliation and compare the
 read error with Node's literal message. Rust parses shapes and scalar fields
 before checking duplicate rows and sorting, then compares the canonical JSON
 with the stored text. This preserves Node's first failure when a row has more
-than one fault. The behavior remains behind `desktop_rebuild`, which is off by
-default.
+than one fault.
 
 ```sh
-cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild -E 'test(result_json_matches_node_messages) | test(selection_basis_matches_node_messages)'
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage -E 'test(result_json_matches_node_messages) | test(selection_basis_matches_node_messages)'
 ```

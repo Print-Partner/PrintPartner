@@ -1,6 +1,6 @@
 //! The create path of Node's `materializeAcceptedPrinterLink`
 //! (`db/repository.ts`) for `POST /printer-checkoff/file-assignments`
-//! (`routes/printer-checkoff.ts`), behind `desktop_rebuild` (GRE-1217).
+//! (`routes/printer-checkoff.ts`) (GRE-1217).
 //!
 //! The route reads the file, decides what it is and parses the request; this
 //! records it. Against the Build's Accepted Plan at the revision the operator

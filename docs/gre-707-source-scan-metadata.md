@@ -1,5 +1,7 @@
 # Source scan failure metadata
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 Behind the default-off `desktop_rebuild` feature, `mark_local_failure` parses stored Source metadata the way Node's `updateSource` does before setting `sync_error` and `sync_required`.
 
 SQL NULL and an empty string start an empty metadata object. A JSON object retains its existing keys. Malformed text, arrays, JSON strings, numbers, booleans, and JSON null retain their exact stored text in a `raw` field. The failure replaces `sync_error` with the error detail and sets `sync_required` to `true`.

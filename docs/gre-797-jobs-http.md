@@ -1,5 +1,7 @@
 # GRE-797: bound retained job responses
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 With the default-off `desktop_rebuild` feature compiled, job list and read-one
 keep the GRE-795 and GRE-796 routes. Those routes still mount only when the
 stored `PP_DESKTOP_REBUILD` value is exactly `1` or `true`. Otherwise they
@@ -26,9 +28,9 @@ export CARGO_TARGET_DIR=/persist/targets/gre-797-retained-job
 export CARGO_BUILD_JOBS=2
 cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test jobs_http job_response_refusal_releases_permit
 cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test jobs_http retained_job_response_preserves_public_json
-cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --lib jobs::tests
-cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --test jobs_http job_response_refusal_releases_permit
-cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --test jobs_http retained_job_response_preserves_public_json
+cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --lib jobs::tests
+cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test jobs_http job_response_refusal_releases_permit
+cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test jobs_http retained_job_response_preserves_public_json
 ```
 
 With the feature off, each of the two `jobs_http` filters runs 1 test, the

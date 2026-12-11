@@ -43,7 +43,7 @@ No socket changes a table or file. The test checks this just before the live cas
 node fixtures/parity/jobs-ws/generate.mjs --check
 ```
 
-CI runs every GRE-451 generator with `--check` in the Desktop contracts workflow ("Verify GRE-451 parity Node fixtures"), and `scripts/local-ci.py` runs the same commands. PR CI skips the `desktop_rebuild` nextest on self-hosted Linux, so the same workflow also replays the goldens against Rust on the Node 22 leg ("Replay GRE-451 parity fixtures against Rust"):
+CI runs every GRE-451 generator with `--check` in the Desktop contracts workflow ("Verify GRE-451 parity Node fixtures"), and `scripts/local-ci.py` runs the same commands. The same workflow also replays the goldens against Rust on the Node 22 leg ("Replay GRE-451 parity fixtures against Rust"):
 
 ```sh
 cargo test --locked --manifest-path rust/Cargo.toml -p pp-api --test node_fixture_replay

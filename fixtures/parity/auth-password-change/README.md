@@ -20,8 +20,7 @@ node fixtures/parity/auth-password-change/generate.mjs --check
 ```
 
 `rust/crates/pp-api/tests/auth_password_change_parity.rs` replays the corpus
-through `auth_router` with `desktop_rebuild`. It requires the feature; default
-builds skip the binary. Password and session policy are unchanged.
+through `auth_router`. Password and session policy are unchanged.
 
 ```sh
 CARGO_TARGET_DIR=/persist/targets/<branch> \

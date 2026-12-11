@@ -1,7 +1,5 @@
 //! GRE-2165: backup archives scrub all plaintext secrets, credentialed URL parts,
 //! and ephemeral auth/webhook/share tables without mutating the live database.
-//! Compiles and runs identically under default features (`desktop_rebuild`) and
-//! `--no-default-features`.
 
 use flate2::read::GzDecoder;
 use pp_storage::{

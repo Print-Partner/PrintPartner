@@ -1,7 +1,7 @@
 # Review refusals for malformed stored inputs (GRE-881)
 
 `node.json` records how the Node accepted-Plan Review read refuses malformed stored inputs.
-`rust/crates/pp-storage/tests/review_refusal_parity.rs` applies the same SQL to the same database and reads it through the public `plan-read-fixture` binary, with `desktop_rebuild` on.
+`rust/crates/pp-storage/tests/review_refusal_parity.rs` applies the same SQL to the same database and reads it through the public `plan-read-fixture` binary.
 
 Each case copies `rust/crates/pp-storage/tests/fixtures/accepted-plan-node.db`, writes a sentinel file under `repos/`, and runs one literal SQL mutation.
 Node calls `readAcceptedPlanReview`, the function behind `GET /plans/:id/review`.

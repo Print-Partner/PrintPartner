@@ -1,5 +1,7 @@
 # GRE-406 (`T-17-credentials`): HTTP credentials, scrypt rehash, and guard contract
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 Rust owns account credentials, sessions, password resets, OAuth state/identity
 binding, and Tenant API keys across [`pp-api::auth`](../rust/crates/pp-api/src/auth/http.rs)
 and [`pp-storage::auth`](../rust/crates/pp-storage/src/auth.rs) backed by a

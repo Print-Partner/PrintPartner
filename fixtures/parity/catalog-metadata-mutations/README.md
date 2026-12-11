@@ -79,4 +79,4 @@ cd rust
 CARGO_BUILD_JOBS=3 cargo test --locked -p pp-storage --test catalog_metadata_parity
 ```
 
-The test is gated by `desktop_rebuild` and requires no module registration.
+The test requires no module registration.

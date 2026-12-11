@@ -4,8 +4,7 @@
 //! queued like every other writer request, then runs on the writer thread
 //! inside one `BEGIN IMMEDIATE` transaction. `Ok` commits and `Err` rolls
 //! back, so a family cannot leave a transaction open or forget one. The
-//! family needs no `Envelope` variant, no arm in the writer loop and no
-//! `desktop_rebuild` gate of its own.
+//! family needs no `Envelope` variant and no arm in the writer loop.
 //!
 //! The helper is crate-private and transaction-scoped on purpose: ADR 0009
 //! rules out unrestricted SQL closures for callers outside `pp-storage`, and

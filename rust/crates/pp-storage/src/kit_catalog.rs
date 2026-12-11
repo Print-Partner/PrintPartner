@@ -1,5 +1,5 @@
 //! Writable SQLite kit catalog storage (GRE-2065).
-//! Schema step 54 installs `kit_catalogs` behind `desktop_rebuild`; reads fall back lazily
+//! Schema step 54 installs `kit_catalogs`; reads fall back lazily
 //! to [`KitCatalog::shipped_default`] (`revision = 0`, `is_default = true`), and Rust never writes disk YAML.
 
 use crate::{

@@ -13,4 +13,4 @@ node rust/crates/pp-storage/tests/fixtures/yaml-block-tabs-node.mjs > rust/crate
 node rust/crates/pp-storage/tests/fixtures/yaml-block-tabs-node.mjs | cmp - rust/crates/pp-storage/tests/fixtures/yaml-block-tabs-node.json
 ```
 
-`yaml_block_tabs_match_js_yaml` parses each input through `Document::parse` and compares the result with the expectation as JSON. The test runs with `pp-storage`'s default-off `desktop_rebuild` feature.
+`yaml_block_tabs_match_js_yaml` parses each input through `Document::parse` and compares the result with the expectation as JSON.

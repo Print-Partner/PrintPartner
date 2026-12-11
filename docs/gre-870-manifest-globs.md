@@ -1,5 +1,7 @@
 # GRE-870 manifest glob parity
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 `fixtures/parity/manifest-globs/generate.mjs` extracts the current Node
 `matchKeyMatches` and `globToRegExp` functions from
 `web/apps/server/src/services/manifest-apply.ts`. It uses
@@ -49,7 +51,7 @@ installed two-slot cargo semaphore wrapper and shared sccache configuration:
 
 ```sh
 CARGO_BUILD_JOBS=3 cargo test --manifest-path rust/Cargo.toml \
-  -p pp-storage --features desktop_rebuild --test manifest_glob_parity -- --nocapture
+  -p pp-storage --test manifest_glob_parity -- --nocapture
 ```
 
 The integration test is gated by the `desktop_rebuild` feature (enabled by

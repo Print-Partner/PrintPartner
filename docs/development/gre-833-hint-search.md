@@ -1,5 +1,7 @@
 # Preparation hint search
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 > GRE-1115 deleted `web/apps/server`, `web/apps/web` and the `@print-partner/server`, `web`, `contracts` and `domain` workspaces. The paths and Node commands on this page refer to them; they exist only in a checkout of `4acbe1a9` ([History](../history/README.md)).
 
 Preparation checks hint rules in shipped-then-custom order. Each rule searches
@@ -42,12 +44,12 @@ of the `@print-partner/contracts` and `@print-partner/domain` workspaces.
 ```sh
 umask 022
 export CARGO_BUILD_JOBS=3
-cargo test --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib preparation_hint
+cargo test --manifest-path rust/Cargo.toml -p pp-storage --lib preparation_hint
 cargo clippy --manifest-path rust/Cargo.toml -p pp-storage --all-targets --no-default-features -- -D warnings
-cargo clippy --manifest-path rust/Cargo.toml -p pp-storage --all-targets --features desktop_rebuild -- -D warnings
+cargo clippy --manifest-path rust/Cargo.toml -p pp-storage --all-targets -- -D warnings
 cargo test --manifest-path rust/Cargo.toml -p pp-storage --no-default-features --lib
-cargo test --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --lib
-cargo test --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test working_draft_recompute --test working_draft_preparation_trim
+cargo test --manifest-path rust/Cargo.toml -p pp-storage --lib
+cargo test --manifest-path rust/Cargo.toml -p pp-storage --test working_draft_recompute --test working_draft_preparation_trim
 ```
 
 The unchanged runtime gate can also be tested without a measured desktop bundle.

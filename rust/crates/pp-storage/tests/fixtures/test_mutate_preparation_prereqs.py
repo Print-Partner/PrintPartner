@@ -100,8 +100,8 @@ class MutationAnchorsTests(unittest.TestCase):
         def run(command, **kwargs):
             self.assertEqual(command, [
                 'cargo', 'nextest', 'run', '--locked', '--manifest-path',
-                str(scratch / 'Cargo.toml'), '-p', 'pp-storage', '--features',
-                'desktop_rebuild', '--lib', '-E', 'test(preparation_tests)', '--test-threads=2',
+                str(scratch / 'Cargo.toml'), '-p', 'pp-storage', '--lib', '-E',
+                'test(preparation_tests)', '--test-threads=2',
             ])
             self.assertEqual(kwargs['env']['CARGO_TARGET_DIR'],
                              str(self.rust / 'target/preparation-mutants-target'))

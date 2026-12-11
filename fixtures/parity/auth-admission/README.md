@@ -5,7 +5,7 @@ They cover registration, forgot-password, login, logout, password change, seeded
 authenticated `/auth/me`, and API-key creation, revocation, and regeneration.
 Login also covers a second Host or Origin header and each of `X-Forwarded-Host`, `X-Forwarded-For`, `X-Forwarded-Proto`, and `Forwarded`.
 The generator uses Node's full `buildApp` with CORS reflection enabled and explicitly configured loopback SMTP.
-Rust replays the same closed recipes through the public auth router, using pooled storage by default and rebuild storage with `desktop_rebuild`.
+Rust replays the same closed recipes through the public auth router, using rebuild storage.
 The Rust test owns sixty-five literal response differences and checks both complete public error objects.
 Sixty-one are security corrections. Four are HTTP error mappings, including guard-before-body ordering.
 

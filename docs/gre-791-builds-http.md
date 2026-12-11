@@ -1,5 +1,7 @@
 # GRE-791: gated Plan list and detail reads
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 With the default-off `desktop_rebuild` feature compiled, `GET` and `HEAD`
 `/plans` and `/plans/{id}` mount at the root, `/api/v1`, and `/api/v2` only when
 the stored `PP_DESKTOP_REBUILD` value is exactly `1` or `true`. Otherwise those
@@ -38,7 +40,7 @@ export CARGO_TARGET_DIR=/persist/targets/cursor-gre-791-build-reads-2106
 export CARGO_BUILD_JOBS=2
 
 cargo check -p pp-api --locked --manifest-path rust/Cargo.toml --no-default-features
-cargo check -p pp-api --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --tests
-cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --test builds_http \
+cargo check -p pp-api --locked --manifest-path rust/Cargo.toml --tests
+cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test builds_http \
   build_reads_flag_off_are_404 build_reads_are_authenticated_and_tenant_scoped
 ```

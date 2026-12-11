@@ -569,7 +569,7 @@ fn abandoned_publication_reply_is_released_when_completion_times_out() {
     });
 }
 
-/// Run from `rust` with `cargo test -p pp-storage --features desktop_rebuild
+/// Run from `rust` with `cargo test -p pp-storage
 /// owner_installs_schema_dispatches_random_tokens_and_drains_before_stop`.
 /// Queue notifications establish admission and shutdown ordering; timeouts only bound failures.
 #[test]

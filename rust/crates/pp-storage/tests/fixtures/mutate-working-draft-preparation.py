@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory(prefix='pp-a6b-mutants-', dir='/persist/tmp') a
         if sibling.name not in ('rust', '.git'):
             (scratch.parent / sibling.name).symlink_to(sibling)
     env = {**os.environ, 'CARGO_TARGET_DIR': str(Path(directory) / 'target')}
-    command = ['cargo', 'nextest', 'run', '--locked', '--manifest-path', str(scratch / 'Cargo.toml'), '-p', 'pp-storage', '--features', 'desktop_rebuild', '--lib', '-E', 'test(working_drafts::preparation_tests)', '--test-threads=2']
+    command = ['cargo', 'nextest', 'run', '--locked', '--manifest-path', str(scratch / 'Cargo.toml'), '-p', 'pp-storage', '--lib', '-E', 'test(working_drafts::preparation_tests)', '--test-threads=2']
     def run():
         return subprocess.run(command, env=env, capture_output=True, text=True)
     baseline = run()

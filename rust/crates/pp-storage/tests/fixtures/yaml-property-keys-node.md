@@ -13,4 +13,4 @@ node rust/crates/pp-storage/tests/fixtures/yaml-property-keys-node.mjs > rust/cr
 node rust/crates/pp-storage/tests/fixtures/yaml-property-keys-node.mjs | cmp - rust/crates/pp-storage/tests/fixtures/yaml-property-keys-node.json
 ```
 
-`yaml_property_keys_match_js_yaml` parses each input through `Document::parse` and compares the result with the expectation as JSON. The test runs with `pp-storage`'s default-off `desktop_rebuild` feature.
+`yaml_property_keys_match_js_yaml` parses each input through `Document::parse` and compares the result with the expectation as JSON.

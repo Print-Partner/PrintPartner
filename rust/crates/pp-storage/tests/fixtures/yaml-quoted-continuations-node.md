@@ -21,4 +21,4 @@ node rust/crates/pp-storage/tests/fixtures/yaml-quoted-continuations-node.mjs
 node rust/crates/pp-storage/tests/fixtures/yaml-quoted-continuations-node.mjs --check
 ```
 
-`yaml_quoted_continuations_match_js_yaml` parses each input through `Document::parse` and compares the result with the expectation as JSON. The test runs with `pp-storage`'s default-off `desktop_rebuild` feature.
+`yaml_quoted_continuations_match_js_yaml` parses each input through `Document::parse` and compares the result with the expectation as JSON.

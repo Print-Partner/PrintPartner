@@ -15,4 +15,4 @@ node rust/crates/pp-storage/tests/fixtures/yaml-flow-keys-node.mjs > rust/crates
 node rust/crates/pp-storage/tests/fixtures/yaml-flow-keys-node.mjs | cmp - rust/crates/pp-storage/tests/fixtures/yaml-flow-keys-node.json
 ```
 
-`yaml_flow_keys_match_js_yaml` parses each input through `Document::parse` and compares the result with the expectation as JSON. The test runs with `pp-storage`'s default-off `desktop_rebuild` feature.
+`yaml_flow_keys_match_js_yaml` parses each input through `Document::parse` and compares the result with the expectation as JSON.

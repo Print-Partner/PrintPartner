@@ -11,4 +11,4 @@ node rust/crates/pp-storage/tests/fixtures/yaml-block-colon-node.mjs > rust/crat
 node rust/crates/pp-storage/tests/fixtures/yaml-block-colon-node.mjs | cmp - rust/crates/pp-storage/tests/fixtures/yaml-block-colon-node.json
 ```
 
-`yaml_block_colon_matches_js_yaml` parses each input through `Document::parse` and compares the result with the expectation as JSON. The test runs with `pp-storage`'s default-off `desktop_rebuild` feature.
+`yaml_block_colon_matches_js_yaml` parses each input through `Document::parse` and compares the result with the expectation as JSON.

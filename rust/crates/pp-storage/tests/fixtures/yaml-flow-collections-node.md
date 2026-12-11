@@ -27,4 +27,4 @@ node rust/crates/pp-storage/tests/fixtures/yaml-flow-collections-node.mjs > rust
 node rust/crates/pp-storage/tests/fixtures/yaml-flow-collections-node.mjs | cmp - rust/crates/pp-storage/tests/fixtures/yaml-flow-collections-node.json
 ```
 
-`yaml_flow_collections_match_js_yaml` parses these inputs through `Document::parse` and compares each result with the expectation as JSON. The test runs with `pp-storage`'s default-off `desktop_rebuild` feature.
+`yaml_flow_collections_match_js_yaml` parses these inputs through `Document::parse` and compares each result with the expectation as JSON.

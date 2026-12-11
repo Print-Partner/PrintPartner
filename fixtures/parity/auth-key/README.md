@@ -18,7 +18,7 @@ Before normalizing, both sides check the raw output. An issued key may appear on
 - Stored keys hold digests only, and revocation persists across a reopen.
 - The comparison fails when raw Rust output puts a key in a list entry, a `createdAt` or an error `detail`, when a time is malformed or changes, when a raw value imitates a token, when a key is issued twice, or when a revoked key is accepted.
 
-Node never sets `expiresAt` when it creates a key. Lifetime-based expiry in the `desktop_rebuild` auth client has no Node counterpart and is not compared here.
+Node never sets `expiresAt` when it creates a key. Lifetime-based expiry in the rebuild auth client has no Node counterpart and is not compared here.
 
 ## Regenerate and check
 

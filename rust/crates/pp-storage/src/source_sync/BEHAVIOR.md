@@ -1,7 +1,5 @@
 # Sync claim and recovery behavior
 
-This module requires the default-off `desktop_rebuild` feature.
-
 A Local target claim checks both the live Source reservation and any retained
 hold on that tenant and Source. A hold is a `claimed` target, or a `succeeded`
 or `failed` target whose reservation is not acknowledged. Any conflict returns
@@ -253,15 +251,6 @@ cargo test -p pp-storage --lib -- --test-threads=8 \
   unacknowledged_failure_blocks_claim_after_restart
 ```
 
-Feature-off, settle, fail, acknowledge, adopt, halt, inspect, retained recovery,
-finish and their tables are absent. The same check covers those commands:
-
-```sh
-CARGO_BUILD_JOBS=3 RUSTC_WRAPPER=sccache \
-CARGO_TARGET_DIR=/persist/targets/gre-776-failed-sync-target \
-cargo test -p pp-storage --lib sync_settle_is_absent_without_desktop_rebuild
-```
-
 Acknowledge a retained failure with:
 
 ```sh
@@ -381,5 +370,4 @@ CARGO_BUILD_JOBS=3 RUSTC_WRAPPER=sccache cargo clippy --locked -p pp-storage --a
 ```
 
 Run `cargo test --locked -p pp-storage --test durable_jobs ticket_t_28_recovery`
-with the same build settings in each feature mode to check the shared Job recovery
-path. Add `--features desktop_rebuild` for the feature-on run.
+with the same build settings to check the shared Job recovery path.

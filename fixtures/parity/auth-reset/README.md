@@ -11,7 +11,7 @@ node fixtures/parity/auth-reset/generate.mjs
 node fixtures/parity/auth-reset/generate.mjs --check
 ```
 
-`rust/crates/pp-api/tests/auth_reset_parity.rs` replays the same three requests through `auth_router`. It uses the pooled auth client by default and the rebuild client with `desktop_rebuild`. Mail goes to a loopback cleartext fake through `ResetMailer::loopback_cleartext_for_tests`. That constructor is a test seam. The desktop binary does not call it, and product mail stays on `ResetMailer::smtp`.
+`rust/crates/pp-api/tests/auth_reset_parity.rs` replays the same three requests through `auth_router`. It uses the rebuild auth client. Mail goes to a loopback cleartext fake through `ResetMailer::loopback_cleartext_for_tests`. That constructor is a test seam. The desktop binary does not call it, and product mail stays on `ResetMailer::smtp`.
 
 The failure case checks the existing GRE-506 log line. The line must be the redacted class and must not contain a fixture address or token. A copy of the public body that adds provider or account text fails `disclosing_response_body_fails_the_contract`.
 

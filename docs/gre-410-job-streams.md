@@ -1,5 +1,7 @@
 # GRE-410: durable job states on authoritative streams
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 `JobRecord::snapshot` maps every durable state to one of the contract's five
 statuses (`JobStatus`, formerly in `web/packages/contracts/src/index.ts`; GRE-1115 deleted that package): `queued` is
 `pending`; `running` and `effect_admitted` are `running`; `uploaded_only` and
@@ -28,7 +30,6 @@ umask 022
 export CARGO_TARGET_DIR=/persist/targets/gre-410-streams
 export CARGO_BUILD_JOBS=4
 cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage --no-tests=fail -E 'test(ticket_t_28_streams)'
-cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --no-tests=fail -E 'test(ticket_t_28_streams)'
 ```
 
 With the feature off, the filter runs 1 test. With the feature on, it runs 5.

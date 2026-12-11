@@ -33,6 +33,6 @@ feature gates, runtime gates, or activation flags change.
 Run the focused checks from `rust`.
 
 ```sh
-CARGO_BUILD_JOBS=3 cargo test -p pp-storage --features desktop_rebuild --lib inspected_merge_tests
-CARGO_BUILD_JOBS=3 cargo test -p pp-storage --features desktop_rebuild --lib working_drafts
+CARGO_BUILD_JOBS=3 cargo test -p pp-storage --lib inspected_merge_tests
+CARGO_BUILD_JOBS=3 cargo test -p pp-storage --lib working_drafts
 ```

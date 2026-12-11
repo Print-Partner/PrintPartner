@@ -1,5 +1,7 @@
 # D9 coverage audit
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 GRE-602 covers the manifest text carrier and the ordinary build graph operations.
 The reference is `desktop/source-sync-local-current-20261008` at
 `d73b6d8d250b84e22b37262a0c2720d4f777a0ca`. The main baseline for this audit is
@@ -45,13 +47,12 @@ Run the existing suites in both feature configurations:
 
 ```sh
 cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild
 ```
 
 Run the newly ported integration tests:
 
 ```sh
-cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild --test build_graph_operations audit_
+cargo test --locked --manifest-path rust/Cargo.toml -p pp-storage --test build_graph_operations audit_
 ```
 
 All three tests pass against the unchanged main implementation. No pre-existing

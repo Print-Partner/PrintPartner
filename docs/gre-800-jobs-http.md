@@ -1,5 +1,7 @@
 # GRE-800: prove job socket reconnect and shutdown
 
+> **Retired gates:** RET-04 removed the `desktop_rebuild` Cargo feature and the `PP_DESKTOP_REBUILD` switch (GRE-2204, GRE-2209, GRE-2219). This page records the slice as it shipped. Every `desktop_rebuild` or `PP_DESKTOP_REBUILD` condition below now always holds, and the flag-off behavior it describes no longer exists.
+
 With the default-off `desktop_rebuild` feature compiled, `GET /ws/jobs/{id}`
 still mounts only when the stored `PP_DESKTOP_REBUILD` value is exactly `1` or
 `true`. Otherwise that route answers 404. Admission and snapshot delivery stay
@@ -23,8 +25,8 @@ export CARGO_TARGET_DIR=/persist/targets/gre-800-job-ws
 export CARGO_BUILD_JOBS=2
 cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test jobs_http job_ws_reconnect_returns_authoritative_snapshot
 cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test jobs_http jobs_router_shutdown_closes_subscriptions
-cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --test jobs_http job_ws_reconnect_returns_authoritative_snapshot
-cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --features desktop_rebuild --test jobs_http jobs_router_shutdown_closes_subscriptions
+cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test jobs_http job_ws_reconnect_returns_authoritative_snapshot
+cargo test -p pp-api --locked --manifest-path rust/Cargo.toml --test jobs_http jobs_router_shutdown_closes_subscriptions
 ```
 
 With the feature off, each filter runs 1 test, the 404 stub. With the feature

@@ -1,5 +1,5 @@
 //! Writable SQLite path-hints storage (GRE-2072).
-//! Schema step 55 installs `path_hints` behind `desktop_rebuild`; reads fall back lazily
+//! Schema step 55 installs `path_hints`; reads fall back lazily
 //! to [`PathHints::shipped_default`] (`revision = 0`, `is_default = true`), and Rust never writes disk YAML.
 
 use crate::{

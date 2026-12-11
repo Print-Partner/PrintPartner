@@ -8,7 +8,7 @@
 //! revision key share that revision and keep each import's attempt bindings.
 //! An existing revision that is not complete is refused without changing the
 //! revision or its attempt. Run these regressions with
-//! `cargo test -p pp-storage --features desktop_rebuild --test import_phases`.
+//! `cargo test -p pp-storage --test import_phases`.
 use pp_storage::{
     Limits, WriterOwner,
     auth::{

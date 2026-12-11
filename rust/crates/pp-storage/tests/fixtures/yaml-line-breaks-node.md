@@ -20,4 +20,4 @@ node rust/crates/pp-storage/tests/fixtures/yaml-line-breaks-node.mjs > rust/crat
 node rust/crates/pp-storage/tests/fixtures/yaml-line-breaks-node.mjs | cmp - rust/crates/pp-storage/tests/fixtures/yaml-line-breaks-node.json
 ```
 
-`yaml_line_breaks_match_js_yaml` parses these inputs through `Document::parse` and compares mapping values and sequence items as UTF-16 units. The test runs with `pp-storage`'s default-off `desktop_rebuild` feature.
+`yaml_line_breaks_match_js_yaml` parses these inputs through `Document::parse` and compares mapping values and sequence items as UTF-16 units.

@@ -655,7 +655,7 @@ impl WriterOwner {
             .join("repos"))
     }
 
-    /// In a `desktop_rebuild` build, applies the ownership marker decision
+    /// Applies the ownership marker decision
     /// ([`ownership_marker`]) before any schema write.
     pub fn open(directory: &Path, limits: Limits) -> Result<(Self, SchemaReady)> {
         Self::open_with_effect_policy(

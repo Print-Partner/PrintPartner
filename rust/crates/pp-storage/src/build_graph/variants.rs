@@ -1,5 +1,5 @@
 //! `GET /plans/{id}/variant-dimensions` and `POST /plans/{id}/variant-selection`
-//! (GRE-1221), Node's `services/variant-dimensions.ts` behind `desktop_rebuild`.
+//! (GRE-1221), Node's `services/variant-dimensions.ts`.
 //!
 //! Both read the base Source's checkout manifest outside any transaction, the
 //! way the manifest builder does. A selection is checked against those

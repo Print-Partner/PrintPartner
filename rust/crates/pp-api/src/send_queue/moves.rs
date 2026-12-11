@@ -1,8 +1,8 @@
-//! Move, Bulk move and Reorder (GRE-1029). Storage checks the credential
-//! before a bad body is answered, so a missing or wrong session is always
-//! 401. Each call is one writer transaction that never dispatches.
+//! Move, Bulk move and Reorder (GRE-1029), Requeue and Undo (GRE-2234).
+//! Storage checks the credential before a bad body is answered, so a missing
+//! or wrong session is always 401. None of them dispatches.
 
-use super::{App, internal, ok_json, present, writes};
+use super::{App, SendTargets, Writes, internal, ok_json, present, writes};
 use crate::loopback::PresentedCredential;
 use axum::{
     Extension,
@@ -11,9 +11,9 @@ use axum::{
     response::Response,
 };
 use pp_storage::{
-    read_model::farm::QueuedSend,
+    read_model::farm::{QueuedSend, SendQueue},
     send_queue::writes::{
-        Reply, Request,
+        Reply, Request, may_have_written,
         moves::{self, Place},
     },
 };
@@ -56,12 +56,32 @@ pub struct ReorderSendRequest {
     pub expected_version: u64,
 }
 
-/// Move and Reorder: the item as it now is and the queue version.
+/// Requeue's body; the item's own printer when `target_printer_id` is
+/// absent.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct RequeueSendRequest {
+    pub target_printer_id: Option<String>,
+    pub expected_version: u64,
+}
+
+/// Undo's body.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct UndoQueueRequest {
+    pub undo_token: String,
+}
+
+/// Move, Reorder and Requeue: the item as it now is (Requeue's new item),
+/// the queue version, and the token Undo takes, null when nothing changed.
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
 pub struct QueueMoveReceipt {
     pub item: QueuedSend,
     pub version: u64,
+    pub undo_token: Option<String>,
 }
 
 /// Why Bulk move left an item where it was.
@@ -89,6 +109,7 @@ pub struct BulkMoveReceipt {
     pub moved: Vec<QueuedSend>,
     pub skipped: Vec<SkippedSend>,
     pub version: u64,
+    pub undo_token: Option<String>,
 }
 
 /// A request body Storage refuses before it runs: 400, with `code` when the
@@ -105,23 +126,30 @@ fn parse<T: DeserializeOwned>(body: &[u8], shape: &'static str) -> Result<T, Rep
     serde_json::from_slice(body).map_err(|_| bad(shape, None))
 }
 
-/// Checks the credential, then builds and runs the request, so a missing or
-/// wrong session is 401 before any body is read further.
+/// Checks the credential, then runs `act`, so a missing or wrong session is
+/// 401 before any body is read further.
 async fn run(
     app: &App,
     presented: PresentedCredential,
-    build: impl FnOnce() -> Result<Request, Reply> + Send + 'static,
+    act: impl FnOnce(&Writes, &dyn SendTargets) -> anyhow::Result<Reply> + Send + 'static,
 ) -> Option<anyhow::Result<Reply>> {
-    writes(app, presented, move |writes, _| {
+    writes(app, presented, move |writes, targets| {
         match writes.apply(Request::Admit)? {
-            Reply::Items(_) => match build() {
-                Ok(request) => writes.apply(request),
-                Err(refusal) => Ok(refusal),
-            },
+            Reply::Items(_) => act(writes, targets),
             refusal => Ok(refusal),
         }
     })
     .await
+}
+
+/// Applies the request `build` makes from the body, or its refusal.
+fn apply(
+    build: impl FnOnce() -> Result<Request, Reply> + Send + 'static,
+) -> impl FnOnce(&Writes, &dyn SendTargets) -> anyhow::Result<Reply> + Send + 'static {
+    move |writes, _| match build() {
+        Ok(request) => writes.apply(request),
+        Err(refusal) => Ok(refusal),
+    }
 }
 
 fn item(item: &serde_json::Value) -> Option<QueuedSend> {
@@ -135,9 +163,14 @@ fn single(reply: Option<anyhow::Result<Reply>>) -> Response {
             moved,
             skipped,
             version,
+            undo_token,
         })) => match (skipped.first(), moved.first().and_then(item)) {
             (Some((_, code)), _) => present(Some(Ok(moves::refusal(code)))),
-            (None, Some(item)) => ok_json(&QueueMoveReceipt { item, version }),
+            (None, Some(item)) => ok_json(&QueueMoveReceipt {
+                item,
+                version,
+                undo_token,
+            }),
             (None, None) => internal(),
         },
         other => present(other),
@@ -160,7 +193,7 @@ pub(super) async fn move_item(
             expected_version: body.expected_version,
         })
     };
-    single(run(&app, presented, build).await)
+    single(run(&app, presented, apply(build)).await)
 }
 
 pub(super) async fn move_items(
@@ -192,11 +225,12 @@ pub(super) async fn move_items(
             expected_version: body.expected_version,
         })
     };
-    match run(&app, presented, build).await {
+    match run(&app, presented, apply(build)).await {
         Some(Ok(Reply::Moved {
             moved,
             skipped,
             version,
+            undo_token,
         })) => {
             let moved: Option<Vec<QueuedSend>> = moved.iter().map(item).collect();
             let skipped = skipped.into_iter().map(|(id, code)| SkippedSend {
@@ -212,6 +246,7 @@ pub(super) async fn move_items(
                     moved,
                     skipped: skipped.collect(),
                     version,
+                    undo_token,
                 }),
                 None => internal(),
             }
@@ -241,7 +276,74 @@ pub(super) async fn reorder(
             expected_version: body.expected_version,
         })
     };
-    single(run(&app, presented, build).await)
+    single(run(&app, presented, apply(build)).await)
+}
+
+pub(super) async fn requeue(
+    State(app): State<App>,
+    Extension(presented): Extension<PresentedCredential>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    const SHAPE: &str = "Send {\"expected_version\": the queue version}, with \"target_printer_id\" for another printer";
+    let act = move |writes: &Writes, targets: &dyn SendTargets| {
+        let body = match parse::<RequeueSendRequest>(&body, SHAPE) {
+            Ok(body) => body,
+            Err(refusal) => return Ok(refusal),
+        };
+        let id = id.trim().to_owned();
+        // The new item gets its own copy of the file, so removing either
+        // item never deletes the other's.
+        let staged = match writes.apply(Request::Get { id: id.clone() })? {
+            Reply::Item(item) => targets.restage(&item)?,
+            _ => None,
+        };
+        let reply = writes.apply(Request::Requeue {
+            id,
+            target_printer_id: body.target_printer_id.map(|id| id.trim().to_owned()),
+            staged: staged.clone(),
+            expected_version: body.expected_version,
+        });
+        let written = match &reply {
+            Ok(reply) => matches!(reply, Reply::Moved { .. }),
+            Err(error) => may_have_written(error),
+        };
+        if let Some(path) = staged.filter(|_| !written) {
+            targets.discard(&serde_json::json!({ "artifact_path": path }));
+        }
+        reply
+    };
+    single(run(&app, presented, act).await)
+}
+
+pub(super) async fn undo(
+    State(app): State<App>,
+    Extension(presented): Extension<PresentedCredential>,
+    body: Bytes,
+) -> Response {
+    const SHAPE: &str = "Send {\"undo_token\": the token a move, reorder or requeue returned}";
+    let act = move |writes: &Writes, targets: &dyn SendTargets| {
+        let body = match parse::<UndoQueueRequest>(&body, SHAPE) {
+            Ok(body) => body,
+            Err(refusal) => return Ok(refusal),
+        };
+        let reply = writes.apply(Request::Undo {
+            token: body.undo_token.trim().to_owned(),
+        })?;
+        if let Reply::Undone { removed, .. } = &reply {
+            removed.iter().for_each(|item| targets.discard(item));
+        }
+        Ok(reply)
+    };
+    match run(&app, presented, act).await {
+        Some(Ok(Reply::Undone { queue, version, .. })) => {
+            match queue.iter().map(item).collect::<Option<Vec<_>>>() {
+                Some(items) => ok_json(&SendQueue { items, version }),
+                None => internal(),
+            }
+        }
+        other => present(other),
+    }
 }
 
 /// Adds the move DTO schemas and fixtures to the generator input; `queued`
@@ -258,6 +360,8 @@ pub(super) fn client_document(
     dtos["ReorderSendRequest"] = to_value(schemars::schema_for!(ReorderSendRequest))?;
     dtos["QueueMoveReceipt"] = to_value(schemars::schema_for!(QueueMoveReceipt))?;
     dtos["BulkMoveReceipt"] = to_value(schemars::schema_for!(BulkMoveReceipt))?;
+    dtos["RequeueSendRequest"] = to_value(schemars::schema_for!(RequeueSendRequest))?;
+    dtos["UndoQueueRequest"] = to_value(schemars::schema_for!(UndoQueueRequest))?;
     let served = |dto: &str, name: &str, value: Value| json!({"dto": dto, "name": name, "value": value, "rust_accepts": true});
     fn request<T: DeserializeOwned>(dto: &str, name: &str, value: Value) -> Value {
         let rust_accepts = serde_json::from_value::<T>(value.clone()).is_ok();
@@ -275,6 +379,7 @@ pub(super) fn client_document(
             to_value(QueueMoveReceipt {
                 item: queued.clone(),
                 version: max,
+                undo_token: Some("Ünïcødé 🧵".into()),
             })?,
         ),
         served(
@@ -288,6 +393,7 @@ pub(super) fn client_document(
                     skipped("Ünïcødé 🧵", SkipReason::ProfileMismatch),
                 ],
                 version: 1,
+                undo_token: None,
             })?,
         ),
         request::<MoveSendRequest>(
@@ -335,6 +441,27 @@ pub(super) fn client_document(
             "version-missing",
             json!({"to_top": true}),
         ),
+        request::<RequeueSendRequest>(
+            "RequeueSendRequest",
+            "own-printer",
+            json!({"expected_version": max}),
+        ),
+        request::<RequeueSendRequest>(
+            "RequeueSendRequest",
+            "target",
+            json!({"target_printer_id": "p-b", "expected_version": 0}),
+        ),
+        request::<RequeueSendRequest>(
+            "RequeueSendRequest",
+            "unknown-key",
+            json!({"expected_version": 0, "force": true}),
+        ),
+        request::<UndoQueueRequest>(
+            "UndoQueueRequest",
+            "undo",
+            json!({"undo_token": "Ünïcødé 🧵"}),
+        ),
+        request::<UndoQueueRequest>("UndoQueueRequest", "token-missing", json!({})),
     ];
     if let Some(fixtures) = document["fixtures"].as_array_mut() {
         fixtures.extend(cases);

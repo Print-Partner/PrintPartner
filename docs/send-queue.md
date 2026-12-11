@@ -345,7 +345,7 @@ Send now. Any other refusal is listed as `{item_id, error}`.
 
 Move, Bulk move and Reorder change only a `queued` item's printer or its
 place in its printer's queue. Each runs in one writer transaction, writes only
-`printer_send_queue` rows and the queue version, and never enqueues a job,
+`printer_send_queue` rows, the queue version and its undo record, and never enqueues a job,
 prepares a send or contacts a printer.
 
 **Queue version.** The tenant's `printer.queue_version` setting is a
@@ -367,15 +367,34 @@ another printer is a new export, not a move.
 
 | Route | Answer |
 | --- | --- |
-| `POST /printer-send-queue/items/{id}/move` | Body `{target_printer_id, expected_version}`. 200 `QueueMoveReceipt`, `{item, version}`; the item goes after every other item. Refused with 409 `version_changed`, 404 `printer_unknown` (target not configured), 404 `not_found`, 409 `not_queued` (sending, sent, failed or removed) or 409 `profile_mismatch`. Moving an item to its own printer changes nothing. |
-| `POST /printer-send-queue/move` (Bulk move) | Body `{item_ids, target_printer_id, expected_version}` with 1 to 200 ids; repeats count once. 200 `BulkMoveReceipt`, `{moved, skipped: [{id, reason}], version}`. Items that can move do, in the order given; the rest are skipped with `not_found`, `not_queued` or `profile_mismatch`. `version_changed` and `printer_unknown` refuse the whole call. |
+| `POST /printer-send-queue/items/{id}/move` | Body `{target_printer_id, expected_version}`. 200 `QueueMoveReceipt`, `{item, version, undo_token}`; the item goes after every other item. Refused with 409 `version_changed`, 404 `printer_unknown` (target not configured), 404 `not_found`, 409 `not_queued` (sending, sent, failed or removed) or 409 `profile_mismatch`. Moving an item to its own printer changes nothing. |
+| `POST /printer-send-queue/move` (Bulk move) | Body `{item_ids, target_printer_id, expected_version}` with 1 to 200 ids; repeats count once. 200 `BulkMoveReceipt`, `{moved, skipped: [{id, reason}], version, undo_token}`. Items that can move do, in the order given; the rest are skipped with `not_found`, `not_queued` or `profile_mismatch`. `version_changed` and `printer_unknown` refuse the whole call. |
 | `POST /printer-send-queue/items/{id}/position` (Reorder) | Body `expected_version` plus exactly one of `position` (0-based index among the printer's queued items, this one included), `before_id` (another queued item of the same printer) or `to_top: true`. 200 `QueueMoveReceipt`. The printer's queued items trade the positions they already hold, so no other printer's item moves and the printer never changes. No place, two places, `to_top: false` or a place outside the queue is 400 `invalid_position`; a missing item is 404 `not_found`. The order is stored and survives a restart. |
 
 Every route checks the session or API key before it reads the body, so a
 missing or wrong credential is 401 even for a malformed body. Bodies refuse
 unknown keys with 400. The version rises only when a row changes; a call that
-moves nothing answers the version it was given. Requeue, Undo and the
-`undo_token` these routes will return are GRE-2234.
+moves nothing answers the version it was given. A corrupt stored version is a
+storage error, never read as 0.
+
+## Requeue and Undo (GRE-2234)
+
+Requeue queues an ended item again; Undo takes back the last Move, Bulk move,
+Reorder or Requeue. Neither enqueues a job, prepares a send or contacts a
+printer.
+
+| Route | Answer |
+| --- | --- |
+| `POST /printer-send-queue/items/{id}/requeue` | Body `{target_printer_id?, expected_version}`; the item's own printer when `target_printer_id` is absent. The item must be `done`, `error` or `cancelled`. 200 `QueueMoveReceipt` with the new item: a new id, `queued`, after every other item, with the original's file name, plan, match, units, schedule estimates and options. The original stays as it was. The new item gets its own copy of the staged file, so removing either item never deletes the other's file. Refused with 409 `version_changed`, 404 `not_found`, 409 `not_requeueable` (queued or sending), 404 `printer_unknown` (target not configured), 409 `profile_mismatch` (another profile, or the item's own printer is no longer configured) or 409 `staged_file_missing`: a sent or removed item's file is deleted, so it must be exported again. |
+| `POST /printer-send-queue/undo` | Body `{undo_token}`. 200 `SendQueue`, the whole queue after the undo with its new `version`. The changed items get back their printer, position, host name and `updated_at`; an item Requeue added is deleted with its staged copy. Refused with 404 `not_found` (unknown token), 409 `already_undone`, or 409 `version_changed` when anything changed the queue after the action, an undo included. |
+
+Move, Bulk move, Reorder and Requeue answer `undo_token`, null when no row
+changed. Storage records what the action changed under that token in the same
+transaction, in the tenant's `printer.queue_undo` setting with the version the
+action produced, so a token survives a restart. Only the newest action can be
+undone: any later change raises the version. The setting keeps the last 20
+tokens, so an older one is still `already_undone` or `version_changed` rather
+than `not_found`.
 
 ## Checkoff units a send links (GRE-1896)
 

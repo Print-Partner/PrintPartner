@@ -85,6 +85,7 @@ fn gre_1029_a_move_needs_the_same_profile_and_the_current_version() {
         moved,
         skipped,
         version,
+        ..
     } = &refused[0].0
     else {
         panic!("{:?}", refused[0].0)
@@ -103,6 +104,7 @@ fn gre_1029_a_move_needs_the_same_profile_and_the_current_version() {
         moved,
         skipped,
         version,
+        ..
     } = queue.move_to(&["q1"], "p-b", 0)
     else {
         panic!()
@@ -139,6 +141,7 @@ fn gre_1029_bulk_move_moves_what_it_can_and_says_why_for_the_rest() {
         moved,
         skipped,
         version,
+        ..
     } = queue.move_to(&["q3", "gone", "q2", "nope", "q1"], "p-b", 0)
     else {
         panic!()
@@ -301,4 +304,155 @@ fn gre_1029_the_version_stops_at_the_largest_exact_json_integer() {
     assert!(crate::send_queue::bump(&database, &queue.tenant).is_err());
     set(max + 1);
     assert!(crate::send_queue::version(&database, &queue.tenant).is_err());
+}
+
+fn moved(reply: Reply) -> (Vec<Value>, u64, Option<String>) {
+    match reply {
+        Reply::Moved {
+            moved,
+            version,
+            undo_token,
+            ..
+        } => (moved, version, undo_token),
+        other => panic!("{other:?}"),
+    }
+}
+
+impl Harness {
+    fn requeue(&self, id: &str, target: Option<&str>, staged: Option<&str>, at: u64) -> Reply {
+        self.apply(Request::Requeue {
+            id: id.into(),
+            target_printer_id: target.map(Into::into),
+            staged: staged.map(Into::into),
+            expected_version: at,
+        })
+    }
+
+    fn undo(&self, token: &str) -> Reply {
+        self.apply(Request::Undo {
+            token: token.into(),
+        })
+    }
+}
+
+#[test]
+fn gre_2234_requeue_copies_an_ended_item_and_undo_deletes_the_copy() {
+    let queue = Harness::open();
+    queue.fleet();
+    queue.seed(&[
+        ("d1", "p-a", "done", None),
+        ("q1", "p-a", "queued", None),
+        ("d2", "p-gone", "cancelled", None),
+    ]);
+    let before = queue.rows();
+    let refusals = [
+        (queue.requeue("q1", None, Some("/s"), 0), "not_requeueable"),
+        (queue.requeue("nope", None, Some("/s"), 0), "not_found"),
+        (queue.requeue("d1", None, Some("/s"), 4), "version_changed"),
+        (
+            queue.requeue("d1", Some("p-c"), Some("/s"), 0),
+            "profile_mismatch",
+        ),
+        (
+            queue.requeue("d1", Some("p-x"), Some("/s"), 0),
+            "printer_unknown",
+        ),
+        (queue.requeue("d2", None, Some("/s"), 0), "profile_mismatch"),
+        (queue.requeue("d1", None, None, 0), "staged_file_missing"),
+    ];
+    for (reply, expected) in refusals {
+        assert_eq!(code(&reply), Some(expected), "{reply:?}");
+    }
+    assert_eq!((queue.rows(), queue.version()), (before.clone(), 0));
+
+    let (added, version, token) = moved(queue.requeue("d1", Some("p-b"), Some("/new/d1.gcode"), 0));
+    let new = added[0]["id"].as_str().unwrap();
+    assert_ne!(new, "d1");
+    assert_eq!(
+        (
+            &added[0]["state"],
+            &added[0]["printer_id"],
+            &added[0]["filename"],
+            version
+        ),
+        (&json!("queued"), &json!("p-b"), &json!("d1.gcode"), 1)
+    );
+    let copied: (String, String, i64) = queue
+        .database()
+        .query_row(
+            "SELECT artifact_path,checkoff_units,position FROM printer_send_queue WHERE id=?1",
+            [new],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    let units = r#"[{"part_id":4,"unit_index":1}]"#.to_owned();
+    assert_eq!(copied, ("/new/d1.gcode".into(), units, 3));
+    let token = token.unwrap();
+    // The token survives a restart.
+    let queue = queue.reopen();
+    let Reply::Undone {
+        removed, version, ..
+    } = queue.undo(&token)
+    else {
+        panic!()
+    };
+    assert_eq!((removed[0]["id"].as_str(), version), (Some(new), 2));
+    assert_eq!(queue.rows(), before);
+    assert_eq!(code(&queue.undo(&token)), Some("already_undone"));
+    let unknown = queue.undo("nope");
+    assert!(matches!(
+        unknown,
+        Reply::Refused {
+            status: 404,
+            code: Some("not_found"),
+            ..
+        }
+    ));
+    assert_eq!(queue.version(), 2);
+}
+
+#[test]
+fn gre_2234_undo_restores_moves_and_reorders_only_while_nothing_changed_since() {
+    let queue = Harness::open();
+    queue.fleet();
+    queue.seed(&[
+        ("q1", "p-a", "queued", None),
+        ("q2", "p-a", "queued", None),
+        ("q3", "p-b", "queued", None),
+    ]);
+    let before = queue.rows();
+    let (_, _, first) = moved(queue.move_to(&["q1", "q2", "q3"], "p-b", 0));
+    let moved_rows = queue.rows();
+    let (_, _, second) = moved(queue.apply(Request::Reorder {
+        id: "q2".into(),
+        place: Place::Top,
+        expected_version: 1,
+    }));
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_eq!(code(&queue.undo(&first)), Some("version_changed"));
+    let Reply::Undone { version, .. } = queue.undo(&second) else {
+        panic!()
+    };
+    assert_eq!((version, queue.rows()), (3, moved_rows));
+    // The reorder's undo was itself a change, so the move stays.
+    assert_eq!(code(&queue.undo(&first)), Some("version_changed"));
+    let (_, _, third) = moved(queue.move_to(&["q1", "q2"], "p-a", 3));
+    assert!(matches!(
+        queue.undo(&third.unwrap()),
+        Reply::Undone { version: 5, .. }
+    ));
+    assert_ne!(
+        queue.rows(),
+        before,
+        "q3 stays where the first move left it"
+    );
+    // A version that is not a whole number is a storage error, not 0.
+    queue
+        .database()
+        .execute(
+            "UPDATE app_settings SET value='x' WHERE key='printer.queue_version'",
+            [],
+        )
+        .unwrap();
+    assert!(crate::send_queue::version(&queue.database(), &queue.tenant).is_err());
 }

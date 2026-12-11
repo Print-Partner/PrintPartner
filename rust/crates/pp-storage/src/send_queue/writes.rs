@@ -19,6 +19,8 @@
 //!   (GRE-1227).
 //! - [`Request::Move`] and [`Request::Reorder`] (GRE-1029) change an item's
 //!   printer or its place in that printer's queue; see [`moves`].
+//! - [`Request::Requeue`] and [`Request::Undo`] (GRE-2234) queue an ended
+//!   item again and take back the last change; see [`undo`].
 //! - [`Request::Get`] and [`Request::Ready`] read what a route checks before
 //!   it dispatches.
 //!
@@ -28,6 +30,7 @@
 
 mod enqueue;
 pub mod moves;
+pub mod undo;
 
 pub(crate) use enqueue::checkoff_units;
 pub use enqueue::{BAD_UNITS, NewItem, UNITS_CHANGED};
@@ -126,6 +129,18 @@ pub enum Request {
         place: moves::Place,
         expected_version: u64,
     },
+    /// A new `queued` copy of the ended item `id`, for `target_printer_id`
+    /// or its own printer, using `staged`, the route's copy of its file.
+    Requeue {
+        id: String,
+        target_printer_id: Option<String>,
+        staged: Option<String>,
+        expected_version: u64,
+    },
+    /// Takes back the change behind `token`.
+    Undo {
+        token: String,
+    },
     /// The user's answer for an item whose last send has an unknown outcome.
     /// `job_id` is the item's `upload_job_id` the user answered about, so
     /// a late answer never closes a newer send.
@@ -146,11 +161,19 @@ pub enum Reply {
         item: Value,
         job_id: String,
     },
-    /// Move or Reorder: the items that moved, those skipped with a code, and
-    /// the queue version after the call.
+    /// Move, Reorder or Requeue: the items that moved or were added, those
+    /// skipped with a code, the queue version after the call, and the token
+    /// that undoes it when a row changed.
     Moved {
         moved: Vec<Value>,
         skipped: Vec<(String, &'static str)>,
+        version: u64,
+        undo_token: Option<String>,
+    },
+    /// Undo: the whole queue after it, the items it deleted, and the version.
+    Undone {
+        queue: Vec<Value>,
+        removed: Vec<Value>,
         version: u64,
     },
     /// `code` is the problem code a route adds, when there is one.
@@ -310,6 +333,20 @@ fn transact(
                 place,
                 expected_version,
             } => moves::reorder(&tx, &tenant, &id, &place, expected_version)?,
+            Request::Requeue {
+                id,
+                target_printer_id,
+                staged,
+                expected_version,
+            } => undo::requeue(
+                &tx,
+                &tenant,
+                &id,
+                target_printer_id.as_deref(),
+                staged.as_deref(),
+                expected_version,
+            )?,
+            Request::Undo { token } => undo::undo(&tx, &tenant, &token)?,
             Request::Reconcile {
                 id,
                 job_id,
@@ -318,8 +355,8 @@ fn transact(
         }
     };
     if !matches!(reply, Reply::Refused { .. }) {
-        // Move and Reorder raise the version themselves, only on a change.
-        if changes_queue && !matches!(reply, Reply::Moved { .. }) {
+        // Move, Reorder, Requeue and Undo raise the version themselves.
+        if changes_queue && !matches!(reply, Reply::Moved { .. } | Reply::Undone { .. }) {
             super::trim(&tx, &tenant)?;
             super::bump(&tx, &tenant)?;
         }

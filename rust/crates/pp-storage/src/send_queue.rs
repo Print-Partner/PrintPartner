@@ -79,9 +79,13 @@ pub(crate) fn version(connection: &Connection, tenant: &str) -> Result<u64> {
             |row| row.get(0),
         )
         .optional()?;
-    let version = stored
-        .and_then(|value| value.trim().parse().ok())
-        .unwrap_or(0);
+    let version = match stored {
+        Some(value) => value
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("Stored queue version is not a whole number"))?,
+        None => 0,
+    };
     anyhow::ensure!(version <= MAX_VERSION, "Stored queue version is too large");
     Ok(version)
 }

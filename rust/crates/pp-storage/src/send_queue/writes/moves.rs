@@ -1,18 +1,18 @@
 //! Move, Bulk move and Reorder (GRE-1029). Each runs in the queue's one
-//! writer transaction, writes only `printer_send_queue` rows and the queue
-//! version, and never dispatches: nothing here enqueues a job or talks to a
-//! printer.
+//! writer transaction, writes only `printer_send_queue` rows, the queue
+//! version and its undo record, and never dispatches: nothing here enqueues
+//! a job or talks to a printer.
 //!
 //! A queue item is a file sliced for its printer, so it moves only to a
 //! printer with the same profile: the same model (trimmed, any case), bed
 //! width, depth and height, and slicer preset. An item whose printer is no
 //! longer configured has no known profile and does not move.
 
-use super::{Reply, item};
+use super::{Reply, item, undo};
 use crate::{
     printer_setup::printers::{self, Printer},
     read_model::farm::iso_time,
-    send_queue::{bump, version},
+    send_queue::version,
 };
 use anyhow::{Result, anyhow};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -36,7 +36,7 @@ pub const PRINTER_UNKNOWN: &str = "printer_unknown";
 pub const NOT_FOUND_CODE: &str = "not_found";
 pub const INVALID_POSITION: &str = "invalid_position";
 
-const STALE: Reply = Reply::Refused {
+pub(super) const STALE: Reply = Reply::Refused {
     status: 409,
     detail: "The send queue changed since you read it. Reread it and try again.",
     code: Some(VERSION_CHANGED),
@@ -55,7 +55,7 @@ fn profile(printer: &Printer) -> Profile {
     )
 }
 
-fn fleet(tx: &Transaction<'_>, tenant: &str) -> Result<HashMap<String, Profile>> {
+pub(super) fn fleet(tx: &Transaction<'_>, tenant: &str) -> Result<HashMap<String, Profile>> {
     let stored = match crate::snapshot(tx, tenant, crate::FLEET_SETTING)? {
         crate::SettingSnapshot::Missing => return Ok(HashMap::new()),
         crate::SettingSnapshot::Stored { value } => value,
@@ -65,7 +65,11 @@ fn fleet(tx: &Transaction<'_>, tenant: &str) -> Result<HashMap<String, Profile>>
 }
 
 /// The item's state and printer.
-fn stored(tx: &Transaction<'_>, tenant: &str, id: &str) -> Result<Option<(String, String)>> {
+pub(super) fn stored(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<(String, String)>> {
     Ok(tx
         .query_row(
             "SELECT state,printer_id FROM printer_send_queue WHERE tenant_id=?1 AND id=?2",
@@ -75,7 +79,7 @@ fn stored(tx: &Transaction<'_>, tenant: &str, id: &str) -> Result<Option<(String
         .optional()?)
 }
 
-fn next_position(tx: &Transaction<'_>, tenant: &str) -> Result<i64> {
+pub(super) fn next_position(tx: &Transaction<'_>, tenant: &str) -> Result<i64> {
     Ok(tx.query_row(
         "SELECT coalesce(max(position),-1)+1 FROM printer_send_queue WHERE tenant_id=?1",
         [tenant],
@@ -105,7 +109,7 @@ pub(super) fn move_items(
             code: Some(PRINTER_UNKNOWN),
         });
     };
-    let (mut moved, mut skipped, mut changed) = (Vec::new(), Vec::new(), false);
+    let (mut moved, mut skipped, mut changed) = (Vec::new(), Vec::new(), Vec::new());
     for id in ids {
         let code = match stored(tx, tenant, id)? {
             None => Some(NOT_FOUND_CODE),
@@ -113,11 +117,11 @@ pub(super) fn move_items(
             Some((_, printer)) if printer == target => None,
             Some((_, printer)) if fleet.get(&printer) != Some(wanted) => Some(PROFILE_MISMATCH),
             Some(_) => {
+                changed.push(undo::prior(tx, tenant, id)?);
                 tx.execute(
                     "UPDATE printer_send_queue SET printer_id=?1,position=?2,host_name=NULL,updated_at=?3 WHERE tenant_id=?4 AND id=?5",
                     params![target, next_position(tx, tenant)?, iso_time(SystemTime::now()), tenant, id],
                 )?;
-                changed = true;
                 None
             }
         };
@@ -130,11 +134,16 @@ pub(super) fn move_items(
     }
     // An item already on `target` stays put, so the version moves only
     // when a row changed.
-    let version = if changed { bump(tx, tenant)? } else { expected };
+    let (version, undo_token) = if changed.is_empty() {
+        (expected, None)
+    } else {
+        undo::changed(tx, tenant, changed, Vec::new())?
+    };
     Ok(Reply::Moved {
         moved,
         skipped,
         version,
+        undo_token,
     })
 }
 
@@ -181,9 +190,13 @@ pub(super) fn reorder(
     };
     ids.insert(index, id);
     let unchanged = ids.iter().zip(&order).all(|(new, (old, _))| new == old);
-    let version = if unchanged {
-        expected
+    let (version, undo_token) = if unchanged {
+        (expected, None)
     } else {
+        let before = order
+            .iter()
+            .map(|(other, _)| undo::prior(tx, tenant, other))
+            .collect::<Result<_>>()?;
         // Park the reordered rows past every position, then give each the
         // slot it takes, so the tenant's positions stay unique throughout.
         let park = next_position(tx, tenant)?;
@@ -200,13 +213,14 @@ pub(super) fn reorder(
                 params![slot, now, tenant, id, other],
             )?;
         }
-        bump(tx, tenant)?
+        undo::changed(tx, tenant, before, Vec::new())?
     };
     let moved = item(tx, tenant, id)?.ok_or_else(|| anyhow!("Reordered item vanished"))?;
     Ok(Reply::Moved {
         moved: vec![moved],
         skipped: Vec::new(),
         version,
+        undo_token,
     })
 }
 
@@ -217,6 +231,15 @@ pub fn refusal(code: &'static str) -> Reply {
             409,
             "Only a queued item can move: this one was sent, is sending or ended",
         ),
+        undo::NOT_REQUEUEABLE => (
+            409,
+            "Only a sent, failed or removed item can be queued again",
+        ),
+        undo::STAGED_FILE_MISSING => (
+            409,
+            "This item's sliced file is no longer on disk. Export it again.",
+        ),
+        undo::ALREADY_UNDONE => (409, "This change was already undone"),
         PROFILE_MISMATCH => (
             409,
             "This file was sliced for a printer with another profile. Slice it again for the target printer.",

@@ -497,6 +497,18 @@ impl SendTargets for QueueTargets {
             item["artifact_path"].as_str().unwrap_or_default(),
         );
     }
+
+    fn restage(&self, item: &Value) -> std::io::Result<Option<String>> {
+        let path = Path::new(item["artifact_path"].as_str().unwrap_or_default());
+        let Ok(file) = staged(&self.exports, path) else {
+            return Ok(None);
+        };
+        let name = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("print.gcode");
+        stage(&self.exports, name, &std::fs::read(&file)?).map(Some)
+    }
 }
 
 /// How `printer`'s linked host resolves for queue admission and dispatch.

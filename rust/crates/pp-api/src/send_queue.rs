@@ -117,6 +117,10 @@ pub trait SendTargets: Send + Sync + 'static {
     fn dispatched(&self);
     /// Deletes a removed item's staged file directory.
     fn discard(&self, item: &Value);
+    /// Copies an item's staged file into a new directory for Requeue and
+    /// returns its path, or `None` when the file is gone. Called on a
+    /// blocking thread.
+    fn restage(&self, item: &Value) -> std::io::Result<Option<String>>;
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -197,6 +201,11 @@ pub fn send_queue_router(
             "/printer-send-queue/items/{id}/position",
             post(moves::reorder),
         )
+        .route(
+            "/printer-send-queue/items/{id}/requeue",
+            post(moves::requeue),
+        )
+        .route("/printer-send-queue/undo", post(moves::undo))
         .route("/printer-send-queue/{id}/dispatch", post(dispatch))
         .route("/printer-send-queue/{id}/reconcile", post(reconcile))
         .route("/printer-send-queue/{id}", delete(remove));
@@ -326,7 +335,10 @@ fn present(reply: Option<anyhow::Result<Reply>>) -> Response {
             detail,
             code,
         })) => refused(status, detail, code),
-        Some(Ok(Reply::Items(_) | Reply::UploadOnly(_) | Reply::Moved { .. })) | None => internal(),
+        Some(Ok(
+            Reply::Items(_) | Reply::UploadOnly(_) | Reply::Moved { .. } | Reply::Undone { .. },
+        ))
+        | None => internal(),
         Some(Err(error)) => match error.downcast_ref::<Refusal>() {
             Some(Refusal(status, detail)) => failure(*status, detail),
             None => read_error(&error),
@@ -635,7 +647,8 @@ async fn drain(
                 | Reply::Item(_)
                 | Reply::Items(_)
                 | Reply::UploadOnly(_)
-                | Reply::Moved { .. } => {}
+                | Reply::Moved { .. }
+                | Reply::Undone { .. } => {}
             }
         }
         Ok(Ok(results))
@@ -664,7 +677,7 @@ fn unsettled(error: &anyhow::Error) -> &'static str {
 /// and checked by `pp-core`'s mounted-route contract test. Add to queue takes
 /// a `multipart/form-data` body, so it lists no request DTO; Send now sends no
 /// body, since the replacement UI never sends `force`.
-pub const CLIENT_ROUTES: [ClientRoute; 8] = [
+pub const CLIENT_ROUTES: [ClientRoute; 10] = [
     route(
         "addQueuedSend",
         "POST",
@@ -736,6 +749,23 @@ pub const CLIENT_ROUTES: [ClientRoute; 8] = [
             "QueueMoveReceipt",
         )
     },
+    ClientRoute {
+        text_params: &["id"],
+        ..route(
+            "requeueQueuedSend",
+            "POST",
+            "/api/v2/printer-send-queue/items/{id}/requeue",
+            Some("RequeueSendRequest"),
+            "QueueMoveReceipt",
+        )
+    },
+    route(
+        "undoQueueAction",
+        "POST",
+        "/api/v2/printer-send-queue/undo",
+        Some("UndoQueueRequest"),
+        "SendQueue",
+    ),
 ];
 
 /// Adds [`CLIENT_ROUTES`], their DTO schemas and Rust-serialized fixtures to

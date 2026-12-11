@@ -95,6 +95,14 @@ impl SendTargets for Targets {
         *self.dispatches.lock().unwrap() += 1;
     }
 
+    fn restage(&self, item: &Value) -> std::io::Result<Option<String>> {
+        if self.missing.contains(&item["id"].as_str().unwrap()) {
+            return Ok(None);
+        }
+        self.stage(item["filename"].as_str().unwrap(), b"copy")
+            .map(Some)
+    }
+
     fn discard(&self, item: &Value) {
         let id = item.get("id").unwrap_or(&item["artifact_path"]);
         self.discarded
@@ -1049,16 +1057,22 @@ async fn gre_1896_add_refuses_checkoff_units_cut_blank_or_broken() {
     assert_eq!(queue.counts(), before);
 }
 
-/// q1 and q2 queued on p-a, q3 done, q4 queued on an unconfigured printer;
-/// p-a and p-b share a profile and p-c has a deeper bed.
+/// q1 and q2 queued on p-a, q3 done, q4 queued on an unconfigured printer,
+/// q5 failed with its staged file gone; p-a and p-b share a profile and p-c
+/// has a deeper bed.
 fn moving_queue() -> Queue {
     let items = [
         ("q1", "p-a", "queued", None),
         ("q2", "p-a", "queued", None),
         ("q3", "p-a", "done", None),
         ("q4", "p-gone", "queued", None),
+        ("q5", "p-a", "error", None),
     ];
-    let queue = Queue::open(Targets::default(), &items);
+    let targets = Targets {
+        missing: vec!["q5"],
+        ..Targets::default()
+    };
+    let queue = Queue::open(targets, &items);
     let printer = |id: &str, depth: u32| {
         json!({"id": id, "name": id, "model": "MK4", "bed_width_mm": 250, "bed_depth_mm": depth,
                "bed_height_mm": 220, "margin_mm": 5, "max_filament_slots": 1, "loaded_filaments": []})
@@ -1230,5 +1244,101 @@ async fn gre_1029_moves_refuse_bad_places_and_keep_the_version_when_nothing_chan
             &json!([{"id": "q4", "reason": "profile_mismatch"}]),
             &json!(3)
         )
+    );
+}
+
+#[tokio::test]
+async fn gre_2234_requeue_and_undo_over_http_never_send() {
+    let queue = moving_queue();
+    let path = |tail: &str| format!("/api/v2/printer-send-queue/{tail}");
+    for tail in ["items/q3/requeue", "undo"] {
+        let (status, _) =
+            loopback::send(&queue.router, "POST", &path(tail), Some("{\"x\":1}"), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{tail}");
+        let (status, _) = queue.send("POST", &path(tail), "{\"x\":1}").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{tail}");
+    }
+    let cases = [
+        (
+            "items/q1/requeue",
+            r#"{"expected_version":0}"#,
+            "409 not_requeueable",
+        ),
+        (
+            "items/nope/requeue",
+            r#"{"expected_version":0}"#,
+            "404 not_found",
+        ),
+        (
+            "items/q3/requeue",
+            r#"{"expected_version":7}"#,
+            "409 version_changed",
+        ),
+        (
+            "items/q3/requeue",
+            r#"{"target_printer_id":"p-c","expected_version":0}"#,
+            "409 profile_mismatch",
+        ),
+        (
+            "items/q5/requeue",
+            r#"{"expected_version":0}"#,
+            "409 staged_file_missing",
+        ),
+        ("undo", r#"{"undo_token":"nope"}"#, "404 not_found"),
+    ];
+    for (tail, body, expected) in cases {
+        let (status, reply) = queue.send("POST", &path(tail), body).await;
+        let got = format!(
+            "{} {}",
+            status.as_u16(),
+            reply["code"].as_str().unwrap_or("")
+        );
+        assert_eq!(got, expected, "{tail} {body} {reply}");
+    }
+    // The three refusals after a copy was staged discarded that copy.
+    let staged = queue.targets.staged.lock().unwrap().len();
+    assert_eq!(
+        (staged, queue.targets.discarded.lock().unwrap().len()),
+        (3, 3)
+    );
+    let body = r#"{"target_printer_id":"p-b","expected_version":0}"#;
+    let (status, added) = queue.send("POST", &path("items/q3/requeue"), body).await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    let new = added["item"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (
+            &added["item"]["state"],
+            &added["item"]["printer_id"],
+            &added["version"]
+        ),
+        (&json!("queued"), &json!("p-b"), &json!(1))
+    );
+    let undo = json!({"undo_token": added["undo_token"]}).to_string();
+    let (status, undone) = queue.send("POST", &path("undo"), &undo).await;
+    assert_eq!(status, StatusCode::OK, "{undone}");
+    let ids: Vec<_> = undone["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].clone())
+        .collect();
+    assert_eq!((ids.len(), &undone["version"]), (5, &json!(2)));
+    assert!(queue.targets.discarded.lock().unwrap().contains(&new));
+    let (status, again) = queue.send("POST", &path("undo"), &undo).await;
+    assert_eq!(
+        (status, &again["code"]),
+        (StatusCode::CONFLICT, &json!("already_undone"))
+    );
+    let (_, moved) = queue
+        .send(
+            "POST",
+            &path("items/q1/move"),
+            r#"{"target_printer_id":"p-b","expected_version":2}"#,
+        )
+        .await;
+    assert!(moved["undo_token"].is_string(), "{moved}");
+    assert_eq!(
+        (*queue.targets.dispatches.lock().unwrap(), queue.counts().1),
+        (0, 0)
     );
 }

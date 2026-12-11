@@ -12,7 +12,7 @@ use pp_api::{
 };
 use pp_storage::{
     Limits, WriterOwner,
-    auth::{AuthPolicy, FirstUserTenant, RegistrationPolicy, SessionTenantPolicy},
+    auth::{AuthPolicy, FirstUserTenant, RegistrationPolicy, Secret, SessionTenantPolicy},
     jobs::{
         CANCEL_NOT_SENT, Credential, JobKind, Outcome, Payload, UserOperation, WorkerAdmission,
     },
@@ -35,6 +35,7 @@ const POLICY: AuthPolicy = AuthPolicy {
     first_user: FirstUserTenant::NewUser,
     session_tenant: SessionTenantPolicy::SingleAccountDefault,
 };
+const SECRET: &str = "required-unit-fixture-secret";
 const COOKIE: &str = "pp_session=required-unit-fixture-secret";
 const PATH: &str = "/api/v2/printers/p-moon/cancel";
 /// A send link still watching `benchy.gcode` on `p-moon`.
@@ -131,12 +132,22 @@ impl Farm {
         cookie: Option<&str>,
         auth: Option<&str>,
     ) -> (StatusCode, Value) {
+        self.post_to(PATH, body, cookie, auth).await
+    }
+
+    async fn post_to(
+        &self,
+        path: &str,
+        body: &Value,
+        cookie: Option<&str>,
+        auth: Option<&str>,
+    ) -> (StatusCode, Value) {
         let (json, body) = (Some("application/json"), body.to_string().into_bytes());
         let headers: Vec<_> = auth
             .map(|auth| ("authorization", auth))
             .into_iter()
             .collect();
-        loopback::send_with_headers(&self.router, "POST", PATH, json, body, cookie, &headers).await
+        loopback::send_with_headers(&self.router, "POST", path, json, body, cookie, &headers).await
     }
 
     /// The status and the outcome, or problem code, of one click on benchy.
@@ -148,6 +159,45 @@ impl Farm {
             "code"
         };
         (status.as_u16(), body[key].clone())
+    }
+
+    /// `POST /api/v2/printers/{printer}/cancel/reconcile` as the fixture session.
+    async fn reconcile(&self, printer: &str, job_id: &Value, cancelled: bool) -> (u16, Value) {
+        let path = format!("/api/v2/printers/{printer}/cancel/reconcile");
+        let body = json!({"job_id": job_id, "cancelled": cancelled});
+        let (status, body) = self.post_to(&path, &body, Some(COOKIE), None).await;
+        let key = if status.is_success() {
+            "outcome"
+        } else {
+            "code"
+        };
+        (status.as_u16(), body[key].clone())
+    }
+
+    /// The farm log's printer-cancel entries, read through Checkoff storage.
+    fn farm_log(&self) -> Vec<Value> {
+        let request = pp_storage::checkoff_progress::Request::FarmLog {
+            cursor: None,
+            limit: None,
+        };
+        let page = self.checkoff(request);
+        let entries = page["body"]["entries"].as_array().unwrap().iter();
+        entries
+            .filter(|entry| entry["kind"] == "printer_cancel")
+            .cloned()
+            .collect()
+    }
+
+    fn checkoff(&self, request: pp_storage::checkoff_progress::Request) -> Value {
+        let session = pp_storage::read_model::Credential::Session(Secret::new(SECRET.into()));
+        let checkoff = self.owner.checkoff_progress().unwrap();
+        let response = checkoff.apply(
+            session,
+            request,
+            &AtomicBool::new(false),
+            Duration::from_secs(5),
+        );
+        serde_json::to_value(response.unwrap()).unwrap()
     }
 
     fn sent(&self) -> usize {
@@ -171,7 +221,7 @@ impl Farm {
     /// Enqueues and claims a cancel for `printer` outside the route, as one
     /// still running or stopped mid-flight leaves it.
     fn claim_direct(&self, printer: &str) {
-        let secret = pp_storage::auth::Secret::new("required-unit-fixture-secret".into());
+        let secret = Secret::new(SECRET.into());
         let payload = Payload::PrinterCancel {
             printer_id: printer.into(),
             expected_filename: "benchy.gcode".into(),
@@ -274,6 +324,15 @@ async fn refusals_deny_the_effect_and_answer_their_code() {
         assert_eq!(state, "failed", "{refusal:?}");
         assert_eq!(effects[0]["confirmed"], false);
         assert_eq!(farm.sent(), 1);
+        // A resent click answers from the job: only a refusal the printer
+        // itself gave is `cancel_rejected`; the rest sent nothing.
+        let replayed = if code == "cancel_rejected" {
+            (502, json!(code))
+        } else {
+            (409, json!("cancel_not_sent"))
+        };
+        assert_eq!(farm.answer("click").await, replayed);
+        assert!(farm.farm_log().is_empty(), "a refusal is not a farm action");
     }
 }
 
@@ -439,4 +498,100 @@ async fn full_worker_admission_is_retryable_not_an_unknown_outcome() {
     farm.claim_direct("p-b");
     assert_eq!(farm.answer("click").await, (503, json!("cancel_busy")));
     assert_eq!(farm.sent(), 0);
+}
+
+/// GRE-2224: an unknown cancel keeps the driver's account, is a non-undoable
+/// farm-log entry, and is settled by the reconcile route, which frees the
+/// printer. Nothing is sent to settle it.
+#[tokio::test]
+async fn an_unknown_cancel_is_logged_and_reconciled_without_a_send() {
+    let unknown = HostCancel::Unknown {
+        filename: "benchy.gcode".into(),
+        printed_seconds: Some(30),
+        detail: "reply lost".into(),
+    };
+    let cancelled = HostCancel::Cancelled {
+        filename: "benchy.gcode".into(),
+        printed_seconds: None,
+    };
+    let farm = Farm::create(answers(vec![unknown, cancelled]));
+    let (_, body) = farm.cancel("click-1", "benchy.gcode").await;
+    let job_id = body["job_id"].clone();
+    let (state, recovery, _) = farm.jobs().remove(0);
+    assert_eq!(state, "reconciliation_required");
+    assert!(recovery.unwrap().contains("reply lost"));
+    let [entry] = farm.farm_log().try_into().unwrap();
+    assert_eq!(
+        entry["id"],
+        format!("printer_cancel:{}", job_id.as_str().unwrap())
+    );
+    assert_eq!(
+        (&entry["undo"]["undoable"], &entry["undo"]["reason"]),
+        (&json!(false), &json!("printer_command"))
+    );
+    let id = entry["id"].as_str().unwrap().to_owned();
+    let undo = farm.checkoff(pp_storage::checkoff_progress::Request::UndoFarmLogEntry { id });
+    assert_eq!(undo["status"], 409, "{undo}");
+    // Refusals: unproven first, then the body, a wrong printer, a missing job.
+    let path = "/api/v2/printers/p-moon/cancel/reconcile";
+    let unproven = farm
+        .post_to(path, &json!({"x": 1}), Some("pp_session=revoked"), None)
+        .await;
+    assert_eq!(unproven.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        farm.post_to(path, &json!({"x": 1}), Some(COOKIE), None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let missing = (404, json!("cancel_not_found"));
+    assert_eq!(farm.reconcile("p-other", &job_id, false).await, missing);
+    assert_eq!(
+        farm.reconcile("p-moon", &json!("no-such-job"), false).await,
+        missing
+    );
+    // The print was still running: the cancel is settled as not cancelled.
+    assert_eq!(
+        farm.reconcile("p-moon", &job_id, false).await,
+        (200, json!("not_cancelled"))
+    );
+    assert_eq!(
+        farm.reconcile("p-moon", &job_id, false).await,
+        (409, json!("cancel_not_unknown"))
+    );
+    assert_eq!(farm.jobs()[0].0, "failed");
+    assert!(
+        farm.farm_log()[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("did not reach")
+    );
+    assert_eq!(farm.sent(), 1);
+    // The printer takes the next cancel, which logs its own entry.
+    assert_eq!(farm.answer("click-2").await, (200, json!("cancelled")));
+    assert_eq!((farm.sent(), farm.farm_log().len()), (2, 2));
+}
+
+#[tokio::test]
+async fn a_reconciled_cancel_that_stopped_the_print_succeeds() {
+    let unknown = HostCancel::Unknown {
+        filename: "benchy.gcode".into(),
+        printed_seconds: None,
+        detail: "reply lost".into(),
+    };
+    let farm = Farm::create(answers(vec![unknown]));
+    let (_, body) = farm.cancel("click-1", "benchy.gcode").await;
+    assert_eq!(
+        farm.reconcile("p-moon", &body["job_id"], true).await,
+        (200, json!("cancelled"))
+    );
+    assert_eq!(farm.jobs()[0].0, "succeeded");
+    assert_eq!(farm.answer("click-1").await, (200, json!("cancelled")));
+    assert!(
+        farm.farm_log()[0]["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("Cancelled benchy.gcode")
+    );
+    assert_eq!(farm.sent(), 1);
 }

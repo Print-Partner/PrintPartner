@@ -389,6 +389,16 @@ pub const CLIENT_ROUTES: &[ClientRoute] = &[
             "PrinterCancelReceipt",
         )
     },
+    ClientRoute {
+        text_params: &["id"],
+        ..route(
+            "reconcilePrinterCancel",
+            "POST",
+            "/api/v2/printers/{id}/cancel/reconcile",
+            Some("PrinterCancelReconcileRequest"),
+            "PrinterCancelReceipt",
+        )
+    },
     route(
         "listFarmLog",
         "GET",
@@ -1103,6 +1113,10 @@ pub(crate) mod codegen {
             "PrinterCancelReceipt",
             schemars::schema_for!(crate::printer_cancel::PrinterCancelReceipt),
         )?;
+        schema(
+            "PrinterCancelReconcileRequest",
+            schemars::schema_for!(crate::printer_cancel::PrinterCancelReconcileRequest),
+        )?;
         schema("FarmLogPage", schemars::schema_for!(FarmLogPage))?;
         schema("FarmLogEntry", schemars::schema_for!(FarmLogEntry))?;
         schema(
@@ -1468,6 +1482,11 @@ pub(crate) mod codegen {
                 "valid",
                 json!({"expected_filename": UNICODE, "request_id": "click-1"}),
             ),
+            request::<crate::printer_cancel::PrinterCancelReconcileRequest>(
+                "PrinterCancelReconcileRequest",
+                "not-cancelled",
+                json!({"job_id": "job-2", "cancelled": false}),
+            ),
         ])
     }
 
@@ -1490,12 +1509,16 @@ pub(crate) mod codegen {
             refused(FarmUndoReason::Archived),
             refused(FarmUndoReason::PrinterCommand),
             refused(FarmUndoReason::UndoEntry),
+            refused(FarmUndoReason::PrinterCommand),
         ];
         let entries = undos
             .into_iter()
             .enumerate()
             .map(|(index, undo)| {
                 let kind = match undo.reason {
+                    Some(FarmUndoReason::PrinterCommand) if index == 7 => {
+                        FarmLogKind::PrinterCancel
+                    }
                     Some(FarmUndoReason::PrinterCommand) => FarmLogKind::Send,
                     Some(FarmUndoReason::UndoEntry) => FarmLogKind::CheckoffBurstUndo,
                     _ => FarmLogKind::CheckoffBurst,

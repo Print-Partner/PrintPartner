@@ -219,6 +219,20 @@ problem_codes! {
     KitRecipeTooManyLayers = "kit_recipe_too_many_layers";
     KitRecipeUnavailable = "kit_recipe_unavailable";
     KitRecipeUnreadable = "kit_recipe_unreadable";
+    // Printer cancel and its reconcile (`/api/v2/printers/{id}/cancel*`), with
+    // `PrinterNotFound` above.
+    PrinterNotLinked = "printer_not_linked";
+    CancelUnsupported = "cancel_unsupported";
+    CancelJobChanged = "cancel_job_changed";
+    PrinterNotPrinting = "printer_not_printing";
+    PrinterOffline = "printer_offline";
+    CancelRejected = "cancel_rejected";
+    CancelOutcomeUnknown = "cancel_outcome_unknown";
+    CancelNotSent = "cancel_not_sent";
+    CancelInProgress = "cancel_in_progress";
+    CancelBusy = "cancel_busy";
+    CancelNotFound = "cancel_not_found";
+    CancelNotUnknown = "cancel_not_unknown";
     // Diagnostics and feature toggles (`/metrics`).
     FeatureTogglesInvalid = "FEATURE_TOGGLES_INVALID";
 }

@@ -9,13 +9,13 @@ import { DetailSheet } from "../frame/DetailSheet";
 import { queryScreenState } from "../screen/queryState";
 import { ScreenTemplate } from "../screen/ScreenTemplate";
 import { QueueFilterRow } from "./QueueFilterRow";
+import { QueueGrid, type Row } from "./QueueGrid";
 import {
   kitValue,
   matches,
   NO_BUILD,
   NO_KIT,
   orderValue,
-  type FilterRow,
   type Filters,
   type FilterValue,
 } from "./queueFilters";
@@ -26,8 +26,6 @@ const layersQuery = (id: number) => ({
   queryFn: ({ signal }: { signal: AbortSignal }) => readCore("listBuildLayers", { id }, signal),
   staleTime: Infinity,
 });
-
-type Row = { item: QueuedSend; filter: FilterRow };
 
 export function FarmSendQueue({
   printers,
@@ -40,15 +38,18 @@ export function FarmSendQueue({
   const [kitsWanted, setKitsWanted] = useState(false);
   const queue = useQuery({
     ...sendQueueQuery,
-    select: ({ items }) => items.filter((item) => item.state !== "cancelled"),
+    select: ({ items, version }) => ({
+      items: items.filter((item) => item.state !== "cancelled"),
+      version,
+    }),
     refetchInterval: ({ state }) =>
       state.data?.items.some((item) => item.state === "sending") ? SENDING_POLL_MS : false,
   });
   const builds = useQuery({
     ...buildsQuery,
-    enabled: queue.data?.some((item) => item.profile_id !== null) ?? false,
+    enabled: queue.data?.items.some((item) => item.profile_id !== null) ?? false,
   });
-  const buildIds = [...new Set((queue.data ?? []).flatMap((item) => item.profile_id ?? []))];
+  const buildIds = [...new Set((queue.data?.items ?? []).flatMap((item) => item.profile_id ?? []))];
   const layers = useQueries({
     queries: buildIds.map((id) => ({ ...layersQuery(id), enabled: kitsWanted })),
   });
@@ -84,9 +85,9 @@ export function FarmSendQueue({
     <ScreenTemplate
       title="Send queue"
       heading="h2"
-      state={queryScreenState(queue, connection, (items) => items.length === 0)}
+      state={queryScreenState(queue, connection, ({ items }) => items.length === 0)}
       empty={{ message: "No sends in the queue." }}
-      renderData={(items) => {
+      renderData={({ items, version }) => {
         const rows = items.map(toRow);
         const shown = rows.filter((row) => matches(row.filter, filters));
         return (
@@ -102,7 +103,14 @@ export function FarmSendQueue({
             {shown.length === 0 ? (
               <p>No sends match these filters.</p>
             ) : (
-              <QueueTable rows={shown} busy={builds.isLoading} />
+              <QueueGrid
+                rows={shown}
+                all={items}
+                version={version}
+                busy={builds.isLoading}
+                onReload={() => void queue.refetch()}
+                renderDetails={(row, onClose) => <JobDetails row={row} onClose={onClose} />}
+              />
             )}
           </>
         );
@@ -159,62 +167,5 @@ function JobDetails({ row: { item, filter }, onClose }: { row: Row; onClose: () 
         </dd>
       </dl>
     </DetailSheet>
-  );
-}
-
-function QueueTable({ rows, busy }: { rows: Row[]; busy: boolean }) {
-  const [openId, setOpenId] = useState<string | null>(null);
-  // The sheet follows the polled row, so its state stays current while open.
-  const open = rows.find((row) => row.item.id === openId);
-  return (
-    <>
-      <table className="pp-farm-table" aria-label="Send queue" aria-busy={busy || undefined}>
-        <thead>
-          <tr>
-            <th scope="col">Build</th>
-            <th scope="col">File</th>
-            <th scope="col">Printer</th>
-            <th scope="col">State</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(({ item, filter }) => {
-            const build = item.profile_id;
-            const name = filter.build.label;
-            return (
-              <tr key={item.id}>
-                <th scope="row">
-                  {name}
-                  {build !== null && (
-                    <span className="pp-fact-detail">
-                      <Link
-                        to={`/builds/${build}/production`}
-                        className="pp-link"
-                        aria-label={`Open Production for ${name}`}
-                      >
-                        Production
-                      </Link>
-                    </span>
-                  )}
-                </th>
-                <td data-label="File">
-                  <button
-                    type="button"
-                    className="pp-row-open"
-                    aria-haspopup="dialog"
-                    onClick={() => setOpenId(item.id)}
-                  >
-                    {item.filename}
-                  </button>
-                </td>
-                <td data-label="Printer">{filter.printer.label}</td>
-                <td data-label="State">{sendStatus(item)}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      {open && <JobDetails row={open} onClose={() => setOpenId(null)} />}
-    </>
   );
 }

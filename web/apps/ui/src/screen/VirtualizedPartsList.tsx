@@ -8,7 +8,7 @@ import {
   type FocusEvent,
   type ReactNode,
 } from "react";
-import "./job-parts.css";
+import "./vlist.css";
 
 /** Lists at or below this many rows render whole: nothing to gain, and find-in-page keeps working. */
 const VIRTUALIZE_ABOVE = 120;
@@ -53,9 +53,9 @@ function rowAt(tops: number[], y: number) {
 }
 
 /**
- * Renders long Part lists one row per line against the page's own scroll (GRE-2213). There is
- * no inner scroll box: spacer rows stand in for rows off screen, so the page scrolls as if every
- * row were there. A row that held focus stays mounted, so an unsaved edit in it is never lost.
+ * Renders long lists (Parts, the Send queue) one row per line against the page's own scroll
+ * (GRE-2213). There is no inner scroll box: spacer rows stand in for rows off screen, so the
+ * page scrolls as if every row were there. A row that held focus stays mounted, so an unsaved edit in it is never lost.
  */
 export function VirtualizedPartsList<T>(props: Props<T>) {
   const { items, getKey, renderItem, className } = props;

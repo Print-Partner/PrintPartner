@@ -1,0 +1,186 @@
+// Verifies GRE-1020 in real Chromium. At 1440x900 and 390x844 the Farm Send queue has no
+// horizontal overflow; Shift+Down selects a range, the Move to printer picker keeps a blocked
+// printer focusable with its reason, a bulk move announces moved and skipped counts, Alt+Down
+// reorders and focus follows the row, and axe finds no WCAG 2.2 AA violation with a selection
+// and with the picker open. Synthetic data only. Run `npm run build` first. Standalone:
+// `node test/browser/queue-move.browser.mjs [screenshot-dir]`. Exits 77 without Chromium.
+import { log } from "node:console";
+import path from "node:path";
+import process from "node:process";
+import { chromium } from "playwright-core";
+import { fakeCore } from "./coreFixture.mjs";
+import {
+  axeViolations,
+  chromiumExecutable,
+  pageOverflow as overflow,
+  serveDist,
+} from "./harness.mjs";
+
+const SHOTS = process.argv[2];
+const QUEUE = "/api/v2/printer-send-queue";
+
+const send = (id, printer, state = "queued") => ({
+  id,
+  filename: `plate-${id}.gcode`,
+  printer_id: printer,
+  profile_id: 3,
+  state,
+  start: false,
+  wait_for_idle: false,
+  unit_count: 0,
+  created_at: "2026-12-11T13:00:00.000Z",
+  updated_at: "2026-12-11T13:00:00.000Z",
+  error: null,
+  upload_job_id: null,
+  outcome_unknown: false,
+});
+
+// Micron and Trident share a profile; every other printer has its own bed.
+const SAME = new Set(["micron", "trident"]);
+const config = (id) => ({
+  id,
+  name: id,
+  model: SAME.has(id) ? "Core One" : `Model ${id}`,
+  integration_id: null,
+  bed_width_mm: 250,
+  bed_depth_mm: SAME.has(id) ? 220 : 300,
+  bed_height_mm: 270,
+  margin_mm: 5,
+  max_filament_slots: 1,
+});
+
+function core() {
+  const base = fakeCore(3);
+  let version = 3;
+  let items = [
+    ...["q1", "q2", "q3", "q4"].map((id) => send(id, "micron")),
+    send("q5", "micron", "done"),
+  ];
+  return (pathname, request) => {
+    if (request.method === "POST" && pathname === `${QUEUE}/move`) {
+      const [first] = items;
+      items = [...items.slice(1), { ...first, printer_id: "trident" }];
+      version += 1;
+      const moved = [items.at(-1)];
+      return {
+        status: 200,
+        body: { moved, skipped: [{ id: "q2", reason: "profile_mismatch" }], version },
+      };
+    }
+    const reorder = /\/items\/([^/]+)\/position$/.exec(pathname);
+    if (request.method === "POST" && reorder) {
+      const at = items.findIndex((item) => item.id === reorder[1]);
+      const item = items[at];
+      items = [...items.slice(0, at), items[at + 1], item, ...items.slice(at + 2)];
+      version += 1;
+      return { status: 200, body: { item, version } };
+    }
+    if (pathname === QUEUE) return { status: 200, body: { items, version } };
+    if (pathname === "/api/v2/schedule")
+      return { status: 200, body: { generated_at: "2026-12-11T13:00:00Z", printers: [] } };
+    const one = /^\/api\/v2\/printers\/([^/]+)$/.exec(pathname);
+    if (one) return { status: 200, body: config(one[1]) };
+    return base(pathname, request);
+  };
+}
+
+// Each viewport starts from the same queue.
+let current = core();
+
+async function check(browser, origin, viewport) {
+  current = core();
+  const size = `${viewport.width}x${viewport.height}`;
+  const context = await browser.newContext({ viewport, reducedMotion: "reduce" });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const problems = [];
+  try {
+    await page.goto(`${origin}/farm`, { waitUntil: "load" });
+    const grid = page.getByRole("grid", { name: "Send queue" });
+    const row = (id) => grid.getByRole("row").filter({ hasText: `plate-${id}.gcode` });
+    await row("q1").waitFor({ timeout: 20_000 });
+
+    await page.getByRole("checkbox", { name: "Select plate-q1.gcode" }).click();
+    await row("q1").focus();
+    await page.keyboard.press("Shift+ArrowDown");
+    const bar = page.getByRole("group", { name: "Selected plates" });
+    if (!(await bar.getByText("2 selected").isVisible()))
+      problems.push("Shift+Down did not select 2");
+    const queueOverflow = await overflow(page);
+    if (queueOverflow > 0) problems.push(`Farm overflows sideways by ${queueOverflow}px`);
+    const violations = await axeViolations(page);
+    if (violations.length) problems.push(`axe on queue: ${violations.join(", ")}`);
+    if (SHOTS) {
+      await bar.scrollIntoViewIfNeeded();
+      await page
+        .getByRole("region", { name: "Send queue" })
+        .screenshot({ path: path.join(SHOTS, `queue-select-${size}.png`) });
+    }
+
+    await bar.getByRole("button", { name: "Move to printer…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Move 2 plates to a printer" });
+    const voron = dialog.getByRole("button", { name: "Voron 2.4" });
+    await voron.waitFor({ timeout: 10_000 });
+    if ((await voron.getAttribute("aria-disabled")) !== "true")
+      problems.push("Voron is not marked unavailable");
+    await voron.focus();
+    if (!(await voron.evaluate((el) => el === globalThis.document.activeElement)))
+      problems.push("blocked printer is not focusable");
+    const why = await voron.evaluate(
+      (el) =>
+        globalThis.document.getElementById(el.getAttribute("aria-describedby") ?? "")?.textContent,
+    );
+    if (why !== "Cannot take these plates: profile mismatch.")
+      problems.push(`Voron reason reads ${why}`);
+    const dialogOverflow = await dialog.evaluate((el) => el.scrollWidth - el.clientWidth);
+    if (dialogOverflow > 0) problems.push(`picker overflows sideways by ${dialogOverflow}px`);
+    const pickerViolations = await axeViolations(page);
+    if (pickerViolations.length) problems.push(`axe on picker: ${pickerViolations.join(", ")}`);
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `queue-picker-${size}.png`) });
+
+    await dialog.getByRole("button", { name: "Trident" }).click();
+    await dialog.waitFor({ state: "detached", timeout: 10_000 });
+    const said = "Moved 1 plate to Trident (1 skipped: profile mismatch).";
+    await page.getByText(said).waitFor({ state: "attached", timeout: 10_000 });
+
+    await row("q3").focus();
+    await page.keyboard.press("Alt+ArrowDown");
+    await page
+      .getByText(/Moved plate-q3\.gcode down/)
+      .waitFor({ state: "attached", timeout: 10_000 });
+    await page.waitForFunction(() =>
+      globalThis.document.activeElement?.textContent?.includes("plate-q3.gcode"),
+    );
+    const after = await grid.getByRole("row").allTextContents();
+    if (
+      after.findIndex((t) => t.includes("plate-q3")) <
+      after.findIndex((t) => t.includes("plate-q4"))
+    ) {
+      problems.push("Alt+Down left q3 above q4");
+    }
+    if (errors.length) problems.push(`page errors: ${errors.join("; ")}`);
+  } finally {
+    await context.close();
+  }
+  if (problems.length) throw new Error(`chromium ${size} queue-move: ${problems.join("; ")}`);
+  log(
+    `PASS chromium ${size} queue-move: 0px overflow, picker reasons focusable, move and reorder announced, axe 0 violations`,
+  );
+}
+
+const executablePath = chromiumExecutable();
+if (!executablePath) {
+  log("SKIP chromium: Chrome or Chromium not found; set PLAYWRIGHT_CHROMIUM_EXECUTABLE");
+  process.exit(77);
+}
+const server = await serveDist({ core: (pathname, request) => current(pathname, request) });
+const origin = `http://127.0.0.1:${server.address().port}`;
+const browser = await chromium.launch({ headless: true, executablePath });
+try {
+  await check(browser, origin, { width: 390, height: 844 });
+  await check(browser, origin, { width: 1440, height: 900 });
+} finally {
+  await browser.close();
+  server.close();
+}

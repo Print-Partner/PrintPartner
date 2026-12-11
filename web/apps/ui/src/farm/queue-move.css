@@ -1,0 +1,115 @@
+/* Queue selection, bulk move and reorder (GRE-1020). Uses only tokens from theme/tokens.css. */
+
+.pp-queue-bulk,
+.pp-queue-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-block: 8px 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--surface-raised);
+}
+
+.pp-queue-bulk p,
+.pp-queue-notice p {
+  margin: 0;
+}
+
+.pp-queue-bulk-count {
+  font-weight: var(--font-weight-medium);
+  font-variant-numeric: var(--font-numeric);
+}
+
+.pp-queue-notice {
+  border-color: var(--status-attention);
+}
+
+.pp-queue-grid tbody tr:focus-visible {
+  outline: 2px solid var(--interaction-focus-ring);
+  outline-offset: -2px;
+}
+
+.pp-queue-grid tbody tr[aria-selected="true"] {
+  background: var(--interaction-selection);
+  color: var(--interaction-on-selection);
+}
+
+.pp-queue-grid tbody tr[data-moved] {
+  animation: pp-queue-moved var(--motion-duration-slow) var(--motion-ease-out);
+}
+
+@keyframes pp-queue-moved {
+  from {
+    background: var(--interaction-selection);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-queue-grid tbody tr[data-moved] {
+    animation: none;
+  }
+}
+
+.pp-queue-select input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+}
+
+.pp-queue-order {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pp-queue-step {
+  padding-inline: 6px;
+  font-size: var(--text-xs);
+}
+
+.pp-queue-step[aria-disabled="true"],
+.pp-queue-target[aria-disabled="true"],
+.pp-queue-bulk .pp-button[aria-disabled="true"] {
+  border-style: dashed;
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.pp-queue-targets {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.pp-queue-targets li {
+  display: grid;
+  gap: 2px;
+  justify-items: start;
+}
+
+.pp-queue-target-note,
+.pp-queue-picker-hint {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.pp-queue-target-note[data-blocked] {
+  color: var(--status-attention);
+}
+
+@media (max-width: 600px) {
+  .pp-queue-step,
+  .pp-queue-select input {
+    min-height: var(--touch-target-min);
+  }
+
+  .pp-queue-select input {
+    width: var(--touch-target-min);
+  }
+}

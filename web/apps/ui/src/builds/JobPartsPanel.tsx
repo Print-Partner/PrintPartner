@@ -18,7 +18,7 @@ import {
   type RequiredFilament,
 } from "./filamentWarnings";
 import type { SendPrinter } from "./sends";
-import { VirtualizedPartsList } from "./VirtualizedPartsList";
+import { VirtualizedPartsList } from "../screen/VirtualizedPartsList";
 import "./job-parts.css";
 
 type Job = CheckoffResultList["results"][number];

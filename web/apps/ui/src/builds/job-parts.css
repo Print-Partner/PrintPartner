@@ -1,13 +1,5 @@
 /* Job & Parts (GRE-2213). Uses only tokens from theme/tokens.css. */
 
-/* Spacer rows stand in for Part rows off screen; the page itself scrolls. */
-.pp-vlist-spacer,
-.pp-vlist-spacer > td {
-  padding: 0;
-  border: 0;
-  list-style: none;
-}
-
 .pp-job-parts {
   display: grid;
   gap: 12px;

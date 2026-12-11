@@ -21,7 +21,7 @@ import {
   type RequiredFilament,
 } from "./filamentWarnings";
 import { printer, READY, type Printer } from "./sendQueueFake.test-utils";
-import { INITIAL_ROWS, VirtualizedPartsList } from "./VirtualizedPartsList";
+import { INITIAL_ROWS, VirtualizedPartsList } from "../screen/VirtualizedPartsList";
 
 type Job = CheckoffResultList["results"][number];
 type Need = Extract<FilamentShortfalls, { kind: "ready" }>["filaments"][number];

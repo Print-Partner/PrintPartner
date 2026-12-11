@@ -68,7 +68,8 @@ import {
   type PlanData,
   type PreviewChanges,
 } from "./plan";
-import { VirtualizedPartsList } from "./VirtualizedPartsList";
+import { VirtualizedPartsList } from "../screen/VirtualizedPartsList";
+import "./job-parts.css";
 
 // History restores into the Plan cache by this key.
 export { planKey };

@@ -1,0 +1,382 @@
+import type { FarmPrinterList, Health, PrinterConfig, SendQueue } from "@print-partner/rust-client";
+import { QueryClient } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import axe from "axe-core";
+import { createMemoryRouter } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import { routes } from "../routes";
+
+const QUEUE = "/api/v2/printer-send-queue";
+const json = (body: unknown, status = 200) => Response.json(body, { status });
+const health = (farm: "on" | "off" = "on"): Health =>
+  ({
+    ok: true,
+    authenticated: true,
+    authentication_required: true,
+    capabilities: [],
+    multi_user: false,
+    registration_open: false,
+    modules: [
+      { module: "farm", state: farm },
+      { module: "spoolman", state: "off", reason: "default_off" },
+    ],
+  }) as Health;
+
+type Item = SendQueue["items"][number];
+const plate = (id: string, printer: string, state: Item["state"] = "queued"): Item => ({
+  id,
+  filename: `${id}.gcode`,
+  state,
+  profile_id: null,
+  printer_id: printer,
+  start: false,
+  wait_for_idle: false,
+  unit_count: 0,
+  created_at: null,
+  updated_at: null,
+  error: null,
+  upload_job_id: null,
+  outcome_unknown: false,
+});
+
+const slot = (filament: string) => ({ slot: 1, filament_color_id: filament, label: filament });
+const printers: FarmPrinterList["printers"] = [
+  ["p1", "Core One 1", "Core One", [slot("f:red")]],
+  ["p2", "Core One 2", "Core One", [slot("f:red")]],
+  ["p3", "MK4", "MK4", []],
+  ["p4", "Core One 3", "core one ", [slot("f:blue")]],
+].map(([id, name, model, loaded]) => ({
+  id: id as string,
+  name: name as string,
+  model: model as string,
+  integration: null,
+  state: { execution: "idle", bed_clear: "clear", display: "ready" },
+  reason: null,
+  last_heard_at: null,
+  progress_percent: null,
+  loaded_filaments: loaded as FarmPrinterList["printers"][number]["loaded_filaments"],
+}));
+const config = (p: (typeof printers)[number]): PrinterConfig => ({
+  id: p.id,
+  name: p.name,
+  model: p.model,
+  integration_id: null,
+  bed_width_mm: 250,
+  bed_depth_mm: p.model === "MK4" ? 210 : 220,
+  bed_height_mm: 270,
+  margin_mm: 5,
+  max_filament_slots: 1,
+});
+
+type Call = { path: string; body: unknown };
+
+function serve({
+  items = [plate("a", "p1"), plate("b", "p1"), plate("c", "p1"), plate("d", "p1", "done")],
+  version = 7 as number | null,
+  filaments = { a: "f:red", b: "f:red" } as Record<string, string>,
+  answer,
+}: {
+  items?: Item[];
+  version?: number | null;
+  filaments?: Record<string, string>;
+  answer?: (call: Call) => Response | undefined;
+} = {}) {
+  let queue = items;
+  let at = version ?? undefined;
+  const posts: Call[] = [];
+  const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      const call = { path, body: JSON.parse(String(init.body)) as Record<string, unknown> };
+      posts.push(call);
+      const custom = answer?.(call);
+      if (custom) return custom;
+      const reorder = /\/items\/([^/]+)\/position$/.exec(path);
+      if (reorder) {
+        const item = queue.find((q) => q.id === reorder[1])!;
+        const rest = queue.filter((q) => q !== item);
+        const line = rest.filter((q) => q.state === "queued" && q.printer_id === item.printer_id);
+        const to = call.body.to_top ? 0 : (call.body.position as number);
+        const before = line[to];
+        queue = before
+          ? [...rest.slice(0, rest.indexOf(before)), item, ...rest.slice(rest.indexOf(before))]
+          : [...rest, item];
+        at = (at ?? 0) + 1;
+        return json({ item, version: at });
+      }
+      return json({}, 405);
+    }
+    if (path === "/health") return json(health());
+    if (path === "/api/v2/printers") return json({ printers });
+    const one = /^\/api\/v2\/printers\/([^/]+)$/.exec(path);
+    if (one) return json(config(printers.find((p) => p.id === one[1])!));
+    if (path === QUEUE)
+      return json(at === undefined ? { items: queue } : { items: queue, version: at });
+    if (path === "/api/v2/schedule") {
+      const blocks = Object.entries(filaments).map(([id, filament], ordinal) => ({
+        id,
+        kind: "queued",
+        filament_color_id: filament,
+        ordinal,
+        build_name: null,
+        color_hex: null,
+        estimated_duration_seconds: null,
+        estimated_end_at: null,
+        filament_label: null,
+        filename: `${id}.gcode`,
+        grams: null,
+        grams_basis: null,
+        parts: [],
+        profile_id: null,
+        progress_percent: null,
+        started_at: null,
+      }));
+      const p1 = printers[0]!;
+      return json({
+        generated_at: "2026-12-11T13:00:00Z",
+        printers: [
+          {
+            printer_id: p1.id,
+            printer_name: p1.name,
+            state: p1.state,
+            loaded_filaments: [],
+            blocks,
+          },
+        ],
+      });
+    }
+    return json({}, 404);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter(routes, { initialEntries: ["/farm"] });
+  render(<App router={router} queryClient={queryClient} />);
+  return {
+    posts,
+    reads: () => fetchMock.mock.calls.filter(([p, i]) => p === QUEUE && !i?.method).length,
+    setQueue: (next: Item[], v: number) => ((queue = next), (at = v)),
+  };
+}
+
+const grid = () => screen.findByRole("grid", { name: "Send queue" });
+const rowOf = (name: string) => screen.getByRole("row", { name: new RegExp(`${name}\\.gcode`) });
+const order = () =>
+  within(screen.getByRole("grid", { name: "Send queue" }))
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) => within(row).getByRole("button", { name: /^\w+\.gcode$/ }).textContent);
+const announced = () =>
+  within(screen.getByRole("region", { name: "Send queue" }))
+    .getAllByRole("status")
+    .map((s) => s.textContent)
+    .join(" ");
+
+function motion(reduce: boolean) {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: reduce && query === "(prefers-reduced-motion: reduce)",
+    media: query,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("selection", () => {
+  it("selects with the checkbox, Space, Shift+Down and Ctrl+A, and Esc clears", async () => {
+    serve();
+    const table = await grid();
+    await within(table).findByText("a.gcode");
+    expect(table.getAttribute("aria-multiselectable")).toBe("true");
+    expect(rowOf("d").hasAttribute("aria-selected")).toBe(false);
+
+    fireEvent.click(within(rowOf("a")).getByRole("checkbox", { name: "Select a.gcode" }));
+    expect(rowOf("a").getAttribute("aria-selected")).toBe("true");
+    const bar = screen.getByRole("group", { name: "Selected plates" });
+    expect(within(bar).getByText("1 selected")).toBeTruthy();
+
+    fireEvent.keyDown(rowOf("a"), { key: "ArrowDown", shiftKey: true });
+    expect(document.activeElement).toBe(rowOf("b"));
+    expect(within(bar).getByText("2 selected")).toBeTruthy();
+    fireEvent.keyDown(rowOf("b"), { key: "ArrowDown" });
+    fireEvent.keyDown(rowOf("c"), { key: " " });
+    expect(within(bar).getByText("3 selected")).toBeTruthy();
+
+    fireEvent.keyDown(rowOf("c"), { key: "Escape" });
+    expect(screen.queryByRole("group", { name: "Selected plates" })).toBeNull();
+    expect(announced()).toContain("Selection cleared.");
+
+    fireEvent.keyDown(rowOf("c"), { key: "a", ctrlKey: true });
+    expect(screen.getByText("3 selected")).toBeTruthy();
+    expect(rowOf("d").hasAttribute("aria-selected")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
+    expect(screen.queryByText("3 selected")).toBeNull();
+  });
+
+  it("keeps Move to printer focusable with a reason when the core gives no queue version", async () => {
+    serve({ version: null });
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select a.gcode" }));
+    const move = screen.getByRole("button", { name: "Move to printer…" });
+    expect(move.getAttribute("aria-disabled")).toBe("true");
+    expect(move.hasAttribute("disabled")).toBe(false);
+    const reason = document.getElementById(move.getAttribute("aria-describedby")!);
+    expect(reason?.textContent).toContain("did not report the queue version");
+    fireEvent.click(move);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("bulk move", () => {
+  it("explains blocked printers, sends the read version and announces moved and skipped", async () => {
+    const { posts, reads } = serve({
+      answer: ({ path }) =>
+        path === `${QUEUE}/move`
+          ? json({
+              moved: [{ ...plate("a", "p2") }],
+              skipped: [{ id: "b", reason: "profile_mismatch" }],
+              version: 8,
+            })
+          : undefined,
+    });
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select a.gcode" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select b.gcode" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Move 2 plates to a printer" });
+    const targets = within(await within(dialog).findByRole("list", { name: "Target printers" }));
+    const target = (name: string) => targets.getByRole("button", { name });
+    const why = (name: string) =>
+      document.getElementById(target(name).getAttribute("aria-describedby") ?? "")?.textContent;
+
+    expect(target("Core One 1").getAttribute("aria-disabled")).toBe("true");
+    expect(why("Core One 1")).toBe("Cannot take these plates: already on this printer.");
+    expect(why("MK4")).toBe("Cannot take these plates: profile mismatch.");
+    // Model compares trimmed and in any case, so Core One 3 shares the profile but not the filament.
+    expect(why("Core One 3")).toBe("Cannot take these plates: wrong filament loaded.");
+    for (const name of ["Core One 1", "MK4", "Core One 3"]) {
+      expect(target(name).hasAttribute("disabled")).toBe(false);
+      fireEvent.click(target(name));
+    }
+    expect(posts).toEqual([]);
+    expect(target("Core One 2").hasAttribute("aria-disabled")).toBe(false);
+    const results = await axe.run(dialog, {
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag22aa"] },
+    });
+    expect(results.violations).toEqual([]);
+
+    const before = reads();
+    fireEvent.click(target("Core One 2"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(posts).toEqual([
+      {
+        path: `${QUEUE}/move`,
+        body: { expected_version: 7, item_ids: ["a", "b"], target_printer_id: "p2" },
+      },
+    ]);
+    expect(announced()).toContain("Moved 1 plate to Core One 2 (1 skipped: profile mismatch).");
+    expect(reads()).toBeGreaterThan(before);
+    expect(screen.queryByRole("group", { name: "Selected plates" })).toBeNull();
+  });
+
+  it("does not guess a filament the Build never recorded", async () => {
+    const { posts } = serve({
+      filaments: {},
+      answer: () => json({ moved: [plate("c", "p4")], skipped: [], version: 8 }),
+    });
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select c.gcode" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
+    const target = await screen.findByRole("button", { name: "Core One 3" });
+    expect(target.hasAttribute("aria-disabled")).toBe(false);
+    fireEvent.click(target);
+    await waitFor(() => expect(posts).toHaveLength(1));
+    await waitFor(() => expect(announced()).toContain("Moved 1 plate to Core One 3."));
+  });
+
+  it("says a changed queue moved nothing and reloads it on request", async () => {
+    const { reads } = serve({
+      answer: () =>
+        json(
+          { title: "Queue changed", code: "version_changed", status: 409, type: "conflict" },
+          409,
+        ),
+    });
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select c.gcode" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Core One 2" }));
+    const alert = await screen.findByText(
+      /The queue changed since it was loaded, so nothing moved/,
+    );
+    const before = reads();
+    fireEvent.click(within(alert.parentElement!).getByRole("button", { name: "Reload queue" }));
+    await waitFor(() => expect(reads()).toBe(before + 1));
+    expect(screen.queryByText(/nothing moved/)).toBeNull();
+  });
+});
+
+describe("reorder", () => {
+  it("moves the focused row with Alt+Down and Alt+Home, and focus follows it", async () => {
+    motion(false);
+    const { posts } = serve();
+    await within(await grid()).findByText("a.gcode");
+    rowOf("a").focus();
+    fireEvent.keyDown(rowOf("a"), { key: "ArrowDown", altKey: true });
+    await waitFor(() => expect(order()).toEqual(["b.gcode", "a.gcode", "c.gcode", "d.gcode"]));
+    expect(posts[0]).toEqual({
+      path: `${QUEUE}/items/a/position`,
+      body: { expected_version: 7, position: 1 },
+    });
+    await waitFor(() => expect(document.activeElement).toBe(rowOf("a")));
+    expect(rowOf("a").hasAttribute("data-moved")).toBe(true);
+    expect(announced()).toContain("Moved a.gcode down to 2 of 3 in Core One 1's queue.");
+
+    fireEvent.keyDown(rowOf("c"), { key: "Home", altKey: true });
+    await waitFor(() => expect(order()[0]).toBe("c.gcode"));
+    expect(posts[1]?.body).toEqual({ expected_version: 8, to_top: true });
+    await waitFor(() => expect(document.activeElement).toBe(rowOf("c")));
+    expect(announced()).toContain("Moved c.gcode to the top of Core One 1's queue.");
+
+    fireEvent.keyDown(rowOf("c"), { key: "ArrowUp", altKey: true });
+    expect(announced()).toContain("c.gcode is already first in Core One 1's queue.");
+    expect(posts).toHaveLength(2);
+  });
+
+  it("offers Move up, Move down and Move to top buttons, and skips the highlight for reduced motion", async () => {
+    motion(true);
+    const { posts } = serve();
+    await within(await grid()).findByText("b.gcode");
+    fireEvent.click(screen.getByRole("button", { name: "Move up: b.gcode" }));
+    await waitFor(() => expect(order().slice(0, 2)).toEqual(["b.gcode", "a.gcode"]));
+    expect(posts[0]?.body).toEqual({ expected_version: 7, position: 0 });
+    await waitFor(() => expect(document.activeElement).toBe(rowOf("b")));
+    expect(rowOf("b").hasAttribute("data-moved")).toBe(false);
+    expect(screen.queryByRole("button", { name: /Move up: d\.gcode/ })).toBeNull();
+  });
+});
+
+it("windows a 500-row queue against the page scroll and passes axe with a selection", async () => {
+  const items = Array.from({ length: 500 }, (_, i) =>
+    plate(`q${String(i).padStart(3, "0")}`, "p1"),
+  );
+  serve({ items });
+  const table = await grid();
+  await within(table).findByText("q000.gcode");
+  expect(table.getAttribute("aria-rowcount")).toBe("501");
+  const body = table.querySelector("tbody")!;
+  expect(body.hasAttribute("data-virtualized")).toBe(true);
+  const rendered = within(table).getAllByRole("row").length - 1;
+  expect(rendered).toBeGreaterThan(0);
+  expect(rendered).toBeLessThan(100);
+  expect(table.closest("[style*='overflow']")).toBeNull();
+
+  act(() => rowOf("q000").focus());
+  fireEvent.keyDown(rowOf("q000"), { key: "a", ctrlKey: true });
+  expect(screen.getByText("500 selected")).toBeTruthy();
+  const last = within(table).getAllByRole("row").at(-1)!;
+  expect(Number(last.getAttribute("aria-rowindex"))).toBeLessThan(501);
+  const results = await axe.run(screen.getByRole("region", { name: "Send queue" }), {
+    runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag22aa"] },
+  });
+  expect(results.violations).toEqual([]);
+});

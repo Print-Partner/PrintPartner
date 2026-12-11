@@ -2,13 +2,12 @@
 //! before a bad body is answered, so a missing or wrong session is always
 //! 401. Each call is one writer transaction that never dispatches.
 
-use super::{App, internal, ok_json, present, refused, writes};
-use crate::{accepted::failure, loopback::PresentedCredential};
+use super::{App, internal, ok_json, present, writes};
+use crate::loopback::PresentedCredential;
 use axum::{
     Extension,
     body::Bytes,
     extract::{Path, State},
-    http::StatusCode,
     response::Response,
 };
 use pp_storage::{
@@ -19,6 +18,7 @@ use pp_storage::{
     },
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::HashSet;
 
 /// Bulk move takes at most this many items.
 const MAX_ITEMS: usize = 200;
@@ -91,25 +91,37 @@ pub struct BulkMoveReceipt {
     pub version: u64,
 }
 
-fn parse<T: DeserializeOwned>(body: &[u8], shape: &'static str) -> Result<T, &'static str> {
-    serde_json::from_slice(body).map_err(|_| shape)
+/// A request body Storage refuses before it runs: 400, with `code` when the
+/// JSON parsed but asked for something impossible.
+fn bad(detail: &'static str, code: Option<&'static str>) -> Reply {
+    Reply::Refused {
+        status: 400,
+        detail,
+        code,
+    }
 }
 
-/// Runs `request`, or for a bad body checks the credential and answers 400.
+fn parse<T: DeserializeOwned>(body: &[u8], shape: &'static str) -> Result<T, Reply> {
+    serde_json::from_slice(body).map_err(|_| bad(shape, None))
+}
+
+/// Checks the credential, then builds and runs the request, so a missing or
+/// wrong session is 401 before any body is read further.
 async fn run(
     app: &App,
     presented: PresentedCredential,
-    request: Result<Request, &'static str>,
-) -> Option<anyhow::Result<Result<Reply, &'static str>>> {
-    writes(app, presented, move |writes, _| match request {
-        Ok(request) => writes.apply(request).map(Ok),
-        Err(detail) => writes.apply(Request::Admit).map(|_| Err(detail)),
+    build: impl FnOnce() -> Result<Request, Reply> + Send + 'static,
+) -> Option<anyhow::Result<Reply>> {
+    writes(app, presented, move |writes, _| {
+        match writes.apply(Request::Admit)? {
+            Reply::Items(_) => match build() {
+                Ok(request) => writes.apply(request),
+                Err(refusal) => Ok(refusal),
+            },
+            refusal => Ok(refusal),
+        }
     })
     .await
-}
-
-fn bad(detail: &'static str) -> Response {
-    failure(StatusCode::BAD_REQUEST, detail)
 }
 
 fn item(item: &serde_json::Value) -> Option<QueuedSend> {
@@ -117,28 +129,18 @@ fn item(item: &serde_json::Value) -> Option<QueuedSend> {
 }
 
 /// One item's receipt; a skip is that item's refusal.
-fn single(reply: Option<anyhow::Result<Result<Reply, &'static str>>>) -> Response {
+fn single(reply: Option<anyhow::Result<Reply>>) -> Response {
     match reply {
-        Some(Ok(Err(detail))) => bad(detail),
-        Some(Ok(Ok(Reply::Moved {
+        Some(Ok(Reply::Moved {
             moved,
             skipped,
             version,
-        }))) => match (skipped.first(), moved.first().and_then(item)) {
-            (Some((_, code)), _) => match moves::refusal(code) {
-                Reply::Refused {
-                    status,
-                    detail,
-                    code,
-                } => refused(status, detail, code),
-                _ => internal(),
-            },
+        })) => match (skipped.first(), moved.first().and_then(item)) {
+            (Some((_, code)), _) => present(Some(Ok(moves::refusal(code)))),
             (None, Some(item)) => ok_json(&QueueMoveReceipt { item, version }),
             (None, None) => internal(),
         },
-        Some(Ok(Ok(other))) => present(Some(Ok(other))),
-        Some(Err(error)) => present(Some(Err(error))),
-        None => internal(),
+        other => present(other),
     }
 }
 
@@ -151,12 +153,14 @@ pub(super) async fn move_item(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    let request = parse::<MoveSendRequest>(&body, MOVE_SHAPE).map(|body| Request::Move {
-        ids: vec![id.trim().to_owned()],
-        target_printer_id: body.target_printer_id.trim().to_owned(),
-        expected_version: body.expected_version,
-    });
-    single(run(&app, presented, request).await)
+    let build = move || {
+        parse::<MoveSendRequest>(&body, MOVE_SHAPE).map(|body| Request::Move {
+            ids: vec![id.trim().to_owned()],
+            target_printer_id: body.target_printer_id.trim().to_owned(),
+            expected_version: body.expected_version,
+        })
+    };
+    single(run(&app, presented, build).await)
 }
 
 pub(super) async fn move_items(
@@ -165,28 +169,35 @@ pub(super) async fn move_items(
     body: Bytes,
 ) -> Response {
     const SHAPE: &str = "Send {\"item_ids\": 1 to 200 item ids, \"target_printer_id\": a printer id, \"expected_version\": the queue version}";
-    let request = parse::<BulkMoveSendRequest>(&body, SHAPE).and_then(|body| {
-        let mut ids: Vec<String> = Vec::new();
+    let build = move || {
+        let body = parse::<BulkMoveSendRequest>(&body, SHAPE)?;
+        let (mut ids, mut seen) = (Vec::new(), HashSet::new());
         for id in body.item_ids.iter().map(|id| id.trim()) {
-            if !ids.iter().any(|known| known == id) {
+            if id.is_empty() {
+                return Err(bad(SHAPE, None));
+            }
+            if seen.insert(id) {
+                if ids.len() == MAX_ITEMS {
+                    return Err(bad(SHAPE, None));
+                }
                 ids.push(id.to_owned());
             }
         }
-        let fits = (1..=MAX_ITEMS).contains(&ids.len()) && ids.iter().all(|id| !id.is_empty());
-        fits.then(|| Request::Move {
+        if ids.is_empty() {
+            return Err(bad(SHAPE, None));
+        }
+        Ok(Request::Move {
             ids,
             target_printer_id: body.target_printer_id.trim().to_owned(),
             expected_version: body.expected_version,
         })
-        .ok_or(SHAPE)
-    });
-    match run(&app, presented, request).await {
-        Some(Ok(Err(detail))) => bad(detail),
-        Some(Ok(Ok(Reply::Moved {
+    };
+    match run(&app, presented, build).await {
+        Some(Ok(Reply::Moved {
             moved,
             skipped,
             version,
-        }))) => {
+        })) => {
             let moved: Option<Vec<QueuedSend>> = moved.iter().map(item).collect();
             let skipped = skipped.into_iter().map(|(id, code)| SkippedSend {
                 id,
@@ -205,9 +216,7 @@ pub(super) async fn move_items(
                 None => internal(),
             }
         }
-        Some(Ok(Ok(other))) => present(Some(Ok(other))),
-        Some(Err(error)) => present(Some(Err(error))),
-        None => internal(),
+        other => present(other),
     }
 }
 
@@ -218,20 +227,21 @@ pub(super) async fn reorder(
     body: Bytes,
 ) -> Response {
     const SHAPE: &str = "Send exactly one of {\"position\": an index}, {\"before_id\": an item id} or {\"to_top\": true}, with \"expected_version\": the queue version";
-    let request = parse::<ReorderSendRequest>(&body, SHAPE).and_then(|body| {
+    let build = move || {
+        let body = parse::<ReorderSendRequest>(&body, SHAPE)?;
         let place = match (body.position, body.before_id, body.to_top) {
             (Some(index), None, None) => Place::Index(index),
             (None, Some(before), None) => Place::Before(before.trim().to_owned()),
             (None, None, Some(true)) => Place::Top,
-            _ => return Err(SHAPE),
+            _ => return Err(bad(SHAPE, Some(moves::INVALID_POSITION))),
         };
         Ok(Request::Reorder {
             id: id.trim().to_owned(),
             place,
             expected_version: body.expected_version,
         })
-    });
-    single(run(&app, presented, request).await)
+    };
+    single(run(&app, presented, build).await)
 }
 
 /// Adds the move DTO schemas and fixtures to the generator input; `queued`

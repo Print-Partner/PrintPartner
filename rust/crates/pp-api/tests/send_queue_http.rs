@@ -1049,12 +1049,14 @@ async fn gre_1896_add_refuses_checkoff_units_cut_blank_or_broken() {
     assert_eq!(queue.counts(), before);
 }
 
-#[tokio::test]
-async fn gre_1029_move_bulk_move_and_reorder_over_http_never_send() {
+/// q1 and q2 queued on p-a, q3 done, q4 queued on an unconfigured printer;
+/// p-a and p-b share a profile and p-c has a deeper bed.
+fn moving_queue() -> Queue {
     let items = [
         ("q1", "p-a", "queued", None),
         ("q2", "p-a", "queued", None),
         ("q3", "p-a", "done", None),
+        ("q4", "p-gone", "queued", None),
     ];
     let queue = Queue::open(Targets::default(), &items);
     let printer = |id: &str, depth: u32| {
@@ -1073,6 +1075,12 @@ async fn gre_1029_move_bulk_move_and_reorder_over_http_never_send() {
             [fleet.to_string()],
         )
         .unwrap();
+    queue
+}
+
+#[tokio::test]
+async fn gre_1029_move_bulk_move_and_reorder_over_http_never_send() {
+    let queue = moving_queue();
     // The credential comes first, even for a bad body.
     for path in ["move", "items/q1/move", "items/q1/position"] {
         let path = format!("/api/v2/printer-send-queue/{path}");
@@ -1150,5 +1158,77 @@ async fn gre_1029_move_bulk_move_and_reorder_over_http_never_send() {
     assert_eq!(
         (*queue.targets.dispatches.lock().unwrap(), queue.counts().1),
         (0, 0)
+    );
+}
+
+#[tokio::test]
+async fn gre_1029_moves_refuse_bad_places_and_keep_the_version_when_nothing_changes() {
+    let queue = moving_queue();
+    let ids = |ids: Vec<String>| {
+        json!({"item_ids": ids, "target_printer_id": "p-a", "expected_version": 2}).to_string()
+    };
+    let (none, many) = (
+        ids(vec![]),
+        ids((0..201).map(|n| format!("x{n}")).collect()),
+    );
+    let (bad, q2) = ("400 invalid_position", "items/q2/position");
+    let cases = [
+        (
+            "items/nope/position",
+            r#"{"to_top":true,"expected_version":0}"#,
+            "404 not_found",
+        ),
+        (q2, r#"{"expected_version":0}"#, bad),
+        (
+            q2,
+            r#"{"position":0,"to_top":true,"expected_version":0}"#,
+            bad,
+        ),
+        (q2, r#"{"to_top":false,"expected_version":0}"#, bad),
+        (q2, r#"{"position":2,"expected_version":0}"#, bad),
+        (q2, r#"{"before_id":"q9","expected_version":0}"#, bad),
+        (q2, r#"{"to_top":true}"#, "400"),
+        (q2, r#"{"before_id":"q1","expected_version":0}"#, "200"),
+        (q2, r#"{"position":1,"expected_version":1}"#, "200"),
+        ("move", &none, "400"),
+        ("move", &many, "400"),
+        (
+            "items/q4/move",
+            r#"{"target_printer_id":"p-a","expected_version":2}"#,
+            "409 profile_mismatch",
+        ),
+    ];
+    for (path, body, expected) in cases {
+        let path = format!("/api/v2/printer-send-queue/{path}");
+        let (status, reply) = queue.send("POST", &path, body).await;
+        let got = format!(
+            "{} {}",
+            status.as_u16(),
+            reply["code"].as_str().unwrap_or("")
+        );
+        assert_eq!(got.trim_end(), expected, "{path} {body} {reply}");
+    }
+    // Already on p-a: no row changes, so the version stays 2.
+    let same = json!({"target_printer_id": "p-a", "expected_version": 2}).to_string();
+    let (status, same) = queue
+        .send("POST", "/api/v2/printer-send-queue/items/q2/move", &same)
+        .await;
+    assert_eq!((status, &same["version"]), (StatusCode::OK, &json!(2)));
+    let bulk = json!({"item_ids": ["q1", " q1 ", "q1", "q4"], "target_printer_id": "p-b", "expected_version": 2});
+    let (status, bulk) = queue
+        .send("POST", "/api/v2/printer-send-queue/move", &bulk.to_string())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{bulk}");
+    assert_eq!(
+        (
+            bulk["moved"].as_array().map(Vec::len),
+            &bulk["skipped"],
+            &bulk["version"]
+        ),
+        (
+            Some(1),
+            &json!([{"id": "q4", "reason": "profile_mismatch"}]),
+            &json!(3)
+        )
     );
 }

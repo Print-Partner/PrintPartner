@@ -237,3 +237,68 @@ fn gre_1029_every_queue_change_raises_the_version() {
         "restart interrupts the send, a change"
     );
 }
+
+#[test]
+fn gre_1029_a_call_that_changes_no_row_keeps_the_version() {
+    let queue = Harness::open();
+    queue.fleet();
+    queue.seed(&[
+        ("q1", "p-a", "queued", None),
+        ("q2", "p-gone", "queued", None),
+    ]);
+    let before = queue.rows();
+    // Already on the target: listed as moved, no row or version changes.
+    for ids in [&["q1"][..], &["q1", "q1"]] {
+        let Reply::Moved { moved, version, .. } = queue.move_to(ids, "p-a", 0) else {
+            panic!()
+        };
+        assert_eq!((moved.len(), version), (ids.len(), 0));
+    }
+    // An item whose printer left the fleet has no profile to match.
+    let Reply::Moved { skipped, .. } = queue.move_to(&["q2"], "p-a", 0) else {
+        panic!()
+    };
+    assert_eq!(skipped, [("q2".to_owned(), "profile_mismatch")]);
+    let missing = queue.apply(Request::Reorder {
+        id: "nope".into(),
+        place: Place::Top,
+        expected_version: 0,
+    });
+    assert!(matches!(
+        missing,
+        Reply::Refused {
+            status: 404,
+            code: Some("not_found"),
+            ..
+        }
+    ));
+    let mut database = queue.database();
+    let tx = database.transaction().unwrap();
+    let units = [json!({"id": "nope", "checkoff_units": null})];
+    crate::send_queue::write_units(&tx, &queue.tenant, &units).unwrap();
+    tx.commit().unwrap();
+    // A restart with nothing to adopt or interrupt changes nothing either.
+    let queue = queue.reopen();
+    assert_eq!((queue.version(), queue.rows()), (0, before));
+}
+
+#[test]
+fn gre_1029_the_version_stops_at_the_largest_exact_json_integer() {
+    let queue = Harness::open();
+    let database = queue.database();
+    let max = crate::send_queue::MAX_VERSION;
+    let set = |value: u64| {
+        let sql = "INSERT OR REPLACE INTO app_settings(tenant_id,key,value) VALUES(?1,'printer.queue_version',?2)";
+        database
+            .execute(sql, params![queue.tenant, value.to_string()])
+            .unwrap();
+    };
+    set(max - 1);
+    assert_eq!(
+        crate::send_queue::bump(&database, &queue.tenant).unwrap(),
+        max
+    );
+    assert!(crate::send_queue::bump(&database, &queue.tenant).is_err());
+    set(max + 1);
+    assert!(crate::send_queue::version(&database, &queue.tenant).is_err());
+}

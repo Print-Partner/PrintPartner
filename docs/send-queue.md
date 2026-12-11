@@ -353,7 +353,7 @@ whole number, 0 until the queue first changes. Every committed change to the
 tenant's items raises it: Add, Send now, Remove, Reconcile, a missing file,
 an upload settling, a restart interrupting a send, Accept remapping units,
 and a move or reorder that changes a row. `GET /api/v2/printer-send-queue`
-returns it as `version`. The schema marks `version` optional only so older
+returns it as `version`, which stops at 2^53 - 1 so JSON clients read it exactly. The schema marks `version` optional only so older
 clients' queue fakes still parse; the server always sends it. A move or
 reorder whose `expected_version` is not the current version is 409
 `version_changed` and changes nothing.
@@ -369,7 +369,7 @@ another printer is a new export, not a move.
 | --- | --- |
 | `POST /printer-send-queue/items/{id}/move` | Body `{target_printer_id, expected_version}`. 200 `QueueMoveReceipt`, `{item, version}`; the item goes after every other item. Refused with 409 `version_changed`, 404 `printer_unknown` (target not configured), 404 `not_found`, 409 `not_queued` (sending, sent, failed or removed) or 409 `profile_mismatch`. Moving an item to its own printer changes nothing. |
 | `POST /printer-send-queue/move` (Bulk move) | Body `{item_ids, target_printer_id, expected_version}` with 1 to 200 ids; repeats count once. 200 `BulkMoveReceipt`, `{moved, skipped: [{id, reason}], version}`. Items that can move do, in the order given; the rest are skipped with `not_found`, `not_queued` or `profile_mismatch`. `version_changed` and `printer_unknown` refuse the whole call. |
-| `POST /printer-send-queue/items/{id}/position` (Reorder) | Body `expected_version` plus exactly one of `position` (0-based index among the printer's queued items, this one included), `before_id` (another queued item of the same printer) or `to_top: true`. 200 `QueueMoveReceipt`. The printer's queued items trade the positions they already hold, so no other printer's item moves and the printer never changes. A place outside the queue is 400 `invalid_position`. The order is stored and survives a restart. |
+| `POST /printer-send-queue/items/{id}/position` (Reorder) | Body `expected_version` plus exactly one of `position` (0-based index among the printer's queued items, this one included), `before_id` (another queued item of the same printer) or `to_top: true`. 200 `QueueMoveReceipt`. The printer's queued items trade the positions they already hold, so no other printer's item moves and the printer never changes. No place, two places, `to_top: false` or a place outside the queue is 400 `invalid_position`; a missing item is 404 `not_found`. The order is stored and survives a restart. |
 
 Every route checks the session or API key before it reads the body, so a
 missing or wrong credential is 401 even for a malformed body. Bodies refuse

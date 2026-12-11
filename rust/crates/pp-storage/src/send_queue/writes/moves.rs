@@ -8,7 +8,7 @@
 //! width, depth and height, and slicer preset. An item whose printer is no
 //! longer configured has no known profile and does not move.
 
-use super::{NOT_FOUND, Reply, item};
+use super::{Reply, item};
 use crate::{
     printer_setup::printers::{self, Printer},
     read_model::farm::iso_time,
@@ -105,7 +105,7 @@ pub(super) fn move_items(
             code: Some(PRINTER_UNKNOWN),
         });
     };
-    let (mut moved, mut skipped) = (Vec::new(), Vec::new());
+    let (mut moved, mut skipped, mut changed) = (Vec::new(), Vec::new(), false);
     for id in ids {
         let code = match stored(tx, tenant, id)? {
             None => Some(NOT_FOUND_CODE),
@@ -117,6 +117,7 @@ pub(super) fn move_items(
                     "UPDATE printer_send_queue SET printer_id=?1,position=?2,host_name=NULL,updated_at=?3 WHERE tenant_id=?4 AND id=?5",
                     params![target, next_position(tx, tenant)?, iso_time(SystemTime::now()), tenant, id],
                 )?;
+                changed = true;
                 None
             }
         };
@@ -127,11 +128,9 @@ pub(super) fn move_items(
             }
         }
     }
-    let version = if moved.is_empty() {
-        expected
-    } else {
-        bump(tx, tenant)?
-    };
+    // An item already on `target` stays put, so the version moves only
+    // when a row changed.
+    let version = if changed { bump(tx, tenant)? } else { expected };
     Ok(Reply::Moved {
         moved,
         skipped,
@@ -153,8 +152,8 @@ pub(super) fn reorder(
         return Ok(STALE);
     }
     let printer = match stored(tx, tenant, id)? {
-        None => return Ok(NOT_FOUND),
-        Some((state, _)) if state != "queued" => return Ok(not_queued()),
+        None => return Ok(refusal(NOT_FOUND_CODE)),
+        Some((state, _)) if state != "queued" => return Ok(refusal(NOT_QUEUED)),
         Some((_, printer)) => printer,
     };
     let order: Vec<(String, i64)> = tx
@@ -209,10 +208,6 @@ pub(super) fn reorder(
         skipped: Vec::new(),
         version,
     })
-}
-
-fn not_queued() -> Reply {
-    refusal(NOT_QUEUED)
 }
 
 /// A single Move's refusal for the code Bulk move skips an item with.

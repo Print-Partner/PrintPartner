@@ -67,6 +67,9 @@ pub const UPLOAD_ONLY_KEY: &str = "printer.upload_only";
 /// its queue items raises by at least one, so a stale view can be refused.
 pub const VERSION_KEY: &str = "printer.queue_version";
 
+/// The largest version JSON clients read exactly (2^53 - 1).
+pub const MAX_VERSION: u64 = 9_007_199_254_740_991;
+
 /// The tenant's queue version; 0 before its first change.
 pub(crate) fn version(connection: &Connection, tenant: &str) -> Result<u64> {
     let stored: Option<String> = connection
@@ -76,14 +79,17 @@ pub(crate) fn version(connection: &Connection, tenant: &str) -> Result<u64> {
             |row| row.get(0),
         )
         .optional()?;
-    Ok(stored
+    let version = stored
         .and_then(|value| value.trim().parse().ok())
-        .unwrap_or(0))
+        .unwrap_or(0);
+    anyhow::ensure!(version <= MAX_VERSION, "Stored queue version is too large");
+    Ok(version)
 }
 
 /// Raises the tenant's queue version by one and answers it.
 pub(crate) fn bump(connection: &Connection, tenant: &str) -> Result<u64> {
-    let next = version(connection, tenant)?.saturating_add(1);
+    let next = version(connection, tenant)? + 1;
+    anyhow::ensure!(next <= MAX_VERSION, "The queue version reached its limit");
     let values = params![tenant, VERSION_KEY, next.to_string()];
     if connection.execute(
         "UPDATE app_settings SET value=?3 WHERE tenant_id=?1 AND key=?2",
@@ -203,18 +209,19 @@ pub(crate) fn mark_outcomes(
 /// Replace each table item's `checkoff_units` with the remapped units Accept
 /// computed from [`rows`]. Only for a tenant without the legacy setting.
 pub(crate) fn write_units(tx: &Transaction<'_>, tenant: &str, items: &[Value]) -> Result<()> {
+    let mut changed = 0;
     for item in items {
         let units = item
             .get("checkoff_units")
             .filter(|units| !units.is_null())
             .map(serde_json::to_string)
             .transpose()?;
-        tx.execute(
+        changed += tx.execute(
             "UPDATE printer_send_queue SET checkoff_units=?1 WHERE tenant_id=?2 AND id=?3",
             params![units, tenant, item["id"].as_str()],
         )?;
     }
-    if !items.is_empty() {
+    if changed > 0 {
         bump(tx, tenant)?;
     }
     Ok(())
@@ -234,8 +241,10 @@ pub(crate) fn recover(connection: &mut Connection) -> Result<()> {
         // the setting: dropping the savepoint rolls back that tenant alone.
         let savepoint = tx.savepoint()?;
         match adopt(&savepoint, &tenant, &now) {
-            Ok(()) => {
-                bump(&savepoint, &tenant)?;
+            Ok(inserted) => {
+                if inserted {
+                    bump(&savepoint, &tenant)?;
+                }
                 savepoint.commit()?
             }
             Err(error) if refused(&error) => drop(savepoint),
@@ -413,7 +422,8 @@ fn legacy(connection: &Connection, tenant: &str) -> Result<bool> {
         .is_some())
 }
 
-fn adopt(tx: &Connection, tenant: &str, now: &str) -> Result<()> {
+/// Answers whether it inserted any row.
+fn adopt(tx: &Connection, tenant: &str, now: &str) -> Result<bool> {
     let raw: Option<String> = tx.query_row(
         "SELECT value FROM app_settings WHERE tenant_id=?1 AND key=?2",
         params![tenant, LEGACY_KEY],
@@ -425,10 +435,10 @@ fn adopt(tx: &Connection, tenant: &str, now: &str) -> Result<()> {
         |row| row.get(0),
     )?;
     let Some(items) = raw.as_deref().and_then(|raw| clean(raw, now)) else {
-        return Ok(());
+        return Ok(false);
     };
     if occupied {
-        return Ok(());
+        return Ok(false);
     }
     for (position, item) in items.iter().enumerate() {
         // Node's restart reconciliation, applied as the item moves, so two
@@ -471,7 +481,7 @@ fn adopt(tx: &Connection, tenant: &str, now: &str) -> Result<()> {
         "DELETE FROM app_settings WHERE tenant_id=?1 AND key=?2",
         params![tenant, LEGACY_KEY],
     )?;
-    Ok(())
+    Ok(!items.is_empty())
 }
 
 struct Item {

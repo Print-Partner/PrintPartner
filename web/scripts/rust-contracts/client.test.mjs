@@ -134,6 +134,10 @@ const optionalMembers = {
   SendQueue: new Set(["version"]),
   // Exactly one of the three places; the route refuses any other mix.
   ReorderSendRequest: new Set(["position", "before_id", "to_top"]),
+  // GRE-2234: the item's own printer when absent; receipts always send the token, null included.
+  RequeueSendRequest: new Set(["target_printer_id"]),
+  QueueMoveReceipt: new Set(["undo_token"]),
+  BulkMoveReceipt: new Set(["undo_token"]),
   ScheduleView: new Set(["printers.*.loaded_filaments.*.material", "printers.*.loaded_filaments.*.color_hex", "printers.*.loaded_filaments.*.spool_id", "printers.*.loaded_filaments.*.spool_name", "printers.*.loaded_filaments.*.remaining_grams"]),
   FarmPrinterList: new Set(["printers.*.active_filename", "printers.*.result_id", "printers.*.started_at", "printers.*.elapsed_seconds", "printers.*.remaining_seconds", "printers.*.loaded_filaments.*.material", "printers.*.loaded_filaments.*.color_hex", "printers.*.loaded_filaments.*.spool_id", "printers.*.loaded_filaments.*.spool_name", "printers.*.loaded_filaments.*.remaining_grams"]),
   CheckoffResultList: new Set(["results.*.started_at", "results.*.grams", "results.*.grams_basis", "results.*.filament_color_id", "results.*.filament_label", "results.*.material", "results.*.color_hex"]),

@@ -1135,6 +1135,9 @@ mod tests {
         }
         fn dispatched(&self) {}
         fn discard(&self, _: &Value) {}
+        fn restage(&self, _: &Value) -> std::io::Result<Option<String>> {
+            unreachable!("no sample names a queue item")
+        }
     }
 
     /// The farm read, the printer-host routes and the send queue writes, which
@@ -1257,10 +1260,15 @@ mod tests {
         let missing_proposed_draft = route.name == "stageDraftProposal"
             && status == 409
             && body["detail"] == "Selected Working Plan not found";
-        // The queue move samples name no configured printer or stored item.
+        // The queue move samples name no configured printer, stored item or
+        // undo token.
         let queue_move = matches!(
             route.name,
-            "moveQueuedSend" | "moveQueuedSends" | "reorderQueuedSend"
+            "moveQueuedSend"
+                | "moveQueuedSends"
+                | "reorderQueuedSend"
+                | "requeueQueuedSend"
+                | "undoQueueAction"
         ) && matches!(status, 404 | 409)
             && body["detail"].is_string();
         status == 200

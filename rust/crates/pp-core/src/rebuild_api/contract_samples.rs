@@ -159,6 +159,8 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
         "requestPasswordReset",
         || json!({"email": "absent@example.test"}),
     ),
+    // No such item: refused, and nothing is queued.
+    ("requeueQueuedSend", || json!({"expected_version": 0})),
     ("resetKitCatalog", || json!({})),
     ("resetPathHints", || json!({})),
     // A wrong confirmation is refused before any stage is looked up.
@@ -193,6 +195,10 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
     (
         "undoManualCheckoffBurst",
         || json!({"undo_token": "ppb_unknown"}),
+    ),
+    (
+        "undoQueueAction",
+        || json!({"undo_token": "client-contract"}),
     ),
     ("updateIntegration", || json!({"name": "Client contract"})),
     ("updatePrinter", || json!({"name": "Client contract"})),

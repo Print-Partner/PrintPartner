@@ -352,9 +352,15 @@ async fn gre_1267_send_checks_take_only_a_sliced_file_staged_in_printer_uploads(
         refused(StatusCode::BAD_REQUEST, NOT_SLICED)
     );
 
+    // Requeue copies the staged file into a directory of its own.
+    let copy = PathBuf::from(targets.restage(&staged).unwrap().unwrap());
+    assert_ne!(copy.parent(), path.parent());
+    assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(&path).unwrap());
+
     // The staged file is gone: Missing, for Send now and Send ready, and
-    // before the host is checked.
+    // before the host is checked. Requeue has nothing to copy.
     std::fs::remove_file(&path).unwrap();
+    assert_eq!(targets.restage(&staged).unwrap(), None);
     for idle in [false, true] {
         assert_eq!(prepare(&targets, &staged, idle).await, Prepared::Missing);
     }

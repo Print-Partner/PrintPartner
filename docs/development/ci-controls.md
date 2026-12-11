@@ -184,14 +184,21 @@ The ruleset relies on CI and resolved review threads, and Chad merges.
 
 ### Auto-merge
 
-`.github/workflows/auto-merge.yml` runs `gh pr merge <number> --auto --squash --match-head-commit <sha>` when a PR is opened, reopened or marked ready.
+`.github/workflows/auto-merge.yml` runs `gh pr merge <number> --auto --squash --match-head-commit <sha>` when a PR is opened, reopened or marked ready, unless the PR needs owner review.
 It acts only on a non-draft PR that the `poitee` account opened against the default branch from a branch in this repository. Fork and Dependabot PRs are skipped.
 GitHub then merges the PR when the ruleset is satisfied: the six checks and resolved review threads. The workflow changes neither requirement.
 
 - The job uses the repository secret `PP_AUTOMERGE_TOKEN`, a fine-grained token for this repository with read and write access to contents and pull requests. Without the secret the job prints a skip line and exits 0.
   `GITHUB_TOKEN` cannot replace it: a merge that `GITHUB_TOKEN` enables starts no `push` runs on `main`, so the main CI runs, the image publish and Pages would not start.
-- The workflow runs on `pull_request_target` so a PR cannot edit the job that reads the secret. It checks out nothing and passes the PR number and head SHA through `env`.
-- To hold one PR, open it as a draft, or run `gh pr merge <number> --disable-auto`. Marking a draft ready enables auto-merge again.
+- The workflow runs on `pull_request`, so fork PRs get no secrets. GitHub loads `auto-merge.yml` itself from the PR ref; `.github/CODEOWNERS` and the main ruleset protect edits to it.
+- The job checks out only `scripts/auto_merge_gate.py`, `scripts/merge_class.py`, `scripts/merge-classes.json` and `.github/CODEOWNERS`, from the PR's base commit (`base.sha`). A PR cannot change the rules that judge it, and no PR code runs.
+- The job lists the PR's changed files with `gh api --paginate --slurp repos/<repo>/pulls/<number>/files` and runs `scripts/auto_merge_gate.py` on them. The gate checks every path, and the old path of a rename.
+- The gate leaves auto-merge off when the [merge class](../../scripts/merge-classes.json) is `owner`, or when any path matches a `.github/CODEOWNERS` entry. A leading `/` anchors an entry at the repository root, as on GitHub.
+- The gate fails closed: an API error, a malformed response, unreadable rules, or a file list shorter than the PR's `changed_files` count (GitHub lists at most 3,000 files) also leaves auto-merge off.
+- When the gate refuses, the job writes the reason as a notice and in the step summary, and turns off auto-merge that is already on. A failed read of the auto-merge state fails the job.
+- On `synchronize` (new commits) the job only re-runs the gate: it can turn auto-merge off, never on.
+- `scripts/test_auto_merge_gate.py` runs in the `agent-guidance` job of `.github/workflows/actionlint.yml`.
+- To hold one PR, open it as a draft, or run `gh pr merge <number> --disable-auto`. Marking a draft ready enables auto-merge again, unless the gate refuses.
 - To turn it off for the repository, delete the secret or disable the workflow under Actions.
 
 ### Apply the GitHub review cutover

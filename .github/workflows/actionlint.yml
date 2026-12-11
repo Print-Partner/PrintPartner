@@ -30,6 +30,7 @@ jobs:
           python3 -B -m unittest discover -s scripts -p test_agent_guidance.py -v
           python3 -B scripts/check-agent-guidance.py
           python3 -B -m unittest discover -s scripts -p test_agent_guard.py -v
+          python3 -B -m unittest discover -s scripts -p test_auto_merge_gate.py -v
           python3 -B -m unittest discover -s scripts -p test_pre_commit_sparse_snapshot.py -v
 
   large-files:

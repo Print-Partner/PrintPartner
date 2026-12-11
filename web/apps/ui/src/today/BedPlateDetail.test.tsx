@@ -65,6 +65,22 @@ function renderBeds(results: Result[]) {
 
 const trigger = (n: number) => screen.getByRole("button", { name: new RegExp(`^Plate ${n} · `) });
 
+/** Opens plate 1 and returns its facts by term: the `dd` after each `dt`. */
+function openFacts() {
+  fireEvent.click(trigger(1));
+  const region = screen.getByRole("region", { name: /^Plate 1 · / });
+  return (term: string) => within(region).getByText(term, { selector: "dt" }).nextElementSibling;
+}
+
+const wcag = () =>
+  axe.run(document.body, {
+    runOnly: {
+      type: "tag",
+      values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"],
+    },
+    rules: { "color-contrast": { enabled: false } },
+  });
+
 afterEach(cleanup);
 
 describe("Beds plates expand in place", () => {
@@ -157,6 +173,67 @@ describe("Beds plates expand in place", () => {
     );
   });
 
+  it("shows the enriched start, filament and grams when the core reports them", () => {
+    renderBeds([
+      result("r1", "p1", {
+        started_at: "2026-11-05T17:00:00.000Z",
+        grams: 42,
+        grams_basis: "measured",
+        filament_color_id: "bambu-pla-basic-black",
+        filament_label: "Bambu PLA Basic Black",
+        material: "PLA",
+        color_hex: "#1A1A1A",
+      }),
+    ]);
+    const fact = openFacts();
+    expect(fact("Filament")?.textContent).toBe("Bambu PLA Basic Black · PLA · #1A1A1A");
+    const swatch = fact("Filament")?.querySelector(".pp-plate-swatch") as HTMLElement;
+    expect(swatch.getAttribute("aria-hidden")).toBe("true");
+    expect(swatch.style.background).toMatch(/26, 26, 26|#1a1a1a/i);
+    expect(fact("Grams")?.textContent).toBe("42 g (measured)");
+    expect(fact("Started")?.textContent).toMatch(/2026/);
+    expect(fact("Started")?.textContent).not.toBe(NOT_RECORDED);
+    expect(trigger(1).textContent).not.toContain(NOT_RECORDED);
+  });
+
+  it("keeps Not recorded for enriched facts the core leaves out or sends null", () => {
+    renderBeds([
+      result("r1", "p1", {
+        started_at: null,
+        grams: null,
+        grams_basis: null,
+        filament_label: null,
+        material: null,
+        color_hex: null,
+      }),
+    ]);
+    const fact = openFacts();
+    expect(fact("Filament")?.textContent).toBe(NOT_RECORDED);
+    expect(fact("Filament")?.querySelector(".pp-plate-swatch")).toBeNull();
+    expect(fact("Grams")?.textContent).toBe(NOT_RECORDED);
+    expect(fact("Started")?.textContent).toBe(NOT_RECORDED);
+  });
+
+  it("treats blank filament facts as not recorded, with no swatch or stray separator", () => {
+    renderBeds([result("r1", "p1", { filament_label: " ", material: "PLA ", color_hex: "  " })]);
+    const fact = openFacts();
+    expect(fact("Filament")?.textContent).toBe("PLA");
+    expect(fact("Filament")?.querySelector(".pp-plate-swatch")).toBeNull();
+  });
+
+  it("draws the swatch with the shared filament swatch class", () => {
+    renderBeds([result("r1", "p1", { color_hex: "#1a1a1a" })]);
+    const swatch = openFacts()("Filament")?.querySelector("span");
+    expect(swatch?.className).toBe("pp-filament-swatch pp-plate-swatch");
+  });
+
+  it("shows grams without a basis when the core sends no basis", () => {
+    renderBeds([result("r1", "p1", { grams: 7, material: "PETG" })]);
+    const fact = openFacts();
+    expect(fact("Grams")?.textContent).toBe("7 g");
+    expect(fact("Filament")?.textContent).toBe("PETG");
+  });
+
   it("turns the expand motion off under prefers-reduced-motion", () => {
     const reduced = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
     expect(reduced).toMatch(/transition-duration: 0ms/);
@@ -166,16 +243,24 @@ describe("Beds plates expand in place", () => {
 
   it("has no axe violations collapsed or expanded", async () => {
     renderBeds([result("r1", "p1"), result("r2", "p2")]);
-    const run = () =>
-      axe.run(document.body, {
-        runOnly: {
-          type: "tag",
-          values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"],
-        },
-        rules: { "color-contrast": { enabled: false } },
-      });
+    const run = wcag;
     expect((await run()).violations).toEqual([]);
     fireEvent.click(trigger(2));
     expect((await run()).violations).toEqual([]);
+  });
+
+  it("has no axe violations with the enriched facts shown", async () => {
+    renderBeds([
+      result("r1", "p1", {
+        started_at: "2026-11-05T17:00:00.000Z",
+        grams: 42,
+        grams_basis: "estimated",
+        filament_label: "PLA Black",
+        material: "PLA",
+        color_hex: "#1a1a1a",
+      }),
+    ]);
+    fireEvent.click(trigger(1));
+    expect((await wcag()).violations).toEqual([]);
   });
 });

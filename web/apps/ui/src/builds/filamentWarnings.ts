@@ -1,11 +1,11 @@
-import type { FarmPrinterList, FilamentShortfalls } from "@print-partner/rust-client";
+import type { FilamentShortfalls } from "@print-partner/rust-client";
+import { filled, loadedSlotFor, type LoadedSlot } from "../core/filament";
 
 /**
  * Filament warnings for a plate or Build (GRE-2213). Pure: it reads what the core reports and
  * never fills a gap with a number. A side the core does not report comes back as `unknown`.
  */
 
-type LoadedFilament = FarmPrinterList["printers"][number]["loaded_filaments"][number];
 type FilamentNeed = Extract<FilamentShortfalls, { kind: "ready" }>["filaments"][number];
 
 /** What a plate or Build needs on one filament. */
@@ -18,20 +18,6 @@ export interface RequiredFilament {
   color: string | null;
   /** Grams still needed when a print recorded them; null when not recorded. */
   gramsNeeded: number | null;
-}
-
-/** One loaded slot on the target printer. */
-export interface LoadedSlot {
-  slot: number;
-  /** Null when the printer reports the slot without a filament. */
-  filamentId: string | null;
-  label: string;
-  material: string | null;
-  color: string | null;
-  /** The loaded spool's name, such as `S-11`, when the core reports it. */
-  spoolName: string | null;
-  /** The loaded spool's remaining grams, when the core reports them. */
-  remainingGrams: number | null;
 }
 
 /** What Spoolman says about stock of the required filament. */
@@ -71,25 +57,25 @@ export interface FilamentCheck {
   stockActions: boolean;
 }
 
-export const slotFromCore = (loaded: LoadedFilament): LoadedSlot => ({
-  slot: loaded.slot,
-  filamentId: loaded.filament_color_id,
-  label: loaded.label,
-  // The core's loaded slots carry no material, color, spool name or grams yet.
-  material: null,
-  color: null,
-  spoolName: null,
-  remainingGrams: null,
-});
-
 const spoolName = (slot: LoadedSlot) => slot.spoolName ?? `Slot ${slot.slot}`;
 
+/** Materials and hex colors compare without case: `PLA` is `pla`, `#1A1A1A` is `#1a1a1a`. */
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * What every loaded slot gets wrong. Material wins when it is known on both sides and
+ * differs in every slot; then color; else the filament, without saying which.
+ */
 function differs(
   required: RequiredFilament,
   loaded: LoadedSlot[],
 ): "material" | "color" | "filament" {
   const known = (pick: (s: LoadedSlot) => string | null, want: string | null) =>
-    want !== null && loaded.every((s) => pick(s) !== null && pick(s) !== want);
+    want !== null &&
+    loaded.every((s) => {
+      const got = pick(s);
+      return got !== null && !same(got, want);
+    });
   if (known((s) => s.material, required.material)) return "material";
   if (known((s) => s.color, required.color)) return "color";
   return "filament";
@@ -103,7 +89,7 @@ function loadedWarnings(
     return { match: null, warnings: [{ kind: "loaded_unknown", reason: "no_printer" }] };
   if (loaded.length === 0)
     return { match: null, warnings: [{ kind: "loaded_unknown", reason: "no_slots" }] };
-  const match = loaded.find((s) => s.filamentId === required.filamentId) ?? null;
+  const match = loadedSlotFor(loaded, required.filamentId);
   if (match) return { match, warnings: [] };
   // A slot the printer reports without a filament could hold the right one.
   if (loaded.some((s) => s.filamentId === null)) {
@@ -238,7 +224,7 @@ export const requiredFromNeed = (
 ): RequiredFilament => ({
   filamentId: need.filament_color_id,
   label: need.label,
-  material: null,
-  color: null,
+  material: filled(need.material),
+  color: filled(need.color_hex),
   gramsNeeded,
 });

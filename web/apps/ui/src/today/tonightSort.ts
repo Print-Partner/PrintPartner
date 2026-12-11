@@ -1,21 +1,16 @@
 import type { CheckoffResultList, FarmPrinterList } from "@print-partner/rust-client";
+import { filled, loadedSlotFor, slotFromCore } from "../core/filament";
 
 type CheckoffResult = CheckoffResultList["results"][number];
 type FarmPrinter = FarmPrinterList["printers"][number];
 
 /**
  * Tonight's severity tiers, most urgent first. Build tasks follow every tier, in the
- * server's rank (the Ranked tasks list). `spool_light` has no source yet: the printer
- * read carries loaded filament but no spool weight, so no printer lands in it until the
- * core reports one.
+ * server's rank (the Ranked tasks list). A running printer lands in `spool_light` only when
+ * the core reports both the loaded spool's remaining grams and the print's grams, and the
+ * spool holds less than the rest of the print needs.
  */
-const TONIGHT_TIERS = [
-  "failed",
-  "paused",
-  "bed_to_clear",
-  "spool_light",
-  "printing",
-] as const;
+const TONIGHT_TIERS = ["failed", "paused", "bed_to_clear", "spool_light", "printing"] as const;
 type Severity = (typeof TONIGHT_TIERS)[number];
 
 /** The one next step a tile offers. It only navigates: every write it leads to asks first. */
@@ -81,6 +76,75 @@ const checkoffOf = (r: CheckoffResult | undefined) =>
   r ? `/builds/${r.profile_id}/checkoff` : "/farm";
 
 /**
+ * The `state` result for the printer's current print. When the printer names one, only that
+ * one, even if this results read does not have it yet. A watching printer running a file it
+ * names without a result runs a print Print Partner did not send: no result is its print.
+ * Otherwise its newest `state` result.
+ */
+function current(
+  results: readonly CheckoffResult[],
+  p: FarmPrinter,
+  state: CheckoffResult["state"],
+): CheckoffResult | undefined {
+  if (p.result_id != null) return results.find((r) => r.id === p.result_id && r.state === state);
+  if (state === "watching" && filled(p.active_filename)) return undefined;
+  return latest(results, p.id, state);
+}
+
+/** "1 h 5 min", "12 min" or "under a minute". */
+function durationText(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes === 0) return "under a minute";
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return h === 0 ? `${m} min` : m === 0 ? `${h} h` : `${h} h ${m} min`;
+}
+
+/**
+ * What the printer reports about its running print, as sentence tail: the file, progress,
+ * start, elapsed and remaining time. Each part is left out when the core omits it.
+ */
+function runningFacts(p: FarmPrinter, verb: "running" | "paused"): string {
+  const active = filled(p.active_filename);
+  const file = active ? `${active} ${verb}` : `${verb === "paused" ? "its" : "a"} print ${verb}`;
+  const progress = p.progress_percent == null ? "" : ` at ${p.progress_percent}%`;
+  const times = [
+    p.started_at ? `started ${p.started_at}` : null,
+    p.elapsed_seconds != null ? `${durationText(p.elapsed_seconds)} in` : null,
+    p.remaining_seconds != null ? `${durationText(p.remaining_seconds)} left` : null,
+  ].filter((t) => t !== null);
+  return `${file}${progress}${times.length ? `; ${times.join(", ")}` : ""}`;
+}
+
+interface LightSpool {
+  spool: string;
+  remaining: number;
+  needed: number;
+  filename: string;
+}
+
+/**
+ * The loaded spool that cannot finish this print, or null. Needs the print's grams and its
+ * filament from the Checkoff result, and that filament's slot with `remaining_grams`. The
+ * grams still to print scale with the reported progress; with no progress, the whole print.
+ */
+function lightSpool(p: FarmPrinter, r: CheckoffResult | undefined): LightSpool | null {
+  const filamentId = filled(r?.filament_color_id);
+  if (!r || r.grams == null || !filamentId) return null;
+  const slot = loadedSlotFor(p.loaded_filaments.map(slotFromCore), filamentId);
+  if (!slot || slot.remainingGrams === null) return null;
+  const left = p.progress_percent == null ? 100 : 100 - p.progress_percent;
+  const needed = Math.ceil((r.grams * left) / 100);
+  if (slot.remainingGrams >= needed) return null;
+  return {
+    spool: slot.spoolName ?? `Slot ${slot.slot}`,
+    remaining: slot.remainingGrams,
+    needed,
+    filename: r.filename,
+  };
+}
+
+/**
  * One tile per printer that needs someone tonight, from the printer read and the Checkoff
  * results. Ready printers and ones the app does not watch (not set up, manual, unknown)
  * are left out.
@@ -92,10 +156,9 @@ export function tonightItems(
   const items: TonightItem[] = [];
   for (const p of printers) {
     const base = { id: p.id, printer: p.name };
-    const progress = p.progress_percent === null ? "" : ` at ${p.progress_percent}%`;
     switch (p.state.display) {
       case "failed": {
-        const r = latest(results, p.id, "host_failed");
+        const r = current(results, p, "host_failed");
         items.push({
           ...base,
           severity: "failed",
@@ -122,7 +185,7 @@ export function tonightItems(
           severity: "paused",
           status: STATUS.paused,
           action: { label: "Inspect", to: "/farm" },
-          why: `The printer reports its print paused${progress}.`,
+          why: `The printer reports ${runningFacts(p, "paused")}.`,
         });
         break;
       case "bed_to_clear": {
@@ -138,15 +201,28 @@ export function tonightItems(
         });
         break;
       }
-      case "printing":
-        items.push({
-          ...base,
-          severity: "printing",
-          status: STATUS.printing,
-          action: { label: "Inspect", to: "/farm" },
-          why: `The printer reports a print running${progress}.`,
-        });
+      case "printing": {
+        const running = `The printer reports ${runningFacts(p, "running")}.`;
+        const light = lightSpool(p, current(results, p, "watching"));
+        items.push(
+          light
+            ? {
+                ...base,
+                severity: "spool_light",
+                status: STATUS.spool_light,
+                action: { label: "Swap spool", to: "/farm" },
+                why: `${light.spool} has ${light.remaining} g left; the rest of ${light.filename} needs about ${light.needed} g. ${running}`,
+              }
+            : {
+                ...base,
+                severity: "printing",
+                status: STATUS.printing,
+                action: { label: "Inspect", to: "/farm" },
+                why: running,
+              },
+        );
         break;
+      }
       default:
         break;
     }

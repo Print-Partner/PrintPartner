@@ -10,11 +10,12 @@ import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { routes } from "../routes";
+import { slotFromCore, type LoadedSlot } from "../core/filament";
 import {
   checkFilament,
+  requiredFromNeed,
   runOutText,
   warningText,
-  type LoadedSlot,
   type RequiredFilament,
 } from "./filamentWarnings";
 import { printer, READY, type Printer } from "./sendQueueFake.test-utils";
@@ -133,6 +134,17 @@ function renderProduction(fetchMock: ReturnType<typeof core>) {
 }
 
 const panel = () => screen.findByRole("region", { name: "Job & Parts" });
+const wcag = (el: Element) =>
+  axe.run(el, {
+    runOnly: {
+      type: "tag",
+      values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"],
+    },
+    rules: { "color-contrast": { enabled: false } },
+  });
+/** The text of the `dd` after a `dt` named `term` inside `el`. */
+const factIn = (el: HTMLElement) => (term: string) =>
+  within(el).getByText(term, { selector: "dt" }).nextElementSibling?.textContent;
 const card = (name: string) => screen.findByRole("article", { name });
 const rowsOf = (list: HTMLElement) =>
   Array.from(list.children).filter((c) => !(c as HTMLElement).hasAttribute("data-spacer"));
@@ -283,13 +295,7 @@ describe("GRE-2213 Job & Parts on the Production tab", () => {
     await waitFor(() =>
       expect(within(region).getAllByRole("list", { name: "Filament warnings" })).toHaveLength(2),
     );
-    const results = await axe.run(region, {
-      runOnly: {
-        type: "tag",
-        values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"],
-      },
-      rules: { "color-contrast": { enabled: false } },
-    });
+    const results = await wcag(region);
     expect(results.violations).toEqual([]);
   });
 });
@@ -367,6 +373,265 @@ describe("filament warnings", () => {
     ]);
     expect(down.stockActions).toBe(false);
     expect(checkFilament(REQUIRED, [slot()], STOCK).stockActions).toBe(true);
+  });
+});
+
+describe("BE-2 enriched reads in filament warnings", () => {
+  it("maps the core's slot facts and keeps omitted or null ones null", () => {
+    expect(
+      slotFromCore({
+        slot: 1,
+        filament_color_id: FILAMENT_ID,
+        label: LABEL,
+        material: "PLA",
+        color_hex: "#1a1a1a",
+        spool_id: "7",
+        spool_name: "S-11",
+        remaining_grams: 240,
+      }),
+    ).toEqual({
+      slot: 1,
+      filamentId: FILAMENT_ID,
+      label: LABEL,
+      material: "PLA",
+      color: "#1a1a1a",
+      spoolName: "S-11",
+      remainingGrams: 240,
+    });
+    const bare = { material: null, color: null, spoolName: null, remainingGrams: null };
+    expect(slotFromCore({ slot: 0, filament_color_id: null, label: "" })).toMatchObject(bare);
+    expect(
+      slotFromCore({
+        slot: 0,
+        filament_color_id: null,
+        label: "",
+        material: null,
+        color_hex: null,
+        spool_name: null,
+        remaining_grams: null,
+      }),
+    ).toMatchObject(bare);
+  });
+
+  it("maps a need's material and color, or null when left out", () => {
+    expect(requiredFromNeed(need({ material: "PLA", color_hex: "#1A1A1A" }))).toEqual({
+      filamentId: FILAMENT_ID,
+      label: LABEL,
+      material: "PLA",
+      color: "#1A1A1A",
+      gramsNeeded: 42,
+    });
+    expect(requiredFromNeed(need())).toMatchObject({ material: null, color: null });
+  });
+
+  it("tells material from color with the core's facts, ignoring case", () => {
+    const required = requiredFromNeed(need({ material: "PLA", color_hex: "#1A1A1A" }));
+    const loaded = (extra: Partial<Parameters<typeof slotFromCore>[0]>) => [
+      slotFromCore({ slot: 0, filament_color_id: "other", label: "Other", ...extra }),
+    ];
+    const differs = (extra: Partial<Parameters<typeof slotFromCore>[0]>) =>
+      checkFilament(required, loaded(extra), STOCK).warnings.find((w) => w.kind === "wrong_loaded");
+    expect(differs({ material: "PETG", color_hex: "#ff0000" })).toMatchObject({
+      differs: "material",
+    });
+    expect(differs({ material: "pla", color_hex: "#FF0000" })).toMatchObject({ differs: "color" });
+    expect(differs({ material: "pla", color_hex: "#1a1a1a" })).toMatchObject({
+      differs: "filament",
+    });
+    // One side unknown: the other side decides, or it falls back to the filament.
+    expect(differs({ color_hex: "#ff0000" })).toMatchObject({ differs: "color" });
+    expect(differs({})).toMatchObject({ differs: "filament" });
+    expect(warningText(differs({ material: "PETG" })!)).toBe(
+      `Wrong material loaded: needs ${LABEL}; loaded Slot 0 Other.`,
+    );
+  });
+
+  it("runs out from the core's remaining grams, and stays Unknown when they are left out", () => {
+    const required = requiredFromNeed(need());
+    const known = slotFromCore({
+      slot: 0,
+      filament_color_id: FILAMENT_ID,
+      label: LABEL,
+      spool_name: "S-11",
+      remaining_grams: 21,
+    });
+    const check = checkFilament(required, [known], STOCK);
+    expect(runOutText(check.runOut)).toBe("S-11 runs out at 50%");
+    expect(check.warnings.map(warningText)).toEqual([
+      "Spool too light: S-11 has 21 g; this needs 42 g.",
+    ]);
+    const enough = slotFromCore({
+      slot: 0,
+      filament_color_id: FILAMENT_ID,
+      label: LABEL,
+      remaining_grams: 42,
+    });
+    expect(runOutText(checkFilament(required, [enough], STOCK).runOut)).toBe("Slot 0 has enough");
+    const unknown = slotFromCore({ slot: 0, filament_color_id: FILAMENT_ID, label: LABEL });
+    expect(checkFilament(required, [unknown], STOCK).runOut).toEqual({
+      kind: "unknown",
+      reason: "the printer does not report the loaded spool's grams",
+    });
+  });
+});
+
+describe("Filament facts from review round 1", () => {
+  const core1 = (extra: Partial<Parameters<typeof slotFromCore>[0]>) =>
+    slotFromCore({ slot: 0, filament_color_id: FILAMENT_ID, label: LABEL, ...extra });
+
+  it("maps blank or whitespace material, color and spool name to null", () => {
+    expect(core1({ material: " ", color_hex: "", spool_name: "\t" })).toMatchObject({
+      material: null,
+      color: null,
+      spoolName: null,
+    });
+    expect(core1({ material: " PLA ", spool_name: " S-11 " })).toMatchObject({
+      material: "PLA",
+      spoolName: "S-11",
+    });
+    expect(requiredFromNeed(need({ material: "  ", color_hex: " " }))).toMatchObject({
+      material: null,
+      color: null,
+    });
+  });
+
+  it("never calls a wrong material from a blank one", () => {
+    const required = requiredFromNeed(need({ material: "PLA" }));
+    const other = slotFromCore({ slot: 0, filament_color_id: "x", label: "X", material: " " });
+    expect(checkFilament(required, [other], STOCK).warnings[0]).toMatchObject({
+      differs: "filament",
+    });
+  });
+
+  it("judges a duplicate filament by its fullest slot, and stays Unknown beside an unweighed one", () => {
+    const required = requiredFromNeed(need());
+    const light = core1({ spool_name: "S-1", remaining_grams: 10 });
+    const full = core1({ slot: 1, spool_name: "S-2", remaining_grams: 300 });
+    const unweighed = core1({ slot: 2, spool_name: "S-3" });
+    const both = checkFilament(required, [light, full], STOCK);
+    expect(runOutText(both.runOut)).toBe("S-2 has enough");
+    expect(both.warnings).toEqual([]);
+    const unknown = checkFilament(required, [light, unweighed], STOCK);
+    expect(runOutText(unknown.runOut)).toBe("Unknown");
+    expect(unknown.warnings.map((w) => w.kind)).not.toContain("spool_light");
+    const lightest = checkFilament(
+      required,
+      [light, core1({ slot: 1, remaining_grams: 20 })],
+      STOCK,
+    );
+    expect(runOutText(lightest.runOut)).toBe("Slot 1 runs out at 47%");
+  });
+});
+
+describe("BE-2 enriched reads on Job & Parts", () => {
+  const RUNNING = job("running-plate", [[11, "bracket.stl"]], {
+    grams: 30,
+    grams_basis: "estimated",
+    filament_color_id: FILAMENT_ID,
+    filament_label: LABEL,
+    material: "PLA",
+    color_hex: "#1a1a1a",
+  });
+  const loadedWith = (extra: Partial<Printer["loaded_filaments"][number]>) => [
+    {
+      ...printer("p1", "Micron", READY),
+      loaded_filaments: [{ slot: 1, filament_color_id: FILAMENT_ID, label: LABEL, ...extra }],
+    },
+  ];
+
+  it("shows the plate's filament and grams, and runs out from the plate's own grams", async () => {
+    renderProduction(
+      core({
+        jobs: [RUNNING],
+        printers: loadedWith({ spool_name: "S-11", remaining_grams: 15 }),
+      }),
+    );
+    const plate = await card("Printing plate: running-plate.gcode");
+    const fact = factIn(plate);
+    expect(fact("Filament")).toBe(`${LABEL} · PLA · #1a1a1a`);
+    expect(fact("Grams")).toBe("30 g (estimated)");
+    await waitFor(() => expect(fact("Loaded spool run-out")).toBe("S-11 runs out at 50%"));
+    expect(plate.textContent).toContain("Spool too light: S-11 has 15 g; this needs 30 g.");
+  });
+
+  it("says Unknown for the plate's filament, grams and run-out when the core leaves them out", async () => {
+    renderProduction(
+      core({ jobs: [job("running-plate", [[11, "bracket.stl"]])], printers: loadedWith({}) }),
+    );
+    const plate = await card("Printing plate: running-plate.gcode");
+    const fact = factIn(plate);
+    expect(fact("Filament")).toBe("Unknown");
+    expect(fact("Grams")).toBe("Unknown");
+    await waitFor(() => expect(fact("Loaded spool run-out")).toBe("Unknown"));
+    expect(plate.textContent).not.toMatch(/Spool too light/);
+  });
+
+  it("warns of a wrong material from the core's facts", async () => {
+    renderProduction(
+      core({
+        printers: [
+          {
+            ...printer("p1", "Micron", READY),
+            loaded_filaments: [
+              {
+                slot: 0,
+                filament_color_id: "spoolman:local:filament:9",
+                label: "PETG Black",
+                material: "PETG",
+                color_hex: "#1a1a1a",
+              },
+            ],
+          },
+        ],
+        shortfalls: ready([need({ material: "PLA", color_hex: "#1A1A1A" })]),
+      }),
+    );
+    const failed = await card("Failed plate: failed-plate.gcode");
+    await waitFor(() =>
+      expect(within(failed).getByRole("list", { name: "Filament warnings" }).textContent).toContain(
+        `Wrong material loaded: needs ${LABEL}; loaded Slot 0 PETG Black.`,
+      ),
+    );
+  });
+
+  it("checks the plate's own filament when the Plan's shortfalls name none of its Parts", async () => {
+    renderProduction(
+      core({
+        jobs: [RUNNING],
+        printers: loadedWith({ spool_name: "S-11", remaining_grams: 300 }),
+        shortfalls: ready([]),
+      }),
+    );
+    const plate = await card("Printing plate: running-plate.gcode");
+    await waitFor(() => expect(factIn(plate)("Loaded spool run-out")).toBe("S-11 has enough"));
+    expect(plate.textContent).toContain("Stock: Unknown. Spoolman has no row for this filament.");
+  });
+
+  it("says the Build has no accepted Plan when checking the plate's own filament", async () => {
+    renderProduction(
+      core({
+        jobs: [RUNNING],
+        printers: loadedWith({ spool_name: "S-11", remaining_grams: 300 }),
+        shortfalls: { kind: "no_accepted_plan", profile_id: 2 },
+      }),
+    );
+    const plate = await card("Printing plate: running-plate.gcode");
+    await waitFor(() =>
+      expect(plate.textContent).toContain(
+        "Stock: Unknown. The Build has no accepted Plan, so its stock is not read.",
+      ),
+    );
+    expect(plate.textContent).not.toContain("not read yet");
+  });
+
+  it("has no axe violations with the enriched facts shown", async () => {
+    renderProduction(
+      core({ jobs: [RUNNING], printers: loadedWith({ spool_name: "S-11", remaining_grams: 15 }) }),
+    );
+    const region = await panel();
+    await within(region).findByText("Spool too light: S-11 has 15 g; this needs 30 g.");
+    const results = await wcag(region);
+    expect(results.violations).toEqual([]);
   });
 });
 
@@ -517,6 +782,25 @@ describe("Loaded fact in the Overview's Filament section", () => {
     ]);
     const fact = await loadedFact();
     await waitFor(() => expect(fact()).toBe("Micron, slot 2loaded now"));
+  });
+
+  it("adds the spool's name and grams left when the core reports them", async () => {
+    renderOverview([
+      {
+        ...printer("p1", "Micron", READY),
+        loaded_filaments: [
+          {
+            slot: 2,
+            filament_color_id: FILAMENT_ID,
+            label: LABEL,
+            spool_name: "S-11",
+            remaining_grams: 240,
+          },
+        ],
+      },
+    ]);
+    const fact = await loadedFact();
+    await waitFor(() => expect(fact()).toBe("Micron, slot 2 (S-11, 240 g left)loaded now"));
   });
 
   it("says Unknown when the printer reports no slots", async () => {

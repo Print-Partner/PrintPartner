@@ -86,6 +86,12 @@
   font-variant-numeric: var(--font-numeric);
 }
 
+/* Size, border and forced colors come from .pp-filament-swatch in theme.css. */
+.pp-plate-swatch {
+  margin-right: 6px;
+  vertical-align: text-bottom;
+}
+
 .pp-plate-file {
   font-family: var(--font-mono);
   font-size: var(--text-sm);

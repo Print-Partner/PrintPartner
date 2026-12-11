@@ -5,7 +5,7 @@ import type {
 } from "@print-partner/rust-client";
 import * as RadixDialog from "@radix-ui/react-dialog";
 import { useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
 import { newKey, reason } from "../core/writes";
@@ -205,6 +205,10 @@ function CancelPrintDialog({
   const canHold = phase.kind === "confirm" || (phase.kind === "refused" && phase.retry);
   const units = phase.kind === "cancelled" ? phase.receipt.affected_units : job.units;
   const printed = phase.kind === "cancelled" ? phase.receipt.printed_seconds : null;
+  // When the held button goes away, focus moves to Keep printing or Close, not the box.
+  useEffect(() => {
+    if (!canHold) keep.current?.focus();
+  }, [canHold]);
 
   return (
     <RadixDialog.Root open onOpenChange={(open) => !open && !busy && onClose()}>

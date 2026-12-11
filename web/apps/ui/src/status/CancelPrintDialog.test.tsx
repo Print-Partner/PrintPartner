@@ -326,7 +326,7 @@ describe("GRE-2228 Cancel print alertdialog", () => {
     expect(alert.textContent).toContain("could not confirm whether Micron cancelled");
     expect(alert.textContent).toContain("will not send the cancel again");
     expect(within(dialog()).queryByRole("button", { name: "Cancel print" })).toBeNull();
-    expect(within(dialog()).getByRole("button", { name: "Close" })).toBeTruthy();
+    expect(document.activeElement).toBe(within(dialog()).getByRole("button", { name: "Close" }));
     expect(posts()).toHaveLength(1);
   });
 

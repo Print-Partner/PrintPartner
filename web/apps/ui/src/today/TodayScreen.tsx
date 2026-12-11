@@ -6,6 +6,7 @@ import type {
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
+import { checkoffQuery, REFRESH_MS } from "../core/checkoff";
 import { CoreError, RedirectedWrite } from "../core/client";
 import { useModule } from "../core/modules";
 import { readCore, writeCore } from "../core/rust";
@@ -27,7 +28,6 @@ import {
   type Pick,
   type Unit,
 } from "./beds";
-import { checkoffQuery, REFRESH_MS } from "./checkoffQuery";
 import { ClearBeds } from "./ClearBeds";
 import { TonightTaskList } from "./TonightTaskList";
 import { tonightItems, type TonightItem } from "./tonightSort";

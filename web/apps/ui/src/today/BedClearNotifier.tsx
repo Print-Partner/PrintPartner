@@ -3,7 +3,7 @@ import { useEffect, useRef } from "react";
 import { readCore } from "../core/rust";
 import { bedClearStatusQuery, nativeDesktop } from "../frame/nativeDesktop";
 import { bedsToClear } from "./beds";
-import { checkoffQuery } from "./checkoffQuery";
+import { checkoffQuery } from "../core/checkoff";
 
 /**
  * Tells the desktop about each bed that starts waiting for a person, once the owner opted in

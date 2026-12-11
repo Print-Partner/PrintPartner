@@ -1,3 +1,4 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   CheckoffResultList,
   FarmPrinterList,
@@ -8,7 +9,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { ConnectionOverride, OFFLINE_REASON, type ConnectionStatus } from "../frame/connection";
 import { routes } from "../routes";
@@ -23,50 +23,47 @@ import {
 type Job = CheckoffResultList["results"][number];
 type Printer = FarmPrinterList["printers"][number];
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const answer = (body: unknown, status = 200, type = "application/json") =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": type } });
+const json = (body: unknown, status = 200) => answer(body, status);
 const problem = (status: number, code: string, detail = `Refused: ${code}`) =>
-  new Response(
-    JSON.stringify({
-      type: "urn:print-partner:problem:conflict",
-      title: "Conflict",
-      status,
-      code,
-      detail,
-    }),
-    { status, headers: { "content-type": "application/problem+json" } },
+  answer(
+    { type: "urn:print-partner:problem:conflict", title: "Conflict", status, code, detail },
+    status,
+    "application/problem+json",
   );
-const health = (): Health => ({
+const HEALTH: Health = {
+  modules: [{ module: "farm", state: "on" }],
   ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
   single_user_auth: true,
   single_user_setup_required: false,
-  modules: [{ module: "farm", state: "on" }],
-});
+  authenticated: true,
+  authentication_required: true,
+  registration_open: false,
+  owner_mapping_required: false,
+  multi_user: false,
+  capabilities: [],
+  degraded_detail: null,
+  github_oauth_configured: false,
+  discord_oauth_configured: false,
+};
 const PRINTING: Printer["state"] = {
   execution: "printing",
   bed_clear: "needs_clearing",
   display: "printing",
 };
-const printer = (id: string, name: string, state: Printer["state"]): Printer => ({
-  id,
-  name,
-  model: "Synthetic model",
-  integration: { id: `${id}-host`, kind: "moonraker" },
-  state,
-  reason: null,
-  last_heard_at: null,
-  progress_percent: null,
-  loaded_filaments: [],
-});
+const printer = (id: string, name: string, state: Printer["state"]) =>
+  ({
+    id,
+    name,
+    model: "Synthetic",
+    integration: { id: `${id}-host`, kind: "moonraker" },
+    state,
+    reason: null,
+    last_heard_at: null,
+    progress_percent: null,
+    loaded_filaments: [],
+  }) as Printer;
 
 const AXE = {
   runOnly: {
@@ -108,7 +105,7 @@ const receipt = (extra: Partial<PrinterCancelReceipt> = {}): PrinterCancelReceip
 function core(answer: () => Promise<Response> | Response) {
   const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
     if (init?.method === "POST" && path === "/api/v2/printers/p1/cancel") return answer();
-    if (path === "/health") return json(health());
+    if (path === "/health") return json(HEALTH);
     return json({ title: "Not Found", status: 404 }, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -415,7 +412,7 @@ describe("GRE-2228 Cancel print on the screens", () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === "POST" && url === "/api/v2/printers/p1/cancel") return json(receipt());
       if (init?.method && init.method !== "GET") throw new Error(`unexpected write ${url}`);
-      if (url === "/health") return json(health());
+      if (url === "/health") return json(HEALTH);
       if (url === "/api/v2/printers") return json({ printers });
       if (url === "/api/v2/printer-checkoff") return json({ results });
       if (url === "/api/v2/printer-send-queue") return json({ items: [] });

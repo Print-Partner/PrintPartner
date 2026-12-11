@@ -1,7 +1,7 @@
 import type { CheckoffResultList, FilamentShortfalls } from "@print-partner/rust-client";
 import { useQuery } from "@tanstack/react-query";
 import { useId } from "react";
-import { readCore } from "../core/rust";
+import { checkoffQuery } from "../core/checkoff";
 import { CancelPrintButton } from "../status/CancelPrintDialog";
 import { MutationButton } from "../screen/ScreenTemplate";
 import { filamentShortfallsQuery } from "./FilamentSection";
@@ -22,14 +22,6 @@ import "./job-parts.css";
 
 type Job = CheckoffResultList["results"][number];
 type Need = Extract<FilamentShortfalls, { kind: "ready" }>["filaments"][number];
-
-/** The same read Today makes, so both screens share one cache entry. */
-const checkoffQuery = {
-  queryKey: ["core", "checkoff"],
-  queryFn: ({ signal }: { signal: AbortSignal }) =>
-    readCore("listPrinterCheckoff", {}, signal, undefined, { rejectRedirect: true }),
-  refetchInterval: 30_000,
-} as const;
 
 const failed = (job: Job) => job.state === "host_failed" || job.host_outcome === "failed";
 /** Jobs the panel shows: running ones and ones the printer reported failed. */

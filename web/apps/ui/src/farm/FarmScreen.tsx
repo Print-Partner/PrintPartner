@@ -2,6 +2,7 @@ import type { CheckoffResultList, FarmPrinterList } from "@print-partner/rust-cl
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
+import { checkoffQuery } from "../core/checkoff";
 import { useModule } from "../core/modules";
 import { readCore } from "../core/rust";
 import { useConnection } from "../frame/connection";
@@ -25,14 +26,6 @@ const printersQuery = {
   queryKey: ["core", "printers"],
   queryFn: ({ signal }: { signal: AbortSignal }) => readCore("listPrinters", {}, signal),
   staleTime: Infinity,
-} as const;
-
-/** The files Checkoff watches, which name the print a Cancel would stop; Today shares this cache. */
-const checkoffQuery = {
-  queryKey: ["core", "checkoff"],
-  queryFn: ({ signal }: { signal: AbortSignal }) =>
-    readCore("listPrinterCheckoff", {}, signal, undefined, { rejectRedirect: true }),
-  refetchInterval: 30_000,
 } as const;
 
 /** One row: the stream's live state over the farm read's details. */

@@ -76,11 +76,14 @@ function serve({
   version = 7 as number | null,
   filaments = { a: "f:red", b: "f:red" } as Record<string, string>,
   answer,
+  hold,
 }: {
   items?: Item[];
   version?: number | null;
   filaments?: Record<string, string>;
   answer?: (call: Call) => Response | undefined;
+  /** Awaited before each queue read once a POST was sent: holds the reread back. */
+  hold?: () => Promise<void>;
 } = {}) {
   let queue = items;
   let at = version ?? undefined;
@@ -110,6 +113,7 @@ function serve({
     if (path === "/api/v2/printers") return json({ printers });
     const one = /^\/api\/v2\/printers\/([^/]+)$/.exec(path);
     if (one) return json(config(printers.find((p) => p.id === one[1])!));
+    if (path === QUEUE && posts.length > 0) await hold?.();
     if (path === QUEUE)
       return json(at === undefined ? { items: queue } : { items: queue, version: at });
     if (path === "/api/v2/schedule") {
@@ -155,6 +159,7 @@ function serve({
     posts,
     reads: () => fetchMock.mock.calls.filter(([p, i]) => p === QUEUE && !i?.method).length,
     setQueue: (next: Item[], v: number) => ((queue = next), (at = v)),
+    queryClient,
   };
 }
 
@@ -379,4 +384,127 @@ it("windows a 500-row queue against the page scroll and passes axe with a select
     runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag22aa"] },
   });
   expect(results.violations).toEqual([]);
+});
+
+describe("GRE-2237 follow-ups", () => {
+  const gate = () => {
+    let open = () => {};
+    let held = new Promise<void>((resolve) => (open = resolve));
+    return {
+      hold: () => held,
+      release: () => {
+        open();
+        held = Promise.resolve();
+      },
+    };
+  };
+
+  it.each([
+    ["ArrowUp", ["a.gcode", "c.gcode", "b.gcode", "d.gcode"]],
+    ["Home", ["c.gcode", "a.gcode", "b.gcode", "d.gcode"]],
+  ])("keeps focus on the row after a held reread for Alt+%s", async (key, after) => {
+    const { hold, release } = gate();
+    const { posts } = serve({ hold });
+    await within(await grid()).findByText("c.gcode");
+    rowOf("c").focus();
+    fireEvent.keyDown(rowOf("c"), { key, altKey: true });
+    await waitFor(() => expect(posts).toHaveLength(1));
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    focus.mockClear();
+    // Opening the Kit menu re-renders the queue with its old order while the reread is held.
+    const filters = within(screen.getByRole("group", { name: "Queue filters" }));
+    fireEvent.click(filters.getByRole("button", { name: /^Kit/ }));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    fireEvent.keyDown(await screen.findByRole("menu", { name: "Kit" }), { key: "Escape" });
+    focus.mockClear();
+    // The row is not refocused while the old order is still on screen.
+    expect(focus.mock.contexts).not.toContain(rowOf("c"));
+    await act(async () => release());
+    await waitFor(() => expect(order()).toEqual(after));
+    await waitFor(() => expect(document.activeElement).toBe(rowOf("c")));
+    expect(focus).toHaveBeenCalled();
+    focus.mockRestore();
+  });
+
+  it("handles row shortcuts from a focused checkbox, and ignores a held Space", async () => {
+    const { posts } = serve();
+    const box = await screen.findByRole("checkbox", { name: "Select a.gcode" });
+    box.focus();
+    fireEvent.click(box);
+    fireEvent.keyDown(box, { key: "ArrowDown", shiftKey: true });
+    expect(screen.getByText("2 selected")).toBeTruthy();
+    expect(document.activeElement).toBe(rowOf("b"));
+    const boxB = screen.getByRole("checkbox", { name: "Select b.gcode" });
+    fireEvent.keyDown(boxB, { key: "Escape" });
+    expect(screen.queryByText(/selected$/)).toBeNull();
+    fireEvent.keyDown(boxB, { key: "a", ctrlKey: true });
+    expect(screen.getByText("3 selected")).toBeTruthy();
+    fireEvent.keyDown(boxB, { key: "ArrowDown", altKey: true });
+    await waitFor(() => expect(posts[0]?.path).toBe(`${QUEUE}/items/b/position`));
+    fireEvent.keyDown(rowOf("a"), { key: "Escape" });
+    fireEvent.keyDown(rowOf("a"), { key: " ", repeat: true });
+    expect(rowOf("a").getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("prunes a selection a filter hides, and drops the anchor on Esc", async () => {
+    serve({ items: [plate("a", "p1"), plate("b", "p2"), plate("c", "p1"), plate("d", "p1")] });
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select b.gcode" }));
+    const filters = within(screen.getByRole("group", { name: "Queue filters" }));
+    fireEvent.click(filters.getByRole("button", { name: /^Printer/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Core One 1/ }));
+    await waitFor(() => expect(screen.queryByText("b.gcode")).toBeNull());
+    expect(screen.queryByRole("group", { name: "Selected plates" })).toBeNull();
+    fireEvent.keyDown(rowOf("a"), { key: "Escape" });
+    expect(announced()).not.toContain("Selection cleared.");
+    // The pruned anchor (b) no longer bounds a range: Shift+Down selects from a.
+    fireEvent.keyDown(rowOf("a"), { key: "ArrowDown", shiftKey: true });
+    expect(screen.getByText("2 selected")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await screen.findByText("b.gcode");
+    expect(rowOf("b").getAttribute("aria-selected")).toBe("false");
+
+    fireEvent.keyDown(rowOf("c"), { key: "Escape" });
+    expect(announced()).toContain("Selection cleared.");
+    fireEvent.keyDown(rowOf("d"), { key: "ArrowUp", shiftKey: true });
+    expect(screen.getByText("2 selected")).toBeTruthy();
+    expect(rowOf("a").getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("closes the picker when its plates leave the queue, and refocuses the grid after a move", async () => {
+    const answer = () => json({ moved: [plate("a", "p2")], skipped: [], version: 8 });
+    const { setQueue, queryClient } = serve({ answer });
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select a.gcode" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Core One 2" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement?.tagName).toBe("TR"));
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select b.gcode" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
+    await screen.findByRole("dialog", { name: "Move 1 plate to a printer" });
+    setQueue([plate("b", "p1", "sending")], 9);
+    await act(async () => queryClient.invalidateQueries({ queryKey: ["core", "send-queue"] }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText(/Move 0 plates/)).toBeNull();
+  });
+
+  it("mounts an off-screen neighbour before focusing it, and releases it after blur", async () => {
+    const items = Array.from({ length: 300 }, (_, i) =>
+      plate(`r${String(i).padStart(3, "0")}`, "p1"),
+    );
+    serve({ items });
+    const table = await grid();
+    await within(table).findByText("r000.gcode");
+    const rendered = within(table).getAllByRole("row").slice(1);
+    const last = rendered.at(-1)!;
+    const index = Number(last.getAttribute("aria-rowindex")) - 2;
+    const next = `r${String(index + 1).padStart(3, "0")}.gcode`;
+    expect(within(table).queryByText(next)).toBeNull();
+    act(() => last.focus());
+    fireEvent.keyDown(last, { key: "ArrowDown" });
+    await waitFor(() => expect(document.activeElement?.textContent).toContain(next));
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(last);
+    await waitFor(() => expect(within(table).queryByText(next)).toBeNull());
+  });
 });

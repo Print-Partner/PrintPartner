@@ -30,6 +30,25 @@ const CONFLICT =
 const isQueued = (row: Row) => row.item.state === "queued";
 
 /**
+ * Keys the row handles even while focus is on a control inside it (the checkbox after a click):
+ * Escape, Ctrl/Cmd+A outside text fields, Shift+Up/Down and Alt+Up/Down/Home. Space and Enter
+ * stay with the control.
+ */
+function rowShortcut(event: KeyboardEvent<HTMLElement>) {
+  const { key, target } = event;
+  const arrow = key === "ArrowUp" || key === "ArrowDown";
+  if (key === "Escape" || (event.shiftKey && arrow)) return true;
+  if (event.altKey && (arrow || key === "Home")) return true;
+  const typing =
+    target instanceof HTMLElement &&
+    (target.isContentEditable ||
+      target instanceof HTMLTextAreaElement ||
+      (target instanceof HTMLInputElement &&
+        !["checkbox", "radio", "button"].includes(target.type)));
+  return (event.ctrlKey || event.metaKey) && key.toLowerCase() === "a" && !typing;
+}
+
+/**
  * The Send queue as a multi-select grid. Queued plates can be selected (click, Space,
  * Shift+Up/Down, Ctrl+A, Esc clears), moved to another printer in bulk, or reordered within
  * their printer with Alt+Up, Alt+Down and Alt+Home. Focus follows a reordered row.
@@ -62,7 +81,8 @@ export function QueueGrid({
   const [said, setSaid] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [moved, setMoved] = useState<string | null>(null);
-  const follow = useRef<string | null>(null);
+  /** The row that takes focus once it is mounted and the queue read is at least `version`. */
+  const [focusNext, setFocusNext] = useState<{ id: string; version: number } | null>(null);
   const rowEls = useRef(new Map<string, HTMLTableRowElement>());
 
   const queuedIds = rows.filter(isQueued).map((row) => row.item.id);
@@ -70,15 +90,37 @@ export function QueueGrid({
   const active = rows.some((row) => row.item.id === cursor) ? cursor : (rows[0]?.item.id ?? null);
   const blocked = offline ? OFFLINE_REASON : version === undefined ? NO_VERSION : null;
 
-  // Focus follows a reordered row once the queue read puts it in its new place.
+  // A reordered row takes focus only after the reread that puts it in its new place lands;
+  // focusing it earlier loses focus when React moves the row.
   useEffect(() => {
-    const id = follow.current;
-    const el = id ? rowEls.current.get(id) : undefined;
-    if (!el) return;
-    follow.current = null;
+    if (!focusNext || version === undefined || version < focusNext.version) return;
+    const listed = rows.some((row) => row.item.id === focusNext.id);
+    // A row that left the view (a filter hid it) hands focus to the first row instead.
+    const el = rowEls.current.get(listed ? focusNext.id : (rows[0]?.item.id ?? ""));
+    if (!el) {
+      if (!listed) setFocusNext(null);
+      return;
+    }
+    setFocusNext(null);
     el.focus({ preventScroll: true });
     el.scrollIntoView?.({ block: "nearest", behavior: reduced ? "auto" : "smooth" });
-  }, [rows, reduced]);
+  }, [focusNext, version, rows, reduced]);
+
+  // Rows filtered out or no longer queued leave the selection, and a gone anchor is dropped.
+  const queuedKey = queuedIds.join("\u0000");
+  useEffect(() => {
+    const visible = new Set(queuedKey.split("\u0000"));
+    setSelected((prev) => {
+      const next = new Set([...prev].filter((id) => visible.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+    setAnchor((prev) => (prev !== null && visible.has(prev) ? prev : null));
+  }, [queuedKey]);
+
+  // The picker closes when polling leaves no selected plate to move.
+  useEffect(() => {
+    if (picking && chosen.length === 0) setPicking(false);
+  }, [picking, chosen.length]);
 
   const failed = (error: Error) =>
     setNotice(
@@ -88,8 +130,8 @@ export function QueueGrid({
   const reorder = useMutation({
     mutationFn: ({ item, body }: { item: QueuedSend; body: ReorderSendRequest; said: string }) =>
       writeCore("reorderQueuedSend", { id: item.id }, body),
-    onSuccess: async (_receipt, { item, said }) => {
-      follow.current = item.id;
+    onSuccess: async (receipt, { item, said }) => {
+      setFocusNext({ id: item.id, version: receipt.version });
       setMoved(reduced ? null : item.id);
       setSaid(said);
       await queryClient.invalidateQueries({ queryKey: ["core", "send-queue"] });
@@ -124,6 +166,10 @@ export function QueueGrid({
   };
 
   const select = (ids: Iterable<string>) => setSelected(new Set(ids));
+  const clear = () => {
+    select([]);
+    setAnchor(null);
+  };
   const toggle = (id: string) => {
     const next = new Set(selected);
     if (!next.delete(id)) next.add(id);
@@ -133,6 +179,7 @@ export function QueueGrid({
   const range = (from: string, to: string) => {
     const ids = rows.map((row) => row.item.id);
     const [a, b] = [ids.indexOf(from), ids.indexOf(to)].sort((x, y) => x - y);
+    if (a === undefined || b === undefined || a < 0) return [];
     return rows
       .slice(a, b + 1)
       .filter(isQueued)
@@ -141,10 +188,14 @@ export function QueueGrid({
 
   const cursorTo = (row: Row, next: Row | undefined, extend: boolean) => {
     if (!next) return;
-    rowEls.current.get(next.item.id)?.focus();
+    // A row outside the rendered window is pinned, then focused once it mounts.
+    const el = rowEls.current.get(next.item.id);
+    if (el) el.focus();
+    else setFocusNext({ id: next.item.id, version: version ?? 0 });
     if (!extend) return;
-    select(range(anchor ?? row.item.id, next.item.id));
-    if (!anchor) setAnchor(row.item.id);
+    const from = anchor !== null && rows.some((r) => r.item.id === anchor) ? anchor : row.item.id;
+    select(range(from, next.item.id));
+    setAnchor(from);
   };
 
   /** Selection and cursor keys; true when the key was one of them. */
@@ -153,12 +204,12 @@ export function QueueGrid({
     if (key === "ArrowUp" || key === "ArrowDown") {
       cursorTo(row, rows[index + (key === "ArrowUp" ? -1 : 1)], event.shiftKey);
     } else if (key === " " && isQueued(row)) {
-      toggle(row.item.id);
+      if (!event.repeat) toggle(row.item.id);
     } else if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "a") {
       select(queuedIds);
       setSaid(`${plates(queuedIds.length)} selected.`);
-    } else if (key === "Escape" && selected.size > 0) {
-      select([]);
+    } else if (key === "Escape" && chosen.length > 0) {
+      clear();
       setSaid("Selection cleared.");
     } else if (key === "Enter") {
       setOpenId(row.item.id);
@@ -167,7 +218,7 @@ export function QueueGrid({
   };
 
   const onKey = (event: KeyboardEvent<HTMLTableRowElement>, row: Row, index: number) => {
-    if (event.target !== event.currentTarget) return;
+    if (event.target !== event.currentTarget && !rowShortcut(event)) return;
     const how = event.altKey && isQueued(row) ? REORDER_KEYS[event.key] : undefined;
     if (how) step(row, how);
     if (how || navigate(event, row, index)) event.preventDefault();
@@ -189,7 +240,7 @@ export function QueueGrid({
           >
             Move to printer…
           </button>
-          <button type="button" className="pp-button" onClick={() => select([])}>
+          <button type="button" className="pp-button" onClick={clear}>
             Clear selection
           </button>
           {blocked && (
@@ -239,6 +290,8 @@ export function QueueGrid({
           columns={6}
           items={rows}
           getKey={(row) => row.item.id}
+          pinned={focusNext ? new Set([focusNext.id]) : undefined}
+          releaseOnBlur
           renderItem={(row, index) => {
             const { item, filter } = row;
             const build = item.profile_id;
@@ -324,7 +377,7 @@ export function QueueGrid({
         {said}
       </p>
       {open && renderDetails(open, () => setOpenId(null))}
-      {picking && version !== undefined && (
+      {picking && chosen.length > 0 && version !== undefined && (
         <MoveToPrinter
           items={chosen.map((row) => row.item)}
           version={version}
@@ -335,7 +388,10 @@ export function QueueGrid({
           }}
           onMoved={(summary) => {
             setPicking(false);
-            select([]);
+            clear();
+            // The toolbar that opened the picker is gone, so focus returns to the grid's row.
+            const back = active ?? queuedIds[0];
+            if (back) setFocusNext({ id: back, version: version ?? 0 });
             setSaid(summary);
             setNotice(null);
           }}

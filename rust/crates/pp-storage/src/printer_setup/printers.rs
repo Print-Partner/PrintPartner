@@ -93,6 +93,11 @@ impl LoadedFilament {
             spool_id: None,
         }
     }
+
+    /// Whether the slot holds nothing: no filament, label or spool.
+    pub fn is_empty(&self) -> bool {
+        self.filament_color_id.is_none() && self.label.is_empty() && self.spool_id.is_none()
+    }
 }
 
 /// Bytes a stored filament ID or spool reference may hold.
@@ -106,11 +111,15 @@ fn loaded_slots(
     slots: Vec<LoadedFilament>,
 ) -> Result<Vec<LoadedFilament>, PrinterSetupError> {
     let mut invalid = Vec::new();
+    // Each refusal is reported once, however many slots share it.
     let mut fail = |reason| {
-        invalid.push(InvalidField {
+        let one = InvalidField {
             field: Field::Slots,
             reason,
-        })
+        };
+        if !invalid.contains(&one) {
+            invalid.push(one);
+        }
     };
     let mut rows: Vec<LoadedFilament> = (1..=max).map(LoadedFilament::empty).collect();
     let mut seen = Vec::new();
@@ -155,7 +164,6 @@ fn loaded_slots(
     if invalid.is_empty() {
         Ok(rows)
     } else {
-        invalid.dedup();
         Err(PrinterSetupError::Invalid(invalid))
     }
 }
@@ -298,13 +306,10 @@ fn apply(
         }
         Some(slots) => {
             let removed = |filament: &LoadedFilament| filament.slot > slots;
-            let holds = |filament: &LoadedFilament| {
-                filament.filament_color_id.is_some() || !filament.label.is_empty()
-            };
             slot_in_use = row
                 .loaded_filaments
                 .iter()
-                .any(|one| removed(one) && holds(one));
+                .any(|one| removed(one) && !one.is_empty());
             row.loaded_filaments.retain(|filament| !removed(filament));
             row.max_filament_slots = slots;
         }

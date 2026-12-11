@@ -112,3 +112,23 @@ fn gre_2226_spools_join_inventory_and_slots_without_guessing() {
         json!({"kind": "module_off", "module": "spoolman", "reason": "default_off"})
     );
 }
+
+#[test]
+fn gre_2226_grams_round_down_and_never_guess() {
+    assert_eq!(grams(None), None);
+    assert_eq!(grams(Some(500.9)), Some(500));
+    assert_eq!(
+        grams(Some(-3.5)),
+        Some(0),
+        "an overdrawn spool reads as empty"
+    );
+    assert_eq!(grams(Some(MAX_SAFE_GRAMS)), Some(9_007_199_254_740_991));
+    for unknown in [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        MAX_SAFE_GRAMS * 2.0,
+    ] {
+        assert_eq!(grams(Some(unknown)), None, "{unknown}");
+    }
+}

@@ -269,9 +269,15 @@ pub fn fleet_spools(
 }
 
 /// Whole grams, rounded down; a negative weight reads as zero.
+/// The largest whole number a JSON reader holds exactly (`2^53 - 1`), the
+/// generated client's bound on gram fields.
+const MAX_SAFE_GRAMS: f64 = 9_007_199_254_740_991.0;
+
+/// Whole grams, rounded down, with a negative reading as zero. A value that
+/// is not finite or exceeds [`MAX_SAFE_GRAMS`] is unknown, never a guess.
 fn grams(value: Option<f64>) -> Option<u64> {
     value
-        .filter(|grams| grams.is_finite())
+        .filter(|grams| grams.is_finite() && *grams <= MAX_SAFE_GRAMS)
         .map(|grams| grams.max(0.0).floor() as u64)
 }
 

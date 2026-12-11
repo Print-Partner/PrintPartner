@@ -248,7 +248,21 @@ async fn set_loaded(
 ) -> Response {
     let request: SetLoadedFilamentsRequest = match parsed(&body) {
         Ok(request) => request,
-        Err(refusal) => return *refusal,
+        // The credential is proven before a malformed body is answered, so
+        // a refused credential always reads 401, never a body error.
+        Err(refusal) => {
+            let proven = answer(&app, &WORDING, move |setup, cancelled, wait| {
+                let credential = presented.into_credential();
+                setup.read_printer(credential, &id, &cancelled, wait)?;
+                Ok(())
+            })
+            .await;
+            return if proven.status().is_success() {
+                *refusal
+            } else {
+                proven
+            };
+        }
     };
     let slots = request
         .slots

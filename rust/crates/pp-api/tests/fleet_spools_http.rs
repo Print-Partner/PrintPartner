@@ -133,8 +133,11 @@ impl Farm {
     }
 
     async fn put(&self, path: &str, body: &Value, cookie: Option<&str>) -> (u16, Value) {
-        let body = body.to_string();
-        let (status, body) = send(&self.router, "PUT", path, Some(&body), cookie).await;
+        self.put_text(path, &body.to_string(), cookie).await
+    }
+
+    async fn put_text(&self, path: &str, body: &str, cookie: Option<&str>) -> (u16, Value) {
+        let (status, body) = send(&self.router, "PUT", path, Some(body), cookie).await;
         (status.as_u16(), body)
     }
 
@@ -205,6 +208,15 @@ async fn gre_2226_refusals_write_nothing_and_read_no_inventory() {
     let slot = |body: Value| json!({"slots": [body]});
     let anonymous = farm.put(SLOTS, &slot(json!({"slot": 1})), None).await;
     assert_eq!(anonymous.0, 401);
+    // A refused credential is answered before a malformed body is.
+    for cookie in [None, Some("pp_session=revoked-session")] {
+        for body in ["{not json", r#"{"slots": [{"slot": 1, "extra": true}]}"#] {
+            let (status, _) = farm.put_text(SLOTS, body, cookie).await;
+            assert_eq!(status, 401, "{cookie:?} {body}");
+        }
+    }
+    let (status, problem) = farm.put_text(SLOTS, "{not json", Some(COOKIE)).await;
+    assert_eq!((status, &problem["code"]), (400, &json!("invalid_printer")));
     let cases = [
         (SLOTS, slot(json!({"slot": 3})), 400, "invalid_printer"),
         (

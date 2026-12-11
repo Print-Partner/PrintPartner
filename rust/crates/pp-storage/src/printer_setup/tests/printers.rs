@@ -493,6 +493,15 @@ fn gre_2226_loaded_filament_is_replaced_per_slot_and_checked_before_any_write() 
             vec![Reason::NotASpool],
         ),
         (vec![slot(1, Some(&long), "", None)], vec![Reason::TooLong]),
+        // Each reason is named once, even when other refusals come between.
+        (
+            vec![
+                slot(3, None, "", None),
+                slot(1, Some(&long), "", None),
+                slot(4, None, "", None),
+            ],
+            vec![Reason::OutOfRange, Reason::TooLong],
+        ),
     ];
     for (case, (slots, reasons)) in refusals.into_iter().enumerate() {
         let fields = invalid_fields(set(&printer.id, slots), case);
@@ -523,4 +532,29 @@ fn gre_2226_loaded_filament_is_replaced_per_slot_and_checked_before_any_write() 
             .client
             .set_loaded_filaments(stranger, printer.id.clone(), vec![], &IDLE, WAIT);
     assert_eq!(format!("{refused:?}"), "Err(Writer(Auth(SessionRequired)))");
+}
+
+/// A slot that holds only a spool is in use: lowering `max_filament_slots`
+/// past it is refused and keeps the spool.
+#[test]
+fn gre_2226_a_slot_holding_only_a_spool_is_not_dropped_by_fewer_slots() {
+    let fixture = Fixture::new();
+    let printer = fixture.add(voron(None)).unwrap();
+    let spool = vec![slot(2, None, "", Some("spoolman:sm:spool:7"))];
+    let loaded = fixture
+        .client
+        .set_loaded_filaments(fixture.session(), printer.id.clone(), spool, &IDLE, WAIT)
+        .unwrap();
+    let unchanged = fixture.stored_at(FLEET);
+    let fewer = PrinterPatch {
+        max_filament_slots: Some(1),
+        ..PrinterPatch::default()
+    };
+    let refused = fixture.edit(&printer.id, fewer);
+    assert!(
+        matches!(refused, Err(PrinterSetupError::SlotHoldsFilament)),
+        "{refused:?}"
+    );
+    assert_eq!(fixture.stored_at(FLEET), unchanged);
+    assert_eq!(fixture.read(&printer.id).unwrap(), loaded);
 }

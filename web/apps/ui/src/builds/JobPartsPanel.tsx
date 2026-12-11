@@ -15,6 +15,7 @@ import {
   warningText,
   type FilamentCheck,
   type FilamentWarning,
+  type RequiredFilament,
 } from "./filamentWarnings";
 import type { SendPrinter } from "./sends";
 import { VirtualizedPartsList } from "./VirtualizedPartsList";
@@ -65,24 +66,69 @@ function plateGrams(need: Need, parts: PlatePart[]): number | null {
   return Math.round(total);
 }
 
+/**
+ * The plate's own filament from its Checkoff result, when the result records it. Its grams
+ * are the plate's, so they beat an estimate from the Build's remaining grams.
+ */
+function requiredFromJob(job: Job): RequiredFilament | null {
+  if (!job.filament_color_id) return null;
+  return {
+    filamentId: job.filament_color_id,
+    label: job.filament_label ?? "",
+    material: job.material ?? null,
+    color: job.color_hex ?? null,
+    gramsNeeded: job.grams ?? null,
+  };
+}
+
 function checksFor(
+  job: Job,
   parts: PlatePart[],
   printer: SendPrinter | undefined,
   shortfalls: FilamentShortfalls | undefined,
 ): FilamentCheck[] | "unknown" {
-  if (!shortfalls || shortfalls.kind !== "ready") return "unknown";
   const loaded = printer ? printer.loaded_filaments.map(slotFromCore) : null;
+  const own = requiredFromJob(job);
+  const ready = shortfalls?.kind === "ready" ? shortfalls : null;
   const ids = new Set(parts.map((p) => p.partId));
-  const needs = shortfalls.filaments.filter((f) => f.parts.some((p) => ids.has(p.part_id)));
-  if (needs.length === 0) return "unknown";
-  return needs.map((need) =>
-    checkFilament(
-      requiredFromNeed(need, plateGrams(need, parts)),
+  const needs = ready ? ready.filaments.filter((f) => f.parts.some((p) => ids.has(p.part_id))) : [];
+  if (needs.length === 0) {
+    if (!own) return "unknown";
+    return [
+      checkFilament(own, loaded, {
+        kind: "unknown",
+        reason: ready ? "Spoolman has no row for this filament" : "Spoolman stock is not read yet",
+      }),
+    ];
+  }
+  return needs.map((need) => {
+    const required = requiredFromNeed(need, plateGrams(need, parts));
+    const mine = own?.filamentId === need.filament_color_id ? own : null;
+    return checkFilament(
+      mine
+        ? {
+            ...required,
+            material: required.material ?? mine.material,
+            color: required.color ?? mine.color,
+            gramsNeeded: mine.gramsNeeded ?? required.gramsNeeded,
+          }
+        : required,
       loaded,
       stockFromNeed(need, false),
-    ),
-  );
+    );
+  });
 }
+
+/** The plate's filament as its result records it: label, material and color, or Unknown. */
+function filamentOf(job: Job): string {
+  const facts = [job.filament_label?.trim(), job.material, job.color_hex].filter((f): f is string =>
+    Boolean(f),
+  );
+  return facts.length > 0 ? facts.join(" · ") : "Unknown";
+}
+
+const gramsOfJob = (job: Job) =>
+  job.grams == null ? "Unknown" : `${job.grams} g${job.grams_basis ? ` (${job.grams_basis})` : ""}`;
 
 const STATUS: Record<Job["state"], string> = {
   watching: "Printing",
@@ -155,7 +201,7 @@ function JobCard({
   const headingId = useId();
   const parts = platePartsOf(job);
   const spoolmanOff = shortfalls?.kind === "module_off";
-  const checks = checksFor(parts, printer, shortfalls);
+  const checks = checksFor(job, parts, printer, shortfalls);
   const stockActions = checks !== "unknown" && checks.some((c) => c.stockActions);
   const isFailed = failed(job);
   return (
@@ -175,6 +221,14 @@ function JobCard({
         <div>
           <dt>Units</dt>
           <dd>{job.unit_count}</dd>
+        </div>
+        <div>
+          <dt>Filament</dt>
+          <dd>{filamentOf(job)}</dd>
+        </div>
+        <div>
+          <dt>Grams</dt>
+          <dd>{gramsOfJob(job)}</dd>
         </div>
         <div>
           <dt>Loaded spool run-out</dt>

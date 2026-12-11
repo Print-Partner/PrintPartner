@@ -86,6 +86,16 @@
   font-variant-numeric: var(--font-numeric);
 }
 
+.pp-plate-swatch {
+  display: inline-block;
+  width: var(--filament-swatch-size);
+  height: var(--filament-swatch-size);
+  margin-right: 6px;
+  vertical-align: text-bottom;
+  border: var(--filament-swatch-border-width) solid var(--filament-swatch-border);
+  border-radius: var(--filament-swatch-radius);
+}
+
 .pp-plate-file {
   font-family: var(--font-mono);
   font-size: var(--text-sm);

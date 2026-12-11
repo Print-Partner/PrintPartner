@@ -155,6 +155,14 @@ function renderToday(core: ReturnType<typeof fakeCore>) {
   return render(<App router={router} queryClient={createQueryClient()} />);
 }
 
+const wcag = (el: Element) =>
+  axe.run(el, {
+    runOnly: {
+      type: "tag",
+      values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"],
+    },
+  });
+
 const tonightList = () => screen.findByRole("list", { name: "Tonight's printers" });
 const names = (list: HTMLElement) =>
   [...list.querySelectorAll(".pp-tonight-name")].map((n) => n.textContent);
@@ -245,6 +253,136 @@ describe("Tonight severity order", () => {
     expect(list.compareDocumentPosition(ranked) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const link = within(list).getByRole("link", { name: "Clear bed Voron 2.4" });
     expect(link.getAttribute("href")).toBe("/builds/22/checkoff");
+  });
+});
+
+/** A running printer with a spool the core weighed, and its watching print of 120 g. */
+const LIGHT = (remaining: number | null | undefined, extra: Partial<Printer> = {}) => ({
+  printers: [
+    printer("p-run", "Annex", "printing", {
+      progress_percent: 50,
+      result_id: "link-run",
+      loaded_filaments: [
+        {
+          slot: 2,
+          filament_color_id: "bambu-pla-basic-black",
+          label: "PLA Black",
+          ...(remaining === undefined ? {} : { remaining_grams: remaining }),
+          spool_name: "S-11",
+        },
+      ],
+      ...extra,
+    }),
+  ],
+  results: [
+    result("link-run", "p-run", {
+      state: "watching",
+      host_outcome: null,
+      completed_at: null,
+      grams: 120,
+      filament_color_id: "bambu-pla-basic-black",
+    }),
+  ],
+});
+
+describe("Tonight spool too light (BE-2 reads)", () => {
+  it("lands a running printer in spool_light with Swap spool when its spool cannot finish", () => {
+    const { printers, results } = LIGHT(40);
+    const [item] = tonightItems(printers, results);
+    expect(item).toMatchObject({
+      severity: "spool_light",
+      status: "Spool too light",
+      action: { label: "Swap spool", to: "/farm" },
+    });
+    expect(item!.why).toBe(
+      "S-11 has 40 g left; the rest of link-run.gcode needs about 60 g. The printer reports a print running at 50%.",
+    );
+  });
+
+  it("keeps a printer in printing when its spool has enough for the rest", () => {
+    const { printers, results } = LIGHT(60);
+    expect(tonightItems(printers, results)[0]!.severity).toBe("printing");
+  });
+
+  it("never emits spool_light when the core leaves remaining_grams out or null", () => {
+    for (const remaining of [undefined, null]) {
+      const { printers, results } = LIGHT(remaining);
+      const [item] = tonightItems(printers, results);
+      expect(item!.severity).toBe("printing");
+      expect(item!.action.label).toBe("Inspect");
+      expect(item!.why).not.toMatch(/ g /);
+    }
+  });
+
+  it("never emits spool_light when the print's grams or filament are not recorded", () => {
+    const { printers, results } = LIGHT(5);
+    const noGrams = [{ ...results[0]!, grams: null }];
+    const noFilament = [{ ...results[0]!, filament_color_id: null }];
+    expect(tonightItems(printers, noGrams)[0]!.severity).toBe("printing");
+    expect(tonightItems(printers, noFilament)[0]!.severity).toBe("printing");
+  });
+
+  it("names the slot when the core reports no spool name, and uses the whole print without progress", () => {
+    const { printers, results } = LIGHT(100, { progress_percent: null });
+    printers[0]!.loaded_filaments[0]!.spool_name = null;
+    expect(tonightItems(printers, results)[0]!.why).toMatch(
+      /^Slot 2 has 100 g left; the rest of link-run\.gcode needs about 120 g\./,
+    );
+  });
+
+  it("states the running file, start and times only when the core reports them", () => {
+    const facts = tonightItems(
+      [
+        printer("p-run", "Annex", "printing", {
+          progress_percent: 42,
+          active_filename: "plate_3.gcode",
+          started_at: "2026-11-05T17:00:00.000Z",
+          elapsed_seconds: 3900,
+          remaining_seconds: 1800,
+        }),
+        printer("p-pause", "Trident", "paused", {
+          active_filename: "lid.gcode",
+          remaining_seconds: 30,
+        }),
+      ],
+      [],
+    );
+    expect(facts.map((i) => i.why)).toEqual([
+      "The printer reports lid.gcode paused; under a minute left.",
+      "The printer reports plate_3.gcode running at 42%; started 2026-11-05T17:00:00.000Z, 1 h 5 min in, 30 min left.",
+    ]);
+    expect(tonightItems([printer("p-run", "Annex", "printing")], [])[0]!.why).toBe(
+      "The printer reports a print running.",
+    );
+  });
+
+  it("re-queues the failed result the printer names, not only the newest one", () => {
+    const items = tonightItems(
+      [printer("p-fail", "Bambu", "failed", { result_id: "old" })],
+      [
+        result("old", "p-fail", { state: "host_failed", host_outcome: "failed", profile_id: 7 }),
+        result("new", "p-fail", {
+          state: "host_failed",
+          host_outcome: "failed",
+          profile_id: 8,
+          created_at: "2026-11-06T18:00:00.000Z",
+        }),
+      ],
+    );
+    expect(items[0]!.action.to).toBe("/builds/7/checkoff");
+  });
+
+  it("shows a Swap spool link on Today, with no axe violations", async () => {
+    const { printers, results } = LIGHT(40);
+    const tasks = [task(19, "Build 19"), task(20, "Build 20")];
+    const { container } = renderToday(fakeCore({ printers, results, tasks }));
+    const list = await tonightList();
+    const swap = await within(list).findByRole("link", { name: "Swap spool Annex" });
+    expect(swap.getAttribute("href")).toBe("/farm");
+    fireEvent.click(within(list).getByRole("button", { name: "Why Annex is spool too light" }));
+    await screen.findByRole("list", { name: "Ranked tasks" });
+    const audit = await wcag(container);
+    expect(audit.violations).toEqual([]);
   });
 });
 
@@ -478,12 +616,7 @@ describe("Tonight accessibility", () => {
     const list = await tonightList();
     fireEvent.click(await within(list).findByRole("button", { name: "Why Bambu is failed" }));
     await screen.findByRole("list", { name: "Ranked tasks" });
-    const audit = await axe.run(container, {
-      runOnly: {
-        type: "tag",
-        values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"],
-      },
-    });
+    const audit = await wcag(container);
     expect(audit.violations).toEqual([]);
   });
 });

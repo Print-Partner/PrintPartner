@@ -8,7 +8,7 @@ import "./beds-expand.css";
 /** Shown for every detail the core does not store for a printed plate yet. */
 export const NOT_RECORDED = "Not recorded";
 
-const when = (at: string | null) =>
+const when = (at: string | null | undefined) =>
   at
     ? new Date(at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })
     : NOT_RECORDED;
@@ -34,15 +34,29 @@ function partLines(bed: Bed) {
 }
 
 /**
- * The trigger's text and accessible name: "Plate N · % · printer · start to end". The core
- * records when a print ended but not when it started, so start reads "Not recorded".
+ * The trigger's text and accessible name: "Plate N · % · printer · start to end". Start is
+ * recorded once the watcher saw the print running; before that it reads "Not recorded".
  */
 const plateSummary = (bed: Bed, ordinal: number) => [
   `Plate ${ordinal}`,
   `${resolvedPercent(bed)}% confirmed`,
   bed.printer,
-  `${NOT_RECORDED} to ${when(bed.result.completed_at)}`,
+  `${when(bed.result.started_at)} to ${when(bed.result.completed_at)}`,
 ];
+
+/** The units' shared filament: its catalog label, material and color, as far as recorded. */
+function filamentText(result: Bed["result"]): string {
+  const facts = [result.filament_label?.trim(), result.material, result.color_hex].filter(
+    (f): f is string => Boolean(f),
+  );
+  return facts.length > 0 ? facts.join(" · ") : NOT_RECORDED;
+}
+
+/** The plate's grams and whether a print measured them or the slicer estimated them. */
+const gramsText = (result: Bed["result"]) =>
+  result.grams == null
+    ? NOT_RECORDED
+    : `${result.grams} g${result.grams_basis ? ` (${result.grams_basis})` : ""}`;
 
 /**
  * One bed's plate as a disclosure: a trigger bar that expands the stored plan and plate
@@ -135,15 +149,24 @@ export function BedPlateDetail({
           </div>
           <div>
             <dt>Filament</dt>
-            <dd>{NOT_RECORDED}</dd>
+            <dd>
+              {bed.result.color_hex && (
+                <span
+                  className="pp-plate-swatch"
+                  aria-hidden="true"
+                  style={{ background: bed.result.color_hex }}
+                />
+              )}
+              {filamentText(bed.result)}
+            </dd>
           </div>
           <div>
             <dt>Grams</dt>
-            <dd>{NOT_RECORDED}</dd>
+            <dd>{gramsText(bed.result)}</dd>
           </div>
           <div>
             <dt>Started</dt>
-            <dd>{NOT_RECORDED}</dd>
+            <dd>{when(bed.result.started_at)}</dd>
           </div>
           <div>
             <dt>Ended</dt>

@@ -71,25 +71,36 @@ export interface FilamentCheck {
   stockActions: boolean;
 }
 
+/** A slot as the core reports it; each fact the core omits stays null, never guessed. */
 export const slotFromCore = (loaded: LoadedFilament): LoadedSlot => ({
   slot: loaded.slot,
   filamentId: loaded.filament_color_id,
   label: loaded.label,
-  // The core's loaded slots carry no material, color, spool name or grams yet.
-  material: null,
-  color: null,
-  spoolName: null,
-  remainingGrams: null,
+  material: loaded.material ?? null,
+  color: loaded.color_hex ?? null,
+  spoolName: loaded.spool_name ?? null,
+  remainingGrams: loaded.remaining_grams ?? null,
 });
 
 const spoolName = (slot: LoadedSlot) => slot.spoolName ?? `Slot ${slot.slot}`;
 
+/** Materials and hex colors compare without case: `PLA` is `pla`, `#1A1A1A` is `#1a1a1a`. */
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * What every loaded slot gets wrong. Material wins when it is known on both sides and
+ * differs in every slot; then color; else the filament, without saying which.
+ */
 function differs(
   required: RequiredFilament,
   loaded: LoadedSlot[],
 ): "material" | "color" | "filament" {
   const known = (pick: (s: LoadedSlot) => string | null, want: string | null) =>
-    want !== null && loaded.every((s) => pick(s) !== null && pick(s) !== want);
+    want !== null &&
+    loaded.every((s) => {
+      const got = pick(s);
+      return got !== null && !same(got, want);
+    });
   if (known((s) => s.material, required.material)) return "material";
   if (known((s) => s.color, required.color)) return "color";
   return "filament";
@@ -238,7 +249,7 @@ export const requiredFromNeed = (
 ): RequiredFilament => ({
   filamentId: need.filament_color_id,
   label: need.label,
-  material: null,
-  color: null,
+  material: need.material ?? null,
+  color: need.color_hex ?? null,
   gramsNeeded,
 });

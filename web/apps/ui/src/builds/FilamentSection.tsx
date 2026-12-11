@@ -13,6 +13,7 @@ import {
   slotFromCore,
   stockFromNeed,
   warningText,
+  type LoadedSlot,
 } from "./filamentWarnings";
 import { sendPrintersQuery, type SendPrinter } from "./sends";
 import "./job-parts.css";
@@ -112,6 +113,15 @@ function Amount({ term, text }: { term: string; text: { value: string; basis: st
   );
 }
 
+/** "slot 2", plus the spool's name and grams left when the core reports them. */
+function slotWords(slot: LoadedSlot): string {
+  const spool = [
+    slot.spoolName,
+    slot.remainingGrams === null ? null : `${slot.remainingGrams} g left`,
+  ].filter((f) => f !== null);
+  return `slot ${slot.slot}${spool.length ? ` (${spool.join(", ")})` : ""}`;
+}
+
 /** Printers the Farm read answered, or why not: `off` hides the fact entirely. */
 type Loaded = { kind: "off" } | { kind: "unknown" } | { kind: "read"; printers: SendPrinter[] };
 
@@ -140,7 +150,7 @@ function LoadedFact({ filament, loaded }: { filament: Filament; loaded: Loaded }
     const holding = checks.filter(({ check }) => check.match);
     if (holding.length > 0) {
       value = holding
-        .map(({ printer, check }) => `${printer.name}, slot ${check.match!.slot}`)
+        .map(({ printer, check }) => `${printer.name}, ${slotWords(check.match!)}`)
         .join("; ");
       basis = "loaded now";
     } else if (checks.length === 0) {

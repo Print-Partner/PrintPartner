@@ -4,6 +4,7 @@ import { useId, type ReactNode } from "react";
 import { deductionsQuery } from "../core/deductions";
 import { useModule } from "../core/modules";
 import { readCore } from "../core/rust";
+import { useSpoolJoin } from "../core/spools";
 import { useConnection } from "../frame/connection";
 import { LoadedAt, ModuleOff, MutationButton } from "../screen/ScreenTemplate";
 import { DeductionFact, DeductionNotices, newestOnSpools } from "./FilamentDeductions";
@@ -180,7 +181,11 @@ function LoadedFact({ filament, loaded }: { filament: Filament; loaded: Loaded }
 /** The Farm's printers and their loaded slots, read once the shortfalls answered `ready`. */
 function useLoaded(ready: boolean): Loaded {
   const farmOn = useModule("farm")?.state === "on";
-  const printers = useQuery({ ...sendPrintersQuery, enabled: farmOn && ready });
+  const printers = useQuery({
+    ...sendPrintersQuery,
+    enabled: farmOn && ready,
+    select: useSpoolJoin(farmOn && ready),
+  });
   if (!farmOn) return { kind: "off" };
   return printers.data ? { kind: "read", printers: printers.data.printers } : { kind: "unknown" };
 }

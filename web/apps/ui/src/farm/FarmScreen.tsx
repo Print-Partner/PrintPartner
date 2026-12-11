@@ -17,6 +17,8 @@ import {
   type CancelTarget,
 } from "../status/CancelPrintDialog";
 import { FarmSendQueue } from "./FarmSendQueue";
+import { FleetSpoolsPanel } from "./FleetSpoolsPanel";
+import { LoadedSlotsPicker } from "./LoadedSlotsPicker";
 import { usePrinterStream, type PrinterStreamView, type StreamPrinter } from "./printerStream";
 import { BED_WORDS, EXECUTION_WORDS, reasonText, type IntegrationKind } from "./words";
 
@@ -43,6 +45,8 @@ type Row = {
   reason: FarmPrinter["reason"];
   progress: number | null;
   lastHeardAt: string | null;
+  /** Stored slots from the farm read; null until it lists this printer. */
+  loaded: FarmPrinter["loaded_filaments"] | null;
 };
 
 /** Execution states in which the core is not hearing from the printer. */
@@ -76,6 +80,7 @@ function farmRows(read: FarmPrinter[], stream: PrinterStreamView): Row[] {
       reason: p.reason,
       progress: p.progress_percent,
       lastHeardAt: p.last_heard_at,
+      loaded: p.loaded_filaments,
     }));
   }
   return stream.printers.map((p) => {
@@ -89,6 +94,7 @@ function farmRows(read: FarmPrinter[], stream: PrinterStreamView): Row[] {
       reason: p.reason ?? null,
       progress: p.progress_percent ?? null,
       lastHeardAt: heardAt(p, stream.receivedAt),
+      loaded: detail?.loaded_filaments ?? null,
     };
   });
 }
@@ -164,6 +170,11 @@ function PrinterDetails({
           onOpen={onCancel}
         />
       </div>
+      {row.loaded ? (
+        <LoadedSlotsPicker printerId={row.id} loaded={row.loaded} />
+      ) : (
+        <p className="pp-muted">Loaded filament is not read yet.</p>
+      )}
     </DetailSheet>
   );
 }
@@ -336,6 +347,7 @@ export function FarmScreen() {
       {farm?.state === "on" && (
         <FarmSendQueue printers={stream.printers ?? printers.data?.printers ?? []} />
       )}
+      {farm?.state === "on" && <FleetSpoolsPanel />}
       {cancel.dialog}
     </>
   );

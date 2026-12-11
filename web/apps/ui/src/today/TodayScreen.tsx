@@ -10,6 +10,7 @@ import { checkoffQuery, REFRESH_MS } from "../core/checkoff";
 import { CoreError, RedirectedWrite } from "../core/client";
 import { useModule } from "../core/modules";
 import { readCore, writeCore } from "../core/rust";
+import { useSpoolJoin } from "../core/spools";
 import { tasksQuery, type Task } from "../core/workflow";
 import { isAutoRetryableLostSend, lostSend, newKey, resendable } from "../core/writes";
 import { useConnection } from "../frame/connection";
@@ -605,7 +606,8 @@ export function TodayScreen({ firstRunPrompt = null }: { firstRunPrompt?: ReactN
   const farm = useModule("farm");
   const results = useQuery(checkoffQuery);
   const tasks = useQuery({ ...tasksQuery, refetchInterval: REFRESH_MS });
-  const printers = useQuery({ ...printersQuery, enabled: farm?.state === "on" });
+  const farmOn = farm?.state === "on";
+  const printers = useQuery({ ...printersQuery, enabled: farmOn, select: useSpoolJoin(farmOn) });
   const checkoff = useCheckoff();
   const cancel = useCancelPrint();
   const byId = new Map((printers.data?.printers ?? []).map((p) => [p.id, p]));

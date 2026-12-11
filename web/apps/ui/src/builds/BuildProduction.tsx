@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useOutletContext } from "react-router";
 import { useModule } from "../core/modules";
+import { useSpoolJoin } from "../core/spools";
 import { SENDING_POLL_MS, sendQueueQuery, sendStatus, type QueuedSend } from "../core/sendQueue";
 import { useConnection } from "../frame/connection";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
@@ -111,7 +112,12 @@ export function BuildProduction() {
         ? SENDING_POLL_MS
         : false,
   });
-  const printers = useQuery({ ...sendPrintersQuery, enabled: farm?.state === "on" });
+  const farmOn = farm?.state === "on";
+  const printers = useQuery({
+    ...sendPrintersQuery,
+    enabled: farmOn,
+    select: useSpoolJoin(farmOn),
+  });
   const byId = new Map((printers.data?.printers ?? []).map((p) => [p.id, p]));
 
   const sendButton = (

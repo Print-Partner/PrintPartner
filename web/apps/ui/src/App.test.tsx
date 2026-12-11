@@ -77,6 +77,7 @@ describe("FRM-01 rail and G shortcuts", () => {
       "TodayG T",
       "BuildsG B",
       "FarmG F",
+      "ScheduleG S",
       "LibraryG L",
       "SettingsG ,",
       "BoardG N",
@@ -88,6 +89,7 @@ describe("FRM-01 rail and G shortcuts", () => {
     ["t", "/today", "Today"],
     ["b", "/builds", "Builds"],
     ["f", "/farm", "Farm"],
+    ["s", "/schedule", "Schedule"],
     ["l", "/library", "Library"],
     [",", "/settings", "Settings"],
     ["n", "/board", "Board"],
@@ -154,7 +156,7 @@ describe("FRM-02 palette and shortcut list by keyboard", () => {
     press("k", { ctrlKey: true });
     const input = screen.getByRole("combobox");
     fireEvent.change(input, { target: { value: "go to" } });
-    expect(screen.getAllByRole("option")).toHaveLength(6);
+    expect(screen.getAllByRole("option")).toHaveLength(7);
     press("ArrowDown", {}, input);
     press("ArrowDown", {}, input);
     const active = document.getElementById(input.getAttribute("aria-activedescendant")!);
@@ -192,7 +194,18 @@ describe("FRM-02 palette and shortcut list by keyboard", () => {
       .getAllByRole("row")
       .slice(1)
       .map((r) => r.querySelector("kbd")?.textContent);
-    expect(keys).toEqual(["G T", "G B", "G F", "G L", "G ,", "G N", "Cmd/Ctrl K", "?", "Esc"]);
+    expect(keys).toEqual([
+      "G T",
+      "G B",
+      "G F",
+      "G S",
+      "G L",
+      "G ,",
+      "G N",
+      "Cmd/Ctrl K",
+      "?",
+      "Esc",
+    ]);
     expect(within(dialog).getByRole("heading", { name: "Keyboard shortcuts" })).toBeTruthy();
     expect(dialog.contains(document.activeElement)).toBe(true);
     press("g", {}, document.activeElement!);
@@ -213,7 +226,9 @@ describe("FRM-02 palette and shortcut list by keyboard", () => {
     expect(items).toEqual([...PLAN_HELP]);
     expect(items.join(" ")).toMatch(/save to a draft as you make them/);
     expect(items.join(" ")).toMatch(/does not change until you accept/);
-    expect(items.join(" ")).toMatch(/Accept first saves a snapshot of the accepted Plan it replaces/);
+    expect(items.join(" ")).toMatch(
+      /Accept first saves a snapshot of the accepted Plan it replaces/,
+    );
   });
 
   it("pulls focus back when it leaves the dialog, as Shift+Tab from the panel does", () => {
@@ -391,7 +406,9 @@ describe("the app's QueryClient", () => {
   });
 
   it("never retries a RedirectedRead", async () => {
-    const queryFn = vi.fn(() => Promise.reject(new RedirectedRead("GET", "/api/v2/integrations", 302)));
+    const queryFn = vi.fn(() =>
+      Promise.reject(new RedirectedRead("GET", "/api/v2/integrations", 302)),
+    );
     const observer = new QueryObserver(createQueryClient(), {
       queryKey: ["test", "redirected-read"],
       queryFn,

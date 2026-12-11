@@ -1,0 +1,109 @@
+/* Schedule timeline (GRE-2215). Plate facts reuse screen/plate.css; tokens only. */
+
+.pp-schedule {
+  min-width: 0;
+}
+
+.pp-schedule-printer {
+  margin: 16px 0 24px;
+  min-width: 0;
+}
+
+.pp-schedule-printer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 8px;
+}
+
+.pp-schedule-printer-head h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+/* Bars run left to right in timeline order. A bar with a recorded time grows by its share
+   of the printer's known time; one without keeps the minimum width and a dashed edge. */
+.pp-schedule-track {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.pp-schedule-bar {
+  display: flex;
+  flex-direction: column;
+  flex-basis: 0;
+  min-width: 12rem;
+  border: 1px solid var(--line-strong);
+  border-left-width: 4px;
+  border-radius: var(--status-pill-radius);
+  background: var(--surface-base);
+}
+
+.pp-schedule-bar[data-duration="unknown"] {
+  flex: 0 0 12rem;
+  border-style: dashed;
+}
+
+.pp-schedule-bar[data-kind="active"] {
+  border-left-color: var(--status-active);
+}
+
+.pp-schedule-bar[data-kind="bed_to_clear"] {
+  border-left-color: var(--status-attention);
+}
+
+.pp-schedule-bar[data-kind="queued"] {
+  border-left-color: var(--status-neutral);
+}
+
+.pp-schedule-bar[data-open] {
+  background: var(--surface-overlay);
+}
+
+.pp-schedule-kind {
+  padding: 6px 12px 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.pp-schedule-trigger {
+  align-items: flex-start;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.pp-schedule-trigger .pp-plate-chevron {
+  margin-top: 6px;
+}
+
+.pp-schedule-panel {
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--status-pill-radius);
+  background: var(--surface-base);
+}
+
+.pp-schedule[data-motion="reduced"] .pp-plate-panel,
+.pp-schedule[data-motion="reduced"] .pp-plate-chevron {
+  animation: none;
+  transition: none;
+}
+
+/* One column on narrow screens: each bar takes the full width, in timeline order. */
+@media (max-width: 40em) {
+  .pp-schedule-track {
+    flex-direction: column;
+  }
+
+  .pp-schedule-bar,
+  .pp-schedule-bar[data-duration="unknown"] {
+    flex: none;
+    min-width: 0;
+  }
+}

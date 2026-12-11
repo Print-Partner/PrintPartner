@@ -3,6 +3,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
 import { URL, fileURLToPath } from "node:url";
@@ -10,6 +11,28 @@ import { chromium } from "playwright-core";
 
 export const UI_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 export const DIST = path.join(UI_ROOT, "dist");
+const AXE = createRequire(import.meta.url).resolve("axe-core/axe.min.js");
+const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"];
+
+/** How far the page scrolls sideways, in CSS pixels; 0 when it fits. */
+export const pageOverflow = (page) =>
+  page.evaluate(
+    () =>
+      globalThis.document.documentElement.scrollWidth -
+      globalThis.document.documentElement.clientWidth,
+  );
+
+/** axe's WCAG 2.2 AA violations on the whole page, as "rule (nodes)". */
+export async function axeViolations(page) {
+  await page.addScriptTag({ path: AXE });
+  return page.evaluate(async (tags) => {
+    const results = await globalThis.axe.run(globalThis.document, {
+      runOnly: { type: "tag", values: tags },
+    });
+    return results.violations.map((v) => `${v.id} (${v.nodes.length})`);
+  }, WCAG_TAGS);
+}
+
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript",
@@ -72,8 +95,12 @@ export function chromiumExecutable() {
   } catch {
     // No Playwright-managed browser; fall through to system installs.
   }
-  candidates.push("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+  candidates.push(
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  );
   return candidates.find((candidate) => candidate && existsSync(candidate));
 }
 

@@ -1,0 +1,7 @@
+/* Spacer rows stand in for rows off screen; the page itself scrolls (GRE-2213). */
+.pp-vlist-spacer,
+.pp-vlist-spacer > td {
+  padding: 0;
+  border: 0;
+  list-style: none;
+}

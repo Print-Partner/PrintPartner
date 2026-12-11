@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { checkoffQuery } from "../core/checkoff";
 import { useModule } from "../core/modules";
-import { readCore } from "../core/rust";
 import { useConnection } from "../frame/connection";
 import { DetailSheet } from "../frame/DetailSheet";
 import { queryScreenState } from "../screen/queryState";
@@ -19,21 +18,11 @@ import {
 import { FarmSendQueue } from "./FarmSendQueue";
 import { FleetSpoolsPanel } from "./FleetSpoolsPanel";
 import { LoadedSlotsPicker } from "./LoadedSlotsPicker";
+import { printersQuery } from "./queueMove";
 import { usePrinterStream, type PrinterStreamView, type StreamPrinter } from "./printerStream";
 import { BED_WORDS, EXECUTION_WORDS, reasonText, type IntegrationKind } from "./words";
 
 type FarmPrinter = FarmPrinterList["printers"][number];
-
-/**
- * `GET /api/v2/printers` once, for each printer's model and integration. State after that
- * comes from `/ws/printers`, so this read never polls; it reads again only when the stream
- * names a printer it does not contain.
- */
-const printersQuery = {
-  queryKey: ["core", "printers"],
-  queryFn: ({ signal }: { signal: AbortSignal }) => readCore("listPrinters", {}, signal),
-  staleTime: Infinity,
-} as const;
 
 /** One row: the stream's live state over the farm read's details. */
 type Row = {

@@ -132,23 +132,24 @@ afterEach(() => {
 
 it("shows sends from two Builds with matching printer names, states and Production links", async () => {
   const { paths, expectReadOnly } = renderFarm();
-  const queue = within(await screen.findByRole("table", { name: "Send queue" }));
+  const queue = within(await screen.findByRole("grid", { name: "Send queue" }));
   const first = await queue.findByRole("row", { name: /Synthetic spindle/ });
   const second = queue.getByRole("row", { name: /Synthetic bracket/ });
   expect(within(first).getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
-    "spindle.gcode", "Micron", "Not sent",
+    "", "spindle.gcode", "Micron", "Not sent", "Move upMove downMove to top",
   ]);
+  // A send that is not queued cannot be selected or reordered.
   expect(within(second).getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
-    "bracket.gcode", "Trident", "Outcome unknown",
+    "", "bracket.gcode", "Trident", "Outcome unknown", "",
   ]);
   expect(within(first).getByRole("link").getAttribute("href")).toBe("/builds/2/production");
   const production = within(second).getByRole("link", { name: "Open Production for Synthetic bracket" });
   expect(production.getAttribute("href")).toBe("/builds/5/production");
   expect(queue.queryByText("removed.gcode")).toBeNull();
-  // The only buttons open filter menus or a send's details: nothing in the queue sends or
-  // changes a send.
+  // Besides filter menus and details, only the queued send's reorder buttons, which are off
+  // until the core reports the queue version; nothing here sends a print.
   expect(within(queueSection()).getAllByRole("button").map((b) => b.getAttribute("aria-haspopup")))
-    .toEqual(["menu", "menu", "menu", "menu", "dialog", "dialog"]);
+    .toEqual(["menu", "menu", "menu", "menu", "dialog", null, null, null, "dialog"]);
   expect(within(printerTable()).getAllByText("Ready")).toHaveLength(2);
   expect(paths().filter((path) => path === QUEUE)).toHaveLength(1);
   expectReadOnly();
@@ -193,7 +194,7 @@ it("shows IDs if lookup fails and leaves an unassigned send without a Production
       items: [queued, { ...queued, id: "unassigned", profile_id: null, printer_id: "old-printer" }],
     }),
   });
-  const queue = within(await screen.findByRole("table", { name: "Send queue", busy: false }));
+  const queue = within(await screen.findByRole("grid", { name: "Send queue", busy: false }));
   expect(queue.getByRole("link", { name: "Open Production for Build #2" }).getAttribute("href"))
     .toBe("/builds/2/production");
   const unassigned = within(queue.getByRole("row", { name: /No Build/ }));
@@ -259,11 +260,12 @@ describe("Queue filters", () => {
   const section = () => within(queueSection());
   const menuButton = (name: string) => section().getByRole("button", { name: new RegExp(`^${name}`) });
   const files = () =>
-    within(section().getByRole("table", { name: "Send queue" }))
+    within(section().getByRole("grid", { name: "Send queue" }))
       .getAllByRole("row")
       .slice(1)
-      .map((row) => within(row).getAllByRole("cell")[0]?.textContent);
-  const status = () => section().getByRole("status");
+      .map((row) => within(row).getAllByRole("cell")[1]?.textContent);
+  const filterRow = () => within(section().getByRole("group", { name: "Queue filters" }));
+  const status = () => filterRow().getByRole("status");
   async function pick(filter: string, item: RegExp) {
     fireEvent.click(menuButton(filter));
     const menu = within(await section().findByRole("menu", { name: filter }));
@@ -365,7 +367,7 @@ describe("Queue filters", () => {
     expect(section().queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(printer);
     expect(files()).toEqual(["b.gcode", "d.gcode", "f.gcode"]);
-    expect(section().getAllByRole("status")).toHaveLength(1);
+    expect(filterRow().getAllByRole("status")).toHaveLength(1);
     expect(status().getAttribute("aria-live")).toBe("polite");
     expect(status().textContent).toBe("Filter printer Trident. 3 of 6 plates.");
 

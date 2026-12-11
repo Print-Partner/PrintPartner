@@ -158,7 +158,7 @@ impl Farm {
     fn jobs(&self) -> Vec<(String, Option<String>, Value)> {
         let sql = self.sql();
         let mut query = sql
-            .prepare("SELECT state,document FROM durable_jobs WHERE kind='printer-cancel' ORDER BY created,id")
+            .prepare("SELECT state,document FROM durable_jobs WHERE kind='printer-cancel' ORDER BY rowid")
             .unwrap();
         let rows = query.query_map([], |row| {
             let document: Value = serde_json::from_str(&row.get::<_, String>(1)?).unwrap();
@@ -385,14 +385,21 @@ async fn interrupted_cancel_after_effect_admission_reconciles_after_restart() {
     );
     request.abort();
     let _ = request.await;
-    let (state, _, effects) = farm.jobs().remove(0);
-    assert_eq!(state, "effect_admitted");
+    // The held click, then the second click closed unsent.
+    let [(held, _, effects), (second, ..)] = farm.jobs().try_into().unwrap();
+    assert_eq!(
+        (held.as_str(), second.as_str()),
+        ("effect_admitted", "cancelled")
+    );
     assert_eq!(effects[0]["intent"]["operation"], "printer_cancel");
     let root = farm.root.clone();
     drop(farm);
     let farm = Farm::reopen(root, Printer::default());
-    let (state, recovery, _) = farm.jobs().remove(0);
-    assert_eq!(state, "reconciliation_required");
+    let [(held, recovery, _), (second, ..)] = farm.jobs().try_into().unwrap();
+    assert_eq!(
+        (held.as_str(), second.as_str()),
+        ("reconciliation_required", "cancelled")
+    );
     assert!(recovery.unwrap().contains("never resent automatically"));
     assert_eq!(
         farm.answer("click-3").await,

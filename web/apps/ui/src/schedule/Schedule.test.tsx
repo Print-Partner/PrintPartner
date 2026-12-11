@@ -1,5 +1,5 @@
 import type { Health, ScheduleView } from "@print-partner/rust-client";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -12,6 +12,9 @@ import { NOT_RECORDED } from "../screen/plate";
 import {
   barWeight,
   blockSummary,
+  filamentText,
+  kindWords,
+  swatchColor,
   durationText,
   partLines,
   type ScheduleBlock,
@@ -107,15 +110,22 @@ const VIEW: ScheduleView = {
 };
 
 function renderSchedule({ farm = "on" as "on" | "off", view = VIEW } = {}) {
+  const served = { view };
   const fetchMock = vi.fn(async (path: string) => {
     if (path === "/health") return json(health(farm));
-    if (path === "/api/v2/schedule") return json(view);
+    if (path === "/api/v2/schedule") return json(served.view);
     return json({ title: "Not Found" }, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
   const router = createMemoryRouter(routes, { initialEntries: ["/schedule"] });
-  render(<App router={router} queryClient={createQueryClient()} />);
-  return { router, fetchMock };
+  const queryClient = createQueryClient();
+  render(<App router={router} queryClient={queryClient} />);
+  /** Serves `next` from now on and refetches the schedule, as the 30 s refresh does. */
+  const refresh = async (next: ScheduleView) => {
+    served.view = next;
+    await act(() => queryClient.refetchQueries({ queryKey: ["core", "schedule"] }));
+  };
+  return { router, fetchMock, refresh };
 }
 
 const bar = (name: RegExp) => screen.findByRole("button", { name });
@@ -148,6 +158,49 @@ afterEach(() => {
 });
 
 describe("schedule words", () => {
+  it("draws a swatch only for a well-formed hex colour", () => {
+    expect(swatchColor("#1A1A1A")).toBe("#1A1A1A");
+    expect(swatchColor(" #abc ")).toBe("#abc");
+    expect(swatchColor("#11223344")).toBe("#11223344");
+    for (const bad of [
+      null,
+      "",
+      "  ",
+      "red",
+      "#12",
+      "#12345",
+      "#ggg",
+      "url(x)",
+      "#fff; color: red",
+    ]) {
+      expect(swatchColor(bad)).toBeNull();
+    }
+  });
+
+  it("names the filament by label, else its recorded colour, else Not recorded", () => {
+    expect(filamentText(ACTIVE)).toBe("Bambu PLA Basic Black");
+    expect(
+      filamentText(block("x", "queued", 0, { filament_label: " ", color_hex: "#d94f30" })),
+    ).toBe("#d94f30");
+    expect(filamentText(block("x", "queued", 0, { color_hex: "  " }))).toBe(NOT_RECORDED);
+  });
+
+  it("says Paused for an active print on a paused printer", () => {
+    const paused = { ...printer("p1", "Voron 2.4", [ACTIVE], "paused") };
+    paused.state = { ...paused.state, execution: "paused" };
+    expect(kindWords(paused, ACTIVE)).toBe("Paused");
+    expect(kindWords(printer("p1", "Voron 2.4", [ACTIVE]), ACTIVE)).toBe("Printing");
+    expect(kindWords(paused, QUEUED)).toBe("Queued");
+  });
+
+  it("treats a time of 0 as unknown, alone or beside a recorded time", () => {
+    const zero = block("z", "queued", 1, { estimated_duration_seconds: 0 });
+    expect(barWeight(printer("p1", "A", [zero]), zero)).toBeNull();
+    const mixed = printer("p1", "A", [ACTIVE, zero]);
+    expect(barWeight(mixed, zero)).toBeNull();
+    expect(barWeight(mixed, ACTIVE)).toBe(100);
+  });
+
   it("names a bar Plate N · % · printer · start to end", () => {
     const p = printer("p1", "Voron 2.4", [ACTIVE, QUEUED]);
     expect(blockSummary(p, ACTIVE)).toMatch(
@@ -379,6 +432,70 @@ describe("Schedule screen (GRE-2215)", () => {
     expect(
       await screen.findByText("No printers yet. Printers you add in Settings appear here."),
     ).toBeTruthy();
+  });
+
+  it("rotates the chevron of an expanded bar, as on a Beds plate", async () => {
+    renderSchedule();
+    const button = await voron1();
+    const chevron = button.querySelector(".pp-plate-chevron");
+    expect(chevron?.getAttribute("aria-hidden")).toBe("true");
+    expect(button.closest(".pp-plate")).toBeNull();
+    fireEvent.click(button);
+    expect(button.matches('.pp-plate-trigger[aria-expanded="true"]')).toBe(true);
+    const plateCss = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "../screen/plate.css"),
+      "utf8",
+    );
+    expect(plateCss).toMatch(
+      /\.pp-plate-trigger\[aria-expanded="true"\] \.pp-plate-chevron \{\s*transform: rotate\(45deg\);/,
+    );
+  });
+
+  it("shows the recorded colour, not Not recorded, beside a swatch with no label", async () => {
+    const custom = block("q9", "queued", 0, { color_hex: "#d94f30" });
+    const bad = block("q8", "queued", 1, { color_hex: "red; x" });
+    renderSchedule({
+      view: { ...VIEW, printers: [printer("p9", "Annex", [custom, bad], "ready")] },
+    });
+    fireEvent.click(await bar(/^Plate 1 · Progress not recorded · Annex/));
+    let region = screen.getByRole("region", { name: /^Plate 1 · .* Annex/ });
+    expect(facts(region)("Filament")).toBe("#d94f30");
+    expect(region.querySelector(".pp-filament-swatch")).not.toBeNull();
+    fireEvent.click(await bar(/^Plate 2 · Progress not recorded · Annex/));
+    region = screen.getByRole("region", { name: /^Plate 2 · .* Annex/ });
+    expect(facts(region)("Filament")).toBe("red; x");
+    expect(region.querySelector(".pp-filament-swatch")).toBeNull();
+  });
+
+  it("says Paused on the bar and panel of a paused printer's print", async () => {
+    const paused = printer("p1", "Voron 2.4", [ACTIVE], "paused");
+    paused.state = { ...paused.state, execution: "paused" };
+    renderSchedule({ view: { ...VIEW, printers: [paused] } });
+    const button = await voron1();
+    expect(button.closest("li")?.textContent).toMatch(/^Paused/);
+    fireEvent.click(button);
+    const region = screen.getByRole("region", { name: /^Plate 1 · 42% · Voron/ });
+    expect(facts(region)("Status")).toBe("Paused");
+  });
+
+  it("closes a plate a refresh removes, so a later block with its ID stays closed", async () => {
+    const bed = (extra: Partial<ScheduleBlock> = {}) => ({
+      ...VIEW,
+      printers: [
+        printer("p2", "Trident", [block("bed:p2", "bed_to_clear", 0, extra)], "bed_to_clear"),
+      ],
+    });
+    const { refresh } = renderSchedule({ view: bed() });
+    fireEvent.click(await trident1());
+    expect(regions()).toHaveLength(1);
+    await refresh({ ...VIEW, printers: [printer("p2", "Trident", [], "ready")] });
+    await waitFor(() =>
+      expect(screen.getByText("Nothing printing, on the bed or queued.")).toBeTruthy(),
+    );
+    await refresh(bed({ filename: "later.gcode" }));
+    const later = await trident1();
+    expect(later.getAttribute("aria-expanded")).toBe("false");
+    expect(regions()).toHaveLength(0);
   });
 
   it("has no axe violations collapsed or with a plate expanded", async () => {

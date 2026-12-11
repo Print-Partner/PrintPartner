@@ -17,10 +17,13 @@ import {
   blockSummary,
   durationText,
   gramsText,
-  KIND_WORDS,
+  filamentText,
+  hasBlock,
+  kindWords,
   partLines,
   partsText,
   scheduleQuery,
+  swatchColor,
   when,
   type ScheduleBlock,
   type SchedulePrinter,
@@ -41,15 +44,17 @@ function PlatePanel({
   id,
   labelledBy,
   block,
+  kind,
   open,
 }: {
   id: string;
   labelledBy: string;
   block: ScheduleBlock;
+  /** The block's kind in words, from kindWords. */
+  kind: string;
   open: boolean;
 }) {
-  const swatch = filled(block.color_hex);
-  const label = filled(block.filament_label);
+  const swatch = swatchColor(block.color_hex);
   return (
     <section
       id={id}
@@ -67,7 +72,7 @@ function PlatePanel({
         </div>
         <div>
           <dt>Status</dt>
-          <dd>{KIND_WORDS[block.kind]}</dd>
+          <dd>{kind}</dd>
         </div>
         <div>
           <dt>File</dt>
@@ -87,7 +92,7 @@ function PlatePanel({
                 style={{ background: swatch }}
               />
             )}
-            {label ?? NOT_RECORDED}
+            {filamentText(block)}
           </dd>
         </div>
         <div>
@@ -178,7 +183,7 @@ function PrinterRow({
                   data-duration={weight === null ? "unknown" : undefined}
                   style={weight === null ? undefined : { flexGrow: weight }}
                 >
-                  <span className="pp-schedule-kind">{KIND_WORDS[block.kind]}</span>
+                  <span className="pp-schedule-kind">{kindWords(printer, block)}</span>
                   <button
                     ref={(el) => {
                       if (el) triggers.current.set(key, el);
@@ -205,6 +210,7 @@ function PrinterRow({
               id={`${id}-${block.ordinal}-panel`}
               labelledBy={`${id}-${block.ordinal}-trigger`}
               block={block}
+              kind={kindWords(printer, block)}
               open={blockKey(printer, block) === openKey}
             />
           ))}
@@ -216,6 +222,9 @@ function PrinterRow({
 
 function Timeline({ view }: { view: ScheduleView }) {
   const [openKey, setOpenKey] = useState<string | null>(null);
+  // A refresh that drops the open block closes it, so a later block reusing its ID
+  // (such as `active:{printer}`) does not open by itself.
+  if (openKey !== null && !hasBlock(view, openKey)) setOpenKey(null);
   const reduced = useReducedMotion();
   // One plate open across the whole Schedule: opening one closes the last.
   const onToggle = (key: string, open: boolean) =>

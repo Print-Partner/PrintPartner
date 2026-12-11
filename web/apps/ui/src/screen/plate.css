@@ -44,7 +44,8 @@
   transition: transform var(--motion-duration-base) var(--motion-ease-out);
 }
 
-.pp-plate[data-open] .pp-plate-chevron {
+.pp-plate[data-open] .pp-plate-chevron,
+.pp-plate-trigger[aria-expanded="true"] .pp-plate-chevron {
   transform: rotate(45deg);
 }
 

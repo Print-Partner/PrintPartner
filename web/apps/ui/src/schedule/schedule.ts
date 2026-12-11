@@ -12,11 +12,33 @@ export const scheduleQuery = {
   refetchInterval: 30_000,
 } as const;
 
-export const KIND_WORDS: Record<ScheduleBlock["kind"], string> = {
+const KIND_WORDS: Record<ScheduleBlock["kind"], string> = {
   active: "Printing",
   bed_to_clear: "Bed to clear",
   queued: "Queued",
 };
+
+/** The block's kind in words; an active print on a paused printer reads Paused, as its status does. */
+export const kindWords = (printer: SchedulePrinter, block: ScheduleBlock) =>
+  block.kind === "active" && printer.state.execution === "paused"
+    ? "Paused"
+    : KIND_WORDS[block.kind];
+
+const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
+/** A CSS colour for the swatch: only a well-formed hex colour, otherwise none. */
+export const swatchColor = (hex: string | null) => {
+  const text = hex?.trim();
+  return text && HEX_COLOR.test(text) ? text : null;
+};
+
+/** The filament's catalog label, else its recorded colour, else Not recorded. */
+export const filamentText = (block: ScheduleBlock) =>
+  block.filament_label?.trim() || block.color_hex?.trim() || NOT_RECORDED;
+
+/** Whether the Schedule still lists the block with this key. */
+export const hasBlock = (view: ScheduleView, key: string) =>
+  view.printers.some((p) => p.blocks.some((b) => blockKey(p, b) === key));
 
 /** A key unique across the whole Schedule: block IDs are unique per printer. */
 export const blockKey = (printer: SchedulePrinter, block: ScheduleBlock) =>
@@ -58,10 +80,11 @@ export const blockSummary = (printer: SchedulePrinter, block: ScheduleBlock) =>
  * has no time for this block, so the bar keeps a fixed minimum width and claims no length.
  */
 export function barWeight(printer: SchedulePrinter, block: ScheduleBlock): number | null {
-  if (block.estimated_duration_seconds === null) return null;
-  const total = printer.blocks.reduce((sum, b) => sum + (b.estimated_duration_seconds ?? 0), 0);
-  if (total === 0) return null;
-  return Math.max(1, Math.round((block.estimated_duration_seconds / total) * 100));
+  // A time of 0 or less is no time: it claims no length, alone or beside others.
+  const seconds = (b: ScheduleBlock) => Math.max(0, b.estimated_duration_seconds ?? 0);
+  if (seconds(block) === 0) return null;
+  const total = printer.blocks.reduce((sum, b) => sum + seconds(b), 0);
+  return Math.max(1, Math.round((seconds(block) / total) * 100));
 }
 
 /** One line per Part: its file name and the unit numbers on this plate, counted from 1. */

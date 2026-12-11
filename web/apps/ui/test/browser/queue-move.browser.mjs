@@ -1,7 +1,8 @@
 // Verifies GRE-1020 in real Chromium. At 1440x900 and 390x844 the Farm Send queue has no
 // horizontal overflow; Shift+Down selects a range, the Move to printer picker keeps a blocked
 // printer focusable with its reason, a bulk move announces moved and skipped counts, Alt+Down
-// reorders and focus follows the row, and axe finds no WCAG 2.2 AA violation with a selection
+// from the clicked checkbox reorders and focus follows the row, focus returns to a row after
+// the move (GRE-2237), and axe finds no WCAG 2.2 AA violation with a selection
 // and with the picker open. Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/queue-move.browser.mjs [screenshot-dir]`. Exits 77 without Chromium.
 import { log } from "node:console";
@@ -101,8 +102,8 @@ async function check(browser, origin, viewport) {
     const row = (id) => grid.getByRole("row").filter({ hasText: `plate-${id}.gcode` });
     await row("q1").waitFor({ timeout: 20_000 });
 
+    // Row shortcuts work straight from the clicked checkbox (GRE-2237).
     await page.getByRole("checkbox", { name: "Select plate-q1.gcode" }).click();
-    await row("q1").focus();
     await page.keyboard.press("Shift+ArrowDown");
     const bar = page.getByRole("group", { name: "Selected plates" });
     if (!(await bar.getByText("2 selected").isVisible()))
@@ -143,8 +144,12 @@ async function check(browser, origin, viewport) {
     await dialog.waitFor({ state: "detached", timeout: 10_000 });
     const said = "Moved 1 plate to Trident (1 skipped: profile mismatch).";
     await page.getByText(said).waitFor({ state: "attached", timeout: 10_000 });
+    // Focus returns to a queue row, not the page body, once the picker closes.
+    await page.waitForTimeout(200);
+    const back = await page.evaluate(() => globalThis.document.activeElement?.tagName);
+    if (back !== "TR") problems.push(`focus after the move is on ${back}, not a queue row`);
 
-    await row("q3").focus();
+    await page.getByRole("checkbox", { name: "Select plate-q3.gcode" }).click();
     await page.keyboard.press("Alt+ArrowDown");
     await page
       .getByText(/Moved plate-q3\.gcode down/)

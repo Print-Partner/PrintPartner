@@ -30,6 +30,10 @@ type Props<T> = {
   className?: string;
   estimateHeight?: number;
   virtualizeAbove?: number;
+  /** Keys rendered even off screen, such as a row about to take focus. */
+  pinned?: ReadonlySet<string | number>;
+  /** Unmount a focused row again once focus leaves it. Only for rows that hold no local state. */
+  releaseOnBlur?: boolean;
 } & ({ as: "tbody"; columns: number } | { as: "ul"; columns?: never; "aria-label": string });
 
 /** Offsets of each row's top, from measured heights or the estimate. */
@@ -136,20 +140,43 @@ export function VirtualizedPartsList<T>(props: Props<T>) {
     heights.current = heights.current.slice(0, items.length);
   }
 
-  const onFocus = (event: FocusEvent<HTMLElement>) => {
+  // Drop sticky rows the list no longer has.
+  const keys = items.map(getKey);
+  const keysText = keys.join("\u0000");
+  useEffect(() => {
+    const live = new Set(keysText.split("\u0000"));
+    setSticky((prev) => {
+      const next = new Set([...prev].filter((key) => live.has(String(key))));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [keysText]);
+
+  /** The key of the row holding `target`, or undefined. */
+  const rowKey = (target: EventTarget | null) => {
     const el = container.current;
-    if (!el || !virtual) return;
-    let child = event.target as Element | null;
+    let child = target as Element | null;
     while (child && child.parentElement !== el) child = child.parentElement;
-    if (!child || (child as HTMLElement).dataset.spacer !== undefined) return;
+    if (!el || !child || (child as HTMLElement).dataset.spacer !== undefined) return undefined;
     const rows = Array.from(el.children).filter(
       (c) => (c as HTMLElement).dataset.spacer === undefined,
     );
     const index = rendered.current[rows.indexOf(child)];
-    const item = index === undefined ? undefined : items[index];
-    if (item === undefined) return;
-    const key = getKey(item);
-    if (!sticky.has(key)) setSticky(new Set(sticky).add(key));
+    return index === undefined ? undefined : keys[index];
+  };
+
+  const onFocus = (event: FocusEvent<HTMLElement>) => {
+    if (!virtual) return;
+    const key = rowKey(event.target);
+    if (key !== undefined && !sticky.has(key)) setSticky(new Set(sticky).add(key));
+  };
+
+  const onBlur = (event: FocusEvent<HTMLElement>) => {
+    if (!virtual || !props.releaseOnBlur) return;
+    const key = rowKey(event.target);
+    if (key === undefined || rowKey(event.relatedTarget) === key || !sticky.has(key)) return;
+    const next = new Set(sticky);
+    next.delete(key);
+    setSticky(next);
   };
 
   let indices: number[];
@@ -159,7 +186,8 @@ export function VirtualizedPartsList<T>(props: Props<T>) {
     const shown = new Set<number>();
     const last = Math.min(range.last, items.length - 1);
     for (let i = Math.min(range.first, last); i <= last; i++) shown.add(i);
-    if (sticky.size > 0) items.forEach((item, i) => sticky.has(getKey(item)) && shown.add(i));
+    const keep = new Set([...sticky, ...(props.pinned ?? [])]);
+    if (keep.size > 0) keys.forEach((key, i) => keep.has(key) && shown.add(i));
     indices = [...shown].sort((a, b) => a - b);
   }
   rendered.current = indices;
@@ -200,6 +228,7 @@ export function VirtualizedPartsList<T>(props: Props<T>) {
     ref: container,
     className: ["pp-vlist", className].filter(Boolean).join(" "),
     onFocus,
+    onBlur,
     "data-virtualized": virtual ? "" : undefined,
   };
   return props.as === "tbody" ? (

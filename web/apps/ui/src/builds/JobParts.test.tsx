@@ -1,6 +1,7 @@
 import type {
   CheckoffResultList,
   FilamentShortfalls,
+  FleetSpoolList,
   Health,
   ProfileSummary,
 } from "@print-partner/rust-client";
@@ -11,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { routes } from "../routes";
 import { slotFromCore, type LoadedSlot } from "../core/filament";
+import { fleetSpool, SPOOL_ID, spoolsReady } from "../core/spools.test-utils";
 import {
   checkFilament,
   requiredFromNeed,
@@ -108,7 +110,13 @@ function core({
   jobs = [FAILED],
   printers = [printer("p1", "Micron", READY)],
   shortfalls = ready([need()]),
-}: { jobs?: Job[]; printers?: Printer[]; shortfalls?: FilamentShortfalls } = {}) {
+  spools = null,
+}: {
+  jobs?: Job[];
+  printers?: Printer[];
+  shortfalls?: FilamentShortfalls;
+  spools?: FleetSpoolList | null;
+} = {}) {
   return vi.fn(async (path: string, init?: RequestInit) => {
     if (init?.method && init.method !== "GET") throw new Error(`unexpected write ${path}`);
     if (path === "/health") return json(health(FARM_ON));
@@ -116,6 +124,7 @@ function core({
     if (path === "/api/v2/printer-send-queue") return json({ items: [] });
     if (path === "/api/v2/printer-checkoff") return json({ results: jobs });
     if (path === "/api/v2/plans/2/filament-shortfalls") return json(shortfalls);
+    if (path === "/api/v2/spools" && spools) return json(spools);
     return json(
       { type: "urn:print-partner:problem:not-found", title: "Not Found", status: 404 },
       404,
@@ -217,6 +226,40 @@ describe("GRE-2213 Job & Parts on the Production tab", () => {
     expect(runOut.nextElementSibling?.textContent).toBe("Unknown");
     expect(failed.textContent).not.toMatch(/runs out at \d+%/);
     expect(within(failed).getByRole("button", { name: "Refresh stock" })).toBeTruthy();
+  });
+
+  it("reads the loaded spool's grams and filament from the Fleet Spools join (GRE-2232)", async () => {
+    const withSlot = (slot: Partial<Printer["loaded_filaments"][number]>) => [
+      {
+        ...printer("p1", "Micron", READY),
+        loaded_filaments: [
+          { slot: 1, filament_color_id: null, label: "", spool_id: SPOOL_ID, ...slot },
+        ],
+      },
+    ];
+    renderProduction(
+      core({
+        printers: withSlot({ filament_color_id: FILAMENT_ID, label: LABEL }),
+        spools: spoolsReady([fleetSpool({ filament_id: FILAMENT_ID, remaining_grams: 10 })]),
+      }),
+    );
+    const failed = await card("Failed plate: failed-plate.gcode");
+    await waitFor(() => expect(failed.textContent).toMatch(/S-11 runs out at \d+%/));
+    cleanup();
+    renderProduction(
+      core({
+        printers: withSlot({}),
+        spools: spoolsReady([
+          fleetSpool({ filament_id: "spoolman:local:filament:9", material: "PETG" }),
+        ]),
+      }),
+    );
+    const wrong = await card("Failed plate: failed-plate.gcode");
+    await waitFor(() =>
+      expect(within(wrong).getByRole("list", { name: "Filament warnings" }).textContent).toContain(
+        "loaded S-11",
+      ),
+    );
   });
 
   it("with Spoolman off says so and offers no stock action", async () => {
@@ -733,7 +776,7 @@ describe("Loaded fact in the Overview's Filament section", () => {
     due_date: null,
   };
 
-  function renderOverview(printers: Printer[]) {
+  function renderOverview(printers: Printer[], spools: FleetSpoolList | null = null) {
     const fetchMock = vi.fn(async (path: string) => {
       if (path === "/health")
         return json(health([...FARM_ON, { module: "spoolman", state: "on" }]));
@@ -742,6 +785,7 @@ describe("Loaded fact in the Overview's Filament section", () => {
       if (path === "/api/v2/printers") return json({ printers });
       if (path === "/api/v2/plans/2") return json(BUILD);
       if (path === "/api/v2/plans/2/layers") return json({ profile_id: 2, layers: [] });
+      if (path === "/api/v2/spools" && spools) return json(spools);
       return json({ status: 404 }, 404);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -799,6 +843,20 @@ describe("Loaded fact in the Overview's Filament section", () => {
         ],
       },
     ]);
+    const fact = await loadedFact();
+    await waitFor(() => expect(fact()).toBe("Micron, slot 2 (S-11, 240 g left)loaded now"));
+  });
+
+  it("adds the spool's name and grams left from the Fleet Spools join (GRE-2232)", async () => {
+    renderOverview(
+      [
+        {
+          ...printer("p1", "Micron", READY),
+          loaded_filaments: [{ slot: 2, filament_color_id: null, label: "", spool_id: SPOOL_ID }],
+        },
+      ],
+      spoolsReady([fleetSpool({ filament_id: FILAMENT_ID, remaining_grams: 240 })]),
+    );
     const fact = await loadedFact();
     await waitFor(() => expect(fact()).toBe("Micron, slot 2 (S-11, 240 g left)loaded now"));
   });

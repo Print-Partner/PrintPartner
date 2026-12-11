@@ -90,6 +90,8 @@ function core({ printers = FLEET, farm = "on" as "on" | "off" } = {}) {
     if (path === "/health") return json(health(farm));
     if (path === "/api/v2/printers") return json({ printers });
     if (path === "/api/v2/printer-send-queue") return json({ items: [] });
+    if (path === "/api/v2/spools")
+      return json({ kind: "module_off", module: "spoolman", reason: "turned_off" });
     return json({ title: "Not Found" }, 404);
   });
 }

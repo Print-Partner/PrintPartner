@@ -2,6 +2,7 @@ import type {
   CheckoffResultList,
   FarmPrinterList,
   FirstRunStatus,
+  FleetSpoolList,
   Health,
   TaskFeed,
 } from "@print-partner/rust-client";
@@ -13,6 +14,7 @@ import axe from "axe-core";
 import { createMemoryRouter, MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { fleetSpool, SPOOL_ID, SPOOLS_OFF, spoolsReady } from "../core/spools.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
 import { HOLD_MS, MOVE_MS, RESORT_BUDGET_MS, TonightTaskList } from "./TonightTaskList";
@@ -133,7 +135,13 @@ function fakeCore({
   printers = FLEET(),
   results = RESULTS(),
   tasks = [task(19, "Build 19")],
-}: { printers?: Printer[]; results?: Result[]; tasks?: Task[] } = {}) {
+  spools = null,
+}: {
+  printers?: Printer[];
+  results?: Result[];
+  tasks?: Task[];
+  spools?: FleetSpoolList | null;
+} = {}) {
   const state = { printers, results, tasks, down: false };
   const fetchMock = vi.fn(async (path: string) => {
     if (state.down) throw new TypeError("Failed to fetch");
@@ -144,6 +152,7 @@ function fakeCore({
     if (path === "/api/v2/first-run") return json(FRESH);
     if (path === "/api/v1/sources") return json({ sources: [] });
     if (path === "/api/v2/plans") return json({ profiles: [] });
+    if (path === "/api/v2/spools" && spools) return json(spools);
     return json({ title: "Not Found" }, 404);
   });
   return { fetchMock, state };
@@ -385,6 +394,45 @@ describe("Tonight spool too light (BE-2 reads)", () => {
     await screen.findByRole("list", { name: "Ranked tasks" });
     const audit = await wcag(container);
     expect(audit.violations).toEqual([]);
+  });
+});
+
+describe("Tonight spool too light from the Fleet Spools join (GRE-2232)", () => {
+  /** The farm read stores only the slot's spool_id; Spoolman knows its grams. */
+  const stored = () => {
+    const { printers, results } = LIGHT(undefined);
+    printers[0]!.loaded_filaments = [
+      {
+        slot: 2,
+        filament_color_id: "bambu-pla-basic-black",
+        label: "PLA Black",
+        spool_id: SPOOL_ID,
+      },
+    ];
+    return { printers, results };
+  };
+
+  it("shows Swap spool when the joined spool cannot finish the print", async () => {
+    const spools = spoolsReady([fleetSpool({ remaining_grams: 40 })]);
+    renderToday(fakeCore({ ...stored(), spools }));
+    const list = await tonightList();
+    expect(await within(list).findByRole("link", { name: "Swap spool Annex" })).toBeTruthy();
+    fireEvent.click(within(list).getByRole("button", { name: "Why Annex is spool too light" }));
+    expect(list.textContent).toContain("S-11 has 40 g left");
+  });
+
+  it("stays Printing when Spoolman is off, unreadable, or has enough", async () => {
+    for (const spools of [SPOOLS_OFF, null, spoolsReady([fleetSpool({ remaining_grams: 500 })])]) {
+      const core = fakeCore({ ...stored(), spools });
+      renderToday(core);
+      const list = await tonightList();
+      await waitFor(() =>
+        expect(core.fetchMock.mock.calls.some(([p]) => p === "/api/v2/spools")).toBe(true),
+      );
+      await act(() => new Promise((r) => setTimeout(r, 50)));
+      expect(within(list).queryByRole("link", { name: "Swap spool Annex" })).toBeNull();
+      cleanup();
+    }
   });
 });
 

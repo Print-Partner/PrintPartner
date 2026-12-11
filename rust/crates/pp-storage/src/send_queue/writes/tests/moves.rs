@@ -456,3 +456,55 @@ fn gre_2234_undo_restores_moves_and_reorders_only_while_nothing_changed_since() 
         .unwrap();
     assert!(crate::send_queue::version(&queue.database(), &queue.tenant).is_err());
 }
+
+#[test]
+fn gre_2238_requeue_at_the_history_cap_keeps_every_row_and_undo_restores_them() {
+    let queue = Harness::open();
+    queue.fleet();
+    // 50 ended rows, the source the oldest: a trim would delete it first.
+    let ids: Vec<String> = (0..50).map(|n| format!("d{n}")).collect();
+    let items: Vec<_> = ids
+        .iter()
+        .map(|id| (id.as_str(), "p-a", "done", None))
+        .collect();
+    queue.seed(&items);
+    let before = queue.rows();
+    let (added, _, token) = moved(queue.requeue("d0", None, Some("/new/d0.gcode"), 0));
+    let rows = queue.rows();
+    assert_eq!(rows.as_array().unwrap().len(), 51);
+    assert_eq!(rows[0], before[0], "the original stays as it was");
+    assert_eq!(rows[50][0], added[0]["id"]);
+    assert!(matches!(queue.undo(&token.unwrap()), Reply::Undone { .. }));
+    assert_eq!(queue.rows(), before, "all 50 rows, none trimmed");
+}
+
+#[test]
+fn gre_2238_undo_tokens_are_per_tenant_and_the_oldest_of_21_is_forgotten() {
+    let queue = Harness::open();
+    queue.fleet();
+    queue.seed(&[("q1", "p-a", "queued", None)]);
+    let tokens: Vec<String> = (0..21)
+        .map(|n| {
+            let target = if n % 2 == 0 { "p-b" } else { "p-a" };
+            moved(queue.move_to(&["q1"], target, n)).2.unwrap()
+        })
+        .collect();
+    assert_eq!(code(&queue.undo(&tokens[0])), Some("not_found"));
+    assert_eq!(code(&queue.undo(&tokens[1])), Some("version_changed"));
+    let AuthOutcome::Session { token: other, .. } = queue.auth(AuthRequest::Register {
+        email: "other@example.com".into(),
+        display_name: "Other".into(),
+        password: Secret::new("ordinary-password".into()),
+    }) else {
+        panic!("session expected")
+    };
+    let undo = |token: &str| Request::Undo {
+        token: token.into(),
+    };
+    let elsewhere = queue.apply_as(other.expose(), undo(&tokens[20]));
+    assert_eq!(code(&elsewhere), Some("not_found"));
+    assert!(matches!(
+        queue.apply(undo(&tokens[20])),
+        Reply::Undone { version: 22, .. }
+    ));
+}

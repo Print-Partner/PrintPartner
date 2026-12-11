@@ -353,14 +353,40 @@ async fn gre_1267_send_checks_take_only_a_sliced_file_staged_in_printer_uploads(
     );
 
     // Requeue copies the staged file into a directory of its own.
-    let copy = PathBuf::from(targets.restage(&staged).unwrap().unwrap());
+    let Restaged::Copied(copy) = targets.restage(&staged).unwrap() else {
+        panic!("copy expected")
+    };
+    let copy = PathBuf::from(copy);
     assert_ne!(copy.parent(), path.parent());
     assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(&path).unwrap());
+    // Over the send limit it copies nothing; a file deleted after the
+    // checks is Missing, not an error.
+    let large = path.with_file_name("large.gcode");
+    std::fs::File::create(&large)
+        .unwrap()
+        .set_len(MAX_FILE_BYTES + 1)
+        .unwrap();
+    let staging = std::fs::read_dir(farm.exports().join("printer-uploads"))
+        .unwrap()
+        .count();
+    assert_eq!(
+        restage(&farm.exports(), &large).unwrap(),
+        Restaged::Refused {
+            status: StatusCode::BAD_REQUEST,
+            detail: TOO_LARGE.into()
+        }
+    );
+    std::fs::remove_file(&large).unwrap();
+    assert_eq!(restage(&farm.exports(), &large).unwrap(), Restaged::Missing);
+    let after = std::fs::read_dir(farm.exports().join("printer-uploads"))
+        .unwrap()
+        .count();
+    assert_eq!(after, staging, "no directory left behind");
 
     // The staged file is gone: Missing, for Send now and Send ready, and
     // before the host is checked. Requeue has nothing to copy.
     std::fs::remove_file(&path).unwrap();
-    assert_eq!(targets.restage(&staged).unwrap(), None);
+    assert_eq!(targets.restage(&staged).unwrap(), Restaged::Missing);
     for idle in [false, true] {
         assert_eq!(prepare(&targets, &staged, idle).await, Prepared::Missing);
     }

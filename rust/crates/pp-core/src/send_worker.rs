@@ -17,7 +17,7 @@
 //! file, fails the job with its reason and sends nothing.
 use anyhow::{Context, Result, anyhow};
 use axum::http::StatusCode;
-use pp_api::send_queue::{Prepared, SendTargets};
+use pp_api::send_queue::{Prepared, Restaged, SendTargets};
 use pp_gateway::{
     MoonrakerStatus,
     printer_host::{HostSends, UploadResult},
@@ -47,6 +47,7 @@ use tokio::sync::Notify;
 
 /// Node's `MAX_PRINT_FILE_UPLOAD_BYTES`.
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const TOO_LARGE: &str = "Print file exceeds the 64 MiB upload limit";
 const READER_WAIT: Duration = Duration::from_millis(500);
 const INVALID_ARTIFACT: &str = "Invalid artifact path";
 const SETTINGS_UNAVAILABLE: &str = "Printer settings unavailable";
@@ -397,7 +398,7 @@ async fn read_artifact(exports: &Path, path: &Path) -> std::result::Result<Vec<u
         let file = staged(&exports, &path)?;
         let metadata = std::fs::metadata(&file).map_err(|_| MISSING_ARTIFACT)?;
         if metadata.len() > MAX_FILE_BYTES {
-            return Err("Print file exceeds the 64 MiB upload limit");
+            return Err(TOO_LARGE);
         }
         std::fs::read(&file).map_err(|_| MISSING_ARTIFACT)
     })
@@ -498,16 +499,12 @@ impl SendTargets for QueueTargets {
         );
     }
 
-    fn restage(&self, item: &Value) -> std::io::Result<Option<String>> {
+    fn restage(&self, item: &Value) -> std::io::Result<Restaged> {
         let path = Path::new(item["artifact_path"].as_str().unwrap_or_default());
-        let Ok(file) = staged(&self.exports, path) else {
-            return Ok(None);
-        };
-        let name = file
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("print.gcode");
-        stage(&self.exports, name, &std::fs::read(&file)?).map(Some)
+        match staged(&self.exports, path) {
+            Ok(file) => restage(&self.exports, &file),
+            Err(_) => Ok(Restaged::Missing),
+        }
     }
 }
 
@@ -591,9 +588,47 @@ fn queue_host(settings: &SettingsClient, printer: &str) -> Result<String, (Statu
         .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, SETTINGS_UNAVAILABLE.into()))
 }
 
+/// Copies the checked staged `file` into a new directory for Requeue,
+/// streaming it, up to [`MAX_FILE_BYTES`]. A file deleted meanwhile is
+/// [`Restaged::Missing`].
+fn restage(exports: &Path, file: &Path) -> std::io::Result<Restaged> {
+    let gone = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::NotFound => Ok(Restaged::Missing),
+        _ => Err(error),
+    };
+    let size = match std::fs::metadata(file) {
+        Ok(metadata) => metadata.len(),
+        Err(error) => return gone(error),
+    };
+    if size > MAX_FILE_BYTES {
+        return Ok(Restaged::Refused {
+            status: StatusCode::BAD_REQUEST,
+            detail: TOO_LARGE.into(),
+        });
+    }
+    let name = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("print.gcode");
+    match stage_with(exports, name, |copy| std::fs::copy(file, copy).map(drop)) {
+        Ok(path) => Ok(Restaged::Copied(path)),
+        Err(error) => gone(error),
+    }
+}
+
 /// Writes `file` as `name` in a new directory under
 /// `exports/printer-uploads/`, as Node's `streamPrinterUploadArtifact` does.
 fn stage(exports: &Path, name: &str, file: &[u8]) -> std::io::Result<String> {
+    stage_with(exports, name, |path| std::fs::write(path, file))
+}
+
+/// Makes a new directory under `exports/printer-uploads/` and has `write`
+/// fill `name` in it; the directory is removed again if `write` fails.
+fn stage_with(
+    exports: &Path,
+    name: &str,
+    write: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<String> {
     let mut parts = Path::new(name).components();
     if !matches!(
         (parts.next(), parts.next()),
@@ -609,7 +644,7 @@ fn stage(exports: &Path, name: &str, file: &[u8]) -> std::io::Result<String> {
         .join(hex::encode(rand::random::<[u8; 16]>()));
     std::fs::create_dir_all(&directory)?;
     let path = directory.join(name);
-    if let Err(error) = std::fs::write(&path, file) {
+    if let Err(error) = write(&path) {
         let _ = std::fs::remove_dir_all(&directory);
         return Err(error);
     }

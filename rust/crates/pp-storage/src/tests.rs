@@ -776,7 +776,7 @@ fn wal_only_unsupported_versions_preserve_every_input_file() {
                     )
                     .unwrap();
                 }
-                std::fs::write(target.join("printpartner.lock"), b"").unwrap();
+                pp_testkit::write_private_file(&target.join("printpartner.lock"), b"").unwrap();
                 let before = tree(&target);
                 let error = WriterOwner::open(&target, Limits::default())
                     .err()
@@ -1842,8 +1842,8 @@ fn refused_wal_input(version: &str) -> PathBuf {
 }
 
 fn assert_refused(path: &Path, message: &str) {
-    std::fs::write(
-        path.join("printpartner.lock"),
+    pp_testkit::write_private_file(
+        &path.join("printpartner.lock"),
         b"keep existing lock contents",
     )
     .unwrap();
@@ -1881,8 +1881,8 @@ fn ticket_t_7_migrations_preserves_refused_inputs() {
     std::fs::write(corrupt.join("print-partner.db-wal"), b"wal-bytes").unwrap();
     std::fs::write(corrupt.join("print-partner.db-shm"), b"shm-bytes").unwrap();
     std::fs::write(corrupt.join("retain-user-file"), b"untouched").unwrap();
-    std::fs::write(
-        corrupt.join("printpartner.lock"),
+    pp_testkit::write_private_file(
+        &corrupt.join("printpartner.lock"),
         b"keep existing lock contents",
     )
     .unwrap();

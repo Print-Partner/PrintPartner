@@ -260,9 +260,7 @@ impl SyncWorker {
                 .await
                 .map_err(|error| Stop::Broken(error.into()))?;
         }
-        tokio::fs::create_dir_all(&staging)
-            .await
-            .map_err(|error| Stop::Broken(error.into()))?;
+        create_private_dir_all(staging.clone()).await?;
         let total = plan.files.len();
         for (index, file) in plan.files.iter().enumerate() {
             if cancelled.load(Ordering::Acquire) {
@@ -273,9 +271,7 @@ impl SyncWorker {
             }
             let destination = staging.join(&file.path);
             if let Some(parent) = destination.parent() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .map_err(|error| Stop::Broken(error.into()))?;
+                create_private_dir_all(parent.to_owned()).await?;
             }
             let mut out = tokio::fs::File::create(&destination)
                 .await
@@ -523,6 +519,15 @@ enum Stop {
     Stopping,
     Refused(String),
     Broken(anyhow::Error),
+}
+
+/// Staging sits under `repos`, whose source reader refuses group- or
+/// world-writable ancestors, so its directories are `0o700` whatever the umask.
+async fn create_private_dir_all(path: PathBuf) -> Result<(), Stop> {
+    tokio::task::spawn_blocking(move || pp_os::create_private_dir_all(&path))
+        .await
+        .map_err(|error| Stop::Broken(anyhow!("Sync worker stopped: {error}")))?
+        .map_err(|error| Stop::Broken(error.into()))
 }
 
 fn planned_bytes(plan: &SnapshotPlan) -> Option<u64> {

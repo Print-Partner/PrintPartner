@@ -27,7 +27,7 @@ const HAS_SWITCH: bool = cfg!(any(
 
 #[tokio::test]
 async fn ticket_gre_1679_only_the_desktop_own_install_has_the_share_switch() {
-    let data = tempfile::tempdir().unwrap();
+    let data = pp_testkit::private_temp_dir(None).unwrap();
     let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
     child
         .args(["--ignored", "--exact", "share_switch_in_child"])

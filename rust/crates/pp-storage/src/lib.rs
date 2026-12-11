@@ -780,7 +780,7 @@ impl WriterOwner {
             "covers",
         ];
         for name in directories {
-            std::fs::create_dir_all(lease.data_dir().join(name))
+            pp_os::create_private_dir_all(&lease.data_dir().join(name))
                 .with_context(|| format!("WriterOwner::open: create storage directory {name}"))?;
         }
         let (mut connection, ready) = schema::initialize(&path, version, seed_timestamp)?;

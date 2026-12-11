@@ -30,23 +30,33 @@ const CONFLICT =
 
 const isQueued = (row: Row) => row.item.state === "queued";
 
-/**
- * Keys the row handles even while focus is on a control inside it (the checkbox after a click):
- * Escape, Ctrl/Cmd+A outside text fields, Shift+Up/Down and Alt+Up/Down/Home. Space and Enter
- * stay with the control.
- */
-function rowShortcut(event: KeyboardEvent<HTMLElement>) {
-  const { key, target } = event;
-  const arrow = key === "ArrowUp" || key === "ArrowDown";
-  if (key === "Escape" || (event.shiftKey && arrow)) return true;
-  if (event.altKey && (arrow || key === "Home")) return true;
-  const typing =
+/** True while focus is in a field that takes typed text. */
+function typingIn(target: EventTarget) {
+  return (
     target instanceof HTMLElement &&
     (target.isContentEditable ||
       target instanceof HTMLTextAreaElement ||
       (target instanceof HTMLInputElement &&
-        !["checkbox", "radio", "button"].includes(target.type)));
-  return (event.ctrlKey || event.metaKey) && key.toLowerCase() === "a" && !typing;
+        !["checkbox", "radio", "button"].includes(target.type)))
+  );
+}
+
+/** Q with no modifier: Re-queue the row. */
+const isRequeueKey = (event: KeyboardEvent<HTMLElement>) =>
+  event.key.toLowerCase() === "q" && !event.ctrlKey && !event.metaKey && !event.altKey;
+
+/**
+ * Keys the row handles even while focus is on a control inside it (the checkbox after a click,
+ * the Re-queue button): Escape, Ctrl/Cmd+A and Q outside text fields, Shift+Up/Down and
+ * Alt+Up/Down/Home. Space and Enter stay with the control.
+ */
+function rowShortcut(event: KeyboardEvent<HTMLElement>) {
+  const { key } = event;
+  const arrow = key === "ArrowUp" || key === "ArrowDown";
+  if (key === "Escape" || (event.shiftKey && arrow)) return true;
+  if (event.altKey && (arrow || key === "Home")) return true;
+  if (typingIn(event.target)) return false;
+  return isRequeueKey(event) || ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "a");
 }
 
 /** Queues an ended send again; Q on its row does the same. */
@@ -252,9 +262,9 @@ export function QueueGrid({
     } else if (key === "Escape" && chosen.length > 0) {
       clear();
       setSaid("Selection cleared.");
-    } else if (key.toLowerCase() === "q" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    } else if (isRequeueKey(event)) {
       if (!requeueable(row.item)) return false;
-      requeue.requeue(row.item, row.filter.printer.label, version);
+      if (!event.repeat) requeue.requeue(row.item, row.filter.printer.label, version);
     } else if (key === "Enter") {
       setOpenId(row.item.id);
     } else return false;

@@ -619,6 +619,96 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
     await waitFor(() => expect(reads()).toBeGreaterThan(before));
   });
 
+  it("re-queues with Q from the Re-queue button, once per press or double click", async () => {
+    const { posts } = serve({
+      items: [plate("a", "p1"), plate("f", "p1", "error"), plate("g", "p1", "done")],
+    });
+    const f = await screen.findByRole("button", { name: "Re-queue: f.gcode" });
+    act(() => f.focus());
+    fireEvent.keyDown(f, { key: "q", repeat: true });
+    await act(async () => {});
+    expect(posts).toEqual([]);
+    fireEvent.keyDown(f, { key: "q" });
+    await waitFor(() => expect(posts.map((p) => p.path)).toEqual([`${QUEUE}/items/f/requeue`]));
+    await within(bar()).findByText(/Last change: Re-queued f\.gcode/);
+    const g = screen.getByRole("button", { name: "Re-queue: g.gcode" });
+    act(() => {
+      g.click();
+      g.click();
+    });
+    await within(bar()).findByText(/Last change: Re-queued g\.gcode/);
+    expect(posts.filter((p) => p.path.endsWith("/g/requeue"))).toHaveLength(1);
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true, repeat: true });
+    await act(async () => {});
+    expect(posts.filter((p) => p.path === `${QUEUE}/undo`)).toEqual([]);
+    const undoButton = within(bar()).getByRole("button", { name: "Undo" });
+    act(() => {
+      undoButton.click();
+      undoButton.click();
+    });
+    await waitFor(() => expect(undoSaid()).toBe("Undone: Re-queued g.gcode on Core One 1"));
+    expect(posts.filter((p) => p.path === `${QUEUE}/undo`)).toHaveLength(1);
+  });
+
+  it("says a repeated Undo again and clears the chip and alerts it made stale", async () => {
+    let requeues = 0;
+    let undos = 0;
+    const { posts } = serve({
+      items: [plate("a", "p1"), plate("f", "p1", "error")],
+      answer: ({ path }) => {
+        if (path.endsWith("/requeue")) {
+          requeues += 1;
+          if (requeues === 6) return problem(409, "staged_file_missing");
+          const item = { ...plate(`f${requeues}`, "p1"), unit_count: 1 };
+          return json({ item, version: 7, undo_token: `tok-r${requeues}` });
+        }
+        if (path !== `${QUEUE}/undo`) return undefined;
+        undos += 1;
+        return undos === 3
+          ? problem(409, "version_changed")
+          : json({ items: [plate("a", "p1"), plate("f", "p1", "error")], version: 7 });
+      },
+    });
+    const chip = () => document.querySelector(".pp-travel-chip");
+    const said: string[] = [];
+    const status = within(await screen.findByRole("group", { name: "Queue changes" })).getByRole(
+      "status",
+    );
+    new MutationObserver(() => said.push(status.textContent ?? "")).observe(status, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+    const requeueF = async (n: number) => {
+      fireEvent.click(await screen.findByRole("button", { name: "Re-queue: f.gcode" }));
+      await waitFor(() => expect(posts.filter((p) => p.path.endsWith("/requeue"))).toHaveLength(n));
+    };
+    const undone = "Undone: Re-queued f.gcode on Core One 1";
+    for (const n of [1, 2]) {
+      await requeueF(n);
+      await waitFor(() => expect(chip()).not.toBeNull());
+      fireEvent.click(within(bar()).getByRole("button", { name: "Undo" }));
+      await waitFor(() => expect(said.filter((text) => text === undone)).toHaveLength(n));
+      // The chip's "Undo with Ctrl+Z" is stale once its change is undone.
+      expect(chip()).toBeNull();
+    }
+    expect(said).toContain("");
+    await requeueF(3);
+    fireEvent.click(within(bar()).getByRole("button", { name: "Undo" }));
+    await within(bar()).findByRole("alert");
+    await requeueF(4);
+    await waitFor(() => expect(within(bar()).queryByRole("alert")).toBeNull());
+    await waitFor(() => expect(chip()).not.toBeNull());
+    // The same plate again: a new chip, so it moves and is said again.
+    const first = chip();
+    await requeueF(5);
+    await waitFor(() => expect(chip()).not.toBe(first));
+    expect(chip()).not.toBeNull();
+    await requeueF(6);
+    await screen.findByText(/Could not re-queue f\.gcode/);
+    expect(chip()).toBeNull();
+  });
+
   it("leaves Ctrl+Z to text fields and open dialogs", async () => {
     const { posts } = serve({ items: [plate("a", "p1"), plate("f", "p1", "error")] });
     fireEvent.click(await screen.findByRole("button", { name: "Re-queue: f.gcode" }));

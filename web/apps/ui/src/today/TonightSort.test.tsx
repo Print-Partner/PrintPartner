@@ -718,11 +718,11 @@ describe("Tonight accessibility", () => {
 });
 
 describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
-  const send = (state: "error" | "queued", id: string) => ({
+  const send = (state: "error" | "queued", id: string, profile = 31) => ({
     id,
     filename: "link-fail.gcode",
     printer_id: "p-fail",
-    profile_id: 31,
+    profile_id: profile,
     state,
     start: true,
     wait_for_idle: false,
@@ -734,9 +734,12 @@ describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
     outcome_unknown: false,
   });
 
-  function withQueue(listed: boolean) {
+  function withQueue(listed: boolean, { profile = 31, versioned = true } = {}) {
     const core = fakeCore();
-    const queue = { items: listed ? [send("error", "s1")] : [], version: 4 };
+    const queue: { items: ReturnType<typeof send>[]; version?: number } = {
+      items: listed ? [send("error", "s1", profile)] : [],
+      version: versioned ? 4 : undefined,
+    };
     const posts: { path: string; body: unknown }[] = [];
     const base = core.fetchMock.getMockImplementation()!;
     core.fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
@@ -787,5 +790,47 @@ describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
     );
     expect(within(list).queryByRole("button", { name: "Re-queue Bambu" })).toBeNull();
     expect(posts).toEqual([]);
+  });
+
+  it("keeps the Checkoff link when the same file name was sent for another Build", async () => {
+    const { posts } = withQueue(true, { profile: 99 });
+    const list = await tonightList();
+    await waitFor(() =>
+      expect(within(list).getByRole("link", { name: "Re-queue Bambu" }).getAttribute("href")).toBe(
+        "/builds/31/checkoff",
+      ),
+    );
+    expect(within(list).queryByRole("button", { name: "Re-queue Bambu" })).toBeNull();
+    fireEvent.keyDown(within(list).getByRole("link", { name: "Re-queue Bambu" }), { key: "q" });
+    expect(posts).toEqual([]);
+  });
+
+  it("shows why Re-queue is off and ties the reason to the button", async () => {
+    const { posts } = withQueue(true, { versioned: false });
+    const list = await tonightList();
+    const button = await within(list).findByRole("button", { name: "Re-queue Bambu" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    const why = document.getElementById(button.getAttribute("aria-describedby")!);
+    expect(why?.textContent).toBe(
+      "Re-queue is off: The core did not report the queue version. Reload the queue.",
+    );
+    expect(why?.classList.contains("pp-visually-hidden")).toBe(false);
+    fireEvent.click(button);
+    fireEvent.keyDown(button, { key: "q" });
+    expect(posts).toEqual([]);
+    expect((await wcag(screen.getByRole("region", { name: "Tonight" }))).violations).toEqual([]);
+  });
+
+  it("re-queues once for a held Q", async () => {
+    const { posts } = withQueue(true);
+    const list = await tonightList();
+    const button = await within(list).findByRole("button", { name: "Re-queue Bambu" });
+    fireEvent.keyDown(button, { key: "q", repeat: true });
+    await act(async () => {});
+    expect(posts).toEqual([]);
+    fireEvent.keyDown(button, { key: "q" });
+    fireEvent.keyDown(button, { key: "q", repeat: true });
+    await screen.findByText(/re-queued on Bambu/);
+    expect(posts).toHaveLength(1);
   });
 });

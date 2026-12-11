@@ -4,7 +4,7 @@ import type {
   VerifyBatchReceipt,
 } from "@print-partner/rust-client";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { checkoffQuery, REFRESH_MS } from "../core/checkoff";
 import { CoreError, RedirectedWrite } from "../core/client";
@@ -565,6 +565,7 @@ function Tonight({
   const failing = items.some((item) => item.severity === "failed");
   const queue = useQuery({ ...sendQueueQuery, enabled: failing });
   const requeue = useRequeue();
+  const reasonId = useId();
   if (list?.length === 0) return null;
   const byId = new Map((list ?? []).map((p) => [p.id, p]));
   // A failed printer's plate can be re-queued only when the queue still lists the send that
@@ -574,7 +575,13 @@ function Tonight({
     const failed = p && item.status === "Failed" ? failedResult(results, p) : undefined;
     if (!p || !failed) return undefined;
     return (queue.data?.items ?? [])
-      .filter((q) => q.printer_id === p.id && q.filename === failed.filename && requeueable(q))
+      .filter(
+        (q) =>
+          q.printer_id === p.id &&
+          q.profile_id === failed.profile_id &&
+          q.filename === failed.filename &&
+          requeueable(q),
+      )
       .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""))[0];
   };
   const requeueRow = (item: TonightItem) => {
@@ -582,6 +589,7 @@ function Tonight({
     if (send) requeue.requeue(send, item.printer, queue.data?.version);
   };
   const blocked = requeue.blocked(queue.data?.version);
+  const showReason = blocked !== null && items.some((item) => sendOf(item));
   const action = (item: TonightItem) =>
     sendOf(item) && (
       <button
@@ -590,7 +598,7 @@ function Tonight({
         aria-label={`Re-queue ${item.printer}`}
         aria-keyshortcuts="Q"
         aria-disabled={blocked || requeue.pending ? true : undefined}
-        title={blocked ?? undefined}
+        aria-describedby={blocked ? reasonId : undefined}
         onClick={() => requeueRow(item)}
       >
         Re-queue
@@ -622,6 +630,11 @@ function Tonight({
         <>
           <QueueUndoBar />
           {requeue.feedback}
+          {showReason && (
+            <p id={reasonId} className="pp-mutation-reason">
+              Re-queue is off: {blocked}
+            </p>
+          )}
           <TonightTaskList
             items={items}
             controls={controls}
@@ -630,7 +643,7 @@ function Tonight({
               if (event.key.toLowerCase() !== "q" || event.ctrlKey || event.metaKey) return;
               if (event.altKey || !sendOf(item)) return;
               event.preventDefault();
-              requeueRow(item);
+              if (!event.repeat) requeueRow(item);
             }}
           />
         </>

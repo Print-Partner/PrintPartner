@@ -697,21 +697,19 @@ fn parse_filaments(value: &Value) -> HashMap<i64, InventoryFilament> {
         .filter_map(|row| {
             let object = row.as_object()?;
             let id = numeric(object.get("id")?)?;
-            let name = text(object.get("name"), 1000).unwrap_or_else(|| format!("Filament {id}"));
-            let material = text(object.get("material"), 1000).unwrap_or_default();
-            let vendor = object
-                .get("vendor")
-                .and_then(|value| {
-                    text(Some(value), 1000).or_else(|| {
-                        value
-                            .as_object()
-                            .and_then(|value| text(value.get("name"), 1000))
-                    })
+            let own_name = text(object.get("name"), 1000);
+            let name = own_name.clone().unwrap_or_else(|| format!("Filament {id}"));
+            let material = text(object.get("material"), 1000);
+            let vendor = object.get("vendor").and_then(|value| {
+                text(Some(value), 1000).or_else(|| {
+                    value
+                        .as_object()
+                        .and_then(|value| text(value.get("name"), 1000))
                 })
-                .unwrap_or_default();
-            let prefix = [vendor, material.clone()]
+            });
+            let prefix = [vendor.clone(), material.clone()]
                 .into_iter()
-                .filter(|value| !value.is_empty())
+                .flatten()
                 .collect::<Vec<_>>()
                 .join(" ");
             let label = if prefix.is_empty() {
@@ -730,7 +728,9 @@ fn parse_filaments(value: &Value) -> HashMap<i64, InventoryFilament> {
                 InventoryFilament {
                     label,
                     hex,
-                    material: Some(material).filter(|material| !material.is_empty()),
+                    material,
+                    name: own_name,
+                    vendor,
                 },
             ))
         })
@@ -756,14 +756,21 @@ fn parse_spools(value: &Value) -> Vec<InventorySpool> {
                     .get("id")
                     .and_then(numeric)
             })?;
-            let remaining_g = object
-                .get("remaining_weight")
-                .and_then(|value| value.as_f64().or_else(|| value.as_str()?.parse().ok()))
-                .filter(|grams: &f64| grams.is_finite());
+            let grams = |key: &str| {
+                object
+                    .get(key)
+                    .and_then(|value| value.as_f64().or_else(|| value.as_str()?.parse().ok()))
+                    .filter(|grams: &f64| grams.is_finite())
+            };
             Some(InventorySpool {
                 id,
                 filament_id,
-                remaining_g,
+                remaining_g: grams("remaining_weight"),
+                initial_g: grams("initial_weight"),
+                location: text(object.get("location"), 1000),
+                lot_nr: text(object.get("lot_nr"), 1000),
+                comment: text(object.get("comment"), 1000),
+                last_used: text(object.get("last_used"), 64),
             })
         })
         .collect()

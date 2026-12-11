@@ -530,13 +530,7 @@ fn filaments(
     let filled: Vec<LoadedFilament> = by_slot
         .into_iter()
         .enumerate()
-        .map(|(index, one)| {
-            one.unwrap_or(LoadedFilament {
-                slot: (index + 1) as u8,
-                filament_color_id: None,
-                label: String::new(),
-            })
-        })
+        .map(|(index, one)| one.unwrap_or(LoadedFilament::empty((index + 1) as u8)))
         .collect();
     if stored.is_none() {
         notes.change(
@@ -599,6 +593,7 @@ fn one_filament(
         slot,
         filament_color_id,
         label,
+        spool_id: None,
     });
     Some(false)
 }

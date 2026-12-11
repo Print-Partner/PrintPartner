@@ -61,6 +61,7 @@ impl InventoryReader for Stock {
                     label: "Acme PLA · Night".into(),
                     hex: Some("#112233".into()),
                     material: Some("PLA".into()),
+                    ..Default::default()
                 },
             )]
             .into(),
@@ -68,6 +69,7 @@ impl InventoryReader for Stock {
                 id: 7,
                 filament_id: 3,
                 remaining_g: Some(500.0),
+                ..Default::default()
             }],
         });
         Box::pin(std::future::ready(inventory))

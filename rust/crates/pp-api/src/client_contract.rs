@@ -619,6 +619,23 @@ pub const CLIENT_ROUTES: &[ClientRoute] = &[
     ClientRoute {
         text_params: &["id"],
         ..route(
+            "setPrinterLoadedFilaments",
+            "PUT",
+            "/api/v2/printers/{id}/loaded-filaments",
+            Some("SetLoadedFilamentsRequest"),
+            "PrinterLoadedFilaments",
+        )
+    },
+    route(
+        "listSpools",
+        "GET",
+        "/api/v2/spools",
+        None,
+        "FleetSpoolList",
+    ),
+    ClientRoute {
+        text_params: &["id"],
+        ..route(
             "deletePrinter",
             "DELETE",
             "/api/v2/printers/{id}",
@@ -1020,6 +1037,21 @@ pub(crate) mod codegen {
             object.required.extend(nullable.map(String::from));
         }
         schema("PrinterConfig", config)?;
+        use crate::printers::{PrinterLoadedFilaments, SetLoadedFilamentsRequest};
+        let set = schemars::schema_for!(SetLoadedFilamentsRequest);
+        schema("SetLoadedFilamentsRequest", set)?;
+        // A slot always serializes its two nullable IDs, null included.
+        let mut loaded = schemars::schema_for!(PrinterLoadedFilaments);
+        if let Some(schemars::schema::Schema::Object(slot)) =
+            loaded.definitions.get_mut("SlotFilament")
+            && let Some(object) = slot.object.as_mut()
+        {
+            let nullable = ["filament_color_id", "spool_id"];
+            object.required.extend(nullable.map(String::from));
+        }
+        schema("PrinterLoadedFilaments", loaded)?;
+        let spools = schemars::schema_for!(pp_storage::read_model::spools::FleetSpoolList);
+        schema("FleetSpoolList", spools)?;
         // A deduction always serializes its nullable fields, null included.
         // The same required list is applied to every copy of DeductionView so
         // the generator sees one shape.
@@ -2850,6 +2882,7 @@ pub(crate) mod codegen {
             let dto = "CreatePrinterRequest";
             cases.push(request::<CreatePrinterRequest>(dto, name, value));
         }
+        cases.extend(loaded_filament_cases()?);
         for (name, value) in [
             ("empty", json!({})),
             ("rename", json!({"name": "Big Voron"})),
@@ -2863,6 +2896,109 @@ pub(crate) mod codegen {
         ] {
             let dto = "UpdatePrinterRequest";
             cases.push(request::<UpdatePrinterRequest>(dto, name, value));
+        }
+        Ok(cases)
+    }
+
+    /// GRE-2226: the slot write, its answer and the Fleet Spools read.
+    fn loaded_filament_cases() -> Result<Vec<Value>, serde_json::Error> {
+        use crate::printers::{PrinterLoadedFilaments, SetLoadedFilamentsRequest, SlotFilament};
+        use pp_storage::features::modules::{Module, ModuleOffReason};
+        use pp_storage::read_model::spools::{
+            FleetSpool, FleetSpoolList, SpoolIntegration, SpoolIntegrationStatus, SpoolSlot,
+        };
+        let slot = |slot: u8, filled: bool| SlotFilament {
+            slot,
+            filament_color_id: filled.then(|| "spoolman:sm-1:filament:3".into()),
+            label: if filled {
+                UNICODE.into()
+            } else {
+                String::new()
+            },
+            spool_id: filled.then(|| "spoolman:sm-1:spool:7".into()),
+        };
+        let loaded = PrinterLoadedFilaments {
+            printer_id: "0123456789abcdef0123456789abcdef".into(),
+            loaded_filaments: vec![slot(1, true), slot(4, false)],
+        };
+        let mut cases = vec![served("PrinterLoadedFilaments", "two-slots", loaded)?];
+        let one = json!({"slot": 1, "filament_color_id": "pla-red", "label": "Red",
+            "spool_id": "spoolman:sm-1:spool:7"});
+        for (name, value) in [
+            ("one-slot", json!({"slots": [one]})),
+            ("cleared", json!({"slots": []})),
+            ("slot-only", json!({"slots": [{"slot": 2}]})),
+            (
+                "nulls",
+                json!({"slots": [{"slot": 2, "filament_color_id": null, "spool_id": null}]}),
+            ),
+            ("missing-slots", json!({})),
+            ("slot-over-a-byte", json!({"slots": [{"slot": 256}]})),
+            ("extra-key", json!({"slots": [], "printer_id": "p-1"})),
+            (
+                "extra-slot-key",
+                json!({"slots": [{"slot": 1, "weight": 1}]}),
+            ),
+        ] {
+            let dto = "SetLoadedFilamentsRequest";
+            cases.push(request::<SetLoadedFilamentsRequest>(dto, name, value));
+        }
+        let spool = |filled: bool| FleetSpool {
+            spool_id: "spoolman:sm-1:spool:7".into(),
+            integration_id: "sm-1".into(),
+            filament_id: "spoolman:sm-1:filament:3".into(),
+            name: filled.then(|| UNICODE.into()),
+            vendor: filled.then(|| "Prusament".into()),
+            material: filled.then(|| "PLA".into()),
+            color_hex: filled.then(|| "#3d3e3d".into()),
+            remaining_grams: filled.then_some(9_007_199_254_740_991),
+            initial_grams: filled.then_some(1000),
+            location: filled.then(|| "Shelf A".into()),
+            lot_nr: filled.then(|| "L-1".into()),
+            comment: filled.then(|| UNICODE.into()),
+            last_used: filled.then(|| "2026-12-01T10:00:00Z".into()),
+            loaded_on: if filled {
+                vec![SpoolSlot {
+                    printer_id: "printer-0".into(),
+                    printer_name: UNICODE.into(),
+                    slot: 4,
+                }]
+            } else {
+                vec![]
+            },
+        };
+        let statuses = [
+            SpoolIntegrationStatus::Read,
+            SpoolIntegrationStatus::Disabled,
+            SpoolIntegrationStatus::Unreachable,
+        ];
+        let ready = FleetSpoolList::Ready {
+            integrations: statuses
+                .into_iter()
+                .enumerate()
+                .map(|(index, status)| SpoolIntegration {
+                    id: format!("sm-{index}"),
+                    status,
+                })
+                .collect(),
+            spools: vec![spool(true), spool(false)],
+        };
+        cases.push(served("FleetSpoolList", "ready", ready)?);
+        let empty = FleetSpoolList::Ready {
+            integrations: vec![],
+            spools: vec![],
+        };
+        cases.push(served("FleetSpoolList", "empty", empty)?);
+        for (name, reason) in [
+            ("default-off", ModuleOffReason::DefaultOff),
+            ("turned-off", ModuleOffReason::TurnedOff),
+            ("unreadable", ModuleOffReason::SettingUnreadable),
+        ] {
+            let off = FleetSpoolList::ModuleOff {
+                module: Module::Spoolman,
+                reason,
+            };
+            cases.push(served("FleetSpoolList", name, off)?);
         }
         Ok(cases)
     }

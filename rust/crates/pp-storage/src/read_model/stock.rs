@@ -80,21 +80,37 @@ pub struct Inventory {
     pub spools: Vec<InventorySpool>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// One Spoolman filament. `None` is a value Spoolman did not report.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct InventoryFilament {
+    /// Vendor, material and name as one display label.
     pub label: String,
+    /// `#rrggbb` (or Spoolman's short or alpha form), lower case: the
+    /// filament's `color_hex`.
     pub hex: Option<String>,
     /// Spoolman's `material` (`PLA`, `PETG`), or `None` when it names none.
     /// `label` folds it into display text; this keeps it apart.
     pub material: Option<String>,
+    /// Spoolman's own `name`, without vendor or material.
+    pub name: Option<String>,
+    /// The vendor's name.
+    pub vendor: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// One unarchived Spoolman spool. `None` is a value Spoolman did not report.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct InventorySpool {
     pub id: i64,
     pub filament_id: i64,
     /// `None` when Spoolman reports no remaining weight.
     pub remaining_g: Option<f64>,
+    /// The spool's starting net weight (`initial_weight`), grams.
+    pub initial_g: Option<f64>,
+    pub location: Option<String>,
+    pub lot_nr: Option<String>,
+    pub comment: Option<String>,
+    /// When Spoolman last recorded use, as Spoolman wrote it.
+    pub last_used: Option<String>,
 }
 
 /// `GET /plans/{id}/filament-shortfalls`.
@@ -306,7 +322,7 @@ pub(crate) fn spoolman_integration(
 
 /// Spoolman entries of Node's integration list. Corrupt entries are skipped,
 /// as Node's `loadRaw` skips them.
-fn parse_integrations(
+pub(super) fn parse_integrations(
     value: &str,
     secret_store: &crate::secret_store::SecretStore,
     tenant: &str,

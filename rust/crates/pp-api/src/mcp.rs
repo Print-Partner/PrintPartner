@@ -342,6 +342,7 @@ impl crate::accepted::InventoryReader for TestInventory {
                     label: "Acme PLA · Night".into(),
                     hex: Some("#112233".into()),
                     material: Some("PLA".into()),
+                    ..Default::default()
                 },
             )]
             .into(),
@@ -350,6 +351,7 @@ impl crate::accepted::InventoryReader for TestInventory {
                     id,
                     filament_id,
                     remaining_g: Some(500.0),
+                    ..Default::default()
                 })
                 .into(),
         });

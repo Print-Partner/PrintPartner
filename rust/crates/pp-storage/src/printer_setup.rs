@@ -30,7 +30,7 @@ use crate::{
 };
 use integrations::{Entry, Integration};
 pub use integrations::{IntegrationPatch, IntegrationSummary, NewIntegration, ServiceKind};
-pub use printers::{LoadedFilament, NewPrinter, Printer, PrinterPatch};
+pub use printers::{LoadedFilament, MAX_FILAMENT_ID_BYTES, NewPrinter, Printer, PrinterPatch};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -76,6 +76,8 @@ pub enum Field {
     Margin,
     FilamentSlots,
     IntegrationId,
+    /// The `slots` of a loaded-filament write (GRE-2226).
+    Slots,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +98,10 @@ pub enum Reason {
     OutOfRange,
     /// No stored Moonraker, PrusaLink or Bambu integration has that id.
     NotAPrinterHost,
+    /// The same slot, or the same spool, is named twice.
+    Repeated,
+    /// Not a `spoolman:{integration}:spool:{id}` reference.
+    NotASpool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

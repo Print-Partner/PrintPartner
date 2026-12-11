@@ -423,3 +423,138 @@ fn the_printer_limit_and_a_refused_credential_store_nothing() {
     );
     assert_eq!(fixture.stored_at(FLEET), full);
 }
+
+fn slot(slot: u8, color: Option<&str>, label: &str, spool: Option<&str>) -> LoadedFilament {
+    LoadedFilament {
+        slot,
+        filament_color_id: color.map(str::to_owned),
+        label: label.into(),
+        spool_id: spool.map(str::to_owned),
+    }
+}
+
+#[test]
+fn gre_2226_loaded_filament_is_replaced_per_slot_and_checked_before_any_write() {
+    let fixture = Fixture::new();
+    let set = |id: &str, slots| {
+        fixture
+            .client
+            .set_loaded_filaments(fixture.session(), id.into(), slots, &IDLE, WAIT)
+    };
+    let printer = fixture.add(voron(None)).unwrap();
+    let loaded = set(
+        &printer.id,
+        vec![slot(
+            2,
+            Some(" spoolman:sm:filament:3 "),
+            " Night ",
+            Some("spoolman:sm:spool:7"),
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        loaded.loaded_filaments,
+        [
+            LoadedFilament::empty(1),
+            slot(
+                2,
+                Some("spoolman:sm:filament:3"),
+                "Night",
+                Some("spoolman:sm:spool:7")
+            )
+        ]
+    );
+    assert_eq!(fixture.read(&printer.id).unwrap(), loaded);
+    let rows: Value = serde_json::from_str(&fixture.stored_at(FLEET).unwrap()).unwrap();
+    assert_eq!(
+        rows[0]["loaded_filaments"],
+        json!([{"slot": 1, "filament_color_id": null, "label": ""},
+               {"slot": 2, "filament_color_id": "spoolman:sm:filament:3", "label": "Night",
+                "spool_id": "spoolman:sm:spool:7"}]),
+        "an empty slot stores no spool_id key, as rows written before it"
+    );
+
+    let long = "x".repeat(MAX_FILAMENT_ID_BYTES + 1);
+    let refusals = [
+        (vec![slot(3, None, "", None)], vec![Reason::OutOfRange]),
+        (
+            vec![slot(1, None, "", None), slot(1, None, "", None)],
+            vec![Reason::Repeated],
+        ),
+        (
+            vec![
+                slot(1, None, "", Some("spoolman:sm:spool:7")),
+                slot(2, None, "", Some("spoolman:sm:spool:7")),
+            ],
+            vec![Reason::Repeated],
+        ),
+        (
+            vec![slot(1, None, "", Some("spool-7"))],
+            vec![Reason::NotASpool],
+        ),
+        (vec![slot(1, Some(&long), "", None)], vec![Reason::TooLong]),
+        // Each reason is named once, even when other refusals come between.
+        (
+            vec![
+                slot(3, None, "", None),
+                slot(1, Some(&long), "", None),
+                slot(4, None, "", None),
+            ],
+            vec![Reason::OutOfRange, Reason::TooLong],
+        ),
+    ];
+    for (case, (slots, reasons)) in refusals.into_iter().enumerate() {
+        let fields = invalid_fields(set(&printer.id, slots), case);
+        let expected: Vec<_> = reasons
+            .into_iter()
+            .map(|reason| (Field::Slots, reason))
+            .collect();
+        assert_eq!(fields, expected, "case {case}");
+    }
+    assert_eq!(
+        fixture.read(&printer.id).unwrap(),
+        loaded,
+        "nothing refused was stored"
+    );
+    assert!(matches!(
+        set("p-missing", vec![]),
+        Err(PrinterSetupError::NotFound)
+    ));
+    let cleared = set(&printer.id, vec![]).unwrap();
+    assert_eq!(
+        cleared.loaded_filaments,
+        [LoadedFilament::empty(1), LoadedFilament::empty(2)]
+    );
+
+    let stranger = Credential::Session(Secret::new("not-a-session".into()));
+    let refused =
+        fixture
+            .client
+            .set_loaded_filaments(stranger, printer.id.clone(), vec![], &IDLE, WAIT);
+    assert_eq!(format!("{refused:?}"), "Err(Writer(Auth(SessionRequired)))");
+}
+
+/// A slot that holds only a spool is in use: lowering `max_filament_slots`
+/// past it is refused and keeps the spool.
+#[test]
+fn gre_2226_a_slot_holding_only_a_spool_is_not_dropped_by_fewer_slots() {
+    let fixture = Fixture::new();
+    let printer = fixture.add(voron(None)).unwrap();
+    let spool = vec![slot(2, None, "", Some("spoolman:sm:spool:7"))];
+    let loaded = fixture
+        .client
+        .set_loaded_filaments(fixture.session(), printer.id.clone(), spool, &IDLE, WAIT)
+        .unwrap();
+    let unchanged = fixture.stored_at(FLEET);
+    let fewer = PrinterPatch {
+        max_filament_slots: Some(1),
+        ..PrinterPatch::default()
+    };
+    let refused = fixture.edit(&printer.id, fewer);
+    assert!(
+        matches!(refused, Err(PrinterSetupError::SlotHoldsFilament)),
+        "{refused:?}"
+    );
+    assert_eq!(fixture.stored_at(FLEET), unchanged);
+    assert_eq!(fixture.read(&printer.id).unwrap(), loaded);
+}

@@ -35,6 +35,7 @@ mod checkoff_reconcile;
 pub mod first_run;
 pub mod github;
 mod measured_grams;
+mod printer_cancel;
 mod printer_host;
 pub mod printer_status;
 
@@ -406,8 +407,11 @@ async fn start_rust_resources(input: DesktopLaunch, selection: Selection) -> Res
     let kit_bundle_worker =
         production::kit_bundle::KitBundleWorker::new(&writer, rebuild_api::desktop_policy())?;
     let revocations = pp_api::printer_stream::SessionRevocations::default();
-    let status_routes = printer_status::StatusRoutes::new(&writer, &origin, send_worker.waker())?
-        .with_revocations(revocations.clone());
+    let cancel_worker = writer
+        .job_worker_with_policy(rebuild_api::desktop_policy(), uploads::worker_admission())?;
+    let status_routes =
+        printer_status::StatusRoutes::new(&writer, &origin, send_worker.waker(), cancel_worker)?
+            .with_revocations(revocations.clone());
     let lan_auth = network::StoredLanAuthReady::new(&writer)?;
     let sharing = sharing::SharingFlag::default();
     let (profile_sync, profile_routes) = profile_sync::ProfileSync::start(&writer, &origin)?;

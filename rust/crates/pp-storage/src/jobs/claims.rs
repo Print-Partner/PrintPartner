@@ -181,6 +181,11 @@ pub(super) fn completion_proven(job: &JobRecord, result: Option<&ResultArtifact>
                     && effect.receipt.as_ref() == result
             })
         }),
+        Payload::PrinterCancel { printer_id, .. } => job.effects.iter().any(|effect| {
+            effect.intent.operation == EffectOperation::PrinterCancel
+                && effect.intent.target == *printer_id
+                && effect.confirmed
+        }),
         Payload::ExportStlPack { .. }
         | Payload::ExportChecklistHtml { .. }
         | Payload::ExportKitBundle { .. }

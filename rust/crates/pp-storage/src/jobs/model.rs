@@ -18,12 +18,13 @@ pub enum JobKind {
     #[serde(rename = "export-direct-3mf")]
     ExportDirect3mf,
     PrinterUpload,
+    PrinterCancel,
     // Owned by the upload journal and read on the public job routes. A plain
     // comment: a doc comment would split the client's string enum.
     SuppliedSourceImport,
 }
 impl JobKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Sync,
         Self::ImportScan,
         Self::ExtractSourceDocs,
@@ -34,11 +35,12 @@ impl JobKind {
         Self::ExportAcceptedPlate3mf,
         Self::ExportDirect3mf,
         Self::PrinterUpload,
+        Self::PrinterCancel,
         Self::SuppliedSourceImport,
     ];
     pub fn effect_class(self) -> EffectClass {
         match self {
-            Self::PrinterUpload => EffectClass::UncertainExternal,
+            Self::PrinterUpload | Self::PrinterCancel => EffectClass::UncertainExternal,
             Self::CheckSourceUpdates => EffectClass::RecoverableExternal,
             _ => EffectClass::LocalStaging,
         }
@@ -52,6 +54,10 @@ impl JobKind {
             EffectClass::ReadOnly | EffectClass::LocalStaging => RecoveryPolicy::RequeueLocal,
         }
     }
+    /// A printer upload or cancel, whose effect a definite printer refusal denies.
+    pub(super) fn printer_command(self) -> bool {
+        matches!(self, Self::PrinterUpload | Self::PrinterCancel)
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Sync => "sync",
@@ -64,6 +70,7 @@ impl JobKind {
             Self::ExportAcceptedPlate3mf => "export-accepted-plate-3mf",
             Self::ExportDirect3mf => "export-direct-3mf",
             Self::PrinterUpload => "printer-upload",
+            Self::PrinterCancel => "printer-cancel",
             Self::SuppliedSourceImport => "supplied-source-import",
         }
     }
@@ -158,6 +165,12 @@ pub enum Payload {
         unlabeled_names: Vec<String>,
     },
     PrinterStart(PrinterStartRequest),
+    /// An explicit user cancel of the print `expected_filename` on
+    /// `printer_id` (GRE-1128). The request runs it once; nothing resends it.
+    PrinterCancel {
+        printer_id: String,
+        expected_filename: String,
+    },
     SuppliedSourceImport {
         project_id: u64,
         operation_key: String,
@@ -289,6 +302,7 @@ impl Payload {
             Self::ExportAcceptedPlate3mf { .. } => JobKind::ExportAcceptedPlate3mf,
             Self::ExportDirect3mf { .. } => JobKind::ExportDirect3mf,
             Self::PrinterUpload { .. } | Self::PrinterStart(_) => JobKind::PrinterUpload,
+            Self::PrinterCancel { .. } => JobKind::PrinterCancel,
             Self::SuppliedSourceImport { .. } => JobKind::SuppliedSourceImport,
         }
     }
@@ -363,6 +377,13 @@ impl Payload {
                 }
             }
             Self::PrinterStart(request) => request.validate_request()?,
+            Self::PrinterCancel {
+                printer_id,
+                expected_filename,
+            } => {
+                text(printer_id, 128)?;
+                text(expected_filename.trim(), 255)?;
+            }
             Self::SuppliedSourceImport {
                 project_id,
                 operation_key,
@@ -443,6 +464,10 @@ impl Payload {
         });
         request.validate_stored()
     }
+    /// Whether this is a printer cancel for `printer_id`.
+    pub(super) fn cancels(&self, printer_id: &str) -> bool {
+        matches!(self, Self::PrinterCancel { printer_id: own, .. } if own == printer_id)
+    }
     pub(super) fn resource(&self) -> String {
         match self {
             Self::PrinterUpload { printer_id, .. } => format!("printer:{printer_id}"),
@@ -450,6 +475,7 @@ impl Payload {
                 .printer_id()
                 .map(|id| format!("printer:{id}"))
                 .unwrap_or_default(),
+            Self::PrinterCancel { printer_id, .. } => format!("printer-cancel:{printer_id}"),
             Self::ImportScan { project_id } | Self::ExtractSourceDocs { project_id } => {
                 format!("source:{project_id}")
             }
@@ -525,6 +551,7 @@ pub enum EffectOperation {
     PrinterUploadAndStart,
     PrinterStart,
     SpoolmanDeduction,
+    PrinterCancel,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EffectReceipt {

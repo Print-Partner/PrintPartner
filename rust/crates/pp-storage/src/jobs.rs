@@ -5,6 +5,7 @@ pub mod kit_bundle;
 mod model;
 mod rebuild;
 mod recovery;
+pub use recovery::CANCEL_NOT_SENT;
 mod results;
 mod subscriptions;
 use crate::{
@@ -793,6 +794,25 @@ impl ServerWorkerClient {
                 admission: self.admission.clone(),
                 job_id: Some(job_id.into()),
                 kind: Some(JobKind::SuppliedSourceImport),
+                policy: self.policy,
+                storage: self.storage.clone(),
+            },
+            &AtomicBool::new(false),
+            Duration::from_secs(5),
+        )?)
+        .receive()
+    }
+    /// Claims the queued printer cancel `job_id` that this request just
+    /// enqueued (GRE-1128). `None` while another cancel for the same printer
+    /// holds its resource, such as one awaiting reconciliation.
+    pub fn claim_printer_cancel(&self, job_id: &str) -> Result<Option<ClaimedAttempt>> {
+        PendingClaim(submit(
+            &self.storage,
+            Command::Claim {
+                worker: self.identity.clone(),
+                admission: self.admission.clone(),
+                job_id: Some(job_id.into()),
+                kind: Some(JobKind::PrinterCancel),
                 policy: self.policy,
                 storage: self.storage.clone(),
             },
@@ -2575,6 +2595,7 @@ fn advance(
                 | EffectOperation::PrinterUploadAndStart
                 | EffectOperation::PrinterStart
                 | EffectOperation::SpoolmanDeduction => job.kind == JobKind::PrinterUpload,
+                EffectOperation::PrinterCancel => job.payload.cancels(&intent.target),
                 EffectOperation::SourceRefresh => matches!(
                     job.kind,
                     JobKind::Sync
@@ -2710,7 +2731,7 @@ fn advance(
         }
         WorkerOperation::DenyEffect(reason) => {
             ensure!(
-                job.kind == JobKind::PrinterUpload && job.state == PersistentState::EffectAdmitted,
+                job.kind.printer_command() && job.state == PersistentState::EffectAdmitted,
                 "No admitted printer effect"
             );
             job.effects
@@ -3182,7 +3203,7 @@ pub(crate) fn publication_conflicts(
             | Payload::ImportScan { .. }
             | Payload::ExtractSourceDocs { .. }
             | Payload::CheckSourceUpdates {} => false,
-            Payload::SuppliedSourceImport { .. } => false,
+            Payload::SuppliedSourceImport { .. } | Payload::PrinterCancel { .. } => false,
             Payload::ExportStlPack { profile_id, .. }
             | Payload::ExportChecklistHtml { profile_id }
             | Payload::ExportKitBundle { profile_id, .. }

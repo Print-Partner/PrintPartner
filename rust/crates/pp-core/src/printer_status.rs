@@ -6,6 +6,7 @@
 //! measured, and `checkoff_reconcile` moves a send's `watching` Checkoff link
 //! on when its print finishes, fails or is cancelled.
 use crate::{
+    printer_cancel::StoredCancels,
     printer_host::{StoredPrinterHosts, home_assistant},
     send_worker::QueueTargets,
 };
@@ -15,6 +16,7 @@ use pp_api::{
     accepted::AcceptedHttpConfig,
     admin::AdminHttpConfig,
     farm::{FarmObservations, farm_router},
+    printer_cancel::printer_cancel_router,
     printer_host::printer_host_router,
     printer_status::{PrinterStatusPort, StatusLookup, printer_status_router},
     printer_stream::{HEARTBEAT, PrinterStream, printer_stream_router},
@@ -343,6 +345,9 @@ pub struct StatusRoutes {
     exports: std::path::PathBuf,
     wake: Arc<tokio::sync::Notify>,
     revocations: pp_api::printer_stream::SessionRevocations,
+    cancel_jobs: pp_storage::jobs::AtomicJobClient,
+    cancel_worker: pp_storage::jobs::ServerWorkerClient,
+    cancel_sends: Arc<pp_gateway::printer_host::HostSends>,
 }
 
 impl StatusRoutes {
@@ -355,8 +360,14 @@ impl StatusRoutes {
         self
     }
 
-    /// `wake` is the send worker's: each dispatch wakes it.
-    pub fn new(owner: &WriterOwner, origin: &str, wake: Arc<tokio::sync::Notify>) -> Result<Self> {
+    /// `wake` is the send worker's: each dispatch wakes it. `cancel_worker`'s
+    /// admission must list `JobKind::PrinterCancel`.
+    pub fn new(
+        owner: &WriterOwner,
+        origin: &str,
+        wake: Arc<tokio::sync::Notify>,
+        cancel_worker: pp_storage::jobs::ServerWorkerClient,
+    ) -> Result<Self> {
         let tenant = crate::rebuild_api::DESKTOP_TENANT;
         let policy = crate::rebuild_api::desktop_policy();
         Ok(Self {
@@ -370,6 +381,9 @@ impl StatusRoutes {
             ha: home_assistant::CheckedHaTransport::new()?,
             send_config: AcceptedHttpConfig::new(origin, tenant)?,
             send_queue: owner.send_queue(policy)?,
+            cancel_jobs: owner.jobs(policy)?,
+            cancel_worker,
+            cancel_sends: Arc::new(pp_gateway::printer_host::HostSends::new()?),
             grams: owner.print_grams(tenant),
             checkoff: owner.checkoff_reconcile(policy)?,
             exports: owner
@@ -386,6 +400,10 @@ impl StatusRoutes {
         let stream = PrinterStream::new(HEARTBEAT).with_revocations(self.revocations.subscribe());
         let producer = stream.clone();
         let settings = self.settings;
+        let cancels = StoredCancels {
+            settings: settings.clone(),
+            sends: self.cancel_sends,
+        };
         let (measuring, reads, grams) = (settings.clone(), self.reads.clone(), self.grams);
         status.spawn_observer(move |observations, cancelled| {
             crate::measured_grams::observe(measuring, reads, grams, observations, cancelled)
@@ -425,6 +443,13 @@ impl StatusRoutes {
             self.farm_config,
             self.farm.clone(),
             Arc::new(WatchedFarm(status)),
+        ))
+        .merge(printer_cancel_router(
+            self.send_config.clone(),
+            self.cancel_jobs,
+            self.cancel_worker,
+            self.farm.clone(),
+            Arc::new(cancels),
         ))
         .merge(printer_stream_router(self.stream_config, self.farm, stream))
         .merge(send_queue_router(

@@ -1,0 +1,380 @@
+//! GRE-1128 through the mounted route `POST /api/v2/printers/{id}/cancel`
+//! on a disposable copy of a real SQLite fixture. The printer side is a
+//! fake that records each cancel it was asked to send; `pp-core`'s tests run
+//! the same route against a loopback Moonraker simulator.
+use axum::{Router, http::StatusCode};
+use loopback::ORIGIN;
+use pp_api::{
+    accepted::AcceptedHttpConfig,
+    printer_cancel::{
+        CancelAnswer, CancelRefusal, HostCancel, PrinterCancels, printer_cancel_router,
+    },
+};
+use pp_storage::{
+    Limits, WriterOwner,
+    auth::{AuthPolicy, FirstUserTenant, RegistrationPolicy, SessionTenantPolicy},
+    jobs::{CANCEL_NOT_SENT, JobKind, Payload, UserOperation, WorkerAdmission},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{Arc, Mutex, atomic::AtomicBool},
+    time::Duration,
+};
+
+#[path = "support/loopback.rs"]
+mod loopback;
+
+const DATABASE: &[u8] =
+    include_bytes!("../../pp-storage/tests/fixtures/required-units/unchanged.db");
+const POLICY: AuthPolicy = AuthPolicy {
+    registration: RegistrationPolicy::FirstAccountOnly,
+    first_user: FirstUserTenant::NewUser,
+    session_tenant: SessionTenantPolicy::SingleAccountDefault,
+};
+const COOKIE: &str = "pp_session=required-unit-fixture-secret";
+const PATH: &str = "/api/v2/printers/p-moon/cancel";
+/// A send link still watching `benchy.gcode` on `p-moon`.
+const LINKS: &str = r#"[{"id":"link-1","profile_id":1,"printer_id":"p-moon","integration_id":"moon","filename":"benchy.gcode","state":"watching","units":[{"part_id":4,"unit_index":0},{"part_id":4,"unit_index":1}],"created_at":"2026-12-01T00:00:00.000Z"}]"#;
+
+fn admission() -> WorkerAdmission {
+    WorkerAdmission {
+        kinds: vec![(JobKind::PrinterCancel, 2)],
+        total: 2,
+        per_resource: 1,
+        lease_seconds: 120,
+    }
+}
+
+/// Answers `check` from `refuse` and each cancel from `answers`, in order.
+/// With `hold`, a cancel records its call and then never answers.
+#[derive(Default)]
+struct Printer {
+    refuse: Option<CancelRefusal>,
+    answers: Mutex<VecDeque<HostCancel>>,
+    sent: Mutex<Vec<(String, String)>>,
+    hold: bool,
+}
+
+impl PrinterCancels for Printer {
+    fn check(&self, _: &str) -> Result<(), CancelRefusal> {
+        self.refuse.clone().map_or(Ok(()), Err)
+    }
+
+    fn cancel(&self, printer_id: String, expected: String) -> CancelAnswer {
+        self.sent.lock().unwrap().push((printer_id, expected));
+        if self.hold {
+            return Box::pin(std::future::pending());
+        }
+        let answer = self.answers.lock().unwrap().pop_front().unwrap();
+        Box::pin(async move { answer })
+    }
+}
+
+struct Farm {
+    root: PathBuf,
+    owner: WriterOwner,
+    router: Router,
+    printer: Arc<Printer>,
+}
+
+impl Farm {
+    fn create(printer: Printer) -> Self {
+        let root = tempfile::tempdir().unwrap().keep();
+        std::fs::write(root.join("print-partner.db"), DATABASE).unwrap();
+        let farm = Self::reopen(root, printer);
+        farm.sql()
+            .execute(
+                "INSERT OR REPLACE INTO app_settings(tenant_id,key,value) VALUES('default','printer.checkoff_links',?1)",
+                [LINKS],
+            )
+            .unwrap();
+        farm
+    }
+
+    /// Opens storage at `root`, which runs restart recovery, and mounts the route.
+    fn reopen(root: PathBuf, printer: Printer) -> Self {
+        let owner = WriterOwner::open(&root, Limits::default()).unwrap().0;
+        let printer = Arc::new(printer);
+        let router = printer_cancel_router(
+            AcceptedHttpConfig::new(ORIGIN, "default").unwrap(),
+            owner.jobs(POLICY).unwrap(),
+            owner.job_worker_with_policy(POLICY, admission()).unwrap(),
+            owner.farm_reads(POLICY).unwrap(),
+            Arc::clone(&printer) as Arc<dyn PrinterCancels>,
+        );
+        Self {
+            root,
+            owner,
+            router,
+            printer,
+        }
+    }
+
+    fn sql(&self) -> rusqlite::Connection {
+        let sql = rusqlite::Connection::open(self.root.join("print-partner.db")).unwrap();
+        sql.busy_timeout(Duration::from_secs(5)).unwrap();
+        sql
+    }
+
+    async fn cancel(&self, request_id: &str, expected: &str) -> (StatusCode, Value) {
+        let body = json!({"expected_filename": expected, "request_id": request_id});
+        self.post(body, Some(COOKIE)).await
+    }
+
+    async fn post(&self, body: Value, cookie: Option<&str>) -> (StatusCode, Value) {
+        loopback::send(&self.router, "POST", PATH, Some(&body.to_string()), cookie).await
+    }
+
+    fn sent(&self) -> usize {
+        self.printer.sent.lock().unwrap().len()
+    }
+
+    /// Each printer-cancel job's state, recovery text and effects as stored.
+    fn jobs(&self) -> Vec<(String, Option<String>, Value)> {
+        let sql = self.sql();
+        let mut query = sql
+            .prepare("SELECT state,document FROM durable_jobs WHERE kind='printer-cancel' ORDER BY created,id")
+            .unwrap();
+        let rows = query.query_map([], |row| {
+            let document: Value = serde_json::from_str(&row.get::<_, String>(1)?).unwrap();
+            let recovery = document["recovery"].as_str().map(str::to_owned);
+            Ok((row.get(0)?, recovery, document["effects"].clone()))
+        });
+        rows.unwrap().collect::<Result<_, _>>().unwrap()
+    }
+
+    fn links(&self) -> String {
+        self.sql()
+            .query_row(
+                "SELECT value FROM app_settings WHERE tenant_id='default' AND key='printer.checkoff_links'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+}
+
+fn answers(answers: Vec<HostCancel>) -> Printer {
+    Printer {
+        answers: Mutex::new(answers.into()),
+        ..Printer::default()
+    }
+}
+
+#[tokio::test]
+async fn confirmed_cancel_records_effect_and_answers_time_and_units() {
+    let farm = Farm::create(answers(vec![HostCancel::Cancelled {
+        filename: "benchy.gcode".into(),
+        printed_seconds: Some(126),
+    }]));
+    let links = farm.links();
+    let (status, body) = farm.cancel("click-1", " benchy.gcode ").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcome"], "cancelled");
+    assert_eq!(body["printed_seconds"], 126);
+    assert_eq!(body["undoable"], false);
+    assert_eq!(
+        body["affected_units"],
+        json!([{"part_id": 4, "unit_index": 0, "part_filename": null},
+               {"part_id": 4, "unit_index": 1, "part_filename": null}])
+    );
+    assert_eq!(
+        *farm.printer.sent.lock().unwrap(),
+        [("p-moon".to_owned(), "benchy.gcode".to_owned())]
+    );
+    let [(state, _, effects)] = farm.jobs().try_into().unwrap();
+    assert_eq!(state, "succeeded");
+    assert_eq!(effects[0]["intent"]["operation"], "printer_cancel");
+    assert_eq!(effects[0]["intent"]["target"], "p-moon");
+    assert_eq!(effects[0]["confirmed"], true);
+    // Checkoff links, which bed-clear state reads, stay as they were.
+    assert_eq!(farm.links(), links);
+    // The same click again answers from the stored job and sends nothing.
+    let (status, replay) = farm.cancel("click-1", "benchy.gcode").await;
+    assert_eq!(replay["outcome"], "cancelled", "{status}");
+    assert_eq!(replay["job_id"], body["job_id"]);
+    assert_eq!(farm.sent(), 1);
+}
+
+#[tokio::test]
+async fn refusals_deny_the_effect_and_answer_their_code() {
+    let changed = CancelRefusal::ChangedJob {
+        actual: Some("other.gcode".into()),
+    };
+    let idle = CancelRefusal::NotPrinting("idle".into());
+    let offline = CancelRefusal::Offline("connection refused".into());
+    let rejected = CancelRefusal::Rejected("Moonraker rejected cancel (HTTP 400)".into());
+    let cases = [
+        (changed, 409, "cancel_job_changed"),
+        (idle, 409, "printer_not_printing"),
+        (offline, 503, "printer_offline"),
+        (rejected, 502, "cancel_rejected"),
+    ];
+    for (refusal, status, code) in cases {
+        let farm = Farm::create(answers(vec![HostCancel::Refused(refusal.clone())]));
+        let (answered, body) = farm.cancel("click", "benchy.gcode").await;
+        assert_eq!(
+            (answered.as_u16(), body["code"].as_str()),
+            (status, Some(code))
+        );
+        let [(state, _, effects)] = farm.jobs().try_into().unwrap();
+        assert_eq!(state, "failed", "{refusal:?}");
+        assert_eq!(effects[0]["confirmed"], false);
+        assert_eq!(farm.sent(), 1);
+    }
+}
+
+#[tokio::test]
+async fn unsupported_and_unauthenticated_requests_store_and_send_nothing() {
+    let unsupported = CancelRefusal::Unsupported("status-only".into());
+    for (refusal, status, code) in [
+        (unsupported, 409, "cancel_unsupported"),
+        (CancelRefusal::NotLinked, 409, "printer_not_linked"),
+        (CancelRefusal::PrinterNotFound, 404, "printer_not_found"),
+    ] {
+        let farm = Farm::create(Printer {
+            refuse: Some(refusal),
+            ..Printer::default()
+        });
+        let (answered, body) = farm.cancel("click", "benchy.gcode").await;
+        assert_eq!(
+            (answered.as_u16(), body["code"].as_str()),
+            (status, Some(code))
+        );
+        assert!(farm.jobs().is_empty());
+        assert_eq!(farm.sent(), 0);
+    }
+    let farm = Farm::create(Printer::default());
+    let body = json!({"expected_filename": "benchy.gcode", "request_id": "click"});
+    assert_eq!(farm.post(body, None).await.0, StatusCode::UNAUTHORIZED);
+    for body in [
+        json!({"expected_filename": " ", "request_id": "click"}),
+        json!({"expected_filename": "a.gcode", "request_id": ""}),
+        json!({"expected_filename": "a.gcode", "request_id": "click", "force": true}),
+    ] {
+        let status = farm.post(body.clone(), Some(COOKIE)).await.0;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert!(farm.jobs().is_empty());
+    assert_eq!(farm.sent(), 0);
+}
+
+#[tokio::test]
+async fn unknown_outcome_awaits_reconciliation_across_restart_and_is_never_resent() {
+    let farm = Farm::create(answers(vec![HostCancel::Unknown {
+        filename: "benchy.gcode".into(),
+        printed_seconds: Some(30),
+        detail: "reply lost".into(),
+    }]));
+    let (status, body) = farm.cancel("click-1", "benchy.gcode").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["outcome"], "unknown");
+    assert_eq!(body["printed_seconds"], 30);
+    let (status, body) = farm.cancel("click-2", "benchy.gcode").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "cancel_outcome_unknown");
+    assert_eq!(farm.sent(), 1);
+    let root = farm.root.clone();
+    drop(farm);
+    let farm = Farm::reopen(root, Printer::default());
+    let mut states: Vec<_> = farm.jobs().into_iter().map(|(state, ..)| state).collect();
+    states.sort();
+    assert_eq!(states, ["cancelled", "reconciliation_required"]);
+    let (status, body) = farm.cancel("click-3", "benchy.gcode").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "cancel_outcome_unknown");
+    // The first click resent after the restart still answers unknown.
+    let (status, body) = farm.cancel("click-1", "benchy.gcode").await;
+    assert_eq!(body["outcome"], "unknown", "{status}");
+    assert_eq!(farm.sent(), 0);
+}
+
+#[tokio::test]
+async fn interrupted_cancel_after_effect_admission_reconciles_after_restart() {
+    let farm = Farm::create(Printer {
+        hold: true,
+        ..Printer::default()
+    });
+    let router = farm.router.clone();
+    let body = json!({"expected_filename": "benchy.gcode", "request_id": "click"}).to_string();
+    let request = tokio::spawn(async move {
+        loopback::send(&router, "POST", PATH, Some(&body), Some(COOKIE)).await
+    });
+    while farm.sent() == 0 {
+        tokio::task::yield_now().await;
+    }
+    request.abort();
+    let _ = request.await;
+    let [(state, _, effects)] = farm.jobs().try_into().unwrap();
+    assert_eq!(state, "effect_admitted");
+    assert_eq!(effects[0]["intent"]["operation"], "printer_cancel");
+    let root = farm.root.clone();
+    drop(farm);
+    let farm = Farm::reopen(root, Printer::default());
+    let [(state, recovery, _)] = farm.jobs().try_into().unwrap();
+    assert_eq!(state, "reconciliation_required");
+    assert!(recovery.unwrap().contains("never resent automatically"));
+    let (status, body) = farm.cancel("click-2", "benchy.gcode").await;
+    assert_eq!(body["code"], "cancel_outcome_unknown", "{status}");
+    assert_eq!(farm.sent(), 0);
+}
+
+#[tokio::test]
+async fn cancel_interrupted_before_its_effect_fails_unsent_after_restart() {
+    let farm = Farm::create(Printer::default());
+    let credential = || {
+        pp_storage::jobs::Credential::Session(pp_storage::auth::Secret::new(
+            "required-unit-fixture-secret".into(),
+        ))
+    };
+    let jobs = farm.owner.jobs(POLICY).unwrap();
+    jobs.submit(
+        credential(),
+        UserOperation::Enqueue {
+            key: "printer-cancel:lost".into(),
+            payload_version: 1,
+            payload: Payload::PrinterCancel {
+                printer_id: "p-moon".into(),
+                expected_filename: "benchy.gcode".into(),
+            },
+        },
+        &AtomicBool::new(false),
+        Duration::from_secs(5),
+    )
+    .unwrap()
+    .receive()
+    .unwrap();
+    let worker = farm
+        .owner
+        .job_worker_with_policy(POLICY, admission())
+        .unwrap();
+    let job_id = farm
+        .sql()
+        .query_row(
+            "SELECT id FROM durable_jobs WHERE kind='printer-cancel'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap();
+    assert!(worker.claim_printer_cancel(&job_id).unwrap().is_some());
+    let root = farm.root.clone();
+    drop((worker, jobs, farm));
+    let farm = Farm::reopen(
+        root,
+        answers(vec![HostCancel::Cancelled {
+            filename: "benchy.gcode".into(),
+            printed_seconds: None,
+        }]),
+    );
+    let [(state, recovery, effects)] = farm.jobs().try_into().unwrap();
+    assert_eq!(state, "failed");
+    assert_eq!(recovery.as_deref(), Some(CANCEL_NOT_SENT));
+    assert_eq!(effects, json!([]));
+    assert_eq!(farm.sent(), 0);
+    // It holds nothing: the user's next click is sent once.
+    let (status, body) = farm.cancel("click-2", "benchy.gcode").await;
+    assert_eq!(body["outcome"], "cancelled", "{status}");
+    assert_eq!(farm.sent(), 1);
+}

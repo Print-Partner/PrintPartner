@@ -794,10 +794,17 @@ mod ticket_t_39_tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let revocations = pp_api::printer_stream::SessionRevocations::default();
+        let cancel_worker = writer
+            .job_worker_with_policy(
+                crate::rebuild_api::desktop_policy(),
+                super::ticket_t_40_tests::admission(),
+            )
+            .unwrap();
         let status_routes = crate::printer_status::StatusRoutes::new(
             &writer,
             &origin,
             Arc::new(tokio::sync::Notify::new()),
+            cancel_worker,
         )
         .unwrap()
         .with_revocations(revocations.clone());
@@ -1208,18 +1215,25 @@ mod ticket_t_40_tests {
 
     const WAIT: Duration = Duration::from_secs(5);
 
+    /// Shared by the status routes' cancel worker and source-update claims.
+    pub(super) fn admission() -> WorkerAdmission {
+        WorkerAdmission {
+            kinds: vec![
+                (JobKind::CheckSourceUpdates, 1),
+                (JobKind::PrinterCancel, 1),
+            ],
+            total: 2,
+            per_resource: 1,
+            lease_seconds: 60,
+        }
+    }
+
     fn jobs(
         owner: &std::sync::Mutex<pp_storage::WriterOwner>,
     ) -> (AtomicJobClient, ServerWorkerClient) {
         let owner = owner.lock().unwrap();
         let policy = crate::rebuild_api::desktop_policy();
-        let admission = WorkerAdmission {
-            kinds: vec![(JobKind::CheckSourceUpdates, 1)],
-            total: 1,
-            per_resource: 1,
-            lease_seconds: 60,
-        };
-        let worker = owner.job_worker_with_policy(policy, admission).unwrap();
+        let worker = owner.job_worker_with_policy(policy, admission()).unwrap();
         (owner.jobs(policy).unwrap(), worker)
     }
 

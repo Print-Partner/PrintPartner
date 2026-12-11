@@ -16,6 +16,7 @@ use axum::body::{Body, Bytes};
 use http_body::Frame;
 pub use pp_drivers::moonraker_driver::UploadResult;
 pub use pp_drivers::probe::{PrinterProbeRequest, PrinterProbeResult};
+pub use pp_drivers::{CancelOutcome, CancelRefusal};
 use pp_drivers::{
     bambu,
     moonraker::PrinterHostState,
@@ -433,6 +434,15 @@ impl HostSends {
         match self.reads.driver(target) {
             Driver::Moonraker(driver) => driver.upload_file(source, filename, start).await,
             Driver::PrusaLink(driver) => driver.upload_file(source, filename, start).await,
+        }
+    }
+
+    /// Cancel the print only while the host still prints `expected_filename`
+    /// (GRE-1128). The driver sends the cancel at most once and never retries.
+    pub async fn cancel(&self, target: &HostTarget, expected_filename: &str) -> CancelOutcome {
+        match self.reads.driver(target) {
+            Driver::Moonraker(driver) => driver.cancel_print(expected_filename).await,
+            Driver::PrusaLink(driver) => driver.cancel_print(expected_filename).await,
         }
     }
 }

@@ -22,6 +22,10 @@ fn quarantine(tx: &Transaction<'_>, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Why a printer cancel interrupted before its effect failed.
+pub const CANCEL_NOT_SENT: &str =
+    "Print Partner stopped before the cancel reached the printer. Nothing was sent.";
+
 /// The state an interrupted attempt recovers to, and the recovery detail.
 /// A recorded effect always needs reconciliation and is never re-queued;
 /// the job kind's [`super::RecoveryPolicy`] names why.
@@ -42,6 +46,10 @@ pub(super) fn recovery_decision(job: &JobRecord) -> (PersistentState, Option<&'s
             "Resume from confirmed receipts requires handler reconciliation"
         };
         (PersistentState::ReconciliationRequired, Some(detail))
+    } else if job.kind == super::JobKind::PrinterCancel {
+        // A cancel runs only inside the request that asked for it: one that
+        // stopped before its effect was admitted sent nothing and never runs later.
+        (PersistentState::Failed, Some(CANCEL_NOT_SENT))
     } else if job.cancel_requested && !owner_cleanup {
         (PersistentState::Cancelled, None)
     } else if job.attempt >= 100 && !owner_cleanup {

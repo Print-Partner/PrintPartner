@@ -379,6 +379,16 @@ pub const CLIENT_ROUTES: &[ClientRoute] = &[
         None,
         "UnmatchedPrintList",
     ),
+    ClientRoute {
+        text_params: &["id"],
+        ..route(
+            "cancelPrinterJob",
+            "POST",
+            "/api/v2/printers/{id}/cancel",
+            Some("PrinterCancelRequest"),
+            "PrinterCancelReceipt",
+        )
+    },
     route(
         "listFarmLog",
         "GET",
@@ -1085,6 +1095,14 @@ pub(crate) mod codegen {
             "StepPartTree",
             schemars::schema_for!(crate::source_files::StepPartTree),
         )?;
+        schema(
+            "PrinterCancelRequest",
+            schemars::schema_for!(crate::printer_cancel::PrinterCancelRequest),
+        )?;
+        schema(
+            "PrinterCancelReceipt",
+            schemars::schema_for!(crate::printer_cancel::PrinterCancelReceipt),
+        )?;
         schema("FarmLogPage", schemars::schema_for!(FarmLogPage))?;
         schema("FarmLogEntry", schemars::schema_for!(FarmLogEntry))?;
         schema(
@@ -1405,6 +1423,57 @@ pub(crate) mod codegen {
             entries,
             next_cursor: Some("djF8".into()),
         }
+    }
+
+    /// A cancel answered in full, an unknown outcome with nullable members
+    /// null, and a request body taken and one refused.
+    fn printer_cancel_fixtures() -> Result<Vec<Value>, serde_json::Error> {
+        use crate::printer_cancel::{
+            PrinterCancelOutcome, PrinterCancelReceipt, PrinterCancelRequest,
+        };
+        use pp_storage::read_model::farm::CheckoffUnit;
+        Ok(vec![
+            served(
+                "PrinterCancelReceipt",
+                "cancelled",
+                PrinterCancelReceipt {
+                    job_id: "job-1".into(),
+                    outcome: PrinterCancelOutcome::Cancelled,
+                    filename: UNICODE.into(),
+                    printed_seconds: Some(9_007_199_254_740_991),
+                    affected_units: Some(vec![CheckoffUnit {
+                        part_id: MAX_SAFE,
+                        unit_index: 0,
+                        part_filename: Some(UNICODE.into()),
+                    }]),
+                    undoable: false,
+                    detail: None,
+                },
+            )?,
+            served(
+                "PrinterCancelReceipt",
+                "unknown",
+                PrinterCancelReceipt {
+                    job_id: "job-2".into(),
+                    outcome: PrinterCancelOutcome::Unknown,
+                    filename: "benchy.gcode".into(),
+                    printed_seconds: None,
+                    affected_units: None,
+                    undoable: false,
+                    detail: Some(UNICODE.into()),
+                },
+            )?,
+            request::<PrinterCancelRequest>(
+                "PrinterCancelRequest",
+                "valid",
+                json!({"expected_filename": UNICODE, "request_id": "click-1"}),
+            ),
+            request::<PrinterCancelRequest>(
+                "PrinterCancelRequest",
+                "unknown-key",
+                json!({"expected_filename": "a.gcode", "request_id": "c", "force": true}),
+            ),
+        ])
     }
 
     /// One entry per kind and undo reason, filled and null.
@@ -3054,6 +3123,7 @@ pub(crate) mod codegen {
                 next_cursor: None,
             },
         )?);
+        cases.extend(printer_cancel_fixtures()?);
         cases.push(served(
             "FarmLogPage",
             "last",

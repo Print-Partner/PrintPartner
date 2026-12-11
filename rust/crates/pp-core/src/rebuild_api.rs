@@ -1162,7 +1162,22 @@ mod tests {
             reads.clone(),
             Arc::new(NoTargets),
         );
+        // The sample printer id is not stored, so the cancel answers
+        // `printer_not_found` before it stores or sends anything.
+        let cancels = pp_api::printer_cancel::printer_cancel_router(
+            AcceptedHttpConfig::new(origin, "default").unwrap(),
+            owner.jobs(policy).unwrap(),
+            owner
+                .job_worker_with_policy(policy, crate::uploads::worker_admission())
+                .unwrap(),
+            owner.farm_reads(policy).unwrap(),
+            Arc::new(crate::printer_cancel::StoredCancels {
+                settings: settings.clone(),
+                sends: Arc::new(pp_gateway::printer_host::HostSends::new().unwrap()),
+            }),
+        );
         farm.merge(sends)
+            .merge(cancels)
             .merge(pp_api::printer_host::printer_host_router(
                 config,
                 reads,

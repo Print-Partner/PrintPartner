@@ -553,6 +553,14 @@ pub enum EffectOperation {
     SpoolmanDeduction,
     PrinterCancel,
 }
+/// Why a printer cancel claimed nothing: another cancel for its printer awaits
+/// reconciliation or still runs, or worker admission is full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelHold {
+    Unresolved,
+    InFlight,
+    Busy,
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EffectReceipt {
     pub intent: EffectIntent,

@@ -63,46 +63,36 @@ async fn benchy(cancels: &StoredCancels) -> HostCancel {
     cancels.cancel("p-moon".into(), "benchy.gcode".into()).await
 }
 
+/// One POST for the expected print; none for a changed or finished one.
 #[tokio::test]
-async fn expected_print_is_cancelled_with_one_post() {
-    let ok = br#"{"result":"ok"}"#.to_vec();
-    let routes = vec![
-        (QUERY.into(), 200, status("printing", "benchy.gcode")),
-        (CANCEL.into(), 200, ok),
-    ];
-    let printer = RoutedPrinter::start(routes).unwrap();
-    let (_root, _owner, cancels) = stored(printer.url());
-    assert_eq!(cancels.check("p-moon"), Ok(()));
+async fn only_the_expected_print_is_cancelled() {
+    let seconds = Some(126);
     let cancelled = HostCancel::Cancelled {
         filename: "benchy.gcode".into(),
-        printed_seconds: Some(126),
+        printed_seconds: seconds,
     };
-    assert_eq!(benchy(&cancels).await, cancelled);
-    assert_eq!(posts(&printer), [format!("POST {CANCEL} HTTP/1.1")]);
-}
-
-#[tokio::test]
-async fn changed_or_finished_print_sends_no_cancel() {
     let changed = CancelRefusal::ChangedJob {
         actual: Some("other.gcode".into()),
     };
     let idle = CancelRefusal::NotPrinting("idle".into());
-    for (state, filename, refused) in [
-        ("printing", "other.gcode", changed),
-        ("standby", "benchy.gcode", idle),
+    for (state, filename, answer, sent) in [
+        ("printing", "benchy.gcode", cancelled, 1),
+        ("printing", "other.gcode", HostCancel::Refused(changed), 0),
+        ("standby", "benchy.gcode", HostCancel::Refused(idle), 0),
     ] {
+        let ok = br#"{"result":"ok"}"#.to_vec();
         let routes = vec![
             (QUERY.into(), 200, status(state, filename)),
-            (CANCEL.into(), 200, b"{}".to_vec()),
+            (CANCEL.into(), 200, ok),
         ];
         let printer = RoutedPrinter::start(routes).unwrap();
         let (_root, _owner, cancels) = stored(printer.url());
+        assert_eq!(cancels.check("p-moon"), Ok(()));
+        assert_eq!(benchy(&cancels).await, answer, "{state} {filename}");
         assert_eq!(
-            benchy(&cancels).await,
-            HostCancel::Refused(refused),
-            "{state}"
+            posts(&printer),
+            vec![format!("POST {CANCEL} HTTP/1.1"); sent]
         );
-        assert!(posts(&printer).is_empty(), "{state}");
     }
 }
 
@@ -114,22 +104,18 @@ async fn status_only_unlinked_and_offline_printers_send_nothing() {
         cancels.check("p-bambu"),
         Err(CancelRefusal::Unsupported(STATUS_ONLY.into()))
     );
-    let bambu = cancels
-        .cancel("p-bambu".into(), "benchy.gcode".into())
-        .await;
-    assert_eq!(
-        bambu,
-        HostCancel::Refused(CancelRefusal::Unsupported(STATUS_ONLY.into()))
-    );
+    let bambu = cancels.cancel("p-bambu".into(), "benchy.gcode".into());
+    let refused = HostCancel::Refused(CancelRefusal::Unsupported(STATUS_ONLY.into()));
+    assert_eq!(bambu.await, refused);
     assert_eq!(cancels.check("p-loose"), Err(CancelRefusal::NotLinked));
     assert_eq!(cancels.check("p-none"), Err(CancelRefusal::PrinterNotFound));
     assert!(printer.request_lines().is_empty());
     let url = printer.url().to_owned();
     drop(printer);
     let (_root, _owner, cancels) = stored(&url);
-    let offline = benchy(&cancels).await;
-    assert!(matches!(
-        offline,
+    let offline = matches!(
+        benchy(&cancels).await,
         HostCancel::Refused(CancelRefusal::Offline(_))
-    ));
+    );
+    assert!(offline);
 }

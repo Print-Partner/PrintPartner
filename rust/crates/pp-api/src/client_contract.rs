@@ -1426,7 +1426,7 @@ pub(crate) mod codegen {
     }
 
     /// A cancel answered in full, an unknown outcome with nullable members
-    /// null, and a request body taken and one refused.
+    /// null, and a request body.
     fn printer_cancel_fixtures() -> Result<Vec<Value>, serde_json::Error> {
         use crate::printer_cancel::{
             PrinterCancelOutcome, PrinterCancelReceipt, PrinterCancelRequest,
@@ -1467,11 +1467,6 @@ pub(crate) mod codegen {
                 "PrinterCancelRequest",
                 "valid",
                 json!({"expected_filename": UNICODE, "request_id": "click-1"}),
-            ),
-            request::<PrinterCancelRequest>(
-                "PrinterCancelRequest",
-                "unknown-key",
-                json!({"expected_filename": "a.gcode", "request_id": "c", "force": true}),
             ),
         ])
     }

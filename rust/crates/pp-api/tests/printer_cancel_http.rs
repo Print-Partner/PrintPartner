@@ -13,7 +13,9 @@ use pp_api::{
 use pp_storage::{
     Limits, WriterOwner,
     auth::{AuthPolicy, FirstUserTenant, RegistrationPolicy, SessionTenantPolicy},
-    jobs::{CANCEL_NOT_SENT, JobKind, Payload, UserOperation, WorkerAdmission},
+    jobs::{
+        CANCEL_NOT_SENT, Credential, JobKind, Outcome, Payload, UserOperation, WorkerAdmission,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -120,11 +122,32 @@ impl Farm {
 
     async fn cancel(&self, request_id: &str, expected: &str) -> (StatusCode, Value) {
         let body = json!({"expected_filename": expected, "request_id": request_id});
-        self.post(body, Some(COOKIE)).await
+        self.post(&body, Some(COOKIE), None).await
     }
 
-    async fn post(&self, body: Value, cookie: Option<&str>) -> (StatusCode, Value) {
-        loopback::send(&self.router, "POST", PATH, Some(&body.to_string()), cookie).await
+    async fn post(
+        &self,
+        body: &Value,
+        cookie: Option<&str>,
+        auth: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let (json, body) = (Some("application/json"), body.to_string().into_bytes());
+        let headers: Vec<_> = auth
+            .map(|auth| ("authorization", auth))
+            .into_iter()
+            .collect();
+        loopback::send_with_headers(&self.router, "POST", PATH, json, body, cookie, &headers).await
+    }
+
+    /// The status and the outcome, or problem code, of one click on benchy.
+    async fn answer(&self, request_id: &str) -> (u16, Value) {
+        let (status, body) = self.cancel(request_id, "benchy.gcode").await;
+        let key = if status.is_success() {
+            "outcome"
+        } else {
+            "code"
+        };
+        (status.as_u16(), body[key].clone())
     }
 
     fn sent(&self) -> usize {
@@ -143,6 +166,31 @@ impl Farm {
             Ok((row.get(0)?, recovery, document["effects"].clone()))
         });
         rows.unwrap().collect::<Result<_, _>>().unwrap()
+    }
+
+    /// Enqueues and claims a cancel for `printer` outside the route, as one
+    /// still running or stopped mid-flight leaves it.
+    fn claim_direct(&self, printer: &str) {
+        let secret = pp_storage::auth::Secret::new("required-unit-fixture-secret".into());
+        let payload = Payload::PrinterCancel {
+            printer_id: printer.into(),
+            expected_filename: "benchy.gcode".into(),
+        };
+        let key = format!("printer-cancel:direct-{printer}");
+        let enqueue = UserOperation::Enqueue {
+            key,
+            payload_version: 1,
+            payload,
+        };
+        let jobs = self.owner.jobs(POLICY).unwrap();
+        let (cancelled, wait) = (AtomicBool::new(false), Duration::from_secs(5));
+        let pending = jobs.submit(Credential::Session(secret), enqueue, &cancelled, wait);
+        let Outcome::Job(job, _) = pending.unwrap().receive().unwrap() else {
+            unreachable!()
+        };
+        let worker = self.owner.job_worker_with_policy(POLICY, admission());
+        let claim = worker.unwrap().claim_printer_cancel(&job.job_id).unwrap();
+        assert!(claim.is_ok());
     }
 
     fn links(&self) -> String {
@@ -172,29 +220,36 @@ async fn confirmed_cancel_records_effect_and_answers_time_and_units() {
     let links = farm.links();
     let (status, body) = farm.cancel("click-1", " benchy.gcode ").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["outcome"], "cancelled");
-    assert_eq!(body["printed_seconds"], 126);
-    assert_eq!(body["undoable"], false);
-    assert_eq!(
-        body["affected_units"],
-        json!([{"part_id": 4, "unit_index": 0, "part_filename": null},
-               {"part_id": 4, "unit_index": 1, "part_filename": null}])
+    let units = json!([{"part_id": 4, "unit_index": 0, "part_filename": null},
+                       {"part_id": 4, "unit_index": 1, "part_filename": null}]);
+    let answer = (
+        &body["outcome"],
+        &body["printed_seconds"],
+        &body["undoable"],
+        &body["affected_units"],
     );
     assert_eq!(
-        *farm.printer.sent.lock().unwrap(),
-        [("p-moon".to_owned(), "benchy.gcode".to_owned())]
+        answer,
+        (&json!("cancelled"), &json!(126), &json!(false), &units)
     );
+    let sent = farm.printer.sent.lock().unwrap().clone();
+    assert_eq!(sent, [("p-moon".to_owned(), "benchy.gcode".to_owned())]);
     let [(state, _, effects)] = farm.jobs().try_into().unwrap();
+    let intent = json!({"operation": "printer_cancel", "target": "p-moon"});
     assert_eq!(state, "succeeded");
-    assert_eq!(effects[0]["intent"]["operation"], "printer_cancel");
-    assert_eq!(effects[0]["intent"]["target"], "p-moon");
-    assert_eq!(effects[0]["confirmed"], true);
+    assert_eq!(effects[0]["intent"]["operation"], intent["operation"]);
+    assert_eq!(
+        (&effects[0]["intent"]["target"], &effects[0]["confirmed"]),
+        (&intent["target"], &json!(true))
+    );
     // Checkoff links, which bed-clear state reads, stay as they were.
     assert_eq!(farm.links(), links);
     // The same click again answers from the stored job and sends nothing.
-    let (status, replay) = farm.cancel("click-1", "benchy.gcode").await;
-    assert_eq!(replay["outcome"], "cancelled", "{status}");
-    assert_eq!(replay["job_id"], body["job_id"]);
+    let (_, replay) = farm.cancel("click-1", "benchy.gcode").await;
+    assert_eq!(
+        (&replay["outcome"], &replay["job_id"]),
+        (&json!("cancelled"), &body["job_id"])
+    );
     assert_eq!(farm.sent(), 1);
 }
 
@@ -214,11 +269,7 @@ async fn refusals_deny_the_effect_and_answer_their_code() {
     ];
     for (refusal, status, code) in cases {
         let farm = Farm::create(answers(vec![HostCancel::Refused(refusal.clone())]));
-        let (answered, body) = farm.cancel("click", "benchy.gcode").await;
-        assert_eq!(
-            (answered.as_u16(), body["code"].as_str()),
-            (status, Some(code))
-        );
+        assert_eq!(farm.answer("click").await, (status, json!(code)));
         let [(state, _, effects)] = farm.jobs().try_into().unwrap();
         assert_eq!(state, "failed", "{refusal:?}");
         assert_eq!(effects[0]["confirmed"], false);
@@ -226,39 +277,64 @@ async fn refusals_deny_the_effect_and_answer_their_code() {
     }
 }
 
+/// Every unproven credential is 401 before the body or the printer is read;
+/// a proven one then meets a bad body or an unusable printer. None stores a job.
 #[tokio::test]
-async fn unsupported_and_unauthenticated_requests_store_and_send_nothing() {
+async fn unproven_credentials_and_unusable_printers_store_and_send_nothing() {
     let unsupported = CancelRefusal::Unsupported("status-only".into());
-    for (refusal, status, code) in [
-        (unsupported, 409, "cancel_unsupported"),
-        (CancelRefusal::NotLinked, 409, "printer_not_linked"),
-        (CancelRefusal::PrinterNotFound, 404, "printer_not_found"),
-    ] {
+    let cases = [
+        (None, 400, None),
+        (
+            Some(CancelRefusal::PrinterNotFound),
+            404,
+            Some("printer_not_found"),
+        ),
+        (
+            Some(CancelRefusal::NotLinked),
+            409,
+            Some("printer_not_linked"),
+        ),
+        (Some(unsupported), 409, Some("cancel_unsupported")),
+    ];
+    let unproven = [
+        (None, None),
+        (Some("pp_session=revoked"), None),
+        (None, Some("Bearer ppk_bad")),
+    ];
+    let valid = json!({"expected_filename": "benchy.gcode", "request_id": "c"});
+    let invalid = json!({"x": 1});
+    for (refuse, status, code) in cases {
         let farm = Farm::create(Printer {
-            refuse: Some(refusal),
+            refuse: refuse.clone(),
             ..Printer::default()
         });
-        let (answered, body) = farm.cancel("click", "benchy.gcode").await;
-        assert_eq!(
-            (answered.as_u16(), body["code"].as_str()),
-            (status, Some(code))
-        );
+        for ((cookie, auth), body) in unproven.iter().flat_map(|c| [(c, &valid), (c, &invalid)]) {
+            let answered = farm.post(body, *cookie, *auth).await.0;
+            assert_eq!(
+                answered,
+                StatusCode::UNAUTHORIZED,
+                "{refuse:?} {cookie:?} {auth:?}"
+            );
+        }
+        let bodies = match refuse {
+            Some(_) => vec![valid.clone()],
+            None => vec![
+                json!({"expected_filename": " ", "request_id": "c"}),
+                json!({"expected_filename": "a.gcode", "request_id": ""}),
+                json!({"expected_filename": "a.gcode", "request_id": "c", "force": true}),
+            ],
+        };
+        for body in bodies {
+            let (answered, body) = farm.post(&body, Some(COOKIE), None).await;
+            assert_eq!(
+                (answered.as_u16(), body["code"].as_str()),
+                (status, code),
+                "{body}"
+            );
+        }
         assert!(farm.jobs().is_empty());
         assert_eq!(farm.sent(), 0);
     }
-    let farm = Farm::create(Printer::default());
-    let body = json!({"expected_filename": "benchy.gcode", "request_id": "click"});
-    assert_eq!(farm.post(body, None).await.0, StatusCode::UNAUTHORIZED);
-    for body in [
-        json!({"expected_filename": " ", "request_id": "click"}),
-        json!({"expected_filename": "a.gcode", "request_id": ""}),
-        json!({"expected_filename": "a.gcode", "request_id": "click", "force": true}),
-    ] {
-        let status = farm.post(body.clone(), Some(COOKIE)).await.0;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    }
-    assert!(farm.jobs().is_empty());
-    assert_eq!(farm.sent(), 0);
 }
 
 #[tokio::test]
@@ -268,13 +344,13 @@ async fn unknown_outcome_awaits_reconciliation_across_restart_and_is_never_resen
         printed_seconds: Some(30),
         detail: "reply lost".into(),
     }]));
-    let (status, body) = farm.cancel("click-1", "benchy.gcode").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["outcome"], "unknown");
-    assert_eq!(body["printed_seconds"], 30);
-    let (status, body) = farm.cancel("click-2", "benchy.gcode").await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(body["code"], "cancel_outcome_unknown");
+    let (_, body) = farm.cancel("click-1", "benchy.gcode").await;
+    assert_eq!(
+        (&body["outcome"], &body["printed_seconds"]),
+        (&json!("unknown"), &json!(30))
+    );
+    let unknown = (409, json!("cancel_outcome_unknown"));
+    assert_eq!(farm.answer("click-2").await, unknown);
     assert_eq!(farm.sent(), 1);
     let root = farm.root.clone();
     drop(farm);
@@ -282,12 +358,9 @@ async fn unknown_outcome_awaits_reconciliation_across_restart_and_is_never_resen
     let mut states: Vec<_> = farm.jobs().into_iter().map(|(state, ..)| state).collect();
     states.sort();
     assert_eq!(states, ["cancelled", "reconciliation_required"]);
-    let (status, body) = farm.cancel("click-3", "benchy.gcode").await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(body["code"], "cancel_outcome_unknown");
+    assert_eq!(farm.answer("click-3").await, unknown);
     // The first click resent after the restart still answers unknown.
-    let (status, body) = farm.cancel("click-1", "benchy.gcode").await;
-    assert_eq!(body["outcome"], "unknown", "{status}");
+    assert_eq!(farm.answer("click-1").await, (200, json!("unknown")));
     assert_eq!(farm.sent(), 0);
 }
 
@@ -305,62 +378,35 @@ async fn interrupted_cancel_after_effect_admission_reconciles_after_restart() {
     while farm.sent() == 0 {
         tokio::task::yield_now().await;
     }
+    // A second click while it runs is not an unknown outcome.
+    assert_eq!(
+        farm.answer("click-2").await,
+        (409, json!("cancel_in_progress"))
+    );
     request.abort();
     let _ = request.await;
-    let [(state, _, effects)] = farm.jobs().try_into().unwrap();
+    let (state, _, effects) = farm.jobs().remove(0);
     assert_eq!(state, "effect_admitted");
     assert_eq!(effects[0]["intent"]["operation"], "printer_cancel");
     let root = farm.root.clone();
     drop(farm);
     let farm = Farm::reopen(root, Printer::default());
-    let [(state, recovery, _)] = farm.jobs().try_into().unwrap();
+    let (state, recovery, _) = farm.jobs().remove(0);
     assert_eq!(state, "reconciliation_required");
     assert!(recovery.unwrap().contains("never resent automatically"));
-    let (status, body) = farm.cancel("click-2", "benchy.gcode").await;
-    assert_eq!(body["code"], "cancel_outcome_unknown", "{status}");
+    assert_eq!(
+        farm.answer("click-3").await,
+        (409, json!("cancel_outcome_unknown"))
+    );
     assert_eq!(farm.sent(), 0);
 }
 
 #[tokio::test]
 async fn cancel_interrupted_before_its_effect_fails_unsent_after_restart() {
     let farm = Farm::create(Printer::default());
-    let credential = || {
-        pp_storage::jobs::Credential::Session(pp_storage::auth::Secret::new(
-            "required-unit-fixture-secret".into(),
-        ))
-    };
-    let jobs = farm.owner.jobs(POLICY).unwrap();
-    jobs.submit(
-        credential(),
-        UserOperation::Enqueue {
-            key: "printer-cancel:lost".into(),
-            payload_version: 1,
-            payload: Payload::PrinterCancel {
-                printer_id: "p-moon".into(),
-                expected_filename: "benchy.gcode".into(),
-            },
-        },
-        &AtomicBool::new(false),
-        Duration::from_secs(5),
-    )
-    .unwrap()
-    .receive()
-    .unwrap();
-    let worker = farm
-        .owner
-        .job_worker_with_policy(POLICY, admission())
-        .unwrap();
-    let job_id = farm
-        .sql()
-        .query_row(
-            "SELECT id FROM durable_jobs WHERE kind='printer-cancel'",
-            [],
-            |r| r.get::<_, String>(0),
-        )
-        .unwrap();
-    assert!(worker.claim_printer_cancel(&job_id).unwrap().is_some());
+    farm.claim_direct("p-moon");
     let root = farm.root.clone();
-    drop((worker, jobs, farm));
+    drop(farm);
     let farm = Farm::reopen(
         root,
         answers(vec![HostCancel::Cancelled {
@@ -374,7 +420,16 @@ async fn cancel_interrupted_before_its_effect_fails_unsent_after_restart() {
     assert_eq!(effects, json!([]));
     assert_eq!(farm.sent(), 0);
     // It holds nothing: the user's next click is sent once.
-    let (status, body) = farm.cancel("click-2", "benchy.gcode").await;
-    assert_eq!(body["outcome"], "cancelled", "{status}");
+    assert_eq!(farm.answer("click-2").await, (200, json!("cancelled")));
     assert_eq!(farm.sent(), 1);
+}
+
+#[tokio::test]
+async fn full_worker_admission_is_retryable_not_an_unknown_outcome() {
+    // Cancels running on two other printers fill admission.
+    let farm = Farm::create(Printer::default());
+    farm.claim_direct("p-a");
+    farm.claim_direct("p-b");
+    assert_eq!(farm.answer("click").await, (503, json!("cancel_busy")));
+    assert_eq!(farm.sent(), 0);
 }

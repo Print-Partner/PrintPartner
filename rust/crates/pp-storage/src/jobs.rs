@@ -239,6 +239,7 @@ pub enum Outcome {
     History(Vec<HistoryEntry>),
     Reconciliations(Vec<ReconciliationRecord>),
     Claimed(Option<ClaimedAttempt>),
+    CancelHeld(CancelHold),
     Retained(usize),
     Authorized(ValidatedAuthority),
 }
@@ -803,10 +804,9 @@ impl ServerWorkerClient {
         .receive()
     }
     /// Claims the queued printer cancel `job_id` that this request just
-    /// enqueued (GRE-1128). `None` while another cancel for the same printer
-    /// holds its resource, such as one awaiting reconciliation.
-    pub fn claim_printer_cancel(&self, job_id: &str) -> Result<Option<ClaimedAttempt>> {
-        PendingClaim(submit(
+    /// enqueued (GRE-1128), or says why it cannot run now.
+    pub fn claim_printer_cancel(&self, job_id: &str) -> Result<Result<ClaimedAttempt, CancelHold>> {
+        let outcome = submit(
             &self.storage,
             Command::Claim {
                 worker: self.identity.clone(),
@@ -818,8 +818,13 @@ impl ServerWorkerClient {
             },
             &AtomicBool::new(false),
             Duration::from_secs(5),
-        )?)
-        .receive()
+        )?
+        .receive()?;
+        match outcome {
+            Outcome::Claimed(Some(claimed)) => Ok(Ok(claimed)),
+            Outcome::CancelHeld(hold) => Ok(Err(hold)),
+            _ => Err(anyhow!("Unexpected claim outcome")),
+        }
     }
     /// Runs one phase of a claimed supplied import with a live reservation for
     /// its tenant and Source. A refused original authority
@@ -1733,19 +1738,23 @@ pub(crate) fn execute(
             kind,
             policy,
             storage,
-        } => claim(
+        } => held_cancel(
             &tx,
-            &worker,
-            &admission,
-            rebuild::ClaimContext {
-                filter: rebuild::ClaimFilter {
-                    job_id: job_id.as_deref(),
-                    kind,
+            claim(
+                &tx,
+                &worker,
+                &admission,
+                rebuild::ClaimContext {
+                    filter: rebuild::ClaimFilter {
+                        job_id: job_id.as_deref(),
+                        kind,
+                    },
+                    policy,
+                    catalog_state,
+                    storage,
                 },
-                policy,
-                catalog_state,
-                storage,
-            },
+            )?,
+            job_id.filter(|_| kind == Some(JobKind::PrinterCancel)),
         )?,
         Command::ClaimResolved {
             claim: resolved,

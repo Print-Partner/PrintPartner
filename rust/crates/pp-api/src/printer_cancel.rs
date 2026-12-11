@@ -16,8 +16,8 @@ use axum::{
 };
 use pp_storage::{
     jobs::{
-        AtomicJobClient, ClaimedAttempt, EffectIntent, EffectOperation, JobRecord, Outcome,
-        Payload, PersistentState, ResultArtifact, ServerWorkerClient, UserOperation,
+        AtomicJobClient, CancelHold, ClaimedAttempt, EffectIntent, EffectOperation, JobRecord,
+        Outcome, Payload, PersistentState, ResultArtifact, ServerWorkerClient, UserOperation,
         WorkerOperation,
     },
     read_model::farm::{CheckoffUnit, FarmClient},
@@ -26,7 +26,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
+const UNSENT_AGAIN: &str =
+    "The cancel may have reached the printer and is never resent. Check the printer.";
 const NOT_ADMITTED: &str = "Print Partner could not record the cancel, so nothing was sent.";
+const IN_FLIGHT: &str = "Another cancel for this printer is still running. Nothing was sent.";
+const BUSY: &str = "Print Partner is busy. Try the cancel again; nothing was sent.";
 const UNKNOWN_DETAIL: &str = "An earlier cancel for this printer has an unknown outcome. Check the printer, then reconcile it. Nothing was sent.";
 
 /// `POST /api/v2/printers/{id}/cancel` body.
@@ -36,9 +40,8 @@ const UNKNOWN_DETAIL: &str = "An earlier cancel for this printer has an unknown 
 pub struct PrinterCancelRequest {
     /// The print file the user saw printing. The printer must still report it.
     pub expected_filename: String,
-    /// One id per user click, 1 to 64 visible ASCII characters. Resending it
-    /// for the same printer and file answers the first outcome and never
-    /// sends a second cancel.
+    /// One id per click, 1 to 64 visible ASCII characters; resending it answers
+    /// the first outcome.
     pub request_id: String,
 }
 
@@ -48,8 +51,7 @@ pub struct PrinterCancelRequest {
 pub enum PrinterCancelOutcome {
     /// The printer accepted the cancel.
     Cancelled,
-    /// The cancel may have reached the printer. It is never resent; check the
-    /// printer and reconcile.
+    /// The cancel may have reached the printer; it is never resent.
     Unknown,
 }
 
@@ -61,15 +63,13 @@ pub struct PrinterCancelReceipt {
     pub job_id: String,
     pub outcome: PrinterCancelOutcome,
     pub filename: String,
-    /// Seconds the printer reported printing, when it reported them. A
-    /// resent request answers null.
+    /// Seconds the printer reported printing; null on a resent request.
     #[cfg_attr(
         feature = "codegen",
         schemars(with = "pp_storage::build_graph::wire::RequiredNullable<u64>")
     )]
     pub printed_seconds: Option<u64>,
-    /// The Checkoff units still watching this print, unchanged by the cancel;
-    /// null when they could not be read.
+    /// The Checkoff units still watching this print; null when unread.
     #[cfg_attr(
         feature = "codegen",
         schemars(with = "pp_storage::build_graph::wire::RequiredNullable<Vec<CheckoffUnit>>")
@@ -118,14 +118,11 @@ pub enum HostCancel {
 
 pub type CancelAnswer = Pin<Box<dyn Future<Output = HostCancel> + Send>>;
 
-/// The printer side. `pp-core` implements it over the fleet settings and the
-/// gateway's Moonraker and PrusaLink drivers.
+/// The printer side; `pp-core` implements it over the gateway drivers.
 pub trait PrinterCancels: Send + Sync + 'static {
-    /// Whether `printer_id` can take a cancel at all. Reads settings only;
-    /// called on a blocking thread.
+    /// Whether `printer_id` can take a cancel; reads settings on a blocking thread.
     fn check(&self, printer_id: &str) -> Result<(), CancelRefusal>;
-    /// Sends the cancel at most once, only while the printer still prints
-    /// `expected_filename`.
+    /// Sends at most once, only while the printer prints `expected_filename`.
     fn cancel(&self, printer_id: String, expected_filename: String) -> CancelAnswer;
 }
 
@@ -161,48 +158,51 @@ pub fn printer_cancel_router(
 
 /// The status, code and detail a refusal answers; the detail is also the
 /// failed job's stored reason.
-fn problem(refusal: &CancelRefusal) -> (StatusCode, &'static str, String) {
-    const NOT_SENT: &str = "Nothing was sent.";
-    let conflict = StatusCode::CONFLICT;
+fn problem(refusal: &CancelRefusal) -> (u16, &'static str, String) {
+    let sent = |text: &str| format!("{text} Nothing was sent.");
     match refusal {
-        CancelRefusal::PrinterNotFound => (
-            StatusCode::NOT_FOUND,
-            "printer_not_found",
-            "Fleet printer not found".into(),
-        ),
+        CancelRefusal::PrinterNotFound => {
+            (404, "printer_not_found", "Fleet printer not found".into())
+        }
         CancelRefusal::NotLinked => (
-            conflict,
+            409,
             "printer_not_linked",
             "Printer is not linked to a host".into(),
         ),
-        CancelRefusal::Unsupported(detail) => (conflict, "cancel_unsupported", detail.clone()),
-        CancelRefusal::ChangedJob { actual } => (
-            conflict,
+        CancelRefusal::Unsupported(detail) => (409, "cancel_unsupported", detail.clone()),
+        CancelRefusal::ChangedJob {
+            actual: Some(actual),
+        } => (
+            409,
             "cancel_job_changed",
-            match actual {
-                Some(actual) => format!("The printer is now printing {actual}. {NOT_SENT}"),
-                None => format!("The printer reports no print file. {NOT_SENT}"),
-            },
+            sent(&format!("The printer is now printing {actual}.")),
+        ),
+        CancelRefusal::ChangedJob { actual: None } => (
+            409,
+            "cancel_job_changed",
+            sent("The printer reports no print file."),
         ),
         CancelRefusal::NotPrinting(state) => (
-            conflict,
+            409,
             "printer_not_printing",
-            format!("The printer is {state}, not printing. {NOT_SENT}"),
+            sent(&format!("The printer is {state}, not printing.")),
         ),
         CancelRefusal::Offline(_) => (
-            StatusCode::SERVICE_UNAVAILABLE,
+            503,
             "printer_offline",
-            format!("The printer could not be reached. {NOT_SENT}"),
+            sent("The printer could not be reached."),
         ),
-        CancelRefusal::Rejected(detail) => {
-            (StatusCode::BAD_GATEWAY, "cancel_rejected", detail.clone())
-        }
+        CancelRefusal::Rejected(detail) => (502, "cancel_rejected", detail.clone()),
     }
+}
+
+fn status(code: u16) -> StatusCode {
+    StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 fn refusal(refusal: &CancelRefusal) -> Response {
     let (status, code, detail) = problem(refusal);
-    coded(status, &detail, code)
+    coded(self::status(status), &detail, code)
 }
 
 fn text(value: &str, max: usize) -> Option<&str> {
@@ -217,6 +217,19 @@ async fn cancel(
     Path(printer_id): Path<String>,
     body: Result<Json<PrinterCancelRequest>, JsonRejection>,
 ) -> Response {
+    // Prove the credential before reading the body or the printer, so an
+    // unproven caller learns nothing about either.
+    let farm = app.farm.clone();
+    let proof = app
+        .gate
+        .read(presented.clone(), move |credential, cancelled, wait| {
+            farm.read(credential, cancelled, wait).map(drop)
+        });
+    match proof.await {
+        Some(Ok(())) => {}
+        Some(Err(error)) => return read_error(&error),
+        None => return internal(),
+    }
     let Ok(Json(body)) = body else {
         return failure(StatusCode::BAD_REQUEST, "Invalid cancel request");
     };
@@ -233,25 +246,12 @@ async fn cancel(
     if text(&printer_id, 128).is_none_or(|id| id != printer_id) {
         return refusal(&CancelRefusal::PrinterNotFound);
     }
-    let reader = presented.clone();
-    let started = {
-        let app = app.clone();
-        let (printer, expected) = (printer_id.clone(), expected.clone());
-        app.gate
-            .clone()
-            .blocking(move |cancelled, wait| {
-                start(
-                    &app,
-                    presented,
-                    &printer,
-                    &expected,
-                    &request_id,
-                    &cancelled,
-                    wait,
-                )
-            })
-            .await
-    };
+    let (reader, starter) = (presented.clone(), app.clone());
+    let click = [printer_id.clone(), expected.clone(), request_id];
+    let started = app
+        .gate
+        .blocking(move |cancelled, wait| start(&starter, presented, &click, &cancelled, wait))
+        .await;
     let claimed = match started {
         Ok(Ok(Started::Claimed(claimed))) => claimed,
         Ok(Ok(Started::Answered(response))) => return response,
@@ -271,9 +271,7 @@ enum Started {
 fn start(
     app: &App,
     presented: PresentedCredential,
-    printer_id: &str,
-    expected: &str,
-    request_id: &str,
+    [printer_id, expected, request_id]: &[String; 3],
     cancelled: &std::sync::atomic::AtomicBool,
     wait: Duration,
 ) -> anyhow::Result<Started> {
@@ -305,10 +303,11 @@ fn start(
     if job.state != PersistentState::Queued {
         return Ok(Started::Answered(replay(&job)));
     }
-    if let Some(claimed) = app.worker.claim_printer_cancel(&job.job_id)? {
-        return Ok(Started::Claimed(Box::new(claimed)));
-    }
-    // Another cancel for this printer holds it: close this one unsent.
+    let hold = match app.worker.claim_printer_cancel(&job.job_id)? {
+        Ok(claimed) => return Ok(Started::Claimed(Box::new(claimed))),
+        Err(hold) => hold,
+    };
+    // Close this one unsent; a retry is a new click.
     let closed = app.jobs.submit(
         credential(),
         UserOperation::Cancel {
@@ -319,11 +318,12 @@ fn start(
     )?;
     match closed.receive()? {
         Outcome::Job(job, _) if job.state == PersistentState::Cancelled => {
-            Ok(Started::Answered(coded(
-                StatusCode::CONFLICT,
-                UNKNOWN_DETAIL,
-                "cancel_outcome_unknown",
-            )))
+            let (status, detail, code) = match hold {
+                CancelHold::Unresolved => (409, UNKNOWN_DETAIL, "cancel_outcome_unknown"),
+                CancelHold::InFlight => (409, IN_FLIGHT, "cancel_in_progress"),
+                CancelHold::Busy => (503, BUSY, "cancel_busy"),
+            };
+            Ok(Started::Answered(coded(self::status(status), detail, code)))
         }
         Outcome::Job(job, _) => Ok(Started::Answered(replay(&job))),
         _ => Err(anyhow::anyhow!("Unexpected job outcome")),
@@ -383,10 +383,9 @@ async fn run(
     };
     let (worker, mut attempt) = (app.worker.clone(), lease.clone());
     let admitted = tokio::task::spawn_blocking(move || {
-        let admitted = match worker.authorize(&attempt) {
-            Ok(_) => worker.update(&mut attempt, WorkerOperation::BeginEffect(intent)),
-            Err(error) => Err(error),
-        };
+        let admitted = worker
+            .authorize(&attempt)
+            .and_then(|_| worker.update(&mut attempt, WorkerOperation::BeginEffect(intent)));
         if admitted.is_err() {
             let reason = NOT_ADMITTED.to_owned();
             let _ = worker.update(&mut attempt, WorkerOperation::FailWith(reason));
@@ -437,17 +436,12 @@ async fn run(
             filename,
             printed_seconds: seconds,
             detail,
-        } => {
-            let detail = format!(
-                "The cancel may have reached the printer and is never resent. Check the printer. ({detail})"
-            );
-            (
-                PrinterCancelOutcome::Unknown,
-                filename,
-                seconds,
-                Some(detail),
-            )
-        }
+        } => (
+            PrinterCancelOutcome::Unknown,
+            filename,
+            seconds,
+            Some(format!("{UNSENT_AGAIN} ({detail})")),
+        ),
     };
     let affected_units = units(&app, reader, &printer_id, &filename).await;
     ok_json(&PrinterCancelReceipt {

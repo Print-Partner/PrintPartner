@@ -510,12 +510,17 @@ POST   /integrations/:id/test
 GET    /integrations/:id/status
 POST   /printer-send-queue
 POST   /printer-send-queue/checkoff-preview
+POST   /api/v2/printer-send-queue/items/:id/move
+POST   /api/v2/printer-send-queue/move
+POST   /api/v2/printer-send-queue/items/:id/position
 PUT    /api/v2/printers/:id/loaded-filaments
 POST   /api/v2/printers/:id/cancel
 POST   /api/v2/printers/:id/cancel/reconcile
 ```
 
 `PUT /api/v2/printers/:id/loaded-filaments` (GRE-2226) replaces what each slot holds. The body is `{ "slots": [{ "slot", "filament_color_id"?, "label"?, "spool_id"? }] }`; unknown keys are refused. Slots left out become empty. Text is trimmed and blank text reads as unset. Storage checks the credential before it reads or writes, and a refused credential is 401 even when the body is malformed. It answers 200 `{ "printer_id", "loaded_filaments": [{ "slot", "filament_color_id", "label", "spool_id" }] }` with one row per slot, or 400 `invalid_printer` with `/slots` errors when a slot is outside 1 to the printer's `max_filament_slots`, a slot or spool is named twice, text is too long, or `spool_id` is not `spoolman:{integration}:spool:{id}`. An unknown printer is 404 `printer_not_found`. A refused body stores nothing. The write only records the slot; it contacts neither Spoolman nor the printer.
+
+The three queue move routes (GRE-1029) change where a queued sliced file waits and never send anything: Move (`moveQueuedSend`) puts one queued item on another printer with the same profile, Bulk move (`moveQueuedSends`) does that for up to 200 items and reports each one it skips, and Reorder (`reorderQueuedSend`) changes an item's place in its own printer's queue. Each takes the `version` from `GET /api/v2/printer-send-queue` as `expected_version` and answers the new one. See [Moving queued items](send-queue.md#moving-queued-items-gre-1029).
 
 The two cancel routes cancel the print a Moonraker or PrusaLink printer reports, once, and settle an unknown outcome. See [Printer cancel](printer-cancel.md).
 

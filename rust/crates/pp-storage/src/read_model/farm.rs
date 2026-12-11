@@ -428,6 +428,11 @@ impl QueuedSend {
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
 pub struct SendQueue {
     pub items: Vec<QueuedSend>,
+    /// The queue version Move and Reorder take as `expected_version`
+    /// (GRE-1029); 0 before the queue's first change. Always sent; the
+    /// schema marks it optional so clients' older queue fakes still parse.
+    #[cfg_attr(feature = "codegen", schemars(default))]
+    pub version: u64,
 }
 
 /// GRE-1002's printer vocabulary, as `/ws/printers` sends it. A printer no
@@ -520,6 +525,7 @@ pub struct Farm {
     library: Option<MatchLibrary>,
     /// Read only for the Schedule timeline.
     schedule: Option<schedule::ScheduleFacts>,
+    queue_version: u64,
 }
 
 /// An open unmatched print with its raw object names.
@@ -637,6 +643,7 @@ pub(crate) fn execute(connection: &mut Connection, command: Command) -> Result<F
     if command.match_library {
         farm.library = Some(MatchLibrary::read(&tx, &tenant, &farm)?);
     }
+    farm.queue_version = crate::send_queue::version(&tx, &tenant)?;
     farm.name_parts(&tx, &tenant)?;
     farm.add_recorded_facts(&tx, &tenant)?;
     if let Some((queue, links)) = raw {
@@ -878,6 +885,7 @@ impl Farm {
             queue: queue.iter().filter_map(queued_send).collect(),
             library: None,
             schedule: None,
+            queue_version: 0,
         }
     }
 
@@ -979,6 +987,7 @@ impl Farm {
     pub fn send_queue(&self) -> SendQueue {
         SendQueue {
             items: self.queue.clone(),
+            version: self.queue_version,
         }
     }
 

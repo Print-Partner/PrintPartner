@@ -63,6 +63,47 @@ const COLUMNS: &str = "id,filename,artifact_path,printer_id,profile_id,match,wai
 /// Upload-only preference for newly added items and confirmed dispatches.
 pub const UPLOAD_ONLY_KEY: &str = "printer.upload_only";
 
+/// The tenant's queue version (GRE-1029): a whole number every change to
+/// its queue items raises by at least one, so a stale view can be refused.
+pub const VERSION_KEY: &str = "printer.queue_version";
+
+/// The largest version JSON clients read exactly (2^53 - 1).
+pub const MAX_VERSION: u64 = 9_007_199_254_740_991;
+
+/// The tenant's queue version; 0 before its first change.
+pub(crate) fn version(connection: &Connection, tenant: &str) -> Result<u64> {
+    let stored: Option<String> = connection
+        .query_row(
+            "SELECT value FROM app_settings WHERE tenant_id=?1 AND key=?2",
+            params![tenant, VERSION_KEY],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let version = stored
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(0);
+    anyhow::ensure!(version <= MAX_VERSION, "Stored queue version is too large");
+    Ok(version)
+}
+
+/// Raises the tenant's queue version by one and answers it.
+pub(crate) fn bump(connection: &Connection, tenant: &str) -> Result<u64> {
+    let next = version(connection, tenant)? + 1;
+    anyhow::ensure!(next <= MAX_VERSION, "The queue version reached its limit");
+    let values = params![tenant, VERSION_KEY, next.to_string()];
+    if connection.execute(
+        "UPDATE app_settings SET value=?3 WHERE tenant_id=?1 AND key=?2",
+        values,
+    )? == 0
+    {
+        connection.execute(
+            "INSERT INTO app_settings(tenant_id,key,value) VALUES(?1,?2,?3)",
+            values,
+        )?;
+    }
+    Ok(next)
+}
+
 pub(crate) fn upload_only(connection: &Connection, tenant: &str) -> Result<bool> {
     match crate::snapshot(connection, tenant, UPLOAD_ONLY_KEY)? {
         crate::SettingSnapshot::Missing => Ok(false),
@@ -168,16 +209,20 @@ pub(crate) fn mark_outcomes(
 /// Replace each table item's `checkoff_units` with the remapped units Accept
 /// computed from [`rows`]. Only for a tenant without the legacy setting.
 pub(crate) fn write_units(tx: &Transaction<'_>, tenant: &str, items: &[Value]) -> Result<()> {
+    let mut changed = 0;
     for item in items {
         let units = item
             .get("checkoff_units")
             .filter(|units| !units.is_null())
             .map(serde_json::to_string)
             .transpose()?;
-        tx.execute(
+        changed += tx.execute(
             "UPDATE printer_send_queue SET checkoff_units=?1 WHERE tenant_id=?2 AND id=?3",
             params![units, tenant, item["id"].as_str()],
         )?;
+    }
+    if changed > 0 {
+        bump(tx, tenant)?;
     }
     Ok(())
 }
@@ -196,7 +241,12 @@ pub(crate) fn recover(connection: &mut Connection) -> Result<()> {
         // the setting: dropping the savepoint rolls back that tenant alone.
         let savepoint = tx.savepoint()?;
         match adopt(&savepoint, &tenant, &now) {
-            Ok(()) => savepoint.commit()?,
+            Ok(inserted) => {
+                if inserted {
+                    bump(&savepoint, &tenant)?;
+                }
+                savepoint.commit()?
+            }
             Err(error) if refused(&error) => drop(savepoint),
             Err(error) => return Err(error),
         }
@@ -206,6 +256,13 @@ pub(crate) fn recover(connection: &mut Connection) -> Result<()> {
         .prepare("SELECT tenant_id,upload_job_id FROM printer_send_queue WHERE state='sending' AND upload_job_id IS NOT NULL")?
         .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let interrupted = tx
+        .prepare("SELECT DISTINCT tenant_id FROM printer_send_queue WHERE state='sending'")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for tenant in &interrupted {
+        bump(&tx, tenant)?;
+    }
     tx.execute(
         "UPDATE printer_send_queue SET state='error',error=?1,updated_at=?2 WHERE state='sending'",
         params![INTERRUPTED_ERROR, now],
@@ -263,6 +320,7 @@ pub(crate) fn settle(tx: &Connection, job: &crate::jobs::JobRecord) -> Result<()
     )?;
     if changed > 0 {
         trim(tx, &job.tenant)?;
+        bump(tx, &job.tenant)?;
     }
     Ok(())
 }
@@ -303,11 +361,13 @@ pub(crate) fn owns(tx: &Connection, job: &crate::jobs::JobRecord) -> Result<bool
 /// lease that expired while the process kept running keeps the
 /// unknown-outcome text [`settle`] gave it.
 pub(crate) fn interrupted(tx: &Connection, job: &crate::jobs::JobRecord) -> Result<()> {
-    if job.state == crate::jobs::PersistentState::ReconciliationRequired {
-        tx.execute(
+    if job.state == crate::jobs::PersistentState::ReconciliationRequired
+        && tx.execute(
             "UPDATE printer_send_queue SET error=?1 WHERE tenant_id=?2 AND upload_job_id=?3 AND state='error'",
             params![INTERRUPTED_ERROR, job.tenant, job.job_id],
-        )?;
+        )? > 0
+    {
+        bump(tx, &job.tenant)?;
     }
     Ok(())
 }
@@ -362,7 +422,8 @@ fn legacy(connection: &Connection, tenant: &str) -> Result<bool> {
         .is_some())
 }
 
-fn adopt(tx: &Connection, tenant: &str, now: &str) -> Result<()> {
+/// Answers whether it inserted any row.
+fn adopt(tx: &Connection, tenant: &str, now: &str) -> Result<bool> {
     let raw: Option<String> = tx.query_row(
         "SELECT value FROM app_settings WHERE tenant_id=?1 AND key=?2",
         params![tenant, LEGACY_KEY],
@@ -374,10 +435,10 @@ fn adopt(tx: &Connection, tenant: &str, now: &str) -> Result<()> {
         |row| row.get(0),
     )?;
     let Some(items) = raw.as_deref().and_then(|raw| clean(raw, now)) else {
-        return Ok(());
+        return Ok(false);
     };
     if occupied {
-        return Ok(());
+        return Ok(false);
     }
     for (position, item) in items.iter().enumerate() {
         // Node's restart reconciliation, applied as the item moves, so two
@@ -420,7 +481,7 @@ fn adopt(tx: &Connection, tenant: &str, now: &str) -> Result<()> {
         "DELETE FROM app_settings WHERE tenant_id=?1 AND key=?2",
         params![tenant, LEGACY_KEY],
     )?;
-    Ok(())
+    Ok(!items.is_empty())
 }
 
 struct Item {

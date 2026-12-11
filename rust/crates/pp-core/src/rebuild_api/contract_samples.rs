@@ -87,6 +87,15 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
         "importPathHints",
         || json!({"document": "version: 1\nrules: []\n", "format": "yaml"}),
     ),
+    // No such printer or item, or a stale version: refused, and nothing moves.
+    (
+        "moveQueuedSend",
+        || json!({"target_printer_id": "client-contract", "expected_version": 0}),
+    ),
+    (
+        "moveQueuedSends",
+        || json!({"item_ids": ["client-contract"], "target_printer_id": "client-contract", "expected_version": 0}),
+    ),
     // An unsupported kind opens no outbound connection.
     (
         "probePrinter",
@@ -133,6 +142,11 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
         || json!({"email": "second@example.com", "password": "password-1234"}),
     ),
     ("renameBuild", || json!({"name": "Client contract rename"})),
+    // No such item, or a stale version: refused, and nothing moves.
+    (
+        "reorderQueuedSend",
+        || json!({"to_top": true, "expected_version": 0}),
+    ),
     (
         "replaceKitCatalog",
         || json!({"catalog": {"version": 1, "bases": {}, "addon_categories": {}, "stack_presets": {}}}),

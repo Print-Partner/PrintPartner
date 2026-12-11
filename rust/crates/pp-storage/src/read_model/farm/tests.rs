@@ -243,7 +243,8 @@ fn farm_lists_skip_unusable_rows_and_hide_paths() {
         json!({"items": [{"id": "q1", "filename": "a.gcode", "printer_id": "p-moon",
             "profile_id": 7, "state": "sending", "start": true, "wait_for_idle": true,
             "unit_count": 1, "created_at": "2026-11-05T01:00:00.000Z", "updated_at": null,
-            "error": "Upload failed", "upload_job_id": "job-1", "outcome_unknown": true}]})
+            "error": "Upload failed", "upload_job_id": "job-1", "outcome_unknown": true}],
+            "version": 0})
     );
     let many: Vec<_> = (0..300)
         .map(|i| {

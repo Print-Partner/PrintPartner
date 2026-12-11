@@ -937,6 +937,7 @@ fn ticket_t_26_dispatch_accepts_object_names_node_bounds_in_utf16_units() {
     );
 }
 
+mod moves;
 mod upload_only;
 
 /// Add with `link_checkoff` for `gcode` against Build 7's `parts`, then

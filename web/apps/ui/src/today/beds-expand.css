@@ -86,14 +86,10 @@
   font-variant-numeric: var(--font-numeric);
 }
 
+/* Size, border and forced colors come from .pp-filament-swatch in theme.css. */
 .pp-plate-swatch {
-  display: inline-block;
-  width: var(--filament-swatch-size);
-  height: var(--filament-swatch-size);
   margin-right: 6px;
   vertical-align: text-bottom;
-  border: var(--filament-swatch-border-width) solid var(--filament-swatch-border);
-  border-radius: var(--filament-swatch-radius);
 }
 
 .pp-plate-file {

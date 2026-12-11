@@ -546,6 +546,8 @@ function RankedTasks({
  * Tonight's printers by severity. Hidden while the Farm module is off and when the farm has
  * no printers, so a fresh install shows only its setup prompt.
  */
+const CANCELABLE = new Set<TonightItem["severity"]>(["printing", "spool_light", "paused"]);
+
 function Tonight({
   printers,
   results,
@@ -559,10 +561,11 @@ function Tonight({
   const items = useMemo(() => tonightItems(list ?? [], results), [list, results]);
   if (list?.length === 0) return null;
   const byId = new Map((list ?? []).map((p) => [p.id, p]));
-  // Cancel print on a running or paused printer; the trigger says why when it cannot.
+  // Cancel print on a running printer (spool too light is one) or a paused one; the trigger
+  // says why when it cannot.
   const controls = (item: TonightItem) => {
     const p = byId.get(item.id);
-    if (!p || (item.severity !== "printing" && item.severity !== "paused")) return null;
+    if (!p || !CANCELABLE.has(item.severity)) return null;
     return (
       <CancelPrintButton
         target={{

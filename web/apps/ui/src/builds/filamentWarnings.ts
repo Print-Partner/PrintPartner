@@ -1,11 +1,11 @@
-import type { FarmPrinterList, FilamentShortfalls } from "@print-partner/rust-client";
+import type { FilamentShortfalls } from "@print-partner/rust-client";
+import { filled, loadedSlotFor, type LoadedSlot } from "../core/filament";
 
 /**
  * Filament warnings for a plate or Build (GRE-2213). Pure: it reads what the core reports and
  * never fills a gap with a number. A side the core does not report comes back as `unknown`.
  */
 
-type LoadedFilament = FarmPrinterList["printers"][number]["loaded_filaments"][number];
 type FilamentNeed = Extract<FilamentShortfalls, { kind: "ready" }>["filaments"][number];
 
 /** What a plate or Build needs on one filament. */
@@ -18,20 +18,6 @@ export interface RequiredFilament {
   color: string | null;
   /** Grams still needed when a print recorded them; null when not recorded. */
   gramsNeeded: number | null;
-}
-
-/** One loaded slot on the target printer. */
-export interface LoadedSlot {
-  slot: number;
-  /** Null when the printer reports the slot without a filament. */
-  filamentId: string | null;
-  label: string;
-  material: string | null;
-  color: string | null;
-  /** The loaded spool's name, such as `S-11`, when the core reports it. */
-  spoolName: string | null;
-  /** The loaded spool's remaining grams, when the core reports them. */
-  remainingGrams: number | null;
 }
 
 /** What Spoolman says about stock of the required filament. */
@@ -71,17 +57,6 @@ export interface FilamentCheck {
   stockActions: boolean;
 }
 
-/** A slot as the core reports it; each fact the core omits stays null, never guessed. */
-export const slotFromCore = (loaded: LoadedFilament): LoadedSlot => ({
-  slot: loaded.slot,
-  filamentId: loaded.filament_color_id,
-  label: loaded.label,
-  material: loaded.material ?? null,
-  color: loaded.color_hex ?? null,
-  spoolName: loaded.spool_name ?? null,
-  remainingGrams: loaded.remaining_grams ?? null,
-});
-
 const spoolName = (slot: LoadedSlot) => slot.spoolName ?? `Slot ${slot.slot}`;
 
 /** Materials and hex colors compare without case: `PLA` is `pla`, `#1A1A1A` is `#1a1a1a`. */
@@ -114,7 +89,7 @@ function loadedWarnings(
     return { match: null, warnings: [{ kind: "loaded_unknown", reason: "no_printer" }] };
   if (loaded.length === 0)
     return { match: null, warnings: [{ kind: "loaded_unknown", reason: "no_slots" }] };
-  const match = loaded.find((s) => s.filamentId === required.filamentId) ?? null;
+  const match = loadedSlotFor(loaded, required.filamentId);
   if (match) return { match, warnings: [] };
   // A slot the printer reports without a filament could hold the right one.
   if (loaded.some((s) => s.filamentId === null)) {
@@ -249,7 +224,7 @@ export const requiredFromNeed = (
 ): RequiredFilament => ({
   filamentId: need.filament_color_id,
   label: need.label,
-  material: need.material ?? null,
-  color: need.color_hex ?? null,
+  material: filled(need.material),
+  color: filled(need.color_hex),
   gramsNeeded,
 });

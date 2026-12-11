@@ -7,14 +7,8 @@ import { readCore } from "../core/rust";
 import { useConnection } from "../frame/connection";
 import { LoadedAt, ModuleOff, MutationButton } from "../screen/ScreenTemplate";
 import { DeductionFact, DeductionNotices, newestOnSpools } from "./FilamentDeductions";
-import {
-  checkFilament,
-  requiredFromNeed,
-  slotFromCore,
-  stockFromNeed,
-  warningText,
-  type LoadedSlot,
-} from "./filamentWarnings";
+import { slotFromCore, type LoadedSlot } from "../core/filament";
+import { checkFilament, requiredFromNeed, stockFromNeed, warningText } from "./filamentWarnings";
 import { sendPrintersQuery, type SendPrinter } from "./sends";
 import "./job-parts.css";
 

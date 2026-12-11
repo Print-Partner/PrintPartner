@@ -379,10 +379,58 @@ describe("Tonight spool too light (BE-2 reads)", () => {
     const list = await tonightList();
     const swap = await within(list).findByRole("link", { name: "Swap spool Annex" });
     expect(swap.getAttribute("href")).toBe("/farm");
+    const row = swap.closest("li")!;
+    expect(within(row).getByRole("button", { name: "Cancel print on Annex" })).toBeTruthy();
     fireEvent.click(within(list).getByRole("button", { name: "Why Annex is spool too light" }));
     await screen.findByRole("list", { name: "Ranked tasks" });
     const audit = await wcag(container);
     expect(audit.violations).toEqual([]);
+  });
+});
+
+describe("Tonight current print (review round 1)", () => {
+  it("never borrows another watching result when the printer's result_id is not in the read", () => {
+    const { printers, results } = LIGHT(5);
+    const stale = [{ ...results[0]!, id: "older-link" }];
+    expect(tonightItems(printers, stale)[0]!.severity).toBe("printing");
+  });
+
+  it("never matches an older watching link to a print the printer names without a result", () => {
+    const { printers, results } = LIGHT(5, {
+      result_id: undefined,
+      active_filename: "external.gcode",
+    });
+    const [item] = tonightItems(printers, results);
+    expect(item!.severity).toBe("printing");
+    expect(item!.why).toBe("The printer reports external.gcode running at 50%.");
+  });
+
+  it("uses the newest watching result when the printer names neither a result nor a file", () => {
+    const { printers, results } = LIGHT(5, { result_id: undefined, active_filename: "  " });
+    expect(tonightItems(printers, results)[0]!.severity).toBe("spool_light");
+  });
+
+  it("judges a light spool by the fullest slot holding the same filament", () => {
+    const { printers, results } = LIGHT(5);
+    const slot = printers[0]!.loaded_filaments[0]!;
+    const withSibling = (sibling: Partial<typeof slot>) => [
+      { ...printers[0]!, loaded_filaments: [slot, { ...slot, slot: 3, ...sibling }] },
+    ];
+    expect(tonightItems(withSibling({ remaining_grams: 500 }), results)[0]!.severity).toBe(
+      "printing",
+    );
+    expect(tonightItems(withSibling({ remaining_grams: undefined }), results)[0]!.severity).toBe(
+      "printing",
+    );
+    expect(tonightItems(withSibling({ remaining_grams: 10 }), results)[0]!.why).toMatch(
+      /^S-11 has 10 g left/,
+    );
+  });
+
+  it("names the slot when the core sends a blank spool name", () => {
+    const { printers, results } = LIGHT(5);
+    printers[0]!.loaded_filaments[0]!.spool_name = "  ";
+    expect(tonightItems(printers, results)[0]!.why).toMatch(/^Slot 2 has 5 g left/);
   });
 });
 

@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useRef, type KeyboardEvent } from "react";
 import { Link } from "react-router";
+import { filled } from "../core/filament";
 import { buildsQuery } from "../core/builds";
 import { listWords, partName, plural, type Bed } from "./beds";
 import "./beds-expand.css";
@@ -46,9 +47,9 @@ const plateSummary = (bed: Bed, ordinal: number) => [
 
 /** The units' shared filament: its catalog label, material and color, as far as recorded. */
 function filamentText(result: Bed["result"]): string {
-  const facts = [result.filament_label?.trim(), result.material, result.color_hex].filter(
-    (f): f is string => Boolean(f),
-  );
+  const facts = [result.filament_label, result.material, result.color_hex]
+    .map(filled)
+    .filter((f) => f !== null);
   return facts.length > 0 ? facts.join(" · ") : NOT_RECORDED;
 }
 
@@ -98,6 +99,7 @@ export function BedPlateDetail({
   };
 
   const parts = new Set(bed.result.units.map((u) => u.part_id)).size;
+  const swatch = filled(bed.result.color_hex);
   const buildCell = build ? (
     <Link to={`/builds/${build.id}`} className="pp-link">
       {build.name}
@@ -150,11 +152,11 @@ export function BedPlateDetail({
           <div>
             <dt>Filament</dt>
             <dd>
-              {bed.result.color_hex && (
+              {swatch && (
                 <span
-                  className="pp-plate-swatch"
+                  className="pp-filament-swatch pp-plate-swatch"
                   aria-hidden="true"
-                  style={{ background: bed.result.color_hex }}
+                  style={{ background: swatch }}
                 />
               )}
               {filamentText(bed.result)}

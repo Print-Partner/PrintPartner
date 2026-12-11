@@ -214,6 +214,19 @@ describe("Beds plates expand in place", () => {
     expect(fact("Started")?.textContent).toBe(NOT_RECORDED);
   });
 
+  it("treats blank filament facts as not recorded, with no swatch or stray separator", () => {
+    renderBeds([result("r1", "p1", { filament_label: " ", material: "PLA ", color_hex: "  " })]);
+    const fact = openFacts();
+    expect(fact("Filament")?.textContent).toBe("PLA");
+    expect(fact("Filament")?.querySelector(".pp-plate-swatch")).toBeNull();
+  });
+
+  it("draws the swatch with the shared filament swatch class", () => {
+    renderBeds([result("r1", "p1", { color_hex: "#1a1a1a" })]);
+    const swatch = openFacts()("Filament")?.querySelector("span");
+    expect(swatch?.className).toBe("pp-filament-swatch pp-plate-swatch");
+  });
+
   it("shows grams without a basis when the core sends no basis", () => {
     renderBeds([result("r1", "p1", { grams: 7, material: "PETG" })]);
     const fact = openFacts();

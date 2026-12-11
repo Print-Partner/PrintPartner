@@ -5,12 +5,12 @@ import { checkoffQuery } from "../core/checkoff";
 import { CancelPrintButton, useCancelPrint, type CancelTarget } from "../status/CancelPrintDialog";
 import { MutationButton } from "../screen/ScreenTemplate";
 import { filamentShortfallsQuery } from "./FilamentSection";
+import { filled, slotFromCore } from "../core/filament";
 import {
   checkFilament,
   gramsOf,
   requiredFromNeed,
   runOutText,
-  slotFromCore,
   stockFromNeed,
   warningText,
   type FilamentCheck,
@@ -71,12 +71,13 @@ function plateGrams(need: Need, parts: PlatePart[]): number | null {
  * are the plate's, so they beat an estimate from the Build's remaining grams.
  */
 function requiredFromJob(job: Job): RequiredFilament | null {
-  if (!job.filament_color_id) return null;
+  const filamentId = filled(job.filament_color_id);
+  if (!filamentId) return null;
   return {
-    filamentId: job.filament_color_id,
-    label: job.filament_label ?? "",
-    material: job.material ?? null,
-    color: job.color_hex ?? null,
+    filamentId,
+    label: filled(job.filament_label) ?? "",
+    material: filled(job.material),
+    color: filled(job.color_hex),
     gramsNeeded: job.grams ?? null,
   };
 }
@@ -97,7 +98,11 @@ function checksFor(
     return [
       checkFilament(own, loaded, {
         kind: "unknown",
-        reason: ready ? "Spoolman has no row for this filament" : "Spoolman stock is not read yet",
+        reason: ready
+          ? "Spoolman has no row for this filament"
+          : shortfalls?.kind === "no_accepted_plan"
+            ? "The Build has no accepted Plan, so its stock is not read"
+            : "Spoolman stock is not read yet",
       }),
     ];
   }
@@ -121,9 +126,9 @@ function checksFor(
 
 /** The plate's filament as its result records it: label, material and color, or Unknown. */
 function filamentOf(job: Job): string {
-  const facts = [job.filament_label?.trim(), job.material, job.color_hex].filter((f): f is string =>
-    Boolean(f),
-  );
+  const facts = [job.filament_label, job.material, job.color_hex]
+    .map(filled)
+    .filter((f) => f !== null);
   return facts.length > 0 ? facts.join(" · ") : "Unknown";
 }
 

@@ -10,13 +10,12 @@ import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { routes } from "../routes";
+import { slotFromCore, type LoadedSlot } from "../core/filament";
 import {
   checkFilament,
   requiredFromNeed,
   runOutText,
-  slotFromCore,
   warningText,
-  type LoadedSlot,
   type RequiredFilament,
 } from "./filamentWarnings";
 import { printer, READY, type Printer } from "./sendQueueFake.test-utils";
@@ -476,6 +475,54 @@ describe("BE-2 enriched reads in filament warnings", () => {
   });
 });
 
+describe("Filament facts from review round 1", () => {
+  const core1 = (extra: Partial<Parameters<typeof slotFromCore>[0]>) =>
+    slotFromCore({ slot: 0, filament_color_id: FILAMENT_ID, label: LABEL, ...extra });
+
+  it("maps blank or whitespace material, color and spool name to null", () => {
+    expect(core1({ material: " ", color_hex: "", spool_name: "\t" })).toMatchObject({
+      material: null,
+      color: null,
+      spoolName: null,
+    });
+    expect(core1({ material: " PLA ", spool_name: " S-11 " })).toMatchObject({
+      material: "PLA",
+      spoolName: "S-11",
+    });
+    expect(requiredFromNeed(need({ material: "  ", color_hex: " " }))).toMatchObject({
+      material: null,
+      color: null,
+    });
+  });
+
+  it("never calls a wrong material from a blank one", () => {
+    const required = requiredFromNeed(need({ material: "PLA" }));
+    const other = slotFromCore({ slot: 0, filament_color_id: "x", label: "X", material: " " });
+    expect(checkFilament(required, [other], STOCK).warnings[0]).toMatchObject({
+      differs: "filament",
+    });
+  });
+
+  it("judges a duplicate filament by its fullest slot, and stays Unknown beside an unweighed one", () => {
+    const required = requiredFromNeed(need());
+    const light = core1({ spool_name: "S-1", remaining_grams: 10 });
+    const full = core1({ slot: 1, spool_name: "S-2", remaining_grams: 300 });
+    const unweighed = core1({ slot: 2, spool_name: "S-3" });
+    const both = checkFilament(required, [light, full], STOCK);
+    expect(runOutText(both.runOut)).toBe("S-2 has enough");
+    expect(both.warnings).toEqual([]);
+    const unknown = checkFilament(required, [light, unweighed], STOCK);
+    expect(runOutText(unknown.runOut)).toBe("Unknown");
+    expect(unknown.warnings.map((w) => w.kind)).not.toContain("spool_light");
+    const lightest = checkFilament(
+      required,
+      [light, core1({ slot: 1, remaining_grams: 20 })],
+      STOCK,
+    );
+    expect(runOutText(lightest.runOut)).toBe("Slot 1 runs out at 47%");
+  });
+});
+
 describe("BE-2 enriched reads on Job & Parts", () => {
   const RUNNING = job("running-plate", [[11, "bracket.stl"]], {
     grams: 30,
@@ -558,6 +605,23 @@ describe("BE-2 enriched reads on Job & Parts", () => {
     const plate = await card("Printing plate: running-plate.gcode");
     await waitFor(() => expect(factIn(plate)("Loaded spool run-out")).toBe("S-11 has enough"));
     expect(plate.textContent).toContain("Stock: Unknown. Spoolman has no row for this filament.");
+  });
+
+  it("says the Build has no accepted Plan when checking the plate's own filament", async () => {
+    renderProduction(
+      core({
+        jobs: [RUNNING],
+        printers: loadedWith({ spool_name: "S-11", remaining_grams: 300 }),
+        shortfalls: { kind: "no_accepted_plan", profile_id: 2 },
+      }),
+    );
+    const plate = await card("Printing plate: running-plate.gcode");
+    await waitFor(() =>
+      expect(plate.textContent).toContain(
+        "Stock: Unknown. The Build has no accepted Plan, so its stock is not read.",
+      ),
+    );
+    expect(plate.textContent).not.toContain("not read yet");
   });
 
   it("has no axe violations with the enriched facts shown", async () => {

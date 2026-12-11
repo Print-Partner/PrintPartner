@@ -1,4 +1,5 @@
 import type { CheckoffResultList, FarmPrinterList } from "@print-partner/rust-client";
+import { filled, loadedSlotFor, slotFromCore } from "../core/filament";
 
 type CheckoffResult = CheckoffResultList["results"][number];
 type FarmPrinter = FarmPrinterList["printers"][number];
@@ -74,14 +75,21 @@ function latest(
 const checkoffOf = (r: CheckoffResult | undefined) =>
   r ? `/builds/${r.profile_id}/checkoff` : "/farm";
 
-/** The `state` result the printer names as its current print, else its newest one. */
-const current = (
+/**
+ * The `state` result for the printer's current print. When the printer names one, only that
+ * one, even if this results read does not have it yet. A watching printer running a file it
+ * names without a result runs a print Print Partner did not send: no result is its print.
+ * Otherwise its newest `state` result.
+ */
+function current(
   results: readonly CheckoffResult[],
   p: FarmPrinter,
   state: CheckoffResult["state"],
-) =>
-  results.find((r) => p.result_id != null && r.id === p.result_id && r.state === state) ??
-  latest(results, p.id, state);
+): CheckoffResult | undefined {
+  if (p.result_id != null) return results.find((r) => r.id === p.result_id && r.state === state);
+  if (state === "watching" && filled(p.active_filename)) return undefined;
+  return latest(results, p.id, state);
+}
 
 /** "1 h 5 min", "12 min" or "under a minute". */
 function durationText(seconds: number): string {
@@ -97,9 +105,8 @@ function durationText(seconds: number): string {
  * start, elapsed and remaining time. Each part is left out when the core omits it.
  */
 function runningFacts(p: FarmPrinter, verb: "running" | "paused"): string {
-  const file = p.active_filename
-    ? `${p.active_filename} ${verb}`
-    : `${verb === "paused" ? "its" : "a"} print ${verb}`;
+  const active = filled(p.active_filename);
+  const file = active ? `${active} ${verb}` : `${verb === "paused" ? "its" : "a"} print ${verb}`;
   const progress = p.progress_percent == null ? "" : ` at ${p.progress_percent}%`;
   const times = [
     p.started_at ? `started ${p.started_at}` : null,
@@ -122,17 +129,16 @@ interface LightSpool {
  * grams still to print scale with the reported progress; with no progress, the whole print.
  */
 function lightSpool(p: FarmPrinter, r: CheckoffResult | undefined): LightSpool | null {
-  if (!r || r.grams == null || !r.filament_color_id) return null;
-  const slot = p.loaded_filaments.find(
-    (s) => s.filament_color_id === r.filament_color_id && s.remaining_grams != null,
-  );
-  if (!slot || slot.remaining_grams == null) return null;
+  const filamentId = filled(r?.filament_color_id);
+  if (!r || r.grams == null || !filamentId) return null;
+  const slot = loadedSlotFor(p.loaded_filaments.map(slotFromCore), filamentId);
+  if (!slot || slot.remainingGrams === null) return null;
   const left = p.progress_percent == null ? 100 : 100 - p.progress_percent;
   const needed = Math.ceil((r.grams * left) / 100);
-  if (slot.remaining_grams >= needed) return null;
+  if (slot.remainingGrams >= needed) return null;
   return {
-    spool: slot.spool_name ?? `Slot ${slot.slot}`,
-    remaining: slot.remaining_grams,
+    spool: slot.spoolName ?? `Slot ${slot.slot}`,
+    remaining: slot.remainingGrams,
     needed,
     filename: r.filename,
   };

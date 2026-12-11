@@ -54,6 +54,13 @@ class GateTests(unittest.TestCase):
                      "scripts/linear/pr_status_sync.py", "scripts/workaround-baseline.json"):
             self.assertEqual(self.run_gate(pages(path), 1)[0], gate.OWNER, path)
 
+    def test_block_message_names_codeowners_and_owner_class_paths(self):
+        owners = Path(self.tmp.name) / "CODEOWNERS"
+        owners.write_text("/docs/owned/ @poitee\n", encoding="utf-8")
+        code, reason = self.run_gate(pages("docs/owned/a.md", "Dockerfile.rust"), 2, codeowners_path=owners)
+        self.assertEqual(code, gate.OWNER)
+        self.assertIn("Dockerfile.rust, docs/owned/a.md", reason)
+
     def test_rename_out_of_an_owner_path_refuses(self):
         code, _ = self.run_gate(pages("notes/agent-guard.py", renamed_from="scripts/agent-guard.py"), 1)
         self.assertEqual(code, gate.OWNER)
@@ -101,6 +108,9 @@ class CodeownersPatternTests(unittest.TestCase):
             ("/scripts/linear/", "scripts/linear", False),
             ("/Dockerfile.rust", "Dockerfile.rust", True),
             ("/Dockerfile.rust", "Dockerfile.rust.bak", False),
+            ("/Dockerfile.rust", "sub/Dockerfile.rust", False),
+            ("/scripts/", "scripts/x.py", True),
+            ("/scripts/", "web/scripts/x.js", False),
             ("/rust/scripts/check-*", "rust/scripts/check-x.py", True),
             ("/rust/scripts/check-*", "rust/scripts/sub/check-x.py", False),
             ("/rust/crates/**/snapshots/", "rust/crates/pp-api/tests/snapshots/a.snap", True),

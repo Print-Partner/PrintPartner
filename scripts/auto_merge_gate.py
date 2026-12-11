@@ -35,7 +35,12 @@ def codeowners_patterns(text):
     at any depth. A trailing slash matches the directory's contents; otherwise the pattern matches
     the path itself or anything under it."""
     regexes = []
-    for entry in mc.codeowners_entries(text):
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        # The raw entry: merge_class.codeowners_entries strips the leading slash that anchors it.
+        entry = line.split()[0]
         anchored = entry.startswith("/") or "/" in entry.rstrip("/")
         pattern = entry.strip("/")
         if not pattern:
@@ -78,7 +83,7 @@ def decide(paths, classes, owners):
     owned = sorted({p for p in paths if any(rx.match(p) for rx in owners)})
     merge_class = mc.classify(paths, classes)
     if merge_class == "owner" or owned:
-        named = owned or sorted({p for p in paths if mc.path_class(p, classes) == "owner"})
+        named = sorted(set(owned) | {p for p in paths if mc.path_class(p, classes) == "owner"})
         shown = ", ".join(named[:10]) + (f" and {len(named) - 10} more" if len(named) > 10 else "")
         return OWNER, (f"owner review required: merge class {merge_class},"
                        f" {len(owned)} CODEOWNERS path(s); {shown}")

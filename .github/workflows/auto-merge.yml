@@ -4,8 +4,10 @@ name: Auto-merge
 # required checks and resolved review threads. See docs/development/ci-controls.md.
 
 on:
-  # The only checkout is the base commit's gate files; the PR's own code never runs here.
-  # Forks get no secrets. synchronize only re-checks the gate: it can disable, never enable.
+  # pull_request, not pull_request_target: fork PRs get no secrets. GitHub loads this workflow file
+  # from the PR ref, so an edit to it is guarded by CODEOWNERS and the main ruleset, not by this job.
+  # The gate script, merge classes and CODEOWNERS come from the base commit; no PR code runs here.
+  # synchronize only re-checks the gate: it can disable, never enable.
   pull_request:
     types: [opened, reopened, ready_for_review, converted_to_draft, synchronize]
 
@@ -25,7 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Base commit, not the PR head: a PR cannot change the rules that judge it.
+      # Base commit, not the PR head: a PR cannot change the gate script, merge classes or
+      # CODEOWNERS that judge it. This workflow file itself still comes from the PR ref (see on:).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
@@ -68,7 +71,9 @@ jobs:
           fi
           echo "::notice title=Auto-merge not enabled::$reason"
           printf '### Auto-merge not enabled\n\n%s\n\nChad merges this PR.\n' "$reason" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$(gh pr view "$PR_NUMBER" --json autoMergeRequest --jq '.autoMergeRequest != null')" = true ]; then
+          # A plain assignment, so a failed read fails the job under bash -e instead of passing.
+          auto_on=$(gh pr view "$PR_NUMBER" --json autoMergeRequest --jq '.autoMergeRequest != null')
+          if [ "$auto_on" = true ]; then
             gh pr merge "$PR_NUMBER" --disable-auto
             echo "Disabled auto-merge that was already on."
           fi

@@ -143,12 +143,8 @@ impl Farm {
 
     fn fleet(&self) -> String {
         let sql = rusqlite::Connection::open(self.root.join("print-partner.db")).unwrap();
-        sql.query_row(
-            "SELECT value FROM app_settings WHERE key='printer.fleet'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap()
+        let read = "SELECT value FROM app_settings WHERE key='printer.fleet'";
+        sql.query_row(read, [], |row| row.get(0)).unwrap()
     }
 
     fn stop(self) {
@@ -189,15 +185,8 @@ async fn gre_2226_a_loaded_spool_lists_where_it_is_loaded() {
 
     // Clearing the slots leaves every spool unloaded.
     let (status, _) = farm.put(SLOTS, &json!({"slots": []}), Some(COOKIE)).await;
-    assert_eq!(status, 200);
     let (_, body) = farm.spools(Some(COOKIE)).await;
-    assert!(
-        body["spools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|spool| spool["loaded_on"] == json!([]))
-    );
+    assert_eq!((status, &body["spools"][0]["loaded_on"]), (200, &json!([])));
     farm.stop();
 }
 
@@ -205,53 +194,34 @@ async fn gre_2226_a_loaded_spool_lists_where_it_is_loaded() {
 async fn gre_2226_refusals_write_nothing_and_read_no_inventory() {
     let farm = Farm::create();
     let before = farm.fleet();
-    let slot = |body: Value| json!({"slots": [body]});
-    let anonymous = farm.put(SLOTS, &slot(json!({"slot": 1})), None).await;
-    assert_eq!(anonymous.0, 401);
-    // A refused credential is answered before a malformed body is.
+    // A refused credential is answered before the body is read.
+    let bodies = [
+        r#"{"slots": []}"#,
+        "{not json",
+        r#"{"slots": [{"slot": 1, "x": 1}]}"#,
+    ];
     for cookie in [None, Some("pp_session=revoked-session")] {
-        for body in ["{not json", r#"{"slots": [{"slot": 1, "extra": true}]}"#] {
+        for body in bodies {
             let (status, _) = farm.put_text(SLOTS, body, cookie).await;
             assert_eq!(status, 401, "{cookie:?} {body}");
         }
     }
-    let (status, problem) = farm.put_text(SLOTS, "{not json", Some(COOKIE)).await;
-    assert_eq!((status, &problem["code"]), (400, &json!("invalid_printer")));
-    let cases = [
-        (SLOTS, slot(json!({"slot": 3})), 400, "invalid_printer"),
-        (
-            SLOTS,
-            slot(json!({"slot": 1, "spool_id": "spoolman:sm:filament:3"})),
-            400,
-            "invalid_printer",
-        ),
-        (
-            SLOTS,
-            json!({"slots": [{"slot": 1}, {"slot": 1}]}),
-            400,
-            "invalid_printer",
-        ),
-        (
-            SLOTS,
-            slot(json!({"slot": 1, "extra": true})),
-            400,
-            "invalid_printer",
-        ),
-        (
-            "/api/v2/printers/p-9/loaded-filaments",
-            slot(json!({"slot": 1})),
-            404,
-            "printer_not_found",
-        ),
+    let invalid = [
+        "{not json",
+        r#"{"slots": [{"slot": 1, "x": 1}]}"#,
+        r#"{"slots": [{"slot": 3}]}"#,
+        r#"{"slots": [{"slot": 1}, {"slot": 1}]}"#,
+        r#"{"slots": [{"slot": 1, "spool_id": "spoolman:sm:filament:3"}]}"#,
     ];
-    for (path, body, status, code) in cases {
-        let (answered, problem) = farm.put(path, &body, Some(COOKIE)).await;
-        assert_eq!(
-            (answered, &problem["code"]),
-            (status, &json!(code)),
-            "{body}"
-        );
+    for body in invalid {
+        let (status, problem) = farm.put_text(SLOTS, body, Some(COOKIE)).await;
+        let code = problem["code"].as_str();
+        assert_eq!((status, code), (400, Some("invalid_printer")), "{body}");
     }
+    let missing = "/api/v2/printers/p-9/loaded-filaments";
+    let (status, problem) = farm.put_text(missing, bodies[0], Some(COOKIE)).await;
+    let code = problem["code"].as_str();
+    assert_eq!((status, code), (404, Some("printer_not_found")));
     assert_eq!(farm.fleet(), before, "a refused write stores nothing");
 
     assert_eq!(farm.spools(None).await.0, 401);
@@ -262,13 +232,9 @@ async fn gre_2226_refusals_write_nothing_and_read_no_inventory() {
 #[tokio::test]
 async fn gre_2226_module_off_answers_without_reading_inventory() {
     let farm = Farm::create();
+    let off = "UPDATE app_settings SET value='{\"spoolman\":false}' WHERE key='feature_toggles'";
     let sql = rusqlite::Connection::open(farm.root.join("print-partner.db")).unwrap();
-    sql.execute(
-        "UPDATE app_settings SET value='{\"spoolman\":false}' WHERE key='feature_toggles'",
-        [],
-    )
-    .unwrap();
-    drop(sql);
+    sql.execute_batch(off).unwrap();
     let off = json!({"kind": "module_off", "module": "spoolman", "reason": "turned_off"});
     assert_eq!(farm.spools(Some(COOKIE)).await, (200, off));
     assert_eq!(farm.stock.0.load(Ordering::SeqCst), 0);

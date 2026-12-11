@@ -1,7 +1,8 @@
 import type { CheckoffResultList, FilamentShortfalls } from "@print-partner/rust-client";
 import { useQuery } from "@tanstack/react-query";
-import { useId } from "react";
-import { readCore } from "../core/rust";
+import { useId, type ReactNode } from "react";
+import { checkoffQuery } from "../core/checkoff";
+import { CancelPrintButton, useCancelPrint, type CancelTarget } from "../status/CancelPrintDialog";
 import { MutationButton } from "../screen/ScreenTemplate";
 import { filamentShortfallsQuery } from "./FilamentSection";
 import {
@@ -21,14 +22,6 @@ import "./job-parts.css";
 
 type Job = CheckoffResultList["results"][number];
 type Need = Extract<FilamentShortfalls, { kind: "ready" }>["filaments"][number];
-
-/** The same read Today makes, so both screens share one cache entry. */
-const checkoffQuery = {
-  queryKey: ["core", "checkoff"],
-  queryFn: ({ signal }: { signal: AbortSignal }) =>
-    readCore("listPrinterCheckoff", {}, signal, undefined, { rejectRedirect: true }),
-  refetchInterval: 30_000,
-} as const;
 
 const failed = (job: Job) => job.state === "host_failed" || job.host_outcome === "failed";
 /** Jobs the panel shows: running ones and ones the printer reported failed. */
@@ -151,11 +144,13 @@ function JobCard({
   printer,
   shortfalls,
   onRefreshStock,
+  onCancel,
 }: {
   job: Job;
   printer: SendPrinter | undefined;
   shortfalls: FilamentShortfalls | undefined;
   onRefreshStock: () => void;
+  onCancel: (target: CancelTarget & { job: NonNullable<CancelTarget["job"]> }) => void;
 }) {
   const headingId = useId();
   const parts = platePartsOf(job);
@@ -187,6 +182,19 @@ function JobCard({
         </div>
       </dl>
       <Warnings checks={checks} spoolmanOff={spoolmanOff} />
+      {job.state === "watching" && (
+        <CancelPrintButton
+          target={{
+            printerId: job.printer_id,
+            printerName: printer?.name ?? job.printer_id,
+            kind: printer?.integration?.kind ?? null,
+            execution: printer?.state.execution ?? "unknown",
+            progress: printer?.progress_percent ?? null,
+            job: { filename: job.filename, units: job.units },
+          }}
+          onOpen={onCancel}
+        />
+      )}
       {stockActions && <MutationButton onClick={onRefreshStock}>Refresh stock</MutationButton>}
       {parts.length === 0 ? (
         <p className="pp-muted">This plate lists no Parts.</p>
@@ -234,27 +242,38 @@ export function JobPartsPanel({
   });
   const list = jobs.data ?? [];
   const shortfalls = useQuery({ ...filamentShortfallsQuery(build), enabled: list.length > 0 });
+  // The dialog outlives its card: a cancelled plate leaves this list on the next read.
+  const cancel = useCancelPrint();
+  let body: ReactNode = null;
   if (jobs.isError && !jobs.data) {
-    return <p className="pp-muted">Could not read this Build's prints: {jobs.error.message}.</p>;
+    body = <p className="pp-muted">Could not read this Build's prints: {jobs.error.message}.</p>;
+  } else if (list.length > 0) {
+    body = (
+      <section aria-labelledby={headingId} className="pp-job-parts">
+        <h2 id={headingId}>Job &amp; Parts</h2>
+        {shortfalls.isError && (
+          <p className="pp-muted">
+            Filament: Unknown. Could not read Spoolman: {shortfalls.error.message}.
+          </p>
+        )}
+        {list.map((job) => (
+          <JobCard
+            key={job.id}
+            job={job}
+            printer={printers.get(job.printer_id)}
+            shortfalls={shortfalls.data}
+            onRefreshStock={() => void shortfalls.refetch({ cancelRefetch: false })}
+            onCancel={cancel.open}
+          />
+        ))}
+      </section>
+    );
   }
-  if (list.length === 0) return null;
+  // One shape in every state, so the open dialog is never remounted.
   return (
-    <section aria-labelledby={headingId} className="pp-job-parts">
-      <h2 id={headingId}>Job &amp; Parts</h2>
-      {shortfalls.isError && (
-        <p className="pp-muted">
-          Filament: Unknown. Could not read Spoolman: {shortfalls.error.message}.
-        </p>
-      )}
-      {list.map((job) => (
-        <JobCard
-          key={job.id}
-          job={job}
-          printer={printers.get(job.printer_id)}
-          shortfalls={shortfalls.data}
-          onRefreshStock={() => void shortfalls.refetch({ cancelRefetch: false })}
-        />
-      ))}
-    </section>
+    <>
+      {body}
+      {cancel.dialog}
+    </>
   );
 }

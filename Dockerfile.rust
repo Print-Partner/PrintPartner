@@ -1,6 +1,6 @@
 # Print Partner image, published as ghcr.io/print-partner/print-partner and
-# ghcr.io/print-partner/pp-server. pp-server's default features include
-# desktop_rebuild, so it always runs the Rust runtime (GRE-2204). It serves the measured replacement UI (web/apps/ui), the only
+# ghcr.io/print-partner/pp-server. pp-server always runs the Rust runtime
+# (GRE-2204). It serves the measured replacement UI (web/apps/ui), the only
 # UI it ships. The runtime stage has no Node, npm, Python, GUI or slicer.
 # See docs/docker.md.
 #

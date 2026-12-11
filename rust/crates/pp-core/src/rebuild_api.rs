@@ -32,8 +32,8 @@ use pp_api::{
     sources_github::github_router,
     workflow::workflow_router,
 };
-// Re-export so desktop_rebuild integration tests can build AuthRoutes without a
-// non-optional pp-api [dev-dependencies] edge (gated boundary check).
+// Re-export so integration tests can build AuthRoutes without a non-optional
+// pp-api [dev-dependencies] edge (gated boundary check).
 pub use pp_api::auth::{AuthHttpConfig, CookieTransport, ProviderClient, ResetMailer};
 use pp_gateway::printer_host::HostReads;
 use pp_storage::{

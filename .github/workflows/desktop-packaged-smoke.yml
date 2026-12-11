@@ -6,7 +6,7 @@ name: Desktop packaged smoke
 # unchanged Plan and Plate rows after migration. It also launches it with no
 # data directory (own-install): first-run owner account, Today, quit, reopen,
 # the same library. The build names no Cargo features and the launch sets no
-# PP_DESKTOP_REBUILD, as a double-clicked app has none (GRE-2204). Not a
+# runtime-selection variable, as a double-clicked app has none (GRE-2204). Not a
 # required check.
 # docs/development/packaged-smoke.md explains each step.
 

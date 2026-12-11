@@ -37,9 +37,8 @@ Binaries (both need `--features codegen`):
 
 The library is pure apart from compile-time `include_str!` of the schema files. The binaries read the schema directory, write `src/generated.rs` or the given `PATH`, and spawn `rustfmt`. No env vars at runtime.
 
-Cargo features:
+Cargo feature:
 
-- `desktop_rebuild` (default off): forwards to `pp-domain/desktop_rebuild`.
 - `codegen`: adds `typify`, `schemars`, `syn`, and `prettyplease`; enables the binaries, `JsonSchema` derives, and the schema export functions.
 
 ## Tests
@@ -49,5 +48,4 @@ Cargo features:
 
 ```sh
 cargo nextest run --manifest-path rust/Cargo.toml -p pp-api-types
-cargo nextest run --manifest-path rust/Cargo.toml -p pp-api-types --features desktop_rebuild
 ```

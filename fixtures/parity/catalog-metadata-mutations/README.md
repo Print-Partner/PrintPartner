@@ -76,7 +76,7 @@ node fixtures/parity/catalog-metadata-mutations/generate.mjs
 node fixtures/parity/catalog-metadata-mutations/generate.mjs --check
 node fixtures/parity/catalog-metadata-mutations/generate.mjs --stale
 cd rust
-CARGO_BUILD_JOBS=3 cargo test --locked -p pp-storage --features desktop_rebuild --test catalog_metadata_parity
+CARGO_BUILD_JOBS=3 cargo test --locked -p pp-storage --test catalog_metadata_parity
 ```
 
 The test is gated by `desktop_rebuild` and requires no module registration.

@@ -2,9 +2,7 @@
 
 `GET /plans/{id}/history` returns one page of a Build's history, newest first,
 and `POST /plans/{id}/history/{entry_id}/undo` undoes a checkoff burst it lists
-(GRE-1259). Both are part of the replacement Rust API, which mounts only with the default-off
-`desktop_rebuild` feature compiled and `PP_DESKTOP_REBUILD` set to `1` or
-`true`. With the flag off the routes answer 404. Node has no such routes.
+(GRE-1259). Both are part of the replacement Rust API. Node has no such routes.
 
 `pp_core::rebuild_api::read_router` mounts both at `/` and `/api/v2`, beside the
 Build and Checkoff reads, from the same `WriterOwner`: the read in
@@ -207,7 +205,7 @@ Errors are RFC 9457 problems (`application/problem+json`, see `pp_api::problem`)
 
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail \
-  --features pp-storage/desktop_rebuild,pp-core/desktop_rebuild -E 'test(build_history)'
+  -E 'test(build_history)'
 ```
 
 `build_history_reads_write_nothing` compares every table row and every managed
@@ -223,8 +221,7 @@ undo route's answers.
 `POST /plans/{id}/snapshots/{snapshot_id}/restore` (GRE-1094) turns a Plan
 snapshot into a new open draft. Only Accept publishes it, through the same gate
 as any draft. It is mounted on the draft router (`pp_api::drafts`, root and
-`/api/v2`) under the same `desktop_rebuild` and `PP_DESKTOP_REBUILD` gates,
-needs an `Idempotency-Key`, and is `restoreSnapshotAsDraft` in
+`/api/v2`), needs an `Idempotency-Key`, and is `restoreSnapshotAsDraft` in
 `@print-partner/rust-client`. Node's route of the same path restores Source
 layers and the kit manifest in place; under the Rust runtime that mode does not
 exist.
@@ -320,7 +317,7 @@ Whole-installation backup restore is a different operation.
 
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail \
-  --features pp-storage/desktop_rebuild,pp-core/desktop_rebuild -E 'test(restore_as_draft)'
+  -E 'test(restore_as_draft)'
 ```
 
 `restore_as_draft_creates_a_draft_that_accept_publishes_without_rewinding_evidence`

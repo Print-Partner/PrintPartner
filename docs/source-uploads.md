@@ -1,6 +1,6 @@
 # Source uploads
 
-`POST /sources/{id}/upload-files` uploads loose files into an existing Source on the Rust-only runtime (GRE-428 PR 1). `POST /sources/{id}/upload-zip` uploads one ZIP that the import unpacks (GRE-1444). The routes and their wiring compile with the `desktop_rebuild` feature, which these crates enable by default, and mount only when `PP_DESKTOP_REBUILD` is on. Size is bounded by free disk and the import reserve, not by a fixed upload ceiling (GRE-1445).
+`POST /sources/{id}/upload-files` uploads loose files into an existing Source on the Rust-only runtime (GRE-428 PR 1). `POST /sources/{id}/upload-zip` uploads one ZIP that the import unpacks (GRE-1444). Size is bounded by free disk and the import reserve, not by a fixed upload ceiling (GRE-1445).
 
 ## Routes
 
@@ -88,12 +88,12 @@ Run the launcher receipt alone:
 
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core \
-  --features desktop_rebuild --test source_upload_http --no-tests=fail \
+  --test source_upload_http --no-tests=fail \
   -E 'test(ticket_t_28_recovery_supplied_import)'
 ```
 
 Run the related upload, recovery, and worker admission suites:
 
 ```sh
-cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core -p pp-storage --features pp-core/desktop_rebuild,pp-storage/desktop_rebuild -E 'binary(source_upload_http) | binary(source_import_zip) | binary(source_acquisition_recovery) | binary(import_worker_policy)'
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core -p pp-storage -E 'binary(source_upload_http) | binary(source_import_zip) | binary(source_acquisition_recovery) | binary(import_worker_policy)'
 ```

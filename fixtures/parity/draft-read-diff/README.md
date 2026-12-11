@@ -37,5 +37,5 @@ set -a
 . /persist/home/.config/t3/cargo-capacity.env
 set +a
 cd rust
-CARGO_BUILD_JOBS=3 CARGO_TARGET_DIR=/persist/targets/gre-880-draft-read-diff-parity /persist/home/.local/bin/cargo test -p pp-storage --features desktop_rebuild --test draft_read_diff_parity
+CARGO_BUILD_JOBS=3 CARGO_TARGET_DIR=/persist/targets/gre-880-draft-read-diff-parity /persist/home/.local/bin/cargo test -p pp-storage --test draft_read_diff_parity
 ```

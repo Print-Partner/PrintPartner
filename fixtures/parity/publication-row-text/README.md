@@ -27,5 +27,5 @@ field mapping. The existing direct field-by-field tests remain in place.
 
 ```sh
 cd rust
-cargo test -p pp-storage --features desktop_rebuild inserted_rows_
+cargo test -p pp-storage inserted_rows_
 ```

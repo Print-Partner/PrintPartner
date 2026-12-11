@@ -24,7 +24,7 @@ Two decisions shape the later steps:
 pp-server import --from <Node data folder or backup archive> [--data <destination>] --dry-run
 ```
 
-The command exists in `desktop_rebuild` builds, which include the Docker image. `--from` is a stopped Node data folder, or a full backup archive that Node's `POST /backups` wrote: format 2 `full`, or format 1 from Print Partner v3.3.0 and earlier (see [Format 1 archives](#format-1-archives)). With `--data`, the dry run reads that folder and reports whether it is as the import needs (absent, or empty by the ownership-marker rule and without a `.desktop-lease` entry) or would be refused (it holds data, a lease entry, a Rust installation, or a `.pp-rust-owned.json` entry that is not a valid marker, or it cannot be read, for example because it is a file; in the last two cases the report gives the reason). It reads the folder's entries only: it never creates the folder, and it does not check the folder's owner or permissions, which the import and the server check when they open it.
+The command exists in every build, including the Docker image. `--from` is a stopped Node data folder, or a full backup archive that Node's `POST /backups` wrote: format 2 `full`, or format 1 from Print Partner v3.3.0 and earlier (see [Format 1 archives](#format-1-archives)). With `--data`, the dry run reads that folder and reports whether it is as the import needs (absent, or empty by the ownership-marker rule and without a `.desktop-lease` entry) or would be refused (it holds data, a lease entry, a Rust installation, or a `.pp-rust-owned.json` entry that is not a valid marker, or it cannot be read, for example because it is a file; in the last two cases the report gives the reason). It reads the folder's entries only: it never creates the folder, and it does not check the folder's owner or permissions, which the import and the server check when they open it.
 
 What it does:
 
@@ -217,8 +217,7 @@ The report holds keys, names and counts, plus the printer id and size changes de
 
 ### First-run status
 
-When `desktop_rebuild` is compiled,
-authenticated `GET /api/v2/first-run` inspects `import-report.json` in the data
+Authenticated `GET /api/v2/first-run` inspects `import-report.json` in the data
 folder without following links at that file and without writing, returning
 `FirstRunStatus`: `data_state` (`"fresh"` or `"imported"`), `import_summary`
 (`null` when `"fresh"`, or the 14 path-free report counts and schema versions

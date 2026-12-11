@@ -1,9 +1,7 @@
 # Printer stream
 
 `GET /ws/printers` is the live printer stream (GRE-1014). It is part of the
-replacement Rust API, which mounts only with the default-off `desktop_rebuild`
-feature compiled and `PP_DESKTOP_REBUILD` set to `1` or `true`. With the flag
-off the route answers 404. It is read-only: clients never send commands, and
+replacement Rust API. It is read-only: clients never send commands, and
 the server ignores anything a client sends.
 
 ## Admission
@@ -80,9 +78,9 @@ Farm screen from it. Its frame schema, reconnect and resume rules are in the
 
 ```sh
 cd rust
-cargo test -p pp-api --features desktop_rebuild --lib printer_stream
+cargo test -p pp-api --lib printer_stream
 cargo test -p pp-drivers --lib printer_stream_transitions
-cargo test -p pp-core --features desktop_rebuild --test runtime_m0 -- printer_stream
+cargo test -p pp-core --test runtime_m0 -- printer_stream
 ```
 
 The launcher test replays a recorded Moonraker session (printing, error, idle,

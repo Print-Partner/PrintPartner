@@ -198,7 +198,7 @@ Run the focused evidence locally:
 
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core \
-  --features desktop_rebuild --no-tests=fail \
+  --no-tests=fail \
   -E 'test(ticket_t_28_recovery_source_sync_aliases) | test(sync_worker::tests)'
 ```
 

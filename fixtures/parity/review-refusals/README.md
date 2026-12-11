@@ -40,5 +40,5 @@ node --import ./web/node_modules/tsx/dist/loader.mjs --conditions=development \
 node --import ./web/node_modules/tsx/dist/loader.mjs --conditions=development \
   fixtures/parity/review-refusals/generate.mjs --check
 cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage \
-  --features desktop_rebuild --test review_refusal_parity
+  --test review_refusal_parity
 ```

@@ -1,10 +1,7 @@
 # Build planning and decisions reads
 
 `GET /plans/{id}/build-planning` and `GET /plans/{id}/decisions` are served by
-the replacement Rust API with the same data as Node. They mount only with the
-default-off `desktop_rebuild` feature compiled and `PP_DESKTOP_REBUILD` set to
-`1` or `true`. With the flag off they answer 404 from Rust and Node keeps
-serving them.
+the replacement Rust API with the same data as Node.
 
 `pp_core::rebuild_api::read_router`, which Rust-only startup composes, mounts
 both at `/`, `/api/v1` and `/api/v2`, as Node does, from the same
@@ -88,5 +85,5 @@ unchanged database and file tree.
 
 ```sh
 node fixtures/parity/planning-http/generate.mjs --check
-cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail --features pp-storage/desktop_rebuild,pp-core/desktop_rebuild -E 'test(build_planning_read)'
+cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail -E 'test(build_planning_read)'
 ```

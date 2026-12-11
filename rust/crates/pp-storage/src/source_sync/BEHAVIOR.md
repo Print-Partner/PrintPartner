@@ -242,12 +242,12 @@ From `rust/`, use the per-VM Cargo wrapper on `PATH`:
 ```sh
 CARGO_BUILD_JOBS=3 RUSTC_WRAPPER=sccache \
 CARGO_TARGET_DIR=/persist/targets/gre-775-sync-settle-success \
-cargo test -p pp-storage --features desktop_rebuild --lib source_sync::tests -- --test-threads=8
-cargo test -p pp-storage --features desktop_rebuild --lib sync_settle_persists_one_result -- --test-threads=8
-cargo test -p pp-storage --features desktop_rebuild --lib sync_stale_settlement_preserves_target -- --test-threads=8
+cargo test -p pp-storage --lib source_sync::tests -- --test-threads=8
+cargo test -p pp-storage --lib sync_settle_persists_one_result -- --test-threads=8
+cargo test -p pp-storage --lib sync_stale_settlement_preserves_target -- --test-threads=8
 CARGO_BUILD_JOBS=3 RUSTC_WRAPPER=sccache \
 CARGO_TARGET_DIR=/persist/targets/gre-776-failed-sync-target \
-cargo test -p pp-storage --features desktop_rebuild --lib -- --test-threads=8 \
+cargo test -p pp-storage --lib -- --test-threads=8 \
   sync_target_failure_records_source_observation \
   sync_failure_does_not_replace_settled_result \
   unacknowledged_failure_blocks_claim_after_restart
@@ -267,7 +267,7 @@ Acknowledge a retained failure with:
 ```sh
 CARGO_BUILD_JOBS=3 RUSTC_WRAPPER=sccache \
 CARGO_TARGET_DIR=/persist/targets/gre-777-ack-retained-evidence \
-cargo test -p pp-storage --features desktop_rebuild --lib -- --test-threads=8 \
+cargo test -p pp-storage --lib -- --test-threads=8 \
   sync_acknowledgement_requires_matching_observation \
   sync_acknowledgement_replay_preserves_result
 ```
@@ -277,7 +277,7 @@ Adopt an acknowledged success with:
 ```sh
 CARGO_BUILD_JOBS=2 \
 CARGO_TARGET_DIR=/persist/targets/gre-778-sync-adopt \
-cargo test -p pp-storage --features desktop_rebuild --lib -- --test-threads=2 \
+cargo test -p pp-storage --lib -- --test-threads=2 \
   sync_adopts_matching_retained_result \
   sync_adopt_rejects_changed_provenance \
   sync_adopt_rejects_reclaimed_attempt \
@@ -289,7 +289,7 @@ Halt after a caller Source operation error with:
 ```sh
 CARGO_BUILD_JOBS=2 \
 CARGO_TARGET_DIR=/persist/targets/gre-779-sync-halt \
-cargo test -p pp-storage --features desktop_rebuild --lib -- --test-threads=2 \
+cargo test -p pp-storage --lib -- --test-threads=2 \
   sync_halt_after_error_retains_primary_failure \
   sync_halt_after_error_keeps_target_for_reconciliation
 ```
@@ -299,7 +299,7 @@ Inspect a live Sync target with:
 ```sh
 CARGO_BUILD_JOBS=2 \
 CARGO_TARGET_DIR=/persist/targets/gre-780-sync-inspect \
-cargo test -p pp-storage --features desktop_rebuild --lib -- --test-threads=2 \
+cargo test -p pp-storage --lib -- --test-threads=2 \
   sync_inspect_returns_authorized_target \
   sync_inspect_is_read_only_and_tenant_scoped
 ```
@@ -315,7 +315,7 @@ observation digests are refused without writing.
 ```sh
 CARGO_BUILD_JOBS=2 \
 CARGO_TARGET_DIR=/persist/targets/gre-781-sync-retained-inspect \
-cargo test -p pp-storage --features desktop_rebuild --lib -- --test-threads=2 \
+cargo test -p pp-storage --lib -- --test-threads=2 \
   sync_retained_inspection_reports_disposition \
   sync_retained_inspection_rejects_corrupt_binding \
   sync_retained_inspection_reports_failed_and_reconciliation
@@ -326,7 +326,7 @@ Finish a fully settled batch with:
 ```sh
 CARGO_BUILD_JOBS=2 \
 CARGO_TARGET_DIR=/persist/targets/gre-782-sync-finish \
-cargo test -p pp-storage --features desktop_rebuild --lib -- --test-threads=2 \
+cargo test -p pp-storage --lib -- --test-threads=2 \
   sync_finish_requires_all_targets_settled \
   sync_finish_replay_returns_same_aggregate
 ```
@@ -352,7 +352,7 @@ Check them with:
 
 ```sh
 CARGO_BUILD_JOBS=2 \
-cargo test -p pp-storage --features desktop_rebuild --lib -- --test-threads=2 \
+cargo test -p pp-storage --lib -- --test-threads=2 \
   oversized_sync_recovery_quarantines_on_startup_and_lease_expiry \
   halt_job_doc_too_large_quarantines_with_batch_and_targets
 ```
@@ -375,9 +375,9 @@ Check the package in both feature modes:
 
 ```sh
 CARGO_BUILD_JOBS=3 RUSTC_WRAPPER=sccache cargo check --locked -p pp-storage --no-default-features
-CARGO_BUILD_JOBS=3 RUSTC_WRAPPER=sccache cargo check --locked -p pp-storage --features desktop_rebuild
+CARGO_BUILD_JOBS=3 RUSTC_WRAPPER=sccache cargo check --locked -p pp-storage
 CARGO_BUILD_JOBS=3 RUSTC_WRAPPER=sccache cargo clippy --locked -p pp-storage --all-targets --no-default-features -- -D warnings
-CARGO_BUILD_JOBS=3 RUSTC_WRAPPER=sccache cargo clippy --locked -p pp-storage --all-targets --features desktop_rebuild -- -D warnings
+CARGO_BUILD_JOBS=3 RUSTC_WRAPPER=sccache cargo clippy --locked -p pp-storage --all-targets -- -D warnings
 ```
 
 Run `cargo test --locked -p pp-storage --test durable_jobs ticket_t_28_recovery`

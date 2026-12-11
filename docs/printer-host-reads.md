@@ -1,6 +1,6 @@
 # Printer-host reads (GRE-360, GRE-1044, GRE-1174)
 
-With the `desktop_rebuild` Cargo feature and `PP_DESKTOP_REBUILD` exactly `1` or `true`, the Rust-only runtime serves the Moonraker and PrusaLink printer-host reads that Node's `routes/printers.ts` and `routes/integrations.ts` serve, at the same paths. The printer routes answer at the root, where the web client calls them, and under `/api/v1`; the connection test is under `/api/v1` only, as in Node:
+The Rust-only runtime serves the Moonraker and PrusaLink printer-host reads that Node's `routes/printers.ts` and `routes/integrations.ts` serve, at the same paths. The printer routes answer at the root, where the web client calls them, and under `/api/v1`; the connection test is under `/api/v1` only, as in Node:
 
 | Route | Answer |
 | --- | --- |
@@ -71,7 +71,6 @@ The PrusaLink driver uses these as Node's adapter does:
 
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml --no-tests=fail \
-  --features pp-core/desktop_rebuild,pp-api/desktop_rebuild \
   -E 'test(ticket_t_21) | test(ticket_t_22)'
 ```
 
@@ -80,7 +79,7 @@ The runtime test (`pp-core` `printer_host::ticket_t_21_ticket_t_22_*`) starts th
 ## First-run probe
 
 This unsaved-address probe is Rust-only; Node has no equivalent route.
-With `desktop_rebuild` and `PP_DESKTOP_REBUILD=1` or `true`, authenticated
+Authenticated
 `POST /api/v2/printers/probe` accepts `{ "kind": "moonraker", "address": "http://printer.local" }`.
 The generated client calls it `probePrinter`. Kind may also be `prusalink`;
 other kinds return an unsupported result without connecting. The response has

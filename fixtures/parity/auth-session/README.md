@@ -6,7 +6,7 @@ Run these commands from the repository root with Node 22 and installed web depen
 node fixtures/parity/auth-session/generate.mjs
 node fixtures/parity/auth-session/generate.mjs --check
 cd rust
-cargo test -p pp-api --features desktop_rebuild --test auth_session_parity -- --nocapture
+cargo test -p pp-api --test auth_session_parity -- --nocapture
 ```
 
 The generator runs the current Node auth routes, cookie plugin, and tenant middleware against a disposable SQLite database. It creates an account and session through `AuthStore`. Before any requests, it replaces random and time-dependent seed values with fixed inputs. Expected responses come from the routes. `--check` repeats the capture without writing the fixture.
@@ -25,5 +25,5 @@ To reproduce the mutation check, back up `node.json`. In the case named `logout`
 
 ```sh
 node fixtures/parity/auth-session/generate.mjs --check
-(cd rust && cargo test -p pp-api --features desktop_rebuild --test auth_session_parity -- --nocapture)
+(cd rust && cargo test -p pp-api --test auth_session_parity -- --nocapture)
 ```

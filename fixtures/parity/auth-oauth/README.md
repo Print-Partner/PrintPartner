@@ -20,7 +20,7 @@ A changed success redirect and a replay that created another Rust session fail t
 node fixtures/parity/auth-oauth/generate.mjs
 node fixtures/parity/auth-oauth/generate.mjs --check
 PP_SCHEMA_PARITY_NODE=/path/to/node22 cargo test --manifest-path rust/Cargo.toml \
-  -p pp-api --features desktop_rebuild --test auth_oauth_parity
+  -p pp-api --test auth_oauth_parity
 ```
 
 The tests are behind default-off `desktop_rebuild`. The freshness test invokes Node 22. `PP_SCHEMA_PARITY_NODE` selects that executable. Without it, the test invokes `node` from `PATH` and the generator still requires version 22.

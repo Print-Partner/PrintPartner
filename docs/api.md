@@ -218,7 +218,7 @@ POST /api/v2/kit-catalog/reset
 POST /api/v2/plans/:id/apply-stack-preset
 ```
 
-Served only by the Rust core when `desktop_rebuild` is compiled and `PP_DESKTOP_REBUILD` is `1` or `true`, behind a session or API key (401 without a valid credential). Each tenant owns its own SQLite row in `kit_catalogs`; when none exists, reads return the embedded shipped default (`revision = 0`, `is_default = true`, `updated_at = null`), and Rust never writes `kit-catalog.yaml` or `kit-catalog.json` on disk.
+Served by the Rust core behind a session or API key (401 without a valid credential). Each tenant owns its own SQLite row in `kit_catalogs`; when none exists, reads return the embedded shipped default (`revision = 0`, `is_default = true`, `updated_at = null`), and Rust never writes `kit-catalog.yaml` or `kit-catalog.json` on disk.
 
 - `PUT /api/v2/kit-catalog` takes `{ "catalog": ..., "expected_revision"?: number | null }` and validates caps (`512 KiB`, 256 bases, 128 addon categories, 256 sources per category, 256 presets, 64-byte `[a-zA-Z0-9._-]` IDs) and cross-references.
 - `POST /api/v2/kit-catalog/import` takes `{ "document": string, "format"?: "json" | "yaml" | "auto", "expected_revision"?: number | null }`.
@@ -237,7 +237,7 @@ POST /api/v2/path-hints/reset
 GET  /api/v2/plans/:id/recipe
 ```
 
-Served only by the Rust core when `desktop_rebuild` is compiled and `PP_DESKTOP_REBUILD` is `1` or `true`, behind a session or API key (401 without a valid credential). Each tenant owns its own SQLite row in `path_hints`; when none exists, reads return the embedded shipped default (`revision = 0`, `is_default = true`, `updated_at = null`), and Rust never writes `path-hints.yaml` or `path-hints.json` on disk.
+Served by the Rust core behind a session or API key (401 without a valid credential). Each tenant owns its own SQLite row in `path_hints`; when none exists, reads return the embedded shipped default (`revision = 0`, `is_default = true`, `updated_at = null`), and Rust never writes `path-hints.yaml` or `path-hints.json` on disk.
 
 - `PUT /api/v2/path-hints` takes `{ "hints": { "version": 1, "rules": [...] }, "expected_revision"?: number | null }` and validates caps (`512 KiB`, 1,024 rules, non-blank `path`, `option_group`, `variant_id`, and optional `label`).
 - `POST /api/v2/path-hints/import` takes `{ "document": string, "format"?: "json" | "yaml" | "auto", "expected_revision"?: number | null }`.
@@ -292,7 +292,7 @@ Served only by the Rust core with both rebuild gates on, behind a session or API
 GET   /plans/:id/history?limit=50&cursor=...
 ```
 
-The Rust API serves this read only with `desktop_rebuild` on. It returns a
+The Rust API serves this read. It returns a
 Build's accepted revisions, snapshots, checkoff bursts, sends and assistant
 decisions, newest first, one page at a time. [Build history](build-history.md)
 describes the entries and paging.
@@ -304,7 +304,7 @@ GET   /plans/:id/build-planning
 GET   /plans/:id/decisions
 ```
 
-With `desktop_rebuild` on, the Rust API serves both reads with Node's data:
+The Rust API serves both reads with Node's data:
 the hydrated planning brief with its phase and readiness, and the latest 200
 assistant decisions. [Build planning and decisions](build-planning.md)
 describes the fields and the differences from Node.
@@ -316,7 +316,7 @@ GET   /plans/:id/workflow
 GET   /api/v1/tasks
 ```
 
-The Rust API serves these reads only with `desktop_rebuild` on. The workflow
+The Rust API serves these reads. The workflow
 returns a Build's stages and next action with its reason and target; the task
 feed returns every open Build's next action, most urgent first, and lists
 Builds it could not read under `unavailable`. MCP
@@ -534,7 +534,7 @@ their compatibility behavior and replace only legacy roots that are present.
 See [Operations](../OPERATIONS.md) for the restore procedure and concurrency
 limits.
 
-The Rust-only runtime, with `PP_DESKTOP_REBUILD` exactly `1` or `true`, adds
+The Rust-only runtime adds
 two routes that Node does not serve. `POST /api/v2/installation/backup`
 creates one whole-installation archive under the data directory's `backups`
 folder and answers its file name, time, app version, size and SHA-256.
@@ -552,8 +552,7 @@ the database and files. See [Stage and restore routes](storage.md#stage-and-rest
 GET /api/v2/first-run
 ```
 
-Served only by the Rust core when `desktop_rebuild` is compiled and
-`PP_DESKTOP_REBUILD` is `1` or `true`, behind a session cookie or API key
+Served by the Rust core behind a session cookie or API key
 (`401` without a valid credential, `403` on an invalid Host or Origin,
 `Cache-Control: private, no-store`).
 

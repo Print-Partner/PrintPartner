@@ -3,9 +3,8 @@
 The Rust send queue (GRE-365) keeps its items in the `printer_send_queue`
 table. Node keeps them as one JSON array in each tenant's `printer.send_queue`
 setting. This page covers the storage half: the table, how Rust reads a queue
-Node left behind, and when the items move. It is compiled only with the
-default-off `desktop_rebuild` feature, and only the Rust-only launcher
-(`PP_DESKTOP_REBUILD=1` or `true`) opens the writer that moves them. The
+Node left behind, and when the items move. The
+Rust-only launcher opens the writer that moves them. The
 storage writes come first below; the send routes and the upload worker that
 sends to printers (GRE-365) follow in [Routes](#routes-gre-365) and
 [Upload worker](#upload-worker-gre-365-gre-1215).
@@ -70,7 +69,7 @@ tests with:
 
 ```sh
 cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core \
-  --features desktop_rebuild --test runtime_m0 --no-tests=fail \
+  --test runtime_m0 --no-tests=fail \
   -E 'test(send_queue::)'
 ```
 
@@ -292,7 +291,7 @@ the reconciliation record, which keeps it as evidence.
 ## Routes (GRE-365)
 
 `pp_api::send_queue` serves the user actions in the Rust-only runtime, under
-`/api/v2`, behind `PP_DESKTOP_REBUILD` and the accepted gate (loopback, exact
+`/api/v2`, behind the accepted gate (loopback, exact
 Host and Origin, and a session or API key). `pp-core` mounts them with the
 status routes.
 
@@ -605,12 +604,12 @@ Checkoff units creates no link and records nothing.
 ## Tests
 
 ```sh
-cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild -E 'test(ticket_t_26) | test(remapped_queue_rows_match_literal_node_results)'
-cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-api -p pp-core --features pp-api/desktop_rebuild,pp-core/desktop_rebuild -E 'test(ticket_t_26) | test(add_to_queue)'
-cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild -E 'test(the_form)'
-cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage --features desktop_rebuild -E 'test(outcome_unknown) | test(farm_lists_skip)'
-cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core --features desktop_rebuild -E 'test(send_queue_rust_only_runtime) | test(client_routes_match_registrations)'
-cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core --features desktop_rebuild -E 'test(gre_1240)'
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage -E 'test(ticket_t_26) | test(remapped_queue_rows_match_literal_node_results)'
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-api -p pp-core -E 'test(ticket_t_26) | test(add_to_queue)'
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage -E 'test(the_form)'
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-storage -E 'test(outcome_unknown) | test(farm_lists_skip)'
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core -E 'test(send_queue_rust_only_runtime) | test(client_routes_match_registrations)'
+cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core -E 'test(gre_1240)'
 ```
 
 `send_queue_rust_only_runtime_sends_once_and_never_resends_an_unknown_outcome`

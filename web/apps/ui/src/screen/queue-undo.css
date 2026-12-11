@@ -1,0 +1,29 @@
+/* Queue Undo banner and Re-queue feedback (GRE-2236). Uses only tokens from theme/tokens.css. */
+
+.pp-queue-undo-step,
+.pp-queue-requeue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-block: 8px;
+  overflow-wrap: anywhere;
+}
+
+.pp-queue-undo-step {
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--surface-raised);
+}
+
+.pp-queue-undo-step .pp-button[aria-disabled="true"] {
+  border-style: dashed;
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.pp-queue-undo p,
+.pp-queue-requeue p {
+  margin: 0;
+}

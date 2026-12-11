@@ -12,6 +12,7 @@ import { createMemoryRouter } from "react-router";
 import { App, createQueryClient } from "../App";
 import { ConnectionOverride, OFFLINE_REASON, type ConnectionStatus } from "../frame/connection";
 import { routes } from "../routes";
+import { QueueUndoBar } from "../screen/queueUndo";
 import {
   CancelPrintButton,
   cancelRefusal,
@@ -125,6 +126,7 @@ function Screen({ t, status }: { t: CancelTarget | null; status: ConnectionStatu
       <main>
         <h1>Farm</h1>
         {t && <CancelPrintButton target={t} onOpen={cancel.open} />}
+        <QueueUndoBar />
       </main>
       {cancel.dialog}
     </ConnectionOverride>
@@ -330,6 +332,11 @@ describe("GRE-2228 Cancel print alertdialog", () => {
     expect(posts()).toHaveLength(1);
     fireEvent.click(within(box).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
+    // Cancel never becomes the queue's Undo step (GRE-2236): with the dialog closed, Ctrl+Z
+    // still sends nothing and there is no queue Undo button.
+    expect(screen.queryByText(/Last change/)).toBeNull();
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    expect(posts()).toHaveLength(1);
   });
 
   it.each<[string, () => Response | Promise<Response>]>([

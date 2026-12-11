@@ -10,12 +10,14 @@ import { checkoffQuery, REFRESH_MS } from "../core/checkoff";
 import { CoreError, RedirectedWrite } from "../core/client";
 import { useModule } from "../core/modules";
 import { readCore, writeCore } from "../core/rust";
+import { sendQueueQuery } from "../core/sendQueue";
 import { useSpoolJoin } from "../core/spools";
 import { tasksQuery, type Task } from "../core/workflow";
 import { isAutoRetryableLostSend, lostSend, newKey, resendable } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { queryScreenState } from "../screen/queryState";
+import { QueueUndoBar, requeueable, useRequeue } from "../screen/queueUndo";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import {
   CancelPrintButton,
@@ -36,7 +38,7 @@ import {
 } from "./beds";
 import { ClearBeds } from "./ClearBeds";
 import { TonightTaskList } from "./TonightTaskList";
-import { tonightItems, type TonightItem } from "./tonightSort";
+import { failedResult, tonightItems, type TonightItem } from "./tonightSort";
 
 type CheckoffResult = CheckoffResultList["results"][number];
 type FarmPrinter = FarmPrinterList["printers"][number];
@@ -560,8 +562,40 @@ function Tonight({
 }) {
   const list = printers.data?.printers;
   const items = useMemo(() => tonightItems(list ?? [], results), [list, results]);
+  const failing = items.some((item) => item.severity === "failed");
+  const queue = useQuery({ ...sendQueueQuery, enabled: failing });
+  const requeue = useRequeue();
   if (list?.length === 0) return null;
   const byId = new Map((list ?? []).map((p) => [p.id, p]));
+  // A failed printer's plate can be re-queued only when the queue still lists the send that
+  // printed it; otherwise its step stays the Checkoff link.
+  const sendOf = (item: TonightItem) => {
+    const p = byId.get(item.id);
+    const failed = p && item.status === "Failed" ? failedResult(results, p) : undefined;
+    if (!p || !failed) return undefined;
+    return (queue.data?.items ?? [])
+      .filter((q) => q.printer_id === p.id && q.filename === failed.filename && requeueable(q))
+      .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""))[0];
+  };
+  const requeueRow = (item: TonightItem) => {
+    const send = sendOf(item);
+    if (send) requeue.requeue(send, item.printer, queue.data?.version);
+  };
+  const blocked = requeue.blocked(queue.data?.version);
+  const action = (item: TonightItem) =>
+    sendOf(item) && (
+      <button
+        type="button"
+        className="pp-button pp-tonight-action"
+        aria-label={`Re-queue ${item.printer}`}
+        aria-keyshortcuts="Q"
+        aria-disabled={blocked || requeue.pending ? true : undefined}
+        title={blocked ?? undefined}
+        onClick={() => requeueRow(item)}
+      >
+        Re-queue
+      </button>
+    );
   // Cancel print on a running printer (spool too light is one) or a paused one; the trigger
   // says why when it cannot.
   const controls = (item: TonightItem) => {
@@ -585,7 +619,21 @@ function Tonight({
     <section aria-labelledby="pp-tonight-title">
       <h2 id="pp-tonight-title">Tonight</h2>
       {list ? (
-        <TonightTaskList items={items} controls={controls} />
+        <>
+          <QueueUndoBar />
+          {requeue.feedback}
+          <TonightTaskList
+            items={items}
+            controls={controls}
+            action={action}
+            onRowKey={(item, event) => {
+              if (event.key.toLowerCase() !== "q" || event.ctrlKey || event.metaKey) return;
+              if (event.altKey || !sendOf(item)) return;
+              event.preventDefault();
+              requeueRow(item);
+            }}
+          />
+        </>
       ) : printers.isError ? (
         <p className="pp-muted">Printer states could not be read.</p>
       ) : (

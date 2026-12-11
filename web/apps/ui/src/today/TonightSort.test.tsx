@@ -716,3 +716,76 @@ describe("Tonight accessibility", () => {
     expect(audit.violations).toEqual([]);
   });
 });
+
+describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
+  const send = (state: "error" | "queued", id: string) => ({
+    id,
+    filename: "link-fail.gcode",
+    printer_id: "p-fail",
+    profile_id: 31,
+    state,
+    start: true,
+    wait_for_idle: false,
+    unit_count: 1,
+    created_at: null,
+    updated_at: "2026-11-05T18:00:00.000Z",
+    error: "Print failed",
+    upload_job_id: null,
+    outcome_unknown: false,
+  });
+
+  function withQueue(listed: boolean) {
+    const core = fakeCore();
+    const queue = { items: listed ? [send("error", "s1")] : [], version: 4 };
+    const posts: { path: string; body: unknown }[] = [];
+    const base = core.fetchMock.getMockImplementation()!;
+    core.fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        posts.push({ path, body: JSON.parse(String(init.body)) });
+        if (path.endsWith("/requeue")) {
+          queue.items = [...queue.items, send("queued", "s2")];
+          queue.version = 5;
+          return json({ item: send("queued", "s2"), version: 5, undo_token: "tok-t" });
+        }
+        queue.items = queue.items.filter((i) => i.id !== "s2");
+        return json({ ...queue, version: 6 });
+      }
+      if (path === "/api/v2/printer-send-queue") return json(queue);
+      return base(path);
+    });
+    renderToday(core);
+    return { posts, printers: core.state.printers };
+  }
+
+  it("re-queues with Q, keeps the bed as it is, and Ctrl+Z takes it back", async () => {
+    const { posts, printers } = withQueue(true);
+    const list = await tonightList();
+    const button = await within(list).findByRole("button", { name: "Re-queue Bambu" });
+    expect(within(list).queryByRole("link", { name: "Re-queue Bambu" })).toBeNull();
+    fireEvent.keyDown(button, { key: "q" });
+    const said = "link-fail.gcode re-queued on Bambu · 1 unit. Undo with Ctrl+Z.";
+    await waitFor(() => expect(screen.getAllByText(said)).toHaveLength(1));
+    expect(posts).toEqual([
+      { path: "/api/v2/printer-send-queue/items/s1/requeue", body: { expected_version: 4 } },
+    ]);
+    // No bed write: the failed print stays on the bed and Tonight still says Failed.
+    expect(printers.find((p) => p.id === "p-fail")?.state.display).toBe("failed");
+    expect((await wcag(list)).violations).toEqual([]);
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await screen.findByText("Undone: Re-queued link-fail.gcode on Bambu");
+    expect(posts.at(-1)).toEqual({
+      path: "/api/v2/printer-send-queue/undo",
+      body: { undo_token: "tok-t" },
+    });
+  });
+
+  it("keeps the Checkoff link when the queue no longer lists the failed send", async () => {
+    const { posts } = withQueue(false);
+    const list = await tonightList();
+    expect(within(list).getByRole("link", { name: "Re-queue Bambu" }).getAttribute("href")).toBe(
+      "/builds/31/checkoff",
+    );
+    expect(within(list).queryByRole("button", { name: "Re-queue Bambu" })).toBeNull();
+    expect(posts).toEqual([]);
+  });
+});

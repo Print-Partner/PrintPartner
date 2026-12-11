@@ -38,7 +38,7 @@ export function MoveToPrinter({
   version: number;
   onClose: () => void;
   onConflict: () => void;
-  onMoved: (summary: string) => void;
+  onMoved: (summary: string, undoToken: string | null | undefined) => void;
 }) {
   const queryClient = useQueryClient();
   const offline = useConnection() === "offline";
@@ -74,7 +74,7 @@ export function MoveToPrinter({
     onSuccess: async (receipt, { target, verdict }) => {
       await queryClient.invalidateQueries({ queryKey: ["core", "send-queue"] });
       void queryClient.invalidateQueries({ queryKey: ["core", "schedule"] });
-      onMoved(moveSummary(receipt, verdict.held, target.name));
+      onMoved(moveSummary(receipt, verdict.held, target.name), receipt.undo_token);
     },
     onError: (error) => {
       if (error instanceof CoreError && error.code === "version_changed") onConflict();

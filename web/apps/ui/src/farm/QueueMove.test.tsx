@@ -88,12 +88,35 @@ function serve({
   let queue = items;
   let at = version ?? undefined;
   const posts: Call[] = [];
+  // Queues before each undoable change, by token, as the core keeps them.
+  const undo = new Map<string, Item[]>();
+  const change = (next: Item[]) => {
+    const token = `tok-${posts.length}`;
+    undo.set(token, queue);
+    queue = next;
+    at = (at ?? 0) + 1;
+    return token;
+  };
   const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
     if (init?.method === "POST") {
       const call = { path, body: JSON.parse(String(init.body)) as Record<string, unknown> };
       posts.push(call);
       const custom = answer?.(call);
       if (custom) return custom;
+      const again = /\/items\/([^/]+)\/requeue$/.exec(path);
+      if (again) {
+        const item = queue.find((q) => q.id === again[1])!;
+        const added = { ...item, id: `${item.id}-again`, state: "queued" as const };
+        const undoToken = change([...queue, added]);
+        return json({ item: added, version: at, undo_token: undoToken });
+      }
+      if (path === `${QUEUE}/undo`) {
+        const before = undo.get(call.body.undo_token as string)!;
+        undo.clear();
+        queue = before;
+        at = (at ?? 0) + 1;
+        return json({ items: queue, version: at });
+      }
       const reorder = /\/items\/([^/]+)\/position$/.exec(path);
       if (reorder) {
         const item = queue.find((q) => q.id === reorder[1])!;
@@ -101,11 +124,12 @@ function serve({
         const line = rest.filter((q) => q.state === "queued" && q.printer_id === item.printer_id);
         const to = call.body.to_top ? 0 : (call.body.position as number);
         const before = line[to];
-        queue = before
-          ? [...rest.slice(0, rest.indexOf(before)), item, ...rest.slice(rest.indexOf(before))]
-          : [...rest, item];
-        at = (at ?? 0) + 1;
-        return json({ item, version: at });
+        const undoToken = change(
+          before
+            ? [...rest.slice(0, rest.indexOf(before)), item, ...rest.slice(rest.indexOf(before))]
+            : [...rest, item],
+        );
+        return json({ item, version: at, undo_token: undoToken });
       }
       return json({}, 405);
     }
@@ -410,7 +434,6 @@ describe("GRE-2237 follow-ups", () => {
     fireEvent.keyDown(rowOf("c"), { key, altKey: true });
     await waitFor(() => expect(posts).toHaveLength(1));
     const focus = vi.spyOn(HTMLElement.prototype, "focus");
-    focus.mockClear();
     // Opening the Kit menu re-renders the queue with its old order while the reread is held.
     const filters = within(screen.getByRole("group", { name: "Queue filters" }));
     fireEvent.click(filters.getByRole("button", { name: /^Kit/ }));
@@ -506,5 +529,107 @@ describe("GRE-2237 follow-ups", () => {
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     expect(document.activeElement).toBe(last);
     await waitFor(() => expect(within(table).queryByText(next)).toBeNull());
+  });
+});
+
+describe("GRE-2236 queue Undo and Re-queue", () => {
+  const bar = () => screen.getByRole("group", { name: "Queue changes" });
+  const undoSaid = () => within(bar()).getByRole("status").textContent;
+  const problem = (status: number, code: string) =>
+    Response.json(
+      { type: "urn:print-partner:problem:conflict", title: "Conflict", status, code, detail: code },
+      { status, headers: { "content-type": "application/problem+json" } },
+    );
+
+  it("undoes a bulk move with Ctrl+Z and says so once", async () => {
+    const { posts } = serve({
+      answer: ({ path }) =>
+        path === `${QUEUE}/move`
+          ? json({ moved: [plate("a", "p2")], skipped: [], version: 8, undo_token: "tok-move" })
+          : path === `${QUEUE}/undo`
+            ? json({ items: [plate("a", "p1")], version: 9 })
+            : undefined,
+    });
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select a.gcode" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Core One 2" }));
+    await waitFor(() =>
+      expect(within(bar()).getByText(/Last change: Moved 1 plate to Core One 2/)).toBeTruthy(),
+    );
+    expect(within(bar()).getByRole("button", { name: "Undo" })).toBeTruthy();
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await waitFor(() => expect(undoSaid()).toBe("Undone: Moved 1 plate to Core One 2"));
+    expect(posts.at(-1)).toEqual({ path: `${QUEUE}/undo`, body: { undo_token: "tok-move" } });
+    expect(within(bar()).queryByRole("button", { name: "Undo" })).toBeNull();
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    expect(posts.filter((p) => p.path === `${QUEUE}/undo`)).toHaveLength(1);
+  });
+
+  it.each([false, true])(
+    "re-queues an ended plate with Q, shows the chip (reduced motion %s), leaves the bed, and Undo takes it back",
+    async (reduce) => {
+      motion(reduce);
+      const { posts } = serve({
+        items: [plate("a", "p1"), { ...plate("f", "p1", "error"), unit_count: 3 }],
+      });
+      await within(await grid()).findByText("f.gcode");
+      act(() => rowOf("f").focus());
+      fireEvent.keyDown(rowOf("f"), { key: "q" });
+      const said = "f.gcode re-queued on Core One 1 · 3 units. Undo with Ctrl+Z.";
+      await waitFor(() => expect(screen.getAllByText(said)).toHaveLength(1));
+      const chip = screen.getByText("f.gcode", { selector: ".pp-travel-chip" });
+      expect(chip.getAttribute("data-kind")).toBe("requeue");
+      expect(chip.getAttribute("data-motion")).toBe(reduce ? "reduced" : "full");
+      await waitFor(() => expect(order()).toContain("f.gcode"));
+      expect(posts.map((p) => p.path)).toEqual([`${QUEUE}/items/f/requeue`]);
+      expect(posts[0]?.body).toEqual({ expected_version: 7 });
+      const results = await axe.run(screen.getByRole("region", { name: "Send queue" }), {
+        runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag22aa"] },
+      });
+      expect(results.violations).toEqual([]);
+      fireEvent.click(within(bar()).getByRole("button", { name: "Undo" }));
+      await waitFor(() => expect(undoSaid()).toBe("Undone: Re-queued f.gcode on Core One 1"));
+      expect(posts.map((p) => p.path)).toEqual([`${QUEUE}/items/f/requeue`, `${QUEUE}/undo`]);
+    },
+  );
+
+  it("says why an undo or a re-queue was refused, and rereads the queue", async () => {
+    const { posts, reads } = serve({
+      items: [plate("a", "p1"), plate("f", "p1", "done")],
+      answer: ({ path }) =>
+        path.endsWith("/requeue")
+          ? posts.length === 1
+            ? problem(409, "staged_file_missing")
+            : json({ item: plate("f2", "p1"), version: 8, undo_token: "tok-r" })
+          : path === `${QUEUE}/undo`
+            ? problem(409, "version_changed")
+            : undefined,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Re-queue: f.gcode" }));
+    expect((await screen.findByText(/Could not re-queue f\.gcode/)).textContent).toBe(
+      "Could not re-queue f.gcode: its file was deleted after the send. Export it again from the Build.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Re-queue: f.gcode" }));
+    await within(bar()).findByRole("button", { name: "Undo" });
+    const before = reads();
+    fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+    expect((await within(bar()).findByRole("alert")).textContent).toContain(
+      "the queue changed after that change, so nothing was undone",
+    );
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  });
+
+  it("leaves Ctrl+Z to text fields and open dialogs", async () => {
+    const { posts } = serve({ items: [plate("a", "p1"), plate("f", "p1", "error")] });
+    fireEvent.click(await screen.findByRole("button", { name: "Re-queue: f.gcode" }));
+    await within(bar()).findByRole("button", { name: "Undo" });
+    const field = document.createElement("input");
+    document.body.append(field);
+    fireEvent.keyDown(field, { key: "z", ctrlKey: true });
+    fireEvent.click(screen.getAllByRole("button", { name: "f.gcode" })[0]!);
+    await screen.findByRole("dialog");
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    expect(posts.filter((p) => p.path === `${QUEUE}/undo`)).toEqual([]);
+    field.remove();
   });
 });

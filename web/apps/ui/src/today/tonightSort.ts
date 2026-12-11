@@ -91,6 +91,10 @@ function current(
   return latest(results, p.id, state);
 }
 
+/** The failed print a failed printer reports, when the Checkoff results hold it. */
+export const failedResult = (results: readonly CheckoffResult[], p: FarmPrinter) =>
+  current(results, p, "host_failed");
+
 /** "1 h 5 min", "12 min" or "under a minute". */
 function durationText(seconds: number): string {
   const minutes = Math.floor(seconds / 60);

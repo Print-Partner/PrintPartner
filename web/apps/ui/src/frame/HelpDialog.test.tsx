@@ -42,7 +42,9 @@ describe("Help explains destinations and draft acceptance", () => {
   it("covers sign-in, Today, Checkoff, and explicit Send in the Workflow section", () => {
     const { dialog } = openHelp();
     const workflow = within(dialog).getByRole("region", { name: "Workflow" });
-    expect(within(workflow).getByRole("heading", { level: 4, name: "Sign-in and setup" })).toBeTruthy();
+    expect(
+      within(workflow).getByRole("heading", { level: 4, name: "Sign-in and setup" }),
+    ).toBeTruthy();
     expect(within(workflow).getByRole("heading", { level: 4, name: "Today" })).toBeTruthy();
     expect(within(workflow).getByRole("heading", { level: 4, name: "Checkoff" })).toBeTruthy();
     expect(
@@ -62,6 +64,7 @@ describe("Help explains destinations and draft acceptance", () => {
       "Today",
       "Builds",
       "Farm",
+      "Schedule",
       "Library",
       "Settings",
       "Board",

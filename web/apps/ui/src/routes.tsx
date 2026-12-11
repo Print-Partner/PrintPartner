@@ -1,6 +1,11 @@
 import type { ReactNode } from "react";
 import { Navigate, type RouteObject } from "react-router";
-import { ForgotPasswordScreen, LoginScreen, ResetPasswordScreen, SetupScreen } from "./auth/AuthScreens";
+import {
+  ForgotPasswordScreen,
+  LoginScreen,
+  ResetPasswordScreen,
+  SetupScreen,
+} from "./auth/AuthScreens";
 import { FORGOT_PASSWORD, RESET_PASSWORD, SETUP, SIGN_IN } from "./auth/next";
 import { BoardScreen } from "./board/BoardScreen";
 import { BuildCheckoff } from "./builds/BuildCheckoff";
@@ -26,6 +31,7 @@ import { MatchReview } from "./farm/MatchReview";
 import { DESTINATIONS } from "./frame/destinations";
 import { Frame } from "./frame/Frame";
 import { ApplyPanel } from "./proposals/ApplyPanel";
+import { ScheduleScreen } from "./schedule/ScheduleScreen";
 import { DestinationScreen, NotFound, StatesSpecimen } from "./screen/screens";
 import { SettingsScreen } from "./settings/SettingsScreen";
 import { PRINTER_DISPLAY_STATES, PrinterStatus } from "./status/PrinterStatus";
@@ -85,6 +91,8 @@ export const routes: RouteObject[] = [
             <TodayScreen firstRunPrompt={<FirstRunPrompt />} />
           ) : d.path === "/farm" ? (
             <FarmScreen />
+          ) : d.path === "/schedule" ? (
+            <ScheduleScreen />
           ) : d.path === "/library" ? (
             <LibraryScreen />
           ) : d.path === "/settings" ? (

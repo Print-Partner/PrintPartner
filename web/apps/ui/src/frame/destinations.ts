@@ -36,6 +36,13 @@ export const DESTINATIONS: readonly Destination[] = [
     help: "See printers, the queue and the farm log when the Farm module is on",
   },
   {
+    label: "Schedule",
+    path: "/schedule",
+    key: "s",
+    holds: "each printer's timeline of plates: the print, the bed to clear and queued sends",
+    help: "See each printer's print, bed to clear and queued sends, and expand a plate for its parts, filament and times",
+  },
+  {
     help: "Add a Source, upload a ZIP or sync it, and see its files and thumbnails",
     label: "Library",
     path: "/library",

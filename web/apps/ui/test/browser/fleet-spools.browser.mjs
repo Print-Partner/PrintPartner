@@ -4,15 +4,17 @@
 // only. Run `npm run build` first. Standalone: `node test/browser/fleet-spools.browser.mjs
 // [screenshot-dir]`. Exits 77 when no Chromium is installed.
 import { log } from "node:console";
-import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
 import { chromium } from "playwright-core";
 import { fakeCore } from "./coreFixture.mjs";
-import { chromiumExecutable, serveDist } from "./harness.mjs";
+import {
+  axeViolations,
+  chromiumExecutable,
+  pageOverflow as overflow,
+  serveDist,
+} from "./harness.mjs";
 
-const AXE = createRequire(import.meta.url).resolve("axe-core/axe.min.js");
-const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"];
 const SHOTS = process.argv[2];
 
 const spool = (id, extra) => ({
@@ -94,23 +96,6 @@ function core() {
     }
     return base(pathname, request);
   };
-}
-
-const overflow = (page) =>
-  page.evaluate(
-    () =>
-      globalThis.document.documentElement.scrollWidth -
-      globalThis.document.documentElement.clientWidth,
-  );
-
-async function axeViolations(page) {
-  await page.addScriptTag({ path: AXE });
-  return page.evaluate(async (tags) => {
-    const results = await globalThis.axe.run(globalThis.document, {
-      runOnly: { type: "tag", values: tags },
-    });
-    return results.violations.map((v) => `${v.id} (${v.nodes.length})`);
-  }, TAGS);
 }
 
 async function check(browser, origin, viewport) {

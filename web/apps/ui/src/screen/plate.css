@@ -1,4 +1,4 @@
-/* Beds plates expand in place (GRE-2211). Tokens only, from theme/tokens.css. */
+/* Plates that expand in place: Beds on Today (GRE-2211) and Schedule (GRE-2215). Tokens only. */
 
 .pp-plate {
   margin: 8px 0 12px;
@@ -44,7 +44,8 @@
   transition: transform var(--motion-duration-base) var(--motion-ease-out);
 }
 
-.pp-plate[data-open] .pp-plate-chevron {
+.pp-plate[data-open] .pp-plate-chevron,
+.pp-plate-trigger[aria-expanded="true"] .pp-plate-chevron {
   transform: rotate(45deg);
 }
 

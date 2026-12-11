@@ -84,11 +84,9 @@ export function bedsBlocking(
   return { printing, unconfirmed };
 }
 
-/** "A", "A and B", "A, B and C". */
-export const listWords = (words: readonly string[]) =>
-  words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
+import { listWords } from "../screen/plate";
 
-export const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
+export { listWords, plural } from "../screen/plate";
 
 export const partName = (u: Unit) => u.part_filename ?? `Part ${u.part_id}`;
 

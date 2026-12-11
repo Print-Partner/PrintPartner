@@ -3,11 +3,9 @@ import { useId, useRef, type KeyboardEvent } from "react";
 import { Link } from "react-router";
 import { filled } from "../core/filament";
 import { buildsQuery } from "../core/builds";
-import { listWords, partName, plural, type Bed } from "./beds";
-import "./beds-expand.css";
-
-/** Shown for every detail the core does not store for a printed plate yet. */
-export const NOT_RECORDED = "Not recorded";
+import { listWords, NOT_RECORDED, plural } from "../screen/plate";
+import "../screen/plate.css";
+import { partName, type Bed } from "./beds";
 
 const when = (at: string | null | undefined) =>
   at

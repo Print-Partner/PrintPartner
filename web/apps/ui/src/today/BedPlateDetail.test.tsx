@@ -9,7 +9,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildsQuery } from "../core/builds";
 import { bedsToClear } from "./beds";
-import { NOT_RECORDED } from "./BedPlateDetail";
+import { NOT_RECORDED } from "../screen/plate";
 import { ClearBeds } from "./ClearBeds";
 
 type Result = CheckoffResultList["results"][number];
@@ -37,7 +37,10 @@ const result = (id: string, printerId: string, extra: Partial<Result> = {}): Res
 });
 
 // A path string: jsdom replaces the global URL, which node:fs refuses.
-const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "beds-expand.css"), "utf8");
+const css = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), "../screen/plate.css"),
+  "utf8",
+);
 
 const PRINTERS: Record<string, string> = { p1: "Voron 2.4", p2: "Trident" };
 

@@ -1098,3 +1098,58 @@ fn gre_1896_add_rechecks_linked_units_inside_its_write() {
         .unwrap();
     assert_eq!(after, before);
 }
+
+/// GRE-2227: Add keeps the slicer's time and grams read from the staged file
+/// and the filament every linked unit's Part names; a file that states
+/// neither, or units whose Parts differ, records nothing.
+#[test]
+fn gre_2227_add_records_the_slicer_estimate_and_shared_filament() {
+    let queue = Harness::open();
+    queue.seed(&[]);
+    queue
+        .database()
+        .execute_batch(&format!(
+            "INSERT INTO build_profiles(id,tenant_id,name) VALUES(7,'{0}','Linked');
+             INSERT INTO parts(id,tenant_id,profile_id,match_key,filament_color_id)
+               VALUES(4,'{0}',7,'a.stl',' pla-black '),(11,'{0}',7,'b.stl','pla-red');",
+            queue.tenant
+        ))
+        .unwrap();
+    let add = |units: &str, file: &[u8]| {
+        let form: Vec<(String, String)> = [
+            ("printer_id", "p-moon"),
+            ("profile_id", "7"),
+            ("checkoff_units", units),
+        ]
+        .iter()
+        .map(|(k, v)| ((*k).into(), (*v).into()))
+        .collect();
+        let mut item = NewItem::parse(&form, Some(Some("plate.gcode"))).unwrap();
+        item.read_estimate(file);
+        let reply = queue.apply(Request::Add {
+            item,
+            artifact_path: "/data/exports/printer-uploads/a/plate.gcode".into(),
+            host_name: "Micron".into(),
+        });
+        let Reply::Item(added) = reply else {
+            panic!("Add refused: {reply:?}")
+        };
+        let keys = [
+            "estimated_duration_seconds",
+            "estimated_grams",
+            "filament_color_id",
+        ];
+        keys.map(|key| added[key].clone())
+    };
+    let timed = b"; filament used [g] = 12.5\n; estimated printing time (normal mode) = 1h 30m\n";
+    let one = r#"[{"part_id": 4, "unit_index": 0}, {"part_id": 4, "unit_index": 1}]"#;
+    assert_eq!(
+        add(one, timed),
+        [json!(5400), json!(12.5), json!("pla-black")]
+    );
+    let mixed = r#"[{"part_id": 4, "unit_index": 0}, {"part_id": 11, "unit_index": 0}]"#;
+    assert_eq!(
+        add(mixed, b"G28\n"),
+        [Value::Null, Value::Null, Value::Null]
+    );
+}

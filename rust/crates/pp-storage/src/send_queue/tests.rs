@@ -366,3 +366,50 @@ fn an_error_item_reads_outcome_unknown_only_when_send_now_refuses_it() {
         (&json!(false), &json!(true))
     );
 }
+
+#[test]
+fn gre_2227_schema_58_keeps_every_pre_58_row_and_reinstalls_idempotently() {
+    let directory = tempfile::tempdir().unwrap();
+    open(directory.path());
+    let db = database(directory.path());
+    db.execute_batch(
+        "INSERT INTO printer_send_queue(tenant_id,position,id,filename,artifact_path,printer_id,profile_id,match,wait_for_idle,start,state,checkoff_units,created_at,updated_at)
+         VALUES('default',0,'q1','a.gcode','/a','p1',7,'pinned',1,0,'queued','[{\"part_id\":4,\"unit_index\":0}]','2026-11-06T00:00:00.000Z','2026-11-06T00:00:00.000Z');
+         INSERT INTO print_link_grams(tenant_id,link_id,grams,units,basis,grams_per_mm,updated_at)
+         VALUES('default','l1',12.5,1,'estimated',0.0025,'2026-11-06T00:00:00.000Z');
+         ALTER TABLE printer_send_queue DROP COLUMN estimated_duration_seconds;
+         ALTER TABLE printer_send_queue DROP COLUMN estimated_grams;
+         ALTER TABLE printer_send_queue DROP COLUMN filament_color_id;
+         ALTER TABLE print_link_grams DROP COLUMN estimated_duration_seconds;
+         UPDATE app_settings SET value='57' WHERE tenant_id='default' AND key='schema_version';",
+    )
+    .unwrap();
+    let rows = |db: &Connection| -> (String, String) {
+        let queue = "SELECT json_array(id,filename,profile_id,state,checkoff_units,estimated_duration_seconds,estimated_grams,filament_color_id) FROM printer_send_queue";
+        let grams = "SELECT json_array(link_id,grams,units,basis,grams_per_mm,estimated_duration_seconds) FROM print_link_grams";
+        let one = |sql: &str| db.query_row(sql, [], |row| row.get(0)).unwrap();
+        (one(queue), one(grams))
+    };
+    drop(db);
+    let (owner, ready) = WriterOwner::open(directory.path(), Limits::default()).unwrap();
+    assert_eq!((ready.version, ready.previous_version), (58, 57));
+    owner.shutdown().unwrap();
+    assert!(directory.path().join("backups/pre-schema58.db").exists());
+    let db = database(directory.path());
+    let upgraded = rows(&db);
+    assert_eq!(
+        upgraded,
+        (
+            r#"["q1","a.gcode",7,"queued","[{\"part_id\":4,\"unit_index\":0}]",null,null,null]"#
+                .into(),
+            r#"["l1",12.5,1,"estimated",0.0025,null]"#.into()
+        )
+    );
+    // A step re-run after a crash adds nothing and changes no row.
+    for table in ["printer_send_queue", "print_link_grams"] {
+        install_schedule_columns(&db, table).unwrap();
+    }
+    assert_eq!(rows(&db), upgraded);
+    drop(db);
+    open(directory.path());
+}

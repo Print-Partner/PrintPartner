@@ -162,7 +162,7 @@ fn schema_55_migration_rollback_and_side_schema_validation() {
         )
     };
     exec(
-        "DROP TABLE pairing_attempts; DROP TABLE pairing_codes; DROP TABLE path_hints; ALTER TABLE build_experiments DROP COLUMN promoted_at; UPDATE app_settings SET value='54' WHERE tenant_id='default' AND key='schema_version';
+        "DROP TABLE pairing_attempts; DROP TABLE pairing_codes; DROP TABLE path_hints; ALTER TABLE build_experiments DROP COLUMN promoted_at; ALTER TABLE printer_send_queue DROP COLUMN estimated_duration_seconds; ALTER TABLE printer_send_queue DROP COLUMN estimated_grams; ALTER TABLE printer_send_queue DROP COLUMN filament_color_id; ALTER TABLE print_link_grams DROP COLUMN estimated_duration_seconds; UPDATE app_settings SET value='54' WHERE tenant_id='default' AND key='schema_version';
          CREATE TRIGGER reject_schema55 BEFORE UPDATE OF value ON app_settings WHEN NEW.tenant_id='default' AND NEW.key='schema_version' AND NEW.value='55'
          BEGIN SELECT RAISE(ABORT, 'schema55 stamp rejected'); END;",
     );

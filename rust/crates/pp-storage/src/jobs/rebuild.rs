@@ -513,6 +513,7 @@ pub(super) fn link_printer_upload(
             "units": checkoff_units,
             "unlabeled_names": unlabeled_names,
             "started": result.started,
+            "estimated_duration_seconds": result.estimated_duration_seconds,
         }),
     )?;
     if let Some(id) = link {
@@ -527,6 +528,7 @@ pub(super) fn link_printer_upload(
                 grams,
                 result.checkoff_units,
                 result.filament_grams_per_mm,
+                result.estimated_duration_seconds,
             )?;
         }
         result.checkoff_link_id = Some(id);

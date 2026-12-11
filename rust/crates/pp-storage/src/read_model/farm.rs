@@ -518,6 +518,8 @@ pub struct Farm {
     queue: Vec<QueuedSend>,
     /// Read only for match suggestions.
     library: Option<MatchLibrary>,
+    /// Read only for the Schedule timeline.
+    schedule: Option<schedule::ScheduleFacts>,
 }
 
 /// An open unmatched print with its raw object names.
@@ -538,6 +540,7 @@ pub(crate) struct Command {
     policy: auth::AuthPolicy,
     cancelled: Arc<AtomicBool>,
     match_library: bool,
+    schedule: bool,
 }
 
 impl WriterOwner {
@@ -572,6 +575,26 @@ impl FarmClient {
         self.submit(credential, cancelled, wait, true)
     }
 
+    /// [`Self::read`] plus the facts [`Farm::schedule`] joins (GRE-2227).
+    pub fn read_schedule(
+        &self,
+        credential: Credential,
+        cancelled: Arc<AtomicBool>,
+        wait: Duration,
+    ) -> Result<Farm> {
+        let flag = cancelled.clone();
+        super::submit_read(&self.shared, &flag, wait, |reply| Envelope::Farm {
+            command: Command {
+                credential,
+                policy: self.policy,
+                cancelled,
+                match_library: false,
+                schedule: true,
+            },
+            reply,
+        })
+    }
+
     fn submit(
         &self,
         credential: Credential,
@@ -586,6 +609,7 @@ impl FarmClient {
                 policy: self.policy,
                 cancelled,
                 match_library,
+                schedule: false,
             },
             reply,
         })
@@ -600,18 +624,24 @@ pub(crate) fn execute(connection: &mut Connection, command: Command) -> Result<F
     let tx = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
     let tenant = super::read_tenant(&tx, &command.credential, command.policy)?;
     let list = |key: &str| setting_list(&tx, &tenant, key);
+    let queue = marked_queue(&tx, &tenant)?;
+    let links = list("printer.checkoff_links")?;
+    let raw = command.schedule.then(|| (queue.clone(), links.clone()));
     let mut farm = Farm::parse(
         list("printer.fleet")?,
         list("integrations")?,
-        list("printer.checkoff_links")?,
+        links,
         list("printer.unattributed_prints")?,
-        marked_queue(&tx, &tenant)?,
+        queue,
     );
     if command.match_library {
         farm.library = Some(MatchLibrary::read(&tx, &tenant, &farm)?);
     }
     farm.name_parts(&tx, &tenant)?;
     farm.add_recorded_facts(&tx, &tenant)?;
+    if let Some((queue, links)) = raw {
+        farm.schedule = Some(schedule::facts(&tx, &tenant, &farm, &queue, &links)?);
+    }
     tx.commit()?;
     Ok(farm)
 }
@@ -847,6 +877,7 @@ impl Farm {
             unmatched: open,
             queue: queue.iter().filter_map(queued_send).collect(),
             library: None,
+            schedule: None,
         }
     }
 
@@ -1438,8 +1469,10 @@ fn queued_send(value: &Value) -> Option<QueuedSend> {
 }
 
 mod results;
+mod schedule;
 mod suggestions;
 mod tasks;
+pub use schedule::{ScheduleBlock, ScheduleBlockKind, SchedulePart, SchedulePrinter, ScheduleView};
 pub use suggestions::{
     FileNameEvidence, MatchBasis, MatchConfidence, MatchEvidence, MatchLibrary, MatchSuggestion,
     MatchSuggestionList, ObjectListEvidence, SuggestedBuild, SuggestedPlate, TIME_WINDOW_HOURS,

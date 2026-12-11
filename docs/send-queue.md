@@ -126,6 +126,7 @@ tables.
 | `checkoff_units` | Null or a JSON array of `{part_id, unit_index, object_name?}`. |
 | `upload_job_id`, `error`, `host_name` | Null or non-empty text. |
 | `created_at`, `updated_at` | Node's ISO timestamps. |
+| `estimated_duration_seconds`, `estimated_grams`, `filament_color_id` | Schema 58 (GRE-2227), null on rows written before it. The slicer's print time and grams read from the staged file when the item is added, and the filament every linked unit's Part names ([Schedule estimates](storage.md#schedule-estimates)). |
 
 A partial unique index, `printer_send_queue_one_sending`, allows at most one
 `sending` item per tenant and printer, the rule Node's dispatch checks before

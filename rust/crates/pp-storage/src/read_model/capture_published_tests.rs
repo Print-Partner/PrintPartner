@@ -37,6 +37,7 @@ impl Fixture {
         connection
             .execute_batch(include_str!("../send_queue/schema.sql"))
             .unwrap();
+        crate::send_queue::install_schedule_columns(&connection, "printer_send_queue").unwrap();
         connection.execute_batch(sql).unwrap();
         Self { root, connection }
     }

@@ -16,8 +16,10 @@ replace it with the measured value when the print finishes. Printers report
 millimetres, and the staged file is deleted after upload, so the conversion
 factor is kept at send (Alfala, 2026-11-07):
 
-- `pp_storage::print_grams::record_estimate` writes the estimate and its
-  `grams_per_mm`. A later estimate replaces it only until a length is measured.
+- `pp_storage::print_grams::record_estimate` writes the estimate, its
+  `grams_per_mm` and, from schema 58 (GRE-2227), the slicer's print time in
+  `estimated_duration_seconds`. A later estimate replaces it only until a
+  length is measured.
 - `pp_storage::print_grams::record_measured` stores `measured_mm`. With a
   `grams_per_mm`, the grams become `measured_mm × grams_per_mm` and the basis
   `measured` (`Recorded`). Without one, the estimate stays (`NoFactor`). A link

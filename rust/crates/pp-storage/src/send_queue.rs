@@ -37,6 +37,11 @@ use std::{collections::HashSet, time::SystemTime};
 
 /// The schema step that installs the table.
 pub(crate) const SCHEMA_STEP: u64 = 44;
+/// The step that adds the schedule's nullable columns (GRE-2227): the
+/// slicer's time, grams and the shared filament on each queue item, and the
+/// slicer's time on each Printer Checkoff link's grams row. Every stored row
+/// keeps its values and reads `NULL` in the new columns.
+pub(crate) const SCHEDULE_STEP: u64 = 58;
 /// Node's setting key for the queue.
 pub(crate) const LEGACY_KEY: &str = "printer.send_queue";
 /// Node's `INTERRUPTED_PRINTER_SEND_ERROR`, word for word.
@@ -72,7 +77,8 @@ pub(crate) fn rows(connection: &Connection, tenant: &str) -> Result<Option<Vec<V
         return Ok(None);
     }
     let mut statement = connection.prepare(&format!(
-        "SELECT {COLUMNS} FROM printer_send_queue WHERE tenant_id=?1 ORDER BY position"
+        "SELECT {COLUMNS},estimated_duration_seconds,estimated_grams,filament_color_id
+         FROM printer_send_queue WHERE tenant_id=?1 ORDER BY position"
     ))?;
     let items = statement
         .query_map([tenant], |row| {
@@ -109,6 +115,16 @@ pub(crate) fn rows(connection: &Connection, tenant: &str) -> Result<Option<Vec<V
             }
             item.insert("created_at".into(), Value::String(row.get(13)?));
             item.insert("updated_at".into(), Value::String(row.get(14)?));
+            // The schedule's estimates (GRE-2227), only when recorded.
+            if let Some(seconds) = row.get::<_, Option<i64>>(15)? {
+                item.insert("estimated_duration_seconds".into(), json!(seconds));
+            }
+            if let Some(grams) = row.get::<_, Option<f64>>(16)? {
+                item.insert("estimated_grams".into(), json!(grams));
+            }
+            if let Some(color) = row.get::<_, Option<String>>(17)? {
+                item.insert("filament_color_id".into(), Value::String(color));
+            }
             Ok(Value::Object(item))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -543,6 +559,20 @@ fn utf16_prefix(text: &str, units: usize) -> String {
             used <= units
         })
         .collect()
+}
+
+/// Adds the [`SCHEDULE_STEP`] columns of `table`. Each column is added only
+/// when missing, so a step interrupted after its first column reruns cleanly.
+pub(crate) fn install_schedule_columns(connection: &Connection, table: &str) -> Result<()> {
+    for statement in include_str!("send_queue/columns58.sql").lines() {
+        let words: Vec<&str> = statement.split_whitespace().collect();
+        if let [_, _, named, _, _, column, ..] = words[..]
+            && named == table
+        {
+            crate::schema::add_column(connection, table, column, statement)?;
+        }
+    }
+    Ok(())
 }
 
 pub mod units;

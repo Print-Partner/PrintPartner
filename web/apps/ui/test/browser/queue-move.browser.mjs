@@ -57,24 +57,50 @@ function core() {
     ...["q1", "q2", "q3", "q4"].map((id) => send(id, "micron")),
     send("q5", "micron", "done"),
   ];
+  const history = [];
+  const token = () => (history.push({ items, version }), `tok-${history.length}`);
   return (pathname, request) => {
+    if (request.method === "POST" && pathname === `${QUEUE}/undo`) {
+      ({ items } = history.pop());
+      version += 1;
+      return { status: 200, body: { items, version } };
+    }
+    const again = /\/items\/([^/]+)\/requeue$/.exec(pathname);
+    if (request.method === "POST" && again) {
+      const undoToken = token();
+      const item = {
+        ...items.find((i) => i.id === again[1]),
+        id: `again-${undoToken}`,
+        state: "queued",
+      };
+      items = [...items, item];
+      version += 1;
+      return { status: 200, body: { item, version, undo_token: undoToken } };
+    }
     if (request.method === "POST" && pathname === `${QUEUE}/move`) {
+      const undoToken = token();
       const [first] = items;
       items = [...items.slice(1), { ...first, printer_id: "trident" }];
       version += 1;
       const moved = [items.at(-1)];
       return {
         status: 200,
-        body: { moved, skipped: [{ id: "q2", reason: "profile_mismatch" }], version },
+        body: {
+          moved,
+          skipped: [{ id: "q2", reason: "profile_mismatch" }],
+          version,
+          undo_token: undoToken,
+        },
       };
     }
     const reorder = /\/items\/([^/]+)\/position$/.exec(pathname);
     if (request.method === "POST" && reorder) {
+      const undoToken = token();
       const at = items.findIndex((item) => item.id === reorder[1]);
       const item = items[at];
       items = [...items.slice(0, at), items[at + 1], item, ...items.slice(at + 2)];
       version += 1;
-      return { status: 200, body: { item, version } };
+      return { status: 200, body: { item, version, undo_token: undoToken } };
     }
     if (pathname === QUEUE) return { status: 200, body: { items, version } };
     if (pathname === "/api/v2/schedule")
@@ -87,6 +113,30 @@ function core() {
 
 // Each viewport starts from the same queue.
 let current = core();
+
+async function doubleClickAndFocus(page, grid, undo, problems) {
+  let requeues = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("/requeue")) requeues += 1;
+  });
+  const settle = async () => {
+    await page.waitForTimeout(500);
+    return requeues;
+  };
+  const requeue = grid.getByRole("button", { name: "Re-queue: plate-q5.gcode" });
+  await requeue.click();
+  await undo.waitFor({ timeout: 10_000 });
+  await requeue.dblclick({ delay: 100 });
+  if ((await settle()) !== 2) problems.push(`one double click sent ${requeues - 1} re-queues`);
+  await requeue.click();
+  if ((await settle()) !== 3) problems.push("a separate click after a double click sent nothing");
+  await undo.press("Enter");
+  await page
+    .waitForFunction(() => globalThis.document.activeElement?.tagName === "TR", null, {
+      timeout: 10_000,
+    })
+    .catch(() => problems.push("Enter on Undo left focus off the queue rows"));
+}
 
 async function check(browser, origin, viewport) {
   current = core();
@@ -152,7 +202,7 @@ async function check(browser, origin, viewport) {
     await page.getByRole("checkbox", { name: "Select plate-q3.gcode" }).click();
     await page.keyboard.press("Alt+ArrowDown");
     await page
-      .getByText(/Moved plate-q3\.gcode down/)
+      .getByText(/^Moved plate-q3\.gcode down/)
       .waitFor({ state: "attached", timeout: 10_000 });
     await page.waitForFunction(() =>
       globalThis.document.activeElement?.textContent?.includes("plate-q3.gcode"),
@@ -164,13 +214,42 @@ async function check(browser, origin, viewport) {
     ) {
       problems.push("Alt+Down left q3 above q4");
     }
+
+    await page.keyboard.press("Control+z");
+    await page
+      .getByText(/^Undone: Moved plate-q3\.gcode down/)
+      .waitFor({ state: "attached", timeout: 10_000 });
+
+    await grid.getByRole("button", { name: "Re-queue: plate-q5.gcode" }).click();
+    const hint = "plate-q5.gcode re-queued on Micron · 0 units. Undo with Ctrl+Z.";
+    await page.getByText(hint).waitFor({ state: "attached", timeout: 10_000 });
+    const undo = page.getByRole("group", { name: "Queue changes" }).getByRole("button");
+    await undo.waitFor({ timeout: 10_000 });
+    const undoOverflow = await overflow(page);
+    if (undoOverflow > 0)
+      problems.push(`Farm overflows sideways by ${undoOverflow}px after re-queue`);
+    const undoViolations = await axeViolations(page);
+    if (undoViolations.length) problems.push(`axe after re-queue: ${undoViolations.join(", ")}`);
+    if (SHOTS) {
+      await undo.scrollIntoViewIfNeeded();
+      await page
+        .getByRole("region", { name: "Send queue" })
+        .screenshot({ path: path.join(SHOTS, `queue-requeue-undo-${size}.png`) });
+    }
+    await undo.click();
+    await page
+      .getByText("Undone: Re-queued plate-q5.gcode on Micron")
+      .waitFor({ state: "attached", timeout: 10_000 });
+    if ((await grid.getByText("plate-q5.gcode").count()) !== 1)
+      problems.push("Undo left the re-queued copy");
+    await doubleClickAndFocus(page, grid, undo, problems);
     if (errors.length) problems.push(`page errors: ${errors.join("; ")}`);
   } finally {
     await context.close();
   }
   if (problems.length) throw new Error(`chromium ${size} queue-move: ${problems.join("; ")}`);
   log(
-    `PASS chromium ${size} queue-move: 0px overflow, picker reasons focusable, move and reorder announced, axe 0 violations`,
+    `PASS chromium ${size} queue-move: 0px overflow, picker reasons focusable, move, reorder, re-queue and undo announced, one write per double click, focus kept after Undo, axe 0 violations`,
   );
 }
 

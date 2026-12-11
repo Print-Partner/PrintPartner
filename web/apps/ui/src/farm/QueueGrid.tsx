@@ -8,6 +8,13 @@ import { writeCore } from "../core/rust";
 import { sendStatus, type QueuedSend } from "../core/sendQueue";
 import { reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import {
+  firstClick,
+  isRequeueKey,
+  requeueable,
+  useRecordUndo,
+  useRequeue,
+} from "../screen/queueUndo";
 import { useReducedMotion } from "../theme/useReducedMotion";
 import { MoveToPrinter } from "./MoveToPrinter";
 import { plates } from "./queueMove";
@@ -29,23 +36,55 @@ const CONFLICT =
 
 const isQueued = (row: Row) => row.item.state === "queued";
 
-/**
- * Keys the row handles even while focus is on a control inside it (the checkbox after a click):
- * Escape, Ctrl/Cmd+A outside text fields, Shift+Up/Down and Alt+Up/Down/Home. Space and Enter
- * stay with the control.
- */
-function rowShortcut(event: KeyboardEvent<HTMLElement>) {
-  const { key, target } = event;
-  const arrow = key === "ArrowUp" || key === "ArrowDown";
-  if (key === "Escape" || (event.shiftKey && arrow)) return true;
-  if (event.altKey && (arrow || key === "Home")) return true;
-  const typing =
+type FocusNext = { id: string; after: "mount" } | { id: string; after: "reread"; version: number };
+
+function typingIn(target: EventTarget) {
+  return (
     target instanceof HTMLElement &&
     (target.isContentEditable ||
       target instanceof HTMLTextAreaElement ||
       (target instanceof HTMLInputElement &&
-        !["checkbox", "radio", "button"].includes(target.type)));
-  return (event.ctrlKey || event.metaKey) && key.toLowerCase() === "a" && !typing;
+        !["checkbox", "radio", "button"].includes(target.type)))
+  );
+}
+
+function rowShortcut(event: KeyboardEvent<HTMLElement>) {
+  const { key } = event;
+  const arrow = key === "ArrowUp" || key === "ArrowDown";
+  if (key === "Escape" || (event.shiftKey && arrow)) return true;
+  if (event.altKey && (arrow || key === "Home")) return true;
+  if (typingIn(event.target)) return false;
+  return isRequeueKey(event) || ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "a");
+}
+
+function RequeueButton(props: {
+  filename: string;
+  off: boolean;
+  reasonId: string | undefined;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="pp-button pp-queue-step"
+      aria-label={`Re-queue: ${props.filename}`}
+      aria-keyshortcuts="Q"
+      aria-disabled={props.off || undefined}
+      aria-describedby={props.reasonId}
+      onClick={(event) => firstClick(event) && props.onClick()}
+    >
+      Re-queue
+    </button>
+  );
+}
+
+function RequeueReason({ id, reason, rows }: { id: string; reason: string | null; rows: Row[] }) {
+  if (!reason || !rows.some((row) => requeueable(row.item))) return null;
+  return (
+    <p id={id} className="pp-mutation-reason">
+      Re-queue is off: {reason}
+    </p>
+  );
 }
 
 /**
@@ -82,18 +121,24 @@ export function QueueGrid({
   const [notice, setNotice] = useState<string | null>(null);
   const [moved, setMoved] = useState<string | null>(null);
   /** The row that takes focus once it is mounted and the queue read is at least `version`. */
-  const [focusNext, setFocusNext] = useState<{ id: string; version: number } | null>(null);
+  const [focusNext, setFocusNext] = useState<FocusNext | null>(null);
+  const recordUndo = useRecordUndo();
+  const requeue = useRequeue();
+  const requeueReason = useId();
   const rowEls = useRef(new Map<string, HTMLTableRowElement>());
 
   const queuedIds = rows.filter(isQueued).map((row) => row.item.id);
   const chosen = rows.filter((row) => isQueued(row) && selected.has(row.item.id));
   const active = rows.some((row) => row.item.id === cursor) ? cursor : (rows[0]?.item.id ?? null);
   const blocked = offline ? OFFLINE_REASON : version === undefined ? NO_VERSION : null;
+  const requeueBlocked = requeue.blocked(version);
 
   // A reordered row takes focus only after the reread that puts it in its new place lands;
   // focusing it earlier loses focus when React moves the row.
   useEffect(() => {
-    if (!focusNext || version === undefined || version < focusNext.version) return;
+    if (!focusNext) return;
+    if (focusNext.after === "reread" && (version === undefined || version < focusNext.version))
+      return;
     const listed = rows.some((row) => row.item.id === focusNext.id);
     // A row that left the view (a filter hid it) hands focus to the first row instead.
     const el = rowEls.current.get(listed ? focusNext.id : (rows[0]?.item.id ?? ""));
@@ -131,9 +176,10 @@ export function QueueGrid({
     mutationFn: ({ item, body }: { item: QueuedSend; body: ReorderSendRequest; said: string }) =>
       writeCore("reorderQueuedSend", { id: item.id }, body),
     onSuccess: async (receipt, { item, said }) => {
-      setFocusNext({ id: item.id, version: receipt.version });
+      setFocusNext({ id: item.id, after: "reread", version: receipt.version });
       setMoved(reduced ? null : item.id);
       setSaid(said);
+      recordUndo("reorder", receipt.undo_token, said.replace(/\.$/, ""));
       await queryClient.invalidateQueries({ queryKey: ["core", "send-queue"] });
       void queryClient.invalidateQueries({ queryKey: ["core", "schedule"] });
     },
@@ -191,7 +237,7 @@ export function QueueGrid({
     // A row outside the rendered window is pinned, then focused once it mounts.
     const el = rowEls.current.get(next.item.id);
     if (el) el.focus();
-    else setFocusNext({ id: next.item.id, version: version ?? 0 });
+    else setFocusNext({ id: next.item.id, after: "mount" });
     if (!extend) return;
     const from = anchor !== null && rows.some((r) => r.item.id === anchor) ? anchor : row.item.id;
     select(range(from, next.item.id));
@@ -211,6 +257,9 @@ export function QueueGrid({
     } else if (key === "Escape" && chosen.length > 0) {
       clear();
       setSaid("Selection cleared.");
+    } else if (isRequeueKey(event)) {
+      if (!requeueable(row.item)) return false;
+      if (!event.repeat) requeue.requeue(row.item, row.filter.printer.label, version);
     } else if (key === "Enter") {
       setOpenId(row.item.id);
     } else return false;
@@ -351,6 +400,14 @@ export function QueueGrid({
                 <td data-label="Printer">{filter.printer.label}</td>
                 <td data-label="State">{sendStatus(item)}</td>
                 <td>
+                  {requeueable(item) && (
+                    <RequeueButton
+                      filename={item.filename}
+                      reasonId={requeueBlocked ? requeueReason : undefined}
+                      off={Boolean(requeueBlocked) || requeue.pending}
+                      onClick={() => requeue.requeue(item, filter.printer.label, version)}
+                    />
+                  )}
                   {queued && (
                     <div className="pp-queue-order">
                       {(["up", "down", "top"] as const).map((how) => (
@@ -376,6 +433,8 @@ export function QueueGrid({
       <p role="status" aria-live="polite" className="pp-visually-hidden">
         {said}
       </p>
+      <RequeueReason id={requeueReason} reason={requeueBlocked} rows={rows} />
+      {requeue.feedback}
       {open && renderDetails(open, () => setOpenId(null))}
       {picking && chosen.length > 0 && version !== undefined && (
         <MoveToPrinter
@@ -386,12 +445,13 @@ export function QueueGrid({
             setPicking(false);
             setNotice(CONFLICT);
           }}
-          onMoved={(summary) => {
+          onMoved={(summary, undoToken) => {
+            recordUndo("move", undoToken, summary.replace(/\.$/, ""));
             setPicking(false);
             clear();
             // The toolbar that opened the picker is gone, so focus returns to the grid's row.
             const back = active ?? queuedIds[0];
-            if (back) setFocusNext({ id: back, version: version ?? 0 });
+            if (back) setFocusNext({ id: back, after: "mount" });
             setSaid(summary);
             setNotice(null);
           }}

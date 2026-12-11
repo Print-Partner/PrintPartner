@@ -4,18 +4,20 @@ import type {
   VerifyBatchReceipt,
 } from "@print-partner/rust-client";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { checkoffQuery, REFRESH_MS } from "../core/checkoff";
 import { CoreError, RedirectedWrite } from "../core/client";
 import { useModule } from "../core/modules";
 import { readCore, writeCore } from "../core/rust";
+import { sendQueueQuery } from "../core/sendQueue";
 import { useSpoolJoin } from "../core/spools";
 import { tasksQuery, type Task } from "../core/workflow";
 import { isAutoRetryableLostSend, lostSend, newKey, resendable } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { queryScreenState } from "../screen/queryState";
+import { firstClick, isRequeueKey, QueueUndoBar, useRequeue } from "../screen/queueUndo";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import {
   CancelPrintButton,
@@ -36,7 +38,7 @@ import {
 } from "./beds";
 import { ClearBeds } from "./ClearBeds";
 import { TonightTaskList } from "./TonightTaskList";
-import { tonightItems, type TonightItem } from "./tonightSort";
+import { failedSend, tonightItems, type TonightItem } from "./tonightSort";
 
 type CheckoffResult = CheckoffResultList["results"][number];
 type FarmPrinter = FarmPrinterList["printers"][number];
@@ -560,8 +562,37 @@ function Tonight({
 }) {
   const list = printers.data?.printers;
   const items = useMemo(() => tonightItems(list ?? [], results), [list, results]);
+  const failing = items.some((item) => item.severity === "failed");
+  const queue = useQuery({ ...sendQueueQuery, enabled: failing });
+  const requeue = useRequeue();
+  const reasonId = useId();
   if (list?.length === 0) return null;
   const byId = new Map((list ?? []).map((p) => [p.id, p]));
+  const sendOf = (item: TonightItem) => {
+    const p = byId.get(item.id);
+    if (!p || item.status !== "Failed") return undefined;
+    return failedSend(results, p, queue.data?.items ?? []);
+  };
+  const requeueRow = (item: TonightItem) => {
+    const send = sendOf(item);
+    if (send) requeue.requeue(send, item.printer, queue.data?.version);
+  };
+  const blocked = requeue.blocked(queue.data?.version);
+  const showReason = blocked !== null && items.some((item) => sendOf(item));
+  const action = (item: TonightItem) =>
+    sendOf(item) && (
+      <button
+        type="button"
+        className="pp-button pp-tonight-action"
+        aria-label={`Re-queue ${item.printer}`}
+        aria-keyshortcuts="Q"
+        aria-disabled={blocked || requeue.pending ? true : undefined}
+        aria-describedby={blocked ? reasonId : undefined}
+        onClick={(event) => firstClick(event) && requeueRow(item)}
+      >
+        Re-queue
+      </button>
+    );
   // Cancel print on a running printer (spool too light is one) or a paused one; the trigger
   // says why when it cannot.
   const controls = (item: TonightItem) => {
@@ -585,7 +616,25 @@ function Tonight({
     <section aria-labelledby="pp-tonight-title">
       <h2 id="pp-tonight-title">Tonight</h2>
       {list ? (
-        <TonightTaskList items={items} controls={controls} />
+        <>
+          <QueueUndoBar />
+          {requeue.feedback}
+          {showReason && (
+            <p id={reasonId} className="pp-mutation-reason">
+              Re-queue is off: {blocked}
+            </p>
+          )}
+          <TonightTaskList
+            items={items}
+            controls={controls}
+            action={action}
+            onRowKey={(item, event) => {
+              if (!isRequeueKey(event) || !sendOf(item)) return;
+              event.preventDefault();
+              if (!event.repeat) requeueRow(item);
+            }}
+          />
+        </>
       ) : printers.isError ? (
         <p className="pp-muted">Printer states could not be read.</p>
       ) : (

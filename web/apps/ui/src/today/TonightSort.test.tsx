@@ -716,3 +716,131 @@ describe("Tonight accessibility", () => {
     expect(audit.violations).toEqual([]);
   });
 });
+
+describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
+  const send = (state: "error" | "queued" | "done" | "cancelled", id: string, profile = 31) => ({
+    id,
+    filename: "link-fail.gcode",
+    printer_id: "p-fail",
+    profile_id: profile,
+    state,
+    start: true,
+    wait_for_idle: false,
+    unit_count: 1,
+    created_at: null,
+    updated_at: "2026-11-05T18:00:00.000Z",
+    error: "Print failed",
+    upload_job_id: null,
+    outcome_unknown: false,
+  });
+
+  function withQueue(
+    listed: boolean,
+    { profile = 31, versioned = true, more = [] as ReturnType<typeof send>[] } = {},
+  ) {
+    const core = fakeCore();
+    const queue: { items: ReturnType<typeof send>[]; version?: number } = {
+      items: listed ? [send("error", "s1", profile), ...more] : more,
+      version: versioned ? 4 : undefined,
+    };
+    const posts: { path: string; body: unknown }[] = [];
+    const base = core.fetchMock.getMockImplementation()!;
+    core.fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        posts.push({ path, body: JSON.parse(String(init.body)) });
+        if (path.endsWith("/requeue")) {
+          queue.items = [...queue.items, send("queued", "s2")];
+          queue.version = 5;
+          return json({ item: send("queued", "s2"), version: 5, undo_token: "tok-t" });
+        }
+        queue.items = queue.items.filter((i) => i.id !== "s2");
+        return json({ ...queue, version: 6 });
+      }
+      if (path === "/api/v2/printer-send-queue") return json(queue);
+      return base(path);
+    });
+    renderToday(core);
+    return { posts, printers: core.state.printers };
+  }
+
+  it("re-queues with Q, keeps the bed as it is, and Ctrl+Z takes it back", async () => {
+    const { posts, printers } = withQueue(true);
+    const list = await tonightList();
+    const button = await within(list).findByRole("button", { name: "Re-queue Bambu" });
+    expect(within(list).queryByRole("link", { name: "Re-queue Bambu" })).toBeNull();
+    fireEvent.keyDown(button, { key: "q" });
+    const said = "link-fail.gcode re-queued on Bambu · 1 unit. Undo with Ctrl+Z.";
+    await waitFor(() => expect(screen.getAllByText(said)).toHaveLength(1));
+    expect(posts).toEqual([
+      { path: "/api/v2/printer-send-queue/items/s1/requeue", body: { expected_version: 4 } },
+    ]);
+    expect(printers.find((p) => p.id === "p-fail")?.state.display).toBe("failed");
+    expect((await wcag(list)).violations).toEqual([]);
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await screen.findByText("Undone: Re-queued link-fail.gcode on Bambu");
+    expect(posts.at(-1)).toEqual({
+      path: "/api/v2/printer-send-queue/undo",
+      body: { undo_token: "tok-t" },
+    });
+  });
+
+  it("re-queues the failed send, not a newer removed one with the same printer, Build and file", async () => {
+    const removed = { ...send("cancelled", "s0"), updated_at: "2026-11-06T09:00:00.000Z" };
+    const { posts } = withQueue(true, { more: [removed] });
+    const button = await within(await tonightList()).findByRole("button", {
+      name: "Re-queue Bambu",
+    });
+    fireEvent.keyDown(button, { key: "Q", shiftKey: true });
+    fireEvent.click(button, { detail: 2 });
+    fireEvent.click(button, { detail: 1 });
+    await screen.findByText(/re-queued on Bambu/);
+    expect(posts.map((p) => p.path)).toEqual(["/api/v2/printer-send-queue/items/s1/requeue"]);
+  });
+
+  it.each([
+    ["the queue no longer lists the failed send", false, {}],
+    ["only a removed send matches", false, { more: [send("cancelled", "s0")] }],
+    ["the same file name was sent for another Build", true, { profile: 99 }],
+    ["two sent sends match", true, { more: [send("done", "s3")] }],
+  ])("keeps the Checkoff link when %s", async (_, listed, options) => {
+    const { posts } = withQueue(listed, options);
+    const list = await tonightList();
+    await waitFor(() =>
+      expect(within(list).getByRole("link", { name: "Re-queue Bambu" }).getAttribute("href")).toBe(
+        "/builds/31/checkoff",
+      ),
+    );
+    expect(within(list).queryByRole("button", { name: "Re-queue Bambu" })).toBeNull();
+    fireEvent.keyDown(within(list).getByRole("link", { name: "Re-queue Bambu" }), { key: "q" });
+    expect(posts).toEqual([]);
+  });
+
+  it("shows why Re-queue is off and ties the reason to the button", async () => {
+    const { posts } = withQueue(true, { versioned: false });
+    const list = await tonightList();
+    const button = await within(list).findByRole("button", { name: "Re-queue Bambu" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    const why = document.getElementById(button.getAttribute("aria-describedby")!);
+    expect(why?.textContent).toBe(
+      "Re-queue is off: The core did not report the queue version. Reload the queue.",
+    );
+    expect(why?.classList.contains("pp-visually-hidden")).toBe(false);
+    fireEvent.click(button);
+    fireEvent.keyDown(button, { key: "q" });
+    expect(posts).toEqual([]);
+    expect((await wcag(screen.getByRole("region", { name: "Tonight" }))).violations).toEqual([]);
+  });
+
+  it("re-queues once for a held Q", async () => {
+    const { posts } = withQueue(true);
+    const list = await tonightList();
+    const button = await within(list).findByRole("button", { name: "Re-queue Bambu" });
+    fireEvent.keyDown(button, { key: "q", repeat: true });
+    await act(async () => {});
+    expect(posts).toEqual([]);
+    fireEvent.keyDown(button, { key: "q" });
+    fireEvent.keyDown(button, { key: "q", repeat: true });
+    await screen.findByText(/re-queued on Bambu/);
+    expect(posts).toHaveLength(1);
+  });
+});

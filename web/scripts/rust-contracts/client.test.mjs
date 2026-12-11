@@ -150,6 +150,7 @@ const optionalMembers = {
   UpdateIntegrationRequest: new Set(["expected_revision", "name", "base_url", "enabled", "username", "api_key", "password"]),
   // Create defaults the margin and slot count; an edit sends only the fields it changes.
   CreatePrinterRequest: new Set(["margin_mm", "max_filament_slots", "integration_id"]),
+  SetLoadedFilamentsRequest: new Set(["slots.*.filament_color_id", "slots.*.label", "slots.*.spool_id"]),
   UpdatePrinterRequest: new Set(["name", "model", "bed_width_mm", "bed_depth_mm", "bed_height_mm", "margin_mm", "max_filament_slots", "integration_id"]),
 };
 

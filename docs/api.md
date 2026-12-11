@@ -272,6 +272,19 @@ Served only by the Rust core with both rebuild gates on, behind a session or API
 
 `grams_needed` is `measured` or `estimated` (each with `grams` and the `job_count` used), or `unknown` with a reason. It comes from past sends: each send's grams (the Printer Checkoff link's row in `print_link_grams`) divided by the units that send prints, averaged over the Part's five most recent sends with a checked-off unit for it, times the remaining units, rounded up. A Part with any measured send uses only measured sends. The reason is `grams_not_recorded` when no checked-off unit of the Build belongs to a send with grams, and `part_not_printed` when other Parts have such sends but this one does not. The owner chose the writer's design (GRE-1165): the send queue records the slicer's estimate when a job is uploaded, and the status watcher replaces it with the length the printer measured, converted with the send's grams per millimetre, when the print finishes. `estimated` is the basis while any Part's grams come only from estimates. It carries `reason: "measured_length_not_convertible"` when the printer measured a length but the sent file stated no length to convert it with; otherwise `reason` is `null`. `estimated` and `measured` both decide `status`. `grams_available` is `spoolman` (whole grams over unarchived spools, rounded down) or `unknown` with a reason (`not_spoolman`, `integration_missing`, `integration_disabled` (the integration is `enabled: false` and is not contacted), `unreachable`, `filament_missing`, `spool_weight_missing`). Unknown never reads as zero, and an unknown on either side gives `status: unknown`, never `short`. The read never reserves or deducts stock. Errors are [problem responses](problem-responses.md).
 
+### Fleet Spools (Rust-only)
+
+```text
+GET /api/v2/spools
+```
+
+GRE-2226. Served only by the Rust core with Spoolman stock reads configured, behind a session or API key. Storage checks the credential and reads the Spoolman Module state, the Spoolman integrations and every printer's stored slots in one SQLite read. Only then does the core read each enabled integration's inventory, once. The body (`FleetSpoolList`) is one of:
+
+- `module_off` with `module: "spoolman"` and the same `reason` that `/health` lists. No Spoolman request is made.
+- `ready` with `integrations` (each Spoolman integration in stored order, with `status`: `read`, `disabled` (not contacted) or `unreachable`) and `spools`, sorted by `spool_id`.
+
+Each spool has `spool_id` (`spoolman:{integration}:spool:{id}`), `integration_id`, `filament_id` (`spoolman:{integration}:filament:{id}`), Spoolman's `name`, `vendor`, `material`, `color_hex`, `remaining_grams` and `initial_grams` (whole grams, rounded down), `location`, `lot_nr`, `comment` and `last_used`, and `loaded_on`: each `{printer_id, printer_name, slot}` whose stored slot names that spool. Every field is present; an unknown value is `null`, never a guess, and a weight Spoolman does not report is never read as zero. A disabled or unreachable integration lists no spools. The read never reserves, deducts or assigns stock. Errors are [problem responses](problem-responses.md).
+
 ### Spoolman deductions (Rust-only)
 
 ```text
@@ -480,9 +493,12 @@ POST   /integrations/:id/test
 GET    /integrations/:id/status
 POST   /printer-send-queue
 POST   /printer-send-queue/checkoff-preview
+PUT    /api/v2/printers/:id/loaded-filaments
 POST   /api/v2/printers/:id/cancel
 POST   /api/v2/printers/:id/cancel/reconcile
 ```
+
+`PUT /api/v2/printers/:id/loaded-filaments` (GRE-2226) replaces what each slot holds. The body is `{ "slots": [{ "slot", "filament_color_id"?, "label"?, "spool_id"? }] }`; unknown keys are refused. Slots left out become empty. Text is trimmed and blank text reads as unset. Storage checks the credential before it reads or writes. It answers 200 `{ "printer_id", "loaded_filaments": [{ "slot", "filament_color_id", "label", "spool_id" }] }` with one row per slot, or 400 `invalid_printer` with `/slots` errors when a slot is outside 1 to the printer's `max_filament_slots`, a slot or spool is named twice, text is too long, or `spool_id` is not `spoolman:{integration}:spool:{id}`. An unknown printer is 404 `printer_not_found`. A refused body stores nothing. The write only records the slot; it contacts neither Spoolman nor the printer.
 
 The two cancel routes cancel the print a Moonraker or PrusaLink printer reports, once, and settle an unknown outcome. See [Printer cancel](printer-cancel.md).
 

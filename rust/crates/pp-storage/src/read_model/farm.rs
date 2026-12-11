@@ -136,7 +136,9 @@ pub struct LoadedFilament {
     /// `#rrggbb` when the slot holds a catalog colour, else omitted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_hex: Option<String>,
-    /// The Spoolman spool loaded in the slot; omitted while unknown.
+    /// The Spoolman spool stored for the slot
+    /// (`spoolman:{integration}:spool:{id}`, set by
+    /// `PUT /api/v2/printers/{id}/loaded-filaments`); omitted when none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spool_id: Option<String>,
     /// That spool's Spoolman name; omitted while unknown.
@@ -1237,6 +1239,22 @@ fn execution(
     }
 }
 
+/// Each stored printer slot that names a spool: `(printer id, printer name,
+/// slot, spool)`, in stored printer and slot order (GRE-2226).
+pub(crate) fn spool_slots(fleet: &[Value]) -> Vec<(String, String, u8, String)> {
+    fleet
+        .iter()
+        .filter_map(printer)
+        .flat_map(|printer| {
+            let (id, name) = (printer.id, printer.name);
+            printer
+                .loaded_filaments
+                .into_iter()
+                .filter_map(move |slot| Some((id.clone(), name.clone(), slot.slot, slot.spool_id?)))
+        })
+        .collect()
+}
+
 /// Node's `parsePrinterMachine` and `ensureSlots`.
 fn printer(value: &Value) -> Option<StoredPrinter> {
     let id = match &value["id"] {
@@ -1270,7 +1288,11 @@ fn printer(value: &Value) -> Option<StoredPrinter> {
                     .unwrap_or_default()
                     .to_owned(),
                 material: None,
-                spool_id: None,
+                spool_id: row
+                    .and_then(|row| row["spool_id"].as_str())
+                    .map(str::trim)
+                    .filter(|spool| !spool.is_empty())
+                    .map(str::to_owned),
                 spool_name: None,
                 remaining_grams: None,
             }

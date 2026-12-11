@@ -121,8 +121,8 @@ impl Gate {
 }
 
 #[derive(Clone)]
-struct App {
-    gate: Gate,
+pub(crate) struct App {
+    pub(crate) gate: Gate,
     client: ReadClient,
 }
 
@@ -130,7 +130,7 @@ impl App {
     /// Runs `read` with the request's credential, and returns its result
     /// with whether the request is HEAD. Refusals and storage errors are the
     /// error response.
-    async fn read<T: Send + 'static>(
+    pub(crate) async fn read<T: Send + 'static>(
         &self,
         request: axum::extract::Request,
         read: impl FnOnce(&ReadClient, Credential, &AtomicBool, Duration) -> Result<T> + Send + 'static,
@@ -162,7 +162,7 @@ impl App {
 /// units at `/` and `/api/v1`. Filament labels come from the colour catalog only; Plans that name
 /// custom or Spoolman filaments answer 503 until those lookups are ported. With
 /// [`AcceptedHttpConfig::with_stock`], Plans also serve `/plans/{id}/filament-shortfalls` at the
-/// same three prefixes.
+/// same three prefixes, and `/api/v2/spools` ([`crate::spools`]).
 pub fn accepted_router(config: AcceptedHttpConfig, client: ReadClient) -> Router {
     let gate = Gate::open(config);
     let stock = gate.config.stock.is_some();
@@ -173,7 +173,10 @@ pub fn accepted_router(config: AcceptedHttpConfig, client: ReadClient) -> Router
     // Node registers Part routes at `/` and `/api/v1` only.
     let parts = plans.clone().route("/parts/{id}/assembled", get(assembled));
     // The Checkoff tab's unit read is Rust-only and served under `/api/v2`.
-    let plans = plans.route("/plans/{id}/checkoff/units", get(checkoff_units));
+    let mut plans = plans.route("/plans/{id}/checkoff/units", get(checkoff_units));
+    if stock {
+        plans = plans.route("/spools", get(crate::spools::list));
+    }
     gate.guard(
         Router::new()
             .merge(parts.clone())

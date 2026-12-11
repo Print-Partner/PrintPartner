@@ -67,6 +67,7 @@ fn a_printer_answers_as_its_configuration() {
         slot: 1,
         filament_color_id: Some("pla-black".into()),
         label: "PLA".into(),
+        spool_id: None,
     };
     let stored = Printer {
         id: "p-1".into(),

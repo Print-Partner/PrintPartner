@@ -138,11 +138,13 @@ fn scenario() -> (
         label: label.into(),
         hex: None,
         material: None,
+        ..Default::default()
     };
     let spool = |id, filament_id, remaining_g| InventorySpool {
         id,
         filament_id,
         remaining_g,
+        ..Default::default()
     };
     let inventory = Inventory {
         filaments: HashMap::from([
@@ -437,11 +439,13 @@ fn workflow_stock_maps_shortfalls_and_never_treats_unknown_as_zero() {
         label: label.into(),
         hex: None,
         material: None,
+        ..Default::default()
     };
     let inv_spool = |id, filament_id, remaining_g| InventorySpool {
         id,
         filament_id,
         remaining_g,
+        ..Default::default()
     };
     let inventory = Inventory {
         filaments: HashMap::from([(2, inv_filament("Black")), (3, inv_filament("White"))]),

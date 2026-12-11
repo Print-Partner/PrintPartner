@@ -162,9 +162,14 @@ guessed:
   PrusaLink `time_remaining` or Bambu `mc_remaining_time`. Moonraker's
   driver reports none, so its printers omit it.
 - Each `loaded_filaments` row adds `color_hex` when the slot holds a catalog
-  colour. `material`, `spool_id`, `spool_name` and `remaining_grams` are
-  Spoolman facts. Farm reads are one SQLite read and never contact Spoolman,
-  so these stay omitted until a Spoolman-backed read supplies them.
+  colour, and `spool_id` (`spoolman:{integration}:spool:{id}`) when the slot
+  was set to a Spoolman spool through
+  `PUT /api/v2/printers/:id/loaded-filaments` (GRE-2226). `spool_id` is the
+  stored reference, not a live fact. `material`, `spool_name` and
+  `remaining_grams` are Spoolman facts. Farm reads are one SQLite read and
+  never contact Spoolman, so these stay omitted. The Fleet Spools read,
+  `GET /api/v2/spools`, joins the stored `spool_id`s with Spoolman; see
+  [Fleet Spools](api.md#fleet-spools-rust-only).
 
 `bed_clear` is `clear` only after an operator confirmation: a verified result
 on that printer whose `applied_at` is not older than any later finished print.

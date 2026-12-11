@@ -8,6 +8,7 @@ pub mod history;
 mod json_body;
 pub mod metrics;
 pub mod planning;
+pub mod spools;
 pub use context::{CapturedContext, PlateRef, RevisionRef, UnitHistory};
 pub use json_body::{AcceptedBatchJsonBody, AcceptedReadJsonBody, AcceptedSnapshotJsonBody};
 pub mod stock;
@@ -78,6 +79,9 @@ pub struct Batch {
     /// [`ReadClient::read_checkoff_units`]; see [`crate::plates::head_plates`].
     #[serde(skip)]
     pub plates: Option<HeadPlates>,
+    /// The Fleet Spools inputs, read only by [`ReadClient::read_spools`].
+    #[serde(skip)]
+    pub spools: Option<spools::SpoolInputs>,
 }
 
 /// A head Plate revision id and, by Required-unit token, the Plate id,
@@ -110,6 +114,8 @@ enum Target {
     Stock(i64),
     /// One Plan plus the head Plate of each of its placed Required units.
     CheckoffUnits(i64),
+    /// No Plan: the Fleet Spools inputs (GRE-2226).
+    Spools,
 }
 
 impl WriterOwner {
@@ -187,6 +193,17 @@ impl ReadClient {
     ) -> Result<Batch> {
         let target = Target::Stock(plan_id(profile_id)?);
         self.submit(credential, target, cancelled, wait)
+    }
+
+    /// The Spoolman Module state, the Spoolman integrations and the spools
+    /// the stored printers hold, in one transaction. Reads only.
+    pub fn read_spools(
+        &self,
+        credential: Credential,
+        cancelled: &AtomicBool,
+        wait: Duration,
+    ) -> Result<Batch> {
+        self.submit(credential, Target::Spools, cancelled, wait)
     }
 
     /// Reads one Accepted Plan and, when it is ready, the head Plate each
@@ -423,6 +440,7 @@ fn read_batch(
         Target::Stock(id) => Some(id),
         _ => None,
     };
+    let spool_inputs = matches!(target, Target::Spools);
     let plates_profile = match target {
         Target::CheckoffUnits(id) => Some(id),
         _ => None,
@@ -430,6 +448,7 @@ fn read_batch(
     let profile_ids = match target {
         Target::Profiles(ids) => ids,
         Target::Stock(id) | Target::CheckoffUnits(id) => vec![id],
+        Target::Spools => Vec::new(),
         Target::Part(part) => tx
             .query_row(
                 "SELECT profile_id FROM parts WHERE tenant_id=?1 AND id=?2",
@@ -485,10 +504,14 @@ fn read_batch(
         }
         _ => None,
     };
+    let spools = spool_inputs
+        .then(|| spools::read_inputs(tx, secret_store, tenant))
+        .transpose()?;
     Ok(Batch {
         builds,
         stock,
         plates,
+        spools,
     })
 }
 

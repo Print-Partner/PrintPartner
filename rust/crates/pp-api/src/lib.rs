@@ -83,6 +83,7 @@ pub mod settings_support;
 pub mod source_files;
 pub mod sources_github;
 pub mod spoolman_deductions;
+pub mod spools;
 mod update_check;
 pub mod workflow;
 

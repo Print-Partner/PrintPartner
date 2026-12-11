@@ -167,6 +167,7 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
         || json!({"project_id": 1, "expected_base_project_id": null}),
     ),
     ("setModule", || json!({"on": true})),
+    ("setPrinterLoadedFilaments", || json!({"slots": []})),
     (
         "signIn",
         || json!({"email": "client@example.com", "password": "password-1234"}),

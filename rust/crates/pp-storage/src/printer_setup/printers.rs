@@ -21,9 +21,10 @@
 //! edited. The one exception is the stored margin, which is compared with a
 //! bed size the edit changes.
 //!
-//! `loaded_filaments`, `device_id`, `preset_id` and `preferred_slicer` are
-//! stored and kept; no operation here sets them. Lowering the slot count
-//! drops the empty `loaded_filaments` entries above it.
+//! `device_id`, `preset_id` and `preferred_slicer` are stored and kept; no
+//! operation here sets them. [`PrinterSetupClient::set_loaded_filaments`]
+//! replaces `loaded_filaments` (GRE-2226). Lowering the slot count drops the
+//! empty `loaded_filaments` entries above it.
 
 use super::{
     DocumentFault, Field, InvalidDocument, InvalidField, MAX_PRINTERS, PrinterSetupClient,
@@ -76,6 +77,87 @@ pub struct LoadedFilament {
     pub slot: u8,
     pub filament_color_id: Option<String>,
     pub label: String,
+    /// The Spoolman spool in the slot, `spoolman:{integration}:spool:{id}`
+    /// (GRE-2226). Absent in every row written before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spool_id: Option<String>,
+}
+
+impl LoadedFilament {
+    /// An empty slot.
+    pub fn empty(slot: u8) -> Self {
+        Self {
+            slot,
+            filament_color_id: None,
+            label: String::new(),
+            spool_id: None,
+        }
+    }
+}
+
+/// Bytes a stored filament ID or spool reference may hold.
+pub const MAX_FILAMENT_ID_BYTES: usize = 200;
+
+/// Checks `slots` against a printer with `max` slots and answers one row per
+/// slot, 1 to `max`, in order: a slot the request leaves out is empty. Text
+/// is trimmed; a blank filament ID or spool reads as none.
+fn loaded_slots(
+    max: u8,
+    slots: Vec<LoadedFilament>,
+) -> Result<Vec<LoadedFilament>, PrinterSetupError> {
+    let mut invalid = Vec::new();
+    let mut fail = |reason| {
+        invalid.push(InvalidField {
+            field: Field::Slots,
+            reason,
+        })
+    };
+    let mut rows: Vec<LoadedFilament> = (1..=max).map(LoadedFilament::empty).collect();
+    let mut seen = Vec::new();
+    let mut spools = Vec::new();
+    let present =
+        |text: Option<String>| text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+    for one in slots {
+        if !(1..=max).contains(&one.slot) {
+            fail(Reason::OutOfRange);
+            continue;
+        }
+        if seen.contains(&one.slot) {
+            fail(Reason::Repeated);
+        }
+        seen.push(one.slot);
+        let color = present(one.filament_color_id);
+        let spool = present(one.spool_id);
+        let label = one.label.trim().to_owned();
+        if label.len() > MAX_NAME_BYTES
+            || [&color, &spool].iter().any(|text| {
+                text.as_ref()
+                    .is_some_and(|t| t.len() > MAX_FILAMENT_ID_BYTES)
+            })
+        {
+            fail(Reason::TooLong);
+        }
+        if let Some(spool) = &spool {
+            if crate::read_model::stock::spoolman_ref(spool, ":spool:").is_none() {
+                fail(Reason::NotASpool);
+            } else if spools.contains(spool) {
+                fail(Reason::Repeated);
+            }
+            spools.push(spool.clone());
+        }
+        rows[usize::from(one.slot - 1)] = LoadedFilament {
+            slot: one.slot,
+            filament_color_id: color,
+            label,
+            spool_id: spool,
+        };
+    }
+    if invalid.is_empty() {
+        Ok(rows)
+    } else {
+        invalid.dedup();
+        Err(PrinterSetupError::Invalid(invalid))
+    }
 }
 
 /// A new printer, before validation. Lengths are whole millimetres.
@@ -336,6 +418,26 @@ impl PrinterSetupClient {
             let row = printers.iter_mut().find(|printer| printer.id == id);
             let row = row.ok_or(PrinterSetupError::NotFound)?;
             apply(tx, installation, row, patch)?;
+            Ok(row.clone())
+        })
+    }
+
+    /// Replaces the printer's loaded filament with `slots` and answers the
+    /// stored printer. A slot `slots` leaves out is stored empty.
+    pub fn set_loaded_filaments(
+        &self,
+        credential: Credential,
+        id: String,
+        slots: Vec<LoadedFilament>,
+        cancelled: &AtomicBool,
+        wait: Duration,
+    ) -> Result<Printer, PrinterSetupError> {
+        let caller = (credential, cancelled, wait);
+        let name = "printer_setup.set_loaded_filaments";
+        self.change_printers(name, caller, move |_, _, printers| {
+            let row = printers.iter_mut().find(|printer| printer.id == id);
+            let row = row.ok_or(PrinterSetupError::NotFound)?;
+            row.loaded_filaments = loaded_slots(row.max_filament_slots, slots)?;
             Ok(row.clone())
         })
     }

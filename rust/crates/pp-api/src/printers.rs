@@ -1,6 +1,7 @@
 //! `POST /api/v2/printers` and `GET`, `PATCH` and `DELETE
 //! /api/v2/printers/{id}`: the replacement Settings screen adds, reads, edits
-//! and removes a printer. `GET /api/v2/printers`, the Farm list with
+//! and removes a printer. `PUT /api/v2/printers/{id}/loaded-filaments` sets
+//! what each filament slot holds (GRE-2226). `GET /api/v2/printers`, the Farm list with
 //! live state, stays in [`crate::farm`].
 //!
 //! Storage owns the rules and answers `PrinterSetupError`. The mapping to a
@@ -16,10 +17,12 @@ use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Path, State},
     response::Response,
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use pp_storage::{
-    printer_setup::{NewPrinter, Printer, PrinterPatch, PrinterSetupClient, PrinterSetupError},
+    printer_setup::{
+        LoadedFilament, NewPrinter, Printer, PrinterPatch, PrinterSetupClient, PrinterSetupError,
+    },
     read_model::Credential,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -105,6 +108,67 @@ impl From<Printer> for PrinterConfig {
     }
 }
 
+/// `PUT /api/v2/printers/{id}/loaded-filaments` body: the whole set. A slot
+/// left out is stored empty.
+#[derive(Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SetLoadedFilamentsRequest {
+    pub slots: Vec<SlotFilamentRequest>,
+}
+
+/// One slot's filament. Text is trimmed; a blank ID reads as none.
+#[derive(Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SlotFilamentRequest {
+    /// 1 to the printer's `max_filament_slots`.
+    pub slot: u8,
+    /// A catalog colour or `spoolman:{integration}:filament:{id}`.
+    pub filament_color_id: Option<String>,
+    /// Display text. Defaults to empty.
+    pub label: Option<String>,
+    /// `spoolman:{integration}:spool:{id}`, as `GET /api/v2/spools` names it.
+    pub spool_id: Option<String>,
+}
+
+/// The printer's slots after the write, one per slot in order.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
+pub struct PrinterLoadedFilaments {
+    pub printer_id: String,
+    pub loaded_filaments: Vec<SlotFilament>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
+pub struct SlotFilament {
+    pub slot: u8,
+    /// Always sent, null included (the client contract marks it required).
+    pub filament_color_id: Option<String>,
+    pub label: String,
+    /// Always sent, null included.
+    pub spool_id: Option<String>,
+}
+
+impl From<Printer> for PrinterLoadedFilaments {
+    fn from(printer: Printer) -> Self {
+        Self {
+            printer_id: printer.id,
+            loaded_filaments: printer
+                .loaded_filaments
+                .into_iter()
+                .map(|one| SlotFilament {
+                    slot: one.slot,
+                    filament_color_id: one.filament_color_id,
+                    label: one.label,
+                    spool_id: one.spool_id,
+                })
+                .collect(),
+        }
+    }
+}
+
 /// Mounted and guarded like the integration routes.
 pub fn printers_router(config: AcceptedHttpConfig, setup: PrinterSetupClient) -> Router {
     let routes = Router::new()
@@ -113,6 +177,7 @@ pub fn printers_router(config: AcceptedHttpConfig, setup: PrinterSetupClient) ->
             "/api/v2/printers/{id}",
             get(read).patch(update).delete(remove),
         )
+        .route("/api/v2/printers/{id}/loaded-filaments", put(set_loaded))
         .layer(DefaultBodyLimit::max(BODY_LIMIT));
     mounted(config, setup, routes)
 }
@@ -171,6 +236,34 @@ async fn update(
         let credential = presented.into_credential();
         let updated = setup.update_printer(credential, id, patch, &cancelled, wait);
         updated.map(PrinterConfig::from)
+    })
+    .await
+}
+
+async fn set_loaded(
+    State(app): State<App>,
+    Extension(presented): Extension<PresentedCredential>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let request: SetLoadedFilamentsRequest = match parsed(&body) {
+        Ok(request) => request,
+        Err(refusal) => return *refusal,
+    };
+    let slots = request
+        .slots
+        .into_iter()
+        .map(|one| LoadedFilament {
+            slot: one.slot,
+            filament_color_id: one.filament_color_id,
+            label: one.label.unwrap_or_default(),
+            spool_id: one.spool_id,
+        })
+        .collect();
+    answer(&app, &WORDING, move |setup, cancelled, wait| {
+        let credential = presented.into_credential();
+        let set = setup.set_loaded_filaments(credential, id, slots, &cancelled, wait);
+        set.map(PrinterLoadedFilaments::from)
     })
     .await
 }

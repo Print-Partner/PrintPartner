@@ -80,13 +80,13 @@ function core({
 } = {}) {
   const puts: Put[] = [];
   const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
-    if (init?.method === "PUT" && path === "/api/v2/printers/p1/loaded-filaments") {
+    if (init?.method === "PUT" && /^\/api\/v2\/printers\/p\d\/loaded-filaments$/.test(path)) {
       puts.push(JSON.parse(String(init.body)) as Put);
       return put();
     }
     if (path === "/health") return json(HEALTH);
     if (path === "/api/v2/printers") return json({ printers });
-    if (path === "/api/v2/printers/p1") return json(CONFIG);
+    if (/^\/api\/v2\/printers\/p\d$/.test(path)) return json(CONFIG);
     if (path === "/api/v2/spools")
       return spools ? json(spools) : json({ title: "Bad Gateway" }, 502);
     if (path === "/api/v2/printer-send-queue") return json({ items: [] });
@@ -109,15 +109,17 @@ function renderFarm(fake: ReturnType<typeof core>) {
 function renderPicker(fake: ReturnType<typeof core>, loaded: Slot[], offline = false) {
   vi.stubGlobal("fetch", fake.fetchMock);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const ui = (printerId: string, slots: Slot[]) => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <ConnectionOverride status={offline ? "offline" : "online"}>
-          <LoadedSlotsPicker printerId="p1" loaded={loaded} />
+          <LoadedSlotsPicker printerId={printerId} loaded={slots} />
         </ConnectionOverride>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(ui("p1", loaded));
+  return { show: (printerId: string, slots: Slot[]) => view.rerender(ui(printerId, slots)) };
 }
 
 const wcag = (el: Element) =>
@@ -197,6 +199,20 @@ describe("Fleet Spools panel (GRE-2233)", () => {
     expect(within(region).getByRole("heading", { name: "S-11" })).toBeTruthy();
   });
 
+  it("shows 0 g as 0 g, and says when no integration could be read", async () => {
+    renderFarm(core({ spools: spoolsReady([fleetSpool({ remaining_grams: 0 })]) }));
+    const region = await panel();
+    const row = (await within(region).findByRole("heading", { name: "S-11" })).closest("li")!;
+    expect(row.textContent).toContain("0 g of 1000 g");
+    cleanup();
+    renderFarm(core({ spools: spoolsReady([], [{ id: "garage", status: "unreachable" }]) }));
+    expect(
+      await within(await panel()).findByText(
+        "No Spoolman integration was read, so no spools are listed.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("says when Spoolman cannot be read, without blocking the printers", async () => {
     renderFarm(core({ spools: null }));
     expect(await screen.findByRole("table", { name: "Printers" })).toBeTruthy();
@@ -263,6 +279,35 @@ describe("Loaded-filament slot picker (GRE-2233)", () => {
     expect(fake.puts).toEqual([
       { slots: [{ slot: 2, filament_color_id: "bambu-pla-black", label: "PLA Black" }] },
     ]);
+  });
+
+  it("never carries one printer's unsaved choices or refusal onto another", async () => {
+    const fake = core({ put: () => json({ title: "Refused", detail: "No", status: 400 }, 400) });
+    const { show } = renderPicker(fake, []);
+    const slot1 = await slotSelect(1);
+    await waitFor(() => expect(slot1.options.length).toBe(3));
+    fireEvent.change(slot1, { target: { value: SPOOL_ID } });
+    save();
+    await screen.findByRole("alert");
+    show("p2", []);
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect((await slotSelect(1)).value).toBe("");
+  });
+
+  it("rereads the printer after a save and then shows the slots as reread", async () => {
+    const fake = core();
+    const { show } = renderPicker(fake, []);
+    const slot1 = await slotSelect(1);
+    await waitFor(() => expect(slot1.options.length).toBe(3));
+    const configReads = fake.reads("/api/v2/printers/p1");
+    fireEvent.change(slot1, { target: { value: SPOOL_ID } });
+    save();
+    await screen.findByText("Saved the loaded filament.");
+    await waitFor(() => expect(fake.reads("/api/v2/printers/p1")).toBeGreaterThan(configReads));
+    // The local choice is dropped once the reread settles, so the slot follows `loaded`.
+    await waitFor(() => expect(slot1.value).toBe(""));
+    show("p1", [{ slot: 1, filament_color_id: "f", label: "PLA", spool_id: SPOOL_ID }]);
+    expect((await slotSelect(1)).value).toBe(SPOOL_ID);
   });
 
   it("stays focusable but sends nothing while offline, and says why", async () => {

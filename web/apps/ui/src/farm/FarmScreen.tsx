@@ -171,7 +171,7 @@ function PrinterDetails({
         />
       </div>
       {row.loaded ? (
-        <LoadedSlotsPicker printerId={row.id} loaded={row.loaded} />
+        <LoadedSlotsPicker key={row.id} printerId={row.id} loaded={row.loaded} />
       ) : (
         <p className="pp-muted">Loaded filament is not read yet.</p>
       )}

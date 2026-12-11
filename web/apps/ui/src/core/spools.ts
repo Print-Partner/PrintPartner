@@ -1,6 +1,7 @@
 import type { FarmPrinterList, FleetSpoolList } from "@print-partner/rust-client";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
+import { filled } from "./filament";
 import { useModule } from "./modules";
 import { readCore } from "./rust";
 
@@ -18,15 +19,18 @@ export const spoolsQuery = queryOptions({
   retry: 1,
 });
 
-/** One slot with its stored spool's Spoolman facts filled in; a fact Spoolman lacks stays as it was. */
+/**
+ * One slot with its stored spool's Spoolman facts filled in. A fact Spoolman lacks, blank
+ * included, keeps the slot's own; a blank slot fact never blocks Spoolman's.
+ */
 function joinSlot(slot: LoadedFilament, spool: FleetSpool | undefined): LoadedFilament {
   if (!spool) return slot;
   return {
     ...slot,
-    filament_color_id: slot.filament_color_id ?? spool.filament_id,
-    material: spool.material ?? slot.material,
-    color_hex: slot.color_hex ?? spool.color_hex,
-    spool_name: spool.name ?? slot.spool_name,
+    filament_color_id: filled(slot.filament_color_id) ?? filled(spool.filament_id),
+    material: filled(spool.material) ?? filled(slot.material),
+    color_hex: filled(slot.color_hex) ?? filled(spool.color_hex),
+    spool_name: filled(spool.name) ?? filled(slot.spool_name),
     remaining_grams: spool.remaining_grams ?? slot.remaining_grams,
   };
 }
@@ -48,7 +52,7 @@ export function joinSpools(
     printers: list.printers.map((p) => ({
       ...p,
       loaded_filaments: p.loaded_filaments.map((slot) =>
-        joinSlot(slot, slot.spool_id ? byId.get(slot.spool_id) : undefined),
+        joinSlot(slot, byId.get(filled(slot.spool_id) ?? "")),
       ),
     })),
   };

@@ -114,7 +114,13 @@ function Integrations({ integrations }: { integrations: readonly Integration[] }
   );
 }
 
-function SpoolList({ spools }: { spools: readonly FleetSpool[] }) {
+function SpoolList({
+  spools,
+  integrations,
+}: {
+  spools: readonly FleetSpool[];
+  integrations: readonly Integration[];
+}) {
   const searchId = useId();
   const [search, setSearch] = useState("");
   const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -122,7 +128,15 @@ function SpoolList({ spools }: { spools: readonly FleetSpool[] }) {
     const text = haystack(s);
     return words.every((w) => text.includes(w));
   });
-  if (spools.length === 0) return <p>Spoolman lists no spools.</p>;
+  if (spools.length === 0) {
+    // No integration: Integrations already says so. None read: nothing could list a spool.
+    if (integrations.length === 0) return null;
+    return integrations.some((i) => i.status === "read") ? (
+      <p>Spoolman lists no spools.</p>
+    ) : (
+      <p>No Spoolman integration was read, so no spools are listed.</p>
+    );
+  }
   return (
     <>
       <div className="pp-field pp-spool-search">
@@ -171,7 +185,7 @@ export function FleetSpoolsPanel() {
     body = (
       <>
         <Integrations integrations={data.integrations} />
-        <SpoolList spools={data.spools} />
+        <SpoolList spools={data.spools} integrations={data.integrations} />
       </>
     );
   } else if (query.isError) {

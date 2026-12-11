@@ -55,8 +55,26 @@ describe("joinSpools (GRE-2232)", () => {
       color_hex: "#00ff00",
     });
     expect(slotsOf(joinSpools(farm([slot]), spoolsReady([spool])))).toEqual([
-      { ...slot, material: undefined, spool_name: undefined, remaining_grams: undefined },
+      { ...slot, material: null, spool_name: null, remaining_grams: undefined },
     ]);
+  });
+
+  it("treats blank text as missing on both sides and trims the stored spool_id", () => {
+    const slot: Slot = {
+      ...STORED,
+      spool_id: ` ${SPOOL_ID} `,
+      filament_color_id: " ",
+      color_hex: "",
+    };
+    const joined = slotsOf(
+      joinSpools(farm([slot]), spoolsReady([fleetSpool({ material: " " })])),
+    )[0];
+    expect(joined).toMatchObject({
+      filament_color_id: "spoolman:local:filament:2",
+      color_hex: "#1a1a1a",
+      material: null,
+      spool_name: "S-11",
+    });
   });
 
   it("changes nothing when the read is module_off, missing, or does not list the spool", () => {

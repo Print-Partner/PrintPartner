@@ -59,13 +59,14 @@ function slotRequest(
     };
   }
   const spool = spools.get(choice);
-  // A stored spool the read does not list keeps its stored filament and label.
+  // A spool the read does not list keeps the slot's filament and label only if it is stored there.
   if (!spool) {
+    const same = stored?.spool_id === choice;
     return {
       slot,
       spool_id: choice,
-      filament_color_id: stored?.filament_color_id ?? null,
-      label: stored?.label ?? null,
+      filament_color_id: same ? (stored?.filament_color_id ?? null) : null,
+      label: same ? (stored?.label ?? null) : null,
     };
   }
   return {
@@ -90,8 +91,15 @@ function refusal(error: Error): { text: string; fields: string[] } {
  * Which filament or Spoolman spool each slot holds (GRE-2233), written through
  * `PUT /api/v2/printers/{id}/loaded-filaments`. It records the slot only and contacts neither
  * Spoolman nor the printer. A refused save keeps the choices so they can be fixed and saved.
+ * Keyed by printer, so another printer's unsaved choices and save result never carry over.
  */
-export function LoadedSlotsPicker({
+export function LoadedSlotsPicker(props: { printerId: string; loaded: readonly LoadedFilament[] }) {
+  return <SlotsForm key={props.printerId} {...props} />;
+}
+
+type Choices = Record<number, string>;
+
+function SlotsForm({
   printerId,
   loaded,
 }: {
@@ -105,17 +113,21 @@ export function LoadedSlotsPicker({
   const spools = spoolRead.data?.kind === "ready" ? spoolRead.data.spools : [];
   const byId = new Map(spools.map((s) => [s.spool_id, s]));
   const stored = new Map(loaded.map((s) => [s.slot, s]));
-  const [choices, setChoices] = useState<Record<number, string>>({});
+  const [choices, setChoices] = useState<Choices>({});
   const choiceOf = (slot: number) => choices[slot] ?? initialChoice(stored.get(slot));
   const save = useMutation({
-    mutationFn: (slots: SlotRequest[]) =>
+    mutationFn: ({ slots }: { slots: SlotRequest[]; choices: Choices }) =>
       writeCore("setPrinterLoadedFilaments", { id: printerId }, { slots }),
     retry: false,
-    onSuccess: () =>
-      Promise.all([
+    onSuccess: async (_saved, sent) => {
+      await Promise.all([
         client.invalidateQueries({ queryKey: ["core", "printers"] }),
         client.invalidateQueries({ queryKey: spoolsQuery.queryKey }),
-      ]),
+        client.invalidateQueries({ queryKey: printerQuery(printerId).queryKey }),
+      ]);
+      // The reread slots now show what was saved; an edit made since the save stays.
+      setChoices((now) => (now === sent.choices ? {} : now));
+    },
   });
 
   if (!config.data) {
@@ -147,7 +159,7 @@ export function LoadedSlotsPicker({
     const body = slots.flatMap(
       (slot) => slotRequest(slot, choiceOf(slot), stored.get(slot), byId) ?? [],
     );
-    save.mutate(body);
+    save.mutate({ slots: body, choices });
   };
   const failure = save.isError ? refusal(save.error) : null;
   return (
@@ -210,9 +222,10 @@ function SlotSelect({
   onChange: (value: string) => void;
 }) {
   const id = useId();
-  const storedSpool = stored?.spool_id;
-  const unlisted = storedSpool && !spools.some((s) => s.spool_id === storedSpool);
-  const keep = Boolean(stored && (stored.filament_color_id || stored.label.trim()) && !storedSpool);
+  const unlisted = value !== EMPTY && value !== KEEP && !spools.some((s) => s.spool_id === value);
+  const keep = Boolean(
+    stored && (stored.filament_color_id || stored.label.trim()) && !stored.spool_id,
+  );
   return (
     <div className="pp-field">
       <label htmlFor={id}>Slot {slot}</label>
@@ -223,11 +236,7 @@ function SlotSelect({
             value={KEEP}
           >{`Keep ${stored?.label.trim() || stored?.filament_color_id}`}</option>
         )}
-        {unlisted && (
-          <option
-            value={storedSpool}
-          >{`Stored spool ${storedSpool} (not read from Spoolman)`}</option>
-        )}
+        {unlisted && <option value={value}>{`Spool ${value} (not read from Spoolman)`}</option>}
         {spools.map((s) => (
           <option key={s.spool_id} value={s.spool_id}>
             {spoolOption(s, printerId)}

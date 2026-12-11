@@ -8,7 +8,8 @@
 
 .pp-spool-integrations,
 .pp-spool-list,
-.pp-spool-slots {
+.pp-spool-slots,
+.pp-spool-unloaded {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -24,20 +25,12 @@
   color: var(--status-attention);
 }
 
-.pp-spool-integrations li[data-status="disabled"] {
-  color: var(--text-muted);
-}
-
 .pp-spool-integration-id {
   overflow-wrap: anywhere;
 }
 
 .pp-spool-search {
   max-width: 28rem;
-}
-
-.pp-spool-search input {
-  min-width: 0;
 }
 
 .pp-spool-list {
@@ -81,6 +74,7 @@
   gap: 8px;
 }
 
+.pp-spool-integrations li[data-status="disabled"],
 .pp-spool-facts dt {
   color: var(--text-muted);
 }
@@ -105,10 +99,6 @@
   overflow-wrap: anywhere;
 }
 
-.pp-spool-unloaded {
-  margin: 0;
-}
-
 .pp-slot-picker {
   display: grid;
   gap: 12px;
@@ -123,7 +113,8 @@
   font-weight: var(--font-weight-semibold);
 }
 
-.pp-slot-picker select {
+.pp-slot-picker select,
+.pp-spool-search input {
   min-width: 0;
   max-width: 100%;
 }

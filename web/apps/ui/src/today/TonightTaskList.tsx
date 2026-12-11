@@ -1,4 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { Link } from "react-router";
 import type { TonightItem } from "./tonightSort";
 import "./tonight-sort.css";
@@ -46,7 +54,14 @@ const sameItems = (a: readonly TonightItem[], b: readonly TonightItem[]) =>
  * keeps its height for HOLD_MS so the control under the pointer or focus does not jump,
  * then the rows slide to the new order. With reduced motion the new order shows at once.
  */
-export function TonightTaskList({ items }: { items: readonly TonightItem[] }) {
+export function TonightTaskList({
+  items,
+  controls,
+}: {
+  items: readonly TonightItem[];
+  /** Extra controls for a row, such as Cancel print on a running printer. */
+  controls?: (item: TonightItem) => ReactNode;
+}) {
   const reduced = useReducedMotion();
   const [shown, setShown] = useState(items);
   const [phase, setPhase] = useState<Phase>("settled");
@@ -145,6 +160,7 @@ export function TonightTaskList({ items }: { items: readonly TonightItem[] }) {
           item={item}
           heldHeight={held.get(item.id)}
           open={open.has(item.id)}
+          controls={controls?.(item)}
           onToggle={() => toggle(item.id)}
           rowRef={(el) => {
             if (el) rows.current.set(item.id, el);
@@ -160,12 +176,14 @@ function TonightRow({
   item,
   heldHeight,
   open,
+  controls,
   onToggle,
   rowRef,
 }: {
   item: TonightItem;
   heldHeight: number | undefined;
   open: boolean;
+  controls: ReactNode;
   onToggle: () => void;
   rowRef: (el: HTMLLIElement | null) => void;
 }) {
@@ -203,6 +221,7 @@ function TonightRow({
           Why
         </button>
       </div>
+      {controls}
       <p id={panelId} className="pp-tonight-reason" hidden={!open}>
         {item.why}
       </p>

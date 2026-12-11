@@ -15,6 +15,7 @@ import { useConnection } from "../frame/connection";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { queryScreenState } from "../screen/queryState";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
+import { CancelPrintButton, watchingJob } from "../status/CancelPrintDialog";
 import {
   bedsBlocking,
   bedsToClear,
@@ -29,7 +30,7 @@ import {
 import { checkoffQuery, REFRESH_MS } from "./checkoffQuery";
 import { ClearBeds } from "./ClearBeds";
 import { TonightTaskList } from "./TonightTaskList";
-import { tonightItems } from "./tonightSort";
+import { tonightItems, type TonightItem } from "./tonightSort";
 
 type CheckoffResult = CheckoffResultList["results"][number];
 type FarmPrinter = FarmPrinterList["printers"][number];
@@ -550,11 +551,29 @@ function Tonight({
   const list = printers.data?.printers;
   const items = useMemo(() => tonightItems(list ?? [], results), [list, results]);
   if (list?.length === 0) return null;
+  const byId = new Map((list ?? []).map((p) => [p.id, p]));
+  // Cancel print on a running or paused printer; the trigger says why when it cannot.
+  const controls = (item: TonightItem) => {
+    const p = byId.get(item.id);
+    if (!p || (item.severity !== "printing" && item.severity !== "paused")) return null;
+    return (
+      <CancelPrintButton
+        target={{
+          printerId: p.id,
+          printerName: p.name,
+          kind: p.integration?.kind ?? null,
+          execution: p.state.execution,
+          progress: p.progress_percent,
+          job: watchingJob(results, p.id),
+        }}
+      />
+    );
+  };
   return (
     <section aria-labelledby="pp-tonight-title">
       <h2 id="pp-tonight-title">Tonight</h2>
       {list ? (
-        <TonightTaskList items={items} />
+        <TonightTaskList items={items} controls={controls} />
       ) : printers.isError ? (
         <p className="pp-muted">Printer states could not be read.</p>
       ) : (

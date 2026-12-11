@@ -2,6 +2,7 @@ import type { CheckoffResultList, FilamentShortfalls } from "@print-partner/rust
 import { useQuery } from "@tanstack/react-query";
 import { useId } from "react";
 import { readCore } from "../core/rust";
+import { CancelPrintButton } from "../status/CancelPrintDialog";
 import { MutationButton } from "../screen/ScreenTemplate";
 import { filamentShortfallsQuery } from "./FilamentSection";
 import {
@@ -187,6 +188,18 @@ function JobCard({
         </div>
       </dl>
       <Warnings checks={checks} spoolmanOff={spoolmanOff} />
+      {job.state === "watching" && (
+        <CancelPrintButton
+          target={{
+            printerId: job.printer_id,
+            printerName: printer?.name ?? job.printer_id,
+            kind: printer?.integration?.kind ?? null,
+            execution: printer?.state.execution ?? "unknown",
+            progress: printer?.progress_percent ?? null,
+            job: { filename: job.filename, units: job.units },
+          }}
+        />
+      )}
       {stockActions && <MutationButton onClick={onRefreshStock}>Refresh stock</MutationButton>}
       {parts.length === 0 ? (
         <p className="pp-muted">This plate lists no Parts.</p>

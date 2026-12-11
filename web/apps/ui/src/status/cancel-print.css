@@ -1,0 +1,34 @@
+/*
+ * Cancel print (GRE-2228): the trigger and its alertdialog. Colours and sizes come only
+ * from theme/tokens.css.
+ */
+
+/* Above DetailSheet (z-index 20 and 21), which the trigger can sit in. */
+.pp-cancel-print-backdrop {
+  z-index: 30;
+}
+
+.pp-cancel-print {
+  border-color: var(--status-danger);
+}
+
+.pp-cancel-print .pp-hold-confirm {
+  border-color: var(--status-danger);
+}
+
+.pp-cancel-print-facts {
+  margin: 12px 0;
+}
+
+.pp-cancel-print-units {
+  margin: 0;
+  padding-left: 1.25em;
+}
+
+.pp-cancel-print-status p {
+  margin: 8px 0 0;
+}
+
+.pp-cancel-print-trigger .pp-button {
+  min-height: var(--touch-target-min);
+}

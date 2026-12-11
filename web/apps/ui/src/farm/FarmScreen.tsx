@@ -1,4 +1,4 @@
-import type { FarmPrinterList } from "@print-partner/rust-client";
+import type { CheckoffResultList, FarmPrinterList } from "@print-partner/rust-client";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
@@ -9,6 +9,7 @@ import { DetailSheet } from "../frame/DetailSheet";
 import { queryScreenState } from "../screen/queryState";
 import { LoadedAt, ScreenTemplate, type ScreenState } from "../screen/ScreenTemplate";
 import { PrinterStatus } from "../status/PrinterStatus";
+import { CancelPrintButton, watchingJob } from "../status/CancelPrintDialog";
 import { FarmSendQueue } from "./FarmSendQueue";
 import { usePrinterStream, type PrinterStreamView, type StreamPrinter } from "./printerStream";
 import { BED_WORDS, EXECUTION_WORDS, reasonText, type IntegrationKind } from "./words";
@@ -24,6 +25,14 @@ const printersQuery = {
   queryKey: ["core", "printers"],
   queryFn: ({ signal }: { signal: AbortSignal }) => readCore("listPrinters", {}, signal),
   staleTime: Infinity,
+} as const;
+
+/** The files Checkoff watches, which name the print a Cancel would stop; Today shares this cache. */
+const checkoffQuery = {
+  queryKey: ["core", "checkoff"],
+  queryFn: ({ signal }: { signal: AbortSignal }) =>
+    readCore("listPrinterCheckoff", {}, signal, undefined, { rejectRedirect: true }),
+  refetchInterval: 30_000,
 } as const;
 
 /** One row: the stream's live state over the farm read's details. */
@@ -110,7 +119,17 @@ function StreamNotice({ stream, readAt }: { stream: PrinterStreamView; readAt: n
   );
 }
 
-function PrinterDetails({ row, onClose }: { row: Row; onClose: () => void }) {
+type Results = CheckoffResultList["results"] | undefined;
+
+function PrinterDetails({
+  row,
+  results,
+  onClose,
+}: {
+  row: Row;
+  results: Results;
+  onClose: () => void;
+}) {
   return (
     <DetailSheet title={row.name} onClose={onClose}>
       <dl className="pp-sheet-facts">
@@ -131,11 +150,23 @@ function PrinterDetails({ row, onClose }: { row: Row; onClose: () => void }) {
         <dt>Last heard</dt>
         <dd>{row.lastHeardAt ? <Time iso={row.lastHeardAt} /> : "Never"}</dd>
       </dl>
+      <div className="pp-dialog-actions">
+        <CancelPrintButton
+          target={{
+            printerId: row.id,
+            printerName: row.name,
+            kind: row.kind,
+            execution: row.state.execution,
+            progress: row.progress,
+            job: watchingJob(results, row.id),
+          }}
+        />
+      </div>
     </DetailSheet>
   );
 }
 
-function PrintersTable({ rows }: { rows: Row[] }) {
+function PrintersTable({ rows, results }: { rows: Row[]; results: Results }) {
   const [openId, setOpenId] = useState<string | null>(null);
   // The sheet follows the live row, so it shows the stream's latest state while open.
   const open = rows.find((row) => row.id === openId);
@@ -183,7 +214,7 @@ function PrintersTable({ rows }: { rows: Row[] }) {
           ))}
         </tbody>
       </table>
-      {open && <PrinterDetails row={open} onClose={() => setOpenId(null)} />}
+      {open && <PrinterDetails row={open} results={results} onClose={() => setOpenId(null)} />}
     </>
   );
 }
@@ -236,6 +267,7 @@ export function FarmScreen() {
   const farm = useModule("farm");
   const stream = usePrinterStream();
   const printers = useQuery(printersQuery);
+  const results = useQuery({ ...checkoffQuery, enabled: farm?.state === "on" });
   const asked = useRef(new Set<string>());
   const { data, isFetching, refetch } = printers;
   useEffect(() => {
@@ -261,7 +293,7 @@ export function FarmScreen() {
               <StreamNotice stream={stream} readAt={printers.dataUpdatedAt || undefined} />
             )}
             {stream.printers && <DetailsNotice query={printers} live={stream.status === "live"} />}
-            <PrintersTable rows={rows} />
+            <PrintersTable rows={rows} results={results.data?.results} />
             <p>
               <Link to="/farm/match" className="pp-link">
                 Match prints the app could not match

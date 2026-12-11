@@ -18,6 +18,7 @@ const KIND_WORDS: Record<Entry["kind"], string> = {
   checkoff_burst: "Checkoff burst",
   checkoff_burst_undo: "Undo of a checkoff burst",
   send: "Send",
+  printer_cancel: "Printer cancel",
 };
 
 /** Why an entry cannot be undone, as docs/farm-log.md lists them. */

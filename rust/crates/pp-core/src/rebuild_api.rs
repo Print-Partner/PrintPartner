@@ -1301,9 +1301,10 @@ mod tests {
     /// print, proposal, queue item or Source to set as a Build's base, so those
     /// handlers answer their own 404 with a code or detail.
     fn handler_not_found(status: u16, body: &Value) -> bool {
-        const CODES: [&str; 9] = [
+        const CODES: [&str; 10] = [
             "integration_not_found",
             "printer_not_found",
+            "cancel_not_found",
             "draft_not_found",
             "snapshot_not_found",
             "farm_log_entry_not_found",

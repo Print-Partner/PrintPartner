@@ -201,7 +201,12 @@ pub enum WorkerOperation {
     /// The printer definitely refused the admitted printer upload, so nothing
     /// printed: the effect is denied and the job fails with the reason.
     DenyEffect(String),
-    /// Fails a job that admitted no effect, with the reason the user sees.
+    /// A printer cancel the printer received and refused (GRE-2224): denied
+    /// like [`Self::DenyEffect`], logged as `effect_rejected`.
+    RejectEffect(String),
+    /// Fails a job that admitted no effect, with the reason the user sees. A
+    /// printer cancel with an admitted effect instead awaits reconciliation
+    /// with this reason, the driver's account of the unknown outcome.
     FailWith(String),
 }
 /// A damaged document is retained for inspection and repair, never executed.
@@ -2542,6 +2547,39 @@ pub(crate) fn user(
         }
     }
 }
+/// A printer's definite refusal of an admitted printer effect: the effect is
+/// denied and the job fails with the reason, logged as `event`.
+fn deny_effect(job: &mut JobRecord, reason: &str, event: &'static str) -> Result<&'static str> {
+    ensure!(
+        job.kind.printer_command() && job.state == PersistentState::EffectAdmitted,
+        "No admitted printer effect"
+    );
+    job.effects
+        .last_mut()
+        .ok_or_else(|| anyhow!("No effect intent"))?
+        .deny()?;
+    job.state = PersistentState::Failed;
+    job.recovery = Some(bounded_reason(reason));
+    Ok(event)
+}
+/// Fails a job that admitted no effect. A printer cancel whose admitted
+/// effect has an unknown outcome awaits reconciliation with `reason` instead.
+fn fail_with(job: &mut JobRecord, reason: &str) -> Result<&'static str> {
+    if job.kind == JobKind::PrinterCancel && job.state == PersistentState::EffectAdmitted {
+        job.state = PersistentState::ReconciliationRequired;
+        job.fence = None;
+        job.worker = None;
+        job.lease_until = None;
+    } else {
+        ensure!(
+            job.effects.is_empty() && job.state == PersistentState::Running,
+            "Job admitted an effect"
+        );
+        job.state = PersistentState::Failed;
+    }
+    job.recovery = Some(bounded_reason(reason));
+    Ok("failed")
+}
 fn advance(
     tx: &Transaction<'_>,
     lease: AttemptLease,
@@ -2558,6 +2596,7 @@ fn advance(
             | WorkerOperation::Finish(_)
             | WorkerOperation::FinishPublic { .. }
             | WorkerOperation::DenyEffect(_)
+            | WorkerOperation::RejectEffect(_)
             | WorkerOperation::FailWith(_) => {
                 return Err(anyhow!("Sync operation belongs to its journal owner"));
             }
@@ -2738,28 +2777,9 @@ fn advance(
             job.public_result = Some(*result);
             event
         }
-        WorkerOperation::DenyEffect(reason) => {
-            ensure!(
-                job.kind.printer_command() && job.state == PersistentState::EffectAdmitted,
-                "No admitted printer effect"
-            );
-            job.effects
-                .last_mut()
-                .ok_or_else(|| anyhow!("No effect intent"))?
-                .deny()?;
-            job.state = PersistentState::Failed;
-            job.recovery = Some(bounded_reason(&reason));
-            "effect_denied"
-        }
-        WorkerOperation::FailWith(reason) => {
-            ensure!(
-                job.effects.is_empty() && job.state == PersistentState::Running,
-                "Job admitted an effect"
-            );
-            job.state = PersistentState::Failed;
-            job.recovery = Some(bounded_reason(&reason));
-            "failed"
-        }
+        WorkerOperation::DenyEffect(reason) => deny_effect(&mut job, &reason, "effect_denied")?,
+        WorkerOperation::RejectEffect(reason) => deny_effect(&mut job, &reason, "effect_rejected")?,
+        WorkerOperation::FailWith(reason) => fail_with(&mut job, &reason)?,
         WorkerOperation::Fail => {
             if job.state == PersistentState::EffectAdmitted {
                 job.state = PersistentState::ReconciliationRequired;

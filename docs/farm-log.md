@@ -65,6 +65,7 @@ that the module is off.
 | `checkoff_burst` | An entry storage appends to the `printer.farm_log` setting in the same transaction as a new `POST /printer-checkoff/verify-batch` burst | Allowed while the burst's undo checks pass |
 | `checkoff_burst_undo` | An entry appended in the same transaction as a successful burst undo, through any undo route: `POST /printer-checkoff/verify-batch/undo`, this log's, or Build history's (GRE-1259, [Build history](build-history.md)) | Never (no redo) |
 | `send` | The existing items of the `printer.send_queue` setting, read as the farm reads parse them; items without `created_at` are skipped | Never: dispatch and cancel are printer commands |
+| `printer_cancel` | A durable `printer-cancel` job that is `succeeded`, `reconciliation_required`, or `failed` after reconciliation ([Printer cancel](printer-cancel.md), GRE-2224). Its summary is `Cancelled …`, `Cancel of … has an unknown outcome` or `Cancel of … did not reach the print` | Never: a printer command |
 
 The log copies nothing it can reuse. A burst entry stores its sequence
 number, time, undo token, Build and printer ids, unit counts and bed count; the
@@ -85,7 +86,8 @@ dropped. The farm log adds no queue reflow, bulk move, requeue or redo.
 ## Entries
 
 Every `FarmLogEntry` has `id` (`checkoff_burst:{seq}`,
-`checkoff_burst_undo:{seq}` or `send:{queue item id}`), `kind`, `at`
+`checkoff_burst_undo:{seq}`, `send:{queue item id}` or
+`printer_cancel:{job id}`), `kind`, `at`
 (RFC 3339), `summary`, `build_ids`, `printer_ids`, `units_confirmed` and
 `units_rejected` (bursts only), `undoes` (an undo's burst entry, when still
 kept), `send_state` (sends only) and `undo`:

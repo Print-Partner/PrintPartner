@@ -112,6 +112,7 @@ will autosave into a draft and require an explicit Accept.
 - [Plan autosave](plan-autosave.md)
 - [Draft header fields](draft-headers.md)
 - [Printer send queue storage](send-queue.md)
+- [Printer cancel](printer-cancel.md): the expected-job cancel, its reconcile route and farm-log entry
 - [Accepted Plate 3MF validation](3MF_EXPORT_VALIDATION.md)
 - [Replacement UI tokens](product/ui-tokens.md): tokens, themes and the contrast gate for the replacement UI
 - [API-key HTTP parity](parity/auth-key.md) and [password-reset request parity](parity/auth-reset.md)

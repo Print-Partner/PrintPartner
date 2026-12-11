@@ -480,7 +480,11 @@ POST   /integrations/:id/test
 GET    /integrations/:id/status
 POST   /printer-send-queue
 POST   /printer-send-queue/checkoff-preview
+POST   /api/v2/printers/:id/cancel
+POST   /api/v2/printers/:id/cancel/reconcile
 ```
+
+The two cancel routes cancel the print a Moonraker or PrusaLink printer reports, once, and settle an unknown outcome. See [Printer cancel](printer-cancel.md).
 
 Printer fleet entries describe planning geometry. Integration records hold the host connection and capability configuration. Link the two instead of placing secrets on a fleet entry.
 

@@ -97,6 +97,11 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
         "reconcileDraft",
         || json!({"expected_snapshot_digest": "0".repeat(64), "decisions": []}),
     ),
+    // The sample job id is not stored: 404 and nothing is recorded.
+    (
+        "reconcilePrinterCancel",
+        || json!({"job_id": "client-contract", "cancelled": false}),
+    ),
     (
         "reconcileQueuedSend",
         || json!({"printed": false, "job_id": null}),

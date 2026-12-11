@@ -10,7 +10,9 @@
 //!
 //! Sends are read from the send queue records (`crate::send_queue`), not copied.
 //! A send is a printer command (dispatch or cancel), so it never offers undo,
-//! and neither does an undo entry: there is no redo.
+//! and neither does an undo entry: there is no redo. A printer cancel
+//! (GRE-2224) is read from its durable `printer-cancel` job once the cancel
+//! is confirmed or its outcome unknown, and never offers undo either.
 
 use super::{Body, Outcome, Response, burst};
 use crate::read_model::farm::{Farm, SendState, queue_list};
@@ -28,6 +30,7 @@ pub const MAX_PAGE: u16 = 200;
 const BURST: &str = "checkoff_burst";
 const UNDO: &str = "checkoff_burst_undo";
 const SEND: &str = "send";
+const CANCEL: &str = "printer_cancel";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +39,7 @@ pub enum FarmLogKind {
     CheckoffBurst,
     CheckoffBurstUndo,
     Send,
+    PrinterCancel,
 }
 
 /// Why an entry offers no undo.
@@ -94,7 +98,8 @@ impl FarmLogUndo {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
 pub struct FarmLogEntry {
-    /// `{kind}:{seq}` for logged actions, `send:{queue item id}` for sends.
+    /// `{kind}:{seq}` for logged actions, `send:{queue item id}` for sends,
+    /// `printer_cancel:{job id}` for printer cancels.
     pub id: String,
     pub kind: FarmLogKind,
     pub at: String,
@@ -369,6 +374,51 @@ fn sends(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<FarmLogEntry>> {
         .collect())
 }
 
+/// Printer cancels that were confirmed, have an unknown outcome, or were
+/// reconciled from one. Refusals sent nothing, so they are not farm actions.
+fn cancels(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<FarmLogEntry>> {
+    let mut query = tx.prepare(
+        "SELECT state,document FROM durable_jobs j WHERE tenant=?1 AND kind='printer-cancel' AND (state IN ('succeeded','reconciliation_required') OR (state='failed' AND EXISTS (SELECT 1 FROM durable_job_reconciliations r WHERE r.job_id=j.id)))",
+    )?;
+    let rows = query.query_map([tenant], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut entries = Vec::new();
+    for row in rows {
+        let (state, document) = row?;
+        let job = crate::jobs::decode(&document)?;
+        let crate::jobs::Payload::PrinterCancel {
+            printer_id,
+            expected_filename: file,
+        } = job.payload
+        else {
+            continue;
+        };
+        let summary = match state.as_str() {
+            "succeeded" => format!("Cancelled {file} on {printer_id}"),
+            "failed" => format!("Cancel of {file} on {printer_id} did not reach the print"),
+            _ => format!("Cancel of {file} on {printer_id} has an unknown outcome"),
+        };
+        entries.push(FarmLogEntry {
+            id: format!("{CANCEL}:{}", job.job_id),
+            kind: FarmLogKind::PrinterCancel,
+            at: crate::jobs::timestamp(job.created_at),
+            summary,
+            build_ids: vec![],
+            printer_ids: vec![printer_id],
+            units_confirmed: None,
+            units_rejected: None,
+            undoes: None,
+            send_state: None,
+            undo: FarmLogUndo::refused(
+                FarmUndoReason::PrinterCommand,
+                "A printer command cannot be undone",
+            ),
+        });
+    }
+    Ok(entries)
+}
+
 /// Whether the log still holds the entry with this id.
 fn held(stored: &[Value], id: &str) -> bool {
     stored.iter().any(|e| {
@@ -385,6 +435,7 @@ pub(super) fn page(tx: &Transaction<'_>, tenant: &str, query: &Query, repos: &Pa
         .iter()
         .filter_map(logged)
         .chain(sends(tx, tenant)?)
+        .chain(cancels(tx, tenant)?)
         .map(|entry| ((sort_time(&entry.at), tie_break(&entry.id)), entry))
         .collect();
     entries.sort_by(|a, b| b.0.cmp(&a.0));
@@ -443,8 +494,12 @@ pub(super) fn undo_entry(tx: &Transaction<'_>, tenant: &str, id: &str, repos: &P
             Some("farm_log_entry_not_found"),
         )))
     };
-    if id.starts_with(&format!("{SEND}:")) {
-        if sends(tx, tenant)?.iter().any(|send| send.id == id) {
+    if let Some(entries) = [(SEND, sends as fn(_, _) -> _), (CANCEL, cancels)]
+        .into_iter()
+        .find(|(kind, _)| id.starts_with(&format!("{kind}:")))
+        .map(|(_, entries)| entries(tx, tenant))
+    {
+        if entries?.iter().any(|entry| entry.id == id) {
             return refuse(409, "A printer command cannot be undone");
         }
         return missing();

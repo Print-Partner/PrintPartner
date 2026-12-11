@@ -1034,3 +1034,45 @@ async fn run_next_never_claims_a_source_import() {
 
 mod prusalink;
 mod upload_only;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gre_2227_a_cura_send_keeps_its_print_time_on_the_schedule() {
+    use pp_storage::read_model::farm::{HostState, Observation, ScheduleBlockKind};
+    let printer = printer(&[(UPLOAD, 201)]);
+    let farm = Farm::open(printer.url(), &[("q1", false, true)]);
+    let staged = farm.exports().join("printer-uploads/q1/a.gcode");
+    std::fs::write(staged, b";FLAVOR:Marlin\n;TIME:6666\nG28\n").unwrap();
+    farm.send("q1");
+    assert_eq!(farm.worker().run_next().await.unwrap(), Some(Sent::Done));
+    // Cura states no grams, so there is no `print_link_grams` row; the link keeps the time.
+    let link = farm.links()[0].clone();
+    assert_eq!(link["estimated_duration_seconds"], 6666);
+    let read = farm.owner.farm_reads(desktop_policy()).unwrap();
+    let credential = Credential::Session(Secret::new(farm.token.clone()));
+    let view = read
+        .read_schedule(credential, Arc::default(), Duration::from_secs(5))
+        .unwrap()
+        .schedule(
+            |_| Observation::Seen {
+                state: HostState::Printing,
+                progress_percent: Some(10),
+                filename: Some("a.gcode".into()),
+                last_heard_at: None,
+                remaining_seconds: None,
+                state_since: None,
+            },
+            "now".into(),
+        );
+    let block = &view.printers[0].blocks[0];
+    let found = (
+        block.id.as_str(),
+        block.kind,
+        block.estimated_duration_seconds,
+        block.grams,
+    );
+    let active = ScheduleBlockKind::Active;
+    assert_eq!(
+        found,
+        (link["id"].as_str().unwrap(), active, Some(6666), None)
+    );
+}

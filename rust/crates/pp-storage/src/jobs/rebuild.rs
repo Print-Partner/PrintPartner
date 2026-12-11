@@ -513,6 +513,7 @@ pub(super) fn link_printer_upload(
             "units": checkoff_units,
             "unlabeled_names": unlabeled_names,
             "started": result.started,
+            "estimated_duration_seconds": result.estimated_duration_seconds,
         }),
     )?;
     if let Some(id) = link {

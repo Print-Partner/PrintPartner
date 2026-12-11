@@ -625,11 +625,12 @@ pub(crate) fn execute(connection: &mut Connection, command: Command) -> Result<F
     let tenant = super::read_tenant(&tx, &command.credential, command.policy)?;
     let list = |key: &str| setting_list(&tx, &tenant, key);
     let queue = marked_queue(&tx, &tenant)?;
-    let raw_queue = command.schedule.then(|| queue.clone());
+    let links = list("printer.checkoff_links")?;
+    let raw = command.schedule.then(|| (queue.clone(), links.clone()));
     let mut farm = Farm::parse(
         list("printer.fleet")?,
         list("integrations")?,
-        list("printer.checkoff_links")?,
+        links,
         list("printer.unattributed_prints")?,
         queue,
     );
@@ -638,8 +639,8 @@ pub(crate) fn execute(connection: &mut Connection, command: Command) -> Result<F
     }
     farm.name_parts(&tx, &tenant)?;
     farm.add_recorded_facts(&tx, &tenant)?;
-    if let Some(queue) = raw_queue {
-        farm.schedule = Some(schedule::facts(&tx, &tenant, &farm, &queue)?);
+    if let Some((queue, links)) = raw {
+        farm.schedule = Some(schedule::facts(&tx, &tenant, &farm, &queue, &links)?);
     }
     tx.commit()?;
     Ok(farm)

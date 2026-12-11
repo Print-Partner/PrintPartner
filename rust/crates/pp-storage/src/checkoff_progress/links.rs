@@ -423,7 +423,7 @@ fn file_fields(raw: &Value, now: &str) -> [(&'static str, Value); 5] {
 }
 
 /// The state and timing fields of `parseLink`.
-fn status_fields(raw: &Value, state: &str, now: &str) -> [(&'static str, Value); 10] {
+fn status_fields(raw: &Value, state: &str, now: &str) -> [(&'static str, Value); 11] {
     let host_outcome = match (field(raw, "host_outcome").as_str(), state) {
         (Some(o @ ("unknown" | "success" | "failed" | "cancelled")), _) => Value::from(o),
         (_, "verified" | "awaiting_verify") => "success".into(),
@@ -439,6 +439,11 @@ fn status_fields(raw: &Value, state: &str, now: &str) -> [(&'static str, Value);
     let progress = finite(raw, "last_progress").map_or(Value::Null, |n| {
         Value::from((n.clamp(0.0, 100.0) + 0.5).floor() as i64)
     });
+    // The slicer's print time at upload (GRE-2227); Rust-only, omitted when unknown.
+    let seconds = field(raw, "estimated_duration_seconds")
+        .as_u64()
+        .filter(|s| (1..=MAX_SAFE as u64).contains(s))
+        .map_or(Value::Null, Value::from);
     let marked = finite(raw, "units_marked").map_or(Value::Null, |_| raw["units_marked"].clone());
     [
         ("state", state.into()),
@@ -447,6 +452,7 @@ fn status_fields(raw: &Value, state: &str, now: &str) -> [(&'static str, Value);
         ("started", truthy(field(raw, "started")).into()),
         // When the watcher first saw the print running (GRE-2225); Rust-only.
         ("started_at", nonempty("started_at").unwrap_or_default()),
+        ("estimated_duration_seconds", seconds),
         ("last_progress", progress),
         (
             "created_at",

@@ -11,7 +11,7 @@ use super::{
     PrinterIntegration, QueuedSend, SendState, instant, iso_time,
 };
 use crate::{
-    printer_display_state::{BedClearState, PrinterStateView},
+    printer_display_state::{BedClearState, PrinterExecutionState, PrinterStateView},
     read_model::views::{js_trim, part_catalog_color},
 };
 use anyhow::Result;
@@ -158,20 +158,32 @@ struct QueueFacts {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct ScheduleFacts {
     builds: HashMap<i64, String>,
-    parts: HashMap<i64, String>,
+    /// Each queued Part's file name and trimmed custom hex, when not empty.
+    parts: HashMap<i64, (Option<String>, Option<String>)>,
     queue: HashMap<String, QueueFacts>,
     link_seconds: HashMap<String, u64>,
 }
 
-/// Reads the facts for `farm` and its raw `queue` items in the read's own
-/// transaction.
+/// Reads the facts for `farm` and its raw `queue` items and Checkoff `links`
+/// in the read's own transaction.
 pub(super) fn facts(
     tx: &Transaction<'_>,
     tenant: &str,
     farm: &Farm,
     queue: &[Value],
+    links: &[Value],
 ) -> Result<ScheduleFacts> {
     let mut facts = ScheduleFacts::default();
+    // A send's time rides on its link, so a Cura or 0-unit send with no
+    // `print_link_grams` row keeps it.
+    for link in links {
+        let seconds = link["estimated_duration_seconds"].as_u64();
+        if let (Some(id), Some(seconds)) = (link["id"].as_str(), seconds)
+            && (1..=MAX_SAFE).contains(&seconds)
+        {
+            facts.link_seconds.insert(id.to_owned(), seconds);
+        }
+    }
     for item in queue {
         let Some(id) = item["id"].as_str() else {
             continue;
@@ -207,20 +219,25 @@ pub(super) fn facts(
             facts.builds.insert(id, name);
         }
     }
-    let mut part = tx.prepare("SELECT filename FROM parts WHERE tenant_id=?1 AND id=?2")?;
+    let mut part =
+        tx.prepare("SELECT filename, filament_custom_hex FROM parts WHERE tenant_id=?1 AND id=?2")?;
     let queued_parts: Vec<i64> = facts
         .queue
         .values()
         .flat_map(|q| q.units.iter().map(|u| u.0))
         .collect();
     for id in queued_parts {
+        let text = |text: Option<String>| text.filter(|t| !js_trim(t).is_empty());
         if !facts.parts.contains_key(&id)
-            && let Some(name) = part
-                .query_row(params![tenant, id], |row| row.get::<_, String>(0))
+            && let Some(row) = part
+                .query_row(params![tenant, id], |row| {
+                    let name: Option<String> = row.get(0)?;
+                    let hex: Option<String> = row.get(1)?;
+                    Ok((text(name), text(hex).map(|hex| js_trim(&hex).to_owned())))
+                })
                 .optional()?
-                .filter(|name| !name.is_empty())
         {
-            facts.parts.insert(id, name);
+            facts.parts.insert(id, row);
         }
     }
     let mut seconds = tx.prepare(
@@ -230,7 +247,8 @@ pub(super) fn facts(
         let found: Option<Option<i64>> = seconds
             .query_row(params![tenant, result.id], |row| row.get(0))
             .optional()?;
-        if let Some(found) = found.flatten().and_then(|s| u64::try_from(s).ok()) {
+        let found = found.flatten().and_then(|s| u64::try_from(s).ok());
+        if let Some(found) = found.filter(|s| (1..=MAX_SAFE).contains(s)) {
             facts.link_seconds.insert(result.id.clone(), found);
         }
     }
@@ -250,13 +268,17 @@ impl Farm {
         let facts = self.schedule.as_ref().unwrap_or(&empty);
         let printers = self.printers(observe).printers.into_iter().map(|printer| {
             let mut blocks = Vec::new();
-            if let Some(filename) = printer.active_filename.clone() {
+            let running = matches!(
+                printer.state.execution(),
+                PrinterExecutionState::Printing | PrinterExecutionState::Paused
+            );
+            if running || printer.active_filename.is_some() {
                 let result = printer.result_id.as_ref().and_then(|id| self.result(id));
                 let mut block = match result {
                     Some(result) => from_result(result, ScheduleBlockKind::Active, facts),
                     None => bare(format!("active:{}", printer.id), ScheduleBlockKind::Active),
                 };
-                block.filename = Some(filename);
+                block.filename = printer.active_filename.clone().or(block.filename);
                 block.progress_percent = printer.progress_percent;
                 block.started_at = printer.started_at.clone();
                 block.estimated_end_at = printer
@@ -359,8 +381,10 @@ fn from_result(
         filename: Some(result.filename.clone()),
         started_at: result.started_at.clone(),
         estimated_duration_seconds: facts.link_seconds.get(&result.id).copied(),
-        grams: result.grams,
-        grams_basis: result.grams_basis,
+        grams: result.grams.filter(|grams| *grams <= MAX_SAFE),
+        grams_basis: result
+            .grams_basis
+            .filter(|_| result.grams <= Some(MAX_SAFE)),
         filament_color_id: result.filament_color_id.clone(),
         filament_label: result.filament_label.clone(),
         color_hex: result.color_hex.clone(),
@@ -375,15 +399,24 @@ fn from_queue(item: &QueuedSend, facts: &ScheduleFacts) -> ScheduleBlock {
     for (part_id, index) in recorded.units {
         let part = parts.entry(part_id).or_insert_with(|| SchedulePart {
             part_id,
-            filename: facts.parts.get(&part_id).cloned(),
+            filename: facts.parts.get(&part_id).and_then(|row| row.0.clone()),
             unit_indices: Vec::new(),
         });
         part.unit_indices.push(index);
     }
     let catalog = part_catalog_color(recorded.filament.as_deref());
+    // As on a Checkoff result: a non-catalog filament keeps its Parts' shared custom hex.
+    let mut hexes = parts
+        .keys()
+        .map(|id| facts.parts.get(id).and_then(|row| row.1.clone()));
+    let custom = hexes.next().flatten().filter(|first| {
+        recorded.filament.is_some() && hexes.all(|hex| hex.as_ref() == Some(first))
+    });
     let grams = recorded
         .grams
-        .map(|grams| (grams + 0.5).floor().min(MAX_SAFE as f64) as u64);
+        .map(|grams| (grams + 0.5).floor())
+        .filter(|grams| *grams <= MAX_SAFE as f64)
+        .map(|grams| grams as u64);
     ScheduleBlock {
         profile_id: item.profile_id,
         build_name: item
@@ -394,7 +427,7 @@ fn from_queue(item: &QueuedSend, facts: &ScheduleFacts) -> ScheduleBlock {
         grams,
         grams_basis: grams.map(|_| GramsBasis::Estimated),
         filament_label: catalog.as_ref().map(|color| color.label()),
-        color_hex: catalog.map(|color| color.hex.clone()),
+        color_hex: catalog.map(|color| color.hex.clone()).or(custom),
         filament_color_id: recorded.filament,
         parts: sorted(parts),
         ..bare(item.id.clone(), ScheduleBlockKind::Queued)

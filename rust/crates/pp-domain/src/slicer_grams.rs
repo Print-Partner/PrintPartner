@@ -58,37 +58,39 @@ const MAX_SAFE_SECONDS: u64 = 9_007_199_254_740_991;
 /// BambuStudio's `total estimated time`, or Cura's `;TIME:` seconds. Nothing
 /// is guessed: a file without a readable, positive time gives `None`.
 pub fn duration_seconds(bytes: &[u8]) -> Option<u64> {
-    if bytes.starts_with(BGCODE_MAGIC) {
-        return bgcode_metadata(bytes)
+    let texts: Vec<String> = if bytes.starts_with(BGCODE_MAGIC) {
+        bgcode_metadata(bytes)
+    } else {
+        let head = &bytes[..bytes.len().min(SCAN_BYTES)];
+        let tail = &bytes[bytes.len().saturating_sub(SCAN_BYTES)..];
+        [head, tail]
+            .map(|part| String::from_utf8_lossy(part).into_owned())
+            .into()
+    };
+    // A named time anywhere outranks Cura's `;TIME:`.
+    [true, false].into_iter().find_map(|named| {
+        texts
             .iter()
-            .find_map(|text| duration_in(text.lines()));
-    }
-    let head = &bytes[..bytes.len().min(SCAN_BYTES)];
-    let tail = &bytes[bytes.len().saturating_sub(SCAN_BYTES)..];
-    [head, tail]
-        .into_iter()
-        .find_map(|part| duration_in(String::from_utf8_lossy(part).lines()))
+            .find_map(|text| duration_in(text.lines(), named))
+    })
 }
 
-/// The first named time among `lines`. Orca writes two times on one line,
-/// separated by `;`, so each segment is read on its own.
-fn duration_in<'a>(lines: impl Iterator<Item = &'a str>) -> Option<u64> {
-    let (mut named, mut cura) = (None, None);
-    for segment in lines.flat_map(|line| line.split(';')) {
-        let Some((key, value)) = segment.trim().split_once(['=', ':']) else {
-            continue;
-        };
-        match key.trim() {
-            "estimated printing time (normal mode)" | "total estimated time" => {
-                named = named.or_else(|| clock(value));
+/// The first in-range named (or Cura) time among `lines`; a `0s` or
+/// unreadable one is skipped, so it cannot hide a later valid time. Orca
+/// writes two times on one line, separated by `;`, so each segment is read
+/// on its own.
+fn duration_in<'a>(lines: impl Iterator<Item = &'a str>, named: bool) -> Option<u64> {
+    lines.flat_map(|line| line.split(';')).find_map(|segment| {
+        let (key, value) = segment.trim().split_once(['=', ':'])?;
+        let seconds = match (key.trim(), named) {
+            ("estimated printing time (normal mode)" | "total estimated time", true) => {
+                clock(value)
             }
-            "TIME" => cura = cura.or_else(|| value.trim().parse::<u64>().ok()),
-            _ => {}
-        }
-    }
-    named
-        .or(cura)
-        .filter(|seconds| (1..=MAX_SAFE_SECONDS).contains(seconds))
+            ("TIME", false) => value.trim().parse().ok(),
+            _ => None,
+        };
+        seconds.filter(|seconds| (1..=MAX_SAFE_SECONDS).contains(seconds))
+    })
 }
 
 /// `1d 2h 3m 4s` in seconds. Any other token spoils the value.
@@ -337,7 +339,7 @@ mod tests {
 
     #[test]
     fn gre_2227_each_slicers_print_time_is_read_and_never_guessed() {
-        let cases: [(&[u8], Option<u64>); 9] = [
+        let cases: [(&[u8], Option<u64>); 10] = [
             (
                 b"; estimated printing time (normal mode) = 1d 2h 3m 4s\n",
                 Some(93_784),
@@ -350,6 +352,10 @@ mod tests {
             (b";TIME:60\n; total estimated time: 2m\n", Some(120)),
             (b"; estimated printing time (normal mode) = 1h n/a\n", None),
             (b";TIME:0\n", None),
+            (
+                b";TIME:0\n;TIME:90\n; total estimated time: 0s\n; total estimated time: 3m\n",
+                Some(180),
+            ),
             (b";TIME:9007199254740992\n", None),
             (
                 b";TIME:-5\n; total estimated time: 99999999999999999d\n",
@@ -367,6 +373,11 @@ mod tests {
             b"estimated printing time (normal mode)=45m 2s\n",
         );
         assert_eq!(duration_seconds(&bgcode(&[meta])), Some(2_702));
+        // Over 2 MiB: PrusaSlicer's named time in the tail beats `;TIME:` in the head.
+        let mut big = b";TIME:60\n".to_vec();
+        big.resize(3 * SCAN_BYTES, b'\n');
+        big.extend_from_slice(b"; estimated printing time (normal mode) = 2h\n");
+        assert_eq!(duration_seconds(&big), Some(7_200));
     }
 
     #[test]

@@ -721,7 +721,7 @@ Schema 58 (`GRE-2227`) adds nullable columns only. `printer_send_queue` gains
 (positive) and `filament_color_id` (1 to 200 characters), written when an item
 is added: the slicer's time and grams read from the staged file, and the one
 filament every linked unit's Part names. `print_link_grams` gains
-`estimated_duration_seconds`, written with the send's estimate. Every stored
+`estimated_duration_seconds`, written with the send's estimate. The Printer Checkoff link in `printer.checkoff_links` also keeps the send's `estimated_duration_seconds` as an optional key, omitted when unknown, so a link stored before 58 serializes unchanged and a send with no grams (Cura) keeps its time. Every stored
 row keeps its values and reads `NULL` in the new columns; nothing back-fills
 them. Like every step from 38, it copies `backups/pre-schema58.db` first.
 `GET /api/v2/schedule` reads them ([Schedule](api.md#schedule-rust-only)).

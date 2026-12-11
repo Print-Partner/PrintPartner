@@ -5,10 +5,10 @@ use serde_json::json;
 
 const SQL: &str = "
     CREATE TABLE build_profiles (tenant_id TEXT, id INTEGER, name TEXT);
-    CREATE TABLE parts (tenant_id TEXT, id INTEGER, filename TEXT);
+    CREATE TABLE parts (tenant_id TEXT, id INTEGER, filename TEXT, filament_custom_hex TEXT);
     CREATE TABLE print_link_grams (tenant_id TEXT, link_id TEXT, estimated_duration_seconds INTEGER);
     INSERT INTO build_profiles VALUES ('default', 3, 'Kit'), ('default', 7, 'Spares');
-    INSERT INTO parts VALUES ('default', 5, 'five.stl'), ('default', 4, '');
+    INSERT INTO parts VALUES ('default', 5, 'five.stl', '#112233'), ('default', 4, '', ' #112233');
     INSERT INTO print_link_grams VALUES ('default', 'l-watch', 3600), ('default', 'l-old', NULL);";
 
 /// Printer `p-moon` printing `Plate.gcode` since 10:00 with three queue
@@ -25,10 +25,12 @@ fn farm() -> Farm {
          "checkoff_units": [{"part_id": 5, "unit_index": 1}, {"part_id": 5, "unit_index": 0},
                             {"part_id": 4, "unit_index": 0}]},
         {"id": "q-3", "filename": "three.gcode", "artifact_path": "/a", "printer_id": "p-moon",
-         "state": "sending"},
+         "state": "sending", "estimated_grams": 1e17},
         {"id": "q-idle", "filename": "idle.gcode", "artifact_path": "/a", "printer_id": "p-idle",
          "state": "queued"}
     ]));
+    // `facts` reads only each raw link's ID and time.
+    let links = list(json!([{"id": "l-old", "estimated_duration_seconds": 900}]));
     let mut farm = Farm::parse(
         list(json!([
             {"id": "p-moon", "name": "Micron", "integration_id": "moon"},
@@ -53,20 +55,27 @@ fn farm() -> Farm {
     let mut db = Connection::open_in_memory().unwrap();
     db.execute_batch(SQL).unwrap();
     let tx = db.transaction().unwrap();
-    farm.schedule = Some(facts(&tx, "default", &farm, &queue).unwrap());
+    farm.schedule = Some(facts(&tx, "default", &farm, &queue, &links).unwrap());
     farm
 }
 
 fn observe(remaining: Option<u64>) -> impl Fn(&PrinterIntegration) -> Observation {
+    seen(remaining, Some("Plate.gcode"))
+}
+
+fn seen(
+    remaining: Option<u64>,
+    moon_file: Option<&'static str>,
+) -> impl Fn(&PrinterIntegration) -> Observation {
     move |integration| {
         let (state, file) = match integration.id.as_str() {
-            "moon" => (HostState::Printing, "Plate.gcode"),
-            _ => (HostState::Idle, "old.gcode"),
+            "moon" => (HostState::Printing, moon_file),
+            _ => (HostState::Idle, Some("old.gcode")),
         };
         Observation::Seen {
             state,
             progress_percent: Some(25),
-            filename: Some(file.into()),
+            filename: file.map(Into::into),
             last_heard_at: Some("2026-12-01T10:30:00.000Z".into()),
             remaining_seconds: remaining,
             state_since: Some("2026-12-01T10:00:00.000Z".into()),
@@ -99,7 +108,7 @@ fn gre_2227_each_printer_lists_its_print_or_bed_then_its_queue_in_order() {
         "build_name": "Spares", "filename": "two.gcode", "progress_percent": null,
         "started_at": null, "estimated_end_at": null, "estimated_duration_seconds": 5400,
         "grams": 13, "grams_basis": "estimated", "filament_color_id": "custom-1",
-        "filament_label": null, "color_hex": null,
+        "filament_label": null, "color_hex": "#112233",
         "parts": [{"part_id": 4, "filename": null, "unit_indices": [0]},
                   {"part_id": 5, "filename": "five.stl", "unit_indices": [0, 1]}]});
     assert_eq!(moon[..2], [active, queued]);
@@ -110,6 +119,11 @@ fn gre_2227_each_printer_lists_its_print_or_bed_then_its_queue_in_order() {
         (&json!("q-3"), &json!(2))
     );
     assert_eq!(moon[2]["estimated_duration_seconds"], Value::Null);
+    // Grams past 2^53 - 1 read null, never clamped.
+    assert_eq!(
+        (&moon[2]["grams"], &moon[2]["grams_basis"]),
+        (&Value::Null, &Value::Null)
+    );
     assert_eq!(moon.len(), 3);
 
     let bed = blocks(&view, 1);
@@ -122,6 +136,8 @@ fn gre_2227_each_printer_lists_its_print_or_bed_then_its_queue_in_order() {
         (&bed[0]["started_at"], &bed[0]["estimated_end_at"]),
         (&Value::Null, &Value::Null)
     );
+    // The link alone holds the time of a send with no grams row (a Cura file).
+    assert_eq!(bed[0]["estimated_duration_seconds"], 900);
     let idle = blocks(&view, 2);
     assert_eq!((idle.len(), &idle[0]["id"]), (1, &json!("q-idle")));
 }
@@ -150,4 +166,27 @@ fn gre_2227_an_end_time_comes_only_from_recorded_times() {
     );
     assert_eq!(plus("2026-12-01T10:00:00.000Z", u64::MAX), None);
     assert_eq!(plus("not a time", 60), None);
+}
+
+#[test]
+fn gre_2227_a_print_the_host_names_no_file_for_is_still_active() {
+    let view = farm().schedule(seen(Some(600), None), "now".into());
+    let active = &blocks(&view, 0)[0];
+    assert_eq!(
+        (&active["id"], &active["kind"], &active["filename"]),
+        (&json!("active:p-moon"), &json!("active"), &Value::Null)
+    );
+    assert_eq!(
+        (&active["progress_percent"], &active["estimated_end_at"]),
+        (&json!(25), &json!("2026-12-01T10:40:00.000Z"))
+    );
+    // A result's grams past 2^53 - 1 read null too.
+    let mut farm = farm();
+    farm.results[0].grams = Some(MAX_SAFE + 1);
+    farm.results[0].grams_basis = Some(GramsBasis::Estimated);
+    let active = &blocks(&farm.schedule(observe(None), "now".into()), 0)[0];
+    assert_eq!(
+        (&active["grams"], &active["grams_basis"]),
+        (&Value::Null, &Value::Null)
+    );
 }

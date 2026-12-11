@@ -18,6 +18,8 @@
     "scripts/linear/**",
     "scripts/release.mjs",
     "scripts/merge_class.py",
+    "scripts/auto_merge_gate.py",
+    "scripts/test_auto_merge_gate.py",
     "scripts/merge-classes.json",
     "web/scripts/check-ci-tool-pins.mjs",
     "web/scripts/check-ci-tool-pins.test.mjs",

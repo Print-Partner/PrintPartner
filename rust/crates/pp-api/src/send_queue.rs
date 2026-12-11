@@ -117,10 +117,22 @@ pub trait SendTargets: Send + Sync + 'static {
     fn dispatched(&self);
     /// Deletes a removed item's staged file directory.
     fn discard(&self, item: &Value);
-    /// Copies an item's staged file into a new directory for Requeue and
-    /// returns its path, or `None` when the file is gone. Called on a
-    /// blocking thread.
-    fn restage(&self, item: &Value) -> std::io::Result<Option<String>>;
+    /// Copies an item's staged file into a new directory for Requeue.
+    /// Called on a blocking thread, only after storage accepted the requeue.
+    fn restage(&self, item: &Value) -> std::io::Result<Restaged>;
+}
+
+/// What [`SendTargets::restage`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Restaged {
+    /// The copy's path.
+    Copied(String),
+    /// The staged file is gone: `staged_file_missing`.
+    Missing,
+    Refused {
+        status: StatusCode,
+        detail: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]

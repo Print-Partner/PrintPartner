@@ -1135,7 +1135,7 @@ mod tests {
         }
         fn dispatched(&self) {}
         fn discard(&self, _: &Value) {}
-        fn restage(&self, _: &Value) -> std::io::Result<Option<String>> {
+        fn restage(&self, _: &Value) -> std::io::Result<pp_api::send_queue::Restaged> {
             unreachable!("no sample names a queue item")
         }
     }

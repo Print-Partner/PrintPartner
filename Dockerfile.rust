@@ -35,7 +35,7 @@ RUN python3 rust/scripts/build-desktop-manifest.py --web web \
     chmod -R u=rwX,go=rX /out/web
 
 # Stage 2: pp-server, built against that manifest.
-FROM rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS rust
+FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS rust
 WORKDIR /src
 COPY rust-toolchain.toml LICENSE LICENSE-SUMMARY.md ATTRIBUTION.md THIRD_PARTY_NOTICES.md ./
 COPY rust/ rust/

@@ -9,7 +9,7 @@
 # Base images are pinned by digest. Update a tag and its digest together.
 
 # Stage 1: the web build and the measured release manifest pp-server embeds.
-FROM node:24.21.0-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20 AS web
+FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS web
 # A build without PP_COMMIT records the all-zero commit: an unversioned local build.
 ARG PP_COMMIT=0000000000000000000000000000000000000000
 RUN echo "$PP_COMMIT" | grep -Eqx '[0-9a-f]{40}' || { echo "PP_COMMIT must be a full lowercase commit" >&2; exit 1; }

@@ -515,6 +515,7 @@ POST   /api/v2/printer-send-queue/move
 POST   /api/v2/printer-send-queue/items/:id/position
 POST   /api/v2/printer-send-queue/items/:id/requeue
 POST   /api/v2/printer-send-queue/undo
+POST   /api/v2/printer-send-queue/reflow
 PUT    /api/v2/printers/:id/loaded-filaments
 POST   /api/v2/printers/:id/cancel
 POST   /api/v2/printers/:id/cancel/reconcile
@@ -525,6 +526,8 @@ POST   /api/v2/printers/:id/cancel/reconcile
 The three queue move routes (GRE-1029) change where a queued sliced file waits and never send anything: Move (`moveQueuedSend`) puts one queued item on another printer with the same profile, Bulk move (`moveQueuedSends`) does that for up to 200 items and reports each one it skips, and Reorder (`reorderQueuedSend`) changes an item's place in its own printer's queue. Each takes the `version` from `GET /api/v2/printer-send-queue` as `expected_version` and answers the new one. See [Moving queued items](send-queue.md#moving-queued-items-gre-1029).
 
 Requeue (`requeueQueuedSend`, GRE-2234) queues a sent, failed or removed item again as a new queued item with its own copy of the sliced file. Each of the four routes answers an `undo_token` when it changed a row, and Undo (`undoQueueAction`) takes it back while nothing else has changed the queue since. Neither sends anything. See [Requeue and Undo](send-queue.md#requeue-and-undo-gre-2234).
+
+Reflow (`reflowSendQueue`, GRE-1015) previews moving queued items off busy or offline printers onto idle printers with the same profile, then applies that preview as one change with an `undo_token`. Preview writes no queue row; apply refuses with `queue_changed` unless the plan made from the printers' current state is the previewed one. Neither mode contacts a printer or sends anything. `PATCH /api/v2/printers/:id` takes `nozzle_um` (micrometres, 100 to 2000), which Reflow compares. See [Farm reflow](send-queue.md#farm-reflow-gre-1015).
 
 The two cancel routes cancel the print a Moonraker or PrusaLink printer reports, once, and settle an unknown outcome. See [Printer cancel](printer-cancel.md).
 

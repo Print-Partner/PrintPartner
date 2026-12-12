@@ -389,6 +389,7 @@ fn field_error(invalid: &InvalidField) -> FieldError {
         Field::Margin => "/margin_mm",
         Field::FilamentSlots => "/max_filament_slots",
         Field::IntegrationId => "/integration_id",
+        Field::Nozzle => "/nozzle_um",
         Field::Slots => "/slots",
     };
     let detail = match (invalid.reason, invalid.field) {
@@ -404,6 +405,7 @@ fn field_error(invalid: &InvalidField) -> FieldError {
         }
         (Reason::OutOfRange, Field::Margin) => "must be less than half the bed width and depth",
         (Reason::OutOfRange, Field::FilamentSlots) => "must be between 1 and 4",
+        (Reason::OutOfRange, Field::Nozzle) => "must be between 100 and 2000 micrometres",
         (Reason::OutOfRange, Field::Slots) => "must name slots the printer has",
         (Reason::Repeated, _) => "must not name a slot or spool twice",
         (Reason::NotASpool, _) => "must name a spool as spoolman:{integration}:spool:{id}",

@@ -245,6 +245,7 @@ problem_codes! {
     NotRequeueable = "not_requeueable";
     StagedFileMissing = "staged_file_missing";
     AlreadyUndone = "already_undone";
+    QueueChanged = "queue_changed";
     // Diagnostics and feature toggles (`/metrics`).
     FeatureTogglesInvalid = "FEATURE_TOGGLES_INVALID";
 }

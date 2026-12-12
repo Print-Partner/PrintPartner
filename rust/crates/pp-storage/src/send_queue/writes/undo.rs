@@ -64,11 +64,15 @@ pub(super) fn prior(tx: &Transaction<'_>, tenant: &str, id: &str) -> Result<Prio
     )?)
 }
 
-fn log(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<Entry>> {
+pub(super) fn load<T: serde::de::DeserializeOwned>(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    key: &str,
+) -> Result<Vec<T>> {
     let stored: Option<String> = tx
         .query_row(
             "SELECT value FROM app_settings WHERE tenant_id=?1 AND key=?2",
-            params![tenant, UNDO_KEY],
+            params![tenant, key],
             |row| row.get(0),
         )
         .optional()?;
@@ -78,8 +82,13 @@ fn log(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<Entry>> {
     })
 }
 
-fn save(tx: &Transaction<'_>, tenant: &str, log: &[Entry]) -> Result<()> {
-    let values = params![tenant, UNDO_KEY, serde_json::to_string(log)?];
+pub(super) fn store<T: Serialize>(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    key: &str,
+    list: &[T],
+) -> Result<()> {
+    let values = params![tenant, key, serde_json::to_string(list)?];
     if tx.execute(
         "UPDATE app_settings SET value=?3 WHERE tenant_id=?1 AND key=?2",
         values,
@@ -102,7 +111,7 @@ pub(super) fn changed(
     added: Vec<String>,
 ) -> Result<(u64, Option<String>)> {
     let version = bump(tx, tenant)?;
-    let mut log = log(tx, tenant)?;
+    let mut log: Vec<Entry> = load(tx, tenant, UNDO_KEY)?;
     for older in &mut log {
         older.rows.clear();
         older.added.clear();
@@ -116,7 +125,7 @@ pub(super) fn changed(
         added,
     });
     let excess = log.len().saturating_sub(KEPT);
-    save(tx, tenant, &log[excess..])?;
+    store(tx, tenant, UNDO_KEY, &log[excess..])?;
     Ok((version, Some(token)))
 }
 
@@ -261,7 +270,7 @@ fn requeue(
 /// the queue since. `removed` in the reply are the items it deleted, whose
 /// staged files the route discards.
 fn undo(tx: &Transaction<'_>, tenant: &str, token: &str) -> Result<Reply> {
-    let mut log = log(tx, tenant)?;
+    let mut log: Vec<Entry> = load(tx, tenant, UNDO_KEY)?;
     let Some(entry) = log.iter_mut().find(|entry| entry.token == token) else {
         return Ok(Reply::Refused {
             status: 404,
@@ -299,7 +308,7 @@ fn undo(tx: &Transaction<'_>, tenant: &str, token: &str) -> Result<Reply> {
         )?;
     }
     entry.spent = true;
-    save(tx, tenant, &log)?;
+    store(tx, tenant, UNDO_KEY, &log)?;
     let version = bump(tx, tenant)?;
     let mut queue = rows(tx, tenant)?.unwrap_or_default();
     crate::send_queue::mark_outcomes(Some(tx), tenant, &mut queue)?;

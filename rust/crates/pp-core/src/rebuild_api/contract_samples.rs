@@ -131,6 +131,10 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
         "redeemPasswordReset",
         || json!({"token": "unknown", "password": "fixture-password"}),
     ),
+    (
+        "reflowSendQueue",
+        || json!({"mode": "apply", "preview_id": "client-contract"}),
+    ),
     ("refreshDraft", || {
         json!({"expected_draft": {"draft_id": 1, "state": "open", "lifecycle_version": 0,
             "snapshot_digest": "0".repeat(64), "base": {"revision_id": null, "plan_version": 0}},

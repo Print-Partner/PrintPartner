@@ -32,6 +32,7 @@ use pp_storage::{
     printer_hosts::{self, PrinterLink},
     read_model::farm::{HostState, Observation},
     send_queue::writes::MISSING_ARTIFACT,
+    send_queue::writes::reflow::Availability,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -504,6 +505,23 @@ impl SendTargets for QueueTargets {
         match staged(&self.exports, path) {
             Ok(file) => restage(&self.exports, &file),
             Err(_) => Ok(Restaged::Missing),
+        }
+    }
+
+    fn availability(&self, printer_id: &str) -> Availability {
+        let HostCheck::Read { id, .. } = check_host(&self.settings, printer_id) else {
+            return Availability::Offline;
+        };
+        match crate::printer_status::observed(&self.status, &id) {
+            Observation::Seen {
+                state: HostState::Idle | HostState::Complete,
+                ..
+            } => Availability::Idle,
+            Observation::Seen {
+                state: HostState::Printing | HostState::Paused | HostState::Error,
+                ..
+            } => Availability::Busy,
+            _ => Availability::Offline,
         }
     }
 }

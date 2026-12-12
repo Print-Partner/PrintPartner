@@ -21,6 +21,8 @@
 //!   printer or its place in that printer's queue; see [`moves`].
 //! - [`Request::Requeue`] and [`Request::Undo`] (GRE-2234) queue an ended
 //!   item again and take back the last change; see [`undo`].
+//! - [`Request::ReflowPreview`] and [`Request::ReflowApply`] (GRE-1015) plan
+//!   and apply moves off busy or offline printers; see [`reflow`].
 //! - [`Request::Get`] and [`Request::Ready`] read what a route checks before
 //!   it dispatches.
 //!
@@ -30,6 +32,7 @@
 
 mod enqueue;
 pub mod moves;
+pub mod reflow;
 pub mod undo;
 
 pub(crate) use enqueue::checkoff_units;
@@ -156,6 +159,16 @@ pub enum Request {
         job_id: Option<String>,
         printed: bool,
     },
+    /// Plans a reflow from `facts` and keeps it; the queue is unchanged.
+    ReflowPreview {
+        facts: reflow::Facts,
+    },
+    /// Applies the kept preview `preview_id`, all of it or none, when
+    /// `facts`, read now, still give its plan.
+    ReflowApply {
+        preview_id: String,
+        facts: reflow::Facts,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -183,12 +196,29 @@ pub enum Reply {
         removed: Vec<Value>,
         version: u64,
     },
+    Reflowed(reflow::Reflow),
     /// `code` is the problem code a route adds, when there is one.
     Refused {
         status: u16,
         detail: &'static str,
         code: Option<&'static str>,
     },
+}
+
+impl Reply {
+    /// Whether the handler that made this reply already set the queue
+    /// version, so the transaction must not raise it again. Every variant
+    /// is named: a new one has to choose.
+    fn versioned(&self) -> bool {
+        match self {
+            Self::Moved { .. } | Self::Undone { .. } | Self::Reflowed(_) => true,
+            Self::Item(_)
+            | Self::UploadOnly(_)
+            | Self::Items(_)
+            | Self::Dispatched { .. }
+            | Self::Refused { .. } => false,
+        }
+    }
 }
 
 const NOT_FOUND: Reply = Reply::Refused {
@@ -222,6 +252,8 @@ pub(crate) struct Command {
 #[derive(Clone)]
 pub struct SendQueueClient {
     shared: Arc<Shared>,
+    /// The read-only pool, for reads through the read seam.
+    readers: crate::SettingsClient,
     policy: auth::AuthPolicy,
 }
 
@@ -230,6 +262,7 @@ impl crate::WriterOwner {
         auth::validate_policy(policy)?;
         Ok(SendQueueClient {
             shared: self.client.shared.clone(),
+            readers: self.client.clone(),
             policy,
         })
     }
@@ -344,6 +377,10 @@ fn transact(
             request @ (Request::Requeue { .. }
             | Request::RequeueCheck { .. }
             | Request::Undo { .. }) => undo::apply(&tx, &tenant, request)?,
+            Request::ReflowPreview { facts } => reflow::preview(&tx, &tenant, &facts)?,
+            Request::ReflowApply { preview_id, facts } => {
+                reflow::apply(&tx, &tenant, &preview_id, &facts)?
+            }
             Request::Reconcile {
                 id,
                 job_id,
@@ -352,8 +389,7 @@ fn transact(
         }
     };
     if !matches!(reply, Reply::Refused { .. }) {
-        // Move, Reorder, Requeue and Undo raise the version themselves.
-        if changes_queue && !matches!(reply, Reply::Moved { .. } | Reply::Undone { .. }) {
+        if changes_queue && !reply.versioned() {
             super::trim(&tx, &tenant)?;
             super::bump(&tx, &tenant)?;
         }

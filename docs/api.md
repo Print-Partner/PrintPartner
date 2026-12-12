@@ -527,7 +527,7 @@ The three queue move routes (GRE-1029) change where a queued sliced file waits a
 
 Requeue (`requeueQueuedSend`, GRE-2234) queues a sent, failed or removed item again as a new queued item with its own copy of the sliced file. Each of the four routes answers an `undo_token` when it changed a row, and Undo (`undoQueueAction`) takes it back while nothing else has changed the queue since. Neither sends anything. See [Requeue and Undo](send-queue.md#requeue-and-undo-gre-2234).
 
-Reflow (`reflowSendQueue`, GRE-1015) previews moving queued items off busy or offline printers onto idle printers with the same profile, then applies that preview as one change with an `undo_token`. Preview writes no queue row and never contacts a printer; neither mode sends anything. See [Farm reflow](send-queue.md#farm-reflow-gre-1015).
+Reflow (`reflowSendQueue`, GRE-1015) previews moving queued items off busy or offline printers onto idle printers with the same profile, then applies that preview as one change with an `undo_token`. Preview writes no queue row; apply refuses with `queue_changed` unless the plan made from the printers' current state is the previewed one. Neither mode contacts a printer or sends anything. `PATCH /api/v2/printers/:id` takes `nozzle_um` (micrometres, 100 to 2000), which Reflow compares. See [Farm reflow](send-queue.md#farm-reflow-gre-1015).
 
 The two cancel routes cancel the print a Moonraker or PrusaLink printer reports, once, and settle an unknown outcome. See [Printer cancel](printer-cancel.md).
 

@@ -131,7 +131,6 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
         "redeemPasswordReset",
         || json!({"token": "unknown", "password": "fixture-password"}),
     ),
-    // No such preview: refused, and nothing moves.
     (
         "reflowSendQueue",
         || json!({"mode": "apply", "preview_id": "client-contract"}),

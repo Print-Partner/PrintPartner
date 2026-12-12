@@ -64,7 +64,6 @@ pub(super) fn prior(tx: &Transaction<'_>, tenant: &str, id: &str) -> Result<Prio
     )?)
 }
 
-/// The JSON list stored under `key`; empty when unset.
 pub(super) fn load<T: serde::de::DeserializeOwned>(
     tx: &Transaction<'_>,
     tenant: &str,

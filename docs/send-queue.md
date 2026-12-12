@@ -407,38 +407,61 @@ Neither mode enqueues a job, prepares a send or contacts a printer.
 | Mode | Answer |
 | --- | --- |
 | `{"mode": "preview"}` | 200 `{mode: "preview", preview_id, queue_version, moves: [{item_id, build_id, filename, from_printer_id, to_printer_id, reason}], skipped: [{item_id, build_id, filename, reason_code, reason}]}`. No queue row and no version changes. |
-| `{"mode": "apply", "preview_id"}` | 200 `{mode: "apply", moves, version, undo_token}`: every planned move, or none. 404 `not_found` for an unknown, used or forgotten preview. 409 `queue_changed`, with no row changed, when the queue version differs from the preview's or a planned item is no longer `queued` on its printer with the same profile. |
+| `{"mode": "apply", "preview_id"}` | 200 `{mode: "apply", moves, version, undo_token}`: every planned move, or none. 404 `not_found` for an unknown, used or forgotten preview. 409 `queue_changed`, with no row, version, preview or undo record changed, when the queue version or the stored printers differ from the preview's, or the plan made now differs from the previewed one. |
 
 `build_id` is the item's Build (`profile_id`): a queue item records the Build
 it was sliced from, not a Plate.
 
-**The plan.** The route reads each configured printer's state from the status
-watchers' cache: idle (Idle or Complete), busy (Printing, Paused or Error), or
-offline (anything else, including a printer with no linked, watched host). It
-reads remaining grams from Spoolman when the Spoolman Module is on; a spool
-Spoolman does not report has unknown weight. Then, in queue order, each
-`queued` item on a busy, offline or no-longer-configured printer gets the
-other printer that passes every check below and has the fewest queued items so
-far, ties by printer id. Items on idle printers stay. The checks run in this
-order, and an item no printer passes is skipped with the furthest check any
-printer reached:
+**What both modes read.** The route lists the configured printers on the
+reader pool and reads each one's state from the status watchers' cache: idle
+(Idle or Complete), busy (Printing, Paused or Error), or offline (anything
+else, including a printer with no linked, watched host). It reads remaining
+grams from Spoolman when the Spoolman Module is on; a spool Spoolman does not
+report has unknown weight.
+
+**The plan.** A `sending` item and a `queued` item on an idle printer stay.
+Each takes its `estimated_grams` from a loaded spool of its filament first,
+so later items see what is left. A spool id is counted once, even when two
+slots name it. Then, in queue order, each `queued` item on a busy or offline
+printer goes to the other printer that passes every check below and has the
+fewest items so far, ties by printer id, and takes its grams from that
+printer's spool. An item whose printer is no longer configured has no known
+profile, so it is always skipped. The checks run in this order:
 
 | `reason_code` | The printer fails when |
 | --- | --- |
 | `profile_mismatch` | Its profile differs (see [Moving queued items](#moving-queued-items-gre-1029)), or the item's printer is no longer configured. |
-| `nozzle_mismatch` | Both printers store a `nozzle_mm` and they differ: a file sliced for 0.4 mm does not go to a 0.6 mm printer. |
+| `nozzle_mismatch` | Both printers store a `nozzle_um` and they differ: a file sliced for 0.4 mm does not go to a 0.6 mm printer. |
 | `printer_offline` | It is offline. |
 | `printer_busy` | It is busy. |
 | `wrong_filament` | The item names a filament color and no slot of the printer has it loaded. |
-| `spool_too_light` | Every such slot's spool has a known weight below the item's `estimated_grams`. An unknown weight never counts as too light. |
+| `spool_too_light` | Every such slot's spool has a known weight, and none has the item's `estimated_grams` left after the items before it. |
+
+A skipped item's `reason_code` is the furthest check any printer reached, and
+its `reason` counts the printers each check stopped, such as `No printer can
+take this file: 1 offline, 1 busy`. A move's `reason` says only what was
+checked: it names an unrecorded nozzle size, a file with no filament or no
+weight, and a spool with unknown weight, each of which passes unchecked.
+
+**Nozzle size.** `PATCH /api/v2/printers/{id}` takes `nozzle_um`, the fitted
+nozzle's diameter in micrometres (100 to 2000; 400 is 0.4 mm). No answer
+shows it yet: `PrinterConfig` is unchanged. A queue item is a file sliced
+for its printer, so the item's nozzle is its printer's. The import still
+drops Node's `nozzle_mm`, and the UI does not set `nozzle_um` yet, so until
+an edit stores both printers' sizes Reflow does not compare them.
 
 **Storage.** Preview keeps the plan and the version it was made at in the
 tenant's `printer.queue_reflow_previews` setting, so a preview survives a
 restart; the last 10 are kept. Apply runs in the queue's one writer
-transaction: it checks the version, re-checks every move, gives each item its
-new printer at the end of the queue with `host_name` cleared, raises the
-version once, records one undo under `printer.queue_undo`, and removes the
-preview. A preview with no moves applies without a version change and answers
+transaction: it plans again from the states and weights the route just read,
+and refuses unless the version, the stored printers (compared by the SHA-256
+of their setting) and every move, reason included, match the preview. So any
+printer edit since the preview, and a target that went busy or offline or
+lost its spool weight, refuses the whole plan. It then gives each item its new printer at the end of the
+queue with `host_name` cleared, through the same row change Move uses, raises
+the version once, records one undo under `printer.queue_undo`, and removes
+the preview. A failure after a row changed rolls every row back. A preview
+with no moves applies without a version change and answers
 `undo_token: null`. [Undo](#requeue-and-undo-gre-2234) with the token restores
 every moved item's printer, position, host name and `updated_at`.
 

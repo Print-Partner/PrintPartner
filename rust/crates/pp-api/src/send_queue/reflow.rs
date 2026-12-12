@@ -3,10 +3,11 @@
 //! then apply that preview. Storage checks the credential before the body is
 //! parsed, so a missing session is 401 before a bad body is 400.
 //!
-//! Preview reads printer states from the status watchers' cache and spool
-//! weights from Spoolman, never from a printer, and writes only the kept
-//! preview. Apply moves every planned item or none and returns an undo
-//! token. Neither dispatches.
+//! Both modes read printer states from the status watchers' cache and spool
+//! weights from Spoolman, never from a printer. Preview writes only the kept
+//! preview. Apply moves every planned item, or none when what it read no
+//! longer gives the previewed plan, and returns an undo token. Neither
+//! dispatches.
 
 use super::{App, internal, ok_json, present, read_error, writes};
 use crate::loopback::PresentedCredential;
@@ -24,7 +25,6 @@ use std::collections::HashMap;
 const SHAPE: &str =
     "Send {\"mode\": \"preview\"} or {\"mode\": \"apply\", \"preview_id\": a preview's id}";
 
-/// Reflow's body.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
@@ -52,6 +52,10 @@ pub enum ReflowResult {
     Apply {
         moves: Vec<ReflowMove>,
         version: u64,
+        #[cfg_attr(
+            feature = "codegen",
+            schemars(with = "pp_storage::build_graph::wire::RequiredNullable<String>")
+        )]
         undo_token: Option<String>,
     },
 }
@@ -75,38 +79,33 @@ pub(super) async fn reflow(
         Some(Err(error)) => return present(Some(Err(error))),
         None => return internal(),
     };
-    let reply = match mode {
-        ReflowRequest::Apply { preview_id } => {
-            let preview_id = preview_id.trim().to_owned();
-            writes(&app, presented, move |writes, _| {
-                writes.apply(Request::ReflowApply { preview_id })
-            })
-            .await
-        }
-        ReflowRequest::Preview {} => {
-            let spool_grams = match grams(&app, presented.clone()).await {
-                Ok(grams) => grams,
-                Err(response) => return *response,
-            };
-            writes(&app, presented, move |writes, targets| {
-                let ids = match writes.apply(Request::ReflowFleet)? {
-                    Reply::Items(ids) => ids,
-                    refusal => return Ok(refusal),
-                };
-                let printers = ids
-                    .iter()
-                    .filter_map(|id| id.as_str())
-                    .map(|id| (id.to_owned(), targets.availability(id)))
-                    .collect();
-                let facts = Facts {
-                    printers,
-                    spool_grams,
-                };
-                writes.apply(Request::ReflowPreview { facts })
-            })
-            .await
-        }
+    let preview_id = match mode {
+        ReflowRequest::Apply { preview_id } => Some(preview_id.trim().to_owned()),
+        ReflowRequest::Preview {} => None,
     };
+    let spool_grams = match grams(&app, presented.clone()).await {
+        Ok(grams) => grams,
+        Err(response) => return *response,
+    };
+    let reply = writes(&app, presented, move |writes, targets| {
+        let credential = writes.presented.clone().into_credential();
+        let ids = writes
+            .client
+            .reflow_printers(credential, writes.cancelled, writes.wait)?;
+        let printers = ids.into_iter().map(|id| {
+            let seen = targets.availability(&id);
+            (id, seen)
+        });
+        let facts = Facts {
+            printers: printers.collect(),
+            spool_grams,
+        };
+        writes.apply(match preview_id {
+            Some(preview_id) => Request::ReflowApply { preview_id, facts },
+            None => Request::ReflowPreview { facts },
+        })
+    })
+    .await;
     match reply {
         Some(Ok(Reply::Reflowed(reflow))) => match reflow.preview_id {
             Some(preview_id) => ok_json(&ReflowResult::Preview {
@@ -125,9 +124,8 @@ pub(super) async fn reflow(
     }
 }
 
-/// Spoolman's remaining grams by the spool id a printer slot stores. Empty
-/// when no inventory reader is configured or the Spoolman Module is off; a
-/// spool Spoolman did not report is left out, never guessed.
+/// Spoolman's remaining grams by the spool id a printer slot stores. A
+/// spool with no entry has unknown weight.
 async fn grams(
     app: &App,
     presented: PresentedCredential,
@@ -164,25 +162,13 @@ async fn grams(
     })
 }
 
-/// Adds Reflow's DTO schemas and fixtures to the generator input.
 #[cfg(feature = "codegen")]
 pub(super) fn client_document(document: &mut serde_json::Value) -> Result<(), serde_json::Error> {
     use pp_storage::send_queue::writes::reflow::SkipCode;
     use serde_json::{Value, json, to_value};
     let dtos = &mut document["dtos"];
     dtos["ReflowRequest"] = to_value(schemars::schema_for!(ReflowRequest))?;
-    // Apply always sends `undo_token`, null included.
-    let mut result = to_value(schemars::schema_for!(ReflowResult))?;
-    if let Some(branches) = result["oneOf"].as_array_mut() {
-        for branch in branches {
-            if branch["properties"].get("undo_token").is_some()
-                && let Some(required) = branch["required"].as_array_mut()
-            {
-                required.push(json!("undo_token"));
-            }
-        }
-    }
-    dtos["ReflowResult"] = result;
+    dtos["ReflowResult"] = to_value(schemars::schema_for!(ReflowResult))?;
     let request = |name: &str, value: Value| {
         let rust_accepts = serde_json::from_value::<ReflowRequest>(value.clone()).is_ok();
         json!({"dto": "ReflowRequest", "name": name, "value": value, "rust_accepts": rust_accepts})
@@ -194,7 +180,7 @@ pub(super) fn client_document(document: &mut serde_json::Value) -> Result<(), se
         filename: "層.gcode".into(),
         from_printer_id: "p-a".into(),
         to_printer_id: "p-b".into(),
-        reason: "p-a is busy; p-b is idle with the same profile and filament".into(),
+        reason: "p-a is busy; p-b is idle with the same profile and nozzle size".into(),
     };
     let codes = [
         SkipCode::ProfileMismatch,

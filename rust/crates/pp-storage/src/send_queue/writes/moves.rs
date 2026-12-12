@@ -87,6 +87,23 @@ pub(super) fn next_position(tx: &Transaction<'_>, tenant: &str) -> Result<i64> {
     )?)
 }
 
+/// Puts item `id` on `target` after the tenant's last item, with no host
+/// name, and answers the row as it was, for Undo. Move and Reflow apply
+/// both change a row only here.
+pub(super) fn relocate(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    id: &str,
+    target: &str,
+) -> Result<undo::Prior> {
+    let before = undo::prior(tx, tenant, id)?;
+    tx.execute(
+        "UPDATE printer_send_queue SET printer_id=?1,position=?2,host_name=NULL,updated_at=?3 WHERE tenant_id=?4 AND id=?5",
+        params![target, next_position(tx, tenant)?, iso_time(SystemTime::now()), tenant, id],
+    )?;
+    Ok(before)
+}
+
 /// Moves each of `ids` that can move to `target`, after the tenant's last
 /// item, in the order given; the rest are skipped with a code. The whole
 /// call is refused when the queue is not at `expected` or `target` is not a
@@ -117,11 +134,7 @@ pub(super) fn move_items(
             Some((_, printer)) if printer == target => None,
             Some((_, printer)) if fleet.get(&printer) != Some(wanted) => Some(PROFILE_MISMATCH),
             Some(_) => {
-                changed.push(undo::prior(tx, tenant, id)?);
-                tx.execute(
-                    "UPDATE printer_send_queue SET printer_id=?1,position=?2,host_name=NULL,updated_at=?3 WHERE tenant_id=?4 AND id=?5",
-                    params![target, next_position(tx, tenant)?, iso_time(SystemTime::now()), tenant, id],
-                )?;
+                changed.push(relocate(tx, tenant, id, target)?);
                 None
             }
         };

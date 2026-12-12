@@ -383,7 +383,6 @@ impl StatusRoutes {
             settings: owner.client(),
             reads: HostReads::new()?,
             ha: home_assistant::CheckedHaTransport::new()?,
-            // Reflow preview reads Spoolman's remaining grams (GRE-1015).
             send_config: AcceptedHttpConfig::new(origin, tenant)?
                 .with_stock(Arc::new(crate::spoolman::SpoolmanInventory::new()?)),
             send_queue: owner.send_queue(policy)?,

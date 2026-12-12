@@ -335,6 +335,7 @@ fn one_printer(row: &Value, notes: &mut Notes) -> Option<Printer> {
         device_id,
         preset_id,
         preferred_slicer,
+        nozzle_um: None,
         unread: Unread::default(),
     })
 }

@@ -72,14 +72,24 @@ fn a_printer_is_created_read_edited_and_deleted_and_its_integration_stays() {
     let renamed = PrinterPatch {
         name: Some("Big Voron".into()),
         margin_mm: Some(6),
+        nozzle_um: Some(600),
         ..PrinterPatch::default()
     };
     let expected = Printer {
         name: "Big Voron".into(),
         margin_mm: 6,
+        nozzle_um: Some(600),
         ..printer.clone()
     };
     assert_eq!(fixture.edit(&printer.id, renamed).unwrap(), expected);
+    let nozzle = |nozzle_um| PrinterPatch {
+        nozzle_um: Some(nozzle_um),
+        ..PrinterPatch::default()
+    };
+    for size in [99, 2001] {
+        let named = invalid_fields(fixture.edit(&printer.id, nozzle(size)), 0);
+        assert_eq!(named, [(Field::Nozzle, Reason::OutOfRange)]);
+    }
     let unlink = PrinterPatch {
         integration_id: Some(None),
         ..PrinterPatch::default()
@@ -371,7 +381,7 @@ fn keys_the_shape_does_not_name_are_never_shown_and_an_edit_keeps_them_byte_for_
         let shown = format!("{printer:?}");
         assert!(shown.contains("Unread(2 keys)"), "{shown}");
         assert!(
-            !shown.contains("nozzle") && !shown.contains("canary"),
+            !shown.contains("nozzle_mm") && !shown.contains("canary"),
             "{shown}"
         );
     };

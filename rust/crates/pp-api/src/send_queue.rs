@@ -123,8 +123,8 @@ pub trait SendTargets: Send + Sync + 'static {
     /// Copies an item's staged file into a new directory for Requeue.
     /// Called on a blocking thread, only after storage accepted the requeue.
     fn restage(&self, item: &Value) -> std::io::Result<Restaged>;
-    /// What the status watcher last saw of `printer_id`, for Reflow
-    /// preview. Reads only the watcher's cache: never contacts a printer.
+    /// What the status watcher last saw of `printer_id`, for Reflow. Reads
+    /// only the watcher's cache: never contacts a printer.
     fn availability(&self, printer_id: &str) -> Availability;
 }
 

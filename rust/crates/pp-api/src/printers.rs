@@ -73,6 +73,9 @@ pub struct UpdatePrinterRequest {
     pub max_filament_slots: Option<u8>,
     #[serde(default, deserialize_with = "sent")]
     pub integration_id: Option<Option<String>>,
+    /// The fitted nozzle's diameter in micrometres, 100 to 2000: 400 is
+    /// 0.4 mm. Reflow compares it (GRE-1015); no answer shows it yet.
+    pub nozzle_um: Option<u32>,
 }
 
 /// A stored printer's configuration. Lengths are whole millimetres. Its live
@@ -231,6 +234,7 @@ async fn update(
         margin_mm: request.margin_mm,
         max_filament_slots: request.max_filament_slots,
         integration_id: request.integration_id,
+        nozzle_um: request.nozzle_um,
     };
     answer(&app, &WORDING, move |setup, cancelled, wait| {
         let credential = presented.into_credential();

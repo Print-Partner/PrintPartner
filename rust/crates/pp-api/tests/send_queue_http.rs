@@ -40,6 +40,8 @@ const POLICY: AuthPolicy = AuthPolicy {
 struct Targets {
     /// Printers that are not idle.
     busy: Vec<&'static str>,
+    /// Printers that started printing after the fixture was made.
+    started: Mutex<Vec<&'static str>>,
     /// Items whose staged file is gone.
     missing: Vec<&'static str>,
     /// Items whose staged file is over the send limit.
@@ -118,6 +120,7 @@ impl SendTargets for Targets {
     fn availability(&self, printer_id: &str) -> Availability {
         match printer_id {
             id if self.busy.contains(&id) => Availability::Busy,
+            id if self.started.lock().unwrap().contains(&id) => Availability::Busy,
             id if id.starts_with("off") => Availability::Offline,
             _ => Availability::Idle,
         }
@@ -1084,7 +1087,6 @@ fn moving_queue() -> Queue {
     moving_queue_with(Vec::new())
 }
 
-/// The moving fixture with the printers in `busy` not idle.
 fn moving_queue_with(busy: Vec<&'static str>) -> Queue {
     let items = [
         ("q1", "p-a", "queued", None),
@@ -1373,22 +1375,27 @@ async fn gre_2234_requeue_and_undo_over_http_never_send() {
 }
 
 impl Queue {
-    /// Every queue row, every column, in position order.
-    fn snapshot(&self) -> String {
-        rusqlite::Connection::open(self.root.join("print-partner.db"))
-            .unwrap()
-            .query_row(
-                "SELECT json_group_array(json_array(id,position,printer_id,state,host_name,updated_at,upload_job_id,error)) FROM (SELECT * FROM printer_send_queue ORDER BY position)",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap()
+    /// Every column of every queue row, in position order.
+    fn snapshot(&self) -> Value {
+        let database = rusqlite::Connection::open(self.root.join("print-partner.db")).unwrap();
+        let text = |sql: &str| database.query_row(sql, [], |row| row.get::<_, String>(0));
+        let columns =
+            text("SELECT group_concat(name) FROM pragma_table_info('printer_send_queue')");
+        let columns = columns.unwrap();
+        assert_eq!(columns.split(',').count(), 20);
+        let rows = text(&format!(
+            "SELECT json_group_array(json_array({columns})) FROM (SELECT * FROM printer_send_queue ORDER BY position)"
+        ));
+        serde_json::from_str(&rows.unwrap()).unwrap()
     }
 }
 
 #[tokio::test]
 async fn gre_1015_reflow_previews_without_writing_and_applies_all_or_nothing() {
     let queue = moving_queue_with(vec!["p-a"]);
+    let fill = "UPDATE printer_send_queue SET host_name='host-'||id,profile_id=7,start=1,estimated_duration_seconds=90,estimated_grams=20";
+    let database = rusqlite::Connection::open(queue.root.join("print-partner.db")).unwrap();
+    database.execute(fill, []).unwrap();
     let path = "/api/v2/printer-send-queue/reflow";
     for cookie in [None, Some("pp_session=wrong")] {
         let (status, _) =
@@ -1425,7 +1432,6 @@ async fn gre_1015_reflow_previews_without_writing_and_applies_all_or_nothing() {
         pairs(&preview["moves"], "to_printer_id"),
         [("q1".into(), "p-b".into()), ("q2".into(), "p-b".into())]
     );
-    // q4's printer is not configured, so nothing shares its profile.
     assert_eq!(
         pairs(&preview["skipped"], "reason_code"),
         [("q4".into(), "profile_mismatch".into())]
@@ -1437,20 +1443,27 @@ async fn gre_1015_reflow_previews_without_writing_and_applies_all_or_nothing() {
         (StatusCode::NOT_FOUND, &json!("not_found"))
     );
 
-    // Any queue change after the preview refuses it, and nothing moves.
-    let body = r#"{"target_printer_id":"p-b","expected_version":0}"#;
-    queue
-        .send("POST", "/api/v2/printer-send-queue/items/q2/move", body)
-        .await;
+    let move_q2 = r#"{"target_printer_id":"p-b","expected_version":0}"#;
+    for stale in ["p-b printing", "q2 moved"] {
+        if stale == "q2 moved" {
+            let path = "/api/v2/printer-send-queue/items/q2/move";
+            queue.send("POST", path, move_q2).await;
+        } else {
+            queue.targets.started.lock().unwrap().push("p-b");
+        }
+        let changed = queue.snapshot();
+        let (status, refused) = queue
+            .send("POST", path, &apply(&preview["preview_id"]))
+            .await;
+        assert_eq!(
+            (status, &refused["code"]),
+            (StatusCode::CONFLICT, &json!("queue_changed")),
+            "{stale}"
+        );
+        assert_eq!(queue.snapshot(), changed, "{stale}");
+        queue.targets.started.lock().unwrap().clear();
+    }
     let changed = queue.snapshot();
-    let (status, refused) = queue
-        .send("POST", path, &apply(&preview["preview_id"]))
-        .await;
-    assert_eq!(
-        (status, &refused["code"]),
-        (StatusCode::CONFLICT, &json!("queue_changed"))
-    );
-    assert_eq!(queue.snapshot(), changed);
 
     let (_, preview) = queue.send("POST", path, r#"{"mode":"preview"}"#).await;
     assert_eq!(preview["queue_version"], json!(1));
@@ -1471,9 +1484,7 @@ async fn gre_1015_reflow_previews_without_writing_and_applies_all_or_nothing() {
         .send("POST", "/api/v2/printer-send-queue/undo", &undo)
         .await;
     assert_eq!(status, StatusCode::OK);
-    let restored: Value = serde_json::from_str(&queue.snapshot()).unwrap();
-    let changed: Value = serde_json::from_str(&changed).unwrap();
-    assert_eq!(restored, changed, "undo restores the queue before apply");
+    assert_eq!(queue.snapshot(), changed, "undo restores every row");
     assert_eq!(
         (*queue.targets.dispatches.lock().unwrap(), queue.counts().1),
         (0, 0),

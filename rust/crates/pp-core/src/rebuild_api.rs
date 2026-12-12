@@ -1264,8 +1264,8 @@ mod tests {
         let missing_proposed_draft = route.name == "stageDraftProposal"
             && status == 409
             && body["detail"] == "Selected Working Plan not found";
-        // The queue move samples name no configured printer, stored item,
-        // undo token or reflow preview.
+        // The queue move samples name no configured printer, stored item or
+        // undo token.
         let queue_move = matches!(
             route.name,
             "moveQueuedSend"

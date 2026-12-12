@@ -233,9 +233,9 @@ problem_codes! {
     CancelBusy = "cancel_busy";
     CancelNotFound = "cancel_not_found";
     CancelNotUnknown = "cancel_not_unknown";
-    // Send queue Move, Bulk move, Reorder, Requeue, Undo and Reflow
-    // (`/api/v2/printer-send-queue/{move,undo,reflow,items/{id}/*}`).
-    // Storage's `moves`, `undo` and `reflow` modules hold the same strings.
+    // Send queue Move, Bulk move, Reorder, Requeue and Undo
+    // (`/api/v2/printer-send-queue/{move,undo,items/{id}/*}`). Storage's
+    // `moves` and `undo` modules hold the same strings.
     QueueVersionChanged = "version_changed";
     QueueItemNotFound = "not_found";
     NotQueued = "not_queued";

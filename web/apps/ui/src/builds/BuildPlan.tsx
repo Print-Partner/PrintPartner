@@ -570,6 +570,8 @@ function HeaderForm({
       const unsure = pending === undefined && writes.unsureHeader(field);
       const equal = value(field, fields[field]) === value(field, pending ?? base[field]);
       const left = field !== entered && lost.has(field);
+      // A write that is still running decides what it carries.
+      if (equal && pending !== undefined) continue;
       if (equal && !unsure) same[field] = fields[field];
       else if (left && (equal || waiting.has(field))) wait.add(field);
       else changes[field] = fields[field];
@@ -697,13 +699,16 @@ function useQuantityField(
       // A blur with nothing typed since the last write sends nothing.
       if (value === "invalid" || locked || !edited) return;
       const choice = quantityChoice(part, value);
-      const known = queued?.kind === choice.kind || !writes.unsure(choice);
+      const running = queued?.kind === choice.kind;
+      const known = running || !writes.unsure(choice);
       const equal = value === sent;
       if (!(equal && known) && !entered && (edited === "waiting" || (equal && isLeft(edited)))) {
         setEdited("waiting");
         return;
       }
       setEdited(false);
+      // A write that is still running decides what it carries.
+      if (equal && running) return;
       if (equal && known) writes.setBack(choice);
       else setSentKey(save(choice));
     },

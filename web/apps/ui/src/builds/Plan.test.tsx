@@ -1623,6 +1623,46 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
       });
     });
 
+    it.each(["name", "quantity"])(
+      "still names a refused %s that was typed again before the refusal's read answered",
+      async (kind) => {
+        const named = kind === "name";
+        let reads: (() => void)[] | null = null;
+        const base = core({
+          write: (path, init) => {
+            if (path.endsWith("/save") && decisionOf(init).kind === "set_included") {
+              return json({ receipt, workspace: withGear(workspace(), { included: true }) });
+            }
+            reads = [];
+            return problem(409, named ? "header_changed" : "draft_changed");
+          },
+        });
+        const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+          if (!reads || init?.method || !path.includes("/drafts")) return base(path, init);
+          return new Promise<Response>((done) => reads!.push(() => void base(path).then(done)));
+        });
+        const client = renderAt(fetchMock);
+        await screen.findByText(DRAFT_OPEN);
+        const box = named
+          ? field("Name")
+          : field("Quantity of bracket.stl, blank for 2 from the Source");
+        const set = named ? setName : setQuantity;
+        set("6");
+        await waitFor(() => expect(reads?.length).toBeGreaterThan(0));
+        fireEvent.change(box, { target: { value: "7" } });
+        set("6");
+        const late = reads!;
+        reads = null;
+        late.forEach((answer) => answer());
+        await waitFor(() => expect(client.isMutating()).toBe(0));
+        fireEvent.click(gearIncluded());
+        expect((await screen.findByText(/^Saved to the draft/)).textContent).toContain(
+          `Still not saved: ${named ? "Name" : "stl/bracket.stl quantity"}: 6`,
+        );
+        expect(box.value).toBe("6");
+      },
+    );
+
     it("keeps a lost Exclude when a read from before it answers late", async () => {
       let gear = false;
       let hold = false;

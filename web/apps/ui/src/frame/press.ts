@@ -81,8 +81,16 @@ const pressesAgain = ({ key, isComposing, target }: KeyboardEvent) =>
   !isComposing &&
   !(target instanceof HTMLElement && (target.isContentEditable || target.matches("textarea")));
 
+/** After the user scrolls, a control that is no longer in its place was moved on purpose. */
+function onScroll() {
+  for (const press of presses) press.control = null;
+}
+
+const SCROLL_KEYS = new Set("ArrowUp ArrowDown PageUp PageDown Home End".split(" ")).add(" ");
+
 function onKeyDown(event: KeyboardEvent) {
   const key = keyOf(event);
+  if (SCROLL_KEYS.has(event.key)) onScroll();
   held.add(key);
   if (!event.repeat) {
     spentKeys.delete(key);
@@ -109,11 +117,6 @@ function movedAway({ x, y, at, control, box }: Press, now: number, pressed: Elem
   const { left, right, top, bottom } = control.getBoundingClientRect();
   if (left === box.left && top === box.top) return false;
   return x < left || x > right || y < top || y > bottom;
-}
-
-/** The user scrolled, so a control that is no longer there was moved on purpose. */
-function onWheel() {
-  for (const press of presses) press.control = null;
 }
 
 function onPointerDown(event: PointerEvent) {
@@ -155,8 +158,8 @@ function onPointerCancel({ pointerId }: PointerEvent) {
   const press = pressOf(pointerId);
   if (!press) return;
   settle(press);
-  // It became a scroll.
-  press.control = null;
+  // The browser made it a scroll.
+  onScroll();
 }
 
 function onMouseDown(event: MouseEvent) {
@@ -183,7 +186,7 @@ document.addEventListener("keyup", onKeyUp, true);
 document.addEventListener("pointerdown", onPointerDown, true);
 document.addEventListener("pointerup", onPointerUp, true);
 document.addEventListener("pointercancel", onPointerCancel, true);
-document.addEventListener("wheel", onWheel, { capture: true, passive: true });
+document.addEventListener("wheel", onScroll, { capture: true, passive: true });
 document.addEventListener("mousedown", onMouseDown, true);
 document.addEventListener("click", onClick, true);
 window.addEventListener("blur", () => {

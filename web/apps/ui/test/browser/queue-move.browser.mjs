@@ -424,15 +424,22 @@ async function checkSecondPress(browser, origin, touch) {
   log(`PASS chromium queue-move: the second ${by} press of a double click does nothing`);
 }
 
-/** In a short window, a click on what the user just scrolled under the pointer works at once. */
-async function checkScrolledPicker(browser, origin) {
+/** In a short window, a press on what the user just scrolled under the pointer works at once. */
+async function checkScrolledPicker(browser, origin, by) {
   current = core();
-  const context = await browser.newContext({ viewport: { width: 390, height: 480 } });
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 480 },
+    hasTouch: by === "swipe",
+  });
   const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
   let moves = 0;
   page.on("request", (request) => {
     if (request.method() === "POST" && request.url().endsWith("/move")) moves += 1;
   });
+  const touch = (type, ...touchPoints) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+  const press = ([x, y]) => (by === "swipe" ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
   try {
     await page.goto(`${origin}/farm`, { waitUntil: "load" });
     await page.getByRole("checkbox", { name: "Select plate-q2.gcode" }).click({ timeout: 20_000 });
@@ -448,21 +455,37 @@ async function checkScrolledPicker(browser, origin) {
     // Voron 2.4 cannot take the plate. Trident is below it, close enough to scroll there.
     const at = await middle(dialog.getByRole("button", { name: /^Voron 2.4/ }));
     const [, y] = await middle(trident);
-    await page.mouse.click(...at);
-    await page.mouse.wheel(0, y - at[1]);
+    const far = y - at[1];
+    const scroll = {
+      wheel: () => page.mouse.wheel(0, far),
+      swipe: async () => {
+        await touch("touchStart", { x: 200, y: 400 });
+        // The first 15 px or so only start the scroll.
+        for (const up of [16, 40, far, far + 15]) await touch("touchMove", { x: 200, y: 400 - up });
+        // Held still first, so letting go does not fling.
+        await page.waitForTimeout(100);
+        await touch("touchEnd");
+      },
+      keys: async () => {
+        await page.keyboard.press("ArrowDown");
+        await page.keyboard.press("ArrowDown");
+      },
+    }[by];
+    await press(at);
+    await scroll();
     await page.waitForTimeout(150);
     const under = await page.evaluate(
       (point) => globalThis.document.elementFromPoint(...point)?.closest("button")?.textContent,
       at,
     );
-    if (!under?.startsWith("Trident")) throw new Error(`the wheel put ${under} under the pointer`);
-    await page.mouse.click(...at);
+    if (!under?.startsWith("Trident")) throw new Error(`the ${by} put ${under} under the pointer`);
+    await press(at);
     await dialog.waitFor({ state: "detached", timeout: 5_000 });
-    if (moves !== 1) throw new Error(`the click after the wheel sent ${moves} moves`);
+    if (moves !== 1) throw new Error(`the press after the ${by} sent ${moves} moves`);
   } finally {
     await context.close();
   }
-  log("PASS chromium queue-move: a click works at once on what the user scrolled under it");
+  log(`PASS chromium queue-move: a press works at once on what the ${by} scrolled under it`);
 }
 
 /** A double click on Create, whose answer puts a link to the Build with that name under it. */
@@ -525,7 +548,7 @@ try {
   await checkClosingPress(browser, origin);
   await checkSecondPress(browser, origin, false);
   await checkSecondPress(browser, origin, true);
-  await checkScrolledPicker(browser, origin);
+  for (const by of ["wheel", "swipe", "keys"]) await checkScrolledPicker(browser, origin, by);
   await checkCreateTwice(browser, origin);
 } finally {
   await browser.close();

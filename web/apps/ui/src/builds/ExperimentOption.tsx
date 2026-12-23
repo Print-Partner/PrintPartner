@@ -33,21 +33,36 @@ const defaultName = (parent: string) =>
     .slice(0, NAME_MAX - SUFFIX.length)
     .join("") + SUFFIX;
 
-/** Why Start is off, or null when it can send. */
-function blockedReason(offline: boolean, name: string, pending: boolean): string | null {
+/** Why Start is off, or null when it can send. `started` is the name of the last experiment. */
+function blockedReason(
+  offline: boolean,
+  name: string,
+  pending: boolean,
+  started: string | undefined,
+): string | null {
   if (offline) return OFFLINE_REASON;
   const trimmed = name.trim();
   if (!trimmed) return "An experiment needs a name.";
   if (codePoints(trimmed).length > NAME_MAX) {
     return `An experiment name can have at most ${NAME_MAX.toLocaleString("en-US")} characters.`;
   }
-  return pending ? "Starting the experiment." : null;
+  if (pending) return "Starting the experiment.";
+  return trimmed === started ? "Change the name to start another experiment." : null;
 }
 
-// Duplication takes no idempotency key, so an unknown outcome is never resent: a second
-// send could make a second experiment. The Builds list shows whether the first one landed.
-const UNKNOWN =
-  "The core could not confirm the experiment. Check the Builds list before you try again.";
+/**
+ * Duplication takes no idempotency key, so an unknown outcome is never resent by itself. The
+ * user may press again: the core gives no two Builds one name, so the same name makes no second
+ * experiment. `unsure` is the name whose outcome is unknown.
+ */
+function failureText(error: Error, sent: string | undefined, unsure: string | null): string {
+  if (resendable(error))
+    return "The core could not confirm the experiment. Press the button again: with the same name it cannot make a second one.";
+  const landed = error instanceof CoreError && error.code === "duplicate_build_name";
+  return landed && sent === unsure
+    ? `A Build named ${sent} exists now, so the first try may have made it. Look for it in the Builds list.`
+    : refusalText(error);
+}
 
 /**
  * The experiment option beside a held order: a detached copy of a holding Build, made with
@@ -62,6 +77,7 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
   const [parentId, setParentId] = useState(holders[0]?.profileId);
   const parent = holders.find((h) => h.profileId === parentId) ?? holders[0];
   const [name, setName] = useState(() => (parent ? defaultName(parent.name) : ""));
+  const [unsure, setUnsure] = useState<string | null>(null);
   const create = useMutation({
     mutationFn: (body: { parent: OrderHolder; name: string }) =>
       writeCore("duplicateBuild", { id: body.parent.profileId }, { name: body.name }),
@@ -69,10 +85,14 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
     // Send now or fail now: a paused mutation would create the Build after the gate closed.
     networkMode: "always",
     onSuccess: () => client.invalidateQueries({ queryKey: ["core", "builds"] }),
+    onError: (error, { name }) => {
+      if (resendable(error)) setUnsure(name);
+    },
   });
   if (!parent) return null;
-  const blocked = blockedReason(offline, name, create.isPending);
   const copied: ExperimentCopy | undefined = create.data;
+  const started = copied && create.variables?.name;
+  const blocked = blockedReason(offline, name, create.isPending, started);
   return (
     <div className="pp-experiment">
       <p>
@@ -140,7 +160,7 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
       )}
       {create.isError && (
         <p role="alert" className="pp-field-error">
-          {resendable(create.error) ? UNKNOWN : refusalText(create.error)}
+          {failureText(create.error, create.variables?.name, unsure)}
         </p>
       )}
     </div>

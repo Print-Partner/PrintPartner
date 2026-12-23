@@ -723,23 +723,63 @@ describe("UI7-02 duplicate order experiment option", () => {
     expect(alert.textContent).toBe("Another Build already has this name. Choose a different name.");
   });
 
-  it("never resends after an unknown outcome, because a resend could copy twice", async () => {
+  it("starts one experiment for a double click, and another only under a new name", async () => {
     const fetchMock = core({
-      write: (path) =>
-        path.endsWith("/duplicate")
-          ? json({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500)
-          : undefined,
+      write: (path) => (path.endsWith("/duplicate") ? json(COPY, 201) : undefined),
     });
     renderAt(fetchMock);
     const gate = await openGate();
-    fireEvent.click(
-      await within(gate).findByRole("button", { name: "Start an experiment from Other kit" }),
+    const start = await within(gate).findByRole("button", {
+      name: "Start an experiment from Other kit",
+    });
+    fireEvent.click(start);
+    await within(gate).findByText(/as an experiment of Other kit/);
+    fireEvent.click(start);
+    expect(start.getAttribute("aria-disabled")).toBe("true");
+    expect(document.getElementById(start.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "Change the name to start another experiment.",
     );
-    const alert = await within(gate).findByRole("alert");
-    expect(alert.textContent).toBe(
-      "The core could not confirm the experiment. Check the Builds list before you try again.",
+    expect(within(gate).getByRole("link", { name: "Open Other kit experiment" })).toBeTruthy();
+    const name = within(gate).getByRole("textbox", { name: "Experiment name" });
+    fireEvent.change(name, { target: { value: "Second try" } });
+    fireEvent.click(start);
+    await within(gate).findByRole("link", { name: "Open Second try" });
+    expect(duplicates(fetchMock).map(({ body }) => body)).toEqual([
+      { name: "Other kit experiment" },
+      { name: "Second try" },
+    ]);
+  });
+
+  it("asks after an unknown outcome, and says when a second press finds the experiment", async () => {
+    let sends = 0;
+    const fetchMock = core({
+      write: (path) => {
+        if (!path.endsWith("/duplicate")) return undefined;
+        sends += 1;
+        return sends === 1
+          ? json({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500)
+          : problem(409, "duplicate_build_name");
+      },
+    });
+    renderAt(fetchMock);
+    const gate = await openGate();
+    const start = await within(gate).findByRole("button", {
+      name: "Start an experiment from Other kit",
+    });
+    fireEvent.click(start);
+    expect((await within(gate).findByRole("alert")).textContent).toBe(
+      "The core could not confirm the experiment. Press the button again: with the same name it cannot make a second one.",
     );
-    expect(duplicates(fetchMock)).toHaveLength(1);
+    // Nothing is sent again without a press.
+    await act(() => new Promise((settled) => setTimeout(settled, 50)));
+    expect(sends).toBe(1);
+    fireEvent.click(start);
+    expect(
+      await within(gate).findByText(
+        "A Build named Other kit experiment exists now, so the first try may have made it. Look for it in the Builds list.",
+      ),
+    ).toBeTruthy();
+    expect(sends).toBe(2);
   });
 
   it("sends at once while the browser reports offline, never queueing the copy for later", async () => {

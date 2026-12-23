@@ -65,7 +65,7 @@ async function checkPhone(browser, origin) {
     await page.goto(`${origin}/farm`, { waitUntil: "load" });
     const printers = page.getByRole("table", { name: "Printers" });
     await printers.waitFor({ timeout: 20_000 });
-    const queue = page.getByRole("table", { name: "Send queue" });
+    const queue = page.getByRole("grid", { name: "Send queue" });
     await queue.waitFor({ timeout: 20_000 });
     const farmOverflow = await overflow(page);
     if (farmOverflow > 0) problems.push(`Farm overflows sideways by ${farmOverflow}px`);

@@ -458,15 +458,16 @@ impl SendTargets for QueueTargets {
             Err(MISSING_ARTIFACT) => return Prepared::Missing,
             Err(reason) => return refused(StatusCode::BAD_REQUEST, reason),
         }
-        let (kind, id, identity) = match prepared_host(host) {
+        let host = match prepared_host(host) {
             Ok(host) => host,
             Err((status, detail)) => return Prepared::Refused { status, detail },
         };
         if idle {
             let wait = "wait for Idle or force dispatch";
+            let kind = host.kind.as_str();
             let busy = match (
-                kind.as_str(),
-                crate::printer_status::observed(&self.status, &id),
+                kind,
+                crate::printer_status::observed_from(&self.status, &host),
             ) {
                 (
                     "moonraker" | "prusalink",
@@ -493,7 +494,7 @@ impl SendTargets for QueueTargets {
         match printer_hosts::send_labels(&self.settings, READER_WAIT, printer) {
             Ok(labels) => Prepared::Ready {
                 host_name: labels.host_name.unwrap_or_default(),
-                host: identity,
+                host: host.identity(),
             },
             Err(_) => refused(StatusCode::SERVICE_UNAVAILABLE, SETTINGS_UNAVAILABLE),
         }
@@ -527,10 +528,10 @@ impl SendTargets for QueueTargets {
     }
 
     fn availability(&self, printer_id: &str) -> Availability {
-        let HostCheck::Read { id, .. } = check_host(&self.settings, printer_id) else {
+        let HostCheck::Read(host) = check_host(&self.settings, printer_id) else {
             return Availability::Offline;
         };
-        match crate::printer_status::observed(&self.status, &id) {
+        match crate::printer_status::observed_from(&self.status, &host) {
             Observation::Seen {
                 state: HostState::Idle | HostState::Complete,
                 ..
@@ -544,13 +545,22 @@ impl SendTargets for QueueTargets {
     }
 }
 
+/// The linked host a send goes to, as the settings name it now.
+pub(crate) struct ReadHost {
+    pub(crate) kind: String,
+    pub(crate) id: String,
+    pub(crate) base_url: String,
+}
+
+impl ReadHost {
+    fn identity(&self) -> HostIdentity {
+        HostIdentity::new(&self.kind, &self.id, &self.base_url)
+    }
+}
+
 /// How `printer`'s linked host resolves for queue admission and dispatch.
 enum HostCheck {
-    Read {
-        kind: String,
-        id: String,
-        identity: HostIdentity,
-    },
+    Read(ReadHost),
     Unsupported(String),
     NotFound,
     NotLinked,
@@ -566,17 +576,20 @@ fn check_host(settings: &SettingsClient, printer: &str) -> HostCheck {
         Ok(PrinterLink::NotAvailable) => return HostCheck::NotAvailable,
         Err(_) => return HostCheck::SettingsUnavailable,
     };
-    let (kind, id) = (integration.kind.clone(), integration.id.clone());
-    let identity = integration.identity();
+    let host = ReadHost {
+        kind: integration.kind.clone(),
+        id: integration.id.clone(),
+        base_url: integration.base_url.clone(),
+    };
     match crate::printer_host::host(integration) {
-        Some(crate::printer_host::Host::Read(_)) => HostCheck::Read { kind, id, identity },
-        _ => HostCheck::Unsupported(kind),
+        Some(crate::printer_host::Host::Read(_)) => HostCheck::Read(host),
+        _ => HostCheck::Unsupported(host.kind),
     }
 }
 
-fn prepared_host(host: HostCheck) -> Result<(String, String, HostIdentity), (StatusCode, String)> {
+fn prepared_host(host: HostCheck) -> Result<ReadHost, (StatusCode, String)> {
     match host {
-        HostCheck::Read { kind, id, identity } => Ok((kind, id, identity)),
+        HostCheck::Read(host) => Ok(host),
         HostCheck::Unsupported(kind) => Err((
             StatusCode::BAD_REQUEST,
             format!("Upload is not supported for {kind}"),
@@ -597,7 +610,7 @@ fn prepared_host(host: HostCheck) -> Result<(String, String, HostIdentity), (Sta
 /// a host the send worker can upload to. The answer is the host's name.
 fn queue_host(settings: &SettingsClient, printer: &str) -> Result<String, (StatusCode, String)> {
     match check_host(settings, printer) {
-        HostCheck::Read { .. } => {}
+        HostCheck::Read(_) => {}
         HostCheck::Unsupported(kind) => {
             return Err((
                 StatusCode::BAD_REQUEST,

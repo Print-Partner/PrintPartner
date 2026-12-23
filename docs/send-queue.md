@@ -333,7 +333,9 @@ contacting it:
   Moonraker or PrusaLink host (400);
 - an item with `wait_for_idle` needs the status watcher's latest state to
   be idle or complete, unless the request forces it (409 `Printer is printing
-  — wait for Idle or force dispatch`). Moonraker and PrusaLink hosts have
+  — wait for Idle or force dispatch`). The state must come from the host's
+  present address: the watcher follows an edited address about a second late, and
+  until then the state is unavailable. Moonraker and PrusaLink hosts have
   watchers here (PrusaLink since GRE-1175); any other kind needs `force`.
 
 Send ready does the same for each queued item it reads (up to 8), sends at

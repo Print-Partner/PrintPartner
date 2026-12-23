@@ -316,6 +316,51 @@ async fn gre_1267_send_ready_waits_for_the_watchers_to_see_idle() {
     );
 }
 
+/// The watchers follow the settings about a second late. An idle reading from
+/// a host's old address must not approve a send to its new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn gre_2492_send_ready_never_uses_the_idle_reading_of_the_old_address() {
+    let old = RecordedPrinter::start(vec![(200, MOONRAKER_IDLE)]).unwrap();
+    let new = RecordedPrinter::start(vec![(200, MOONRAKER_PRINTING)]).unwrap();
+    let farm = Farm::open(&[host("moon", "moonraker", json!({"base_url": old.url()}))]);
+    let (gateway, targets) = watched(&farm).await;
+    heard(&targets, "moon", HostState::Idle).await;
+    let item = staged_item(&farm, "q1", "p-moon");
+    assert_eq!(prepare(&targets, &item, true).await, ready(&farm, "moon"));
+    assert_eq!(targets.availability("p-moon"), Availability::Idle);
+
+    let moved = json!([host("moon", "moonraker", json!({"base_url": new.url()}))]);
+    rusqlite::Connection::open(farm.root.path().join("print-partner.db"))
+        .unwrap()
+        .execute(
+            "UPDATE app_settings SET value=?1 WHERE tenant_id='default' AND key='integrations'",
+            [moved.to_string()],
+        )
+        .unwrap();
+    let conflict =
+        |status: &str| refused(StatusCode::CONFLICT, &format!("Printer {status} — {WAIT}"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        assert_ne!(targets.availability("p-moon"), Availability::Idle);
+        let answer = prepare(&targets, &item, true).await;
+        if answer == conflict("is printing") {
+            break;
+        }
+        assert_eq!(answer, conflict("status is unavailable"));
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never read the new address"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Send now does not wait for Idle, and names the new address.
+    assert_eq!(prepare(&targets, &item, false).await, ready(&farm, "moon"));
+    gateway.stop().await.unwrap();
+    for line in [old.request_lines(), new.request_lines()].concat() {
+        assert!(line.starts_with("GET "), "the checks never send: {line}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn gre_1267_send_checks_take_only_a_sliced_file_staged_in_printer_uploads() {
     let printer = RecordedPrinter::start(vec![(200, MOONRAKER_IDLE)]).unwrap();

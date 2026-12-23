@@ -58,6 +58,16 @@ pub enum HostKind {
         pin: Result<crate::bambu::Fingerprint, String>,
     },
 }
+impl HostKind {
+    /// The stored integration type this watch reads.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Moonraker => "moonraker",
+            Self::PrusaLink { .. } => "prusalink",
+            Self::Bambu { .. } => "bambu",
+        }
+    }
+}
 /// A PrusaLink status read is a Digest probe plus one or two GETs, so it
 /// runs at the web client's default status cadence rather than Moonraker's.
 pub const PRUSALINK_INTERVAL: Duration = Duration::from_secs(5);
@@ -86,6 +96,10 @@ struct Spell {
     /// outage, when the change happened unseen.
     seen: bool,
 }
+/// The type and address each host's current poller reads. Taken before the
+/// observation map wherever both are held, so a status is never paired with
+/// an address it did not come from.
+type Watching = Arc<Mutex<HashMap<String, (&'static str, String)>>>;
 /// Status changes kept for a reader that falls behind `PrinterObservations::transitions`.
 pub const TRANSITION_CAPACITY: usize = 1024;
 /// One status change. `seq` counts changes in publish order, so a reader can
@@ -104,6 +118,7 @@ struct Port {
     transitions: broadcast::Sender<Transition>,
     published: Arc<AtomicU64>,
     entered: Entered,
+    watching: Watching,
 }
 /// Read-only port over what the watchers observed. Pollers publish into a
 /// `watch` channel that keeps only the newest map, so a slow reader never
@@ -116,10 +131,21 @@ pub struct PrinterObservations {
     entered: Entered,
     transitions: broadcast::Sender<Transition>,
     published: Arc<AtomicU64>,
+    watching: Watching,
 }
 impl PrinterObservations {
     pub fn latest(&self, id: &str) -> Option<Status> {
         self.observed.borrow().get(id).cloned()
+    }
+    /// [`Self::latest`] only when it came from this type and address. The
+    /// pollers follow the settings about a second late, so just after an
+    /// address changes `latest` still describes the old printer.
+    pub fn latest_from(&self, id: &str, kind: &str, base_url: &str) -> Option<Status> {
+        let watching = lock(&self.watching);
+        let (from, address) = watching.get(id)?;
+        (*from == kind && address == base_url)
+            .then(|| self.latest(id))
+            .flatten()
     }
     pub fn all(&self) -> Observed {
         self.observed.borrow().clone()
@@ -238,6 +264,7 @@ impl Watchers {
                 entered: Entered::default(),
                 transitions: broadcast::channel(TRANSITION_CAPACITY).0,
                 published: Arc::default(),
+                watching: Watching::default(),
             },
             heard: Heard::default(),
             node_fallback: true,
@@ -256,6 +283,7 @@ impl Watchers {
             entered: self.port.entered.clone(),
             transitions: self.port.transitions.clone(),
             published: self.port.published.clone(),
+            watching: self.port.watching.clone(),
         }
     }
     pub fn status(&self, id: &str) -> Option<Status> {
@@ -377,6 +405,8 @@ impl Watchers {
             };
             let redirected = fallback(REDIRECT_UNAVAILABLE);
             let status = Arc::new(Mutex::new(Slot::Node));
+            // `retire` dropped any earlier status of this id before this names the new address.
+            lock(&self.port.watching).insert(id.clone(), (host.kind.name(), host.base_url.clone()));
             publish(&status, &self.port, &id, initial);
             let shared = Shared {
                 id: id.clone(),
@@ -435,6 +465,7 @@ impl Watchers {
                 let _ = task.await;
             }
         }
+        lock(&self.port.watching).remove(id);
         lock(&self.heard).remove(id);
         lock(&self.port.entered).remove(id);
         self.port.observed.send_if_modified(|observed| {
@@ -1263,6 +1294,35 @@ mod tests {
             ]
         );
     }
+    #[tokio::test]
+    async fn gre_2492_a_status_answers_only_for_the_address_it_came_from() {
+        let idle = br#"{"result":{"status":{"print_stats":{"state":"standby"}}}}"#;
+        let old = RecordedPrinter::start(vec![(200, idle)]).unwrap();
+        let mut watchers = watchers_every(Duration::from_secs(60));
+        let mut observations = watchers.observations();
+        watchers
+            .replace(vec![named("p", old.url(), true)])
+            .await
+            .unwrap();
+        next_state(&mut observations, "p", State::Idle).await;
+        let from = |kind, url: &str| observations.latest_from("p", kind, url);
+        assert_eq!(from("moonraker", old.url()), observations.latest("p"));
+        // The settings already name another address or type; the poller does not yet.
+        assert_eq!(from("moonraker", "http://127.0.0.1:9"), None);
+        assert_eq!(from("prusalink", old.url()), None);
+        watchers
+            .replace(vec![named("p", "http://127.0.0.1:9", true)])
+            .await
+            .unwrap();
+        assert_eq!(from("moonraker", old.url()), None);
+        assert_ne!(
+            from("moonraker", "http://127.0.0.1:9").map(|status| status.state),
+            Some(State::Idle)
+        );
+        watchers.stop().await;
+        assert_eq!(from("moonraker", "http://127.0.0.1:9"), None);
+    }
+
     #[tokio::test]
     async fn farm_reads_last_heard_survives_offline_and_leaves_with_the_poller() {
         let printer = RecordedPrinter::start(vec![(200, SUCCESS), (503, b"{}")]).unwrap();

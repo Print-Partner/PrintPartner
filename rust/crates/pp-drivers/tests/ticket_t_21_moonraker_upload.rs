@@ -300,14 +300,8 @@ async fn ticket_t_21_lost_start_keeps_the_upload_and_is_unknown() {
 
 #[tokio::test]
 async fn ticket_t_21_unreachable_printer_is_a_plain_failure() {
-    // Bind then drop, so the port refuses connections.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let result: UploadResult = driver(&format!("http://127.0.0.1:{port}"))
+    let closed = pp_testkit::ClosedPort::bind().unwrap();
+    let result: UploadResult = driver(&closed.origin())
         .upload_file(UploadSource::Bytes(b"G28\n".to_vec()), "a.gcode", true)
         .await;
     assert!(!result.ok && !result.outcome_unknown, "{result:?}");

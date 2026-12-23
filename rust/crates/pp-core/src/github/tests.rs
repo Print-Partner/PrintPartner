@@ -259,9 +259,8 @@ async fn failures_carry_github_status_or_none() {
         .unwrap_err();
     assert_eq!(huge.status, None);
 
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let unreachable = transport(closed.local_addr().unwrap(), Duration::from_secs(5));
-    drop(closed);
+    let closed = pp_testkit::ClosedPort::bind().unwrap();
+    let unreachable = transport(closed.address(), Duration::from_secs(5));
     let error = unreachable
         .port(None)
         .list_tags("maker", "kit")

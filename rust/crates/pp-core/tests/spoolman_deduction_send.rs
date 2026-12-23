@@ -522,11 +522,9 @@ async fn a_refused_put_and_a_closed_port_fail_without_changing_stock() {
     assert!((fake.remaining(7) - 512.4).abs() < 1e-6);
     owner.shutdown().unwrap();
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    let closed = pp_testkit::ClosedPort::bind().unwrap();
     let watching = Fake::start(Mode::Apply).await;
-    let (_fixture, owner) = prepared(&format!("http://127.0.0.1:{port}"));
+    let (_fixture, owner) = prepared(&closed.origin());
     burst(&owner, "k1");
     assert!(send_once(&owner).await);
     let found = rows(&owner);

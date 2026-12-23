@@ -1,6 +1,20 @@
 import type { SendQueue } from "@print-partner/rust-client";
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent,
+} from "react";
 import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
@@ -47,10 +61,18 @@ export function useRecordUndo() {
 }
 
 /**
- * False for the second click of one double click. The first click's write can settle between
- * the two, so a pending flag alone lets the second through as another write.
+ * Button handlers that run `action` once per press. The second click of a double click and the
+ * repeats of a held Enter do nothing: the first write can settle between them, so a pending
+ * flag alone lets them through as more writes.
  */
-export const firstClick = (event: { detail: number }) => event.detail <= 1;
+export const oncePerPress = (action: () => void) => ({
+  onClick: (event: MouseEvent) => {
+    if (event.detail <= 1) action();
+  },
+  onKeyDown: (event: ReactKeyboardEvent) => {
+    if (event.key === "Enter" && event.repeat) event.preventDefault();
+  },
+});
 
 export const isRequeueKey = (event: {
   key: string;
@@ -73,7 +95,7 @@ const UNDO_REFUSED: Record<string, string> = {
  * A polite message that is said again even when it repeats: the region is emptied first and
  * filled on the next tick, because screen readers skip a live region whose text did not change.
  */
-function useAnnouncer() {
+export function useAnnouncer() {
   const [said, setSaid] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -95,9 +117,13 @@ function ownsUndo(target: EventTarget | null) {
   );
 }
 
+/** What takes focus when Undo goes: a queue row, a row's action, or the bar itself. */
 const nextControl = (bar: HTMLElement | null) =>
   bar?.parentElement?.querySelector<HTMLElement>('tr[tabindex="0"]') ??
-  bar?.parentElement?.querySelector<HTMLElement>('[aria-keyshortcuts="Q"], a[href]');
+  bar?.parentElement?.querySelector<HTMLElement>('[aria-keyshortcuts="Q"], a[href]') ??
+  bar;
+
+const UNDO_MUTATION = ["queue-undo"] as const;
 
 /**
  * The live feedback banner for queue writes: the last change with a visible Undo button, and
@@ -131,8 +157,10 @@ export function QueueUndoBar() {
     }
     return true;
   };
-  const sending = useRef(false);
+  // Farm and Today each mount a bar, so an Undo sent from one counts for the other.
+  const pending = useIsMutating({ mutationKey: UNDO_MUTATION }) > 0;
   const undo = useMutation({
+    mutationKey: UNDO_MUTATION,
     mutationFn: ({ token }: UndoStep) => writeCore("undoQueueAction", {}, { undo_token: token }),
     onSuccess: async (queue: SendQueue, done) => {
       // A read that settled first can hold a newer queue than this answer.
@@ -149,9 +177,6 @@ export function QueueUndoBar() {
         setProblem(refusal ?? `Could not undo: ${reason(error)}`);
       await rereadQueue(queryClient);
     },
-    onSettled: () => {
-      sending.current = false;
-    },
   });
   useEffect(() => {
     if (token || !refocus.current) return;
@@ -160,9 +185,8 @@ export function QueueUndoBar() {
   }, [token]);
   const run = useRef(() => {});
   run.current = () => {
-    if (!step || sending.current) return;
+    if (!step || queryClient.isMutating({ mutationKey: UNDO_MUTATION }) > 0) return;
     if (offline) return setProblem(OFFLINE_REASON);
-    sending.current = true;
     undo.mutate(step);
   };
   const hasStep = step !== null;
@@ -180,7 +204,7 @@ export function QueueUndoBar() {
   }, [hasStep]);
 
   return (
-    <div ref={bar} className="pp-queue-undo" role="group" aria-label="Queue changes">
+    <div ref={bar} className="pp-queue-undo" role="group" aria-label="Queue changes" tabIndex={-1}>
       {step && (
         <p className="pp-queue-undo-step">
           <span>Last change: {step.summary}</span>
@@ -189,9 +213,9 @@ export function QueueUndoBar() {
             type="button"
             className="pp-button"
             aria-keyshortcuts="Control+Z Meta+Z"
-            aria-disabled={offline || undo.isPending || undefined}
+            aria-disabled={offline || pending || undefined}
             aria-describedby={offline ? reasonId : undefined}
-            onClick={(event) => firstClick(event) && run.current()}
+            {...oncePerPress(() => run.current())}
           >
             Undo
           </button>

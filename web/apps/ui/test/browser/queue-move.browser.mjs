@@ -130,6 +130,13 @@ async function doubleClickAndFocus(page, grid, undo, problems) {
   if ((await settle()) !== 2) problems.push(`one double click sent ${requeues - 1} re-queues`);
   await requeue.click();
   if ((await settle()) !== 3) problems.push("a separate click after a double click sent nothing");
+  await requeue.focus();
+  for (let n = 0; n < 6; n += 1) {
+    await page.keyboard.down("Enter");
+    await page.waitForTimeout(100);
+  }
+  await page.keyboard.up("Enter");
+  if ((await settle()) !== 4) problems.push(`one held Enter sent ${requeues - 3} re-queues`);
   await undo.press("Enter");
   await page
     .waitForFunction(() => globalThis.document.activeElement?.tagName === "TR", null, {
@@ -249,7 +256,7 @@ async function check(browser, origin, viewport) {
   }
   if (problems.length) throw new Error(`chromium ${size} queue-move: ${problems.join("; ")}`);
   log(
-    `PASS chromium ${size} queue-move: 0px overflow, picker reasons focusable, move, reorder, re-queue and undo announced, one write per double click, focus kept after Undo, axe 0 violations`,
+    `PASS chromium ${size} queue-move: 0px overflow, picker reasons focusable, move, reorder, re-queue and undo announced, one write per double click or held Enter, focus kept after Undo, axe 0 violations`,
   );
 }
 

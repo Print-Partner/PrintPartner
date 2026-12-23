@@ -183,3 +183,29 @@ it("keeps a newer cached queue when an older Undo answer arrives late", async ()
   await screen.findByText("Undone: Moved 1 plate");
   expect(core.client.getQueryData(sendQueueQuery.queryKey)).toEqual({ items: [], version: 10 });
 });
+
+it("sends a pending Undo once, even from the bar of another screen", async () => {
+  const core = await undoInFlight();
+  cleanup();
+  render(
+    <QueryClientProvider client={core.client}>
+      <ConnectionOverride status="online">
+        <QueueUndoBar />
+      </ConnectionOverride>
+    </QueryClientProvider>,
+  );
+  const undo = screen.getByRole("button", { name: "Undo" });
+  expect(undo.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(undo);
+  fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+  expect(core.fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it("keeps focus on the bar when no row or link is left to take it", async () => {
+  const core = await undoInFlight();
+  screen.getByRole("button", { name: "Undo" }).focus();
+  await core.answer(Response.json({ items: [], version: 9 }));
+  await waitFor(() =>
+    expect(document.activeElement).toBe(screen.getByRole("group", { name: "Queue changes" })),
+  );
+});

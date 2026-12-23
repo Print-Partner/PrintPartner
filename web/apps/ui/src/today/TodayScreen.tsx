@@ -17,7 +17,7 @@ import { isAutoRetryableLostSend, lostSend, newKey, resendable } from "../core/w
 import { useConnection } from "../frame/connection";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { queryScreenState } from "../screen/queryState";
-import { firstClick, isRequeueKey, QueueUndoBar, useRequeue } from "../screen/queueUndo";
+import { isRequeueKey, oncePerPress, QueueUndoBar, useRequeue } from "../screen/queueUndo";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import {
   CancelPrintButton,
@@ -563,7 +563,12 @@ function Tonight({
   const list = printers.data?.printers;
   const items = useMemo(() => tonightItems(list ?? [], results), [list, results]);
   const failing = items.some((item) => item.severity === "failed");
-  const queue = useQuery({ ...sendQueueQuery, enabled: failing });
+  // Reread like the printers and results: a send that was Sending can be the failed print later.
+  const queue = useQuery({
+    ...sendQueueQuery,
+    enabled: failing,
+    refetchInterval: REFRESH_MS,
+  });
   const requeue = useRequeue();
   const reasonId = useId();
   if (list?.length === 0) return null;
@@ -588,7 +593,7 @@ function Tonight({
         aria-keyshortcuts="Q"
         aria-disabled={blocked || requeue.pending ? true : undefined}
         aria-describedby={blocked ? reasonId : undefined}
-        onClick={(event) => firstClick(event) && requeueRow(item)}
+        {...oncePerPress(() => requeueRow(item))}
       >
         Re-queue
       </button>

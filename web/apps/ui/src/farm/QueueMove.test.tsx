@@ -246,7 +246,7 @@ describe("selection", () => {
 
     fireEvent.keyDown(rowOf("c"), { key: "Escape" });
     expect(screen.queryByRole("group", { name: "Selected plates" })).toBeNull();
-    expect(announced()).toContain("Selection cleared.");
+    await waitFor(() => expect(announced()).toContain("Selection cleared."));
 
     fireEvent.keyDown(rowOf("c"), { key: "a", ctrlKey: true });
     expect(screen.getByText("3 selected")).toBeTruthy();
@@ -377,7 +377,9 @@ describe("reorder", () => {
     expect(announced()).toContain("Moved c.gcode to the top of Core One 1's queue.");
 
     fireEvent.keyDown(rowOf("c"), { key: "ArrowUp", altKey: true });
-    expect(announced()).toContain("c.gcode is already first in Core One 1's queue.");
+    await waitFor(() =>
+      expect(announced()).toContain("c.gcode is already first in Core One 1's queue."),
+    );
     expect(posts).toHaveLength(2);
   });
 
@@ -485,6 +487,7 @@ describe("GRE-2237 follow-ups", () => {
     await waitFor(() => expect(screen.queryByText("b.gcode")).toBeNull());
     expect(screen.queryByRole("group", { name: "Selected plates" })).toBeNull();
     fireEvent.keyDown(rowOf("a"), { key: "Escape" });
+    await act(() => new Promise((done) => setTimeout(done, 20)));
     expect(announced()).not.toContain("Selection cleared.");
     // The pruned anchor (b) no longer bounds a range: Shift+Down selects from a.
     fireEvent.keyDown(rowOf("a"), { key: "ArrowDown", shiftKey: true });
@@ -494,7 +497,7 @@ describe("GRE-2237 follow-ups", () => {
     expect(rowOf("b").getAttribute("aria-selected")).toBe("false");
 
     fireEvent.keyDown(rowOf("c"), { key: "Escape" });
-    expect(announced()).toContain("Selection cleared.");
+    await waitFor(() => expect(announced()).toContain("Selection cleared."));
     fireEvent.keyDown(rowOf("d"), { key: "ArrowUp", shiftKey: true });
     expect(screen.getByText("2 selected")).toBeTruthy();
     expect(rowOf("a").getAttribute("aria-selected")).toBe("false");
@@ -712,6 +715,28 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
     await requeueF(6);
     await screen.findByText(/Could not re-queue f\.gcode/);
     expect(chip()).toBeNull();
+  });
+
+  it("announces the same reorder again after its Undo", async () => {
+    serve();
+    await grid();
+    const said: string[] = [];
+    const region = screen.getByRole("region", { name: "Send queue" });
+    new MutationObserver(() => said.push(announced())).observe(region, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+    const moved = "Moved a.gcode down to 2 of 3 in Core One 1's queue.";
+    const times = () =>
+      said.filter((text, i) => text.includes(moved) && !said[i - 1]?.includes(moved)).length;
+    for (const n of [1, 2]) {
+      fireEvent.keyDown(rowOf("a"), { key: "ArrowDown", altKey: true });
+      await waitFor(() => expect(times()).toBe(n));
+      await waitFor(() => expect(order()[0]).toBe("b.gcode"));
+      fireEvent.click(within(bar()).getByRole("button", { name: "Undo" }));
+      await waitFor(() => expect(order()[0]).toBe("a.gcode"));
+    }
   });
 
   it("keeps a newer step when an older Undo is refused late", async () => {

@@ -727,7 +727,11 @@ describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
     updated_at: "2026-11-06T12:00:00.000Z",
     ...extra,
   });
-  const send = (state: "error" | "queued" | "done" | "cancelled", id: string, profile = 31) => ({
+  const send = (
+    state: "error" | "queued" | "sending" | "done" | "cancelled",
+    id: string,
+    profile = 31,
+  ) => ({
     id,
     filename: "link-fail.gcode",
     printer_id: "p-fail",
@@ -775,7 +779,7 @@ describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
       return base(path);
     });
     renderToday(core);
-    return { posts, printers: core.state.printers };
+    return { posts, queue, printers: core.state.printers };
   }
 
   it("re-queues with Q, keeps the bed as it is, and Ctrl+Z takes it back", async () => {
@@ -849,6 +853,11 @@ describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
     ],
     ["a later send there has no Checkoff units", true, { more: [unitless({})] }],
     [
+      "the failed send is gone and a send of the same file has no Checkoff units",
+      false,
+      { more: [unitless({ profile_id: 31, filename: "link-fail.gcode" })] },
+    ],
+    [
       "a later send there without units may have arrived",
       true,
       { more: [unitless({ state: "error", outcome_unknown: true })] },
@@ -864,6 +873,34 @@ describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
     expect(within(list).queryByRole("button", { name: "Re-queue Bambu" })).toBeNull();
     fireEvent.keyDown(within(list).getByRole("link", { name: "Re-queue Bambu" }), { key: "q" });
     expect(posts).toEqual([]);
+  });
+
+  it("re-queues the failed print that ran last, not the one uploaded last", async () => {
+    const { posts } = withQueue(true, {
+      later: [
+        newer("host_failed", {
+          created_at: "2026-11-01T10:00:00.000Z",
+          started_at: "2026-11-06T10:20:00.000Z",
+          filename: "early.gcode",
+          profile_id: 12,
+        }),
+      ],
+      more: [{ ...send("error", "s5", 12), filename: "early.gcode" }],
+    });
+    const list = await tonightList();
+    fireEvent.click(await within(list).findByRole("button", { name: "Re-queue Bambu" }));
+    await screen.findByText(/early\.gcode re-queued on Bambu/);
+    expect(posts.map((p) => p.path)).toEqual(["/api/v2/printer-send-queue/items/s5/requeue"]);
+  });
+
+  it("offers Re-queue once a send that was Sending has failed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { queue } = withQueue(false, { more: [send("sending", "s1")] });
+    const list = await tonightList();
+    await within(list).findByRole("link", { name: "Re-queue Bambu" });
+    queue.items = [send("error", "s1")];
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(await within(list).findByRole("button", { name: "Re-queue Bambu" })).toBeTruthy();
   });
 
   it("still re-queues when the printer's other prints and sends came before the failure", async () => {

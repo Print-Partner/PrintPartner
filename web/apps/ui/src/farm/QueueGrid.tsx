@@ -9,9 +9,10 @@ import { sendStatus, type QueuedSend } from "../core/sendQueue";
 import { reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import {
-  firstClick,
   isRequeueKey,
+  oncePerPress,
   requeueable,
+  useAnnouncer,
   useRecordUndo,
   useRequeue,
 } from "../screen/queueUndo";
@@ -71,7 +72,7 @@ function RequeueButton(props: {
       aria-keyshortcuts="Q"
       aria-disabled={props.off || undefined}
       aria-describedby={props.reasonId}
-      onClick={(event) => firstClick(event) && props.onClick()}
+      {...oncePerPress(props.onClick)}
     >
       Re-queue
     </button>
@@ -117,7 +118,7 @@ export function QueueGrid({
   const [anchor, setAnchor] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
-  const [said, setSaid] = useState("");
+  const [said, say] = useAnnouncer();
   const [notice, setNotice] = useState<string | null>(null);
   const [moved, setMoved] = useState<string | null>(null);
   /** The row that takes focus once it is mounted and the queue read is at least `version`. */
@@ -178,7 +179,7 @@ export function QueueGrid({
     onSuccess: async (receipt, { item, said }) => {
       setFocusNext({ id: item.id, after: "reread", version: receipt.version });
       setMoved(reduced ? null : item.id);
-      setSaid(said);
+      say(said);
       recordUndo("reorder", receipt.undo_token, said.replace(/\.$/, ""));
       await queryClient.invalidateQueries({ queryKey: ["core", "send-queue"] });
       void queryClient.invalidateQueries({ queryKey: ["core", "schedule"] });
@@ -187,7 +188,7 @@ export function QueueGrid({
   });
 
   const step = (row: Row, how: Step) => {
-    if (blocked) return setSaid(blocked);
+    if (blocked) return say(blocked);
     if (reorder.isPending || version === undefined) return;
     const { item } = row;
     const line = all.filter((q) => q.state === "queued" && q.printer_id === item.printer_id);
@@ -195,9 +196,7 @@ export function QueueGrid({
     const to = how === "down" ? at + 1 : how === "up" ? at - 1 : 0;
     const whose = `${row.filter.printer.label}'s queue`;
     if (to < 0 || to >= line.length || to === at) {
-      return setSaid(
-        `${item.filename} is already ${how === "down" ? "last" : "first"} in ${whose}.`,
-      );
+      return say(`${item.filename} is already ${how === "down" ? "last" : "first"} in ${whose}.`);
     }
     setNotice(null);
     const body: ReorderSendRequest =
@@ -253,10 +252,10 @@ export function QueueGrid({
       if (!event.repeat) toggle(row.item.id);
     } else if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "a") {
       select(queuedIds);
-      setSaid(`${plates(queuedIds.length)} selected.`);
+      say(`${plates(queuedIds.length)} selected.`);
     } else if (key === "Escape" && chosen.length > 0) {
       clear();
-      setSaid("Selection cleared.");
+      say("Selection cleared.");
     } else if (isRequeueKey(event)) {
       if (!requeueable(row.item)) return false;
       if (!event.repeat) requeue.requeue(row.item, row.filter.printer.label, version);
@@ -452,7 +451,7 @@ export function QueueGrid({
             // The toolbar that opened the picker is gone, so focus returns to the grid's row.
             const back = active ?? queuedIds[0];
             if (back) setFocusNext({ id: back, after: "mount" });
-            setSaid(summary);
+            say(summary);
             setNotice(null);
           }}
         />

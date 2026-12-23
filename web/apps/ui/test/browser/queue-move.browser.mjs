@@ -625,6 +625,8 @@ async function checkUndoNamesItsChange(browser, origin) {
     await requeue.evaluate((button) => button.click());
     await answered;
     await page.waitForTimeout(300);
+    await page.keyboard.down("Space"); // A repeat: the key is still down.
+    await page.keyboard.press("Shift");
     await page.keyboard.up("Space");
     await page.waitForTimeout(300);
     if (undos !== 0) throw new Error("Space let go on Undo took back the change made meanwhile");

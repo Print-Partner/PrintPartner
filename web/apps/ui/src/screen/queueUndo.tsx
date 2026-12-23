@@ -108,9 +108,9 @@ export function useRecordUndo() {
  * repeats of a held Enter do nothing: the first write can settle between them, so a pending
  * flag alone lets them through as more writes.
  */
-export const oncePerPress = (action: () => void) => ({
+export const oncePerPress = (action: (event: MouseEvent) => void) => ({
   onClick: (event: MouseEvent) => {
-    if (event.detail <= 1) action();
+    if (event.detail <= 1) action(event);
   },
   onKeyDown: (event: ReactKeyboardEvent) => {
     if (event.key === "Enter" && event.repeat) event.preventDefault();
@@ -152,6 +152,37 @@ function ownsUndo(target: EventTarget | null) {
   return (
     target instanceof HTMLInputElement && !["checkbox", "radio", "button"].includes(target.type)
   );
+}
+
+/**
+ * Button handlers that tell which `token` was shown when a press began, however long it is held.
+ * `aimedAt` reads it from the click: a pointer's click counts its clicks in `detail`, a key's has
+ * 0. A click with neither press before it, as assistive technology sends, has none.
+ */
+function usePressedOn(token: string | undefined) {
+  const pointer = useRef<string>(undefined);
+  const key = useRef<{ name: string; token: string | undefined }>(undefined);
+  const handlers = {
+    onPointerDown: () => {
+      pointer.current = token;
+    },
+    onKeyDownCapture: ({ key: name, repeat }: ReactKeyboardEvent) => {
+      if (!repeat && (name === " " || name === "Enter")) key.current = { name, token };
+    },
+    onKeyUp: ({ key: name }: ReactKeyboardEvent) => {
+      const press = key.current;
+      if (press?.name !== name) return;
+      // The browser clicks on Space right after this event, so that click must still see it.
+      setTimeout(() => {
+        if (key.current === press) key.current = undefined;
+      });
+    },
+    onBlur: () => {
+      key.current = undefined;
+    },
+  };
+  const aimedAt = (click: MouseEvent) => (click.detail > 0 ? pointer.current : key.current?.token);
+  return [handlers, aimedAt] as const;
 }
 
 /** What takes focus when Undo goes: a queue row, a row's action, or the bar itself. */
@@ -221,10 +252,7 @@ export function QueueUndoBar() {
     if (document.activeElement === document.body) nextControl(bar.current)?.focus();
   }, [token]);
   // A press is for the change that was named when it began; another write can replace it meanwhile.
-  const pressed = useRef<string>(undefined);
-  const press = () => {
-    pressed.current = token;
-  };
+  const [pressHandlers, aimedAt] = usePressedOn(token);
   const run = useRef(() => {});
   run.current = () => {
     if (!step || queryClient.isMutating({ mutationKey: UNDO_MUTATION }) > 0) return;
@@ -257,12 +285,9 @@ export function QueueUndoBar() {
             aria-keyshortcuts="Control+Z Meta+Z"
             aria-disabled={offline || pending || undefined}
             aria-describedby={offline ? reasonId : undefined}
-            onPointerDown={press}
-            onKeyDownCapture={press}
-            {...oncePerPress(() => {
-              const aimedAt = pressed.current;
-              pressed.current = undefined;
-              if (aimedAt === undefined || aimedAt === token) run.current();
+            {...pressHandlers}
+            {...oncePerPress((click) => {
+              if ((aimedAt(click) ?? token) === token) run.current();
             })}
           >
             Undo

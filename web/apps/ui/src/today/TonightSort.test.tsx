@@ -740,7 +740,7 @@ describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
     start: true,
     wait_for_idle: false,
     unit_count: 1,
-    created_at: null,
+    created_at: "2026-11-05T17:00:00.000Z",
     updated_at: "2026-11-05T18:00:00.000Z",
     error: "Print failed",
     upload_job_id: null,
@@ -853,6 +853,11 @@ describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
     ],
     ["a later send there has no Checkoff units", true, { more: [unitless({})] }],
     [
+      "the failed send is gone and the same file was sent again after it",
+      false,
+      { more: [{ ...send("error", "s4"), created_at: "2026-11-06T10:00:00.000Z" }] },
+    ],
+    [
       "the failed send is gone and a send of the same file has no Checkoff units",
       false,
       { more: [unitless({ profile_id: 31, filename: "link-fail.gcode" })] },
@@ -885,12 +890,27 @@ describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
           profile_id: 12,
         }),
       ],
-      more: [{ ...send("error", "s5", 12), filename: "early.gcode" }],
+      more: [
+        {
+          ...send("error", "s5", 12),
+          filename: "early.gcode",
+          created_at: "2026-11-01T09:00:00.000Z",
+        },
+      ],
     });
     const list = await tonightList();
     fireEvent.click(await within(list).findByRole("button", { name: "Re-queue Bambu" }));
     await screen.findByText(/early\.gcode re-queued on Bambu/);
     expect(posts.map((p) => p.path)).toEqual(["/api/v2/printer-send-queue/items/s5/requeue"]);
+  });
+
+  it("does not read the queue for a printer that is only unreachable", async () => {
+    const core = fakeCore({ printers: [printer("p-down", "Prusa", "unreachable")], results: [] });
+    renderToday(core);
+    await tonightList();
+    expect(core.fetchMock.mock.calls.map(([path]) => path)).not.toContain(
+      "/api/v2/printer-send-queue",
+    );
   });
 
   it("offers Re-queue once a send that was Sending has failed", async () => {

@@ -562,7 +562,7 @@ function Tonight({
 }) {
   const list = printers.data?.printers;
   const items = useMemo(() => tonightItems(list ?? [], results), [list, results]);
-  const failing = items.some((item) => item.severity === "failed");
+  const failing = items.some((item) => item.status === "Failed");
   // Reread like the printers and results: a send that was Sending can be the failed print later.
   const queue = useQuery({
     ...sendQueueQuery,

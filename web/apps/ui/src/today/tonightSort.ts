@@ -116,7 +116,7 @@ function failedResult(results: readonly CheckoffResult[], p: FarmPrinter) {
 
 /**
  * The send that printed a failed printer's plate: the only sent send in the queue with the
- * failed result's printer, Build and file. A result names no send, so a removed send never
+ * failed result's printer, Build and file that was queued before that result began. A result names no send, so a removed send never
  * counts and several matches give none. A send without Checkoff units has no result: it is never
  * the match, and a later one to that printer may be the print that failed, which gives none too.
  */
@@ -131,6 +131,7 @@ export function failedSend(
     (send) =>
       (send.state === "done" || send.state === "error") &&
       send.unit_count > 0 &&
+      newest([send.created_at]) <= Date.parse(failed.created_at) &&
       send.printer_id === p.id &&
       send.profile_id === failed.profile_id &&
       send.filename === failed.filename,

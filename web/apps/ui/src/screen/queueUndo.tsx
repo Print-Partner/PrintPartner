@@ -92,19 +92,13 @@ const UNDO_REFUSED: Record<string, string> = {
 };
 
 /**
- * A polite message that is said again even when it repeats: the region is emptied first and
- * filled on the next tick, because screen readers skip a live region whose text did not change.
+ * The content of a polite live region, and a way to set it. Each message is a new element:
+ * screen readers skip a region whose text did not change, but announce an added node.
  */
 export function useAnnouncer() {
-  const [said, setSaid] = useState("");
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const say = useCallback((text: string) => {
-    clearTimeout(timer.current);
-    setSaid("");
-    timer.current = setTimeout(() => setSaid(text), 0);
-  }, []);
-  return [said, say] as const;
+  const [said, setSaid] = useState({ id: 0, text: "" });
+  const say = useCallback((text: string) => setSaid((last) => ({ id: last.id + 1, text })), []);
+  return [<span key={said.id}>{said.text}</span>, say] as const;
 }
 
 function ownsUndo(target: EventTarget | null) {

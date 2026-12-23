@@ -155,6 +155,20 @@ async function openReflow(page, origin, opener) {
   return { dialog, posts };
 }
 
+/** The strip's bars: the plates themselves, or on a phone the line below each. */
+const barWidths = (dialog, phone) =>
+  dialog
+    .locator(".pp-reflow-strip li")
+    .evaluateAll(
+      (all, part) =>
+        all.map((el) =>
+          part
+            ? parseFloat(globalThis.getComputedStyle(el, part).width)
+            : el.getBoundingClientRect().width,
+        ),
+      phone ? "::after" : null,
+    );
+
 const APPLIED = [
   '/reflow {"mode":"preview"}',
   '/reflow {"mode":"apply","preview_id":"pv"}',
@@ -297,6 +311,12 @@ async function checkHeldEnterAndLongQueue(browser, origin) {
       await page.setViewportSize({ width, height: 900 });
       const wide = await dialog.evaluate((el) => el.scrollWidth - el.clientWidth);
       if (wide > 0) problems.push(`a long queue overflows the ${width}px dialog by ${wide}px`);
+      if (width === 390) {
+        // Nine plates of 1.5 h, then the new ones of 3.5 and 4.5 h.
+        const [held, first, second] = (await barWidths(dialog, true)).slice(8);
+        if (!(held < first && first < second))
+          problems.push(`bars at 390px are ${[held, first, second]}px long`);
+      }
     }
     await page.keyboard.press("Tab");
     await page.keyboard.down("Shift");
@@ -346,9 +366,7 @@ async function check(browser, origin, viewport) {
       if (!box || box.y < 0 || box.y + box.height > viewport.height)
         problems.push(`${name} is off screen`);
     }
-    const bars = await dialog
-      .locator(".pp-reflow-strip li")
-      .evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().width)));
+    const bars = await barWidths(dialog, viewport.width < 640);
     // The first target has 1.5, 3.5 and 4.5 h.
     if (!(bars[0] < bars[1] && bars[1] < bars[2])) problems.push(`bars are ${bars}px wide`);
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `reflow-preview-${size}.png`) });

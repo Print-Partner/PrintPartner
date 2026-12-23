@@ -246,3 +246,23 @@ it("keeps a re-queue's message when another change's token is spent, not when it
   act(() => spendUndo(core.client, ["tok-new"]));
   await waitFor(() => expect(screen.queryByText(/^f\.gcode re-queued/)).toBeNull());
 });
+
+it("never undoes a change that took the place of the one Undo was pressed for", async () => {
+  const core = mount(<QueueUndoBar />, () => Response.json({ items: [], version: 11 }));
+  core.record("reorder", { undo_token: "tok-8", version: 8 }, "Moved a up");
+  const undo = await screen.findByRole("button", { name: "Undo" });
+  const undone = () => core.fetchMock.mock.calls.filter(([path]) => path.endsWith("/undo"));
+  const replaceAndLetGo = async (version: number) => {
+    core.record("reflow", { undo_token: `tok-${version}`, version }, `Reflow ${version}`);
+    await screen.findByText(`Last change: Reflow ${version}`);
+    fireEvent.click(undo, { detail: 1 });
+    expect(undone()).toHaveLength(0);
+  };
+  fireEvent.keyDown(undo, { key: " " });
+  await replaceAndLetGo(9);
+  fireEvent.pointerDown(undo);
+  await replaceAndLetGo(10);
+  fireEvent.pointerDown(undo);
+  fireEvent.click(undo, { detail: 1 });
+  await waitFor(() => expect(undone()).toHaveLength(1));
+});

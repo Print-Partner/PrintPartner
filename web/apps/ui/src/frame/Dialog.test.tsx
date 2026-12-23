@@ -507,3 +507,16 @@ it("does nothing when a Space held since before a change is let go, and a hold s
   fireEvent.keyDown(button, { key: " " });
   expect(fireEvent.keyUp(button, { key: " " })).toBe(true);
 });
+
+it("does nothing when a Space that went down on a control that was off is let go once it is on", () => {
+  const { rerender } = render(<button aria-disabled>Apply</button>);
+  const button = screen.getByRole("button");
+  fireEvent.keyDown(button, { key: " " });
+  // Still off, it may say why.
+  expect(fireEvent.keyUp(button, { key: " " })).toBe(true);
+  fireEvent.keyDown(button, { key: " " });
+  rerender(<button>Apply</button>);
+  expect(fireEvent.keyUp(button, { key: " " })).toBe(false);
+  fireEvent.keyDown(button, { key: " " });
+  expect(fireEvent.keyUp(button, { key: " " })).toBe(true);
+});

@@ -19,9 +19,11 @@ import { endPress } from "../frame/press";
 import { SingleKeys, useScreenKey } from "../frame/useShortcuts";
 import { durationText, KIND_WORDS, plural } from "./plate";
 import {
+  lastWriteId,
   oncePerPress,
   rereadQueue,
   useAnnouncer,
+  useLastWriteId,
   useRecordUndo,
   warnOfWrite,
   type UndoReceipt,
@@ -146,8 +148,8 @@ function TargetStrip({
     <section aria-labelledby={heading}>
       <h3 id={heading}>Target printers after Reflow</h3>
       <p className="pp-muted">
-        Bars are in queue order and as long as their recorded print time. A long queue continues on
-        the next line. A dashed bar is new.
+        Plates are in queue order. A longer bar is a longer print. A long queue continues on the
+        next line, and its shortest bars are only as wide as their text needs. A dashed bar is new.
       </p>
       <dl className="pp-reflow-strip">
         {targets.map(({ id, bars }) => (
@@ -329,13 +331,16 @@ function ReflowDialog({
   const apply = useMutation({
     mutationFn: applyPreview,
     networkMode: "always",
+    onMutate: () => lastWriteId(queryClient),
     onSuccess: (receipt) => {
       onApplied(`Reflow moved ${plural(receipt.moves.length, "plate")}`, receipt);
       void rereadQueue(queryClient);
     },
-    onError: (error) => {
+    onError: (error, _previewId, since) => {
       // `G` then a key, or Back, leaves the screen and its dialog while the core still answers.
-      if (!shown.current) warnOfWrite(queryClient, `Reflow: ${applyProblem(error)}`);
+      if (!shown.current && since !== undefined) {
+        warnOfWrite(queryClient, since, `Reflow: ${applyProblem(error)}`);
+      }
       void rereadQueue(queryClient);
     },
   });
@@ -404,8 +409,15 @@ export function ReflowControl({ printers }: { printers: Printers }) {
   const reasonId = useId();
   const [open, setOpen] = useState(false);
   const [said, say] = useAnnouncer();
+  // The write the message is about: it offers an Undo that ends with the next write.
+  const [saidOf, setSaidOf] = useState<number>();
+  const lastId = useLastWriteId();
   const recordUndo = useRecordUndo();
-  const start = () => (offline ? say(OFFLINE_REASON) : setOpen(true));
+  const start = () => {
+    if (!offline) return setOpen(true);
+    setSaidOf(undefined);
+    say(OFFLINE_REASON);
+  };
   useScreenKey("f", start);
   const singleKeys = use(SingleKeys);
   return (
@@ -427,7 +439,7 @@ export function ReflowControl({ printers }: { printers: Printers }) {
         </span>
       )}
       <p role="status" aria-live="polite" className="pp-visually-hidden">
-        {said}
+        {(saidOf === undefined || saidOf === lastId) && said}
       </p>
       {open && (
         <ReflowDialog
@@ -435,6 +447,7 @@ export function ReflowControl({ printers }: { printers: Printers }) {
           onClose={() => setOpen(false)}
           onApplied={(summary, receipt) => {
             const recorded = recordUndo("reflow", receipt, summary);
+            setSaidOf(recorded?.id);
             say(`${summary}.${recorded?.step ? " Undo with Ctrl+Z." : ""}`);
             setOpen(false);
           }}

@@ -137,7 +137,7 @@ function serve({
   schedule?: () => Response;
   /** Holds each preview's answer. */
   planned?: () => Promise<void> | undefined;
-  apply?: () => Response | Promise<Response>;
+  apply?: () => Response | Promise<Response> | undefined;
   /** Answers queue reads after an Apply was sent, in place of the queue. */
   reread?: () => Response | Promise<Response>;
   /** Holds the first queue read, which answers with the queue as it was when it was asked. */
@@ -281,8 +281,10 @@ describe("Reflow", () => {
     await waitFor(() =>
       expect(screen.getByRole("row", { name: /b\.gcode/ }).textContent).toContain("Trident"),
     );
+    expect(screen.getByText("Reflow moved 2 plates. Undo with Ctrl+Z.")).toBeTruthy();
     fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
     await screen.findByText("Undone: Reflow moved 2 plates");
+    expect(screen.queryByText(/Undo with Ctrl\+Z/)).toBeNull();
     await waitFor(() =>
       expect(screen.getByRole("row", { name: /b\.gcode/ }).textContent).toContain("Core One 1"),
     );
@@ -342,6 +344,30 @@ describe("Reflow", () => {
     await act(async () => answer());
     expect((await screen.findByText(words)).getAttribute("role")).toBe("alert");
     expect(screen.queryByText(/^Last change:/)).toBeNull();
+  });
+
+  it("keeps a newer Reflow's result when an older one's refusal comes late", async () => {
+    let refuse: (() => void) | undefined;
+    const { reflows } = serve({
+      apply: () =>
+        refuse
+          ? undefined
+          : new Promise((done) => (refuse = () => done(problem(409, "queue_changed")))),
+    });
+    fireEvent.click(applyButton(await openWithF()), { detail: 1 });
+    await waitFor(() => expect(refuse).toBeDefined());
+    fireEvent.keyDown(document.body, { key: "g" });
+    fireEvent.keyDown(document.body, { key: "t" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(applyButton(await openWithF()), { detail: 1 });
+    await screen.findByText("Last change: Reflow moved 2 plates");
+    await act(async () => {
+      refuse!();
+      await new Promise((told) => setTimeout(told, 20));
+    });
+    expect(reflows()).toHaveLength(4);
+    expect(screen.getByText("Last change: Reflow moved 2 plates")).toBeTruthy();
+    expect(screen.queryByText(/nothing moved/)).toBeNull();
   });
 
   it("never holds an Apply pressed offline to send it on reconnect", async () => {

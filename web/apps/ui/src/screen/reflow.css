@@ -125,6 +125,15 @@
 
   .pp-reflow-strip li {
     flex-basis: auto;
-    width: var(--pp-bar, auto);
+  }
+
+  /* Too narrow for the plates themselves to be as long as their print time. */
+  .pp-reflow-strip li::after {
+    width: var(--pp-bar, 0);
+    height: 4px;
+    margin-top: 4px;
+    border-radius: 2px;
+    background: var(--text-muted);
+    content: "";
   }
 }

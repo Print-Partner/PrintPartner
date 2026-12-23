@@ -83,9 +83,17 @@ export function spendUndo(queryClient: QueryClient, tokens: readonly string[]) {
   else queryClient.setQueryData<LastWrite>(UNDO_KEY, { ...last, spent });
 }
 
-/** Shows `warning` beside Undo until the next queue write, on whichever screen shows the queue. */
-export function warnOfWrite(queryClient: QueryClient, warning: string) {
-  queryClient.setQueryData<LastWrite>(UNDO_KEY, { ...lastWrite(queryClient), warning });
+/** Which queue write was the last. It changes with every write and every Undo. */
+export const lastWriteId = (queryClient: QueryClient) => lastWrite(queryClient).id;
+export const useLastWriteId = () => useQuery(undoQuery).data.id;
+
+/**
+ * Shows `warning` beside Undo until the next queue write, on whichever screen shows the queue.
+ * It is about a write sent when the last one was `since`, so a newer write's outcome wins.
+ */
+export function warnOfWrite(queryClient: QueryClient, since: number, warning: string) {
+  const last = lastWrite(queryClient);
+  if (last.id === since) queryClient.setQueryData<LastWrite>(UNDO_KEY, { ...last, warning });
 }
 
 /**
@@ -229,6 +237,11 @@ export function QueueUndoBar() {
     refocus.current = false;
     if (document.activeElement === document.body) nextControl(bar.current)?.focus();
   }, [token]);
+  // A press is for the change that was named when it began; another write can replace it meanwhile.
+  const pressed = useRef<string>(undefined);
+  const press = () => {
+    pressed.current = token;
+  };
   const run = useRef(() => {});
   run.current = () => {
     if (!step || queryClient.isMutating({ mutationKey: UNDO_MUTATION }) > 0) return;
@@ -261,7 +274,13 @@ export function QueueUndoBar() {
             aria-keyshortcuts="Control+Z Meta+Z"
             aria-disabled={offline || pending || undefined}
             aria-describedby={offline ? reasonId : undefined}
-            {...oncePerPress(() => run.current())}
+            onPointerDown={press}
+            onKeyDownCapture={press}
+            {...oncePerPress(() => {
+              const aimedAt = pressed.current;
+              pressed.current = undefined;
+              if (aimedAt === undefined || aimedAt === token) run.current();
+            })}
           >
             Undo
           </button>

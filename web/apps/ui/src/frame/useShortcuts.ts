@@ -40,30 +40,30 @@ export function useCharacterShortcuts(): [boolean, (on: boolean) => void] {
   return [on, set];
 }
 
-const screenKeys = new Map<string, () => void>();
+let screenKeys: readonly { key: string; call: () => void }[] = [];
 
-/** A single-key shortcut the current screen owns, on while the caller is mounted. */
+/** A single-key shortcut the current screen owns while mounted; the newest owner runs. */
 export function useScreenKey(key: string, run: () => void) {
   const latest = useRef(run);
   useEffect(() => {
     latest.current = run;
   });
   useEffect(() => {
-    const call = () => latest.current();
-    screenKeys.set(key, call);
+    const own = { key, call: () => latest.current() };
+    screenKeys = [...screenKeys, own];
     return () => {
-      if (screenKeys.get(key) === call) screenKeys.delete(key);
+      screenKeys = screenKeys.filter((other) => other !== own);
     };
   }, [key]);
 }
 
 function runScreenKey(event: KeyboardEvent) {
-  const run = screenKeys.get(event.key.toLowerCase());
-  if (!run || event.repeat || event.shiftKey) return;
+  const owner = screenKeys.findLast(({ key }) => key === event.key.toLowerCase());
+  if (!owner || event.repeat || event.shiftKey) return;
   // A dialog a screen opened owns the keyboard, as the frame's own dialogs do.
   if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
   event.preventDefault();
-  run();
+  owner.call();
 }
 
 /**

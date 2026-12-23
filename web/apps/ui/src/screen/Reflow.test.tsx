@@ -1,6 +1,13 @@
-import type { FarmPrinterList, ReflowResult, ScheduleView, SendQueue } from "@print-partner/rust-client";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type {
+  FarmPrinterList,
+  ReflowResult,
+  ScheduleView,
+  SendQueue,
+} from "@print-partner/rust-client";
+import { onlineManager } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
+import { StrictMode } from "react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
@@ -120,16 +127,22 @@ function serve({
   preview = PREVIEW,
   schedule = () => json(SCHEDULE),
   apply,
+  reread,
+  strict = false,
 }: {
   path?: string;
   preview?: typeof PREVIEW;
   schedule?: () => Response;
   apply?: () => Response | Promise<Response>;
+  /** Answers queue reads after an Apply was sent, in place of the queue. */
+  reread?: () => Response | Promise<Response>;
+  strict?: boolean;
 } = {}) {
   const before = [plate("a", "p1", HOSTILE), ...["b", "c", "d"].map((id) => plate(id, "p1"))];
   let queue = before;
   let version = 7;
   const posts: Call[] = [];
+  const reflows = () => posts.filter((post) => post.path === REFLOW);
   const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
     if (init?.method === "POST") {
       const call = { path, body: JSON.parse(String(init.body)) as Record<string, unknown> };
@@ -162,14 +175,20 @@ function serve({
       });
     if (path === "/api/v2/printers") return json({ printers });
     if (path === "/api/v2/printer-checkoff") return json({ results: [] });
+    if (path === QUEUE && reread && reflows().length > 1) return reread();
     if (path === QUEUE) return json({ items: queue, version });
     if (path === "/api/v2/schedule") return schedule();
     return json({}, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
   const router = createMemoryRouter(routes, { initialEntries: [path] });
-  render(<App router={router} queryClient={createQueryClient()} />);
-  return { posts, router, reflows: () => posts.filter((post) => post.path === REFLOW) };
+  const queryClient = createQueryClient();
+  queryClient.setDefaultOptions({
+    queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
+  });
+  const app = <App router={router} queryClient={queryClient} />;
+  render(strict ? <StrictMode>{app}</StrictMode> : app);
+  return { posts, router, reflows };
 }
 
 const trigger = () => screen.findByRole("button", { name: "Reflow the queue…" });
@@ -181,11 +200,11 @@ const openWithF = async () => {
   await within(box).findByText(/^Moves 2 plates/);
   return box;
 };
-const applyButton = (box: HTMLElement) =>
-  within(box).getByRole("button", { name: "Apply reflow" });
+const applyButton = (box: HTMLElement) => within(box).getByRole("button", { name: "Apply reflow" });
 
 afterEach(() => {
   cleanup();
+  onlineManager.setOnline(true);
   vi.unstubAllGlobals();
   localStorage.clear();
 });
@@ -256,7 +275,11 @@ describe("Reflow", () => {
   });
 
   it.each([
-    ["queue_changed", () => problem(409, "queue_changed"), /changed since this preview, so nothing moved/],
+    [
+      "queue_changed",
+      () => problem(409, "queue_changed"),
+      /changed since this preview, so nothing moved/,
+    ],
     ["not_found", () => problem(404, "not_found"), /already applied or is no longer kept/],
     ["a lost answer", () => Promise.reject(new TypeError("network")), /may have moved/],
   ])("on %s it says so, leaves no undo step and previews again", async (_, apply, words) => {
@@ -270,6 +293,52 @@ describe("Reflow", () => {
     await waitFor(() => expect(applyButton(box).getAttribute("aria-disabled")).toBeNull());
     expect(within(box).queryByRole("alert")).toBeNull();
     expect(reflows().map((post) => post.body.mode)).toEqual(["preview", "apply", "preview"]);
+  });
+
+  it("shows the outcome of a lost Apply while the queue read hangs", async () => {
+    serve({
+      apply: () => Promise.reject(new TypeError("network")),
+      reread: () => new Promise(() => {}),
+    });
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    expect((await within(box).findByRole("alert")).textContent).toMatch(/may have moved/);
+    fireEvent.click(within(box).getByRole("button", { name: "Keep the plan" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("never holds an Apply pressed offline to send it on reconnect", async () => {
+    const { reflows } = serve({ apply: () => Promise.reject(new TypeError("offline")) });
+    const box = await openWithF();
+    act(() => onlineManager.setOnline(false));
+    fireEvent.click(applyButton(box), { detail: 1 });
+    await within(box).findByRole("alert");
+    const sent = reflows().length;
+    await act(async () => {
+      onlineManager.setOnline(true);
+      await new Promise((settled) => setTimeout(settled, 20));
+    });
+    expect(reflows()).toHaveLength(sent);
+  });
+
+  it("keeps the refusal on Farm when the queue has emptied", async () => {
+    serve({
+      apply: () => problem(409, "queue_changed"),
+      reread: () => json({ items: [], version: 9 }),
+    });
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    await screen.findByText("No sends in the queue.");
+    expect((await within(box).findByRole("alert")).textContent).toMatch(/so nothing moved/);
+    fireEvent.click(within(box).getByRole("button", { name: "Keep the plan" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("button", { name: "Reflow the queue…" })).toBeTruthy();
+  });
+
+  it("previews once under StrictMode", async () => {
+    const { reflows } = serve({ strict: true });
+    await openWithF();
+    expect(reflows()).toHaveLength(1);
   });
 
   it("offers nothing to apply when no plate moves", async () => {
@@ -286,9 +355,39 @@ describe("Reflow", () => {
   it("still lists the moves when print times cannot be read", async () => {
     serve({ schedule: () => problem(500, "internal") });
     const box = await openWithF();
+    await within(box).findByText(/^Could not read print times:/);
     expect(within(box).getByText("Moves 2 plates to 2 printers.")).toBeTruthy();
     expect(within(box).queryByRole("region", { name: "Target printers after Reflow" })).toBeNull();
     expect(applyButton(box).getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("leaves out an older schedule when it cannot be read again", async () => {
+    let failing = false;
+    const { router } = serve({
+      path: "/schedule",
+      schedule: () => (failing ? problem(500, "internal") : json(SCHEDULE)),
+    });
+    await screen.findByRole("heading", { name: "Schedule" });
+    await screen.findAllByText(/held\.gcode/);
+    failing = true;
+    await act(() => router.navigate("/farm"));
+    const box = await openWithF();
+    await within(box).findByText(/^Could not read print times:/);
+    expect(within(box).queryByRole("region", { name: "Target printers after Reflow" })).toBeNull();
+  });
+
+  it("draws a plate once when the schedule already has it on its new printer", async () => {
+    const later = structuredClone(SCHEDULE);
+    const [from, to] = later.printers;
+    to!.blocks.push(...from!.blocks.splice(0, 1));
+    serve({ schedule: () => json(later) });
+    const box = await openWithF();
+    const strip = await within(box).findByRole("region", { name: "Target printers after Reflow" });
+    expect(
+      within(strip)
+        .getAllByRole("listitem")
+        .map((li) => li.querySelector("span")!.textContent),
+    ).toEqual(["Bed to clear · held.gcode", `New · ${HOSTILE}`, "New · b.gcode"]);
   });
 
   it("leaves F alone in a dialog, after G, held down, and when single keys are off", async () => {

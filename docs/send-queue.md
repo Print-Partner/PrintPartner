@@ -497,13 +497,17 @@ with focus on **Keep the plan** and asks for a preview, which it lists:
   plate with no recorded weight or time is counted as such, never as zero;
 - each plate that stays, with its `reason_code` in words and the reason;
 - a strip per target printer: its present plates, then the new ones with a
-  dashed edge, as long as their recorded print time on one scale.
+  dashed edge, as long as their recorded print time on one scale. A long queue
+  continues on the next line. The strip, times and grams need a `GET /schedule`
+  made for this preview: when that fails the dialog says so and leaves them out.
 
 **Apply reflow** is the one confirm. It becomes the queue's last change, so
 the Undo button and Ctrl+Z take it back in one step. On `queue_changed` or
 `not_found` nothing moves, the dialog says so and offers **Preview again**.
 When the answer is lost, or the core answers 5xx, it says the plates may have
-moved. The dialog never sends a file to a printer.
+moved. It says so at once, without waiting for the queue to be read again, and
+stays open if the queue has emptied. An Apply pressed offline fails and is never
+kept to send later. The dialog never sends a file to a printer.
 
 ## Checkoff units a send links (GRE-1896)
 

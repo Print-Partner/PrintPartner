@@ -75,6 +75,7 @@
 
 .pp-reflow-strip ol {
   display: flex;
+  flex-wrap: wrap;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -104,7 +105,7 @@
   }
 
   .pp-reflow-strip ol {
-    flex-direction: column;
+    flex-flow: column;
   }
 
   .pp-reflow-strip li {

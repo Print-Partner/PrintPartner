@@ -1,7 +1,8 @@
 // Verifies GRE-1024 in real Chromium. At 1440x900 and 390x844, F on Farm opens the Reflow
 // preview with focus on Keep the plan, a hostile file name stays text, nothing overflows
 // sideways, both choices stay on screen, axe finds no WCAG 2.2 AA violation, one Apply moves the plates and one Ctrl+Z puts
-// them back. Synthetic data only. Run `npm run build` first. Standalone:
+// them back. A target with a long queue never widens the dialog, and Enter held on Apply never
+// presses the control that gets focus back. Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/reflow.browser.mjs [screenshot-dir]`. Exits 77 without Chromium.
 import { log } from "node:console";
 import path from "node:path";
@@ -81,7 +82,7 @@ const skipped = [
   stays("q5", "nozzle_mismatch", "No printer can take this file: 2 nozzle mismatch"),
 ];
 
-function core() {
+function core({ held = 1 } = {}) {
   const base = fakeCore(3);
   const before = PLATES.map(item);
   let items = before;
@@ -90,7 +91,7 @@ function core() {
   return (pathname, request) => {
     const answer = (body) => ({ status: 200, body });
     if (request.method === "POST" && pathname === `${QUEUE}/reflow`) {
-      // The dialog previews first; the next request is the apply.
+      // The dialog previews first; the next request is the apply. `check` reads the bodies.
       previewed = !previewed;
       if (previewed)
         return answer({ mode: "preview", preview_id: "pv", queue_version: version, moves, skipped });
@@ -113,12 +114,14 @@ function core() {
         blocks,
       });
       const queued = PLATES.map(block);
-      const held = [block({ id: "held", filename: "brackets.gcode", hours: 1.5, grams: 45 }, 0)];
+      const waiting = Array.from({ length: held }, (_, n) =>
+        block({ id: `held${n}`, filename: "brackets.gcode", hours: 1.5, grams: 45 }, n),
+      );
       return answer({
         generated_at: "2026-12-11T13:00:00Z",
         printers: [
           row("voron", "Voron 2.4", queued, "printing", "printing"),
-          row("micron", "Micron", held, "idle", "ready"),
+          row("micron", "Micron", waiting, "idle", "ready"),
           row("trident", "Trident", [], "idle", "ready"),
         ],
       });
@@ -129,6 +132,64 @@ function core() {
 
 let current = core();
 
+/** Records each POST as its path and body, and opens the preview with F, focus on `opener`. */
+async function openReflow(page, origin, opener) {
+  const posts = [];
+  page.on("request", (request) => {
+    if (request.method() !== "POST") return;
+    posts.push(`${new URL(request.url()).pathname.slice(QUEUE.length)} ${request.postData()}`);
+  });
+  await page.goto(`${origin}/farm`, { waitUntil: "load" });
+  await page.getByRole("button", { name: "Reflow the queue…" }).waitFor({ timeout: 20_000 });
+  if (opener) await opener.focus();
+  await page.keyboard.press("f");
+  const dialog = page.getByRole("dialog", { name: "Reflow the queue" });
+  await dialog.getByText("Moves 3 plates to 2 printers: 364 g, 11 h.").waitFor({ timeout: 10_000 });
+  await dialog.getByRole("region", { name: "Target printers after Reflow" }).waitFor();
+  return { dialog, posts };
+}
+
+const APPLIED = [
+  '/reflow {"mode":"preview"}',
+  '/reflow {"mode":"apply","preview_id":"pv"}',
+  '/undo {"undo_token":"undo"}',
+];
+
+/** Enter held from "Move up" through Apply, and a target with eleven plates at four widths. */
+async function checkHeldEnterAndLongQueue(browser, origin) {
+  current = core({ held: 9 });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const problems = [];
+  try {
+    const opener = page.getByRole("button", { name: /Move up/ }).nth(1);
+    const { dialog, posts } = await openReflow(page, origin, opener);
+    for (const width of [390, 641, 768, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      const wide = await dialog.evaluate((el) => el.scrollWidth - el.clientWidth);
+      if (wide > 0) problems.push(`a long queue overflows the ${width}px dialog by ${wide}px`);
+    }
+    await page.keyboard.press("Tab");
+    for (let n = 0; n < 25; n += 1) {
+      await page.keyboard.down("Enter"); // Every call after the first is a repeat.
+      await page.waitForTimeout(40);
+    }
+    await dialog.waitFor({ state: "detached", timeout: 10_000 });
+    const back = await opener.evaluate((el) => el === globalThis.document.activeElement);
+    if (!back) problems.push("focus did not return to Move up");
+    await page.keyboard.up("Enter");
+    await page.keyboard.press("Control+z");
+    await page
+      .getByText("Undone: Reflow moved 3 plates")
+      .waitFor({ state: "attached", timeout: 10_000 });
+    if (posts.join() !== APPLIED.join()) problems.push(`requests were ${posts.join(", ")}`);
+  } finally {
+    await context.close();
+  }
+  if (problems.length) throw new Error(`chromium reflow: ${problems.join("; ")}`);
+  log("PASS chromium reflow: 11 plates fit at four widths, held Enter applies once and moves nothing else");
+}
+
 async function check(browser, origin, viewport) {
   current = core();
   const size = `${viewport.width}x${viewport.height}`;
@@ -136,18 +197,9 @@ async function check(browser, origin, viewport) {
   const page = await context.newPage();
   const problems = [];
   page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
-  const posts = [];
-  page.on("request", (request) => {
-    if (request.method() === "POST") posts.push(new URL(request.url()).pathname);
-  });
   const row = (text) => page.getByRole("row").filter({ hasText: text });
   try {
-    await page.goto(`${origin}/farm`, { waitUntil: "load" });
-    await page.getByRole("button", { name: "Reflow the queue…" }).waitFor({ timeout: 20_000 });
-    await page.keyboard.press("f");
-    const dialog = page.getByRole("dialog", { name: "Reflow the queue" });
-    await dialog.getByText("Moves 3 plates to 2 printers: 364 g, 11 h.").waitFor({ timeout: 10_000 });
-    await dialog.getByRole("region", { name: "Target printers after Reflow" }).waitFor();
+    const { dialog, posts } = await openReflow(page, origin);
     const focused = await page.evaluate(() => globalThis.document.activeElement?.textContent);
     if (focused !== "Keep the plan") problems.push(`Reflow opened on ${focused}`);
     if ((await dialog.locator("img").count()) !== 0) problems.push("a file name became markup");
@@ -179,8 +231,7 @@ async function check(browser, origin, viewport) {
       .getByText("Undone: Reflow moved 3 plates")
       .waitFor({ state: "attached", timeout: 10_000 });
     await row("skirt-red.gcode").filter({ hasText: "Voron 2.4" }).waitFor({ timeout: 10_000 });
-    const expected = [`${QUEUE}/reflow`, `${QUEUE}/reflow`, `${QUEUE}/undo`];
-    if (posts.join() !== expected.join()) problems.push(`requests were ${posts.join(", ")}`);
+    if (posts.join() !== APPLIED.join()) problems.push(`requests were ${posts.join(", ")}`);
   } finally {
     await context.close();
   }
@@ -201,6 +252,7 @@ const browser = await chromium.launch({ headless: true, executablePath });
 try {
   await check(browser, origin, { width: 390, height: 844 });
   await check(browser, origin, { width: 1440, height: 900 });
+  await checkHeldEnterAndLongQueue(browser, origin);
 } finally {
   await browser.close();
   server.close();

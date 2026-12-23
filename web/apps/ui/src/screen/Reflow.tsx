@@ -99,8 +99,11 @@ function targetBars(
 ) {
   const targets = [...new Set(moves.map((move) => move.to_printer_id))];
   return targets.map((id) => {
-    const held = view.printers.find((printer) => printer.printer_id === id)?.blocks ?? [];
     const moved = moves.filter((move) => move.to_printer_id === id);
+    // The schedule is a later read than the preview, so it can hold a moved plate here already.
+    const held = (view.printers.find((printer) => printer.printer_id === id)?.blocks ?? []).filter(
+      (block) => !moves.some((move) => move.item_id === block.id),
+    );
     const bars: Bar[] = [
       ...held.map((block) => ({
         id: block.id,
@@ -133,7 +136,8 @@ function TargetStrip({
     <section aria-labelledby={heading}>
       <h3 id={heading}>Target printers after Reflow</h3>
       <p className="pp-muted">
-        Bars are in queue order and as long as their recorded print time. A dashed bar is new.
+        Bars are in queue order and as long as their recorded print time. A long queue continues on
+        the next line. A dashed bar is new.
       </p>
       <dl className="pp-reflow-strip">
         {targets.map(({ id, bars }) => (
@@ -148,7 +152,8 @@ function TargetStrip({
                     style={
                       bar.seconds === null
                         ? undefined
-                        : { flexBasis: `${(bar.seconds / longest) * 100}%` }
+                        : // Under 100%, so rounding never wraps the longest printer's last bar.
+                          { flexBasis: `${(bar.seconds / longest) * 99.9}%` }
                     }
                   >
                     <span>{bar.label}</span>
@@ -167,13 +172,14 @@ function TargetStrip({
 }
 
 function Plan({ preview, printers }: { preview: Preview; printers: Printers }) {
-  const schedule = useQuery(scheduleQuery);
+  const schedule = useQuery({ ...scheduleQuery, refetchOnMount: "always" });
+  // Only a schedule read for this preview: an older one can show plates where they no longer are.
+  const view = schedule.isFetchedAfterMount && !schedule.isError ? schedule.data : undefined;
   const { moves, skipped } = preview;
   const names = new Map(printers.map(({ id, name }) => [id, name]));
   const nameOf = (id: string) => names.get(id) ?? id;
   const blocks =
-    schedule.data &&
-    new Map(schedule.data.printers.flatMap((p) => p.blocks.map((block) => [block.id, block])));
+    view && new Map(view.printers.flatMap((p) => p.blocks.map((block) => [block.id, block])));
   const details = (plate: Move | Skip) => {
     const block = blocks?.get(plate.item_id);
     return [
@@ -228,12 +234,12 @@ function Plan({ preview, printers }: { preview: Preview; printers: Printers }) {
           </ul>
         </section>
       )}
-      {moves.length > 0 && schedule.isPending && <p role="status">Reading print times…</p>}
-      {moves.length > 0 && schedule.isError && !schedule.data && (
+      {moves.length > 0 && !view && !schedule.isError && <p role="status">Reading print times…</p>}
+      {moves.length > 0 && schedule.isError && (
         <p className="pp-muted">Could not read print times: {reason(schedule.error)}</p>
       )}
-      {moves.length > 0 && schedule.data && blocks && (
-        <TargetStrip targets={targetBars(moves, schedule.data, blocks)} nameOf={nameOf} />
+      {moves.length > 0 && view && blocks && (
+        <TargetStrip targets={targetBars(moves, view, blocks)} nameOf={nameOf} />
       )}
     </>
   );
@@ -254,16 +260,25 @@ function ReflowDialog({
   const keep = useRef<HTMLButtonElement>(null);
   // Reflow opens on the choice that changes nothing, before the preview has loaded.
   useEffect(() => keep.current?.focus(), []);
-  const preview = useMutation({ mutationFn: readPreview });
+  // "always": offline, a request fails at once. A paused one would hold the dialog open and then
+  // send itself on reconnect.
+  const preview = useMutation({ mutationFn: readPreview, networkMode: "always" });
   const { mutate: ask } = preview;
-  useEffect(() => ask(), [ask]);
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asked.current) return;
+    asked.current = true;
+    ask();
+  }, [ask]);
+  // The outcome shows at once; it never waits for the queue to be read again.
   const apply = useMutation({
     mutationFn: applyPreview,
-    onSuccess: async (receipt) => {
+    networkMode: "always",
+    onSuccess: (receipt) => {
       onApplied(`Reflow moved ${plural(receipt.moves.length, "plate")}`, receipt);
-      await rereadQueue(queryClient);
+      void rereadQueue(queryClient);
     },
-    onError: () => rereadQueue(queryClient),
+    onError: () => void rereadQueue(queryClient),
   });
   const again = () => {
     apply.reset();

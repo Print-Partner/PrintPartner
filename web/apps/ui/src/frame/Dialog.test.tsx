@@ -5,7 +5,7 @@ import { clickAt } from "./clickAt.test-utils";
 import { DetailSheet } from "./DetailSheet";
 import { Dialog } from "./Dialog";
 import { HoldConfirmButton } from "./HoldConfirmButton";
-import { endPress } from "./press";
+import { endPress, forgetClicks } from "./press";
 
 // One clock for the file: the guard lives as long as the page, so each test starts after its time.
 beforeAll(() => {
@@ -236,8 +236,6 @@ it.each([
       fireEvent.click(document.body, { ...one, detail: 1 });
       vi.advanceTimersByTime(75);
       if (when === "before the change") other();
-      // The change is the answer to the first press, not to the key.
-      vi.advanceTimersByTime(1);
       fireEvent.keyUp(document.body, { key: "Shift" });
       endPress();
       if (when === "between") other();
@@ -436,14 +434,30 @@ it.each([
   expect(clickAt(button, 100)).toBe(true);
 });
 
-it("does not refuse a press where one was made before a key opened the dialog", () => {
+it("does not refuse a press where one was made before a shortcut opened the dialog", () => {
   render(<button>Go to Settings</button>);
   clickAt(document.body, 100);
   vi.advanceTimersByTime(200);
-  fireEvent.keyDown(document.body, { key: "k", code: "KeyK", ctrlKey: true });
+  forgetClicks();
   endPress();
   vi.advanceTimersByTime(200);
   expect(clickAt(screen.getByRole("button"), 100)).toBe(true);
+});
+
+it("still guards a dialog's button when its answer comes just after a key or a shortcut", () => {
+  const picker = render(
+    <div role="dialog">
+      <button>Trident</button>
+    </div>,
+  );
+  clickAt(screen.getByRole("button"), 100);
+  fireEvent.keyDown(document.body, { key: "Tab" });
+  forgetClicks();
+  picker.unmount();
+  endPress();
+  render(<button>Move up</button>);
+  vi.advanceTimersByTime(200);
+  expect(clickAt(screen.getByRole("button"), 100)).toBe(false);
 });
 
 it("still guards the place of a hold that changed something and was then cancelled", () => {

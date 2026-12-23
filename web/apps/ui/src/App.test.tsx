@@ -136,6 +136,14 @@ describe("FRM-02 palette and shortcut list by keyboard", () => {
     },
   );
 
+  it("runs a command clicked where the page was clicked just before", () => {
+    const { path } = renderAt("/today");
+    clickAt(document.body, 700);
+    press("k", { ctrlKey: true });
+    clickAt(screen.getByRole("option", { name: /Go to Farm/ }), 700);
+    expect(path()).toBe("/farm");
+  });
+
   it("with no match, says so, names what to try, and Clear search lists every command", () => {
     renderAt("/today");
     press("k", { ctrlKey: true });

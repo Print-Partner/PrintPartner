@@ -137,7 +137,7 @@ function serve({
   schedule?: () => Response;
   /** Holds each preview's answer. */
   planned?: () => Promise<void> | undefined;
-  apply?: () => Response | Promise<Response> | undefined;
+  apply?: () => Response | Promise<Response | undefined> | undefined;
   /** Answers queue reads after an Apply was sent, in place of the queue. */
   reread?: () => Response | Promise<Response>;
   /** Holds the first queue read, which answers with the queue as it was when it was asked. */
@@ -329,29 +329,53 @@ describe("Reflow", () => {
     expect(screen.queryByText(/^Last change:/)).toBeNull();
   });
 
-  it("keeps a newer Reflow's result when an older one's refusal comes late", async () => {
-    let refuse: (() => void) | undefined;
+  it("starts no second Reflow, on either screen, before the first has its answer", async () => {
+    let refuse = () => {};
     const { reflows } = serve({
-      apply: () =>
-        refuse
-          ? undefined
-          : new Promise((done) => (refuse = () => done(problem(409, "queue_changed")))),
+      apply: () => new Promise((done) => (refuse = () => done(problem(409, "queue_changed")))),
     });
     fireEvent.click(applyButton(await openWithF()), { detail: 1 });
-    await waitFor(() => expect(refuse).toBeDefined());
+    await screen.findByRole("button", { name: "Applying…" });
     fireEvent.keyDown(document.body, { key: "g" });
     fireEvent.keyDown(document.body, { key: "t" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    fireEvent.click(applyButton(await openWithF()), { detail: 1 });
-    await screen.findByText("Last change: Reflow moved 2 plates");
-    await act(async () => {
-      refuse!();
-      await new Promise((told) => setTimeout(told, 20));
-    });
-    expect(reflows()).toHaveLength(4);
-    expect(screen.getByText("Last change: Reflow moved 2 plates")).toBeTruthy();
-    expect(screen.queryByText(/nothing moved/)).toBeNull();
+    fireEvent.click(await trigger(), { detail: 1 });
+    fireEvent.keyDown(document.body, { key: "f" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(reflows()).toHaveLength(2);
+    await act(async () => refuse());
+    await screen.findByText(/^Reflow: .*so nothing moved/);
+    await openWithF();
+    expect(reflows()).toHaveLength(3);
   });
+
+  it.each([
+    ["Escape", (box: HTMLElement) => fireEvent.keyDown(box, { key: "Escape" })],
+    [
+      "Close",
+      (box: HTMLElement) => fireEvent.click(within(box).getByRole("button", { name: "Close" })),
+    ],
+  ])(
+    "closes with %s while an Apply gets no answer, and still tells its outcome",
+    async (_, leave) => {
+      let answer = () => {};
+      const { reflows } = serve({
+        apply: () => new Promise<undefined>((done) => (answer = () => done(undefined))),
+      });
+      const box = await openWithF();
+      fireEvent.click(applyButton(box), { detail: 1 });
+      await within(box).findByRole("button", { name: "Applying…" });
+      leave(box);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect((await trigger()).getAttribute("aria-disabled")).toBe("true");
+      screen.getByText(/^A Reflow is still being applied/);
+      await act(async () => answer());
+      await screen.findByText("Last change: Reflow moved 2 plates");
+      expect(screen.queryByText(/still being applied/)).toBeNull();
+      expect((await trigger()).getAttribute("aria-disabled")).toBeNull();
+      expect(reflows()).toHaveLength(2);
+    },
+  );
 
   it("never holds an Apply pressed offline to send it on reconnect", async () => {
     const { reflows } = serve({ apply: () => Promise.reject(new TypeError("offline")) });

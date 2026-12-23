@@ -90,12 +90,21 @@ export const lastWriteId = (queryClient: QueryClient) => lastWrite(queryClient).
 export const useLastWriteId = () => useQuery(undoQuery).data.id;
 
 /**
- * Shows `warning` beside Undo until the next queue write, on whichever screen shows the queue.
+ * Shows `warning` beside Undo until the user next changes the queue, on whichever screen shows the queue.
  * It is about a write sent when the last one was `since`, so a newer write's outcome wins.
  */
 export function warnOfWrite(queryClient: QueryClient, since: number, warning: string) {
   const last = lastWrite(queryClient);
   if (last.id === since) queryClient.setQueryData<LastWrite>(UNDO_KEY, { ...last, warning });
+}
+
+/**
+ * Takes the warning away: the user has changed the queue since, by a write that has no Undo
+ * step of its own.
+ */
+export function forgetWarning(queryClient: QueryClient) {
+  const last = lastWrite(queryClient);
+  if (last.warning) queryClient.setQueryData<LastWrite>(UNDO_KEY, { ...last, warning: null });
 }
 
 /**

@@ -1,5 +1,5 @@
 import type { ReflowResult, ScheduleView } from "@print-partner/rust-client";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { use, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
@@ -43,6 +43,9 @@ const APPLY_REFUSED: Record<string, string> = {
   not_found:
     "This preview was already applied or is no longer kept, so this press moved nothing. Preview again to see the queue as it is now.",
 };
+
+const APPLY = ["reflow-apply"] as const;
+const APPLYING = "A Reflow is still being applied. What came of it will show here.";
 
 async function readPreview(): Promise<Preview> {
   const answer = await writeCore("reflowSendQueue", {}, { mode: "preview" });
@@ -235,6 +238,7 @@ function ReflowDialog({
   }, []);
   // The outcome shows at once; it never waits for the queue to be read again.
   const apply = useMutation({
+    mutationKey: APPLY,
     mutationFn: applyPreview,
     onMutate: () => lastWriteId(queryClient),
     onSuccess: (receipt) => {
@@ -242,7 +246,7 @@ function ReflowDialog({
       void rereadQueue(queryClient);
     },
     onError: (error, _previewId, since) => {
-      // `G` then a key, or Back, leaves the screen and its dialog while the core still answers.
+      // The user closed the dialog, or left its screen, while the core still answered.
       if (!shown.current && since !== undefined) {
         warnOfWrite(queryClient, since, `Reflow: ${applyProblem(error)}`);
       }
@@ -255,7 +259,6 @@ function ReflowDialog({
     keep.current?.focus();
     ask();
   };
-  const close = () => !apply.isPending && onClose();
   const plan = preview.data;
   const nothing = plan?.moves.length === 0 ? "There is nothing to apply." : null;
   const off = plan && offline ? OFFLINE_REASON : nothing;
@@ -266,7 +269,7 @@ function ReflowDialog({
       : null;
   const ready = plan && plan.moves.length > 0 && !offline && !apply.isPending && !problem;
   return (
-    <Dialog title="Reflow the queue" onClose={close} className="pp-reflow">
+    <Dialog title="Reflow the queue" onClose={onClose} className="pp-reflow">
       {plan ? (
         <Plan preview={plan} printers={printers} />
       ) : (
@@ -280,14 +283,8 @@ function ReflowDialog({
       <div className="pp-reflow-foot">
         <WhyNoApply id={why} problem={problem} off={off} onAgain={again} />
         <div className="pp-dialog-actions">
-          <button
-            ref={keep}
-            type="button"
-            className="pp-button"
-            aria-disabled={apply.isPending || undefined}
-            {...oncePerPress(close)}
-          >
-            Keep the plan
+          <button ref={keep} type="button" className="pp-button" {...oncePerPress(onClose)}>
+            {apply.isPending ? "Close" : "Keep the plan"}
           </button>
           <button
             type="button"
@@ -318,10 +315,13 @@ export function ReflowControl({ printers }: { printers: Printers }) {
   const [saidOf, setSaidOf] = useState<number>();
   const lastId = useLastWriteId();
   const recordUndo = useRecordUndo();
+  // One Apply at a time, on Farm and Today together: each previews the queue the last one left.
+  const applying = useIsMutating({ mutationKey: APPLY }) > 0;
+  const off = offline ? OFFLINE_REASON : applying ? APPLYING : null;
   const start = () => {
-    if (!offline) return setOpen(true);
+    if (!off) return setOpen(true);
     setSaidOf(undefined);
-    say(OFFLINE_REASON);
+    say(off);
   };
   useScreenKey("f", start);
   const singleKeys = use(SingleKeys);
@@ -332,15 +332,15 @@ export function ReflowControl({ printers }: { printers: Printers }) {
         className="pp-button"
         aria-haspopup="dialog"
         aria-keyshortcuts={singleKeys ? "F" : undefined}
-        aria-disabled={offline || undefined}
-        aria-describedby={offline ? reasonId : undefined}
+        aria-disabled={off ? true : undefined}
+        aria-describedby={off ? reasonId : undefined}
         onClick={start}
       >
         Reflow the queue…
       </button>
-      {offline && (
+      {off && (
         <span id={reasonId} className="pp-mutation-reason">
-          {OFFLINE_REASON}
+          {off}
         </span>
       )}
       <p role="status" aria-live="polite" className="pp-visually-hidden">

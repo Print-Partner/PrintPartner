@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import { lastWriteId, warnOfWrite } from "../screen/queueUndo";
 import {
   BED,
   fakeCore,
@@ -54,6 +55,23 @@ describe("Production row actions", () => {
       ["/api/v2/printer-send-queue/q", "DELETE"],
     ]);
     expect(dispatches(fetchMock)).toEqual([]);
+  });
+
+  it.each([
+    ["that worked takes away", undefined, null],
+    ["that was refused keeps", () => problem(409, "busy", "Printer is printing"), "alert"],
+  ])("a Send now %s the warning of an older Reflow", async (_, dispatch, role) => {
+    const { fetchMock } = fakeCore({ items: [item("q", { filename: "a.gcode" })], dispatch });
+    const { router, queryClient } = renderAt(fetchMock);
+    const actions = await row("a.gcode");
+    warnOfWrite(queryClient, lastWriteId(queryClient), "Reflow: the plates may have moved.");
+    fireEvent.click(actions.getByRole("button", { name: "Send now" }));
+    await waitFor(() => expect(dispatches(fetchMock)).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByText("Waiting for the core's answer.")).toBeNull());
+    await act(() => router.navigate("/farm"));
+    await screen.findByRole("group", { name: "Queue changes" });
+    const warning = screen.queryByText("Reflow: the plates may have moved.");
+    expect(warning && warning.getAttribute("role")).toBe(role);
   });
 
   it("a Failed row sends again only when Send now is pressed", async () => {

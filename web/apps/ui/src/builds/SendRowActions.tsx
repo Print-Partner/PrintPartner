@@ -5,6 +5,7 @@ import { writeCore } from "../core/rust";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
 import { reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { forgetWarning } from "../screen/queueUndo";
 import { StartConfirm } from "./SendSheet";
 import {
   actionsFor,
@@ -66,7 +67,9 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
     setConfirm(null);
     setNotice(null);
     try {
-      setNotice(await write(item, action));
+      const refusal = await write(item, action);
+      setNotice(refusal);
+      if (!refusal) forgetWarning(queryClient);
     } catch (error) {
       setNotice(error instanceof Error ? reason(error) : String(error));
     } finally {

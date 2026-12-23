@@ -154,6 +154,14 @@ Overview reads `GET /api/v2/plans/{id}`, `/layers` and `/workflow` and shows
 progress, part count, the Plan's freshness with its reasons in words, the next
 action with its reason, the count of open decisions, the order number and customer
 request, last use, and the layers in layer order. Checkoff is described below.
+A request belongs to the Build, draft and screen it was pressed in. The Accept
+gate stays with the draft it was opened for: every try of an Accept sends that
+draft, its preview and the same key, and if another draft takes its place the
+gate says so and sends nothing for the new one. Accept, Restore as draft and the
+match of printed units are not sent again once the user has left or cancelled
+(`src/core/whileHere.ts`). An Accept with no answer after a minute says that the
+outcome is unknown, and Accept then asks again with the same key.
+
 The Sources tab lists each layer's Source and the revision the Accepted Plan
 used, then each Source's files grouped as in Library, with a thumbnail beside
 each STL (`src/library/BuildSources.tsx`). The Machine tab (`src/builds/BuildMachine.tsx`)

@@ -119,6 +119,7 @@ function renderAt(fetchImpl: ReturnType<typeof core>) {
     mutations: { ...queryClient.getDefaultOptions().mutations, retryDelay: 0 },
   });
   render(<App router={router} queryClient={queryClient} />);
+  return router;
 }
 
 const box = (filename: string, n: number) =>
@@ -341,6 +342,36 @@ describe("CHK-03 in-flight and stale writes", () => {
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain("A later change touched these units");
     expect(alert.textContent).not.toContain("Could not record the burst.");
+  });
+
+  it("sends a lost burst again to the Build it was recorded in", async () => {
+    let lose: (() => void) | undefined;
+    const build2 = reads(units, (path) =>
+      lose
+        ? answer(path)
+        : new Promise<Response>((_, reject) => (lose = () => reject(new TypeError("Lost")))),
+    );
+    const fetchMock = core((path, init) => build2(path.replace("/plans/3/", "/plans/2/"), init));
+    const router = renderAt(fetchMock);
+    const open = async (id: number) => {
+      await act(() => router.navigate(`/builds/${id}/checkoff`));
+      await screen.findByRole("group", { name: /^gear\.stl/ });
+    };
+    const warned = vi.spyOn(console, "error");
+    // Build 3 is loaded already, so its tab can show at once.
+    await open(3);
+    await open(2);
+    fireEvent.click(box("gear.stl", 1));
+    fireEvent.click(screen.getByRole("button", { name: /^Record / }));
+    await waitFor(() => expect(lose).toBeTruthy());
+    await open(3);
+    lose!();
+    await waitFor(() => expect(posts(fetchMock)).toHaveLength(2));
+    const [first, again] = posts(fetchMock);
+    expect(first!.path).toBe("/api/v2/plans/2/checkoff/bursts");
+    expect(again).toEqual(first);
+    // The Plan and the tab beside it are both keyed by Build. React drops children that share one.
+    expect(warned).not.toHaveBeenCalled();
   });
 
   it("a lost send blocks a new burst until its same-key Retry settles it", async () => {

@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CoreError, RedirectedWrite } from "../core/client";
 import { PLAN_NETWORK, planScope } from "../core/planNetwork";
 import { writeCore } from "../core/rust";
+import { useHere, whileHere } from "../core/whileHere";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { plural } from "../today/beds";
@@ -27,7 +28,8 @@ export const shouldRetryReconcile = (failures: number, error: Error) =>
  * (no decisions), or the user's decisions. It shares the draft writes' scope, so it runs
  * after any save still queued, and its body names the snapshot the last write left. A
  * lost send is resent with the same key and body; so is the next send of the same
- * decisions after an unconfirmed outcome, and the core replays the first answer.
+ * decisions after an unconfirmed outcome, and the core replays the first answer. A match that
+ * still waits when the gate closes is not sent.
  */
 function useReconcile(id: number, draftId: number) {
   const client = useQueryClient();
@@ -39,32 +41,36 @@ function useReconcile(id: number, draftId: number) {
     unsure.current = null;
     digests.current.delete(key);
   };
+  const here = useHere();
+  const post = async ({ decisions, key }: { decisions: UnitDecision[]; key: string }) => {
+    let digest = digests.current.get(key);
+    if (!digest) {
+      const draft = client.getQueryData<PlanData>(planKey(id))?.draft?.workspace.draft;
+      if (draft?.draft_id !== draftId) throw new Error("This draft is no longer open");
+      digest = draft.snapshot_digest;
+      digests.current.set(key, digest);
+    }
+    return writeCore(
+      "reconcileDraft",
+      { id, draft_id: draftId },
+      { decisions, expected_snapshot_digest: digest },
+      key,
+    );
+  };
   const mutation = useMutation({
     ...PLAN_NETWORK,
     scope: planScope(id),
     mutationKey: ["core", "plan-reconcile", id],
-    mutationFn: ({ decisions, key }: { decisions: UnitDecision[]; key: string }) => {
-      let digest = digests.current.get(key);
-      if (!digest) {
-        digest = client.getQueryData<PlanData>(planKey(id))?.draft?.workspace.draft.snapshot_digest;
-        if (!digest) throw new Error("No draft is open");
-        digests.current.set(key, digest);
-      }
-      return writeCore(
-        "reconcileDraft",
-        { id, draft_id: draftId },
-        { decisions, expected_snapshot_digest: digest },
-        key,
-      );
-    },
-    retry: shouldRetryReconcile,
+    ...whileHere(here, post, shouldRetryReconcile),
     // The selection changes the draft's snapshot digest; later writes must name the new one.
     // A Plan read still in flight began before the match, so it must not land over it.
     onSuccess: async (workspace: DraftWorkspace, { key }) => {
       forget(key);
       await client.cancelQueries({ queryKey: planKey(id) });
       client.setQueryData<PlanData>(planKey(id), (data) =>
-        data?.draft ? { ...data, draft: { ...data.draft, workspace } } : data,
+        data?.draft?.workspace.draft.draft_id === draftId
+          ? { ...data, draft: { ...data.draft, workspace } }
+          : data,
       );
     },
     onError: (error, { key }) => {
@@ -304,6 +310,8 @@ export function useMatchStep(
     refetch: () => Promise<unknown>;
   },
   onMatched: () => void,
+  /** Another draft replaced the one this gate is for, so nothing is matched any more. */
+  replaced: boolean,
 ): { needed: boolean; step: ReactNode; done: ReactNode } {
   const reconcile = useReconcile(id, workspace.draft.draft_id);
   const [sent, setSent] = useState(false);
@@ -316,7 +324,9 @@ export function useMatchStep(
     node.focus();
   };
   const needed =
-    preview.error instanceof CoreError && preview.error.code === "reconciliation_required";
+    !replaced &&
+    preview.error instanceof CoreError &&
+    preview.error.code === "reconciliation_required";
   const send = (decisions: UnitDecision[]) => {
     setSent(true);
     reconcile.send(decisions, (saved) => {

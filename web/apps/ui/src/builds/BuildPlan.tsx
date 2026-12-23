@@ -1,6 +1,7 @@
 import { KEEP_EDITS, SignedOutNote, signedOut } from "../auth/SignedOutNote";
 import type {
   AcceptDraftReceipt,
+  AcceptDraftRequest,
   DraftAcceptPreview,
   DraftWorkspace,
 } from "@print-partner/rust-client";
@@ -11,6 +12,7 @@ import {
   useQuery,
   useQueryClient,
   type QueryClient,
+  type UseQueryResult,
 } from "@tanstack/react-query";
 import {
   memo,
@@ -29,6 +31,7 @@ import { useModule } from "../core/modules";
 import { PLAN_NETWORK, planScope } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
 import { readCore, writeCore } from "../core/rust";
+import { useHere, whileHere } from "../core/whileHere";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
@@ -119,7 +122,31 @@ export const shouldRetryDraftWrite = (failures: number, error: Error) =>
   !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);
 
 export const shouldRetryAcceptDraft = (failures: number, error: Error) =>
-  !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);
+  !(error instanceof RedirectedWrite || error instanceof NoAnswer) &&
+  failures < 2 &&
+  isAutoRetryableResend(error);
+
+/** Longer than any Accept takes. After this the gate stops waiting and says it cannot tell. */
+export const ACCEPT_ANSWER_MS = 60_000;
+
+/** The core has not answered this Accept, which may still go through. */
+class NoAnswer extends Error {}
+
+interface SentAccept {
+  id: number;
+  draftId: number;
+  body: AcceptDraftRequest;
+  key: string;
+}
+
+async function sendAccept({ id, draftId, body, key }: SentAccept) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new NoAnswer("No answer to Accept")), ACCEPT_ANSWER_MS);
+  });
+  const answer = writeCore("acceptDraft", { id, draft_id: draftId }, body, key);
+  return Promise.race([answer, late]).finally(() => clearTimeout(timer));
+}
 
 /** Draft writes run one at a time, each against the draft the last one left. */
 function useDraftWrites(
@@ -808,18 +835,21 @@ function acceptBlocked(preview: DraftAcceptPreview | undefined, offline: boolean
 
 /** Why the gate's Accept is off, or null when it can run. */
 function gateBlocked({
+  replaced,
   preview,
   data,
   needsMatch,
   offline,
   accepting,
 }: {
+  replaced: boolean;
   preview: { isError: boolean; isFetching: boolean };
   data: DraftAcceptPreview | undefined;
   needsMatch: boolean;
   offline: boolean;
   accepting: boolean;
 }): string | null {
+  if (replaced) return accepting ? "Accepting." : "This draft is no longer open.";
   if (!offline && needsMatch) return "Match the printed units first.";
   if (!offline && preview.isError) return "The preview failed. Check again before you accept.";
   const reason = acceptBlocked(data, offline);
@@ -828,19 +858,100 @@ function gateBlocked({
   return preview.isFetching ? "Checking what Accept would change." : null;
 }
 
+/** What Accept would change, or the step or refusal that comes before that. */
+function GatePreview({
+  preview,
+  data,
+  match,
+}: {
+  preview: UseQueryResult<DraftAcceptPreview>;
+  data: DraftAcceptPreview | undefined;
+  match: ReturnType<typeof useMatchStep>;
+}) {
+  const refused = match.needed ? null : preview.error;
+  return (
+    <>
+      {preview.isPending && <p role="status">Checking what Accept would change.</p>}
+      {match.step}
+      {refused && (
+        <div role="alert" className="pp-banner" data-kind="error">
+          <p>{refusalText(refused)}</p>
+          <button type="button" className="pp-button" onClick={() => void preview.refetch()}>
+            Check again
+          </button>
+        </div>
+      )}
+      {refused && holdersOf(refused).length > 0 && (
+        <ExperimentOption holders={holdersOf(refused)} />
+      )}
+      {data && (
+        <>
+          {match.done}
+          <p className="pp-gate-snapshot">{data.snapshot.detail}</p>
+          {data.kind === "no_change" ? (
+            <p>Accepting changes nothing in the Plan.</p>
+          ) : (
+            <Changes changes={data.changes} />
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+/** What came of the last Accept or Stage for Apply. An Accept that worked closes the gate. */
+function GateOutcome({
+  replaced,
+  accept,
+  stage,
+}: {
+  replaced: boolean;
+  accept: Error | null;
+  stage: { error: Error | null; isSuccess: boolean };
+}) {
+  return (
+    <>
+      {accept && (
+        <p role="alert" className="pp-field-error">
+          {replaced && resendable(accept)
+            ? "The core could not confirm whether Accept went through. History lists every accepted revision."
+            : refusalText(accept, "accept")}
+        </p>
+      )}
+      {stage.error && (
+        <p role="alert" className="pp-field-error">
+          {refusalText(stage.error)}
+        </p>
+      )}
+      {stage.isSuccess && (
+        <p role="status">
+          Proposal staged.{" "}
+          <Link to="/apply" className="pp-link">
+            Open Apply
+          </Link>
+          .
+        </p>
+      )}
+    </>
+  );
+}
+
 /**
  * The Accept gate: previews old against new through Accept's own checks, says that a
- * snapshot is saved first, and accepts exactly the revision it previewed.
+ * snapshot is saved first, and accepts exactly the revision it previewed. It belongs to the
+ * draft it was opened for: once that one is `replaced`, it sends nothing more by itself.
  */
 function AcceptGate({
   id,
   workspace,
+  replaced,
   restoredFrom,
   onClose,
   onAccepted,
 }: {
   id: number;
   workspace: DraftWorkspace;
+  replaced: boolean;
   /** The snapshot this draft restores, when History opened the gate. */
   restoredFrom: string | null;
   onClose: () => void;
@@ -862,13 +973,15 @@ function AcceptGate({
     gcTime: 0,
     retry: false,
   });
+  const here = useHere();
   const accept = useMutation({
     ...PLAN_NETWORK,
-    mutationFn: (previewed: DraftAcceptPreview) =>
-      writeCore("acceptDraft", { id, draft_id: draftId }, acceptBody(previewed), key),
-    retry: shouldRetryAcceptDraft,
+    // Every try sends what was on screen when the user pressed Accept.
+    ...whileHere(here, sendAccept, shouldRetryAcceptDraft),
     onSuccess: onAccepted,
     onError: (error) => {
+      // The gate is gone and cannot say what happened, so the Plan tab must show it.
+      if (!here.current) return void refreshAfterAccept(client, id);
       // A refusal ends this key; the next Accept is a new request against a new preview. An
       // unknown outcome keeps it, so the next Accept replays the first receipt if one exists.
       if (!resendable(error)) {
@@ -887,10 +1000,11 @@ function AcceptGate({
   // A failed re-preview keeps the old data; that preview is no longer what Accept checks.
   const data = preview.isError ? undefined : preview.data;
   // A match clears the last Accept refusal; the next Accept answers against a new preview.
-  const match = useMatchStep(id, workspace, preview, () => accept.reset());
+  const match = useMatchStep(id, workspace, preview, () => accept.reset(), replaced);
   // An answer can put Accept, or a link, where the button that asked for it was.
   useLayoutEffect(endPress, [match.needed, preview.isError, stage.isSuccess]);
   const blocked = gateBlocked({
+    replaced,
     preview,
     data,
     needsMatch: match.needed,
@@ -905,49 +1019,15 @@ function AcceptGate({
           printer commands stay as they are.
         </p>
       )}
-      {preview.isPending && <p role="status">Checking what Accept would change.</p>}
-      {match.step}
-      {preview.isError && !match.needed && (
-        <div role="alert" className="pp-banner" data-kind="error">
-          <p>{refusalText(preview.error)}</p>
-          <button type="button" className="pp-button" onClick={() => void preview.refetch()}>
-            Check again
-          </button>
-        </div>
-      )}
-      {preview.isError && !match.needed && holdersOf(preview.error).length > 0 && (
-        <ExperimentOption holders={holdersOf(preview.error)} />
-      )}
-      {data && (
-        <>
-          {match.done}
-          <p className="pp-gate-snapshot">{data.snapshot.detail}</p>
-          {data.kind === "no_change" ? (
-            <p>Accepting changes nothing in the Plan.</p>
-          ) : (
-            <Changes changes={data.changes} />
-          )}
-        </>
-      )}
-      {accept.isError && (
-        <p role="alert" className="pp-field-error">
-          {refusalText(accept.error, "accept")}
+      {replaced ? (
+        <p role="alert" className="pp-banner" data-kind="stale">
+          This draft is no longer open: it was accepted, or another one took its place. Close this
+          and review the Plan as it is now.
         </p>
+      ) : (
+        <GatePreview preview={preview} data={data} match={match} />
       )}
-      {stage.isError && (
-        <p role="alert" className="pp-field-error">
-          {refusalText(stage.error)}
-        </p>
-      )}
-      {stage.isSuccess && (
-        <p role="status">
-          Proposal staged.{" "}
-          <Link to="/apply" className="pp-link">
-            Open Apply
-          </Link>
-          .
-        </p>
-      )}
+      <GateOutcome replaced={replaced} accept={accept.error} stage={stage} />
       <div className="pp-dialog-actions">
         <button type="button" className="pp-button" onClick={onClose}>
           Cancel
@@ -965,7 +1045,9 @@ function AcceptGate({
           className="pp-button pp-button-primary"
           aria-disabled={blocked ? true : undefined}
           aria-describedby={blocked ? reasonId : undefined}
-          onClick={() => !blocked && data && accept.mutate(data)}
+          onClick={() =>
+            !blocked && data && accept.mutate({ id, draftId, body: acceptBody(data), key })
+          }
         >
           Accept
         </button>
@@ -1020,6 +1102,15 @@ function useInstalledPlan(queryData: PlanData) {
   return [installed ?? queryData, setInstalled] as const;
 }
 
+/** The draft the Accept gate was opened for: as it is now or, once `replaced`, as it was last. */
+function useGate(active: boolean, open: DraftWorkspace | undefined, restored: boolean) {
+  const [workspace, setGate] = useState((restored && open) || null);
+  const replaced = workspace !== null && workspace.draft.draft_id !== open?.draft.draft_id;
+  if (workspace && !active) setGate(null);
+  else if (workspace && !replaced && open && workspace !== open) setGate(open);
+  return [workspace && { workspace, replaced }, setGate] as const;
+}
+
 function PlanBody({
   id,
   queryData,
@@ -1049,13 +1140,12 @@ function PlanBody({
     const state = restoredOf(location.state);
     return state && state.draftId === draftId ? state : null;
   });
-  const [gate, setGate] = useState(restored !== null);
-  if (!active && gate) setGate(false);
+  const [gate, setGate] = useGate(active, draft?.workspace, restored !== null);
   const writes = useDraftWrites(id, pinDraft, sourceRef, (source) => {
     sourceRef.current = source;
     pinDraft(source.draft.workspace.draft.draft_id);
     setStale(source);
-    setGate(false);
+    setGate(null);
   });
   useEffect(() => {
     if (active && restoredOf(location.state)) {
@@ -1101,7 +1191,10 @@ function PlanBody({
         ) : (
           <div className="pp-row-actions">
             {draft ? (
-              <MutationButton primary onClick={() => !sourceRef.current && setGate(true)}>
+              <MutationButton
+                primary
+                onClick={() => !sourceRef.current && setGate(draft.workspace)}
+              >
                 Review and accept
               </MutationButton>
             ) : (
@@ -1143,14 +1236,16 @@ function PlanBody({
           edits={edits.current}
         />
       )}
-      {active && gate && draft && !busy && !stale && (
+      {active && gate && !busy && !stale && (
         <AcceptGate
           id={id}
-          workspace={draft.workspace}
-          restoredFrom={restored && restored.draftId === draftId ? restored.summary : null}
-          onClose={() => setGate(false)}
+          {...gate}
+          restoredFrom={
+            restored?.draftId === gate.workspace.draft.draft_id ? restored.summary : null
+          }
+          onClose={() => setGate(null)}
           onAccepted={(receipt) => {
-            setGate(false);
+            setGate(null);
             writes.header.reset();
             writes.parts.reset();
             setAccepted(receipt);

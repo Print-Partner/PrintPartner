@@ -24,7 +24,10 @@ import { TravelChip } from "../theme/TravelChip";
 import "./queue-undo.css";
 
 type UndoableWrite = "move" | "reorder" | "re-queue";
-type UndoStep = { token: string; summary: string; write: UndoableWrite };
+/** `version` is the queue version the write produced: any later change to the queue spends it. */
+type UndoStep = { token: string; summary: string; write: UndoableWrite; version: number };
+/** What the core answers a queue write: the new version, and the token that undoes it. */
+export type UndoReceipt = { undo_token?: string | null; version: number };
 /** The last queue write and its Undo step. `id` changes with every write and every Undo. */
 type LastWrite = { id: number; step: UndoStep | null };
 const UNDO_KEY = ["ui", "queue-undo"] as const;
@@ -38,6 +41,14 @@ const undoQuery = {
   gcTime: Infinity,
 };
 
+/** The last write, without its Undo step once the queue is known to have changed since. */
+function useLastWrite(): LastWrite {
+  const last = useQuery(undoQuery).data;
+  const version = useQuery({ ...sendQueueQuery, enabled: false }).data?.version;
+  const spent = last.step !== null && version !== undefined && version > last.step.version;
+  return spent ? { ...last, step: null } : last;
+}
+
 async function rereadQueue(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: ["core", "schedule"] });
   await queryClient.invalidateQueries({ queryKey: sendQueueQuery.queryKey });
@@ -48,26 +59,19 @@ const setLastWrite = (queryClient: QueryClient, step: UndoStep | null) =>
     .id;
 
 /**
- * Notes the Undo step held now. The answered function drops it, once an undo sent from
- * elsewhere landed, unless a later write replaced it meanwhile.
- */
-export function holdUndoStep(queryClient: QueryClient) {
-  const held = () => queryClient.getQueryData<LastWrite>(UNDO_KEY) ?? NO_WRITE;
-  const { id } = held();
-  return () => {
-    if (held().id === id && held().step) setLastWrite(queryClient, null);
-  };
-}
-
-/**
- * Records a queue write and its Undo step, and returns the write's id; a null token (nothing
- * changed) leaves no step.
+ * Records a queue write and its Undo step, and returns the write's id. A null token (nothing
+ * changed) leaves no step, and an answer that arrives after a newer write's keeps the newer step.
  */
 export function useRecordUndo() {
   const queryClient = useQueryClient();
   return useCallback(
-    (write: UndoableWrite, token: string | null | undefined, summary: string) =>
-      setLastWrite(queryClient, token ? { token, summary, write } : null),
+    (write: UndoableWrite, receipt: UndoReceipt, summary: string) => {
+      const { undo_token: token, version } = receipt;
+      const held = queryClient.getQueryData<LastWrite>(UNDO_KEY)?.step;
+      if (!token) return setLastWrite(queryClient, null);
+      const newer = held && held.version > version;
+      return setLastWrite(queryClient, newer ? held : { token, summary, write, version });
+    },
     [queryClient],
   );
 }
@@ -140,7 +144,7 @@ export function QueueUndoBar() {
   const queryClient = useQueryClient();
   const offline = useConnection() === "offline";
   const reasonId = useId();
-  const { step } = useQuery(undoQuery).data;
+  const { step } = useLastWrite();
   const [said, say] = useAnnouncer();
   const [problem, setProblem] = useState<string | null>(null);
   const token = step?.token;
@@ -151,16 +155,19 @@ export function QueueUndoBar() {
   }
   if (!offline && problem === OFFLINE_REASON) setProblem(null);
   const bar = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
+  /** Notes, as the button goes, whether it had focus. */
+  const button = useCallback((shown: HTMLButtonElement | null) => {
+    if (!shown) return;
+    return () => {
+      refocus.current = document.activeElement === shown;
+    };
+  }, []);
   /** Clears `sent` once spent; false when a later write already replaced or cleared it. */
   const consume = (sent: UndoStep, spent: boolean) => {
     const now = queryClient.getQueryData<LastWrite>(UNDO_KEY);
     if (now?.step?.token !== sent.token) return false;
-    if (spent) {
-      refocus.current = document.activeElement === button.current;
-      setLastWrite(queryClient, null);
-    }
+    if (spent) setLastWrite(queryClient, null);
     return true;
   };
   // Farm and Today each mount a bar, so an Undo sent from one counts for the other.
@@ -265,7 +272,7 @@ export function useRequeue() {
   const queryClient = useQueryClient();
   const offline = useConnection() === "offline";
   const record = useRecordUndo();
-  const last = useQuery(undoQuery).data;
+  const last = useLastWrite();
   /** `write` is the id of the re-queue it shows. */
   const [chip, setChip] = useState<{ write: number; label: string; message: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -280,7 +287,7 @@ export function useRequeue() {
       const units = receipt.item.unit_count;
       setProblem(null);
       setChip({
-        write: record("re-queue", receipt.undo_token, `Re-queued ${item.filename} on ${printer}`),
+        write: record("re-queue", receipt, `Re-queued ${item.filename} on ${printer}`),
         label: item.filename,
         message: `${item.filename} re-queued on ${printer} · ${units} ${units === 1 ? "unit" : "units"}.${receipt.undo_token ? " Undo with Ctrl+Z." : ""}`,
       });

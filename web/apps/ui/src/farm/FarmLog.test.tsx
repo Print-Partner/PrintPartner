@@ -230,37 +230,79 @@ describe("UI8-04 farm log with undo where allowed", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it.each([
-    { later: null, bar: null },
-    { later: "Moved c.gcode to Trident", bar: "Last change: Moved c.gcode to Trident" },
-  ])("drops Farm's spent Undo step after an undo here, but not a later one: $later", async ({ later, bar }) => {
-    const moved = entry("queue_move", "4", 50, "Moved a.gcode from Trident to Voron", ALLOWED);
-    let land = () => {};
+  /** A queue whose re-queue answers wait for `answer`, and a log that offers its undo. */
+  function requeueThenLog(version: number, undo: (post: number) => Response) {
+    let queue = 7;
+    let posts = 0;
+    let deliver = () => {};
+    const logged = entry("queue_requeue", "8", 50, "Queued a.gcode again for Voron", ALLOWED);
+    const added = { ...QUEUED, id: "a-again" };
     const fetchMock = core((path, init) => {
-      if (init?.method === "POST")
-        return new Promise((done) => {
-          land = () => done(json(entry("queue_undo", "5", 51, "Undid: the move", refused("undo_entry"))));
-        });
-      if (path === "/api/v2/farm-log") return json({ entries: [moved], next_cursor: null });
+      if (path.endsWith("/requeue")) {
+        queue = version;
+        const receipt = { item: added, version, undo_token: "tok-requeue" };
+        return new Promise((done) => (deliver = () => done(json(receipt))));
+      }
+      if (path.endsWith("/undo") && init?.method === "POST") {
+        posts += 1;
+        const answer = undo(posts);
+        if (answer.ok) queue += 1;
+        return answer;
+      }
+      if (path === "/api/v2/farm-log") return json({ entries: [logged], next_cursor: null });
       if (path === "/api/v2/printers") return json({ printers: [VORON] });
-      if (path === "/api/v2/printer-send-queue") return json({ items: [QUEUED], version: 5 });
+      if (path === "/api/v2/printer-send-queue")
+        return json({ items: [{ ...QUEUED, state: "done" }], version: queue });
       return json({ title: "Not Found", status: 404 }, 404);
     });
-    const { router, queryClient } = renderAt("/farm/log", fetchMock);
-    const hold = (id: number, summary: string) =>
-      queryClient.setQueryData(["ui", "queue-undo"], {
-        id,
-        step: { token: `t${id}`, summary, write: "move" },
-      });
-    hold(1, "Moved a.gcode to Voron");
-    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
-    await waitFor(() => expect(fetchMock.mock.calls.some(([, i]) => i?.method === "POST")).toBe(true));
-    if (later) hold(2, later);
-    land();
-    await screen.findByText("Undid: the move");
-    await act(() => router.navigate("/farm"));
-    await screen.findByRole("group", { name: "Queue changes" });
-    expect(screen.queryByText(/^Last change:/)?.textContent ?? null).toBe(bar);
+    const { router } = renderAt("/farm", fetchMock);
+    return {
+      requeue: async () => {
+        fireEvent.click(await screen.findByRole("button", { name: "Re-queue: a.gcode" }));
+        await waitFor(() => expect(queue).toBe(version));
+      },
+      deliver: () => act(async () => deliver()),
+      go: (path: string) => act(() => router.navigate(path)),
+      undoInLog: async () => {
+        fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+        await screen.findByText(/^Undid/, {}, { timeout: 5000 });
+      },
+      bar: async () => {
+        const group = await screen.findByRole("group", { name: "Queue changes" });
+        return within(group).queryByText(/^Last change:/)?.textContent ?? null;
+      },
+    };
+  }
+
+  it.each(["before", "after"])(
+    "leaves no Undo on Farm for a change undone here, its own answer arriving %s the undo",
+    async (when) => {
+      const undone = entry("queue_undo", "9", 51, "Undid: the re-queue", refused("undo_entry"));
+      const app = requeueThenLog(8, () => json(undone));
+      await app.requeue();
+      if (when === "before") {
+        await app.deliver();
+        expect(await app.bar()).toBe("Last change: Re-queued a.gcode on Voron 2.4");
+      }
+      await app.go("/farm/log");
+      await app.undoInLog();
+      if (when === "after") await app.deliver();
+      await app.go("/farm");
+      await waitFor(async () => expect(await app.bar()).toBeNull());
+    },
+  );
+
+  it("keeps Farm's newer Undo when an entry here turns out undone in another tab", async () => {
+    const app = requeueThenLog(10, (post) => {
+      if (post === 1) throw new TypeError("connection reset");
+      return json({ title: "Conflict", status: 409, code: "already_undone" }, 409);
+    });
+    await app.requeue();
+    await app.deliver();
+    await app.go("/farm/log");
+    await app.undoInLog();
+    await app.go("/farm");
+    expect(await app.bar()).toBe("Last change: Re-queued a.gcode on Voron 2.4");
   });
 
   it("undoes a burst with a bodyless POST and reloads the log", async () => {

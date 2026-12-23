@@ -180,7 +180,7 @@ export function QueueGrid({
       setFocusNext({ id: item.id, after: "reread", version: receipt.version });
       setMoved(reduced ? null : item.id);
       say(said);
-      recordUndo("reorder", receipt.undo_token, said.replace(/\.$/, ""));
+      recordUndo("reorder", receipt, said.replace(/\.$/, ""));
       await queryClient.invalidateQueries({ queryKey: ["core", "send-queue"] });
       void queryClient.invalidateQueries({ queryKey: ["core", "schedule"] });
     },
@@ -444,8 +444,8 @@ export function QueueGrid({
             setPicking(false);
             setNotice(CONFLICT);
           }}
-          onMoved={(summary, undoToken) => {
-            recordUndo("move", undoToken, summary.replace(/\.$/, ""));
+          onMoved={(summary, receipt) => {
+            recordUndo("move", receipt, summary.replace(/\.$/, ""));
             setPicking(false);
             clear();
             // The toolbar that opened the picker is gone, so focus returns to the grid's row.

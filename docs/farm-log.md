@@ -67,7 +67,7 @@ that the module is off.
 | `send` | The existing items of the `printer.send_queue` setting, read as the farm reads parse them; items without `created_at` are skipped | Never: dispatch and cancel are printer commands |
 | `queue_move` | An entry appended in the same transaction as a Move of one queued item, or one entry for a whole Bulk move ([Send queue](send-queue.md), GRE-2239) | Allowed while nothing changed the send queue since |
 | `queue_reorder` | The same, for a Reorder | As `queue_move` |
-| `queue_requeue` | The same, for a Requeue. Its undo deletes the copy and its staged file | As `queue_move` |
+| `queue_requeue` | The same, for a Requeue. Its undo deletes the copy, then tries once to delete its staged file | As `queue_move` |
 | `queue_reflow` | The same, one entry for a whole Reflow apply; a preview writes none | As `queue_move` |
 | `queue_undo` | An entry appended in the same transaction as the undo of any of these four, through `POST /printer-send-queue/undo` or this log's undo. Its summary is `Undid:` and the summary of the change | Never (no redo) |
 | `printer_cancel` | A durable `printer-cancel` job that is `succeeded`, `reconciliation_required`, or `failed` after reconciliation ([Printer cancel](printer-cancel.md), GRE-2224). Its summary is `Cancelled …`, `Cancel of … has an unknown outcome` or `Cancel of … did not reach the print` | Never: a printer command |

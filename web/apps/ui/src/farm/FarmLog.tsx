@@ -6,7 +6,6 @@ import { useModule } from "../core/modules";
 import { readCore, writeCore } from "../core/rust";
 import { useConnection } from "../frame/connection";
 import { UndoOutcome, useBurstUndo } from "../screen/BurstUndo";
-import { holdUndoStep } from "../screen/queueUndo";
 import { OlderEntries, pagedScreenState } from "../screen/OlderEntries";
 import { MutationButton, ScreenTemplate, type ScreenState } from "../screen/ScreenTemplate";
 import { dateText } from "../builds/format";
@@ -143,14 +142,13 @@ export function FarmLog() {
       Promise.all([
         client.invalidateQueries({ queryKey: farmLogQuery.queryKey }),
         client.invalidateQueries({ queryKey: ["core", "history"] }),
-        client.invalidateQueries({ queryKey: ["core", "send-queue"] }),
+        // Read even while no screen shows it: its version drops the Undo step Farm and
+        // Today hold for a change undone here.
+        client.invalidateQueries({ queryKey: ["core", "send-queue"], refetchType: "all" }),
         client.invalidateQueries({ queryKey: ["core", "schedule"] }),
       ]),
     // The queue's refusal after a lost undo, as "already undone" is a burst's.
     (error) => error.code === "already_undone",
-    // Only the newest queue change can be undone, so the Undo held for Farm and Today is
-    // that change's or an older one's: spent either way.
-    (entry) => (entry.kind.startsWith("queue_") ? holdUndoStep(client) : undefined),
   );
   const state: ScreenState<{ pages: FarmLogPage[] }> =
     farm?.state === "off"

@@ -13,15 +13,13 @@ export const shouldRetryBurstUndo = (failures: number, error: Error) =>
  * Undo of a checkoff burst, one at a time: a second click before the first answer would
  * send it again. A lost send is retried, and "already undone" after a lost send means the
  * undo landed, so it counts as done (`null`); so does any refusal `landed` says only a
- * landed undo gets. `reload` runs once the undo settles and the next undo waits for it; focus
- * moves to the outcome, because the Undo button goes away with the undo. `begin` runs as an
- * undo starts, and what it answers runs if that undo landed.
+ * landed undo gets. `reload` runs once the undo settles and the next undo waits for it; focus moves to the outcome,
+ * because the Undo button goes away with the undo.
  */
 export function useBurstUndo<E extends { id: string }, R>(
   send: (entry: E) => Promise<R>,
   reload: () => Promise<unknown>,
   landed: (error: CoreError, entry: E) => boolean = () => false,
-  begin: (entry: E) => (() => void) | undefined = () => undefined,
 ) {
   const inFlight = useRef(false);
   // Entries whose undo send was lost: a later "already undone" means it landed.
@@ -42,8 +40,6 @@ export function useBurstUndo<E extends { id: string }, R>(
       }
     },
     retry: shouldRetryBurstUndo,
-    onMutate: begin,
-    onSuccess: (_answer, _entry, onLanded) => onLanded?.(),
     // The next undo waits for the reload, because until then the table still offers Undo
     // on the entry just undone.
     onSettled: async () => {

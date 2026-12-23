@@ -38,6 +38,12 @@ function settle(press: Press) {
   press.refused = false;
 }
 
+/** Settles a press that made no click. Only one that already changed something is still kept. */
+function endedUnused(press: Press, now: number) {
+  settle(press);
+  return now <= press.guarded;
+}
+
 /**
  * Ends the current press: a key that is down does nothing more until it is let go, and neither
  * does the second press of a double click. A new key press, or a press elsewhere, works at once.
@@ -134,14 +140,14 @@ function onPointerDown(event: PointerEvent) {
       Math.hypot(x - press.x, y - press.y) <= DOUBLE_CLICK_PX &&
       (now <= press.guarded || movedAway(press, now, control)),
   );
-  // A press that ended without a click, such as a drag, gets none after this.
-  for (const press of presses) if (press.up) settle(press);
   const place = control && placeOf(control);
   last = { id, x, y, control, place, at: now, up: false, pending: true, refused, guarded: 0 };
   keyed = false;
-  presses = presses.filter(
-    (press) => press.pending || now <= Math.max(press.guarded, press.at + DOUBLE_CLICK_MS),
-  );
+  presses = presses.filter((press) => {
+    // It ended without a click, as a drag does, and gets none after this.
+    if (press.up && press.pending) return endedUnused(press, now);
+    return press.pending || now <= Math.max(press.guarded, press.at + DOUBLE_CLICK_MS);
+  });
   presses.push(last);
   // A hold starts, and a dialog's backdrop closes it, on the press itself.
   if (refused) event.stopImmediatePropagation();
@@ -161,8 +167,11 @@ function onPointerUp({ pointerId }: PointerEvent) {
 }
 
 function onPointerCancel({ pointerId }: PointerEvent) {
+  // The browser took it over, most often to scroll.
   const press = pressOf(pointerId);
-  if (press) settle(press);
+  if (press && !endedUnused(press, performance.now())) {
+    presses = presses.filter((other) => other !== press);
+  }
 }
 
 function onMouseDown(event: MouseEvent) {

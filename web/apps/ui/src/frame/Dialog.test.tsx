@@ -405,6 +405,29 @@ it.each([
   expect(clickAt(screen.getByRole("button"), 100)).toBe(true);
 });
 
+it.each([
+  ["a swipe", fireEvent.pointerCancel],
+  ["a drag", fireEvent.pointerUp],
+])("does not refuse a press where %s began just before the change", (_, end) => {
+  render(<button>Trident</button>);
+  fireEvent.pointerDown(document.body, at);
+  end(document.body, at);
+  vi.advanceTimersByTime(300);
+  clickAt(document.body, 400);
+  endPress();
+  vi.advanceTimersByTime(200);
+  expect(clickAt(screen.getByRole("button"), 100)).toBe(true);
+});
+
+it("still guards the place of a hold that changed something and was then cancelled", () => {
+  render(<button>Send now</button>);
+  fireEvent.pointerDown(document.body, at);
+  endPress();
+  fireEvent.pointerCancel(document.body, at);
+  vi.advanceTimersByTime(200);
+  expect(clickAt(screen.getByRole("button"), 100)).toBe(false);
+});
+
 it("does not refuse the mouse while another pointer's refused press is still down", () => {
   render(<select aria-label="Build" />);
   const select = screen.getByRole("combobox");

@@ -1023,6 +1023,9 @@ const sendRow = (page: Page, file: string) =>
     .getByRole("row")
     .filter({ has: page.getByRole("cell", { name: file, exact: true }) });
 
+/** Long enough to confirm a HoldConfirmButton, which needs 800 ms. */
+const HOLD_CLICK_MS = 1000;
+
 async function uploadAndStart(
   page: Page,
   file: string,
@@ -1044,7 +1047,18 @@ async function uploadAndStart(
   await send.click();
   const confirm = page.getByRole("dialog", { name: "Start this print?" });
   await expect(confirm).toContainText(`uploads ${file} to ${PRINTER} and starts the print`);
-  await confirm.getByRole("button", { name: "Start print" }).click();
+  const start = confirm.getByRole("button", { name: "Start print" });
+  // A click shorter than HoldConfirmButton's 800 ms sends nothing, even after that time passes.
+  const before = (await simulator("log")).counts;
+  await start.click();
+  await page.waitForTimeout(HOLD_CLICK_MS);
+  await expect(confirm).toBeVisible();
+  const after = (await simulator("log")).counts;
+  expect([after.uploads, after.starts], "uploads and starts after a short click").toEqual([
+    before.uploads,
+    before.starts,
+  ]);
+  await start.click({ delay: HOLD_CLICK_MS });
   await expect(confirm).toBeHidden();
 }
 

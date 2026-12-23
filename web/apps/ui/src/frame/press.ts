@@ -53,6 +53,8 @@ export function endPress() {
   const now = performance.now();
   for (const key of held) spentKeys.add(key);
   for (const press of presses) {
+    // It was let go too long ago for a click to follow, as after a drag.
+    if (press.up && now > press.at + DOUBLE_CLICK_MS) settle(press);
     if (press.pending) press.refused = true;
     const from = press.pending || (press === last && !keyed) ? now : press.at;
     press.guarded = Math.max(press.guarded, from + DOUBLE_CLICK_MS);
@@ -122,6 +124,8 @@ function movedAway({ x, y, at, control, place }: Press, now: number, pressed: El
 }
 
 function onPointerDown(event: PointerEvent) {
+  // The other buttons press no control, and no click follows them.
+  if (event.button > 0) return;
   const { clientX: x, clientY: y, pointerId: id } = event;
   const now = performance.now();
   const control = dialogControl(event.target);

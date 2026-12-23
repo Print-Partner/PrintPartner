@@ -392,6 +392,19 @@ it("acts again 800 ms after the change, however often it is clicked meanwhile", 
   expect(acted).toEqual([false, false, true]);
 });
 
+it.each([
+  ["a middle click", { button: 1 }, 0],
+  ["a drag that ended without a click", {}, 2000],
+])("does not count %s as the press that made a later change", (_, how, wait) => {
+  render(<button>Send now</button>);
+  fireEvent.pointerDown(document.body, { ...at, ...how });
+  fireEvent.pointerUp(document.body, { ...at, ...how });
+  vi.advanceTimersByTime(wait);
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  endPress();
+  expect(clickAt(screen.getByRole("button"), 100)).toBe(true);
+});
+
 it("does not refuse the mouse while another pointer's refused press is still down", () => {
   render(<select aria-label="Build" />);
   const select = screen.getByRole("combobox");

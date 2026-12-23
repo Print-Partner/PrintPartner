@@ -130,8 +130,8 @@ it("drops the missing-version refusal once the queue is read with a version", as
   expect(core.fetchMock).not.toHaveBeenCalled();
 });
 
-it("promises no Undo for a re-queue the core gave no undo token", async () => {
-  mount(
+it("promises no Undo for a re-queue without an undo token, and shows it only until the next write", async () => {
+  const core = mount(
     <>
       <QueueUndoBar />
       <Requeue version={7} />
@@ -142,8 +142,20 @@ it("promises no Undo for a re-queue the core gave no undo token", async () => {
         : Response.json({ items: [], version: 8 }),
   );
   fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
-  expect(await screen.findByText("f.gcode re-queued on Core One · 1 unit.")).toBeTruthy();
+  const said = "f.gcode re-queued on Core One · 1 unit.";
+  expect(await screen.findByText(said)).toBeTruthy();
   expect(screen.queryByText(/Ctrl\+Z/)).toBeNull();
+  // A later write hides it, and undoing that write does not bring it back.
+  core.record("move", "tok-move", "Moved 1 plate");
+  await waitFor(() => expect(screen.queryByText(said)).toBeNull());
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await screen.findByText("Undone: Moved 1 plate");
+  expect(screen.queryByText(said)).toBeNull();
+  // So does a later write that changed nothing.
+  fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
+  expect(await screen.findByText(said)).toBeTruthy();
+  core.record("move", null, "Moved nothing");
+  await waitFor(() => expect(screen.queryByText(said)).toBeNull());
 });
 
 /** A recorded move whose Undo was sent and not answered yet. */

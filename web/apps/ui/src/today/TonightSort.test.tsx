@@ -718,8 +718,15 @@ describe("Tonight accessibility", () => {
 });
 
 describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
-  const newer = (state: Result["state"]) =>
-    result("newer", "p-fail", { state, created_at: "2026-11-06T12:00:00.000Z" });
+  const newer = (state: Result["state"], extra: Partial<Result> = {}) =>
+    result("newer", "p-fail", { state, created_at: "2026-11-06T12:00:00.000Z", ...extra });
+  const unitless = (extra: Partial<ReturnType<typeof send>>) => ({
+    ...send("done", "s9", 99),
+    filename: "other.gcode",
+    unit_count: 0,
+    updated_at: "2026-11-06T12:00:00.000Z",
+    ...extra,
+  });
   const send = (state: "error" | "queued" | "done" | "cancelled", id: string, profile = 31) => ({
     id,
     filename: "link-fail.gcode",
@@ -814,6 +821,38 @@ describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
     ["a newer print there is verified", true, { later: [newer("verified")] }],
     ["a newer print there awaits a check", true, { later: [newer("awaiting_verify")] }],
     ["a newer print there was dismissed", true, { later: [newer("dismissed")] }],
+    [
+      "a print uploaded before it was started after it",
+      true,
+      {
+        later: [
+          newer("verified", {
+            created_at: "2026-11-01T10:00:00.000Z",
+            started_at: "2026-11-06T10:20:00.000Z",
+            completed_at: "2026-11-06T11:00:00.000Z",
+          }),
+        ],
+      },
+    ],
+    [
+      "the print there was cancelled, not failed",
+      true,
+      {
+        later: [
+          newer("host_failed", {
+            host_outcome: "cancelled",
+            filename: "link-fail.gcode",
+            profile_id: 31,
+          }),
+        ],
+      },
+    ],
+    ["a later send there has no Checkoff units", true, { more: [unitless({})] }],
+    [
+      "a later send there without units may have arrived",
+      true,
+      { more: [unitless({ state: "error", outcome_unknown: true })] },
+    ],
   ])("keeps the Checkoff link when %s", async (_, listed, options) => {
     const { posts } = withQueue(listed, options);
     const list = await tonightList();
@@ -825,6 +864,24 @@ describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
     expect(within(list).queryByRole("button", { name: "Re-queue Bambu" })).toBeNull();
     fireEvent.keyDown(within(list).getByRole("link", { name: "Re-queue Bambu" }), { key: "q" });
     expect(posts).toEqual([]);
+  });
+
+  it("still re-queues when the printer's other prints and sends came before the failure", async () => {
+    const before = "2026-11-01T10:00:00.000Z";
+    const { posts } = withQueue(true, {
+      later: [
+        newer("verified", {
+          created_at: before,
+          completed_at: before,
+          applied_at: "2026-11-06T12:00:00.000Z",
+        }),
+      ],
+      more: [unitless({ updated_at: before }), unitless({ id: "s8", printer_id: "p-bed" })],
+    });
+    const list = await tonightList();
+    fireEvent.click(await within(list).findByRole("button", { name: "Re-queue Bambu" }));
+    await screen.findByText(/re-queued on Bambu/);
+    expect(posts).toHaveLength(1);
   });
 
   it("shows why Re-queue is off and ties the reason to the button", async () => {

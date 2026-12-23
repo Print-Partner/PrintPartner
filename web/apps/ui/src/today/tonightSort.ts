@@ -92,17 +92,24 @@ function current(
   return latest(results, p.id, state);
 }
 
+const newest = (times: readonly (string | null | undefined)[]) =>
+  Math.max(...times.map((at) => (at ? Date.parse(at) : -Infinity)));
+
+/** When a result's print last ran, as far as it says: an upload can be started much later. */
+const ranAt = (r: CheckoffResult) => newest([r.created_at, r.started_at, r.completed_at]);
+
 /**
  * The result of a failed printer's print. The core names no result once a print has failed, so
- * the failed result counts only when it is the printer's newest: a newer result in any state
- * means another print ran since.
+ * the failed result counts only when its print is the last one the printer is known to have
+ * run. A cancelled print did not fail, so the failure is another print's.
  */
 function failedResult(results: readonly CheckoffResult[], p: FarmPrinter) {
   const failed = current(results, p, "host_failed");
   if (!failed || p.result_id != null) return failed;
+  if (failed.host_outcome === "cancelled") return undefined;
   if (filled(p.active_filename) && p.active_filename !== failed.filename) return undefined;
   const superseded = results.some(
-    (r) => r.id !== failed.id && r.printer_id === p.id && r.created_at >= failed.created_at,
+    (r) => r.id !== failed.id && r.printer_id === p.id && ranAt(r) >= ranAt(failed),
   );
   return superseded ? undefined : failed;
 }
@@ -110,7 +117,8 @@ function failedResult(results: readonly CheckoffResult[], p: FarmPrinter) {
 /**
  * The send that printed a failed printer's plate: the only sent send in the queue with the
  * failed result's printer, Build and file. A result names no send, so a removed send never
- * counts and several matches give none.
+ * counts and several matches give none. A send without Checkoff units has no result, so a later
+ * one to that printer may be the print that failed: that gives none too.
  */
 export function failedSend(
   results: readonly CheckoffResult[],
@@ -126,7 +134,17 @@ export function failedSend(
       send.profile_id === failed.profile_id &&
       send.filename === failed.filename,
   );
-  return sent.length === 1 ? sent[0] : undefined;
+  const [only] = sent;
+  if (!only || sent.length > 1) return undefined;
+  const maybeLater = sends.some(
+    (send) =>
+      send.id !== only.id &&
+      send.printer_id === p.id &&
+      send.unit_count === 0 &&
+      (send.state === "done" || send.outcome_unknown) &&
+      newest([send.updated_at, send.created_at]) >= ranAt(failed),
+  );
+  return maybeLater ? undefined : only;
 }
 
 /** "1 h 5 min", "12 min" or "under a minute". */

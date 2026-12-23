@@ -105,6 +105,14 @@ impl Farm {
     }
 
     fn send(&self, id: &str) -> Reply {
+        let printer_id = self
+            .database()
+            .query_row(
+                "SELECT printer_id FROM printer_send_queue WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
         self.owner
             .send_queue(desktop_policy())
             .unwrap()
@@ -112,7 +120,7 @@ impl Farm {
                 Credential::Session(Secret::new(self.token.clone())),
                 Request::Dispatch {
                     id: id.into(),
-                    printer_id: "p-moon".into(),
+                    printer_id,
                     host_name: "Micron host".into(),
                 },
                 &AtomicBool::new(false),

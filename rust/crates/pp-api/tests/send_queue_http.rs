@@ -32,6 +32,9 @@ const POLICY: AuthPolicy = AuthPolicy {
     session_tenant: SessionTenantPolicy::SingleAccountDefault,
 };
 
+/// Called with the item id.
+type OnPrepare = Box<dyn FnOnce(&str) + Send>;
+
 /// Printer checks that answer from fixed state and record removals.
 #[derive(Default)]
 struct Targets {
@@ -52,7 +55,7 @@ struct Targets {
     on_stage: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Runs once, with the item's id, when a send next checks its printer:
     /// after the send read the item, before it claims it.
-    on_prepare: Mutex<Option<Box<dyn FnOnce(&str) + Send>>>,
+    on_prepare: Mutex<Option<OnPrepare>>,
 }
 
 impl SendTargets for Targets {

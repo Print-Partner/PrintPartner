@@ -236,6 +236,8 @@ it.each([
       fireEvent.click(document.body, { ...one, detail: 1 });
       vi.advanceTimersByTime(75);
       if (when === "before the change") other();
+      // The change is the answer to the first press, not to the key.
+      vi.advanceTimersByTime(1);
       fireEvent.keyUp(document.body, { key: "Shift" });
       endPress();
       if (when === "between") other();
@@ -432,6 +434,16 @@ it.each([
   endPress();
   vi.advanceTimersByTime(200);
   expect(clickAt(button, 100)).toBe(true);
+});
+
+it("does not refuse a press where one was made before a key opened the dialog", () => {
+  render(<button>Go to Settings</button>);
+  clickAt(document.body, 100);
+  vi.advanceTimersByTime(200);
+  fireEvent.keyDown(document.body, { key: "k", code: "KeyK", ctrlKey: true });
+  endPress();
+  vi.advanceTimersByTime(200);
+  expect(clickAt(screen.getByRole("button"), 100)).toBe(true);
 });
 
 it("still guards the place of a hold that changed something and was then cancelled", () => {

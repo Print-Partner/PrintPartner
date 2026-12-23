@@ -31,6 +31,16 @@ let presses: Press[] = [];
 let last: Press | null = null;
 /** A key or assistive technology was used since then, so it may be what makes the next change. */
 let keyed = false;
+/** It was used in this very moment, so a change now is its own and not an earlier click's. */
+let keying = false;
+
+function noteKey(key?: string) {
+  keyed = true;
+  // These change nothing by themselves.
+  if (key && ["Shift", "Control", "Alt", "Meta"].includes(key)) return;
+  keying = true;
+  setTimeout(() => (keying = false));
+}
 
 type Point = Pick<Press, "x" | "y">;
 const near = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y) <= DOUBLE_CLICK_PX;
@@ -55,12 +65,14 @@ function endedUnused(press: Press, now: number) {
  * without it; a control that turns into another one, or that an answer may replace late, needs it.
  *
  * The press that made the change is guarded from now on, because the change may come long after
- * it. Any other is guarded for as long as a double click of it can last, whichever input made the
- * change. Neither time starts again for a refused press, so a guard always ends by itself.
+ * it. Any other is guarded for as long as a double click of it can last, because its answer may
+ * have made the change, unless a key did so at this very moment. Neither time starts again for a
+ * refused press, so a guard always ends by itself.
  */
 export function endPress() {
   const now = performance.now();
   for (const key of held) spentKeys.add(key);
+  if (keying) presses = presses.filter((press) => press.pending || now <= press.guarded);
   for (const press of presses) {
     // It was let go too long ago for a click to follow, as after a drag.
     if (press.up && now > press.at + DOUBLE_CLICK_MS) settle(press);
@@ -97,7 +109,7 @@ function onKeyDown(event: KeyboardEvent) {
   held.add(key);
   if (!event.repeat) {
     spentKeys.delete(key);
-    keyed = true;
+    noteKey(event.key);
   } else if (spentKeys.has(key) || pressesAgain(event)) swallow(event);
 }
 
@@ -143,7 +155,7 @@ function onPointerDown(event: PointerEvent) {
   );
   const place = control && placeOf(control);
   last = { id, x, y, control, place, at: now, up: false, pending: true, refused, guarded: 0 };
-  keyed = false;
+  keyed = keying = false;
   presses = presses.filter((press) => {
     // It ended without a click, as a drag does, and gets none after this.
     if (press.up && press.pending) return endedUnused(press, now);
@@ -164,7 +176,7 @@ function onPointerUp({ pointerId }: PointerEvent) {
   press.at = performance.now();
   if (press.guarded) press.guarded = press.at + DOUBLE_CLICK_MS;
   last = press;
-  keyed = false;
+  keyed = keying = false;
 }
 
 function onPointerCancel({ pointerId }: PointerEvent) {
@@ -182,10 +194,7 @@ function onMouseDown(event: MouseEvent) {
 
 function onClick(event: MouseEvent) {
   // A click made with the keyboard or by assistive technology has detail 0.
-  if (event.detail === 0) {
-    keyed = true;
-    return;
-  }
+  if (event.detail === 0) return noteKey();
   // Not every browser says which press a click belongs to.
   const { pointerId } = event as Partial<PointerEvent>;
   const press = pointerId === undefined ? last : pressOf(pointerId);

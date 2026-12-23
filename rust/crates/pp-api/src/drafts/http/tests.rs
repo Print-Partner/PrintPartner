@@ -2466,9 +2466,18 @@ fn rebase_body(state: &str, lifecycle: u32) -> Value {
 }
 
 /// The fixture Source's pinned revision directory, empty, so a preparation
-/// keeps the accepted Parts.
+/// keeps the accepted Parts. The Source stores this directory's path, as a sync
+/// does, so a restart has no path to correct.
 fn with_source_revision(server: &ReadServer) {
-    std::fs::create_dir_all(server.directory.join("repos/1/revisions/fixture")).unwrap();
+    let revision = server.directory.join("repos").join("1/revisions/fixture");
+    std::fs::create_dir_all(&revision).unwrap();
+    server
+        .sql()
+        .execute(
+            "UPDATE projects SET local_path=?1 WHERE id=1",
+            [revision.to_string_lossy()],
+        )
+        .unwrap();
 }
 
 #[tokio::test]

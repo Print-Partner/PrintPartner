@@ -27,8 +27,9 @@ have reached the core and shows the reloaded log. With the Farm module off the
 screen says so and never reads the log.
 
 An undo here may be of the change that Farm and Today offer to undo with Ctrl+Z.
-They compare the entry's `undo_token` with the one they hold and stop offering a
-change that was undone here or can no longer be undone.
+They compare the `undo_token` of each entry with the one they hold, and stop
+offering a change that was undone here or that a read of this log says can no
+longer be undone.
 
 ## Filament deductions
 

@@ -1,6 +1,6 @@
 import type { FarmLogPage } from "@print-partner/rust-client";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { Link } from "react-router";
 import { CoreError } from "../core/client";
 import { useModule } from "../core/modules";
@@ -138,11 +138,23 @@ export function FarmLog() {
     // never asked.
     enabled: farm !== undefined && farm.state !== "off",
   });
+  // Each read tells which queue changes can no longer be undone, even when the answer to the
+  // undo or to a later change was lost. The queue's version only rises, so that is final.
+  const pages = query.data?.pages;
+  useEffect(() => {
+    const entries = pages?.flatMap((page) => page.entries) ?? [];
+    spendUndo(
+      client,
+      entries.flatMap((entry) =>
+        entry.undo_token && !entry.undo.undoable ? [entry.undo_token] : [],
+      ),
+    );
+  }, [client, pages]);
   const table = useRef<HTMLTableElement>(null);
   const { undo, start, message } = useBurstUndo(
     async (entry: Entry) => {
       // Farm and Today may hold the Undo step of this very change, so they stop offering it.
-      const spend = () => entry.undo_token && spendUndo(client, entry.undo_token);
+      const spend = () => entry.undo_token && spendUndo(client, [entry.undo_token]);
       try {
         const undone = await writeCore("undoFarmLogEntry", { id: entry.id });
         spend();

@@ -29,7 +29,7 @@ type UndoStep = { token: string; summary: string; write: UndoableWrite };
 export type UndoReceipt = { undo_token?: string | null; version: number };
 /**
  * The last queue write and its Undo step. `id` changes with every write and every Undo.
- * `version` is that write's, and `spent` lists the tokens the farm log's undo used up.
+ * `version` is that write's, and `spent` lists the tokens the farm log says are used up.
  */
 type LastWrite = {
   id: number;
@@ -62,12 +62,14 @@ function setLastWrite(queryClient: QueryClient, change: Partial<LastWrite>) {
   return queryClient.setQueryData<LastWrite>(UNDO_KEY, next)!;
 }
 
-/** Marks a token undone, or refused for good, outside the Undo bar: no step offers it again. */
-export function spendUndo(queryClient: QueryClient, token: string) {
+/** Marks tokens the farm log says can never undo anything again: no step offers them. */
+export function spendUndo(queryClient: QueryClient, tokens: readonly string[]) {
   const { step, spent } = lastWrite(queryClient);
+  const fresh = tokens.filter((token) => !spent.includes(token));
+  if (fresh.length === 0) return;
   setLastWrite(queryClient, {
-    step: step?.token === token ? null : step,
-    spent: [...spent, token],
+    step: step && fresh.includes(step.token) ? null : step,
+    spent: [...spent, ...fresh],
   });
 }
 

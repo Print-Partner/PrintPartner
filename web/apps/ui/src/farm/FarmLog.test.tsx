@@ -244,8 +244,11 @@ describe("UI8-04 farm log with undo where allowed", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  /** A queue whose re-queue answers wait for `deliver`, and a log that offers `token`'s undo. */
-  function requeueThenLog(token: string, undo: (post: number) => Response) {
+  /**
+   * A queue whose re-queue answers wait for `deliver`, and a log that offers `token`'s undo, or
+   * after an undo was sent what `reread` says of it.
+   */
+  function requeueThenLog(token: string, undo: (post: number) => Response, reread: Undo = ALLOWED) {
     let queue = 7;
     let posts = 0;
     let deliver = () => {};
@@ -261,7 +264,11 @@ describe("UI8-04 farm log with undo where allowed", () => {
         return new Promise((done) => (deliver = () => done(json(receipt))));
       }
       if (path.endsWith("/undo") && init?.method === "POST") return undo((posts += 1));
-      if (path === "/api/v2/farm-log") return json({ entries: [logged], next_cursor: null });
+      if (path === "/api/v2/farm-log")
+        return json({
+          entries: [posts === 0 ? logged : { ...logged, undo: reread }],
+          next_cursor: null,
+        });
       if (path === "/api/v2/printers") return json({ printers: [VORON] });
       if (path === "/api/v2/printer-checkoff") return json({ results: [] });
       // Once an undo was sent the queue cannot be read, so no screen may count on that read.
@@ -279,7 +286,7 @@ describe("UI8-04 farm log with undo where allowed", () => {
       go: (path: string) => act(() => router.navigate(path)),
       undoInLog: async () => {
         fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
-        await screen.findByText(/^(Undid|Could not undo)/, {}, { timeout: 5000 });
+        await screen.findByText(/^(Undid|Could not undo|The undo of)/, {}, { timeout: 5000 });
       },
       bar: async () => {
         const group = await screen.findByRole("group", { name: "Queue changes" });
@@ -322,6 +329,24 @@ describe("UI8-04 farm log with undo where allowed", () => {
     await app.go("/today");
     expect(await app.bar()).toBe(LAST);
   });
+
+  it.each(["already_undone", "queue_changed"] as const)(
+    "offers no Undo on Today for a change the reloaded log calls %s, though every undo answer was lost",
+    async (reason) => {
+      const lost = () => {
+        throw new TypeError("connection reset");
+      };
+      const app = requeueThenLog("tok-requeue", lost, refused(reason));
+      await app.requeue();
+      await app.deliver();
+      expect(await app.bar()).toBe(LAST);
+      await app.go("/farm/log");
+      await app.undoInLog();
+      await screen.findByText(/^(Already undone|The send queue changed since)$/);
+      await app.go("/today");
+      expect(await app.bar()).toBeNull();
+    },
+  );
 
   it("undoes a burst with a bodyless POST and reloads the log", async () => {
     const fetchMock = farmLog();

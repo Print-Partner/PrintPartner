@@ -20,7 +20,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type KeyboardEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -235,8 +234,8 @@ function useDraftWrites(
   const client = useQueryClient();
   const latest = () => client.getQueryData<PlanData>(planKey(id));
   // A resend must repeat its first body: the core replays a key only for the same request.
-  const bodies = useRef(new Map<string, unknown>());
-  const once = <T,>(key: string, build: () => T): T => {
+  const bodies = useRef(new Map<string, { data: PlanData }>());
+  const once = <T extends { data: PlanData }>(key: string, build: () => T): T => {
     if (!bodies.current.has(key)) bodies.current.set(key, build());
     return bodies.current.get(key) as T;
   };
@@ -258,6 +257,11 @@ function useDraftWrites(
     }
     return data;
   };
+  /** What was sent, with the draft it named: Start can open one after the edit was made. */
+  const sentTo = ({ key, draftId }: Sent): Sent => ({
+    key,
+    draftId: draftId ?? draftIdOf(bodies.current.get(key)?.data),
+  });
   const settle = (key: string) => {
     bodies.current.delete(key);
     if (!recovery.current) return client.invalidateQueries({ queryKey: planKey(id) });
@@ -308,9 +312,9 @@ function useDraftWrites(
       if (draftId === undefined) started.current = header.draft_id;
       pinDraft(header.draft_id, true);
     },
-    onSettled: (_data, error, { changes, key, draftId }) => {
-      note(headerEdits(changes), { key, draftId }, !error);
-      return settle(key);
+    onSettled: (_data, error, { changes, ...sent }) => {
+      note(headerEdits(changes), sentTo(sent), !error);
+      return settle(sent.key);
     },
   });
   const parts = useMutation({
@@ -338,9 +342,9 @@ function useDraftWrites(
     retry,
     // The next write in the queue names the draft this one left.
     onSuccess: ({ workspace }) => client.setQueryData(planKey(id), withWorkspace(workspace)),
-    onSettled: (_data, error, { choice, key, draftId }) => {
-      note(partEdits(choice), { key, draftId }, !error);
-      return settle(key);
+    onSettled: (_data, error, { choice, ...sent }) => {
+      note(partEdits(choice), sentTo(sent), !error);
+      return settle(sent.key);
     },
   });
   const setBack = (edits: PlanEdit[]) =>
@@ -478,6 +482,10 @@ function HeaderForm({
   // The header the fields last took, or null after a write settles, so they take it again.
   const [shown, setShown] = useState<BuildHeader | null>(saved);
   const [typed, setTyped] = useState<ReadonlySet<keyof HeaderFields>>(new Set());
+  // Those of `typed` that a failed write left and nothing was typed in since, and those of them
+  // that a blur has found equal to an answer from before that write.
+  const [lost, setLost] = useState<ReadonlySet<keyof HeaderFields>>(new Set());
+  const [waiting, setWaiting] = useState<ReadonlySet<keyof HeaderFields>>(new Set());
   // Header writes not yet settled, oldest first.
   const [held, setHeld] = useState<readonly HeldWrite[]>([]);
   const settled = useSettledWrites(
@@ -499,6 +507,7 @@ function HeaderForm({
     kept = new Set([...typed, ...restored]);
     setHeld(held.filter((write) => !done.has(write.key)));
     setTyped(kept);
+    setLost(new Set([...lost, ...restored]));
   }
   if (settled.length > 0 || shown === null || !sameHeader(saved, shown)) {
     if (busy) {
@@ -527,35 +536,37 @@ function HeaderForm({
       ({ field, label }) => `${label}: ${fields[field] || "(blank)"}`,
     ),
   );
-  const commit = () => {
+  const commit = (entered?: keyof HeaderFields) => {
     const header = headerOf(fields);
     setInvalid(header.name === "");
     if (header.name === "" || offline || locked || typed.size === 0) return;
     // A field is sent only when it differs from the value it will hold without this write:
-    // the latest unsettled write's value for it, or else the saved value, if that is known.
+    // the latest unsettled write's value for it, or else the saved value.
     const base = fieldsOf(saved);
     const value = (field: keyof HeaderFields, text: string) =>
       headerOf({ ...base, [field]: text })[field];
-    const changes: Partial<HeaderFields> = Object.fromEntries(
-      [...typed]
-        .filter((field) => {
-          const pending = held.findLast((write) => carries(write, field))?.changes[field];
-          if (pending === undefined && writes.unsureHeader(field)) return true;
-          return value(field, fields[field]) !== value(field, pending ?? base[field]);
-        })
-        .map((field) => [field, fields[field]]),
-    );
-    setTyped(new Set());
-    writes.setBackHeader(
-      Object.fromEntries([...typed].filter((f) => !(f in changes)).map((f) => [f, fields[f]])),
-    );
+    const changes: Partial<HeaderFields> = {};
+    const same: Partial<HeaderFields> = {};
+    // A value left by a lost write that only equals an older answer may be saved or not, and
+    // another window may save the field meanwhile. It waits until it is typed again or entered.
+    const wait = new Set<keyof HeaderFields>();
+    for (const field of typed) {
+      const pending = held.findLast((write) => carries(write, field))?.changes[field];
+      const unsure = pending === undefined && writes.unsureHeader(field);
+      const equal = value(field, fields[field]) === value(field, pending ?? base[field]);
+      const left = field !== entered && lost.has(field);
+      if (equal && !unsure) same[field] = fields[field];
+      else if (left && (equal || waiting.has(field))) wait.add(field);
+      else changes[field] = fields[field];
+    }
+    setTyped(wait);
+    setLost(wait);
+    setWaiting(wait);
+    writes.setBackHeader(same);
     if (Object.keys(changes).length === 0) return;
     const key = newKey();
     setHeld([...held, { key, changes }]);
     writes.saveHeader(changes, key);
-  };
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter") commit();
   };
   return (
     <section aria-labelledby={ids.form} className="pp-plan-header">
@@ -577,9 +588,10 @@ function HeaderForm({
               onChange={(event) => {
                 setFields({ ...fields, [f.field]: event.target.value });
                 setTyped(new Set(typed).add(f.field));
+                setLost(new Set([...lost].filter((field) => field !== f.field)));
               }}
-              onBlur={commit}
-              onKeyDown={onKeyDown}
+              onBlur={() => commit()}
+              onKeyDown={(event) => event.key === "Enter" && commit(f.field)}
             />
           </label>
         ))}
@@ -620,12 +632,14 @@ function useQuantityField(
   const [text, setText] = useState(part.quantity_override?.toString() ?? "");
   // The quantity the text last took, or undefined after a write settles, so it takes it again.
   const [shown, setShown] = useState<number | null | undefined>(part.quantity_override);
-  const [edited, setEdited] = useState(false);
+  // "lost" when a write that failed left the text here and nothing was typed since, "waiting"
+  // once a blur has found it equal to an answer from before that write, as in the header form.
+  const [edited, setEdited] = useState<false | "typed" | "lost" | "waiting">(false);
   const [sentKey, setSentKey] = useState<string | null>(null);
   const [settled] = useSettledWrites(writes, sentKey === null ? [] : [sentKey]);
   if (settled) {
     setSentKey(null);
-    if (settled.failed) setEdited(true);
+    if (settled.failed) setEdited("lost");
   }
   if (settled || shown === undefined || part.quantity_override !== shown) {
     if (queued) {
@@ -640,20 +654,25 @@ function useQuantityField(
   return {
     text,
     invalid,
-    pending: edited || settled?.failed,
+    pending: edited !== false || settled?.failed,
     type: (value: string) => {
       setText(value);
-      setEdited(true);
+      setEdited("typed");
     },
-    commit: () => {
+    commit: (entered: boolean) => {
       const value = quantityValue(text);
       setInvalid(value === "invalid");
       // A blur with nothing typed since the last write sends nothing.
       if (value === "invalid" || locked || !edited) return;
-      setEdited(false);
       const choice = quantityChoice(part, value);
       const known = queued?.kind === choice.kind || !writes.unsure(choice);
-      if (value === sent && known) writes.setBack(choice);
+      const equal = value === sent;
+      if (!(equal && known) && !entered && (edited === "waiting" || (equal && edited === "lost"))) {
+        setEdited("waiting");
+        return;
+      }
+      setEdited(false);
+      if (equal && known) writes.setBack(choice);
       else setSentKey(save(choice));
     },
   };
@@ -761,8 +780,8 @@ function PartRow({
             undefined
           }
           onChange={(event) => quantity.type(event.target.value)}
-          onBlur={quantity.commit}
-          onKeyDown={(event) => event.key === "Enter" && quantity.commit()}
+          onBlur={() => quantity.commit(false)}
+          onKeyDown={(event) => event.key === "Enter" && quantity.commit(true)}
         />
         {quantity.invalid && (
           <span id={errorId} className="pp-field-error">

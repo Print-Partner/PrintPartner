@@ -1380,6 +1380,41 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
       }
     });
 
+    it("names an edit lost on the draft that Start opened as that draft's own", async () => {
+      let open = false;
+      let answer = () => {};
+      const base = core({
+        write: (path) => {
+          if (path.endsWith("/save")) return json({ receipt, workspace: overridden(5) });
+          if (writes(fetchMock).length > 1) return problem(400, "header_invalid");
+          return new Promise((done) => {
+            answer = () =>
+              done(
+                json({
+                  receipt: { profile_id: 2, draft_id: 9, header: draftHeader(1).draft },
+                  header: draftHeader(1),
+                }),
+              );
+          });
+        },
+      });
+      const fetchMock: ReturnType<typeof core> = vi.fn((path: string, init?: RequestInit) =>
+        !open && !init?.method && path.endsWith("/drafts")
+          ? Promise.resolve(json({ profile_id: 2, drafts: [] }))
+          : base(path, init),
+      );
+      const client = renderAt(fetchMock);
+      fireEvent.click(await screen.findByRole("button", { name: "Start a draft" }));
+      await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+      setName("Typed meanwhile");
+      open = true;
+      answer();
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      await screen.findByText(DRAFT_OPEN);
+      setQuantity("5");
+      await screen.findByText(/^Saved to the draft.* Still not saved: Name: Typed meanwhile\./);
+    });
+
     it("keeps a lost name when only a Part's save answers", async () => {
       let name = draftHeader(1).build.name;
       const was = name;
@@ -1423,27 +1458,41 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
       );
     });
 
-    it.each(["the name", "a quantity"])(
-      "sends %s again, not drops it, when it only equals an old answer",
-      async (kind) => {
+    it.each([
+      ["the name", "typed again"],
+      ["the name", "entered"],
+      ["a quantity", "typed again"],
+      ["a quantity", "entered"],
+    ])(
+      "never sends %s left by a lost save over another window's, until it is %s",
+      async (kind, how) => {
         const named = kind === "the name";
-        const first = named ? "Second name" : "6";
         let down = false;
+        let other = false;
         let lose = () => {};
+        const theirs = () => {
+          const { draft, ...rest } = draftHeader(5);
+          return { ...rest, draft: { ...draft!, header: { ...draft!.header, name: "Theirs" } } };
+        };
         const base = core({
+          draft: () => (other ? overridden(8) : workspace()),
           write: () =>
-            new Promise((_done, reject) => {
-              lose = () => {
-                down = true;
-                reject(new TypeError("Failed to fetch"));
-              };
-            }),
+            other
+              ? problem(400, "refused")
+              : new Promise((_done, reject) => {
+                  lose = () => {
+                    down = true;
+                    reject(new TypeError("Failed to fetch"));
+                  };
+                }),
         });
-        const fetchMock = vi.fn((path: string, init?: RequestInit) =>
-          down && path !== "/health"
-            ? Promise.reject(new TypeError("Failed to fetch"))
-            : base(path, init),
-        );
+        const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+          if (down && path !== "/health") return Promise.reject(new TypeError("Failed to fetch"));
+          if (other && !init?.method && path.endsWith("/drafts/9/header")) {
+            return Promise.resolve(json(theirs()));
+          }
+          return base(path, init);
+        });
         const client = renderAt(fetchMock);
         await screen.findByText(DRAFT_OPEN);
         const box = named
@@ -1451,21 +1500,36 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
           : field("Quantity of bracket.stl, blank for 2 from the Source");
         const was = box.value;
         const set = named ? setName : setQuantity;
-        set(first);
+        set(named ? "Second name" : "6");
         await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
         set(was);
         await waitFor(() => expect(client.isMutating()).toBe(2));
         lose();
         await waitFor(() => expect(client.isMutating()).toBe(0));
         const sent = writes(fetchMock).length;
-        // Nothing new is typed. The last read predates both saves.
-        const left = named ? field("Customer") : box;
-        fireEvent.focus(left);
-        fireEvent.blur(left);
-        await waitFor(() => expect(client.isMutating()).toBe(0));
-        const again = writes(fetchMock).at(sent)!.body;
-        expect(named ? again.header.name : (again.decisions[0].value ?? "")).toBe(was);
-        expect(screen.getByText(/^Save not confirmed|Still not saved/)).toBeTruthy();
+        // The user only passes through a field. The last read predates both saves.
+        const pass = async () => {
+          const left = named ? field("Customer") : box;
+          fireEvent.focus(left);
+          fireEvent.blur(left);
+          await act(() => new Promise((done) => setTimeout(done, 20)));
+          expect(writes(fetchMock)).toHaveLength(sent);
+          expect(box.value).toBe(was);
+        };
+        await pass();
+        down = false;
+        other = true;
+        await reread(client);
+        await pass();
+        if (how === "entered") {
+          fireEvent.keyDown(box, { key: "Enter" });
+        } else {
+          fireEvent.change(box, { target: { value: "7" } });
+          set(was);
+        }
+        await waitFor(() => expect(writes(fetchMock)).toHaveLength(sent + 1));
+        const { body } = writes(fetchMock).at(-1)!;
+        expect(named ? body.header.name : (body.decisions[0].value ?? "")).toBe(was);
       },
     );
 

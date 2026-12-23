@@ -1069,7 +1069,7 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     expect(box.checked).toBe(false);
   });
 
-  it("reports the write that settled last, not an older refusal", async () => {
+  it("keeps naming an edit that failed after another edit saves", async () => {
     const receipt = {
       profile_id: 2,
       draft_id: 9,
@@ -1091,8 +1091,59 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     fireEvent.blur(name);
     await screen.findByText(/Not saved/);
     fireEvent.click(screen.getByRole("checkbox", { name: "Include gear.stl" }));
+    await screen.findByText(
+      "Saved to the draft. The Build changes only when you accept. Still not saved: Name: Bracket kit v3. Make the change again.",
+    );
+    // Set back to the saved name, there is nothing left to save.
+    fireEvent.change(name, { target: { value: "Bracket kit v2" } });
+    fireEvent.blur(name);
     await screen.findByText("Saved to the draft. The Build changes only when you accept.");
-    expect(screen.queryByText(/Not saved/)).toBeNull();
+    expect(writes(fetchMock).filter((w) => w.method === "PUT")).toHaveLength(1);
+  });
+
+  it("names each edit a dropped network lost, until that edit is saved", async () => {
+    let up = false;
+    const fetchMock = core({
+      write: (path, init) => {
+        if (path !== "/api/v2/plans/2/drafts/save") return undefined;
+        const kind = JSON.parse(String(init!.body)).decisions[0].kind;
+        if (!up && kind === "set_included") return Promise.reject(new TypeError("Failed to fetch"));
+        return json({
+          receipt: {
+            profile_id: 2,
+            draft_id: 9,
+            reconciliation_id: 1,
+            snapshot_digest: DIGEST,
+            saved_at: "2026-11-07T00:00:00.000Z",
+          },
+          workspace: workspace(),
+        });
+      },
+    });
+    renderAt(fetchMock);
+    const include = await screen.findByRole("checkbox", { name: "Include gear.stl" });
+    const quantity = field("Quantity of bracket.stl, blank for 2 from the Source");
+    act(() => onlineManager.setOnline(false));
+    try {
+      fireEvent.click(include);
+      fireEvent.change(quantity, { target: { value: "5" } });
+      fireEvent.blur(quantity);
+      const status = await screen.findByText(/^Saved to the draft\./);
+      expect(status.textContent).toBe(
+        "Saved to the draft. The Build changes only when you accept. Still not saved: stl/gear.stl: Include. Make the change again.",
+      );
+      expect(status.hasAttribute("data-failed")).toBe(true);
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    up = true;
+    fireEvent.click(include);
+    await screen.findByText("Saved to the draft. The Build changes only when you accept.");
+    expect(writes(fetchMock).map((w) => w.body.decisions[0].kind)).toEqual([
+      ...Array(3).fill("set_included"),
+      "set_quantity_override",
+      "set_included",
+    ]);
   });
 
   it("sends a quantity once when Enter is followed by a blur while it saves", async () => {
@@ -1480,6 +1531,31 @@ describe("UI6-03 and UI6-04 Accept sends the previewed revision", () => {
     const [first, replay] = writes(fetchMock);
     expect(replay!.key).toBe(first!.key);
     expect(previews).toBe(1);
+  });
+
+  it("cannot be cancelled while it may still go through", async () => {
+    let answer = () => {};
+    const fetchMock = core({
+      write: (path) =>
+        path === "/api/v2/plans/2/drafts/9/apply"
+          ? new Promise<Response>((done) => (answer = () => done(json(RECEIPT))))
+          : undefined,
+    });
+    renderAt(fetchMock);
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    const gate = await screen.findByRole("dialog", { name: "Accept this draft" });
+    await within(gate).findByText(/saves a snapshot/);
+    const cancel = within(gate).getByRole("button", { name: "Cancel" });
+    expect(cancel.getAttribute("aria-disabled")).toBe("false");
+    fireEvent.click(within(gate).getByRole("button", { name: "Accept" }));
+    await within(gate).findByText("Accepting.");
+    expect(cancel.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(cancel);
+    fireEvent.keyDown(gate, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Accept this draft" })).toBeTruthy();
+    await act(async () => answer());
+    await screen.findByText(/Accepted\. The Plan is now version/);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("keeps the Accept key after unknown outcomes, so the next Accept replays it", async () => {
@@ -2236,7 +2312,9 @@ describe("GRE-1183 rapid Plan edits stay draft-only through every failure", () =
     fireEvent.click(bracketBox);
 
     await waitFor(() => expect(commits).toHaveLength(2));
-    await screen.findByText("Saved to the draft. The Build changes only when you accept.");
+    await screen.findByText(
+      "Saved to the draft. The Build changes only when you accept. Still not saved: stl/bracket.stl quantity: 5. Make the change again.",
+    );
     // The lost save committed once, so the box keeps it; the later click stays too.
     expect(gearBox.checked).toBe(true);
     expect(bracketBox.checked).toBe(false);

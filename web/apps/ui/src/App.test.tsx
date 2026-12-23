@@ -1,5 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MutationObserver, QueryClient, QueryObserver, onlineManager } from "@tanstack/react-query";
+import {
+  MutationObserver,
+  QueryClient,
+  QueryObserver,
+  focusManager,
+  onlineManager,
+} from "@tanstack/react-query";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "./App";
@@ -418,6 +424,29 @@ describe("the app's QueryClient", () => {
     onlineManager.setOnline(true);
     await new Promise((settled) => setTimeout(settled, 20));
     expect(mutationFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes on with a retry once a hidden window is back, with the network still down", async () => {
+    const mutationFn = vi.fn(() => Promise.reject(new TypeError("Failed to fetch")));
+    const client = createQueryClient();
+    client.mount();
+    const observer = new MutationObserver(client, { mutationFn, retry: 1, retryDelay: 0 });
+    try {
+      onlineManager.setOnline(false);
+      focusManager.setFocused(false);
+      const sent = observer.mutate().catch((error: Error) => error.message);
+      await waitFor(() => expect(observer.getCurrentResult().isPaused).toBe(true));
+      focusManager.setFocused(true);
+      expect(await sent).toBe("Failed to fetch");
+      expect(mutationFn).toHaveBeenCalledTimes(2);
+      onlineManager.setOnline(true);
+      await new Promise((settled) => setTimeout(settled, 20));
+      expect(mutationFn).toHaveBeenCalledTimes(2);
+    } finally {
+      focusManager.setFocused(undefined);
+      onlineManager.setOnline(true);
+      client.unmount();
+    }
   });
 
   it("never retries a RedirectedWrite", async () => {

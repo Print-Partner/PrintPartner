@@ -117,6 +117,42 @@ export const shouldRetryDraftWrite = (failures: number, error: Error) =>
 export const shouldRetryAcceptDraft = (failures: number, error: Error) =>
   !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);
 
+const headerEdits = (changes: Partial<HeaderFields>) =>
+  HEADER_FIELDS.filter(({ field }) => field in changes).map(({ field, label }) => ({
+    name: `header ${field}`,
+    text: `${label}: ${changes[field] || "(blank)"}`,
+  }));
+
+function partEdits(choice: PlanChoice) {
+  const { kind, target } = choice;
+  const text =
+    kind === "set_included"
+      ? `: ${choice.value ? "Include" : "Exclude"}`
+      : ` quantity: ${"value" in choice && choice.value ? choice.value : "(from Source)"}`;
+  return [{ name: JSON.stringify([kind, target]), text: `${target.relative_path}${text}` }];
+}
+
+interface FailedEdit {
+  name: string;
+  text: string;
+  /** The write that failed. */
+  key: string;
+}
+
+/**
+ * The edits whose newest write failed, oldest first. A later save of another field must not hide
+ * them, so each stays until its own field is saved or set back.
+ */
+function useFailedEdits() {
+  const [failed, setFailed] = useState<readonly FailedEdit[]>([]);
+  const settle = (edits: readonly { name: string; text: string }[], failedKey: string | null) =>
+    setFailed((before) => [
+      ...before.filter(({ name }) => !edits.some((edit) => edit.name === name)),
+      ...(failedKey === null ? [] : edits.map((edit) => ({ ...edit, key: failedKey }))),
+    ]);
+  return { failed, settle, clear: () => setFailed([]) };
+}
+
 /** Draft writes run one at a time, each against the draft the last one left. */
 function useDraftWrites(
   id: number,
@@ -150,6 +186,7 @@ function useDraftWrites(
     !(error instanceof RedirectedWrite) &&
     !recovery.current &&
     shouldRetryDraftWrite(failures, error);
+  const { failed, settle: note, clear } = useFailedEdits();
   const scope = { id: `plan-draft-${id}` };
   const mutationKey = draftWriteKey(id);
   const header = useMutation({
@@ -179,7 +216,10 @@ function useDraftWrites(
     },
     retry,
     onSuccess: ({ header }) => pinDraft(header.draft_id, true),
-    onSettled: (_data, _error, { key }) => settle(key),
+    onSettled: (_data, error, { changes, key }) => {
+      note(headerEdits(changes), error && key);
+      return settle(key);
+    },
   });
   const parts = useMutation({
     scope,
@@ -211,9 +251,25 @@ function useDraftWrites(
           ? { ...data, draft: { ...data.draft, workspace } }
           : data,
       ),
-    onSettled: (_data, _error, { key }) => settle(key),
+    onSettled: (_data, error, { choice, key }) => {
+      note(partEdits(choice), error && key);
+      return settle(key);
+    },
   });
-  return { header, parts, mutationKey };
+  return {
+    header,
+    parts,
+    mutationKey,
+    failed,
+    /** A field set back to its saved value has nothing left to save. */
+    setBack: (choice: PlanChoice) => note(partEdits(choice), null),
+    setBackHeader: (fields: Partial<HeaderFields>) => note(headerEdits(fields), null),
+    reset: () => {
+      header.reset();
+      parts.reset();
+      clear();
+    },
+  };
 }
 
 type Writes = ReturnType<typeof useDraftWrites>;
@@ -240,24 +296,35 @@ function useSettledWrites(writes: Writes, keys: readonly string[]) {
   });
 }
 
-/** What the last write did, read out politely. */
+/** What the last write did, and every earlier edit it leaves unsaved, read out politely. */
 function SaveStatus({ writes }: { writes: Writes }) {
   // Writes run one at a time, so the last submitted is the last settled.
   const last = writes.header.submittedAt >= writes.parts.submittedAt ? writes.header : writes.parts;
   const failed = last.error;
+  const moved = failed && (staleInputs(failed) || failed.message === SOURCE_CHANGED);
   const text =
     writes.header.isPending || writes.parts.isPending
       ? "Saving to the draft"
       : failed
-        ? staleInputs(failed) || failed.message === SOURCE_CHANGED
+        ? moved
           ? "Not saved. Your unsaved values are kept in this workspace."
           : `${resendable(failed) ? "Save not confirmed" : "Not saved"}: ${refusalText(failed, "save")}`
         : last.isSuccess
           ? "Saved to the draft. The Build changes only when you accept."
           : "";
+  // When the Sources moved, the locked workspace shows each unsaved value itself.
+  const others = moved
+    ? []
+    : writes.failed.filter(({ key }) => !failed || key !== last.variables?.key);
   return (
-    <p role="status" className="pp-save-status" data-failed={failed ? "" : undefined}>
+    <p
+      role="status"
+      className="pp-save-status"
+      data-failed={failed || others.length > 0 ? "" : undefined}
+    >
       {failed && signedOut(failed) ? <SignedOutNote /> : text}
+      {others.length > 0 &&
+        ` Still not saved: ${others.map((edit) => edit.text).join("; ")}. Make the change again.`}
     </p>
   );
 }
@@ -369,6 +436,9 @@ function HeaderForm({
         .map((field) => [field, fields[field]]),
     );
     setTyped(new Set());
+    writes.setBackHeader(
+      Object.fromEntries([...typed].filter((f) => !(f in changes)).map((f) => [f, fields[f]])),
+    );
     if (Object.keys(changes).length === 0) return;
     const key = newKey();
     setHeld([...held, { key, changes }]);
@@ -471,8 +541,8 @@ function useQuantityField(
       // A blur with nothing typed since the last write sends nothing.
       if (value === "invalid" || locked || !edited) return;
       setEdited(false);
-      if (value === sent) return;
-      setSentKey(save(quantityChoice(part, value)));
+      if (value === sent) writes.setBack(quantityChoice(part, value));
+      else setSentKey(save(quantityChoice(part, value)));
     },
   };
 }
@@ -886,8 +956,10 @@ function AcceptGate({
     offline,
     accepting: accept.isPending || stage.isPending,
   });
+  // Closed, the dialog could not show that a repeated Accept went through.
+  const close = () => !accept.isPending && onClose();
   return (
-    <Dialog title="Accept this draft" onClose={onClose} className="pp-gate">
+    <Dialog title="Accept this draft" onClose={close} className="pp-gate">
       {restoredFrom && (
         <p className="pp-gate-restored">
           This draft restores {restoredFrom}. Accepting publishes that Plan. Printed units and
@@ -938,7 +1010,12 @@ function AcceptGate({
         </p>
       )}
       <div className="pp-dialog-actions">
-        <button type="button" className="pp-button" onClick={onClose}>
+        <button
+          type="button"
+          className="pp-button"
+          aria-disabled={accept.isPending}
+          onClick={close}
+        >
           Cancel
         </button>
         <button
@@ -1070,8 +1147,7 @@ function PlanBody({
     setInstalled(plan);
     setStale(null);
     setRefreshed(successor);
-    writes.header.reset();
-    writes.parts.reset();
+    writes.reset();
   });
   const editorKey = refreshed ?? "original";
   return (
@@ -1140,8 +1216,7 @@ function PlanBody({
           onClose={() => setGate(false)}
           onAccepted={(receipt) => {
             setGate(false);
-            writes.header.reset();
-            writes.parts.reset();
+            writes.reset();
             setAccepted(receipt);
             setRefreshed(null);
             void refreshAfterAccept(client, id);

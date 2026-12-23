@@ -50,8 +50,11 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   fails, and shares `checking`, `online` or `offline`. Each probe gives up after
   4 s. The core alone decides: reads and changes also run while the browser
   reports no network (`createQueryClient` in `src/App.tsx`), since the core can
-  be on the same computer. A change that cannot reach the core fails; it is never
-  held and sent later.
+  be on the same computer. A change that cannot reach the core fails, after its
+  own retries; it is never held for the network. A retry due while the window is
+  hidden runs when the window is back. The Plan tab keeps naming each edit that
+  was not saved until that field is saved, and Accept cannot be cancelled while it
+  may still go through.
 
 Every screen renders through `ScreenTemplate` (`src/screen/ScreenTemplate.tsx`).
 Loading reserves its

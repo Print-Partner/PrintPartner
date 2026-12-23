@@ -65,6 +65,14 @@ class AppQueryClient extends QueryClient {
         (typeof retry === "function" ? retry(failures, error) : retry === true || failures < retry),
     };
   }
+
+  /**
+   * A retry waits while the window is hidden. The base class then also waits for the browser's
+   * network, so a change could go out on reconnect; here it goes on once the window is back.
+   */
+  override resumePausedMutations(): Promise<unknown> {
+    return this.getMutationCache().resumePausedMutations();
+  }
 }
 
 /**

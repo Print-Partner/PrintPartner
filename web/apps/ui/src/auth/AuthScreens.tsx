@@ -27,6 +27,8 @@ function useAuthStatus() {
     queryFn: ({ signal }) => readCore("readAuthStatus", {}, signal),
     retry: false,
     gcTime: 0,
+    // A failed read takes the form away, with whatever is typed in it.
+    refetchOnReconnect: false,
   });
 }
 

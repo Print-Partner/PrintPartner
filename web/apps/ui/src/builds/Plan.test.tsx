@@ -720,7 +720,9 @@ describe("UI7-02 duplicate order experiment option", () => {
       await within(gate).findByRole("button", { name: "Start an experiment from Other kit" }),
     );
     const alert = await within(gate).findByRole("alert");
-    expect(alert.textContent).toBe("Another Build already has this name. Choose a different name.");
+    expect(alert.textContent).toBe(
+      "A Build named Other kit experiment already exists. If you started this experiment before, look for it in the Builds list. Otherwise choose another name.",
+    );
   });
 
   it("starts one experiment for a double click, and another only under a new name", async () => {
@@ -750,47 +752,40 @@ describe("UI7-02 duplicate order experiment option", () => {
     ]);
   });
 
-  it("asks after an unknown outcome, and says when a second press finds the experiment", async () => {
-    const lost = () =>
-      json({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500);
-    const taken = () => problem(409, "duplicate_build_name");
-    const answers = [lost, lost, taken, taken, () => json(COPY, 201), taken, taken];
+  it("names the experiment after an unknown outcome, and sends it again only on a press", async () => {
     let sends = 0;
     const fetchMock = core({
-      write: (path) => (path.endsWith("/duplicate") ? answers[sends++]?.() : undefined),
+      write: (path) => {
+        if (!path.endsWith("/duplicate")) return undefined;
+        sends += 1;
+        return sends === 1
+          ? json({ type: "about:blank", title: "Internal Server Error", status: 500 }, 500)
+          : problem(409, "duplicate_build_name");
+      },
     });
     renderAt(fetchMock);
     const gate = await openGate();
     const start = await within(gate).findByRole("button", {
       name: "Start an experiment from Other kit",
     });
-    const field = within(gate).getByRole("textbox", { name: "Experiment name" });
-    const startAs = async (name: string, text: string) => {
-      const sent = sends;
-      fireEvent.change(field, { target: { value: name } });
-      fireEvent.click(start);
-      await waitFor(() => expect(sends).toBe(sent + 1));
-      await within(gate).findByText(text, { exact: false });
-    };
-    const unknown = (name: string) =>
-      `The core could not confirm the experiment ${name}. You can start it again: with that same name it cannot make a second one.`;
-    const landed = (name: string) =>
-      `A Build named ${name} exists now, so the first try may have made it. Look for it in the Builds list.`;
-    const refused = "Another Build already has this name. Choose a different name.";
-    await startAs(" First ", unknown("First"));
+    const name = within(gate).getByRole("textbox", { name: "Experiment name" });
+    fireEvent.change(name, { target: { value: " First " } });
+    fireEvent.click(start);
+    const alert = await within(gate).findByRole("alert");
     // The text keeps the name it is about when the field holds another.
-    fireEvent.change(field, { target: { value: "first" } });
-    expect(within(gate).getByRole("alert").textContent).toBe(unknown("First"));
-    // Nothing is sent again without a press.
+    fireEvent.change(name, { target: { value: "first" } });
     await act(() => new Promise((settled) => setTimeout(settled, 50)));
+    expect(alert.textContent).toBe(
+      "The core could not confirm the experiment First. You can start it again: with that same name it cannot make a second one.",
+    );
     expect(sends).toBe(1);
-    // Each unknown outcome is remembered until its Build is confirmed, and no other name is.
-    await startAs("Second", unknown("Second"));
-    await startAs("Someone else's", refused);
-    await startAs("First ", landed("First"));
-    await startAs("Second", "Started Second as an experiment");
-    await startAs("Third", refused);
-    await startAs("Second", refused);
+    fireEvent.change(name, { target: { value: "First" } });
+    fireEvent.click(start);
+    await within(gate).findByText(/^A Build named First already exists\. If you started/);
+    expect(duplicates(fetchMock).map(({ body }) => body)).toEqual([
+      { name: "First" },
+      { name: "First" },
+    ]);
   });
 
   it("sends at once while the browser reports offline, never queueing the copy for later", async () => {

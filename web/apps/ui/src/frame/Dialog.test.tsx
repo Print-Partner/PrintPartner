@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { DetailSheet } from "./DetailSheet";
@@ -72,9 +72,10 @@ it.each([
     expect(fireEvent.keyDown(opener, { key: "Enter" })).toBe(true);
     expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(true);
 
+    // Leaving the window and coming back does not let go of the key.
     await closeIt();
     fireEvent.blur(window);
-    expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(true);
+    expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(false);
   },
 );
 
@@ -219,11 +220,14 @@ it.each([
     render(<button onClick={onClick}>Send now</button>);
     const button = screen.getByRole("button");
     const one = { ...at, pointerId: 1 };
-    for (const when of ["during the first", "between", "during the second"]) {
+    for (const when of ["during the first", "before the change", "between", "during the second"]) {
       fireEvent.pointerDown(document.body, one);
       if (when === "during the first") other();
       fireEvent.pointerUp(document.body, one);
       fireEvent.click(document.body, { ...one, detail: 1 });
+      vi.advanceTimersByTime(75);
+      if (when === "before the change") other();
+      fireEvent.keyUp(document.body, { key: "Shift" });
       endPress();
       if (when === "between") other();
       const onPress = vi.fn();
@@ -254,14 +258,29 @@ it.each([
   expect(clickAt(screen.getByRole("button"), 100)).toBe(false);
 });
 
-it("lets the opener be clicked at once after a key closed its dialog", async () => {
+it.each([
+  ["Escape", (dialog: HTMLElement) => fireEvent.keyDown(dialog, { key: "Escape" })],
+  [
+    // It acts when it is let go, as a click without a pointer.
+    "Space",
+    (dialog: HTMLElement) => {
+      const done = within(dialog).getByRole("button", { name: "Done" });
+      fireEvent.keyDown(done, { key: " " });
+      fireEvent.keyUp(done, { key: " " });
+      fireEvent.click(done, { detail: 0 });
+    },
+  ],
+  [
+    "assistive technology",
+    (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Done" }).click(),
+  ],
+])("lets the opener be clicked at once after %s closed its dialog", async (_, close) => {
   render(<Page />);
   const opener = screen.getByRole("button", { name: "Opener" });
   clickAt(opener, 100);
   const dialog = await screen.findByRole("dialog");
   vi.advanceTimersByTime(900);
-  fireEvent.keyDown(dialog, { key: "Escape" });
-  fireEvent.keyUp(document.body, { key: "Escape" });
+  close(dialog);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(clickAt(opener, 100)).toBe(true);
 });

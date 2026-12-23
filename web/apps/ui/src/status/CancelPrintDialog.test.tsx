@@ -384,6 +384,7 @@ describe("GRE-2228 Cancel print alertdialog", () => {
   ])("explains an unknown outcome when %s and never sends again", async (_, answer) => {
     const { posts } = core(answer);
     open();
+    fireEvent.keyDown(holdButton(), { key: "Enter" });
     confirmByKey();
     const alert = await within(dialog()).findByRole("alert");
     expect(alert.textContent).toContain("could not confirm whether Micron cancelled");
@@ -391,7 +392,11 @@ describe("GRE-2228 Cancel print alertdialog", () => {
     // The core's own reassurance is not repeated inside the banner.
     expect(alert.textContent).not.toContain("is never resent");
     expect(within(dialog()).queryByRole("button", { name: "Cancel print" })).toBeNull();
-    expect(document.activeElement).toBe(within(dialog()).getByRole("button", { name: "Close" }));
+    const close = within(dialog()).getByRole("button", { name: "Close" });
+    expect(document.activeElement).toBe(close);
+    // Enter, still held, does not close the warning. A new press does.
+    expect(fireEvent.keyDown(close, { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(close, { key: "Enter" })).toBe(true);
     expect(posts()).toHaveLength(1);
   });
 

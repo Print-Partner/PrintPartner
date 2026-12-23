@@ -4,12 +4,13 @@ import type {
   PrinterCancelReceipt,
 } from "@print-partner/rust-client";
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
 import { newKey, reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { HoldConfirmButton } from "../frame/HoldConfirmButton";
+import { endPress } from "../frame/press";
 import * as RadixDialog from "../frame/radixDialog";
 import "./cancel-print.css";
 
@@ -205,6 +206,9 @@ function CancelPrintDialog({ target, onClose }: { target: OpenTarget; onClose: (
   const canHold = phase.kind === "confirm" || (phase.kind === "refused" && phase.retry);
   const units = phase.kind === "cancelled" ? phase.receipt.affected_units : job.units;
   const printed = phase.kind === "cancelled" ? phase.receipt.printed_seconds : null;
+  // Each answer puts other words and buttons under the press or key that asked for it, so what is
+  // still held, or a double click, must not close them unread.
+  useLayoutEffect(endPress, [phase.kind]);
   // When the held button goes away, focus moves to Keep printing or Close, not the box.
   useEffect(() => {
     if (!canHold) keep.current?.focus();

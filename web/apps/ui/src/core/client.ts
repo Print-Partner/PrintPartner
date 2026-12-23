@@ -28,6 +28,8 @@ export class CoreError extends Error {
    * body or a malformed member such as `"code": null` leaves it false.
    */
   problem = false;
+  /** For a 401: how many requests had gone out when it came back, for `signedInSince`. */
+  refusedAt = 0;
 
   constructor(
     readonly status: number,
@@ -160,11 +162,26 @@ export function notifyUnauthorized(write: boolean): void {
   for (const listener of unauthorized) listener({ write });
 }
 
+// Requests are numbered as they go out. One sent before a 401 came back says nothing about the
+// session after it, whenever its own answer lands.
+let sent = 0;
+let refusedAt = 0;
+let answeredFrom = 0;
+
+function notifyAnswered(order: number): void {
+  if (order <= refusedAt) return;
+  answeredFrom = order;
+  for (const listener of answered) listener();
+}
+
+/** Whether the core has answered a request sent after this 401 came back: there is a session. */
+export const signedInSince = (error: CoreError) => answeredFrom > error.refusedAt;
+
 const answered = new Set<() => void>();
 
 /**
- * Calls `listener` whenever the core answers a request that needs a session, so the app knows
- * it has one. Returns the function that stops the calls.
+ * Calls `listener` whenever the core answers a request that needs a session and was sent after
+ * the last 401, so the app knows it has one. Returns the function that stops the calls.
  */
 export function onAnswered(listener: () => void): () => void {
   answered.add(listener);
@@ -184,6 +201,7 @@ export async function fetchCore(
   const method = (init?.method ?? "GET").toUpperCase();
   const write = method !== "GET" && method !== "HEAD";
   const manual = write || options?.rejectRedirect === true;
+  const order = ++sent;
   // A followed 307 or 308 sends the write again to the Location.
   const response = await fetch(path, {
     ...init,
@@ -196,6 +214,8 @@ export async function fetchCore(
       : new RedirectedRead(method, path, response.status, response.redirected);
   }
   if (!response.ok) {
+    if (response.status === 401) refusedAt = sent;
+    const refused = refusedAt;
     if (response.status === 401 && options?.notifyUnauthorized !== false) {
       notifyUnauthorized(write);
     }
@@ -204,10 +224,11 @@ export async function fetchCore(
     error.errors = errors ?? [];
     error.files = files ?? [];
     error.problem = own ?? false;
+    error.refusedAt = refused;
     throw error;
   }
   // `/health` and `/auth` answer without a session.
-  if (path.startsWith("/api/")) for (const listener of answered) listener();
+  if (path.startsWith("/api/")) notifyAnswered(order);
   return response;
 }
 

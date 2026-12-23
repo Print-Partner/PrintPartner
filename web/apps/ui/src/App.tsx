@@ -11,7 +11,13 @@ import { useEffect } from "react";
 import { RouterProvider, type createBrowserRouter } from "react-router";
 import { isAuthPath, signInFor } from "./auth/next";
 import { keepsEdits, signedOut } from "./auth/SignedOutNote";
-import { onAnswered, onUnauthorized, RedirectedRead, RedirectedWrite } from "./core/client";
+import {
+  onAnswered,
+  onUnauthorized,
+  signedInSince,
+  RedirectedRead,
+  RedirectedWrite,
+} from "./core/client";
 import { keptPage } from "./frame/SignedOutBanner";
 import { forgetTyped, typedHere } from "./frame/typedText";
 
@@ -48,7 +54,9 @@ class AppQueryClient extends QueryClient {
     TData = TQueryFnData,
     TQueryKey extends QueryKey = QueryKey,
     TPageParam = never,
-  >(options: FetchQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>): Promise<TData> {
+  >(
+    options: FetchQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>,
+  ): Promise<TData> {
     if (options.retry !== undefined) return super.fetchQuery(options);
     const defaultRetry = this.getDefaultOptions().queries?.retry;
     const retry =
@@ -73,8 +81,11 @@ export function createQueryClient(): QueryClient {
   return new AppQueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: false } } });
 }
 
-/** One Build is one page: its Plan keeps what the user typed while they look at another tab. */
-const pageOf = (pathname: string) => pathname.split("/", 3).join("/");
+/**
+ * A section of the app is one page: a Build's Plan and the Library's dialogs keep what the user
+ * typed while the rest of the address changes.
+ */
+const pageOf = (pathname: string) => pathname.split("/", 2).join("/");
 
 /** An opted-in write (`KEEP_EDITS`) is in flight or was refused with 401: its edit is unsaved. */
 const unsavedWrite = (queryClient: QueryClient) =>
@@ -84,8 +95,7 @@ const unsavedWrite = (queryClient: QueryClient) =>
     .some(
       ({ options, state }) =>
         keepsEdits(options.meta) &&
-        (state.status === "pending" ||
-          (state.status === "error" && signedOut(state.error))),
+        (state.status === "pending" || (state.status === "error" && signedOut(state.error))),
     );
 
 /**
@@ -94,8 +104,9 @@ const unsavedWrite = (queryClient: QueryClient) =>
  * mutation marked `KEEP_EDITS` (the Plan's header save and autosave) never navigates, so
  * its unsaved edit stays on screen with `SignedOutNote`; while one is pending or refused,
  * read 401s (such as the refetch after the failed save) do not navigate either. A page
- * the user typed on stays open too, with `SignedOutBanner`. Every other 401 opens sign-in. Sign-in clears the cache. Provisional (GRE-1429 review). The public account
- * screens handle their own answers.
+ * the user typed on stays open too, with `SignedOutBanner`. Every other 401 opens sign-in.
+ * Sign-in clears the cache. Provisional (GRE-1429 review). The public account screens handle
+ * their own answers.
  */
 function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
   useEffect(() => {
@@ -111,7 +122,10 @@ function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
     });
     const writes = queryClient.getMutationCache().subscribe((event) => {
       if (event.type !== "updated" || event.action.type !== "error") return;
-      if (signedOut(event.action.error) && !keepsEdits(event.mutation.options.meta)) signIn();
+      const { error } = event.action;
+      // A mutation can settle long after its 401, when the user has signed in elsewhere.
+      if (!signedOut(error) || signedInSince(error)) return;
+      if (!keepsEdits(event.mutation.options.meta)) signIn();
     });
     // There is a session again, as after signing in from another tab.
     const answered = onAnswered(() => keptPage.get() && keptPage.set(null));

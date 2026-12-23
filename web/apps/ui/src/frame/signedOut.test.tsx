@@ -50,7 +50,7 @@ afterEach(() => {
 /** The app at `path` on a core whose session can end, after which it refuses everything. */
 function openApp(path: string) {
   let signedIn = true;
-  let refuseWrites = false;
+  let held: { path: string; land?: (answer: Response) => void } | null = null;
   const answers: Record<string, unknown> = {
     "/api/v2/board/builds": { builds: [BUILD] },
     "/api/v2/board/notes": { notes: [], imported_posts: [] },
@@ -71,7 +71,11 @@ function openApp(path: string) {
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/health") return json(HEALTH);
-      if (!signedIn || (refuseWrites && init?.method)) return json({ detail: "refused" }, 401);
+      if (held && !held.land && !init?.method && url.startsWith(held.path)) {
+        const hold = held;
+        return new Promise<Response>((land) => (hold.land = land));
+      }
+      if (!signedIn) return json({ detail: "refused" }, 401);
       if (init?.method === "POST") return json(NOTE);
       return url in answers ? json(answers[url]) : json({}, 503);
     }),
@@ -87,8 +91,8 @@ function openApp(path: string) {
     path: () => router.state.location.pathname,
     go: (to: string) => act(() => router.navigate(to)),
     /** The session ends, and nothing is read before the user's next change. */
-    refuseWrites: () => {
-      refuseWrites = true;
+    endSessionUnseen: () => {
+      signedIn = false;
     },
     /** The session ends, and a read finds out while the user is on the page. */
     endSession: async () => {
@@ -96,6 +100,13 @@ function openApp(path: string) {
       await act(async () => {
         await queryClient.invalidateQueries({ queryKey: ["core"] });
         await new Promise((settled) => setTimeout(settled, 30));
+      });
+    },
+    /** Holds the next read of `path` until the test gives its answer. */
+    holdNext: (path: string) => {
+      const hold: NonNullable<typeof held> = (held = { path });
+      return Object.assign((answer: Response) => hold.land!(answer), {
+        waiting: () => hold.land !== undefined,
       });
     },
     signInElsewhere: () => {
@@ -179,7 +190,7 @@ describe("typed text when the session ends", () => {
     const app = openApp("/board");
     const box = await note();
     type(box, NOTE.body);
-    app.refuseWrites();
+    app.endSessionUnseen();
     fireEvent.click(screen.getByRole("button", { name: "Save note" }));
     expect((await screen.findByText(NOT_SAVED)).textContent).toBe(SIGNED_OUT);
     expect(app.path()).toBe("/board");
@@ -199,6 +210,49 @@ describe("typed text when the session ends", () => {
     expect(app.path()).toBe("/library");
     kind("GitHub repository");
     expect(url().value).toBe("https://github.com/owner/kit");
+  });
+
+  it("keeps a dialog that stays open when the address goes from a Source back to Library", async () => {
+    const app = openApp("/library/1");
+    fireEvent.click(await screen.findByRole("button", { name: "Add Source" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Add Source" }));
+    const name = dialog.getByRole<HTMLInputElement>("textbox", { name: "Name" });
+    type(name, "Printer kit");
+    await app.go("/library");
+    await app.endSession();
+    expect(app.path()).toBe("/library");
+    expect(name.isConnected && name.value).toBe("Printer kit");
+  });
+
+  it("goes by the newest request, not by the answer that lands last", async () => {
+    const app = openApp("/library");
+    fireEvent.click(await screen.findByRole("button", { name: "Add Source" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Add Source" }));
+    fireEvent.click(dialog.getByRole("radio", { name: "GitHub repository" }));
+    const url = dialog.getByRole("textbox", { name: "Repository URL" });
+    const land = app.holdNext("/api/v1/sources/github-branches");
+    type(url, "https://github.com/owner/kit");
+    fireEvent.blur(url);
+    await waitFor(() => expect(land.waiting()).toBe(true));
+    await app.endSession();
+    expect(dialog.getByText(NOT_SAVED)).toBeTruthy();
+    await act(async () => land(json({ branches: ["main"], default_branch: "main" })));
+    expect(dialog.getByText(NOT_SAVED)).toBeTruthy();
+  });
+
+  it("does not say so when a refused save settles after the user signed in elsewhere", async () => {
+    const app = openApp("/board");
+    type(await note(), NOTE.body);
+    app.endSessionUnseen();
+    // Save waits for the notes to be read again, which the user's new session answers.
+    const land = app.holdNext("/api/v2/board/notes");
+    fireEvent.click(screen.getByRole("button", { name: "Save note" }));
+    await waitFor(() => expect(land.waiting()).toBe(true));
+    app.signInElsewhere();
+    await act(async () => land(json({ notes: [], imported_posts: [] })));
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    expect(app.path()).toBe("/board");
+    expect(screen.queryByText(NOT_SAVED)).toBeNull();
   });
 
   it("stops saying so once reads work again, as after signing in elsewhere", async () => {

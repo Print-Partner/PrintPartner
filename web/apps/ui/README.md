@@ -120,7 +120,8 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   (such as the refetch after the failed save) do not navigate either. A page
   the user has typed on also stays open, and says "You were signed out. Copy any
   text you have not saved before you sign in." (`src/frame/SignedOutBanner.tsx`)
-  until the core answers again or the user goes to another page. It stays even
+  until the core answers a newer request or the user goes to another section, such
+  as from Library to Farm. It stays even
   when that text is saved by now: a wrong guess would lose text
   (`src/frame/typedText.ts`). Search boxes and passwords do not count.
   Provisional.

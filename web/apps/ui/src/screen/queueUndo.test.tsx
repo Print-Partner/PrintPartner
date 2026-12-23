@@ -146,26 +146,28 @@ it("promises no Undo for a re-queue the core gave no undo token", async () => {
   expect(screen.queryByText(/Ctrl\+Z/)).toBeNull();
 });
 
-it("shows no refusal for a late Undo once a later write cleared its step", async () => {
-  let refuse = (_: Response) => {};
-  const core = mount(<QueueUndoBar />, () => new Promise((resolve) => (refuse = resolve)));
-  core.record("move", "tok-1", "Moved 1 plate");
-  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
-  await waitFor(() => expect(core.fetchMock).toHaveBeenCalledTimes(1));
-  core.record("move", null, "Moved nothing");
-  await act(async () => refuse(Response.json({}, { status: 500 })));
-  await waitFor(() => expect(core.client.isMutating()).toBe(0));
-  expect(screen.queryByRole("alert")).toBeNull();
-});
-
-it("keeps a newer cached queue when an older Undo answer arrives late", async () => {
+/** A recorded move whose Undo was sent and not answered yet. */
+async function undoInFlight() {
   let answer = (_: Response) => {};
   const core = mount(<QueueUndoBar />, () => new Promise((resolve) => (answer = resolve)));
   core.record("move", "tok-1", "Moved 1 plate");
   fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() => expect(core.fetchMock).toHaveBeenCalledTimes(1));
+  return { ...core, answer: (response: Response) => act(async () => answer(response)) };
+}
+
+it("shows no refusal for a late Undo once a later write cleared its step", async () => {
+  const core = await undoInFlight();
+  core.record("move", null, "Moved nothing");
+  await core.answer(Response.json({}, { status: 500 }));
+  await waitFor(() => expect(core.client.isMutating()).toBe(0));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("keeps a newer cached queue when an older Undo answer arrives late", async () => {
+  const core = await undoInFlight();
   act(() => void core.client.setQueryData(sendQueueQuery.queryKey, { items: [], version: 10 }));
-  await act(async () => answer(Response.json({ items: [PLATE], version: 9 })));
+  await core.answer(Response.json({ items: [PLATE], version: 9 }));
   await screen.findByText("Undone: Moved 1 plate");
   expect(core.client.getQueryData(sendQueueQuery.queryKey)).toEqual({ items: [], version: 10 });
 });

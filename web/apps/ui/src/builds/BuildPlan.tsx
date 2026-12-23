@@ -881,8 +881,8 @@ function AcceptGate({
   const data = preview.isError ? undefined : preview.data;
   // A match clears the last Accept refusal; the next Accept answers against a new preview.
   const match = useMatchStep(id, workspace, preview, () => accept.reset());
-  // A new answer can put Accept where the button that asked for it was.
-  useLayoutEffect(endPress, [match.needed, preview.isError]);
+  // An answer can put Accept, or a link, where the button that asked for it was.
+  useLayoutEffect(endPress, [match.needed, preview.isError, stage.isSuccess]);
   const blocked = gateBlocked({
     preview,
     data,

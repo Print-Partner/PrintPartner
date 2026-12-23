@@ -344,10 +344,10 @@ Send now. Any other refusal is listed as `{item_id, error}`.
 
 ## Moving queued items (GRE-1029)
 
-Move, Bulk move and Reorder change only a `queued` item's printer or its
-place in its printer's queue. Each runs in one writer transaction, writes only
-`printer_send_queue` rows, the queue version and its undo record, and never enqueues a job,
-prepares a send or contacts a printer.
+Move, Bulk move and Reorder change only a `queued` item's printer or its place
+in its printer's queue. Each runs in one writer transaction, writes only
+`printer_send_queue` rows, the queue version, its undo record and one farm log
+entry, and never enqueues a job, prepares a send or contacts a printer.
 
 **Queue version.** The tenant's `printer.queue_version` setting is a
 whole number, 0 until the queue first changes. Every committed change to the
@@ -483,7 +483,8 @@ preview with no moves applies without a version change and answers
 `undo_token: null`. [Undo](#requeue-and-undo-gre-2234) with the token restores
 every moved item's printer, position, host name and `updated_at`.
 
-Apply and undo each write one [farm log](farm-log.md) entry; a preview writes none.
+An Apply that moves something and an undo each write one [farm
+log](farm-log.md) entry; a preview and an Apply with no moves write none.
 
 ## Checkoff units a send links (GRE-1896)
 

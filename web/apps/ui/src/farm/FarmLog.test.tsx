@@ -1,5 +1,5 @@
-import type { FarmLogPage, FarmPrinterList, Health } from "@print-partner/rust-client";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { FarmLogPage, FarmPrinterList, Health, SendQueue } from "@print-partner/rust-client";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
@@ -122,6 +122,22 @@ const VORON: FarmPrinterList["printers"][number] = {
   loaded_filaments: [],
 };
 
+const QUEUED: SendQueue["items"][number] = {
+  id: "a",
+  filename: "a.gcode",
+  state: "queued",
+  profile_id: null,
+  printer_id: "voron",
+  start: false,
+  wait_for_idle: false,
+  unit_count: 0,
+  created_at: null,
+  updated_at: null,
+  error: null,
+  upload_job_id: null,
+  outcome_unknown: false,
+};
+
 /** The log, and after an undo the log with the burst undone and its undo entry on top. */
 /** `undoAnswer` answers each undo POST; it calls `land` when the core applied that undo. */
 function farmLog(
@@ -212,6 +228,39 @@ describe("UI8-04 farm log with undo where allowed", () => {
     expect(await screen.findByText("Undid the queue move.", {}, { timeout: 5000 })).toBeTruthy();
     expect(posts).toBe(2);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each([
+    { later: null, bar: null },
+    { later: "Moved c.gcode to Trident", bar: "Last change: Moved c.gcode to Trident" },
+  ])("drops Farm's spent Undo step after an undo here, but not a later one: $later", async ({ later, bar }) => {
+    const moved = entry("queue_move", "4", 50, "Moved a.gcode from Trident to Voron", ALLOWED);
+    let land = () => {};
+    const fetchMock = core((path, init) => {
+      if (init?.method === "POST")
+        return new Promise((done) => {
+          land = () => done(json(entry("queue_undo", "5", 51, "Undid: the move", refused("undo_entry"))));
+        });
+      if (path === "/api/v2/farm-log") return json({ entries: [moved], next_cursor: null });
+      if (path === "/api/v2/printers") return json({ printers: [VORON] });
+      if (path === "/api/v2/printer-send-queue") return json({ items: [QUEUED], version: 5 });
+      return json({ title: "Not Found", status: 404 }, 404);
+    });
+    const { router, queryClient } = renderAt("/farm/log", fetchMock);
+    const hold = (id: number, summary: string) =>
+      queryClient.setQueryData(["ui", "queue-undo"], {
+        id,
+        step: { token: `t${id}`, summary, write: "move" },
+      });
+    hold(1, "Moved a.gcode to Voron");
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, i]) => i?.method === "POST")).toBe(true));
+    if (later) hold(2, later);
+    land();
+    await screen.findByText("Undid: the move");
+    await act(() => router.navigate("/farm"));
+    await screen.findByRole("group", { name: "Queue changes" });
+    expect(screen.queryByText(/^Last change:/)?.textContent ?? null).toBe(bar);
   });
 
   it("undoes a burst with a bodyless POST and reloads the log", async () => {

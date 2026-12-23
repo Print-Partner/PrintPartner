@@ -128,8 +128,9 @@ undo's 404 `Checkoff burst not found`.
 For a queue entry it runs the send queue's undo and answers the `queue_undo`
 entry. It answers 409 `already_undone`, or 409 `version_changed` when anything
 changed the queue since, and then changes nothing. After an undone Requeue
-commits, the route deletes the copy's staged file. No printer, webhook or Spoolman call
-happens.
+commits, the route tries once to delete the copy's staged file; a file it
+cannot delete, or a crash before the delete, leaves the copy on disk. No
+printer, webhook or Spoolman call happens.
 
 The burst and its undo run through `checkoff_progress`, so they write the
 `checkoff.progress_changed` domain events it already writes, one per changed

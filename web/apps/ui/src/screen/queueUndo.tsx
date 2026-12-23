@@ -48,6 +48,18 @@ const setLastWrite = (queryClient: QueryClient, step: UndoStep | null) =>
     .id;
 
 /**
+ * Notes the Undo step held now. The answered function drops it, once an undo sent from
+ * elsewhere landed, unless a later write replaced it meanwhile.
+ */
+export function holdUndoStep(queryClient: QueryClient) {
+  const held = () => queryClient.getQueryData<LastWrite>(UNDO_KEY) ?? NO_WRITE;
+  const { id } = held();
+  return () => {
+    if (held().id === id && held().step) setLastWrite(queryClient, null);
+  };
+}
+
+/**
  * Records a queue write and its Undo step, and returns the write's id; a null token (nothing
  * changed) leaves no step.
  */

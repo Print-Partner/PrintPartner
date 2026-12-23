@@ -6,6 +6,7 @@ import { useModule } from "../core/modules";
 import { readCore, writeCore } from "../core/rust";
 import { useConnection } from "../frame/connection";
 import { UndoOutcome, useBurstUndo } from "../screen/BurstUndo";
+import { holdUndoStep } from "../screen/queueUndo";
 import { OlderEntries, pagedScreenState } from "../screen/OlderEntries";
 import { MutationButton, ScreenTemplate, type ScreenState } from "../screen/ScreenTemplate";
 import { dateText } from "../builds/format";
@@ -147,6 +148,9 @@ export function FarmLog() {
       ]),
     // The queue's refusal after a lost undo, as "already undone" is a burst's.
     (error) => error.code === "already_undone",
+    // Only the newest queue change can be undone, so the Undo held for Farm and Today is
+    // that change's or an older one's: spent either way.
+    (entry) => (entry.kind.startsWith("queue_") ? holdUndoStep(client) : undefined),
   );
   const state: ScreenState<{ pages: FarmLogPage[] }> =
     farm?.state === "off"

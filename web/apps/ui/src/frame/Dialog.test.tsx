@@ -520,3 +520,20 @@ it("does nothing when a Space that went down on a control that was off is let go
   fireEvent.keyDown(button, { key: " " });
   expect(fireEvent.keyUp(button, { key: " " })).toBe(true);
 });
+
+it("does nothing when a pointer that went down on a control that was off is let go once it is on", () => {
+  const { rerender } = render(<button aria-disabled>Apply</button>);
+  const button = screen.getByRole("button");
+  const letGo = () => {
+    fireEvent.pointerUp(button, at);
+    return fireEvent.click(button, { ...at, detail: 1 });
+  };
+  fireEvent.pointerDown(button, at);
+  // Still off, it may say why.
+  expect(letGo()).toBe(true);
+  fireEvent.pointerDown(button, at);
+  rerender(<button>Apply</button>);
+  expect(letGo()).toBe(false);
+  fireEvent.pointerDown(button, at);
+  expect(letGo()).toBe(true);
+});

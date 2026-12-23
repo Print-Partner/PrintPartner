@@ -18,6 +18,8 @@ interface Press {
   pending: boolean;
   /** It may do nothing more. */
   refused: boolean;
+  /** It went down on a control that was off, which may be on when it is let go. */
+  off: boolean;
   /** Until when another press here may do nothing. */
   guarded: number;
 }
@@ -31,6 +33,9 @@ let presses: Press[] = [];
 let last: Press | null = null;
 /** A key or assistive technology was used since then, so it may be what makes the next change. */
 let keyed = false;
+
+const isOff = (target: EventTarget | null) =>
+  target instanceof Element && target.closest("[aria-disabled=true]") !== null;
 
 type Point = Pick<Press, "x" | "y">;
 const near = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y) <= DOUBLE_CLICK_PX;
@@ -104,8 +109,6 @@ const pressesAgain = ({ key, isComposing, target }: KeyboardEvent) =>
 
 /** Space went down on a control that was off. It may be on when Space is let go. */
 let spaceOnOff = false;
-const isOff = (target: EventTarget | null) =>
-  target instanceof Element && target.closest("[aria-disabled=true]") !== null;
 
 function onKeyDown(event: KeyboardEvent) {
   const key = keyOf(event);
@@ -163,7 +166,8 @@ function onPointerDown(event: PointerEvent) {
     (press) => near(press, { x, y }) && (now <= press.guarded || movedAway(press, now, control)),
   );
   const place = control && placeOf(control);
-  last = { id, x, y, control, place, at: now, up: false, pending: true, refused, guarded: 0 };
+  const off = isOff(event.target);
+  last = { id, x, y, control, place, at: now, up: false, pending: true, refused, off, guarded: 0 };
   keyed = false;
   presses = presses.filter((press) => {
     // It ended without a click, as a drag does, and gets none after this.
@@ -210,7 +214,7 @@ function onClick(event: MouseEvent) {
   // Not every browser says which press a click belongs to.
   const { pointerId } = event as Partial<PointerEvent>;
   const press = pointerId === undefined ? last : pressOf(pointerId);
-  if (press?.refused) swallow(event);
+  if (press?.refused || (press?.off && !isOff(event.target))) swallow(event);
   for (const press of presses) if (press.up) settle(press);
   // Nobody clicks elsewhere within a double click, so this ends that of every other place. A
   // second finger or a key makes no such click.

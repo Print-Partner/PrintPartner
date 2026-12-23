@@ -1255,6 +1255,48 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
       expect(writes(fetchMock).map(({ body }) => body.expected_draft.draft_id)).toEqual([9]);
     });
 
+    it("shows the draft that replaced this one only once this one's write has settled", async () => {
+      let replaced = false;
+      let answer = () => {};
+      const { parts, ...rest } = workspace({ ...DRAFT, draft_id: 17 });
+      const next = { ...rest, parts: parts.map((p) => ({ ...p, draft_part_id: p.draft_part_id + 900 })) };
+      const base = twoDrafts(
+        () => replaced,
+        next,
+        core({
+          write: () =>
+            writes(fetchMock).length > 1
+              ? json({ receipt: { ...receipt, draft_id: 17 }, workspace: next })
+              : new Promise((done) => {
+                  answer = () => done(json({ receipt, workspace: overridden(6) }));
+                }),
+        }),
+      );
+      const fetchMock: ReturnType<typeof core> = vi.fn((path: string, init?: RequestInit) => {
+        if (init?.method || !path.endsWith("/drafts/17/header")) return base(path, init);
+        const { draft, ...rest } = draftHeader(1);
+        const header = { ...draft!.header, name: "Other kit" };
+        return Promise.resolve(json({ ...rest, draft_id: 17, draft: { ...draft!, header } }));
+      });
+      const client = renderAt(fetchMock);
+      await screen.findByText(DRAFT_OPEN);
+      setQuantity("6");
+      await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+      replaced = true;
+      await reread(client);
+      // React draws what a read changed a turn later.
+      await act(() => new Promise((done) => setTimeout(done)));
+      setQuantity("6");
+      setName("Bracket kit v2 CD");
+      answer();
+      await waitFor(() => expect(field("Name").value).toBe("Other kit"));
+      expect(field("Quantity of bracket.stl, blank for 2 from the Source").value).toBe("");
+      await screen.findByText(/Not saved before the draft changed: Name: Bracket kit v2 CD\./);
+      setQuantity("6");
+      await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+      expect(writes(fetchMock).map(({ body }) => body.expected_draft.draft_id)).toEqual([9, 17]);
+    });
+
     it("keeps it when another draft holds the same value", async () => {
       let replaced = false;
       const next = withGear(workspace({ ...DRAFT, draft_id: 17 }), {
@@ -1537,8 +1579,9 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
       const named = kind === "name";
       const first = named ? "Second name" : "6";
       /** The core holds what is saved here, and can go away before it answers. */
-      const start = async () => {
-        const core9 = { name: "", quantity: null as number | null, down: false };
+      const start = async (earlier = false) => {
+        // `earlier` starts on draft 17, where an edit of the same field is refused.
+        const core9 = { name: "", quantity: null as number | null, down: false, earlier };
         const header = () => {
           const { draft, ...rest } = draftHeader(1);
           const name = core9.name || draft!.header.name;
@@ -1555,6 +1598,7 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
         const base = core({
           draft: plan,
           write: (path, init) => {
+            if (core9.earlier) return problem(409, "draft_changed");
             const { header: sent, decisions } = JSON.parse(String(init!.body));
             if (decisions?.[0].kind === "set_included") return json({ receipt, workspace: plan() });
             if (path.endsWith("/save")) core9.quantity = decisions[0].value;
@@ -1574,7 +1618,8 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
           if (!init?.method && path.endsWith("/drafts/9/header")) {
             return Promise.resolve(json(header()));
           }
-          return base(path, init);
+          const next = workspace({ ...DRAFT, draft_id: 17 });
+          return twoDrafts(() => core9.earlier, next, base)(path, init);
         });
         const client = renderAt(fetchMock);
         await screen.findByText(DRAFT_OPEN);
@@ -1582,9 +1627,18 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
           ? field("Name")
           : field("Quantity of bracket.stl, blank for 2 from the Source");
         const was = box.value;
-        (named ? setName : setQuantity)(first);
-        await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
         const settle = () => waitFor(() => expect(client.isMutating()).toBe(0));
+        if (earlier) {
+          (named ? setName : setQuantity)("3");
+          await screen.findByText(/^Not saved/);
+          await settle();
+          core9.earlier = false;
+          await reread(client);
+          await screen.findByText(/Not saved before the draft changed/);
+        }
+        const sent = writes(fetchMock).length;
+        (named ? setName : setQuantity)(first);
+        await waitFor(() => expect(writes(fetchMock)).toHaveLength(sent + 1));
         const saveAnother = async () => {
           fireEvent.click(gearIncluded());
           await settle();
@@ -1606,8 +1660,11 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
         expect(named ? body.header.name : (body.decisions[0].value ?? "")).toBe(was);
       });
 
-      it("follows the Plan again once a read shows it saved", async () => {
-        const { core9, client, box, was, lose, settle, saveAnother } = await start();
+      it.each([
+        ["", false],
+        [", after an earlier draft lost it too", true],
+      ])("follows the Plan again once a read shows it saved%s", async (_, earlier) => {
+        const { core9, client, box, was, lose, settle, saveAnother } = await start(earlier);
         (named ? setName : setQuantity)(was);
         lose();
         await settle();

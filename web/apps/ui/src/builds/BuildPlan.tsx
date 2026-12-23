@@ -212,7 +212,8 @@ function useFailedEdits(data: PlanData) {
     earlier: lost.filter(
       ({ draftId, redone, landed }) => draftId !== shown && !redone && !landed(data),
     ),
-    has: ([edit]: readonly PlanEdit[]) => lost.some(({ name }) => name === edit?.name),
+    has: ([edit]: readonly PlanEdit[]) =>
+      lost.some(({ name, draftId }) => name === edit?.name && draftId === shown),
     /** A write of this field may have landed since the last read, so its saved value is unknown. */
     unsure: ([edit]: readonly PlanEdit[]) =>
       newest.current.lost.some(({ name, at }) => name === edit?.name && at > newest.current.read),
@@ -367,8 +368,8 @@ function useDraftWrites(
     mutationKey,
     failed,
     earlier,
-    /** Whether the newest write of this field failed, and no read has shown it saved since. */
-    lost: (choice: PlanChoice) => failed.length + earlier.length > 0 && has(partEdits(choice)),
+    /** Whether this draft's newest write of the field failed, and no read showed it saved since. */
+    lost: (choice: PlanChoice) => failed.length > 0 && has(partEdits(choice)),
     lostHeader: (field: keyof HeaderFields) => has(headerEdits({ [field]: "" })),
     unsure: (choice: PlanChoice) => unsure(partEdits(choice)),
     unsureHeader: (field: keyof HeaderFields) => unsure(headerEdits({ [field]: "" })),
@@ -1266,6 +1267,18 @@ function useInstalledPlan(queryData: PlanData) {
   return [installed ?? queryData, setInstalled] as const;
 }
 
+/**
+ * The Plan to show. A read can find that another draft replaced this one while a write to this one
+ * is still retried. This one stays on screen until its writes settle, so that no field mixes its
+ * own value or its running write with the other draft.
+ */
+function useShownPlan(data: PlanData, busy: boolean) {
+  const [shown, setShown] = useState(data);
+  if (busy && draftIdOf(data) !== draftIdOf(shown)) return shown;
+  if (data !== shown) setShown(data);
+  return data;
+}
+
 function PlanBody({
   id,
   queryData,
@@ -1283,7 +1296,8 @@ function PlanBody({
 }) {
   const client = useQueryClient();
   const sourceRef = useRef<OpenPlan | null>(null);
-  const [current, setInstalled] = useInstalledPlan(queryData);
+  const busy = useIsMutating({ mutationKey: draftWriteKey(id) }) > 0;
+  const [current, setInstalled] = useInstalledPlan(useShownPlan(queryData, busy));
   const data = stale ?? current;
   const draft = data.draft;
   const draftId = draft?.workspace.draft.draft_id;
@@ -1313,7 +1327,6 @@ function PlanBody({
   // A field's blur can start a save in the same turn as a click, so ask the cache, not
   // the last render, whether one is still running.
   const saving = () => client.isMutating({ mutationKey: draftWriteKey(id) }) > 0;
-  const busy = useIsMutating({ mutationKey: draftWriteKey(id) }) > 0;
   const edits = useRef<PendingEdits>(new Map());
   const [unsaved, setUnsaved] = useState<string[]>([]);
   const [refreshed, setRefreshed] = useState<number | null>(null);

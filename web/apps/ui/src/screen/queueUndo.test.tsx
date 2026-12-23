@@ -344,20 +344,36 @@ it("undoes nothing for a pointer held while another change took its place", asyn
   expect(await undone()).toEqual([{ undo_token: "tok-9" }]);
 });
 
-it("undoes nothing for a pointer that went down before Undo went away and came back", async () => {
-  const { undo, core, undone } = await undoReplaced();
-  fireEvent.pointerDown(undo, { pointerId: 1 });
-  fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
-  await waitFor(() => expect(undo.isConnected).toBe(false));
-  core.record("move", { undo_token: "tok-12", version: 12 }, "Move 12");
-  const back = await screen.findByRole("button", { name: "Undo" });
-  // The browser clicks what lies under the finger as it is lifted.
-  clickBy(back, 1);
-  expect(await undone()).toEqual([{ undo_token: "tok-8" }]);
-  fireEvent.pointerDown(back, { pointerId: 1 });
-  clickBy(back, 1);
-  expect(await undone()).toEqual([{ undo_token: "tok-8" }, { undo_token: "tok-12" }]);
-});
+it.each<[string, (undo: HTMLElement) => void]>([
+  ["", (undo) => clickBy(undo, 1)],
+  [
+    ", where a click does not say which pointer it is",
+    (undo) => fireEvent.click(undo, { detail: 1 }),
+  ],
+  [
+    ", also after a second pointer pressed the new one",
+    (undo) => {
+      fireEvent.pointerDown(undo, { pointerId: 2 });
+      clickBy(undo, 1);
+    },
+  ],
+])(
+  "undoes nothing for a pointer held while Undo went away and came back%s",
+  async (_name, letGo) => {
+    const { undo, core, undone } = await undoReplaced();
+    fireEvent.pointerDown(undo, { pointerId: 1 });
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await waitFor(() => expect(undo.isConnected).toBe(false));
+    core.record("move", { undo_token: "tok-12", version: 12 }, "Move 12");
+    const back = await screen.findByRole("button", { name: "Undo" });
+    // The browser clicks what lies under the finger as it is lifted.
+    letGo(back);
+    expect(await undone()).toEqual([{ undo_token: "tok-8" }]);
+    fireEvent.pointerDown(back, { pointerId: 1 });
+    clickBy(back, 1);
+    expect(await undone()).toEqual([{ undo_token: "tok-8" }, { undo_token: "tok-12" }]);
+  },
+);
 
 it("does not send a failed Undo again for a pointer that went down while it was running", async () => {
   let fail = (_: Response) => {};

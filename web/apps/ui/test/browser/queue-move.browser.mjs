@@ -740,6 +740,8 @@ async function checkPressOutlivesUndo(browser, origin) {
     await page.mouse.down();
     answer();
     await farm.getByText(/^Could not undo/).waitFor({ timeout: 10_000 });
+    // The message comes first. Undo is on again once the queue has been read.
+    await farm.locator("button:not([aria-disabled])", { hasText: "Undo" }).waitFor();
     await page.mouse.up();
     await page.waitForTimeout(400);
     if (undos !== 2) throw new Error("A press that began while Undo was off sent it again");

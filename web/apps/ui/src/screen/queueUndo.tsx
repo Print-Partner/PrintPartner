@@ -28,10 +28,14 @@ type UndoableWrite = "move" | "reorder" | "re-queue";
 type UndoStep = { token: string; summary: string; write: UndoableWrite; version: number };
 /** What the core answers a queue write: the new version, and the token that undoes it. */
 export type UndoReceipt = { undo_token?: string | null; version: number };
-/** The last queue write and its Undo step. `id` changes with every write and every Undo. */
-type LastWrite = { id: number; step: UndoStep | null };
+/**
+ * The last queue write and its Undo step. `id` changes with every write and every Undo, and
+ * `version` is the newest version a write answered. `doubted` is when the queue read that a
+ * farm log undo may have outdated was made: the step is not offered until a later one.
+ */
+type LastWrite = { id: number; step: UndoStep | null; version: number; doubted: number | null };
 const UNDO_KEY = ["ui", "queue-undo"] as const;
-const NO_WRITE: LastWrite = { id: 0, step: null };
+const NO_WRITE: LastWrite = { id: 0, step: null, version: 0, doubted: null };
 
 const undoQuery = {
   queryKey: UNDO_KEY,
@@ -41,12 +45,33 @@ const undoQuery = {
   gcTime: Infinity,
 };
 
-/** The last write, without its Undo step once the queue is known to have changed since. */
+type QueueRead = { data?: SendQueue; dataUpdatedAt: number };
+const inDoubt = ({ doubted }: LastWrite, read: QueueRead) =>
+  doubted !== null && read.dataUpdatedAt <= doubted;
+
+/** The step, unless the queue has changed since it or may have. */
+const offered = (last: LastWrite, read: QueueRead) =>
+  last.step === null || inDoubt(last, read) || (read.data?.version ?? 0) > last.step.version
+    ? null
+    : last.step;
+
+/** The last write, with its Undo step only while it is offered. Reads the queue to settle a doubt. */
 function useLastWrite(): LastWrite {
   const last = useQuery(undoQuery).data;
-  const version = useQuery({ ...sendQueueQuery, enabled: false }).data?.version;
-  const spent = last.step !== null && version !== undefined && version > last.step.version;
-  return spent ? { ...last, step: null } : last;
+  const { data, dataUpdatedAt } = useQuery({
+    ...sendQueueQuery,
+    enabled: ({ state }) => last.step !== null && inDoubt(last, state),
+  });
+  return { ...last, step: offered(last, { data, dataUpdatedAt }) };
+}
+
+const readState = (queryClient: QueryClient): QueueRead =>
+  queryClient.getQueryState<SendQueue>(sendQueueQuery.queryKey) ?? { dataUpdatedAt: 0 };
+
+/** After an undo outside the Undo bar: offers no held step until the queue is read again. */
+export function doubtUndo(queryClient: QueryClient) {
+  const doubted = readState(queryClient).dataUpdatedAt;
+  queryClient.setQueryData<LastWrite>(UNDO_KEY, (last = NO_WRITE) => ({ ...last, doubted }));
 }
 
 async function rereadQueue(queryClient: QueryClient) {
@@ -54,23 +79,22 @@ async function rereadQueue(queryClient: QueryClient) {
   await queryClient.invalidateQueries({ queryKey: sendQueueQuery.queryKey });
 }
 
-const setLastWrite = (queryClient: QueryClient, step: UndoStep | null) =>
-  queryClient.setQueryData<LastWrite>(UNDO_KEY, (last = NO_WRITE) => ({ id: last.id + 1, step }))!
-    .id;
-
 /**
- * Records a queue write and its Undo step, and returns the write's id. A null token (nothing
- * changed) leaves no step, and an answer that arrives after a newer write's keeps the newer step.
+ * Records a queue write and its Undo step, and returns the write's id and the token Undo now
+ * offers. A null token (nothing changed) leaves no step. An answer that arrives after a newer
+ * write's records nothing and returns null.
  */
 export function useRecordUndo() {
   const queryClient = useQueryClient();
   return useCallback(
     (write: UndoableWrite, receipt: UndoReceipt, summary: string) => {
       const { undo_token: token, version } = receipt;
-      const held = queryClient.getQueryData<LastWrite>(UNDO_KEY)?.step;
-      if (!token) return setLastWrite(queryClient, null);
-      const newer = held && held.version > version;
-      return setLastWrite(queryClient, newer ? held : { token, summary, write, version });
+      const last = queryClient.getQueryData<LastWrite>(UNDO_KEY) ?? NO_WRITE;
+      if (version < last.version) return null;
+      const step = token ? { token, summary, write, version } : null;
+      const now = { ...last, id: last.id + 1, step, version };
+      queryClient.setQueryData<LastWrite>(UNDO_KEY, now);
+      return { id: now.id, token: offered(now, readState(queryClient))?.token ?? null };
     },
     [queryClient],
   );
@@ -167,7 +191,8 @@ export function QueueUndoBar() {
   const consume = (sent: UndoStep, spent: boolean) => {
     const now = queryClient.getQueryData<LastWrite>(UNDO_KEY);
     if (now?.step?.token !== sent.token) return false;
-    if (spent) setLastWrite(queryClient, null);
+    if (spent)
+      queryClient.setQueryData<LastWrite>(UNDO_KEY, { ...now, id: now.id + 1, step: null });
     return true;
   };
   // Farm and Today each mount a bar, so an Undo sent from one counts for the other.
@@ -265,16 +290,22 @@ export const requeueable = (item: QueuedSend) =>
 
 /**
  * Re-queue: queues an ended send again on its own printer as a new queued item. It never
- * clears a bed or sends anything. The answer's undo token becomes the queue's Undo step, a
- * requeue chip shows the plate until the next queue write or Undo, and one polite message ends with the undo hint.
+ * clears a bed or sends anything. The answer's undo token becomes the queue's Undo step. A
+ * requeue chip shows the plate until the next queue write or Undo, or until its step is spent,
+ * and its one polite message ends with the undo hint only when Undo would undo it.
  */
 export function useRequeue() {
   const queryClient = useQueryClient();
   const offline = useConnection() === "offline";
   const record = useRecordUndo();
   const last = useLastWrite();
-  /** `write` is the id of the re-queue it shows. */
-  const [chip, setChip] = useState<{ write: number; label: string; message: string } | null>(null);
+  /** `write` is the id of the re-queue it shows, and `token` the undo its message offers. */
+  const [chip, setChip] = useState<{
+    write: number;
+    token: string | null;
+    label: string;
+    message: string;
+  } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const known = useQuery({ ...sendQueueQuery, enabled: false }).data?.version !== undefined;
   if ((!offline && problem === OFFLINE_REASON) || (known && problem === NO_VERSION))
@@ -286,11 +317,14 @@ export function useRequeue() {
     onSuccess: async (receipt, { item, printer }) => {
       const units = receipt.item.unit_count;
       setProblem(null);
-      setChip({
-        write: record("re-queue", receipt, `Re-queued ${item.filename} on ${printer}`),
-        label: item.filename,
-        message: `${item.filename} re-queued on ${printer} · ${units} ${units === 1 ? "unit" : "units"}.${receipt.undo_token ? " Undo with Ctrl+Z." : ""}`,
-      });
+      const recorded = record("re-queue", receipt, `Re-queued ${item.filename} on ${printer}`);
+      if (recorded)
+        setChip({
+          write: recorded.id,
+          token: recorded.token,
+          label: item.filename,
+          message: `${item.filename} re-queued on ${printer} · ${units} ${units === 1 ? "unit" : "units"}.${recorded.token ? " Undo with Ctrl+Z." : ""}`,
+        });
       await rereadQueue(queryClient);
     },
     onError: async (error, { item }) => {
@@ -313,7 +347,8 @@ export function useRequeue() {
     sending.current = true;
     write.mutate({ item, version, printer });
   };
-  const shown = chip?.write === last.id ? chip : null;
+  const shown =
+    chip?.write === last.id && (!chip.token || chip.token === last.step?.token) ? chip : null;
   const feedback = (shown || problem) && (
     <div className="pp-queue-requeue">
       {shown && (

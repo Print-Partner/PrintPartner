@@ -7,6 +7,7 @@ import { readCore, writeCore } from "../core/rust";
 import { useConnection } from "../frame/connection";
 import { UndoOutcome, useBurstUndo } from "../screen/BurstUndo";
 import { OlderEntries, pagedScreenState } from "../screen/OlderEntries";
+import { doubtUndo } from "../screen/queueUndo";
 import { MutationButton, ScreenTemplate, type ScreenState } from "../screen/ScreenTemplate";
 import { dateText } from "../builds/format";
 import { FarmDeductions } from "./FarmDeductions";
@@ -138,15 +139,17 @@ export function FarmLog() {
     (entry: Entry) => writeCore("undoFarmLogEntry", { id: entry.id }),
     // An undo refreshes the Farm log, every Build's History and the send queue. Checkoff
     // progress reloads when that screen is opened again.
-    () =>
-      Promise.all([
+    () => {
+      // The undo may have spent the step Farm and Today hold, so they wait for a new read.
+      doubtUndo(client);
+      return Promise.all([
         client.invalidateQueries({ queryKey: farmLogQuery.queryKey }),
         client.invalidateQueries({ queryKey: ["core", "history"] }),
-        // Read even while no screen shows it: its version drops the Undo step Farm and
-        // Today hold for a change undone here.
+        // Read even while no screen shows it: its version tells whether that step is spent.
         client.invalidateQueries({ queryKey: ["core", "send-queue"], refetchType: "all" }),
         client.invalidateQueries({ queryKey: ["core", "schedule"] }),
-      ]),
+      ]);
+    },
     // The queue's refusal after a lost undo, as "already undone" is a burst's.
     (error) => error.code === "already_undone",
   );

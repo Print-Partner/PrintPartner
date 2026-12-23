@@ -1,7 +1,7 @@
 //! Move, Bulk move and Reorder (GRE-1029). Each runs in the queue's one
 //! writer transaction, writes only `printer_send_queue` rows, the queue
-//! version and its undo record, and never dispatches: nothing here enqueues
-//! a job or talks to a printer.
+//! version, its undo record and one farm log entry, and never dispatches:
+//! nothing here enqueues a job or talks to a printer.
 //!
 //! A queue item is a file sliced for its printer, so it moves only to a
 //! printer with the same profile: the same model (trimmed, any case), bed

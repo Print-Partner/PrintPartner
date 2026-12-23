@@ -26,6 +26,10 @@ the screen says it was undone. If every send is lost, it says the undo may not
 have reached the core and shows the reloaded log. With the Farm module off the
 screen says so and never reads the log.
 
+An undo here may be of the change that Farm and Today offer to undo with Ctrl+Z.
+After any undo here, landed or refused, they offer that step again only once the
+send queue has been read and its version is still the one the change produced.
+
 ## Filament deductions
 
 The screen opens with a **Filament deductions** list of Spoolman deductions
@@ -69,7 +73,7 @@ that the module is off.
 | `queue_reorder` | The same, for a Reorder | As `queue_move` |
 | `queue_requeue` | The same, for a Requeue. Its undo deletes the copy, then tries once to delete its staged file | As `queue_move` |
 | `queue_reflow` | The same, one entry for a whole Reflow apply; a preview writes none | As `queue_move` |
-| `queue_undo` | An entry appended in the same transaction as the undo of any of these four, through `POST /printer-send-queue/undo` or this log's undo. Its summary is `Undid:` and the summary of the change | Never (no redo) |
+| `queue_undo` | An entry appended in the same transaction as the undo of any of these four, through `POST /printer-send-queue/undo` or this log's undo. Its summary is `Undid:` and the summary of the change, or `Undid a queue change` when the log no longer keeps that change | Never (no redo) |
 | `printer_cancel` | A durable `printer-cancel` job that is `succeeded`, `reconciliation_required`, or `failed` after reconciliation ([Printer cancel](printer-cancel.md), GRE-2224). Its summary is `Cancelled …`, `Cancel of … has an unknown outcome` or `Cancel of … did not reach the print` | Never: a printer command |
 
 The log copies nothing it can reuse. A burst entry stores its sequence

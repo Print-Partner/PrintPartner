@@ -1,10 +1,13 @@
 import {
+  onlineManager,
   QueryClient,
   QueryClientProvider,
   type DefaultError,
   type DefaultedQueryObserverOptions,
   type FetchQueryOptions,
+  type MutationCache,
   type QueryKey,
+  type QueryClientConfig,
   type QueryObserverOptions,
 } from "@tanstack/react-query";
 import { useEffect } from "react";
@@ -46,7 +49,9 @@ class AppQueryClient extends QueryClient {
     TData = TQueryFnData,
     TQueryKey extends QueryKey = QueryKey,
     TPageParam = never,
-  >(options: FetchQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>): Promise<TData> {
+  >(
+    options: FetchQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>,
+  ): Promise<TData> {
     if (options.retry !== undefined) return super.fetchQuery(options);
     const defaultRetry = this.getDefaultOptions().queries?.retry;
     const retry =
@@ -66,16 +71,45 @@ class AppQueryClient extends QueryClient {
     };
   }
 
+  #reconnected = false;
+
+  constructor(config?: QueryClientConfig) {
+    super(config);
+    // Before the base class listens, in `mount`: its listener calls `resumePausedMutations`. The
+    // client lives as long as the page, and so does this.
+    onlineManager.subscribe((online) => {
+      this.#reconnected = online;
+    });
+  }
+
   /**
-   * A retry waits while the window is hidden. The base class then also waits for the browser's
-   * network, so a change could go out on reconnect; here it goes on once the window is back.
-   * It also makes paused reads wait for the changes, which never ends when a change is queued
-   * behind such a read (the Plan's saves read the draft in between), so here nothing waits.
+   * The base class calls this, waits for it, and then lets reads run.
+   *
+   * On reconnect they wait for every change still under way, as a read could replace the draft
+   * that a change or its retry was made for. When a hidden window is back they do not wait: a
+   * change can be queued behind a read that paused with it (the Plan's saves read the draft in
+   * between), and would never end. Neither waits for the browser's network.
    */
   override resumePausedMutations(): Promise<unknown> {
-    void this.getMutationCache().resumePausedMutations();
-    return Promise.resolve();
+    const reconnected = this.#reconnected;
+    this.#reconnected = false;
+    const cache = this.getMutationCache();
+    void cache.resumePausedMutations();
+    return reconnected ? settled(cache) : Promise.resolve();
   }
+}
+
+/** Resolves once no change is under way. */
+function settled(cache: MutationCache): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (cache.find({ status: "pending" })) return;
+      stop();
+      resolve();
+    };
+    const stop = cache.subscribe(check);
+    check();
+  });
 }
 
 /**
@@ -102,8 +136,7 @@ const unsavedWrite = (queryClient: QueryClient) =>
     .some(
       ({ options, state }) =>
         keepsEdits(options.meta) &&
-        (state.status === "pending" ||
-          (state.status === "error" && signedOut(state.error))),
+        (state.status === "pending" || (state.status === "error" && signedOut(state.error))),
     );
 
 /**

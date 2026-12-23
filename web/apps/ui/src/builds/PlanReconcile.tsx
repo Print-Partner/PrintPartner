@@ -2,7 +2,7 @@ import type { DraftWorkspace } from "@print-partner/rust-client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CoreError, RedirectedWrite } from "../core/client";
-import { writeCore } from "../core/rust";
+import { NotSentError, writeCore } from "../core/rust";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { plural } from "../today/beds";
@@ -59,7 +59,8 @@ function useReconcile(id: number, draftId: number) {
       let digest = digests.current.get(key);
       if (!digest) {
         const open = client.getQueryData<PlanData>(planKey(id))?.draft?.workspace.draft;
-        if (open?.draft_id !== draftId) throw new Error("This draft is no longer open");
+        if (open?.draft_id !== draftId)
+          throw new NotSentError("Another draft is open now. Nothing was matched.");
         digest = open.snapshot_digest;
         digests.current.set(key, digest);
       }

@@ -1,5 +1,5 @@
 import { CoreError, RedirectedWrite } from "./client";
-import { RequestContractError } from "./rust";
+import { NotSentError } from "./rust";
 
 /**
  * A new idempotency key. `crypto.randomUUID` exists only in secure contexts, and a shared
@@ -15,9 +15,9 @@ export const newKey = () =>
 // A send that never reached the core, or whose answer was lost, is resent with the same key;
 // the core answers a repeat with the first receipt and writes nothing. A refusal is not.
 export const lostSend = (error: Error) =>
-  !(error instanceof CoreError) && !(error instanceof RequestContractError);
+  !(error instanceof CoreError) && !(error instanceof NotSentError);
 export const resendable = (error: Error) =>
-  !(error instanceof RequestContractError) && !(error instanceof CoreError && error.status < 500);
+  !(error instanceof NotSentError) && !(error instanceof CoreError && error.status < 500);
 
 // Automatic mutation retries must never resend a redirected write, even outside AppQueryClient;
 // UI recovery still treats RedirectedWrite as an unconfirmed outcome via lostSend / resendable.

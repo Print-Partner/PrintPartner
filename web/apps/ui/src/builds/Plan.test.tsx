@@ -1194,6 +1194,52 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     }
   });
 
+  it.each(["header", "Part"])(
+    "never saves a queued %s edit to a draft that replaced its own",
+    async (kind) => {
+      const next = { ...DRAFT, draft_id: 17 };
+      let replaced = false;
+      let first = () => {};
+      const base = core({
+        write: (path) =>
+          path === "/api/v2/plans/2/drafts/save"
+            ? new Promise((_, refuse) => (first = () => refuse(new TypeError("Failed to fetch"))))
+            : undefined,
+      });
+      const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+        if (replaced && !init?.method) {
+          if (path.endsWith("/drafts")) {
+            return Promise.resolve(json({ profile_id: 2, drafts: [next] }));
+          }
+          if (path.endsWith("/drafts/17")) return Promise.resolve(json(workspace(next)));
+          if (path.endsWith("/drafts/17/header")) {
+            return Promise.resolve(json({ ...draftHeader(1), draft_id: 17 }));
+          }
+        }
+        return base(path, init);
+      });
+      const client = renderAt(fetchMock);
+      fireEvent.click(await screen.findByRole("checkbox", { name: "Include gear.stl" }));
+      const edited =
+        kind === "header"
+          ? field("Name")
+          : field("Quantity of bracket.stl, blank for 2 from the Source");
+      fireEvent.change(edited, { target: { value: kind === "header" ? "Kit v9" : "5" } });
+      fireEvent.blur(edited);
+      await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+      replaced = true;
+      await act(() => client.refetchQueries({ queryKey: ["core", "plan", 2] }));
+      for (let sent = 1; sent <= 3; sent += 1) {
+        await waitFor(() => expect(writes(fetchMock)).toHaveLength(sent));
+        first();
+      }
+      await screen.findByText(/^Not saved: Another draft is open now\. Make the change again\./);
+      const bodies = writes(fetchMock).map((sent) => sent.body);
+      expect(bodies).toEqual(Array(3).fill(bodies[0]));
+      expect(bodies[0].expected_draft.draft_id).toBe(9);
+    },
+  );
+
   it("names each edit a dropped network lost, until that edit is saved", async () => {
     let up = false;
     const fetchMock = core({

@@ -26,7 +26,7 @@ import { Link, useLocation, useNavigate } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
 import { useModule } from "../core/modules";
 import { proposalsQuery } from "../core/proposals";
-import { readCore, writeCore } from "../core/rust";
+import { NotSentError, readCore, writeCore } from "../core/rust";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
@@ -189,8 +189,23 @@ function useDraftWrites(
     if (!bodies.current.has(key)) bodies.current.set(key, build());
     return bodies.current.get(key) as T;
   };
+  // The draft each edit was made in. Another can be open by the time a queued edit runs.
+  const madeIn = useRef(new Map<string, number | undefined>());
+  const onMutate = ({ key }: { key: string }) => {
+    madeIn.current.set(key, latest()?.draft?.workspace.draft.draft_id);
+  };
+  const openFor = (key: string) => {
+    const data = latest();
+    if (!data) throw new Error("The Plan has not loaded yet");
+    const draftId = madeIn.current.get(key);
+    if (draftId !== undefined && data.draft?.workspace.draft.draft_id !== draftId) {
+      throw new NotSentError("Another draft is open now. Make the change again.");
+    }
+    return data;
+  };
   const settle = (key: string) => {
     bodies.current.delete(key);
+    madeIn.current.delete(key);
     if (!recovery.current) return client.invalidateQueries({ queryKey: planKey(id) });
   };
   const observed = async <T,>(data: PlanData, save: () => Promise<T>) => {
@@ -220,8 +235,7 @@ function useDraftWrites(
     mutationFn: ({ changes, key }: { changes: Partial<HeaderFields>; key: string }) => {
       if (recovery.current) throw new Error(SOURCE_CHANGED);
       const { body, data } = once(key, () => {
-        const data = latest();
-        if (!data) throw new Error("The Plan has not loaded yet");
+        const data = openFor(key);
         const saved = data.draft?.header?.header ?? data.build;
         return {
           data,
@@ -235,6 +249,7 @@ function useDraftWrites(
       });
       return observed(data, () => writeCore("saveDraftHeader", { id }, body, key));
     },
+    onMutate,
     retry,
     onSuccess: ({ header }) => pinDraft(header.draft_id, true),
     onSettled: (_data, error, { changes, key }) => {
@@ -249,8 +264,8 @@ function useDraftWrites(
     mutationFn: ({ choice, key }: { choice: PlanChoice; key: string }) => {
       if (recovery.current) throw new Error(SOURCE_CHANGED);
       const { body, data } = once(key, () => {
-        const data = latest();
-        const draft = data?.draft;
+        const data = openFor(key);
+        const draft = data.draft;
         if (!draft) throw new Error("No draft is open");
         return {
           data,
@@ -264,6 +279,7 @@ function useDraftWrites(
       });
       return observed(data, () => writeCore("autosaveDraft", { id }, body, key));
     },
+    onMutate,
     retry,
     // The next write in the queue names the draft this one left.
     onSuccess: ({ workspace }) => client.setQueryData(planKey(id), withWorkspace(workspace)),

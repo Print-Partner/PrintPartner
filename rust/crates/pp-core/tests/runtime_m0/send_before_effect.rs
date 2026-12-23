@@ -241,6 +241,7 @@ fn dispatch_through_writer(queue: &SendQueueClient, token: &str, staged: &Value)
         token,
         Request::Dispatch {
             id: id.clone(),
+            printer_id: printer.clone(),
             host_name: printer.clone(),
         },
     );

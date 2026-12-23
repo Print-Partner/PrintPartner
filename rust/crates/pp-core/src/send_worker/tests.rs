@@ -112,6 +112,7 @@ impl Farm {
                 Credential::Session(Secret::new(self.token.clone())),
                 Request::Dispatch {
                     id: id.into(),
+                    printer_id: "p-moon".into(),
                     host_name: "Micron host".into(),
                 },
                 &AtomicBool::new(false),

@@ -11,8 +11,6 @@ export const sendQueueQuery = {
   queryKey: ["core", "send-queue"],
   queryFn: ({ signal }: { signal: AbortSignal }) =>
     readCore("readSendQueue", {}, signal, undefined, { rejectRedirect: true }),
-  // Kept while no screen shows it: its version is what tells that a held Undo step is spent.
-  gcTime: Infinity,
   retry: (failures: number, error: Error) => !(error instanceof RedirectedRead) && failures < 3,
 } as const;
 

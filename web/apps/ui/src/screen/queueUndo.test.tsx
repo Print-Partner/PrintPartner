@@ -131,6 +131,7 @@ it("drops the missing-version refusal once the queue is read with a version", as
 });
 
 it("promises no Undo for a re-queue without an undo token, and shows it only until the next write", async () => {
+  let version = 8;
   const core = mount(
     <>
       <QueueUndoBar />
@@ -138,15 +139,15 @@ it("promises no Undo for a re-queue without an undo token, and shows it only unt
     </>,
     (path) =>
       path.endsWith("/requeue")
-        ? Response.json({ item: { ...PLATE, state: "queued" }, version: 8, undo_token: null })
-        : Response.json({ items: [], version: 8 }),
+        ? Response.json({ item: { ...PLATE, state: "queued" }, version, undo_token: null })
+        : Response.json({ items: [], version: (version = 10) }),
   );
   fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
   const said = "f.gcode re-queued on Core One · 1 unit.";
   expect(await screen.findByText(said)).toBeTruthy();
   expect(screen.queryByText(/Ctrl\+Z/)).toBeNull();
   // A later write hides it, and undoing that write does not bring it back.
-  core.record("move", { undo_token: "tok-move", version: 8 }, "Moved 1 plate");
+  core.record("move", { undo_token: "tok-move", version: 9 }, "Moved 1 plate");
   await waitFor(() => expect(screen.queryByText(said)).toBeNull());
   fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
   await screen.findByText("Undone: Moved 1 plate");
@@ -154,7 +155,7 @@ it("promises no Undo for a re-queue without an undo token, and shows it only unt
   // So does a later write that changed nothing.
   fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
   expect(await screen.findByText(said)).toBeTruthy();
-  core.record("move", { undo_token: null, version: 8 }, "Moved nothing");
+  core.record("move", { undo_token: null, version: 10 }, "Moved nothing");
   await waitFor(() => expect(screen.queryByText(said)).toBeNull());
 });
 
@@ -208,27 +209,4 @@ it("keeps focus on the bar when no row or link is left to take it", async () => 
   await waitFor(() =>
     expect(document.activeElement).toBe(screen.getByRole("group", { name: "Queue changes" })),
   );
-});
-
-it("drops the Undo step once the queue has changed since, and moves focus on", async () => {
-  const core = mount(<QueueUndoBar />, () => Response.json({}, { status: 503 }));
-  const read = (version: number) =>
-    act(() => void core.client.setQueryData(sendQueueQuery.queryKey, { items: [], version }));
-  read(7);
-  core.record("move", { undo_token: "tok-8", version: 8 }, "Moved 1 plate");
-  read(8);
-  (await screen.findByRole("button", { name: "Undo" })).focus();
-  read(9);
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Undo" })).toBeNull());
-  expect(document.activeElement).toBe(screen.getByRole("group", { name: "Queue changes" }));
-  // An answer that arrives late is older than the queue, or than a newer step.
-  core.record("reorder", { undo_token: "tok-10", version: 10 }, "Moved b.gcode up");
-  core.record("move", { undo_token: "tok-8", version: 8 }, "Moved 1 plate");
-  expect(await screen.findByText("Last change: Moved b.gcode up")).toBeTruthy();
-  fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
-  await waitFor(() => expect(core.fetchMock).toHaveBeenCalled());
-  expect(core.fetchMock.mock.calls[0]).toMatchObject([
-    "/api/v2/printer-send-queue/undo",
-    { body: JSON.stringify({ undo_token: "tok-10" }) },
-  ]);
 });

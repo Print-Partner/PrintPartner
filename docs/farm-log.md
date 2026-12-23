@@ -27,8 +27,8 @@ have reached the core and shows the reloaded log. With the Farm module off the
 screen says so and never reads the log.
 
 An undo here may be of the change that Farm and Today offer to undo with Ctrl+Z.
-After any undo here, landed or refused, they offer that step again only once the
-send queue has been read and its version is still the one the change produced.
+They compare the entry's `undo_token` with the one they hold and stop offering a
+change that was undone here or can no longer be undone.
 
 ## Filament deductions
 
@@ -102,7 +102,8 @@ Every `FarmLogEntry` has `id` (`send:{queue item id}`,
 `printer_cancel:{job id}`, or `{kind}:{seq}` for every other kind), `kind`, `at`
 (RFC 3339), `summary`, `build_ids`, `printer_ids`, `units_confirmed` and
 `units_rejected` (bursts only), `undoes` (the entry an undo reversed, when still
-kept), `send_state` (sends only) and `undo`:
+kept), `send_state` (sends only), `undo_token` (queue changes only: the token the
+change's own answer gave) and `undo`:
 
 | `undo` | Meaning |
 | --- | --- |

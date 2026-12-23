@@ -164,6 +164,13 @@ pub struct FarmLogEntry {
         schemars(with = "pp_contracts::RequiredNullable<SendState>")
     )]
     pub send_state: Option<SendState>,
+    /// For a send queue change, the token its own answer gave, so a client
+    /// that holds that token can tell which change this is.
+    #[cfg_attr(
+        feature = "codegen",
+        schemars(with = "pp_contracts::RequiredNullable<String>")
+    )]
+    pub undo_token: Option<String>,
     pub undo: FarmLogUndo,
 }
 
@@ -438,6 +445,10 @@ fn logged(entry: &Value) -> Option<FarmLogEntry> {
         units_rejected,
         undoes: entry["undoes"].as_str().map(str::to_owned),
         send_state: None,
+        undo_token: entry["undo_token"]
+            .as_str()
+            .filter(|_| kind.queue_change())
+            .map(str::to_owned),
         undo: FarmLogUndo::refused(FarmUndoReason::UndoEntry, "An undo cannot be undone"),
     })
 }
@@ -482,6 +493,7 @@ fn sends(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<FarmLogEntry>> {
                 units_rejected: None,
                 undoes: None,
                 send_state: Some(item.state),
+                undo_token: None,
                 undo: FarmLogUndo::refused(
                     FarmUndoReason::PrinterCommand,
                     "A printer command cannot be undone",
@@ -527,6 +539,7 @@ fn cancels(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<FarmLogEntry>> {
             units_rejected: None,
             undoes: None,
             send_state: None,
+            undo_token: None,
             undo: FarmLogUndo::refused(
                 FarmUndoReason::PrinterCommand,
                 "A printer command cannot be undone",

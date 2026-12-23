@@ -2,12 +2,13 @@ import type { FarmLogPage } from "@print-partner/rust-client";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, type RefObject } from "react";
 import { Link } from "react-router";
+import { CoreError } from "../core/client";
 import { useModule } from "../core/modules";
 import { readCore, writeCore } from "../core/rust";
 import { useConnection } from "../frame/connection";
 import { UndoOutcome, useBurstUndo } from "../screen/BurstUndo";
 import { OlderEntries, pagedScreenState } from "../screen/OlderEntries";
-import { doubtUndo } from "../screen/queueUndo";
+import { spendUndo } from "../screen/queueUndo";
 import { MutationButton, ScreenTemplate, type ScreenState } from "../screen/ScreenTemplate";
 import { dateText } from "../builds/format";
 import { FarmDeductions } from "./FarmDeductions";
@@ -27,6 +28,9 @@ const KIND_WORDS: Record<Entry["kind"], string> = {
   queue_reflow: "Reflow",
   queue_undo: "Undo of a queue change",
 };
+
+/** The refusals after which a queue change can never be undone. */
+const SPENT = new Set(["already_undone", "version_changed"]);
 
 /** Why an entry cannot be undone, as docs/farm-log.md lists them. */
 const UNDO_REASONS: Record<UndoReason, string> = {
@@ -136,20 +140,27 @@ export function FarmLog() {
   });
   const table = useRef<HTMLTableElement>(null);
   const { undo, start, message } = useBurstUndo(
-    (entry: Entry) => writeCore("undoFarmLogEntry", { id: entry.id }),
+    async (entry: Entry) => {
+      // Farm and Today may hold the Undo step of this very change, so they stop offering it.
+      const spend = () => entry.undo_token && spendUndo(client, entry.undo_token);
+      try {
+        const undone = await writeCore("undoFarmLogEntry", { id: entry.id });
+        spend();
+        return undone;
+      } catch (error) {
+        if (error instanceof CoreError && SPENT.has(error.code ?? "")) spend();
+        throw error;
+      }
+    },
     // An undo refreshes the Farm log, every Build's History and the send queue. Checkoff
     // progress reloads when that screen is opened again.
-    () => {
-      // The undo may have spent the step Farm and Today hold, so they wait for a new read.
-      doubtUndo(client);
-      return Promise.all([
+    () =>
+      Promise.all([
         client.invalidateQueries({ queryKey: farmLogQuery.queryKey }),
         client.invalidateQueries({ queryKey: ["core", "history"] }),
-        // Read even while no screen shows it: its version tells whether that step is spent.
-        client.invalidateQueries({ queryKey: ["core", "send-queue"], refetchType: "all" }),
+        client.invalidateQueries({ queryKey: ["core", "send-queue"] }),
         client.invalidateQueries({ queryKey: ["core", "schedule"] }),
-      ]);
-    },
+      ]),
     // The queue's refusal after a lost undo, as "already undone" is a burst's.
     (error) => error.code === "already_undone",
   );

@@ -47,6 +47,7 @@ const LOG: FarmLogPage = {
       units_rejected: 0,
       undoes: null,
       send_state: null,
+  undo_token: null,
       undo: { undoable: false, reason: "printer_command", detail: null },
     },
   ],

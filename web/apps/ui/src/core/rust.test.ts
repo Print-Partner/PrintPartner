@@ -96,6 +96,7 @@ describe("writeCore", () => {
       units_rejected: null,
       undoes: "checkoff_burst:3",
       send_state: null,
+      undo_token: null,
       undo: { undoable: false, reason: "undo_entry", detail: null },
     };
     const fetchMock = vi.fn().mockResolvedValue(json(entry));

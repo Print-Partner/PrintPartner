@@ -76,9 +76,23 @@ pub(super) fn describe(catalog: &mut Value) {
     }
 }
 
+/// The Source's files, or `None` when it has never been synced. A current
+/// revision whose snapshot is gone is an error, not an empty Source.
+fn files_root(d: &SourceLookupData) -> Result<Option<&Path>, ToolResult> {
+    match d.resolved_root.as_deref() {
+        None if d.summary.current_source_revision_id.is_some() => Err(fail(
+            Code::SnapshotUnavailable,
+            format!(
+                "The files of Source \"{}\" are missing from this installation. Sync or upload it again.",
+                d.summary.name
+            ),
+        )),
+        root => Ok(root),
+    }
+}
+
 fn synced_root(d: &SourceLookupData) -> Result<&Path, ToolResult> {
-    d.resolved_root
-        .as_deref()
+    files_root(d)?
         .filter(|_| d.summary.last_synced_at.is_some())
         .ok_or_else(|| {
             fail(
@@ -198,7 +212,7 @@ impl ProductMcp {
             && s.last_commit_sha.is_some()
             && !req
             && err.is_none();
-        let walked = match d.resolved_root.as_deref() {
+        let walked = match files_root(&d)? {
             Some(r) => walk_source_tree(r, false, true)
                 .map_err(|_| fail(Code::Unavailable, "Source directory is unavailable"))?,
             None => Vec::new(),
@@ -221,9 +235,7 @@ impl ProductMcp {
             .to_lowercase();
         let limit = as_int(args.get("limit")).unwrap_or(50).clamp(1, 200) as usize;
         let d = self.found(p, args).await?;
-        let root = d
-            .resolved_root
-            .as_deref()
+        let root = files_root(&d)?
             .ok_or_else(|| fail(Code::SourceNotSynced, "Source is not synchronized"))?;
         let mut files: Vec<_> = walk_source_tree(root, false, false)
             .unwrap_or_default()
@@ -371,7 +383,7 @@ impl ProductMcp {
         let d = self.found(p, args).await?;
         let s = &d.summary;
         let (mut licenses, mut author) = (Vec::new(), None);
-        if let Some(root) = d.resolved_root.as_deref() {
+        if let Some(root) = files_root(&d)? {
             for (p, ..) in walk_source_tree(root, false, false).unwrap_or_default() {
                 let b = p.rsplit('/').next().unwrap_or(&p).to_ascii_lowercase();
                 if matches!(b.split('.').next(), Some("license" | "copying" | "notice")) {

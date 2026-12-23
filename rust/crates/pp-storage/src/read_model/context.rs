@@ -1533,6 +1533,7 @@ mod tests {
             std::fs::create_dir_all(root.path().join(repo)).unwrap();
             let path = root.path().join("print-partner.db");
             std::fs::write(&path, database).unwrap();
+            let recorded = source_paths(&path);
             // Migrated as a real installation is before any read.
             crate::WriterOwner::open(root.path(), crate::Limits::default())
                 .unwrap()
@@ -1541,6 +1542,15 @@ mod tests {
                 .unwrap();
             let mut connection = rusqlite::Connection::open(path).unwrap();
             let tx = connection.transaction().unwrap();
+            // Opening pointed each Source at this scratch directory. Its length
+            // varies, and the budget charges it, so read the fixture's own path.
+            for (id, local_path) in recorded {
+                tx.execute(
+                    "UPDATE projects SET local_path=?1 WHERE id=?2",
+                    rusqlite::params![local_path, id],
+                )
+                .unwrap();
+            }
             if !mutation.is_empty() {
                 let drops: String = tx
                 .query_row(
@@ -1587,6 +1597,17 @@ mod tests {
             let canonical = root.path().canonicalize().unwrap();
             out.replace(&canonical.to_string_lossy().into_owned(), "<root>")
                 .replace(&root.path().to_string_lossy().into_owned(), "<root>")
+        }
+
+        fn source_paths(database: &std::path::Path) -> Vec<(i64, Option<String>)> {
+            rusqlite::Connection::open(database)
+                .unwrap()
+                .prepare("SELECT id, local_path FROM projects")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
         }
 
         fn digest(text: &str) -> String {

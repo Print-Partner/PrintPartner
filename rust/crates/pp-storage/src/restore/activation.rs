@@ -300,13 +300,14 @@ fn install_readers(shared: &Shared, readers: &ReaderPool, idle: Vec<Connection>)
 }
 
 /// Opens the live database as `WriterOwner::open` does: schema admission,
-/// migrations and job recovery.
+/// migrations, job recovery and Source paths.
 fn open_database(data_dir: &Path, seed: &str) -> Result<(Connection, schema::SchemaReady)> {
     let version = admit_schema(data_dir)?;
     let (mut connection, ready) =
         schema::initialize(&data_dir.join(archive::DATABASE_FILE), version, seed)?;
     jobs::recover(&mut connection)?;
     crate::send_queue::recover(&mut connection)?;
+    crate::source_paths::recover(&mut connection, data_dir)?;
     Ok((connection, ready))
 }
 

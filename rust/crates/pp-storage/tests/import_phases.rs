@@ -830,6 +830,68 @@ fn complete_imports_share_one_revision_and_keep_each_attempt() {
     assert_eq!(artifacts, 2);
 }
 
+/// GRE-2332: opening a moved data directory rewrites each Source's path, so a
+/// replacement admitted before the move must still activate after it.
+#[test]
+fn a_replacement_interrupted_by_a_data_directory_move_still_activates() {
+    let fixture = Fixture::open();
+    let first = fixture.admit(fixture.physical(), "before-move");
+    let current = activate_import(&fixture, &first)
+        .receipt
+        .unwrap()
+        .revision_id;
+    let snapshot = |root: &std::path::Path| {
+        let locator = format!("{}/revisions/{}", first.source_id, "c".repeat(64));
+        pp_os::display_path(&root.canonicalize().unwrap().join("repos").join(locator))
+    };
+    pp_os::create_private_dir_all(&snapshot(&fixture.root)).unwrap();
+    let second = admit_files(
+        &fixture,
+        fixture.physical(),
+        "replacement",
+        Target::Existing {
+            source_id: first.source_id,
+        },
+        vec![file("other.stl", "input", 'b')],
+    );
+    let claim = fixture.claim(&second);
+    fixture.phase(&claim, owned(&second)).unwrap();
+
+    let Fixture { root, owner, .. } = fixture;
+    owner.shutdown().unwrap();
+    let moved = root.with_extension("moved");
+    std::fs::rename(&root, &moved).unwrap();
+    let (owner, _) = WriterOwner::open(&moved, Limits::default()).unwrap();
+    let fixture = Fixture::with(moved.clone(), owner);
+    let path = || -> String {
+        let sql = "SELECT local_path FROM projects WHERE id=?1";
+        let row = fixture
+            .connection()
+            .query_row(sql, [first.source_id], |row| row.get(0));
+        row.unwrap()
+    };
+    assert_eq!(path(), snapshot(&moved).to_str().unwrap());
+
+    let replacement = "9".repeat(64);
+    let Phase::Published(mut artifact) = published(&second) else {
+        unreachable!()
+    };
+    artifact.locator = format!("{}/revisions/{replacement}", second.source_id);
+    artifact.upstream_key = replacement.clone();
+    let claim = fixture.claim(&second);
+    fixture.phase(&claim, Phase::Published(artifact)).unwrap();
+    let activated = fixture.phase(&claim, Phase::Activate).unwrap();
+    let receipt = activated.receipt.unwrap();
+    assert_eq!(
+        (&activated.state, receipt.activated),
+        (&State::Activated, true)
+    );
+    assert_ne!(receipt.revision_id, current);
+    fixture.phase(&claim, Phase::Cleanup).unwrap();
+    assert_eq!(fixture.job(&second).0, "succeeded");
+    assert!(path().ends_with(&replacement), "{}", path());
+}
+
 #[test]
 fn an_incomplete_revision_key_is_refused_without_replacing_evidence() {
     let fixture = Fixture::open();

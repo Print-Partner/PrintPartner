@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 const TOOLS: &str = "list_sources,get_source_inventory,search_source_files,read_source_file,inspect_repo_tree,get_source_docs,compare_source_revisions,audit_source_provenance";
 const DIG_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const DIG_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const DIG_C: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 
 async fn setup() -> (McpServer, Vec<(String, String)>) {
     let s = McpServer::seeded("").await;
@@ -19,15 +20,15 @@ async fn setup() -> (McpServer, Vec<(String, String)>) {
     };
     for (p, b) in [
         (
-            "README.md",
+            "revisions/c/README.md",
             b"# EMU Kit\nAuthor: Poitee Builders\nPrint frame first.\n" as &[u8],
         ),
-        ("LICENSE.md", b"GPL-3.0\n"),
-        ("STLs/Base/frame.stl", b"solid frame\n"),
-        ("Mods/StepperMount/mount.stl", b"solid mount\n"),
-        ("null.bin", b"a\0b"),
-        ("docs/manual.pdf", pdf),
-        ("docs/pending.pdf", b"%PDF-1.4\n"),
+        ("revisions/c/LICENSE.md", b"GPL-3.0\n"),
+        ("revisions/c/STLs/Base/frame.stl", b"solid frame\n"),
+        ("revisions/c/Mods/StepperMount/mount.stl", b"solid mount\n"),
+        ("revisions/c/null.bin", b"a\0b"),
+        ("revisions/c/docs/manual.pdf", pdf),
+        ("revisions/c/docs/pending.pdf", b"%PDF-1.4\n"),
         ("revisions/a/old.stl", b"old"),
         ("revisions/a/part.stl", b"v1"),
         ("revisions/a/move.stl", b"same"),
@@ -39,9 +40,9 @@ async fn setup() -> (McpServer, Vec<(String, String)>) {
     ] {
         w(p, b);
     }
-    w("big.txt", "A".repeat(120 * 1024).as_bytes());
+    w("revisions/c/big.txt", "A".repeat(120 * 1024).as_bytes());
     let h24 = &hex::encode(Sha256::digest(pdf))[..24];
-    let pdir = format!("derived/{DIG_B}/pdf-text");
+    let pdir = format!("derived/{DIG_C}/pdf-text");
     w(&format!("{pdir}/{h24}.txt"), b"Torque M5 bolts to 4 Nm.\n");
     w(
         &format!("{pdir}/{h24}.chunks.json"),
@@ -52,22 +53,24 @@ async fn setup() -> (McpServer, Vec<(String, String)>) {
     std::fs::write(out.join("secret.txt"), "secret").unwrap();
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(out.join("secret.txt"), src.join("escape.txt")).unwrap();
-        std::os::unix::fs::symlink(&out, src.join("linked-dir")).unwrap();
+        std::os::unix::fs::symlink(out.join("secret.txt"), src.join("revisions/c/escape.txt"))
+            .unwrap();
+        std::os::unix::fs::symlink(&out, src.join("revisions/c/linked-dir")).unwrap();
     }
     let (dds, ts) = (dd.to_str().unwrap(), "2026-11-01T00:00:00.000Z");
     let meta = r#"{"category":"Printers/Frame","remote_update_status":"up_to_date"}"#;
     execute(&s, &format!(
         "INSERT INTO app_settings(tenant_id,key,value) VALUES('default','source_categories','[\"Printers\",\"Printers/Frame\",\"Mods\"]');
          INSERT INTO projects(id,tenant_id,name,url,source_kind,source_type,branch,local_path,last_synced_at,last_commit_sha,current_source_revision_id,metadata_json) VALUES
-           (101,'default','EMU-Kit','https://github.com/example/emu','github','git','main','{dds}/repos/101','{ts}','deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',NULL,'{meta}'),
+           (101,'default','EMU-Kit','https://github.com/example/emu','github','git','main','{dds}/repos/101/revisions/c','{ts}','deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',NULL,'{meta}'),
            (102,'default','Unsynced-Mod','https://github.com/example/emu-unsynced','github','git','main',NULL,NULL,NULL,NULL,'{{\"category\":\"Mods\"}}'),
            (103,'foreign','Foreign-Kit','https://github.com/foreign/kit','github','git','main','{dds}/repos/103','{ts}','cafebabecafebabecafebabecafebabecafebabe',NULL,'{meta}');
          INSERT INTO source_revisions(id,tenant_id,project_id,upstream_revision_key,manifest_digest,snapshot_locator,synced_at,completeness) VALUES
            (200,'default',101,'prev-sha','{DIG_A}','101/revisions/a','2026-10-01T00:00:00.000Z','complete'),
-           (201,'default',101,'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef','{DIG_B}','101/revisions/b','{ts}','complete'),
+           (201,'default',101,'later-sha','{DIG_B}','101/revisions/b','2026-10-02T00:00:00.000Z','complete'),
+           (202,'default',101,'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef','{DIG_C}','101/revisions/c','{ts}','complete'),
            (203,'foreign',103,'cafebabe','{DIG_A}','103/revisions/a','{ts}','complete');
-         UPDATE projects SET current_source_revision_id=CASE id WHEN 101 THEN 201 ELSE 203 END WHERE id IN(101,103);
+         UPDATE projects SET current_source_revision_id=CASE id WHEN 101 THEN 202 ELSE 203 END WHERE id IN(101,103);
          INSERT INTO source_docs(id,tenant_id,project_id,path,kind,size_bytes,extract_status,page_count,updated_at) VALUES
            (301,'default',101,'README.md','readme',120,'na',NULL,'{ts}'),(302,'default',101,'docs/manual.pdf','pdf',32,'ok',2,'{ts}'),(303,'default',101,'docs/pending.pdf','pdf',10,'pending',NULL,'{ts}');
          INSERT INTO source_notes(id,tenant_id,project_id,profile_id,title,body_markdown,author_user_id,created_at,updated_at) VALUES
@@ -231,9 +234,12 @@ async fn source_discovery_tools_end_to_end() {
     let nest = "nested/.printpartner-source-snapshot.json";
     put(&format!("revisions/a/{nest}"), b"u1");
     put(&format!("revisions/b/{nest}"), b"u2");
-    put("left/bracket.stl", b"solid identical-bracket\n");
-    put("right/bracket.stl", b"solid identical-bracket\n");
-    put("accessories.zip", b"PK\x03\x04fixture-zip");
+    put("revisions/c/left/bracket.stl", b"solid identical-bracket\n");
+    put(
+        "revisions/c/right/bracket.stl",
+        b"solid identical-bracket\n",
+    );
+    put("revisions/c/accessories.zip", b"PK\x03\x04fixture-zip");
 
     let cmp_args = r#"{"source_id":101,"revision_a_id":200,"revision_b_id":201}"#;
     let d2 = run!("compare_source_revisions", cmp_args);
@@ -252,7 +258,7 @@ async fn source_discovery_tools_end_to_end() {
             .set_len(256 * 1024 * 1024 + 1)
             .unwrap()
     };
-    mk_huge("STLs/huge.stl");
+    mk_huge("revisions/c/STLs/huge.stl");
     let inv2 = run!("get_source_inventory", r#"{"source_id":101}"#);
     let arts = arr(&inv2["artifacts"]);
     assert_eq!(arts.len(), 6, "{inv2}");
@@ -277,4 +283,54 @@ async fn source_discovery_tools_end_to_end() {
     let cmp_val: Value = serde_json::from_str(cmp_args).unwrap();
     let (e, is_err) = json_call(&s, &h, "compare_source_revisions", cmp_val).await;
     assert!(is_err && e["code"] == "snapshot_unavailable", "{e}");
+}
+
+/// GRE-2332: a restore into another folder leaves `local_path` naming the old
+/// one. The tools read the current revision here, never that folder.
+#[tokio::test]
+async fn a_stored_path_from_another_folder_is_never_read() {
+    let (s, h) = setup().await;
+    let by_id = r#"{"source_id":101}"#;
+    let search = r#"{"source_id":101,"query":".stl"}"#;
+    let before = ok(&s, &h, "get_source_inventory", by_id).await;
+    assert_eq!(arr(&before["artifacts"]).len(), 2);
+
+    let old = tempfile::tempdir().unwrap();
+    std::fs::write(old.path().join("impostor.stl"), b"solid impostor\n").unwrap();
+    let gone = old.path().join("gone");
+    for stored in [old.path(), gone.as_path()] {
+        let stored = stored.to_str().unwrap();
+        execute(
+            &s,
+            &format!("UPDATE projects SET local_path='{stored}' WHERE id=101"),
+        );
+        let after = ok(&s, &h, "get_source_inventory", by_id).await;
+        for key in ["artifacts", "file_count", "revisions", "sync"] {
+            assert_eq!(after[key], before[key], "{key} with {stored}");
+        }
+        let found = ok(&s, &h, "search_source_files", search).await;
+        assert_eq!(found["total_matches"], 2, "{found}");
+        let listed = ok(&s, &h, "list_sources", "{}").await;
+        let kit = arr(&listed["sources"]).iter().find(|v| v["id"] == 101);
+        assert_eq!(kit.unwrap()["synced"], true);
+    }
+
+    execute(
+        &s,
+        &format!(
+            "UPDATE projects SET local_path='{}' WHERE id=101",
+            old.path().to_str().unwrap()
+        ),
+    );
+    std::fs::remove_dir_all(s._directory.join("repos/101/revisions/c")).unwrap();
+    for (tool, args) in [
+        ("get_source_inventory", by_id),
+        ("search_source_files", search),
+        ("inspect_repo_tree", by_id),
+        ("audit_source_provenance", by_id),
+        ("read_source_file", r#"{"source":"101","path":"README.md"}"#),
+    ] {
+        let (v, err) = json_call(&s, &h, tool, serde_json::from_str(args).unwrap()).await;
+        assert!(err && v["code"] == "snapshot_unavailable", "{tool}: {v}");
+    }
 }

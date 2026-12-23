@@ -718,6 +718,8 @@ describe("Tonight accessibility", () => {
 });
 
 describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
+  const newer = (state: Result["state"]) =>
+    result("newer", "p-fail", { state, created_at: "2026-11-06T12:00:00.000Z" });
   const send = (state: "error" | "queued" | "done" | "cancelled", id: string, profile = 31) => ({
     id,
     filename: "link-fail.gcode",
@@ -736,9 +738,15 @@ describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
 
   function withQueue(
     listed: boolean,
-    { profile = 31, versioned = true, more = [] as ReturnType<typeof send>[] } = {},
+    {
+      profile = 31,
+      versioned = true,
+      more = [] as ReturnType<typeof send>[],
+      later = [] as Result[],
+    } = {},
   ) {
     const core = fakeCore();
+    core.state.results.push(...later);
     const queue: { items: ReturnType<typeof send>[]; version?: number } = {
       items: listed ? [send("error", "s1", profile), ...more] : more,
       version: versioned ? 4 : undefined,
@@ -802,6 +810,10 @@ describe("GRE-2236 Re-queue a failed plate from Tonight", () => {
     ["only a removed send matches", false, { more: [send("cancelled", "s0")] }],
     ["the same file name was sent for another Build", true, { profile: 99 }],
     ["two sent sends match", true, { more: [send("done", "s3")] }],
+    // The core names no result for a failed printer, so link-fail may not be the failed print.
+    ["a newer print there is verified", true, { later: [newer("verified")] }],
+    ["a newer print there awaits a check", true, { later: [newer("awaiting_verify")] }],
+    ["a newer print there was dismissed", true, { later: [newer("dismissed")] }],
   ])("keeps the Checkoff link when %s", async (_, listed, options) => {
     const { posts } = withQueue(listed, options);
     const list = await tonightList();

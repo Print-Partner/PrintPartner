@@ -583,12 +583,14 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
       const chip = screen.getByText("f.gcode", { selector: ".pp-travel-chip" });
       expect(chip.getAttribute("data-kind")).toBe("requeue");
       expect(chip.getAttribute("data-motion")).toBe(reduce ? "reduced" : "full");
-      await waitFor(() => expect(order()).toContain("f.gcode"));
+      const copies = () => order().filter((name) => name === "f.gcode").length;
+      await waitFor(() => expect(copies()).toBe(2));
       expect(posts.map((p) => p.path)).toEqual([`${QUEUE}/items/f/requeue`]);
       expect(posts[0]?.body).toEqual({ expected_version: 7 });
       expect(await queueAxe()).toEqual([]);
       fireEvent.click(within(bar()).getByRole("button", { name: "Undo" }));
       await waitFor(() => expect(undoSaid()).toBe("Undone: Re-queued f.gcode on Core One 1"));
+      await waitFor(() => expect(copies()).toBe(1));
       expect(posts.map((p) => p.path)).toEqual([`${QUEUE}/items/f/requeue`, `${QUEUE}/undo`]);
     },
   );

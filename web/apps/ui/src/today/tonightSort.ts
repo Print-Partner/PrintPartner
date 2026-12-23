@@ -93,6 +93,21 @@ function current(
 }
 
 /**
+ * The result of a failed printer's print. The core names no result once a print has failed, so
+ * the failed result counts only when it is the printer's newest: a newer result in any state
+ * means another print ran since.
+ */
+function failedResult(results: readonly CheckoffResult[], p: FarmPrinter) {
+  const failed = current(results, p, "host_failed");
+  if (!failed || p.result_id != null) return failed;
+  if (filled(p.active_filename) && p.active_filename !== failed.filename) return undefined;
+  const superseded = results.some(
+    (r) => r.id !== failed.id && r.printer_id === p.id && r.created_at >= failed.created_at,
+  );
+  return superseded ? undefined : failed;
+}
+
+/**
  * The send that printed a failed printer's plate: the only sent send in the queue with the
  * failed result's printer, Build and file. A result names no send, so a removed send never
  * counts and several matches give none.
@@ -102,7 +117,7 @@ export function failedSend(
   p: FarmPrinter,
   sends: readonly QueuedSend[],
 ): QueuedSend | undefined {
-  const failed = current(results, p, "host_failed");
+  const failed = failedResult(results, p);
   if (!failed) return undefined;
   const sent = sends.filter(
     (send) =>

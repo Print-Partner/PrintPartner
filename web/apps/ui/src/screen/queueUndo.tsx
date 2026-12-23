@@ -109,23 +109,28 @@ export function QueueUndoBar() {
     setShownFor(token);
     if (token) setProblem(null);
   }
+  if (!offline && problem === OFFLINE_REASON) setProblem(null);
   const bar = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
+  /** Clears `sent` once spent; false when a later write already replaced or cleared it. */
   const consume = (sent: UndoStep, spent: boolean) => {
     const now = queryClient.getQueryData<UndoStep | null>(UNDO_KEY);
-    const current = !now || now.token === sent.token;
-    if (spent && now?.token === sent.token) {
+    if (now?.token !== sent.token) return false;
+    if (spent) {
       refocus.current = document.activeElement === button.current;
       queryClient.setQueryData(UNDO_KEY, null);
     }
-    return current;
+    return true;
   };
   const sending = useRef(false);
   const undo = useMutation({
     mutationFn: ({ token }: UndoStep) => writeCore("undoQueueAction", {}, { undo_token: token }),
     onSuccess: async (queue: SendQueue, done) => {
-      queryClient.setQueryData(sendQueueQuery.queryKey, queue);
+      // A read that settled first can hold a newer queue than this answer.
+      queryClient.setQueryData<SendQueue>(sendQueueQuery.queryKey, (held) =>
+        (held?.version ?? -1) > (queue.version ?? -1) ? held : queue,
+      );
       if (consume(done, true)) setProblem(null);
       say(`Undone: ${done.summary}`);
       await rereadQueue(queryClient);
@@ -207,6 +212,8 @@ const REQUEUE_REFUSED: Record<string, string> = {
   not_found: "it is no longer in the queue.",
 };
 
+const NO_VERSION = "The core did not report the queue version. Reload the queue.";
+
 /** Which ended sends can be queued again: sent, failed and removed ones. */
 export const requeueable = (item: QueuedSend) =>
   item.state === "done" || item.state === "error" || item.state === "cancelled";
@@ -229,6 +236,9 @@ export function useRequeue() {
   } | null>(null);
   const seq = useRef(0);
   const [problem, setProblem] = useState<string | null>(null);
+  const known = useQuery({ ...sendQueueQuery, enabled: false }).data?.version !== undefined;
+  if ((!offline && problem === OFFLINE_REASON) || (known && problem === NO_VERSION))
+    setProblem(null);
   const sending = useRef(false);
   const write = useMutation({
     mutationFn: ({ item, version }: { item: QueuedSend; version: number; printer: string }) =>
@@ -242,7 +252,7 @@ export function useRequeue() {
         seq: seq.current,
         token: receipt.undo_token ?? null,
         label: item.filename,
-        message: `${item.filename} re-queued on ${printer} · ${units} ${units === 1 ? "unit" : "units"}. Undo with Ctrl+Z.`,
+        message: `${item.filename} re-queued on ${printer} · ${units} ${units === 1 ? "unit" : "units"}.${receipt.undo_token ? " Undo with Ctrl+Z." : ""}`,
       });
       await rereadQueue(queryClient);
     },
@@ -258,11 +268,7 @@ export function useRequeue() {
     },
   });
   const blocked = (version: number | undefined) =>
-    offline
-      ? OFFLINE_REASON
-      : version === undefined
-        ? "The core did not report the queue version. Reload the queue."
-        : null;
+    offline ? OFFLINE_REASON : version === undefined ? NO_VERSION : null;
   const requeue = (item: QueuedSend, printer: string, version: number | undefined) => {
     const why = blocked(version);
     if (why) return setProblem(why);
@@ -270,7 +276,7 @@ export function useRequeue() {
     sending.current = true;
     write.mutate({ item, version, printer });
   };
-  const shown = chip && (chip.token === null || chip.token === step?.token) ? chip : null;
+  const shown = chip && chip.token === (step?.token ?? null) ? chip : null;
   const feedback = (shown || problem) && (
     <div className="pp-queue-requeue">
       {shown && (

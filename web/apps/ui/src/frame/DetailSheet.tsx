@@ -1,6 +1,6 @@
-import * as RadixDialog from "@radix-ui/react-dialog";
 import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { useConnection } from "./connection";
+import * as RadixDialog from "./radixDialog";
 import "./sheet.css";
 
 /** How far, in CSS pixels, a downward drag on the handle must travel to close the sheet. */

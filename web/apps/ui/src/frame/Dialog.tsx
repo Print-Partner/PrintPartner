@@ -1,5 +1,5 @@
-import * as RadixDialog from "@radix-ui/react-dialog";
 import { useState, type ReactNode } from "react";
+import * as RadixDialog from "./radixDialog";
 
 /**
  * A modal dialog on Radix Dialog (docs/architecture.md): it traps focus, hides the page

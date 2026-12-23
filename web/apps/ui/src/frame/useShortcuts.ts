@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { DESTINATIONS } from "./destinations";
+import { forgetClicks } from "./press";
 
 /** How long after `G` the second key still counts. */
 export const SEQUENCE_MS = 1500;
@@ -71,6 +72,7 @@ export function useShortcuts({
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
         event.preventDefault();
         pendingSince = null;
+        forgetClicks();
         togglePalette();
         return;
       }
@@ -89,6 +91,7 @@ export function useShortcuts({
       }
       if (event.key === "?") {
         event.preventDefault();
+        forgetClicks();
         openHelp();
       } else if (event.key.toLowerCase() === "g") {
         pendingSince = performance.now();

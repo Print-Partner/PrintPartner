@@ -75,6 +75,21 @@ export default tseslint.config(
     rules: { "print-partner/ui-boundary": "error" },
   },
   {
+    // A dialog made straight from Radix lets one press act on both sides of it (GRE-2501).
+    files: ["apps/ui/src/**/*.{ts,tsx}"],
+    ignores: ["apps/ui/src/frame/radixDialog.tsx"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            { name: "@radix-ui/react-dialog", message: "Import it from src/frame/radixDialog." },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // A screen test renders the composed app through ../App and ../routes (GRE-1537).
     files: ["apps/ui/src/**/*.{test,test-utils}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
     rules: { "print-partner/ui-boundary": ["error", { compositionImports: "allow" }] },

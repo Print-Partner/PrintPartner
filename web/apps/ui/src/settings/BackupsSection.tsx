@@ -1,10 +1,11 @@
 import { routePath, routes, type RouteResponse } from "@print-partner/rust-client";
-import { useId, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { CoreError, fetchCore } from "../core/client";
 import { ContractError, RequestContractError, writeCore } from "../core/rust";
 import { reason } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { endPress } from "../frame/press";
 import { restoreAnswer, restoreVerdict } from "./restoreAnswer";
 import { restoreSent, setRestore, useRestore, type Restore } from "./restoreOutcome";
 
@@ -402,6 +403,8 @@ function RestoreDialog({ preview, restore, offline, onReplace, onClose }: {
 }) {
   const reasonId = useId();
   const running = restore?.kind === "restoring";
+  // Each outcome takes the place of the buttons that asked for it.
+  useLayoutEffect(endPress, [restore?.kind]);
   return (
     <Dialog title="Replace this installation?" onClose={() => !running && onClose()}>
       {restore === null ? (

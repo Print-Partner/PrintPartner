@@ -59,7 +59,8 @@ export function serveDist({ health, core, raw, document } = {}) {
     if (raw?.(pathname, request, response)) return;
     const answer = core?.(pathname, request);
     if (answer) {
-      response.writeHead(answer.status, { "content-type": "application/json" });
+      const type = answer.status < 400 ? "application/json" : "application/problem+json";
+      response.writeHead(answer.status, { "content-type": type });
       response.end(JSON.stringify(answer.body));
       return;
     }

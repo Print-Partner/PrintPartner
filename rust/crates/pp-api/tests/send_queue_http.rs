@@ -6,7 +6,7 @@ use axum::{Router, http::StatusCode};
 use loopback::ORIGIN;
 use pp_api::{
     accepted::AcceptedHttpConfig,
-    send_queue::{Prepared, SendTargets, send_queue_router},
+    send_queue::{Prepared, Restaged, SendTargets, send_queue_router},
 };
 use pp_storage::{
     Limits, WriterOwner,
@@ -39,6 +39,8 @@ struct Targets {
     busy: Vec<&'static str>,
     /// Items whose staged file is gone.
     missing: Vec<&'static str>,
+    /// Items whose staged file is over the send limit.
+    oversized: Vec<&'static str>,
     /// Removed items' ids, and refused additions' staged paths.
     discarded: Mutex<Vec<String>>,
     /// Files staged for added items, by name.
@@ -95,12 +97,19 @@ impl SendTargets for Targets {
         *self.dispatches.lock().unwrap() += 1;
     }
 
-    fn restage(&self, item: &Value) -> std::io::Result<Option<String>> {
-        if self.missing.contains(&item["id"].as_str().unwrap()) {
-            return Ok(None);
+    fn restage(&self, item: &Value) -> std::io::Result<Restaged> {
+        let id = item["id"].as_str().unwrap();
+        if self.missing.contains(&id) {
+            return Ok(Restaged::Missing);
+        }
+        if self.oversized.contains(&id) {
+            return Ok(Restaged::Refused {
+                status: StatusCode::BAD_REQUEST,
+                detail: "Print file exceeds the 64 MiB upload limit".into(),
+            });
         }
         self.stage(item["filename"].as_str().unwrap(), b"copy")
-            .map(Some)
+            .map(Restaged::Copied)
     }
 
     fn discard(&self, item: &Value) {
@@ -1058,8 +1067,8 @@ async fn gre_1896_add_refuses_checkoff_units_cut_blank_or_broken() {
 }
 
 /// q1 and q2 queued on p-a, q3 done, q4 queued on an unconfigured printer,
-/// q5 failed with its staged file gone; p-a and p-b share a profile and p-c
-/// has a deeper bed.
+/// q5 failed with its staged file gone, q6 removed with a file over the send
+/// limit; p-a and p-b share a profile and p-c has a deeper bed.
 fn moving_queue() -> Queue {
     let items = [
         ("q1", "p-a", "queued", None),
@@ -1067,9 +1076,11 @@ fn moving_queue() -> Queue {
         ("q3", "p-a", "done", None),
         ("q4", "p-gone", "queued", None),
         ("q5", "p-a", "error", None),
+        ("q6", "p-a", "cancelled", None),
     ];
     let targets = Targets {
         missing: vec!["q5"],
+        oversized: vec!["q6"],
         ..Targets::default()
     };
     let queue = Queue::open(targets, &items);
@@ -1284,6 +1295,7 @@ async fn gre_2234_requeue_and_undo_over_http_never_send() {
             r#"{"expected_version":0}"#,
             "409 staged_file_missing",
         ),
+        ("items/q6/requeue", r#"{"expected_version":0}"#, "400 "),
         ("undo", r#"{"undo_token":"nope"}"#, "404 not_found"),
     ];
     for (tail, body, expected) in cases {
@@ -1295,11 +1307,11 @@ async fn gre_2234_requeue_and_undo_over_http_never_send() {
         );
         assert_eq!(got, expected, "{tail} {body} {reply}");
     }
-    // The three refusals after a copy was staged discarded that copy.
+    // Storage refused before any copy was made.
     let staged = queue.targets.staged.lock().unwrap().len();
     assert_eq!(
         (staged, queue.targets.discarded.lock().unwrap().len()),
-        (3, 3)
+        (0, 0)
     );
     let body = r#"{"target_printer_id":"p-b","expected_version":0}"#;
     let (status, added) = queue.send("POST", &path("items/q3/requeue"), body).await;
@@ -1322,7 +1334,7 @@ async fn gre_2234_requeue_and_undo_over_http_never_send() {
         .iter()
         .map(|i| i["id"].clone())
         .collect();
-    assert_eq!((ids.len(), &undone["version"]), (5, &json!(2)));
+    assert_eq!((ids.len(), &undone["version"]), (6, &json!(2)));
     assert!(queue.targets.discarded.lock().unwrap().contains(&new));
     let (status, again) = queue.send("POST", &path("undo"), &undo).await;
     assert_eq!(

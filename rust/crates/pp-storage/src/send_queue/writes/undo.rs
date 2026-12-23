@@ -5,12 +5,12 @@
 //! produced, so it never overwrites a later change. Nothing here dispatches.
 
 use super::{
-    Reply, item,
+    Reply, Request, item,
     moves::{self, NOT_FOUND_CODE, PRINTER_UNKNOWN, PROFILE_MISMATCH, STALE, refusal},
 };
 use crate::{
     read_model::farm::iso_time,
-    send_queue::{bump, rows, trim, version},
+    send_queue::{bump, rows, version},
 };
 use anyhow::{Result, anyhow};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -120,10 +120,85 @@ pub(super) fn changed(
     Ok((version, Some(token)))
 }
 
+/// Runs Requeue, its check, or Undo.
+pub(super) fn apply(tx: &Transaction<'_>, tenant: &str, request: Request) -> Result<Reply> {
+    match request {
+        Request::Requeue {
+            id,
+            target_printer_id,
+            staged,
+            expected_version,
+        } => requeue(
+            tx,
+            tenant,
+            &id,
+            target_printer_id.as_deref(),
+            staged.as_deref(),
+            expected_version,
+        ),
+        Request::RequeueCheck {
+            id,
+            target_printer_id,
+            expected_version,
+        } => Ok(
+            match requeueable(
+                tx,
+                tenant,
+                &id,
+                target_printer_id.as_deref(),
+                expected_version,
+            )? {
+                Ok(_) => item(tx, tenant, &id)?.map_or(refusal(NOT_FOUND_CODE), Reply::Item),
+                Err(refusal) => refusal,
+            },
+        ),
+        Request::Undo { token } => undo(tx, tenant, &token),
+        _ => Err(anyhow!("Not a requeue or undo request")),
+    }
+}
+
+/// Requeue's checks before the route copies the file: the version, the
+/// item, its state and the target's profile. The target printer, or the
+/// refusal.
+fn requeueable(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    id: &str,
+    target: Option<&str>,
+    expected: u64,
+) -> Result<Result<String, Reply>> {
+    if version(tx, tenant)? != expected {
+        return Ok(Err(STALE));
+    }
+    let Some((state, printer)) = moves::stored(tx, tenant, id)? else {
+        return Ok(Err(refusal(NOT_FOUND_CODE)));
+    };
+    if !matches!(state.as_str(), "done" | "error" | "cancelled") {
+        return Ok(Err(refusal(NOT_REQUEUEABLE)));
+    }
+    let fleet = moves::fleet(tx, tenant)?;
+    let target = target.unwrap_or(&printer);
+    let Some(wanted) = fleet.get(target) else {
+        return Ok(Err(refusal(if target == printer {
+            PROFILE_MISMATCH
+        } else {
+            PRINTER_UNKNOWN
+        })));
+    };
+    if fleet.get(&printer) != Some(wanted) {
+        return Ok(Err(refusal(PROFILE_MISMATCH)));
+    }
+    Ok(Ok(target.to_owned()))
+}
+
 /// Requeue: a new `queued` copy of a `done`, `error` or `cancelled` item at
 /// the end of the queue, for `target` or the item's own printer. `staged` is
 /// the copy of its staged file the route made, `None` when the file is gone.
-pub(super) fn requeue(
+///
+/// Requeue never trims history: a trimmed row could not come back on Undo,
+/// and the original must stay. The next other queue change trims, and that
+/// change also ends this action's undo.
+fn requeue(
     tx: &Transaction<'_>,
     tenant: &str,
     id: &str,
@@ -131,27 +206,10 @@ pub(super) fn requeue(
     staged: Option<&str>,
     expected: u64,
 ) -> Result<Reply> {
-    if version(tx, tenant)? != expected {
-        return Ok(STALE);
-    }
-    let Some((state, printer)) = moves::stored(tx, tenant, id)? else {
-        return Ok(refusal(NOT_FOUND_CODE));
+    let target = match requeueable(tx, tenant, id, target, expected)? {
+        Ok(target) => target,
+        Err(refusal) => return Ok(refusal),
     };
-    if !matches!(state.as_str(), "done" | "error" | "cancelled") {
-        return Ok(refusal(NOT_REQUEUEABLE));
-    }
-    let fleet = moves::fleet(tx, tenant)?;
-    let target = target.unwrap_or(&printer);
-    let Some(wanted) = fleet.get(target) else {
-        return Ok(refusal(if target == printer {
-            PROFILE_MISMATCH
-        } else {
-            PRINTER_UNKNOWN
-        }));
-    };
-    if fleet.get(&printer) != Some(wanted) {
-        return Ok(refusal(PROFILE_MISMATCH));
-    }
     let Some(staged) = staged else {
         return Ok(refusal(STAGED_FILE_MISSING));
     };
@@ -176,6 +234,7 @@ pub(super) fn requeue(
         .collect::<rusqlite::Result<Vec<String>>>()?
         .into_iter()
         .filter(|column| !set.contains(&column.as_str()))
+        .map(|column| format!("\"{}\"", column.replace('"', "\"\"")))
         .collect();
     let copied = copied.join(",");
     let new = crate::checkoff_progress::links::uuid();
@@ -188,7 +247,6 @@ pub(super) fn requeue(
         ),
         params![tenant, id, new, staged, target, iso_time(SystemTime::now())],
     )?;
-    trim(tx, tenant)?;
     let (version, undo_token) = changed(tx, tenant, Vec::new(), vec![new.clone()])?;
     let item = item(tx, tenant, &new)?.ok_or_else(|| anyhow!("Requeued item vanished"))?;
     Ok(Reply::Moved {
@@ -202,7 +260,7 @@ pub(super) fn requeue(
 /// Puts back what the action behind `token` changed, when nothing changed
 /// the queue since. `removed` in the reply are the items it deleted, whose
 /// staged files the route discards.
-pub(super) fn undo(tx: &Transaction<'_>, tenant: &str, token: &str) -> Result<Reply> {
+fn undo(tx: &Transaction<'_>, tenant: &str, token: &str) -> Result<Reply> {
     let mut log = log(tx, tenant)?;
     let Some(entry) = log.iter_mut().find(|entry| entry.token == token) else {
         return Ok(Reply::Refused {

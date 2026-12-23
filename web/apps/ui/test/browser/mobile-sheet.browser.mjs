@@ -1,7 +1,7 @@
 // Verifies GRE-2216 in real Chromium. At 390x844, Farm (printers and the send queue) and
 // Today are one column with no horizontal overflow; a printer's and a send's details open
-// in a bottom sheet across the full width; Escape and a downward swipe on the handle close
-// it and return focus to the row; and axe finds no WCAG 2.2 AA violation with it open. At
+// in a bottom sheet across the full width, which keeps Tab and Shift+Tab inside; Escape and a
+// downward swipe on the handle close it and return focus to the row; and axe finds no WCAG 2.2 AA violation with it open. At
 // 1440x900 the same details open as a full-height side panel on the right. Run
 // `npm run build` first. Standalone: `node test/browser/mobile-sheet.browser.mjs`. Exits 77
 // when no Chromium is installed.
@@ -23,6 +23,29 @@ const overflow = (page) =>
       globalThis.document.documentElement.scrollWidth -
       globalThis.document.documentElement.clientWidth,
   );
+/** How many distinct left edges a row's cells start from: 1 when it is stacked. */
+const columnCount = (row) =>
+  row.evaluate((element) => {
+    const cells = [...element.children].map((cell) => cell.getBoundingClientRect());
+    return new Set(cells.filter((r) => r.width > 0).map((r) => Math.round(r.left))).size;
+  });
+/** Pairs of Today's sections, beds, printers or tasks that sit side by side, not stacked. */
+const sideBySide = (page) =>
+  page.evaluate(() => {
+    const blocks = [
+      ...globalThis.document.querySelectorAll("main section, main .pp-beds > li, main ol > li"),
+    ];
+    const boxes = blocks.map((block) => block.getBoundingClientRect());
+    const name = (block) =>
+      block.ariaLabel ?? (block.querySelector("h2, h3") ?? block).textContent.slice(0, 40);
+    return blocks.flatMap((block, i) =>
+      blocks.slice(i + 1).flatMap((other, offset) => {
+        const [a, b] = [boxes[i], boxes[i + 1 + offset]];
+        const level = a.top < b.bottom && b.top < a.bottom && a.height > 0 && b.height > 0;
+        return !block.contains(other) && level ? [`${name(block)} | ${name(other)}`] : [];
+      }),
+    );
+  });
 const focusedText = (page) =>
   page.evaluate(() => globalThis.document.activeElement?.textContent?.trim() ?? null);
 
@@ -42,6 +65,28 @@ async function axeViolations(page) {
     });
     return results.violations.map((v) => `${v.id} (${v.nodes.length})`);
   }, TAGS);
+}
+
+/**
+ * Tab from the last control and Shift+Tab from the first must stay in the dialog and wrap
+ * to its other end. Returns the problems found.
+ */
+async function trapProblems(page, name) {
+  const sheet = page.getByRole("dialog", { name });
+  const controls = sheet.locator("a[href], button, input, select, textarea, [tabindex='0']");
+  const last = (await controls.count()) - 1;
+  const focused = () =>
+    controls.evaluateAll((all) => all.indexOf(globalThis.document.activeElement));
+  const problems = [];
+  await controls.last().focus();
+  await page.keyboard.press("Tab");
+  const next = await focused();
+  if (next !== 0) problems.push(`Tab from the last control went to control ${next}, not 0`);
+  await controls.first().focus();
+  await page.keyboard.press("Shift+Tab");
+  const back = await focused();
+  if (back !== last) problems.push(`Shift+Tab from the first went to control ${back}, not ${last}`);
+  return problems;
 }
 
 async function swipeDown(page, handle) {
@@ -65,15 +110,14 @@ async function checkPhone(browser, origin) {
     await page.goto(`${origin}/farm`, { waitUntil: "load" });
     const printers = page.getByRole("table", { name: "Printers" });
     await printers.waitFor({ timeout: 20_000 });
-    const queue = page.getByRole("table", { name: "Send queue" });
+    const queue = page.getByRole("grid", { name: "Send queue" });
     await queue.waitFor({ timeout: 20_000 });
     const farmOverflow = await overflow(page);
     if (farmOverflow > 0) problems.push(`Farm overflows sideways by ${farmOverflow}px`);
-    const columns = await printers.locator("tbody tr").first().evaluate((row) => {
-      const cells = [...row.children].map((cell) => cell.getBoundingClientRect());
-      return new Set(cells.map((r) => Math.round(r.left))).size;
-    });
+    const columns = await columnCount(printers.locator("tbody tr").first());
     if (columns !== 1) problems.push(`a printer row spans ${columns} columns, not one`);
+    const queueColumns = await columnCount(queue.locator("tbody tr").first());
+    if (queueColumns !== 1) problems.push(`a queue row spans ${queueColumns} columns, not one`);
 
     const opener = printers.getByRole("button").first();
     const printerName = (await opener.textContent()).trim();
@@ -90,6 +134,7 @@ async function checkPhone(browser, origin) {
       .getByRole("dialog", { name: printerName })
       .evaluate((sheet) => sheet.contains(globalThis.document.activeElement));
     if (!inside) problems.push("focus did not move into the sheet");
+    problems.push(...(await trapProblems(page, printerName)));
     const sheetOverflow = await overflow(page);
     if (sheetOverflow > 0) problems.push(`open sheet overflows sideways by ${sheetOverflow}px`);
     const violations = await axeViolations(page);
@@ -126,8 +171,15 @@ async function checkPhone(browser, origin) {
     await page.waitForFunction(() => !globalThis.document.querySelector("[aria-busy=true]"), null, {
       timeout: 20_000,
     });
+    // Each list has its own read, and stacking needs two rows to compare.
+    for (const name of ["Tonight's printers", "Ranked tasks"]) {
+      const rows = page.getByRole("list", { name }).getByRole("listitem");
+      await rows.nth(1).waitFor({ timeout: 20_000 });
+    }
     const todayOverflow = await overflow(page);
     if (todayOverflow > 0) problems.push(`Today overflows sideways by ${todayOverflow}px`);
+    const beside = await sideBySide(page);
+    if (beside.length) problems.push(`Today sets blocks side by side: ${beside.join("; ")}`);
 
     if (errors.length) problems.push(`page errors: ${errors.join("; ")}`);
   } finally {
@@ -135,7 +187,7 @@ async function checkPhone(browser, origin) {
   }
   if (problems.length) throw new Error(`chromium 390x844 mobile-sheet: ${problems.join("; ")}`);
   log(
-    "PASS chromium 390x844 mobile-sheet: Farm, Queue and Today one column with 0px overflow; bottom sheet full width; Escape and swipe-down return focus; axe 0 violations",
+    "PASS chromium 390x844 mobile-sheet: Farm, Queue and Today one column with 0px overflow; bottom sheet full width and traps focus; Escape and swipe-down return focus; axe 0 violations",
   );
 }
 

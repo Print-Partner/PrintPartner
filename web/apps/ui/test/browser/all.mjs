@@ -10,10 +10,15 @@ const checks = [
   "builds.browser.mjs",
   "csp.browser.mjs",
   "plate-preview.browser.mjs",
+  "mobile-sheet.browser.mjs",
+  "beds-expand.browser.mjs",
+  "schedule.browser.mjs",
+  "queue-move.browser.mjs",
+  "fleet-spools.browser.mjs",
 ];
 const statuses = checks.map((check) => {
   const script = fileURLToPath(new URL(check, import.meta.url));
-  const { status, signal } = spawnSync(process.execPath, [script], { stdio: "inherit" });
-  return status ?? (signal ? 1 : 0);
+  // A null status means the check was killed or never started: a failure.
+  return spawnSync(process.execPath, [script], { stdio: "inherit" }).status ?? 1;
 });
 process.exitCode = statuses.find((s) => s !== 0 && s !== 77) ?? (statuses.includes(77) ? 77 : 0);

@@ -2,7 +2,7 @@
 //! Storage checks the credential before a bad body is answered, so a missing
 //! or wrong session is always 401. None of them dispatches.
 
-use super::{App, SendTargets, Writes, internal, ok_json, present, writes};
+use super::{App, Refusal, Restaged, SendTargets, Writes, internal, ok_json, present, writes};
 use crate::loopback::PresentedCredential;
 use axum::{
     Extension,
@@ -291,16 +291,29 @@ pub(super) async fn requeue(
             Ok(body) => body,
             Err(refusal) => return Ok(refusal),
         };
-        let id = id.trim().to_owned();
-        // The new item gets its own copy of the file, so removing either
-        // item never deletes the other's.
-        let staged = match writes.apply(Request::Get { id: id.clone() })? {
-            Reply::Item(item) => targets.restage(&item)?,
-            _ => None,
+        let (id, target) = (
+            id.trim().to_owned(),
+            body.target_printer_id.map(|id| id.trim().to_owned()),
+        );
+        // Storage refuses first, so a refused requeue copies nothing. The new
+        // item gets its own copy of the file, so removing either item never
+        // deletes the other's.
+        let item = match writes.apply(Request::RequeueCheck {
+            id: id.clone(),
+            target_printer_id: target.clone(),
+            expected_version: body.expected_version,
+        })? {
+            Reply::Item(item) => item,
+            refusal => return Ok(refusal),
+        };
+        let staged = match targets.restage(&item)? {
+            Restaged::Copied(path) => Some(path),
+            Restaged::Missing => None,
+            Restaged::Refused { status, detail } => return Err(Refusal(status, detail).into()),
         };
         let reply = writes.apply(Request::Requeue {
             id,
-            target_printer_id: body.target_printer_id.map(|id| id.trim().to_owned()),
+            target_printer_id: target,
             staged: staged.clone(),
             expected_version: body.expected_version,
         });

@@ -137,6 +137,13 @@ pub enum Request {
         staged: Option<String>,
         expected_version: u64,
     },
+    /// The ended item `id` when Requeue would accept it, or Requeue's
+    /// refusal, without writing; the route copies the file only after this.
+    RequeueCheck {
+        id: String,
+        target_printer_id: Option<String>,
+        expected_version: u64,
+    },
     /// Takes back the change behind `token`.
     Undo {
         token: String,
@@ -296,6 +303,7 @@ fn transact(
             | Request::Get { .. }
             | Request::Check { .. }
             | Request::Ready { .. }
+            | Request::RequeueCheck { .. }
     );
     let reply = if legacy(&tx, &tenant)? {
         LEGACY
@@ -333,20 +341,9 @@ fn transact(
                 place,
                 expected_version,
             } => moves::reorder(&tx, &tenant, &id, &place, expected_version)?,
-            Request::Requeue {
-                id,
-                target_printer_id,
-                staged,
-                expected_version,
-            } => undo::requeue(
-                &tx,
-                &tenant,
-                &id,
-                target_printer_id.as_deref(),
-                staged.as_deref(),
-                expected_version,
-            )?,
-            Request::Undo { token } => undo::undo(&tx, &tenant, &token)?,
+            request @ (Request::Requeue { .. }
+            | Request::RequeueCheck { .. }
+            | Request::Undo { .. }) => undo::apply(&tx, &tenant, request)?,
             Request::Reconcile {
                 id,
                 job_id,

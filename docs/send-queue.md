@@ -486,6 +486,25 @@ every moved item's printer, position, host name and `updated_at`.
 An Apply that moves something and an undo each write one [farm
 log](farm-log.md) entry; a preview and an Apply with no moves write none.
 
+### Reflow in the UI (GRE-1024)
+
+Farm and Today have a **Reflow the queue…** button beside the queue's Undo,
+and `F` opens the same dialog there when single-key shortcuts are on. It opens
+with focus on **Keep the plan** and asks for a preview, which it lists:
+
+- each move with its Build, time and grams from `GET /schedule`, the printer
+  it leaves, the printer it joins and the core's reason, under a total. A
+  plate with no recorded weight or time is counted as such, never as zero;
+- each plate that stays, with its `reason_code` in words and the reason;
+- a strip per target printer: its present plates, then the new ones with a
+  dashed edge, as long as their recorded print time on one scale.
+
+**Apply reflow** is the one confirm. It becomes the queue's last change, so
+the Undo button and Ctrl+Z take it back in one step. On `queue_changed` or
+`not_found` nothing moves, the dialog says so and offers **Preview again**.
+When the answer is lost, or the core answers 5xx, it says the plates may have
+moved. The dialog never sends a file to a printer.
+
 ## Checkoff units a send links (GRE-1896)
 
 A send links the Required units it prints, so its Printer Checkoff link

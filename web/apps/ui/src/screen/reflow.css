@@ -1,0 +1,103 @@
+/* Reflow preview (GRE-1024). Uses only tokens from theme/tokens.css. */
+
+.pp-reflow-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-block: 8px;
+}
+
+.pp-reflow-control .pp-button[aria-disabled="true"],
+.pp-reflow .pp-button[aria-disabled="true"] {
+  border-style: dashed;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.pp-reflow {
+  width: min(56rem, 100%);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.pp-reflow h3 {
+  margin: 16px 0 8px;
+  font-size: var(--text-md);
+}
+
+.pp-reflow-plates {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pp-reflow-plates li {
+  display: grid;
+  gap: 2px;
+}
+
+.pp-reflow-why {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.pp-reflow-strip {
+  display: grid;
+  gap: 12px;
+  margin: 8px 0 16px;
+}
+
+.pp-reflow-strip > div {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  gap: 4px 12px;
+  align-items: center;
+}
+
+.pp-reflow-strip dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.pp-reflow-strip ol {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pp-reflow-strip li {
+  display: grid;
+  flex: 0 1 8rem;
+  align-content: center;
+  box-sizing: border-box;
+  min-width: 5rem;
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--surface-overlay);
+  font-size: var(--text-xs);
+}
+
+.pp-reflow-strip li[data-new] {
+  border: 2px dashed var(--status-active);
+  background: transparent;
+}
+
+@media (max-width: 40em) {
+  .pp-reflow-strip > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pp-reflow-strip ol {
+    flex-direction: column;
+  }
+
+  .pp-reflow-strip li {
+    flex-basis: auto !important;
+  }
+}

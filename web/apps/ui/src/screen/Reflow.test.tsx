@@ -1,0 +1,322 @@
+import type { FarmPrinterList, ReflowResult, ScheduleView, SendQueue } from "@print-partner/rust-client";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import axe from "axe-core";
+import { createMemoryRouter } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App, createQueryClient } from "../App";
+import { routes } from "../routes";
+
+const QUEUE = "/api/v2/printer-send-queue";
+const REFLOW = `${QUEUE}/reflow`;
+const json = (body: unknown, status = 200) => Response.json(body, { status });
+const problem = (status: number, code: string) =>
+  new Response(
+    JSON.stringify({ type: "about:blank", title: code, status, detail: code, code, message: code }),
+    { status, headers: { "content-type": "application/problem+json" } },
+  );
+
+type Item = SendQueue["items"][number];
+const plate = (id: string, printer: string, filename = `${id}.gcode`): Item => ({
+  id,
+  filename,
+  state: "queued",
+  profile_id: 25,
+  printer_id: printer,
+  start: false,
+  wait_for_idle: false,
+  unit_count: 0,
+  created_at: null,
+  updated_at: null,
+  error: null,
+  upload_job_id: null,
+  outcome_unknown: false,
+});
+
+const HOSTILE = '<img src=x onerror="window.pwned=1">.gcode';
+const PRINTERS = [
+  ["p1", "Core One 1", "busy"],
+  ["p2", "Core One 2", "idle"],
+  ["p3", "Trident", "idle"],
+] as const;
+const state = (kind: "busy" | "idle") =>
+  kind === "busy"
+    ? ({ execution: "printing", bed_clear: "unknown", display: "printing" } as const)
+    : ({ execution: "idle", bed_clear: "clear", display: "ready" } as const);
+const printers = PRINTERS.map(([id, name, kind]) => ({
+  id,
+  name,
+  model: "Core One",
+  integration: null,
+  state: state(kind),
+  reason: null,
+  last_heard_at: null,
+  progress_percent: null,
+  loaded_filaments: [],
+})) as FarmPrinterList["printers"];
+
+type Block = ScheduleView["printers"][number]["blocks"][number];
+const block = (id: string, seconds: number | null, grams: number | null, kind = "queued") =>
+  ({
+    id,
+    kind,
+    ordinal: 0,
+    filename: `${id}.gcode`,
+    build_name: "Voron 2.4",
+    color_hex: null,
+    estimated_duration_seconds: seconds,
+    estimated_end_at: null,
+    filament_color_id: null,
+    filament_label: null,
+    grams,
+    grams_basis: null,
+    parts: [],
+    profile_id: 25,
+    progress_percent: null,
+    started_at: null,
+  }) as Block;
+const SCHEDULE: ScheduleView = {
+  generated_at: "2026-12-23T07:00:00Z",
+  printers: PRINTERS.map(([id, name, kind]) => ({
+    printer_id: id,
+    printer_name: name,
+    state: state(kind),
+    loaded_filaments: [],
+    blocks:
+      id === "p1"
+        ? [block("a", 3600, 66), block("b", 7200, 88), block("c", 60, 5), block("d", 60, 5)]
+        : id === "p2"
+          ? [block("held", 1800, 10, "bed_to_clear")]
+          : [],
+  })) as ScheduleView["printers"],
+};
+
+const move = (id: string, to: string, filename = `${id}.gcode`) => ({
+  item_id: id,
+  build_id: 25,
+  filename,
+  from_printer_id: "p1",
+  to_printer_id: to,
+  reason: `${id} fits: same profile, filament loaded`,
+});
+const skip = (id: string, code: "spool_too_light" | "nozzle_mismatch") => ({
+  item_id: id,
+  build_id: 25,
+  filename: `${id}.gcode`,
+  reason_code: code,
+  reason: `No printer can take this file: 1 ${code}`,
+});
+const PREVIEW: Extract<ReflowResult, { mode: "preview" }> = {
+  mode: "preview",
+  preview_id: "pv-1",
+  queue_version: 7,
+  moves: [move("a", "p2", HOSTILE), move("b", "p3")],
+  skipped: [skip("c", "spool_too_light"), skip("d", "nozzle_mismatch")],
+};
+
+type Call = { path: string; body: Record<string, unknown> };
+
+function serve({
+  path = "/farm",
+  preview = PREVIEW,
+  schedule = () => json(SCHEDULE),
+  apply,
+}: {
+  path?: string;
+  preview?: typeof PREVIEW;
+  schedule?: () => Response;
+  apply?: () => Response | Promise<Response>;
+} = {}) {
+  const before = [plate("a", "p1", HOSTILE), ...["b", "c", "d"].map((id) => plate(id, "p1"))];
+  let queue = before;
+  let version = 7;
+  const posts: Call[] = [];
+  const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      const call = { path, body: JSON.parse(String(init.body)) as Record<string, unknown> };
+      posts.push(call);
+      if (path === REFLOW && call.body.mode === "preview") return json(preview);
+      if (path === REFLOW) {
+        const custom = await apply?.();
+        if (custom) return custom;
+        const to = new Map(preview.moves.map((m) => [m.item_id, m.to_printer_id]));
+        queue = before.map((item) => ({ ...item, printer_id: to.get(item.id) ?? item.printer_id }));
+        version += 1;
+        return json({ mode: "apply", moves: preview.moves, version, undo_token: "undo-1" });
+      }
+      if (path === `${QUEUE}/undo`) {
+        queue = before;
+        version += 1;
+        return json({ items: queue, version });
+      }
+      return json({}, 405);
+    }
+    if (path === "/health")
+      return json({
+        ok: true,
+        authenticated: true,
+        authentication_required: true,
+        capabilities: [],
+        multi_user: false,
+        registration_open: false,
+        modules: [{ module: "farm", state: "on" }],
+      });
+    if (path === "/api/v2/printers") return json({ printers });
+    if (path === "/api/v2/printer-checkoff") return json({ results: [] });
+    if (path === QUEUE) return json({ items: queue, version });
+    if (path === "/api/v2/schedule") return schedule();
+    return json({}, 404);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const router = createMemoryRouter(routes, { initialEntries: [path] });
+  render(<App router={router} queryClient={createQueryClient()} />);
+  return { posts, router, reflows: () => posts.filter((post) => post.path === REFLOW) };
+}
+
+const trigger = () => screen.findByRole("button", { name: "Reflow the queue…" });
+const dialog = () => screen.findByRole("dialog", { name: "Reflow the queue" });
+const openWithF = async () => {
+  await trigger();
+  fireEvent.keyDown(document.body, { key: "f" });
+  const box = await dialog();
+  await within(box).findByText(/^Moves 2 plates/);
+  return box;
+};
+const applyButton = (box: HTMLElement) =>
+  within(box).getByRole("button", { name: "Apply reflow" });
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+describe("Reflow", () => {
+  it.each(["/farm", "/today"])("F opens the preview on %s, on Keep the plan", async (path) => {
+    const { reflows } = serve({ path });
+    const box = await openWithF();
+    expect(document.activeElement).toBe(within(box).getByRole("button", { name: "Keep the plan" }));
+    expect(reflows().map((post) => post.body)).toEqual([{ mode: "preview" }]);
+    fireEvent.click(document.activeElement!);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(reflows()).toHaveLength(1);
+  });
+
+  it("sums the moves, gives each reason, and shows hostile names as text", async () => {
+    serve();
+    const box = await openWithF();
+    await within(box).findByText("Moves 2 plates to 2 printers: 154 g, 3 h.");
+    const moves = within(within(box).getByRole("region", { name: "Plates that move" }));
+    const [first, second] = moves.getAllByRole("listitem");
+    expect(first!.textContent).toBe(
+      `${HOSTILE} (Voron 2.4, 1 h, 66 g) from Core One 1 to Core One 2a fits: same profile, filament loaded`,
+    );
+    expect(second!.textContent).toContain("from Core One 1 to Trident");
+    expect(box.querySelector("img")).toBeNull();
+    const stays = within(within(box).getByRole("region", { name: "Plates that stay" }));
+    expect(stays.getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "c.gcode (Voron 2.4, 1 min, 5 g): Spool too lightNo printer can take this file: 1 spool_too_light",
+      "d.gcode (Voron 2.4, 1 min, 5 g): Nozzle mismatchNo printer can take this file: 1 nozzle_mismatch",
+    ]);
+  });
+
+  it("draws each target's plates on one time scale, new ones last and marked", async () => {
+    serve();
+    const box = await openWithF();
+    const strip = await within(box).findByRole("region", { name: "Target printers after Reflow" });
+    const bars = within(strip)
+      .getAllByRole("listitem")
+      .map((li) => [li.textContent, li.dataset.new, Math.round(parseFloat(li.style.flexBasis))]);
+    expect(bars).toEqual([
+      ["Bed to clear · held.gcode30 min", undefined, 25],
+      [`New · ${HOSTILE}1 h`, "true", 50],
+      ["New · b.gcode2 h", "true", 100],
+    ]);
+  });
+
+  it("applies once after one confirm, sends nothing, and is undone in one step", async () => {
+    const { posts } = serve();
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    fireEvent.click(applyButton(box), { detail: 2 });
+    await screen.findByText("Last change: Reflow moved 2 plates");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByRole("row", { name: /b\.gcode/ }).textContent).toContain("Trident"),
+    );
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await screen.findByText("Undone: Reflow moved 2 plates");
+    await waitFor(() =>
+      expect(screen.getByRole("row", { name: /b\.gcode/ }).textContent).toContain("Core One 1"),
+    );
+    expect(posts).toEqual([
+      { path: REFLOW, body: { mode: "preview" } },
+      { path: REFLOW, body: { mode: "apply", preview_id: "pv-1" } },
+      { path: `${QUEUE}/undo`, body: { undo_token: "undo-1" } },
+    ]);
+  });
+
+  it.each([
+    ["queue_changed", () => problem(409, "queue_changed"), /changed since this preview, so nothing moved/],
+    ["not_found", () => problem(404, "not_found"), /already applied or is no longer kept/],
+    ["a lost answer", () => Promise.reject(new TypeError("network")), /may have moved/],
+  ])("on %s it says so, leaves no undo step and previews again", async (_, apply, words) => {
+    const { reflows } = serve({ apply });
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    expect((await within(box).findByRole("alert")).textContent).toMatch(words);
+    expect(screen.queryByText(/^Last change:/)).toBeNull();
+    expect(within(box).queryByRole("button", { name: "Apply reflow" })).toBeNull();
+    fireEvent.click(within(box).getByRole("button", { name: "Preview again" }));
+    await waitFor(() => expect(applyButton(box).getAttribute("aria-disabled")).toBeNull());
+    expect(within(box).queryByRole("alert")).toBeNull();
+    expect(reflows().map((post) => post.body.mode)).toEqual(["preview", "apply", "preview"]);
+  });
+
+  it("offers nothing to apply when no plate moves", async () => {
+    const { reflows } = serve({ preview: { ...PREVIEW, moves: [] } });
+    await trigger();
+    fireEvent.keyDown(document.body, { key: "f" });
+    const box = await dialog();
+    await within(box).findByText("No plate can move now.");
+    expect(applyButton(box).getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(applyButton(box), { detail: 1 });
+    expect(reflows()).toHaveLength(1);
+  });
+
+  it("still lists the moves when print times cannot be read", async () => {
+    serve({ schedule: () => problem(500, "internal") });
+    const box = await openWithF();
+    expect(within(box).getByText("Moves 2 plates to 2 printers.")).toBeTruthy();
+    expect(within(box).queryByRole("region", { name: "Target printers after Reflow" })).toBeNull();
+    expect(applyButton(box).getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("leaves F alone in a dialog, after G, held down, and when single keys are off", async () => {
+    const { reflows, router } = serve();
+    await trigger();
+    fireEvent.keyDown(document.body, { key: "f", repeat: true });
+    fireEvent.keyDown(document.body, { key: "f", ctrlKey: true });
+    fireEvent.keyDown(document.body, { key: "g" });
+    fireEvent.keyDown(document.body, { key: "f" });
+    expect(router.state.location.pathname).toBe("/farm");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "b.gcode" }));
+    await screen.findByRole("dialog", { name: "b.gcode" });
+    fireEvent.keyDown(document.body, { key: "f" });
+    expect(reflows()).toHaveLength(0);
+    cleanup();
+    localStorage.setItem("pp.characterShortcuts", "off");
+    const off = serve();
+    await trigger();
+    fireEvent.keyDown(document.body, { key: "f" });
+    expect(off.reflows()).toHaveLength(0);
+  });
+
+  it("has no axe violations", async () => {
+    serve();
+    const box = await openWithF();
+    await within(box).findByRole("region", { name: "Target printers after Reflow" });
+    const { violations } = await axe.run(box);
+    expect(violations).toEqual([]);
+  });
+});

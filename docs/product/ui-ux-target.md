@@ -151,6 +151,7 @@ The header Help button, command palette and `?` shortcut open the same dialog.
 Help describes Today, Builds, Farm, Library and Settings from the shared destination
 list. Its links close Help and open the chosen destination. Help explains where
 keyboard shortcuts work and lets the user turn single-key shortcuts off.
+`F` on Farm and Today opens the [Reflow preview](../send-queue.md#reflow-in-the-ui-gre-1024).
 
 The Plan changes section still reads `planCopy.ts`, shared with the Plan and History
 tabs: saved drafts survive app closure, and only explicit Accept changes the Build.

@@ -1,22 +1,15 @@
 import type { ScheduleView } from "@print-partner/rust-client";
-import { readCore } from "../core/rust";
-import { listWords, NOT_RECORDED, plural } from "../screen/plate";
+import * as core from "../core/schedule";
+import { KIND_WORDS, listWords, NOT_RECORDED, plural } from "../screen/plate";
 
 export type SchedulePrinter = ScheduleView["printers"][number];
 export type ScheduleBlock = SchedulePrinter["blocks"][number];
 
 /** `GET /api/v2/schedule`, read again every 30 seconds while the screen is open. */
 export const scheduleQuery = {
-  queryKey: ["core", "schedule"],
-  queryFn: ({ signal }: { signal: AbortSignal }) => readCore("readSchedule", {}, signal),
+  ...core.scheduleQuery,
   refetchInterval: 30_000,
 } as const;
-
-const KIND_WORDS: Record<ScheduleBlock["kind"], string> = {
-  active: "Printing",
-  bed_to_clear: "Bed to clear",
-  queued: "Queued",
-};
 
 /** The block's kind in words; an active print on a paused printer reads Paused, as its status does. */
 export const kindWords = (printer: SchedulePrinter, block: ScheduleBlock) =>
@@ -51,17 +44,6 @@ export const when = (at: string | null) => {
     ? NOT_RECORDED
     : date.toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
 };
-
-/** A slicer time in hours and minutes; under a minute reads in seconds. */
-export function durationText(seconds: number | null): string {
-  if (seconds === null) return NOT_RECORDED;
-  if (seconds < 60) return `${seconds} s`;
-  const minutes = Math.round(seconds / 60);
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  if (h === 0) return `${m} min`;
-  return m === 0 ? `${h} h` : `${h} h ${m} min`;
-}
 
 /**
  * The bar's text and accessible name: "Plate N · % · printer · start to end". N counts the

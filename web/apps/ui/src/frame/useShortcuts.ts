@@ -17,7 +17,7 @@ function isEditable(target: EventTarget | null): boolean {
 const CHARACTER_KEYS_STORAGE = "pp.characterShortcuts";
 
 /**
- * Whether single-key shortcuts (`G` sequences and `?`) are on. WCAG 2.1.4 asks for a way
+ * Whether single-key shortcuts (`G` sequences, `F` and `?`) are on. WCAG 2.1.4 asks for a way
  * to turn them off, since speech input can trigger them. Saved per viewer; storage that
  * throws (private windows, blocked site data) leaves them on for the session.
  */
@@ -40,10 +40,37 @@ export function useCharacterShortcuts(): [boolean, (on: boolean) => void] {
   return [on, set];
 }
 
+const screenKeys = new Map<string, () => void>();
+
+/** A single-key shortcut the current screen owns, on while the caller is mounted. */
+export function useScreenKey(key: string, run: () => void) {
+  const latest = useRef(run);
+  useEffect(() => {
+    latest.current = run;
+  });
+  useEffect(() => {
+    const call = () => latest.current();
+    screenKeys.set(key, call);
+    return () => {
+      if (screenKeys.get(key) === call) screenKeys.delete(key);
+    };
+  }, [key]);
+}
+
+function runScreenKey(event: KeyboardEvent) {
+  const run = screenKeys.get(event.key.toLowerCase());
+  if (!run || event.repeat || event.shiftKey) return;
+  // A dialog a screen opened owns the keyboard, as the frame's own dialogs do.
+  if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+  event.preventDefault();
+  run();
+}
+
 /**
  * Global keys: Cmd/Ctrl+K toggles the palette anywhere. When single-key shortcuts are
  * on, no dialog is open and focus is not in a text field, `?` opens the shortcut list
- * and `G` then a destination key goes there.
+ * and `G` then a destination key goes there. A screen's own keys (`useScreenKey`) follow the
+ * same rules, after `G`.
  */
 export function useShortcuts({
   characterKeys,
@@ -92,6 +119,8 @@ export function useShortcuts({
         openHelp();
       } else if (event.key.toLowerCase() === "g") {
         pendingSince = performance.now();
+      } else {
+        runScreenKey(event);
       }
     }
     document.addEventListener("keydown", onKeyDown);

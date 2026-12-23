@@ -23,7 +23,7 @@ import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { TravelChip } from "../theme/TravelChip";
 import "./queue-undo.css";
 
-type UndoableWrite = "move" | "reorder" | "re-queue";
+type UndoableWrite = "move" | "reorder" | "re-queue" | "reflow";
 type UndoStep = { token: string; summary: string; write: UndoableWrite };
 /** What the core answers a queue write: the queue's new version, and the token that undoes it. */
 export type UndoReceipt = { undo_token?: string | null; version: number };
@@ -48,7 +48,7 @@ const undoQuery = {
   gcTime: Infinity,
 };
 
-async function rereadQueue(queryClient: QueryClient) {
+export async function rereadQueue(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: ["core", "schedule"] });
   await queryClient.invalidateQueries({ queryKey: sendQueueQuery.queryKey });
 }

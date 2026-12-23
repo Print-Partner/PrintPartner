@@ -203,6 +203,7 @@ describe("FRM-02 palette and shortcut list by keyboard", () => {
       "G ,",
       "G N",
       "Cmd/Ctrl K",
+      "F",
       "?",
       "Esc",
     ]);

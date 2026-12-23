@@ -86,6 +86,9 @@ export function FarmSendQueue({
     <ScreenTemplate
       title="Send queue"
       heading="h2"
+      // In every state: a change can be made, and its Undo must show, while the queue loads or
+      // once it is empty.
+      subnav={<QueueUndoBar />}
       state={queryScreenState(queue, connection, ({ items }) => items.length === 0)}
       empty={{ message: "No sends in the queue." }}
       renderData={({ items, version }) => {
@@ -93,7 +96,6 @@ export function FarmSendQueue({
         const shown = rows.filter((row) => matches(row.filter, filters));
         return (
           <>
-            <QueueUndoBar />
             <QueueFilterRow
               rows={rows.map((row) => row.filter)}
               shown={shown.length}

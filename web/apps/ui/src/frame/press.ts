@@ -102,16 +102,27 @@ const pressesAgain = ({ key, isComposing, target }: KeyboardEvent) =>
   !isComposing &&
   !(target instanceof HTMLElement && (target.isContentEditable || target.matches("textarea")));
 
+/** Space went down on a control that was off. It may be on when Space is let go. */
+let spaceOnOff = false;
+const isOff = (target: EventTarget | null) =>
+  target instanceof Element && target.closest("[aria-disabled=true]") !== null;
+
 function onKeyDown(event: KeyboardEvent) {
   const key = keyOf(event);
   held.add(key);
   if (!event.repeat) {
     spentKeys.delete(key);
+    if (event.key === " ") spaceOnOff = isOff(event.target);
     keyed = true;
   } else if (spentKeys.has(key) || pressesAgain(event)) swallow(event);
 }
 
 function onKeyUp(event: KeyboardEvent) {
+  // Space presses a button when it is let go. A hold still has to see that, to stop.
+  if (event.key === " ") {
+    const turnedOn = spaceOnOff && !isOff(event.target);
+    if (turnedOn || spentKeys.has(keyOf(event))) event.preventDefault();
+  }
   held.delete(keyOf(event));
   spentKeys.delete(keyOf(event));
 }

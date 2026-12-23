@@ -1663,8 +1663,8 @@ impl Queue {
     }
 }
 
-#[tokio::test]
-async fn gre_2239_each_queue_change_writes_one_farm_log_entry() {
+/// [`moving_queue`] with two items of Build 7 and a printer called Bench.
+fn logged_queue() -> Queue {
     let queue = moving_queue();
     let database = rusqlite::Connection::open(queue.root.join("print-partner.db")).unwrap();
     database
@@ -1679,9 +1679,13 @@ async fn gre_2239_each_queue_change_writes_one_farm_log_entry() {
             [],
         )
         .unwrap();
-    let path = |tail: &str| format!("/api/v2/printer-send-queue/{tail}");
+    queue
+}
 
-    // Refused calls and one that changes no row write nothing.
+#[tokio::test]
+async fn gre_2239_a_refused_call_or_one_that_changes_no_row_logs_nothing() {
+    let queue = logged_queue();
+    let path = |tail: &str| format!("/api/v2/printer-send-queue/{tail}");
     for (tail, body) in [
         (
             "items/q1/move",
@@ -1700,7 +1704,12 @@ async fn gre_2239_each_queue_change_writes_one_farm_log_entry() {
         queue.send("POST", &path(tail), body).await;
         assert_eq!(queue.log().await, Vec::<Value>::new(), "{tail} {body}");
     }
+}
 
+#[tokio::test]
+async fn gre_2239_a_queue_change_is_logged_once_and_only_the_newest_is_undone() {
+    let queue = logged_queue();
+    let path = |tail: &str| format!("/api/v2/printer-send-queue/{tail}");
     let (_, reordered) = queue
         .send(
             "POST",
@@ -1777,18 +1786,27 @@ async fn gre_2239_each_queue_change_writes_one_farm_log_entry() {
     let (status, _) = queue.undo_logged("queue_move:9").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
+    assert_eq!(
+        (*queue.targets.dispatches.lock().unwrap(), queue.counts().1),
+        (0, 0)
+    );
+}
+
+#[tokio::test]
+async fn gre_2239_a_bulk_move_is_one_farm_log_entry() {
+    let queue = logged_queue();
     let (_, bulk) = queue
         .send(
             "POST",
-            &path("move"),
-            r#"{"item_ids":["q1","q2","q4"],"target_printer_id":"p-b","expected_version":3}"#,
+            "/api/v2/printer-send-queue/move",
+            r#"{"item_ids":["q1","q2","q4"],"target_printer_id":"p-b","expected_version":0}"#,
         )
         .await;
-    assert_eq!(bulk["version"], 4, "{bulk}");
+    assert_eq!(bulk["version"], 1, "{bulk}");
     assert_eq!(
         queue.log().await[0],
         json!([
-            "queue_move:4",
+            "queue_move:1",
             "Moved 2 queued items to Bench",
             [7],
             ["p-a", "p-b"],
@@ -1796,10 +1814,6 @@ async fn gre_2239_each_queue_change_writes_one_farm_log_entry() {
             true,
             null
         ])
-    );
-    assert_eq!(
-        (*queue.targets.dispatches.lock().unwrap(), queue.counts().1),
-        (0, 0)
     );
 }
 

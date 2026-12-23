@@ -434,21 +434,21 @@ fn assert_pre_cutover_history(owner: &WriterOwner) {
             EntryType::Send,
             "job3".into(),
             "2026-10-05T19:20:00.000Z".into(),
-            "Sent done.3mf to fixture".into(),
+            "Sent done.3mf to Fixture Printer".into(),
             None,
         ),
         (
             EntryType::Send,
             "job2".into(),
             "2026-10-05T19:10:00.000Z".into(),
-            "Send of queued.3mf to fixture failed".into(),
+            "Send of queued.3mf to Fixture Printer failed".into(),
             None,
         ),
         (
             EntryType::Send,
             "job1".into(),
             "2026-10-05T19:00:00.000Z".into(),
-            "Send of part.3mf to fixture failed".into(),
+            "Send of part.3mf to Fixture Printer failed".into(),
             None,
         ),
         (
@@ -940,7 +940,7 @@ fn assert_historical_schema_open(dest: &Path, version: u64) {
             EntryType::Send,
             "hist-q1".into(),
             "2026-10-01T05:00:00.000Z".into(),
-            "Send of queued.gcode to hist-printer failed".into(),
+            "Send of queued.gcode to Historical Printer failed".into(),
             None,
         ),
         (

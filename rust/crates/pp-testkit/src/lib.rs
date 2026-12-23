@@ -19,6 +19,7 @@
 
 pub mod bambu;
 pub mod build_experiments;
+mod closed_port;
 pub mod golden;
 pub mod mcp_planning;
 pub mod moonraker;
@@ -31,6 +32,7 @@ pub mod restore_fixture;
 pub mod settings;
 pub mod state_graph;
 
+pub use closed_port::ClosedPort;
 pub use state_graph::{StateGraph, StateGraphError};
 
 /// Keep the cookie pair from a response's `Set-Cookie` header for the next request.

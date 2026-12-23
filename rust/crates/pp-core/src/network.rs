@@ -1603,11 +1603,8 @@ mod ticket_t_43_tests {
         let no_route = lan.self_test_with(Probe::new(None, local), None).await;
         let failure = no_route.failure().map(|(stage, _)| stage);
         assert_eq!(failure, Some(LanSelfTestStage::Route), "{no_route:?}");
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        let unreachable = Probe::new(Some(LAN_IP), closed);
+        let closed = pp_testkit::ClosedPort::bind().unwrap();
+        let unreachable = Probe::new(Some(LAN_IP), closed.address());
         let asked = unreachable.asked.clone();
         let report = lan.self_test_with(unreachable, None).await;
         assert_eq!(

@@ -110,9 +110,8 @@ async fn status_only_unlinked_and_offline_printers_send_nothing() {
     assert_eq!(cancels.check("p-loose"), Err(CancelRefusal::NotLinked));
     assert_eq!(cancels.check("p-none"), Err(CancelRefusal::PrinterNotFound));
     assert!(printer.request_lines().is_empty());
-    let url = printer.url().to_owned();
-    drop(printer);
-    let (_root, _owner, cancels) = stored(&url);
+    let closed = pp_testkit::ClosedPort::bind().unwrap();
+    let (_root, _owner, cancels) = stored(&closed.origin());
     let offline = matches!(
         benchy(&cancels).await,
         HostCancel::Refused(CancelRefusal::Offline(_))

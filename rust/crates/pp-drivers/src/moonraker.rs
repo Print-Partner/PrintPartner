@@ -1466,15 +1466,13 @@ mod tests {
     async fn ticket_t_25_offline_idle_and_stopped_are_distinct() {
         const STANDBY: &[u8] = br#"{"result":{"status":{"print_stats":{"state":"standby"}}}}"#;
         let idle = RecordedPrinter::start(vec![(200, STANDBY)]).unwrap();
-        let unreachable = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let refused = format!("http://{}", unreachable.local_addr().unwrap());
-        drop(unreachable);
+        let closed = pp_testkit::ClosedPort::bind().unwrap();
         let mut watchers = watchers_every(Duration::from_millis(20));
         let mut observations = watchers.observations();
         watchers
             .replace(vec![
                 named("idle", idle.url(), true),
-                named("down", &refused, true),
+                named("down", &closed.origin(), true),
             ])
             .await
             .unwrap();
@@ -1496,15 +1494,10 @@ mod tests {
     }
     #[tokio::test]
     async fn ticket_t_25_reconnect_after_refused_connections_recovers() {
-        let unreachable = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = unreachable.local_addr().unwrap();
-        drop(unreachable);
+        let closed = pp_testkit::ClosedPort::bind().unwrap();
         let mut watchers = watchers_every(Duration::from_millis(20));
         let mut observations = watchers.observations();
-        watchers
-            .replace(vec![host(format!("http://{address}"))])
-            .await
-            .unwrap();
+        watchers.replace(vec![host(closed.origin())]).await.unwrap();
         next_state(&mut observations, "host", State::Offline).await;
         assert_eq!(
             live_workers(&watchers),
@@ -1515,7 +1508,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1300)).await;
 
         // The printer comes back on the same address: the same worker reconnects.
-        let listener = TcpListener::bind(address).await.unwrap();
+        let listener = closed.listen().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = calls.clone();
         let server = tokio::spawn(async move {

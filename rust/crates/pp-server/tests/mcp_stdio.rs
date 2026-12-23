@@ -39,7 +39,8 @@ const PROXY_VARIABLES: [&str; 8] = [
     "no_proxy",
 ];
 
-/// A loopback port nothing listens on: bound, then released.
+/// A free loopback port for a server the test starts. It is released, so another process can take
+/// it: use `pp_testkit::ClosedPort` for an address that must refuse.
 fn released_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -166,8 +167,8 @@ fn assert_refused_with(url: &str, key: Option<&str>, env: &[(&str, &str)], reaso
 
 #[test]
 fn mcp_stdio_refuses_with_no_core_running() {
-    let port = released_port();
-    let url = format!("http://127.0.0.1:{port}/mcp");
+    let closed = pp_testkit::ClosedPort::bind().unwrap();
+    let url = format!("{}/mcp", closed.origin());
     assert_refused(
         &url,
         Some(UNKNOWN_KEY),
@@ -222,8 +223,8 @@ fn mcp_stdio_gives_up_on_a_listener_that_never_answers() {
 fn mcp_stdio_sends_loopback_http_direct_never_through_a_proxy() {
     let (proxy, received) = silent_listener();
     let proxy = format!("http://127.0.0.1:{proxy}");
-    let port = released_port();
-    let url = format!("http://127.0.0.1:{port}/mcp");
+    let closed = pp_testkit::ClosedPort::bind().unwrap();
+    let url = format!("{}/mcp", closed.origin());
     let env = [
         ("HTTP_PROXY", proxy.as_str()),
         ("http_proxy", proxy.as_str()),
@@ -560,7 +561,7 @@ const LOG_EVERYTHING: [(&str, &str); 1] = [("RUST_LOG", "trace")];
 /// handshake. The refusal on stderr still names only a fixed reason.
 #[test]
 fn mcp_stdio_never_prints_the_key_from_a_failed_handshake() {
-    let closed = released_port();
+    let closed = pp_testkit::ClosedPort::bind().unwrap();
     // A TLS client meets a listener that answers in plain text with the key.
     let plain = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let plain_port = plain.local_addr().unwrap().port();
@@ -573,11 +574,7 @@ fn mcp_stdio_never_prints_the_key_from_a_failed_handshake() {
         }
     });
     let mut cases = vec![
-        (
-            "connect refused",
-            format!("http://127.0.0.1:{closed}/mcp"),
-            None,
-        ),
+        ("connect refused", format!("{}/mcp", closed.origin()), None),
         ("TLS", format!("https://127.0.0.1:{plain_port}/mcp"), None),
     ];
     for echo in ECHOES {

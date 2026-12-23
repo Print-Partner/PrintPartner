@@ -311,16 +311,8 @@ async fn moonraker_cancel_refuses_without_sending_post_on_mismatch_idle_empty_or
     assert!(err_status.post_cancels().is_empty());
 
     // Unreachable port / bad scheme -> Offline with 0 POSTs.
-    let closed_port = TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    for bad_url in [
-        format!("http://127.0.0.1:{closed_port}"),
-        "https://127.0.0.1:7125".into(),
-    ] {
+    let closed = pp_testkit::ClosedPort::bind().unwrap();
+    for bad_url in [closed.origin(), "https://127.0.0.1:7125".into()] {
         assert!(matches!(
             moonraker_driver::Driver::new(guard(), &bad_url, None)
                 .cancel_print("benchy.gcode")
@@ -718,16 +710,11 @@ async fn prusalink_cancel_refuses_empty_offline_and_probe_drop_without_delete() 
     assert!(sim.requests().is_empty());
 
     // Missing password / auth failure / closed port / bad URL / probe drop before DELETE -> Offline, 0 DELETEs.
-    let closed_port = TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let closed = pp_testkit::ClosedPort::bind().unwrap();
     for (url, pw) in [
         (sim.origin.as_str(), None),
         (sim.origin.as_str(), Some("wrong-password")),
-        (&format!("http://127.0.0.1:{closed_port}"), Some(PASSWORD)),
+        (&closed.origin(), Some(PASSWORD)),
         ("https://127.0.0.1:8080", Some(PASSWORD)),
     ] {
         assert!(

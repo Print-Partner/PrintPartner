@@ -22,7 +22,8 @@
 //! bed size the edit changes.
 //!
 //! `device_id`, `preset_id` and `preferred_slicer` are stored and kept; no
-//! operation here sets them. [`PrinterSetupClient::set_loaded_filaments`]
+//! operation here sets them. An edit sets `nozzle_um` (GRE-1015); a new
+//! printer has none. [`PrinterSetupClient::set_loaded_filaments`]
 //! replaces `loaded_filaments` (GRE-2226). Lowering the slot count drops the
 //! empty `loaded_filaments` entries above it.
 
@@ -41,6 +42,8 @@ use std::{sync::atomic::AtomicBool, time::Duration};
 const FLEET_KEY: &str = crate::FLEET_SETTING;
 pub const MAX_BED_MM: u32 = 10_000;
 pub const MAX_FILAMENT_SLOTS: u8 = 4;
+/// The nozzle diameters an edit may store, in micrometres: 0.1 to 2 mm.
+pub const NOZZLE_UM: std::ops::RangeInclusive<u32> = 100..=2000;
 
 /// One stored printer. `bed_width_mm`, `bed_depth_mm`, `bed_height_mm` and
 /// `margin_mm` are whole millimetres.
@@ -66,6 +69,10 @@ pub struct Printer {
     pub preset_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_slicer: Option<String>,
+    /// The fitted nozzle's diameter in micrometres: 400 is 0.4 mm. `None`
+    /// until an edit sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nozzle_um: Option<u32>,
     /// Stored keys this shape does not name. Empty for a printer Rust made.
     #[serde(flatten)]
     pub unread: Unread,
@@ -193,6 +200,7 @@ pub struct PrinterPatch {
     pub bed_width_mm: Option<u32>,
     pub bed_depth_mm: Option<u32>,
     pub bed_height_mm: Option<u32>,
+    pub nozzle_um: Option<u32>,
 }
 
 /// The stored document, or which entry is not the typed shape and why.
@@ -299,6 +307,12 @@ fn apply(
             fail(Field::Margin, Reason::OutOfRange);
         }
     }
+    if let Some(nozzle) = patch.nozzle_um {
+        if !NOZZLE_UM.contains(&nozzle) {
+            fail(Field::Nozzle, Reason::OutOfRange);
+        }
+        row.nozzle_um = Some(nozzle);
+    }
     let mut slot_in_use = false;
     match patch.max_filament_slots {
         Some(slots) if !(1..=MAX_FILAMENT_SLOTS).contains(&slots) => {
@@ -387,6 +401,7 @@ impl PrinterSetupClient {
                 device_id: None,
                 preset_id: None,
                 preferred_slicer: None,
+                nozzle_um: None,
                 unread: Unread::default(),
             };
             let values = PrinterPatch {
@@ -398,6 +413,7 @@ impl PrinterSetupClient {
                 margin_mm: Some(new.margin_mm),
                 max_filament_slots: Some(new.max_filament_slots),
                 integration_id: Some(new.integration_id),
+                nozzle_um: None,
             };
             apply(tx, installation, &mut row, values)?;
             if printers.len() >= MAX_PRINTERS {

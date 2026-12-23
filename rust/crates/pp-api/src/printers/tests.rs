@@ -83,6 +83,7 @@ fn a_printer_answers_as_its_configuration() {
         device_id: Some("ha-device".into()),
         preset_id: None,
         preferred_slicer: Some("orca".into()),
+        nozzle_um: None,
         unread: Unread::default(),
     };
     let answer = json!({"id": "p-1", "name": "Voron", "model": "voron-2.4-350", "bed_width_mm": 350,

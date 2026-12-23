@@ -383,7 +383,8 @@ impl StatusRoutes {
             settings: owner.client(),
             reads: HostReads::new()?,
             ha: home_assistant::CheckedHaTransport::new()?,
-            send_config: AcceptedHttpConfig::new(origin, tenant)?,
+            send_config: AcceptedHttpConfig::new(origin, tenant)?
+                .with_stock(Arc::new(crate::spoolman::SpoolmanInventory::new()?)),
             send_queue: owner.send_queue(policy)?,
             cancel_jobs: owner.jobs(policy)?,
             cancel_worker,

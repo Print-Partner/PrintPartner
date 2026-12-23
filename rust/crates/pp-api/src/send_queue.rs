@@ -55,6 +55,7 @@ use pp_storage::{
     read_model::{ReadClient, farm::QueuedSend},
     send_queue::writes::{
         BAD_UNITS, CHANGED, NewItem, Reply, Request, SendQueueClient, may_have_written,
+        reflow::Availability,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,7 @@ use std::{
 };
 
 pub mod moves;
+pub mod reflow;
 mod units;
 pub use units::{SendUnitsPart, SendUnitsPreview, SlicedFileRead};
 
@@ -122,6 +124,9 @@ pub trait SendTargets: Send + Sync + 'static {
     /// Copies an item's staged file into a new directory for Requeue.
     /// Called on a blocking thread, only after storage accepted the requeue.
     fn restage(&self, item: &Value) -> std::io::Result<Restaged>;
+    /// What the status watcher last saw of `printer_id`, for Reflow. Reads
+    /// only the watcher's cache: never contacts a printer.
+    fn availability(&self, printer_id: &str) -> Availability;
 }
 
 /// What [`SendTargets::restage`] did.
@@ -220,6 +225,7 @@ pub fn send_queue_router(
             post(moves::requeue),
         )
         .route("/printer-send-queue/undo", post(moves::undo))
+        .route("/printer-send-queue/reflow", post(reflow::reflow))
         .route("/printer-send-queue/{id}/dispatch", post(dispatch))
         .route("/printer-send-queue/{id}/reconcile", post(reconcile))
         .route("/printer-send-queue/{id}", delete(remove));
@@ -361,7 +367,11 @@ fn present(reply: Option<anyhow::Result<Reply>>) -> Response {
             code,
         })) => refused(status, detail, code),
         Some(Ok(
-            Reply::Items(_) | Reply::UploadOnly(_) | Reply::Moved { .. } | Reply::Undone { .. },
+            Reply::Items(_)
+            | Reply::UploadOnly(_)
+            | Reply::Moved { .. }
+            | Reply::Undone { .. }
+            | Reply::Reflowed(_),
         ))
         | None => internal(),
         Some(Err(error)) => match error.downcast_ref::<Refusal>() {
@@ -673,7 +683,8 @@ async fn drain(
                 | Reply::Items(_)
                 | Reply::UploadOnly(_)
                 | Reply::Moved { .. }
-                | Reply::Undone { .. } => {}
+                | Reply::Undone { .. }
+                | Reply::Reflowed(_) => {}
             }
         }
         Ok(Ok(results))
@@ -702,7 +713,7 @@ fn unsettled(error: &anyhow::Error) -> &'static str {
 /// and checked by `pp-core`'s mounted-route contract test. Add to queue takes
 /// a `multipart/form-data` body, so it lists no request DTO; Send now sends no
 /// body, since the replacement UI never sends `force`.
-pub const CLIENT_ROUTES: [ClientRoute; 10] = [
+pub const CLIENT_ROUTES: [ClientRoute; 11] = [
     route(
         "addQueuedSend",
         "POST",
@@ -790,6 +801,13 @@ pub const CLIENT_ROUTES: [ClientRoute; 10] = [
         "/api/v2/printer-send-queue/undo",
         Some("UndoQueueRequest"),
         "SendQueue",
+    ),
+    route(
+        "reflowSendQueue",
+        "POST",
+        "/api/v2/printer-send-queue/reflow",
+        Some("ReflowRequest"),
+        "ReflowResult",
     ),
 ];
 
@@ -907,5 +925,6 @@ pub fn client_document(document: &mut Value) -> Result<(), serde_json::Error> {
     if let Some(fixtures) = document["fixtures"].as_array_mut() {
         fixtures.extend(cases);
     }
+    reflow::client_document(document)?;
     moves::client_document(document, item(SendState::Queued, false))
 }

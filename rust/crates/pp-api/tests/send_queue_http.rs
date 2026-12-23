@@ -5,17 +5,23 @@
 use axum::{Router, http::StatusCode};
 use loopback::ORIGIN;
 use pp_api::{
-    accepted::AcceptedHttpConfig,
+    accepted::{AcceptedHttpConfig, InventoryReader},
     send_queue::{Prepared, Restaged, SendTargets, send_queue_router},
 };
 use pp_storage::{
     Limits, WriterOwner,
     auth::{AuthPolicy, FirstUserTenant, RegistrationPolicy, SessionTenantPolicy},
-    send_queue::{INTERRUPTED_ERROR, writes::NOT_PRINTED},
+    read_model::stock::{Inventory, InventorySpool, SpoolmanIntegration},
+    send_queue::{
+        INTERRUPTED_ERROR,
+        writes::{NOT_PRINTED, reflow::Availability},
+    },
 };
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     path::PathBuf,
+    pin::Pin,
     sync::{Arc, Mutex},
 };
 
@@ -40,6 +46,8 @@ type OnPrepare = Box<dyn FnOnce(&str) + Send>;
 struct Targets {
     /// Printers that are not idle.
     busy: Vec<&'static str>,
+    /// Printers that started printing after the fixture was made.
+    started: Mutex<Vec<&'static str>>,
     /// Items whose staged file is gone.
     missing: Vec<&'static str>,
     /// Items whose staged file is over the send limit.
@@ -119,6 +127,15 @@ impl SendTargets for Targets {
         }
         self.stage(item["filename"].as_str().unwrap(), b"copy")
             .map(Restaged::Copied)
+    }
+
+    fn availability(&self, printer_id: &str) -> Availability {
+        match printer_id {
+            id if self.busy.contains(&id) => Availability::Busy,
+            id if self.started.lock().unwrap().contains(&id) => Availability::Busy,
+            id if id.starts_with("off") => Availability::Offline,
+            _ => Availability::Idle,
+        }
     }
 
     fn discard(&self, item: &Value) {
@@ -1128,6 +1145,10 @@ async fn gre_2491_an_item_moved_during_its_send_stays_queued() {
 /// q5 failed with its staged file gone, q6 removed with a file over the send
 /// limit; p-a and p-b share a profile and p-c has a deeper bed.
 fn moving_queue() -> Queue {
+    moving_queue_with(Vec::new())
+}
+
+fn moving_queue_with(busy: Vec<&'static str>) -> Queue {
     let items = [
         ("q1", "p-a", "queued", None),
         ("q2", "p-a", "queued", None),
@@ -1137,6 +1158,7 @@ fn moving_queue() -> Queue {
         ("q6", "p-a", "cancelled", None),
     ];
     let targets = Targets {
+        busy,
         missing: vec!["q5"],
         oversized: vec!["q6"],
         ..Targets::default()
@@ -1411,4 +1433,193 @@ async fn gre_2234_requeue_and_undo_over_http_never_send() {
         (*queue.targets.dispatches.lock().unwrap(), queue.counts().1),
         (0, 0)
     );
+}
+
+impl Queue {
+    /// Every column of every queue row, in position order.
+    fn snapshot(&self) -> Value {
+        let database = rusqlite::Connection::open(self.root.join("print-partner.db")).unwrap();
+        let text = |sql: &str| database.query_row(sql, [], |row| row.get::<_, String>(0));
+        let columns =
+            text("SELECT group_concat(name) FROM pragma_table_info('printer_send_queue')");
+        let columns = columns.unwrap();
+        assert_eq!(columns.split(',').count(), 20);
+        let rows = text(&format!(
+            "SELECT json_group_array(json_array({columns})) FROM (SELECT * FROM printer_send_queue ORDER BY position)"
+        ));
+        serde_json::from_str(&rows.unwrap()).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn gre_1015_reflow_previews_without_writing_and_applies_all_or_nothing() {
+    let queue = moving_queue_with(vec!["p-a"]);
+    let fill = "UPDATE printer_send_queue SET host_name='host-'||id,profile_id=7,start=1,estimated_duration_seconds=90,estimated_grams=20";
+    let database = rusqlite::Connection::open(queue.root.join("print-partner.db")).unwrap();
+    database.execute(fill, []).unwrap();
+    let path = "/api/v2/printer-send-queue/reflow";
+    for cookie in [None, Some("pp_session=wrong")] {
+        let (status, _) =
+            loopback::send(&queue.router, "POST", path, Some("{\"x\":1}"), cookie).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    for body in [
+        r#"{"x":1}"#,
+        r#"{"mode":"preview","force":true}"#,
+        r#"{"mode":"apply"}"#,
+    ] {
+        let (status, _) = queue.send("POST", path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let before = queue.snapshot();
+    let (status, preview) = queue.send("POST", path, r#"{"mode":"preview"}"#).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(queue.snapshot(), before, "preview writes no queue row");
+    let pairs = |list: &Value, key: &str| -> Vec<(String, String)> {
+        let list = list.as_array().unwrap().iter();
+        list.map(|m| {
+            (
+                m["item_id"].as_str().unwrap().into(),
+                m[key].as_str().unwrap().into(),
+            )
+        })
+        .collect()
+    };
+    assert_eq!(
+        (&preview["mode"], &preview["queue_version"]),
+        (&json!("preview"), &json!(0))
+    );
+    assert_eq!(
+        pairs(&preview["moves"], "to_printer_id"),
+        [("q1".into(), "p-b".into()), ("q2".into(), "p-b".into())]
+    );
+    assert_eq!(
+        pairs(&preview["skipped"], "reason_code"),
+        [("q4".into(), "profile_mismatch".into())]
+    );
+    let apply = |id: &Value| json!({"mode": "apply", "preview_id": id}).to_string();
+    let (status, missing) = queue.send("POST", path, &apply(&json!("nope"))).await;
+    assert_eq!(
+        (status, &missing["code"]),
+        (StatusCode::NOT_FOUND, &json!("not_found"))
+    );
+
+    let move_q2 = r#"{"target_printer_id":"p-b","expected_version":0}"#;
+    for stale in ["p-b printing", "q2 moved"] {
+        if stale == "q2 moved" {
+            let path = "/api/v2/printer-send-queue/items/q2/move";
+            queue.send("POST", path, move_q2).await;
+        } else {
+            queue.targets.started.lock().unwrap().push("p-b");
+        }
+        let changed = queue.snapshot();
+        let (status, refused) = queue
+            .send("POST", path, &apply(&preview["preview_id"]))
+            .await;
+        assert_eq!(
+            (status, &refused["code"]),
+            (StatusCode::CONFLICT, &json!("queue_changed")),
+            "{stale}"
+        );
+        assert_eq!(queue.snapshot(), changed, "{stale}");
+        queue.targets.started.lock().unwrap().clear();
+    }
+    let changed = queue.snapshot();
+
+    let (_, preview) = queue.send("POST", path, r#"{"mode":"preview"}"#).await;
+    assert_eq!(preview["queue_version"], json!(1));
+    let (status, applied) = queue
+        .send("POST", path, &apply(&preview["preview_id"]))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert_eq!(
+        (&applied["mode"], &applied["version"]),
+        (&json!("apply"), &json!(2))
+    );
+    assert_eq!(
+        pairs(&applied["moves"], "from_printer_id"),
+        [("q1".into(), "p-a".into())]
+    );
+    let undo = json!({"undo_token": applied["undo_token"]}).to_string();
+    let (status, _) = queue
+        .send("POST", "/api/v2/printer-send-queue/undo", &undo)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(queue.snapshot(), changed, "undo restores every row");
+    assert_eq!(
+        (*queue.targets.dispatches.lock().unwrap(), queue.counts().1),
+        (0, 0),
+        "nothing dispatched"
+    );
+}
+
+/// Spoolman's one spool: its filament and grams left, which a test changes.
+struct Stock(Mutex<(i64, f64)>);
+
+impl InventoryReader for Stock {
+    fn read(
+        &self,
+        _: SpoolmanIntegration,
+    ) -> Pin<Box<dyn Future<Output = Option<Inventory>> + Send>> {
+        let (filament_id, grams) = *self.0.lock().unwrap();
+        let spool = InventorySpool {
+            id: 7,
+            filament_id,
+            remaining_g: Some(grams),
+            ..Default::default()
+        };
+        Box::pin(std::future::ready(Some(Inventory {
+            filaments: HashMap::new(),
+            spools: vec![spool],
+        })))
+    }
+}
+
+/// Reflow checks the filament and the exact weight Spoolman reports, at
+/// preview and again at apply.
+#[tokio::test]
+async fn gre_1015_reflow_checks_the_spool_spoolman_reports() {
+    let queue = moving_queue_with(vec!["p-a"]);
+    let sql = rusqlite::Connection::open(queue.root.join("print-partner.db")).unwrap();
+    sql.execute_batch(
+        r#"DELETE FROM printer_send_queue WHERE id<>'q1';
+           UPDATE printer_send_queue SET estimated_grams=20.5,filament_color_id='spoolman:sm:filament:3';
+           UPDATE app_settings SET value='{"farm":true,"spoolman":true}' WHERE tenant_id='default' AND key='feature_toggles';
+           INSERT OR REPLACE INTO app_settings(tenant_id,key,value) VALUES('default','integrations','[{"id":"sm","type":"spoolman","name":"Shop","config":{"base_url":"http://127.0.0.1:9"}}]');
+           UPDATE app_settings SET value=json_set(value,'$[1].loaded_filaments',json('[{"slot":1,"filament_color_id":null,"label":"","spool_id":"spoolman:sm:spool:7"}]')) WHERE tenant_id='default' AND key='printer.fleet';"#,
+    )
+    .unwrap();
+    let stock = Arc::new(Stock(Mutex::new((3, 20.8))));
+    let router = send_queue_router(
+        AcceptedHttpConfig::new(ORIGIN, "default")
+            .unwrap()
+            .with_stock(stock.clone()),
+        queue._owner.send_queue(POLICY).unwrap(),
+        queue._owner.accepted_reads_with_policy(POLICY).unwrap(),
+        Arc::clone(&queue.targets) as Arc<dyn SendTargets>,
+    );
+    let reflow = async |body: Value| {
+        let path = "/api/v2/printer-send-queue/reflow";
+        let cookie = Some("pp_session=required-unit-fixture-secret");
+        loopback::send(&router, "POST", path, Some(&body.to_string()), cookie).await
+    };
+    let (_, preview) = reflow(json!({"mode": "preview"})).await;
+    assert_eq!(preview["moves"][0]["to_printer_id"], "p-b", "{preview}");
+    let apply = json!({"mode": "apply", "preview_id": preview["preview_id"]});
+
+    for changed in [(4, 20.8), (3, 20.4)] {
+        *stock.0.lock().unwrap() = changed;
+        let before = queue.snapshot();
+        let (status, refused) = reflow(apply.clone()).await;
+        assert_eq!(
+            (status, &refused["code"]),
+            (StatusCode::CONFLICT, &json!("queue_changed")),
+            "{changed:?}"
+        );
+        assert_eq!(queue.snapshot(), before);
+    }
+    *stock.0.lock().unwrap() = (3, 20.8);
+    let (status, applied) = reflow(apply).await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert_eq!(applied["moves"].as_array().unwrap().len(), 1);
 }

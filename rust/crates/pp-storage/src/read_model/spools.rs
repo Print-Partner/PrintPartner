@@ -231,13 +231,13 @@ pub fn fleet_spools(
         let mut owned: Vec<_> = inventory.spools.iter().collect();
         owned.sort_by_key(|spool| spool.id);
         for spool in owned {
-            let spool_id = format!("spoolman:{}:spool:{}", integration.id, spool.id);
+            let spool_id = spool_ref(&integration.id, spool.id);
             let filament = inventory.filaments.get(&spool.filament_id);
             let text = |pick: fn(&super::stock::InventoryFilament) -> &Option<String>| {
                 filament.and_then(|filament| pick(filament).clone())
             };
             spools.push(FleetSpool {
-                filament_id: format!("spoolman:{}:filament:{}", integration.id, spool.filament_id),
+                filament_id: filament_ref(&integration.id, spool.filament_id),
                 integration_id: integration.id.clone(),
                 name: text(|filament| &filament.name),
                 vendor: text(|filament| &filament.vendor),
@@ -268,17 +268,55 @@ pub fn fleet_spools(
     }
 }
 
-/// Whole grams, rounded down; a negative weight reads as zero.
+/// A spool as Spoolman reported it, for a check that must not round.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveSpool {
+    /// `spoolman:{integration}:filament:{id}`.
+    pub filament_id: String,
+    /// `None` when Spoolman reports no usable remaining weight.
+    pub remaining_grams: Option<f64>,
+}
+
+/// Every spool in `inventories`, by the ID a printer slot stores.
+pub fn live_spools(inventories: &HashMap<String, Option<Inventory>>) -> HashMap<String, LiveSpool> {
+    let read = inventories
+        .iter()
+        .filter_map(|(id, inventory)| Some((id, inventory.as_ref()?)));
+    read.flat_map(|(integration, inventory)| {
+        inventory.spools.iter().map(move |spool| {
+            let live = LiveSpool {
+                filament_id: filament_ref(integration, spool.filament_id),
+                remaining_grams: weight(spool.remaining_g),
+            };
+            (spool_ref(integration, spool.id), live)
+        })
+    })
+    .collect()
+}
+
+pub(crate) fn spool_ref(integration: &str, id: i64) -> String {
+    format!("spoolman:{integration}:spool:{id}")
+}
+
+fn filament_ref(integration: &str, id: i64) -> String {
+    format!("spoolman:{integration}:filament:{id}")
+}
+
 /// The largest whole number a JSON reader holds exactly (`2^53 - 1`), the
 /// generated client's bound on gram fields.
 const MAX_SAFE_GRAMS: f64 = 9_007_199_254_740_991.0;
 
-/// Whole grams, rounded down, with a negative reading as zero. A value that
-/// is not finite or exceeds [`MAX_SAFE_GRAMS`] is unknown, never a guess.
-fn grams(value: Option<f64>) -> Option<u64> {
+/// Grams, with a negative reading as zero. A value that is not finite or
+/// exceeds [`MAX_SAFE_GRAMS`] is unknown, never a guess.
+fn weight(value: Option<f64>) -> Option<f64> {
     value
         .filter(|grams| grams.is_finite() && *grams <= MAX_SAFE_GRAMS)
-        .map(|grams| grams.max(0.0).floor() as u64)
+        .map(|grams| grams.max(0.0))
+}
+
+/// [`weight`] in whole grams, rounded down.
+fn grams(value: Option<f64>) -> Option<u64> {
+    weight(value).map(|grams| grams.floor() as u64)
 }
 
 #[cfg(test)]

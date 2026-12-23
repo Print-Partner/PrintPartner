@@ -76,6 +76,7 @@ pub enum Field {
     Margin,
     FilamentSlots,
     IntegrationId,
+    Nozzle,
     /// The `slots` of a loaded-filament write (GRE-2226).
     Slots,
 }

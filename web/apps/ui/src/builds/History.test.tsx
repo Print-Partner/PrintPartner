@@ -4,6 +4,7 @@ import type {
   DraftWorkspace,
   Health,
 } from "@print-partner/rust-client";
+import { onlineManager } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -517,6 +518,23 @@ describe("UI8-02 R on a snapshot opens Restore as draft into the Accept gate", (
       },
     ]);
     expect(requested(fetchMock)).toContain("/api/v2/plans/2/drafts/12/accept-preview");
+  });
+
+  it("replaces no draft while the browser has no network, as the Plan tab may hold an edit of it", async () => {
+    const fetchMock = restoreCore(restored, { open: true });
+    renderAt("/builds/2/history", fetchMock);
+    await screen.findByText("Snapshot before apply");
+    try {
+      onlineManager.setOnline(false);
+      fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
+      await new Promise((settled) => setTimeout(settled, 50));
+      expect(writes(fetchMock)).toEqual([]);
+      expect(requested(fetchMock)).not.toContain("/api/v2/plans/2/drafts");
+    } finally {
+      onlineManager.setOnline(true);
+    }
+    await screen.findByRole("dialog", { name: "Accept this draft" });
+    expect(writes(fetchMock)).toHaveLength(1);
   });
 
   it("Restore as draft names the open draft it replaces", async () => {

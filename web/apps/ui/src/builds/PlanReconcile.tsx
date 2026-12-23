@@ -19,9 +19,9 @@ import {
 export const planKey = (id: number) => ["core", "plan", id] as const;
 
 /**
- * The Plan tab alone still waits for the browser's network, as every screen did before GRE-2500.
- * Its writes read the draft that the last read left, so they must not run beside reads that go on
- * while they wait. GRE-2544 ends this.
+ * The Plan tab, and History's Restore as draft that replaces its draft, still wait for the browser's
+ * network, as every screen did before GRE-2500. The tab's writes read the draft that the last read
+ * left, so nothing may change it while they wait. GRE-2544 ends this.
  */
 export const PLAN_NETWORK = { networkMode: "online" } as const;
 

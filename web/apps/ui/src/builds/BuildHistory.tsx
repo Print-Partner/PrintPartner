@@ -11,6 +11,7 @@ import { OlderEntries, pagedScreenState } from "../screen/OlderEntries";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import { NotFound } from "../screen/screens";
 import { planKey, planQuery, type RestoredState } from "./BuildPlan";
+import { PLAN_NETWORK } from "./PlanReconcile";
 import { BuildTabs, type WorkspaceContext } from "./BuildWorkspace";
 import { dateText } from "./format";
 import { identityOf } from "./plan";
@@ -218,6 +219,8 @@ function useRestore(id: number) {
   const inFlight = useRef(false);
   const pending = useRef(new Map<string, PendingRestore>());
   const mutation = useMutation({
+    // It replaces the Plan tab's draft, so it must not pass an edit that tab still holds.
+    ...PLAN_NETWORK,
     mutationFn: async (entry: Entry) => {
       let restore = pending.current.get(entry.link.id);
       if (!restore) {

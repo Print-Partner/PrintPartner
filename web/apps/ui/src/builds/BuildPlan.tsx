@@ -92,6 +92,7 @@ const restoredOf = (state: unknown): RestoredState["restored"] | null => {
  * shows comes from the Rust core; nothing here guesses the accepted Plan.
  */
 export const planQuery = (id: number, selected?: RefObject<number | null>) => ({
+  ...PLAN_NETWORK,
   queryKey: planKey(id),
   queryFn: async ({ signal }: { signal: AbortSignal }): Promise<PlanData> => {
     const [drafts, { build, base }] = await Promise.all([
@@ -1189,7 +1190,6 @@ function BuildPlanScreen({ id, active }: { id: number; active: boolean }) {
   };
   const query = useQuery({
     ...planQuery(id, selected),
-    ...PLAN_NETWORK,
     enabled: active && !stale,
   });
   if (query.error instanceof CoreError && query.error.status === 404 && !query.data) {

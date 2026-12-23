@@ -52,10 +52,11 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   reports no network (`createQueryClient` in `src/App.tsx`), since the core can
   be on the same computer. A change that cannot reach the core fails, after its
   own retries; it is never held for the network. A retry due while the window is
-  hidden runs when the window is back. Reads run again on reconnect, once no
-  change is under way. The Plan tab keeps naming each edit that was not saved
-  until the Plan holds it, and never saves an edit to a draft that replaced the
-  one it was made in.
+  hidden runs when the window is back. Reads run again on reconnect, also
+  while a change is under way, so a change names what it was made for. The Plan
+  tab keeps naming each edit that was not saved until the Plan holds it, never
+  saves an edit to a draft that replaced the one it was made in, and matches
+  printed units for such a draft only when asked.
 
 Every screen renders through `ScreenTemplate` (`src/screen/ScreenTemplate.tsx`).
 Loading reserves its

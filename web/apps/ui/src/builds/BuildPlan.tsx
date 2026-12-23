@@ -174,6 +174,9 @@ function useFailedEdits() {
   return { failed, settle, clear: () => setFailed([]) };
 }
 
+/** An edit was not sent, because the draft it was made in is no longer the open one. */
+class DraftReplaced extends NotSentError {}
+
 /** Draft writes run one at a time, each against the draft the last one left. */
 function useDraftWrites(
   id: number,
@@ -199,7 +202,7 @@ function useDraftWrites(
     if (!data) throw new Error("The Plan has not loaded yet");
     const draftId = madeIn.current.get(key);
     if (draftId !== undefined && data.draft?.workspace.draft.draft_id !== draftId) {
-      throw new NotSentError("Another draft is open now. Make the change again.");
+      throw new DraftReplaced("Another draft is open now.");
     }
     return data;
   };
@@ -312,6 +315,8 @@ const keyOf = (mutation: { state: { variables: unknown } }) =>
 /**
  * The draft writes sent with `keys` that have settled, and whether each failed: refused,
  * or its outcome never confirmed. A field that sent one keeps its value only when it failed.
+ * One made for a draft that is gone has not failed here: kept, its value would go to the new
+ * draft with the next edit. The status line names it instead.
  */
 function useSettledWrites(writes: Writes, keys: readonly string[]) {
   return useMutationState({
@@ -323,7 +328,7 @@ function useSettledWrites(writes: Writes, keys: readonly string[]) {
     },
     select: (mutation) => ({
       key: keyOf(mutation) ?? "",
-      failed: mutation.state.status === "error",
+      failed: mutation.state.status === "error" && !(mutation.state.error instanceof DraftReplaced),
     }),
   });
 }
@@ -348,7 +353,9 @@ function SaveStatus({ data, writes }: { data: PlanData; writes: Writes }) {
   const others = moved
     ? []
     : writes.failed.filter(
-        ({ key, landed }) => (!failed || key !== last.variables?.key) && !landed(data),
+        ({ key, landed }) =>
+          (!failed || failed instanceof DraftReplaced || key !== last.variables?.key) &&
+          !landed(data),
       );
   return (
     <p

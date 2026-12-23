@@ -416,42 +416,19 @@ describe("the app's QueryClient", () => {
     client.unmount();
   });
 
-  it.each([
-    ["in flight", true],
-    ["waiting to retry in a hidden window", false],
-  ])("reads again on reconnect only after a change %s has settled", async (_, focused) => {
-    let answer = () => {};
-    const mutationFn = vi.fn(() =>
-      focused || mutationFn.mock.calls.length > 1
-        ? new Promise<string>((done) => (answer = () => done("receipt")))
-        : Promise.reject(new TypeError("Failed to fetch")),
-    );
+  it("reads again on reconnect while a change is still unanswered", async () => {
     const queryFn = vi.fn(async () => "read");
     const client = createQueryClient();
     client.mount();
     const read = new QueryObserver(client, { queryKey: ["test"], queryFn });
     const stop = read.subscribe(() => {});
-    const change = new MutationObserver(client, { mutationFn, retry: 1, retryDelay: 0 });
-    try {
-      await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(1));
-      act(() => focusManager.setFocused(focused));
-      const sent = change.mutate();
-      if (!focused) await waitFor(() => expect(change.getCurrentResult().isPaused).toBe(true));
-      onlineManager.setOnline(false);
-      onlineManager.setOnline(true);
-      await new Promise((later) => setTimeout(later, 20));
-      expect(queryFn).toHaveBeenCalledTimes(1);
-      act(() => focusManager.setFocused(true));
-      await waitFor(() => expect(mutationFn).toHaveBeenCalledTimes(focused ? 1 : 2));
-      expect(queryFn).toHaveBeenCalledTimes(1);
-      answer();
-      expect(await sent).toBe("receipt");
-      await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
-    } finally {
-      focusManager.setFocused(undefined);
-      stop();
-      client.unmount();
-    }
+    await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(1));
+    void new MutationObserver(client, { mutationFn: () => new Promise(() => {}) }).mutate();
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+    await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+    stop();
+    client.unmount();
   });
 
   it("sends a change at once or fails it, and never holds it for a reconnect", async () => {

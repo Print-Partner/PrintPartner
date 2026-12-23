@@ -43,7 +43,7 @@ interface Match {
  */
 function useReconcile(id: number, draftId: number) {
   const client = useQueryClient();
-  // The key of a send whose outcome is not known yet, and the decisions it carried.
+  // The key of a send whose outcome is not known yet, and the draft and decisions it carried.
   const unsure = useRef<{ key: string; decisions: string } | null>(null);
   // Each key's expected snapshot, read when it first runs, so a resend repeats its body.
   const digests = useRef(new Map<string, string>());
@@ -86,7 +86,7 @@ function useReconcile(id: number, draftId: number) {
     },
   });
   const send = (decisions: UnitDecision[], onSaved: (workspace: DraftWorkspace) => void) => {
-    const text = JSON.stringify(decisions);
+    const text = JSON.stringify([draftId, decisions]);
     const key = unsure.current?.decisions === text ? unsure.current.key : newKey();
     unsure.current = { key, decisions: text };
     mutation.mutate({ decisions, key, draftId }, { onSuccess: onSaved });
@@ -181,6 +181,7 @@ function ReconcileStep({
   workspace,
   reconcile,
   sent,
+  replaced,
   checking,
   headingRef,
   onSend,
@@ -189,6 +190,8 @@ function ReconcileStep({
   reconcile: Reconcile["mutation"];
   /** Whether a match was already sent from this gate. */
   sent: boolean;
+  /** Whether another draft took the place of the one the gate was opened for. */
+  replaced: boolean;
   headingRef: (node: HTMLHeadingElement | null) => void;
   /** Whether the gate is previewing again after a match. */
   checking: boolean;
@@ -217,12 +220,14 @@ function ReconcileStep({
   // A draft with nothing to decide is matched without asking, once per gate and only before
   // any other send, so the user's answers are never replaced. If the core still asks after
   // that, the user sends it again, so a core that keeps refusing is never written in a loop.
+  // Opening the gate asked for its own draft only, so the user also sends it for another.
   const sentOnce = useRef(false);
   useEffect(() => {
-    if (!automatic || sent || offline || sentOnce.current || reconcile.isPending) return;
+    if (!automatic || sent || replaced || offline || sentOnce.current || reconcile.isPending)
+      return;
     sentOnce.current = true;
     onSend([]);
-  }, [automatic, sent, offline, reconcile.isPending, onSend]);
+  }, [automatic, sent, replaced, offline, reconcile.isPending, onSend]);
 
   const decidable = conflicts.filter((c) => conflictOptions(workspace, c).length > 0);
   const blocked = stepBlocked({
@@ -267,7 +272,9 @@ function ReconcileStep({
         </p>
       )}
       {/* The automatic match offers its button only once its own send has settled. */}
-      {(!automatic || reconcile.isError || (sent && !reconcile.isPending && !checking)) && (
+      {(!automatic ||
+        reconcile.isError ||
+        ((sent || replaced) && !reconcile.isPending && !checking)) && (
         <div className="pp-dialog-actions">
           <button
             type="button"
@@ -317,7 +324,9 @@ export function useMatchStep(
   },
   onMatched: () => void,
 ): { needed: boolean; step: ReactNode; done: ReactNode } {
-  const reconcile = useReconcile(id, workspace.draft.draft_id);
+  const draftId = workspace.draft.draft_id;
+  const reconcile = useReconcile(id, draftId);
+  const [openedFor] = useState(draftId);
   const [sent, setSent] = useState(false);
   const [matched, setMatched] = useState(false);
   // Where focus goes once the answer is on screen: the summary, or the step's questions.
@@ -350,6 +359,7 @@ export function useMatchStep(
         workspace={workspace}
         reconcile={reconcile.mutation}
         sent={sent}
+        replaced={draftId !== openedFor}
         checking={preview.isFetching}
         headingRef={focusOn("step")}
         onSend={send}

@@ -1233,7 +1233,15 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
         await waitFor(() => expect(writes(fetchMock)).toHaveLength(sent));
         first();
       }
-      await screen.findByText(/^Not saved: Another draft is open now\. Make the change again\./);
+      await screen.findByText(
+        `Not saved: Another draft is open now. Still not saved: stl/gear.stl: Include; ${kind === "header" ? "Name: Kit v9" : "stl/bracket.stl quantity: 5"}. Make the change again.`,
+      );
+      // The next edit does not take the refused one along: its field shows the new draft.
+      expect(edited.value).toBe(kind === "header" ? "Bracket kit v2" : "");
+      fireEvent.focus(field("Customer"));
+      fireEvent.blur(field("Customer"));
+      fireEvent.focus(edited);
+      fireEvent.blur(edited);
       const bodies = writes(fetchMock).map((sent) => sent.body);
       expect(bodies).toEqual(Array(3).fill(bodies[0]));
       expect(bodies[0].expected_draft.draft_id).toBe(9);
@@ -1965,6 +1973,39 @@ describe("GRE-1276 the Accept gate matches printed units first", () => {
     } finally {
       act(() => focusManager.setFocused(undefined));
     }
+  });
+
+  it("matches a draft that replaced the gate's own only when asked", async () => {
+    const next = { ...DRAFT, draft_id: 17 };
+    const base = core({
+      write: (path) => {
+        if (path.endsWith("/apply")) return new Promise(() => {});
+        return path.endsWith("/17/reconciliation")
+          ? json({ ...matched(), draft: next })
+          : undefined;
+      },
+    });
+    const fetchMock = vi.fn((path: string, init?: RequestInit) =>
+      path.endsWith("/17/accept-preview") ? Promise.resolve(needsMatch()) : base(path, init),
+    );
+    const client = renderAt(fetchMock);
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    const gate = await screen.findByRole("dialog", { name: "Accept this draft" });
+    await within(gate).findByText(/saves a snapshot/);
+    fireEvent.click(within(gate).getByRole("button", { name: "Accept" }));
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+    act(() => {
+      client.setQueryData<PlanData>(["core", "plan", 2], (data) => ({
+        ...data!,
+        draft: { ...data!.draft!, workspace: { ...unmatched(), draft: next } },
+      }));
+    });
+    const match = await within(gate).findByRole("button", { name: "Match printed units" });
+    await waitFor(() => expect(match.getAttribute("aria-disabled")).toBeNull());
+    expect(writes(fetchMock).map(({ path }) => path)).toEqual(["/api/v2/plans/2/drafts/9/apply"]);
+    fireEvent.click(match);
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+    expect(writes(fetchMock)[1]!.path).toBe("/api/v2/plans/2/drafts/17/reconciliation");
   });
 
   it("keeps Accept off and shows the step while the match is saving", async () => {

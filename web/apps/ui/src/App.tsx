@@ -1,13 +1,10 @@
 import {
-  onlineManager,
   QueryClient,
   QueryClientProvider,
   type DefaultError,
   type DefaultedQueryObserverOptions,
   type FetchQueryOptions,
-  type MutationCache,
   type QueryKey,
-  type QueryClientConfig,
   type QueryObserverOptions,
 } from "@tanstack/react-query";
 import { useEffect } from "react";
@@ -71,45 +68,16 @@ class AppQueryClient extends QueryClient {
     };
   }
 
-  #reconnected = false;
-
-  constructor(config?: QueryClientConfig) {
-    super(config);
-    // Before the base class listens, in `mount`: its listener calls `resumePausedMutations`. The
-    // client lives as long as the page, and so does this.
-    onlineManager.subscribe((online) => {
-      this.#reconnected = online;
-    });
-  }
-
   /**
-   * The base class calls this, waits for it, and then lets reads run.
-   *
-   * On reconnect they wait for every change still under way, as a read could replace the draft
-   * that a change or its retry was made for. When a hidden window is back they do not wait: a
+   * The base class calls this, waits for it, and then lets reads run. They do not wait here: a
    * change can be queued behind a read that paused with it (the Plan's saves read the draft in
-   * between), and would never end. Neither waits for the browser's network.
+   * between), or never be answered. So a read can replace what is on screen while a change is
+   * under way, and each change must name what it was made for.
    */
   override resumePausedMutations(): Promise<unknown> {
-    const reconnected = this.#reconnected;
-    this.#reconnected = false;
-    const cache = this.getMutationCache();
-    void cache.resumePausedMutations();
-    return reconnected ? settled(cache) : Promise.resolve();
+    void this.getMutationCache().resumePausedMutations();
+    return Promise.resolve();
   }
-}
-
-/** Resolves once no change is under way. */
-function settled(cache: MutationCache): Promise<void> {
-  return new Promise((resolve) => {
-    const check = () => {
-      if (cache.find({ status: "pending" })) return;
-      stop();
-      resolve();
-    };
-    const stop = cache.subscribe(check);
-    check();
-  });
 }
 
 /**

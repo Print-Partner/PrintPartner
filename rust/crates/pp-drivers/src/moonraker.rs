@@ -223,6 +223,12 @@ impl Drop for Poller {
         }
     }
 }
+impl Poller {
+    /// It reads no more: it was cancelled, or its task panicked.
+    fn has_ended(&self) -> bool {
+        self.cancel.is_cancelled() || self.task.as_ref().is_some_and(JoinHandle::is_finished)
+    }
+}
 pub struct Watchers {
     hosts: HashMap<String, Poller>,
     /// Moonraker ids of the last valid snapshot; kept across transient stops.
@@ -373,7 +379,7 @@ impl Watchers {
         let removed: Vec<_> = self
             .hosts
             .iter()
-            .filter(|(id, p)| p.cancel.is_cancelled() || wanted.get(*id) != Some(&p.host))
+            .filter(|(id, p)| p.has_ended() || wanted.get(*id) != Some(&p.host))
             .map(|(id, _)| id.clone())
             .collect();
         for id in removed {
@@ -486,7 +492,7 @@ struct Shared {
 }
 /// A Moonraker or PrusaLink host's poller: one status read per interval while
 /// it answers, the backoff with jitter while it does not. A redirect publishes
-/// `redirected` and ends the task.
+/// `redirected` and polls no more.
 fn poll_host(
     guard: HttpGuard,
     config: Host,
@@ -514,6 +520,8 @@ fn poll_host(
                 }
                 Err(Failure::Redirect) => {
                     publish(&current, &port, &id, redirected);
+                    // It stays a live task: one that ended uncancelled has panicked.
+                    stopped.cancelled().await;
                     break;
                 }
                 Err(failure) => {
@@ -807,8 +815,9 @@ mod tests {
         let hosts: Vec<Host> = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(hosts.len(), MAX_HOSTS);
     }
+    use pp_net::outbound::{Resolution, Resolver};
     use pp_testkit::moonraker::RecordedPrinter;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
@@ -1325,6 +1334,59 @@ mod tests {
         );
         watchers.stop().await;
         assert_eq!(from("moonraker", "http://127.0.0.1:9"), None);
+    }
+    /// Resolves every name to this computer, and panics once `broken`.
+    struct Breakable(Arc<AtomicBool>);
+    impl Resolver for Breakable {
+        fn resolve(&self, _: String) -> Resolution {
+            assert!(!self.0.load(Ordering::SeqCst), "injected resolver panic");
+            Box::pin(async { Ok(vec![[127, 0, 0, 1].into()]) })
+        }
+    }
+    #[tokio::test]
+    async fn gre_2507_a_panicked_poller_is_replaced_and_its_reading_dropped() {
+        let idle = br#"{"result":{"status":{"print_stats":{"state":"standby"}}}}"#;
+        let printer = RecordedPrinter::start(vec![(200, idle)]).unwrap();
+        let url = printer.url().replace("127.0.0.1", "printer.test");
+        let broken = Arc::new(AtomicBool::new(false));
+        let resolver = Arc::new(Breakable(broken.clone()));
+        let guard = HttpGuard::new(resolver, Duration::from_secs(1), 4096).unwrap();
+        let mut watchers = Watchers::with_guard(guard, Duration::from_millis(20));
+        let mut observations = watchers.observations();
+        let hosts = vec![named("p", &url, true)];
+        watchers.replace(hosts.clone()).await.unwrap();
+        next_state(&mut observations, "p", State::Idle).await;
+        broken.store(true, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while live_workers(&watchers) > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the poller did not panic");
+        broken.store(false, Ordering::SeqCst);
+
+        watchers.replace(hosts).await.unwrap();
+        let first = observations.latest_from("p", "moonraker", &url);
+        assert_eq!(first, Some(Status::unknown("Awaiting status")));
+        next_state(&mut observations, "p", State::Idle).await;
+        watchers.stop().await;
+    }
+    #[tokio::test]
+    async fn gre_2507_a_redirecting_host_is_not_polled_again_by_the_same_snapshot() {
+        let printer = RecordedPrinter::start(vec![(302, b"")]).unwrap();
+        let mut watchers = watchers_every(Duration::from_millis(5)).without_node_fallback();
+        let mut observations = watchers.observations();
+        let hosts = vec![named("p", printer.url(), true)];
+        watchers.replace(hosts.clone()).await.unwrap();
+        next_state(&mut observations, "p", State::Offline).await;
+        for _ in 0..3 {
+            watchers.replace(hosts.clone()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(printer.calls(), 1);
+        watchers.stop().await;
+        assert_eq!(observations.latest("p"), None);
     }
     /// Sleep drops a `replace` that is still joining the old poller.
     #[tokio::test]

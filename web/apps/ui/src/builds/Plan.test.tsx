@@ -313,6 +313,41 @@ describe("Plan refresh after Source changes", () => {
     await screen.findByRole("button", { name: "Refresh from Sources" });
   };
 
+  it("keeps an edit refused for another draft through a refresh", async () => {
+    let answer = () => {};
+    let open = false;
+    const { client, fetchMock } = setup(() => undefined);
+    await screen.findByText(DRAFT_OPEN);
+    const inner = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (path, init) => {
+      if (!open && path === draftsPath && !init?.method) return json({ profile_id: 2, drafts: [] });
+      if (path === `${draftsPath}/header` && init?.method) {
+        return new Promise<Response>((done) => {
+          answer = () => done(problem(409, "draft_changed"));
+        });
+      }
+      return inner(path, init);
+    });
+    await act(() => client.refetchQueries({ queryKey: ["core", "plan", 2] }));
+    fireEvent.click(await screen.findByRole("button", { name: "Start a draft" }));
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+    type(field("Name"), "Typed meanwhile");
+    fireEvent.blur(field("Name"));
+    open = true;
+    await act(() => client.refetchQueries({ queryKey: ["core", "plan", 2] }));
+    answer();
+    await screen.findByText(/ot saved.*: Name: Typed meanwhile/);
+    await staleSave();
+    await screen.findByText(/ot saved.*: Name: Typed meanwhile/);
+    click("Refresh from Sources");
+    await screen.findByText("Draft refreshed from current Sources.");
+    const kept = screen.getByRole("button", { name: "Dismiss unsaved edits" }).closest("section")!;
+    expect(within(kept).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "stl/bracket.stl quantity: 7",
+      "Name: Typed meanwhile",
+    ]);
+  });
+
   it("refreshes the observed draft, keeps unsaved text, and saves a correction on the exact successor", async () => {
     const { client, fetchMock } = setup(() => undefined);
     await screen.findByText(DRAFT_OPEN);
@@ -1243,6 +1278,9 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
       replaced = true;
       await reread(client);
       await waitFor(() => expect(gearIncluded().checked).toBe(true));
+      // Draft 17 has the Include, so nothing asks for it there.
+      setQuantity("7");
+      await screen.findByText("Saved to the draft. The Build changes only when you accept.");
       replaced = false;
       await reread(client);
       await waitFor(() => expect(gearIncluded().checked).toBe(false));
@@ -1336,7 +1374,7 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
         writes(fetchMock).map(({ body }) => body.expected_draft?.draft_id ?? null),
       ).toEqual(sent);
       if (other) {
-        await screen.findByText(/Still not saved: Name: Typed meanwhile/);
+        await screen.findByText(/Not saved before the draft changed: Name: Typed meanwhile/);
       } else {
         await screen.findByText("Saved to the draft. The Build changes only when you accept.");
       }
@@ -1384,6 +1422,52 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
         `Still not saved: Name: ${was}`,
       );
     });
+
+    it.each(["the name", "a quantity"])(
+      "sends %s again, not drops it, when it only equals an old answer",
+      async (kind) => {
+        const named = kind === "the name";
+        const first = named ? "Second name" : "6";
+        let down = false;
+        let lose = () => {};
+        const base = core({
+          write: () =>
+            new Promise((_done, reject) => {
+              lose = () => {
+                down = true;
+                reject(new TypeError("Failed to fetch"));
+              };
+            }),
+        });
+        const fetchMock = vi.fn((path: string, init?: RequestInit) =>
+          down && path !== "/health"
+            ? Promise.reject(new TypeError("Failed to fetch"))
+            : base(path, init),
+        );
+        const client = renderAt(fetchMock);
+        await screen.findByText(DRAFT_OPEN);
+        const box = named
+          ? field("Name")
+          : field("Quantity of bracket.stl, blank for 2 from the Source");
+        const was = box.value;
+        const set = named ? setName : setQuantity;
+        set(first);
+        await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+        set(was);
+        await waitFor(() => expect(client.isMutating()).toBe(2));
+        lose();
+        await waitFor(() => expect(client.isMutating()).toBe(0));
+        const sent = writes(fetchMock).length;
+        // Nothing new is typed. The last read predates both saves.
+        const left = named ? field("Customer") : box;
+        fireEvent.focus(left);
+        fireEvent.blur(left);
+        await waitFor(() => expect(client.isMutating()).toBe(0));
+        const again = writes(fetchMock).at(sent)!.body;
+        expect(named ? again.header.name : (again.decisions[0].value ?? "")).toBe(was);
+        expect(screen.getByText(/^Save not confirmed|Still not saved/)).toBeTruthy();
+      },
+    );
 
     it("keeps a lost Exclude when a read from before it answers late", async () => {
       let gear = false;
@@ -1567,7 +1651,7 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
         first();
       }
       await screen.findByText(
-        `Not saved: Another draft is open now. Still not saved: stl/gear.stl: Include; ${kind === "header" ? "Name: Kit v9" : "stl/bracket.stl quantity: 5"}. Make the change again.`,
+        `Not saved: Another draft is open now. Not saved before the draft changed: stl/gear.stl: Include; ${kind === "header" ? "Name: Kit v9" : "stl/bracket.stl quantity: 5"}. Make the change here if you still want it.`,
       );
       // The next edit does not take the refused one along: its field shows the new draft.
       expect(edited.value).toBe(kind === "header" ? "Bracket kit v2" : "");

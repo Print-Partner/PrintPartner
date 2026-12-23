@@ -182,7 +182,8 @@ const draftIdOf = (data: PlanData | undefined) => data?.draft?.workspace.draft.d
  * The edits whose newest write failed, oldest first. A later save of another field must not hide
  * them, so each stays until its own field is saved or set back on its own draft, or a read that
  * began after the failure shows that draft holding it. Then it is done with, even if another window
- * changes that field again. Saving the field on another draft hides it while that one is open.
+ * changes that field again. While another draft is open it is listed apart (`earlier`), or not at
+ * all once that draft shows the same value or its field has been saved there.
  */
 function useFailedEdits(data: PlanData) {
   const [failed, setFailed] = useState<readonly FailedEdit[]>([]);
@@ -192,6 +193,10 @@ function useFailedEdits(data: PlanData) {
       data.read < at || (draftId !== undefined && draftId !== shown) || !landed(data),
   );
   if (lost.length < failed.length) setFailed(lost);
+  const newest = useRef({ lost, read: data.read });
+  useLayoutEffect(() => {
+    newest.current = { lost, read: data.read };
+  });
   const settle = (edits: readonly PlanEdit[], sent: Sent, saved: boolean) => {
     const at = nextMoment();
     setFailed((before) => [
@@ -204,7 +209,13 @@ function useFailedEdits(data: PlanData) {
     ]);
   };
   return {
-    failed: lost.filter(({ redone, draftId }) => !redone || draftId === shown),
+    failed: lost.filter(({ draftId }) => draftId === shown),
+    earlier: lost.filter(
+      ({ draftId, redone, landed }) => draftId !== shown && !redone && !landed(data),
+    ),
+    /** A write of this field may have landed since the last read, so its saved value is unknown. */
+    unsure: ([edit]: readonly PlanEdit[]) =>
+      newest.current.lost.some(({ name, at }) => name === edit?.name && at > newest.current.read),
     settle,
     clear: () => setFailed([]),
   };
@@ -265,7 +276,7 @@ function useDraftWrites(
     !(error instanceof RedirectedWrite) &&
     !recovery.current &&
     shouldRetryDraftWrite(failures, error);
-  const { failed, settle: note, clear } = useFailedEdits(data);
+  const { failed, earlier, unsure, settle: note, clear } = useFailedEdits(data);
   const scope = { id: `plan-draft-${id}` };
   const mutationKey = draftWriteKey(id);
   const header = useMutation({
@@ -350,6 +361,9 @@ function useDraftWrites(
     ),
     mutationKey,
     failed,
+    earlier,
+    unsure: (choice: PlanChoice) => unsure(partEdits(choice)),
+    unsureHeader: (field: keyof HeaderFields) => unsure(headerEdits({ [field]: "" })),
     /** A field set back to its saved value has nothing left to save. */
     setBack: (choice: PlanChoice) => setBack(partEdits(choice)),
     setBackHeader: (fields: Partial<HeaderFields>) => setBack(headerEdits(fields)),
@@ -403,7 +417,7 @@ function SaveStatus({ writes }: { writes: Writes }) {
         : last.isSuccess
           ? "Saved to the draft. The Build changes only when you accept."
           : "";
-  // When the Sources moved, the locked workspace shows each unsaved value itself.
+  // When the Sources moved, the locked workspace shows each unsaved value of its draft itself.
   const others = moved
     ? []
     : writes.failed.filter(
@@ -413,11 +427,13 @@ function SaveStatus({ writes }: { writes: Writes }) {
     <p
       role="status"
       className="pp-save-status"
-      data-failed={failed || others.length > 0 ? "" : undefined}
+      data-failed={failed || others.length + writes.earlier.length > 0 ? "" : undefined}
     >
       {failed && signedOut(failed) ? <SignedOutNote /> : text}
       {others.length > 0 &&
         ` Still not saved: ${others.map((edit) => edit.text).join("; ")}. Make the change again.`}
+      {writes.earlier.length > 0 &&
+        ` Not saved before the draft changed: ${writes.earlier.map((edit) => edit.text).join("; ")}. Make the change here if you still want it.`}
     </p>
   );
 }
@@ -516,7 +532,7 @@ function HeaderForm({
     setInvalid(header.name === "");
     if (header.name === "" || offline || locked || typed.size === 0) return;
     // A field is sent only when it differs from the value it will hold without this write:
-    // the latest unsettled write's value for it, or else the saved value.
+    // the latest unsettled write's value for it, or else the saved value, if that is known.
     const base = fieldsOf(saved);
     const value = (field: keyof HeaderFields, text: string) =>
       headerOf({ ...base, [field]: text })[field];
@@ -524,6 +540,7 @@ function HeaderForm({
       [...typed]
         .filter((field) => {
           const pending = held.findLast((write) => carries(write, field))?.changes[field];
+          if (pending === undefined && writes.unsureHeader(field)) return true;
           return value(field, fields[field]) !== value(field, pending ?? base[field]);
         })
         .map((field) => [field, fields[field]]),
@@ -634,8 +651,10 @@ function useQuantityField(
       // A blur with nothing typed since the last write sends nothing.
       if (value === "invalid" || locked || !edited) return;
       setEdited(false);
-      if (value === sent) writes.setBack(quantityChoice(part, value));
-      else setSentKey(save(quantityChoice(part, value)));
+      const choice = quantityChoice(part, value);
+      const known = queued?.kind === choice.kind || !writes.unsure(choice);
+      if (value === sent && known) writes.setBack(choice);
+      else setSentKey(save(choice));
     },
   };
 }
@@ -1242,7 +1261,11 @@ function PlanBody({
   const [refreshed, setRefreshed] = useState<number | null>(null);
   const refresh = usePlanRefresh(id, sourceRef, saving, KEEP_EDITS, async (plan) => {
     await client.cancelQueries({ queryKey: planKey(id), exact: true });
-    const kept = [...edits.current.values()].flat();
+    const kept = [
+      ...[...edits.current.values()].flat(),
+      // No field holds these.
+      ...writes.earlier.map((edit) => edit.text),
+    ];
     setUnsaved((previous) => [...new Set([...previous, ...kept])]);
     const successor = plan.draft.workspace.draft.draft_id;
     pinDraft(successor);

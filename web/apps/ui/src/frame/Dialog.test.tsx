@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { clickAt } from "./clickAt.test-utils";
 import { DetailSheet } from "./DetailSheet";
 import { Dialog } from "./Dialog";
@@ -311,14 +311,16 @@ it("refuses nothing more once a refused touch is cancelled", () => {
   expect(fireEvent.mouseDown(screen.getByRole("combobox"), { ...at, clientX: 400 })).toBe(true);
 });
 
-/** A dialog whose Save, once pressed, is replaced by a link, or moves down under a new line. */
-function Answers({ moves = false }: { moves?: boolean }) {
+/** A dialog whose Save, once pressed, is replaced by a link. */
+function Answers() {
   const [answered, setAnswered] = useState(false);
-  const save = <button onClick={() => setAnswered(true)}>Save</button>;
   return (
     <Dialog title="Box" onClose={() => {}}>
-      {answered && <a href="#other">Open the other one</a>}
-      {(!answered || moves) && save}
+      {answered ? (
+        <a href="#other">Open the other one</a>
+      ) : (
+        <button onClick={() => setAnswered(true)}>Save</button>
+      )}
     </Dialog>
   );
 }
@@ -327,36 +329,61 @@ it("refuses a double click whose button an answer moved away, until its time is 
   render(<Answers />);
   clickAt(screen.getByRole("button", { name: "Save" }), 100);
   const link = screen.getByRole("link");
-  const layout = vi.spyOn(document, "elementFromPoint").mockReturnValue(link);
   vi.advanceTimersByTime(300);
   expect(clickAt(link, 100)).toBe(false);
   expect(clickAt(link, 400)).toBe(true);
   vi.advanceTimersByTime(501);
   expect(clickAt(link, 100)).toBe(true);
-  layout.mockRestore();
 });
 
-it("does not refuse the same button when it moved a little", () => {
-  render(<Answers moves />);
-  const save = screen.getByRole("button", { name: "Save" });
-  clickAt(save, 100);
-  const layout = vi.spyOn(document, "elementFromPoint").mockReturnValue(screen.getByRole("link"));
-  expect(clickAt(save, 110)).toBe(true);
-  layout.mockRestore();
-});
+describe("in a dialog whose buttons stay", () => {
+  const places = new Map<string, number>();
+  /** Lays the two buttons out, 40 px apart from `x`. */
+  const layOut = (x: number) => places.set("Less", x).set("More", x + 40);
+  const button = (name: string) => screen.getByRole("button", { name });
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      return new DOMRect(places.get(this.textContent) ?? 0, 290, 40, 20);
+    });
+    layOut(80);
+    render(
+      <Dialog title="Box" onClose={() => {}}>
+        <button>Less</button>
+        <button>More</button>
+      </Dialog>,
+    );
+  });
+  afterEach(() => vi.restoreAllMocks());
 
-it("does not refuse another button close by when nothing moved", () => {
-  render(
-    <Dialog title="Box" onClose={() => {}}>
-      <button>Less</button>
-      <button>More</button>
-    </Dialog>,
-  );
-  const less = screen.getByRole("button", { name: "Less" });
-  const layout = vi.spyOn(document, "elementFromPoint").mockReturnValue(less);
-  clickAt(less, 100);
-  expect(clickAt(screen.getByRole("button", { name: "More" }), 120)).toBe(true);
-  layout.mockRestore();
+  it("does not refuse another button close by when nothing moved", () => {
+    clickAt(button("Less"), 110);
+    expect(clickAt(button("More"), 125)).toBe(true);
+  });
+
+  it("refuses the button that new text pushed under the pointer, but not the pressed one", () => {
+    clickAt(button("Less"), 100);
+    layOut(40);
+    expect(clickAt(button("More"), 100)).toBe(false);
+    vi.advanceTimersByTime(1000);
+    clickAt(button("Less"), 60);
+    layOut(80);
+    expect(clickAt(button("Less"), 80)).toBe(true);
+  });
+
+  it("does not refuse the button that the user scrolled there", () => {
+    clickAt(button("Less"), 100);
+    layOut(40);
+    fireEvent.wheel(button("Less"));
+    expect(clickAt(button("More"), 100)).toBe(true);
+    vi.advanceTimersByTime(1000);
+    // A swipe.
+    fireEvent.pointerDown(button("More"), { ...at, pointerId: 7 });
+    fireEvent.pointerCancel(button("More"), { ...at, pointerId: 7 });
+    layOut(80);
+    expect(clickAt(button("Less"), 100)).toBe(true);
+  });
 });
 
 it("acts again 800 ms after the change, however often it is clicked meanwhile", () => {

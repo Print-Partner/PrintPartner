@@ -424,6 +424,47 @@ async function checkSecondPress(browser, origin, touch) {
   log(`PASS chromium queue-move: the second ${by} press of a double click does nothing`);
 }
 
+/** In a short window, a click on what the user just scrolled under the pointer works at once. */
+async function checkScrolledPicker(browser, origin) {
+  current = core();
+  const context = await browser.newContext({ viewport: { width: 390, height: 480 } });
+  const page = await context.newPage();
+  let moves = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("/move")) moves += 1;
+  });
+  try {
+    await page.goto(`${origin}/farm`, { waitUntil: "load" });
+    await page.getByRole("checkbox", { name: "Select plate-q2.gcode" }).click({ timeout: 20_000 });
+    await page.getByRole("button", { name: "Move to printer…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Move 1 plate to a printer" });
+    const trident = dialog.getByRole("button", { name: /^Trident/ });
+    await trident.waitFor({ timeout: 10_000 });
+    await page.waitForTimeout(900);
+    const middle = async (locator) => {
+      const box = await locator.boundingBox();
+      return [box.x + box.width / 2, box.y + box.height / 2];
+    };
+    // Voron 2.4 cannot take the plate. Trident is below it, close enough to scroll there.
+    const at = await middle(dialog.getByRole("button", { name: /^Voron 2.4/ }));
+    const [, y] = await middle(trident);
+    await page.mouse.click(...at);
+    await page.mouse.wheel(0, y - at[1]);
+    await page.waitForTimeout(150);
+    const under = await page.evaluate(
+      (point) => globalThis.document.elementFromPoint(...point)?.closest("button")?.textContent,
+      at,
+    );
+    if (!under?.startsWith("Trident")) throw new Error(`the wheel put ${under} under the pointer`);
+    await page.mouse.click(...at);
+    await dialog.waitFor({ state: "detached", timeout: 5_000 });
+    if (moves !== 1) throw new Error(`the click after the wheel sent ${moves} moves`);
+  } finally {
+    await context.close();
+  }
+  log("PASS chromium queue-move: a click works at once on what the user scrolled under it");
+}
+
 /** A double click on Create, whose answer puts a link to the Build with that name under it. */
 async function checkCreateTwice(browser, origin) {
   const queue = core();
@@ -484,6 +525,7 @@ try {
   await checkClosingPress(browser, origin);
   await checkSecondPress(browser, origin, false);
   await checkSecondPress(browser, origin, true);
+  await checkScrolledPicker(browser, origin);
   await checkCreateTwice(browser, origin);
 } finally {
   await browser.close();

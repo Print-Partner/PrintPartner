@@ -6,8 +6,7 @@ import { FakeSocket, resetSockets } from "./testSockets";
 configure({ asyncUtilTimeout: 5_000 });
 
 // jsdom has no layout, so it lacks the two browser APIs cmdk calls: ResizeObserver for
-// the list height and scrollIntoView for the active option. It also lacks elementFromPoint,
-// which press.ts calls; null means the place is unknown. Node-environment tests skip.
+// the list height and scrollIntoView for the active option. Node-environment tests skip.
 // The frame opens /ws/printers; tests get a fake socket instead of a network connection.
 if (typeof window !== "undefined") {
   window.ResizeObserver ??= class {
@@ -16,7 +15,6 @@ if (typeof window !== "undefined") {
     disconnect() {}
   };
   Element.prototype.scrollIntoView ??= function scrollIntoView() {};
-  document.elementFromPoint ??= () => null;
   window.WebSocket = FakeSocket as unknown as typeof WebSocket;
   afterEach(resetSockets);
 }

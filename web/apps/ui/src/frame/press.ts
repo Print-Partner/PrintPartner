@@ -8,8 +8,9 @@ interface Press {
   id: number;
   x: number;
   y: number;
-  /** The control in a dialog that it was on, if any. */
+  /** The control in a dialog that it was on, if any, and where that was. */
   control: Element | null;
+  box: DOMRect | undefined;
   /** When it went down or, after that, up. */
   at: number;
   up: boolean;
@@ -102,10 +103,17 @@ function dialogControl(target: EventTarget | null) {
 }
 
 /** A press in a dialog put something else where its control was, as when an answer shows a link. */
-function movedAway({ x, y, at, control }: Press, now: number, pressed: Element | null) {
-  if (!control || control === pressed || now > at + DOUBLE_CLICK_MS) return false;
-  const there = document.elementFromPoint(x, y);
-  return there !== null && !control.contains(there);
+function movedAway({ x, y, at, control, box }: Press, now: number, pressed: Element | null) {
+  if (!control || !box || control === pressed || now > at + DOUBLE_CLICK_MS) return false;
+  if (!control.isConnected) return true;
+  const { left, right, top, bottom } = control.getBoundingClientRect();
+  if (left === box.left && top === box.top) return false;
+  return x < left || x > right || y < top || y > bottom;
+}
+
+/** The user scrolled, so a control that is no longer there was moved on purpose. */
+function onWheel() {
+  for (const press of presses) press.control = null;
 }
 
 function onPointerDown(event: PointerEvent) {
@@ -119,7 +127,8 @@ function onPointerDown(event: PointerEvent) {
   );
   // A press that ended without a click, such as a drag, gets none after this.
   for (const press of presses) if (press.up) settle(press);
-  last = { id, x, y, control, at: now, up: false, pending: true, refused, guarded: 0 };
+  const box = control?.getBoundingClientRect();
+  last = { id, x, y, control, box, at: now, up: false, pending: true, refused, guarded: 0 };
   keyed = false;
   presses = presses.filter(
     (press) => press.pending || now <= Math.max(press.guarded, press.at + DOUBLE_CLICK_MS),
@@ -144,7 +153,10 @@ function onPointerUp({ pointerId }: PointerEvent) {
 
 function onPointerCancel({ pointerId }: PointerEvent) {
   const press = pressOf(pointerId);
-  if (press) settle(press);
+  if (!press) return;
+  settle(press);
+  // It became a scroll.
+  press.control = null;
 }
 
 function onMouseDown(event: MouseEvent) {
@@ -171,6 +183,7 @@ document.addEventListener("keyup", onKeyUp, true);
 document.addEventListener("pointerdown", onPointerDown, true);
 document.addEventListener("pointerup", onPointerUp, true);
 document.addEventListener("pointercancel", onPointerCancel, true);
+document.addEventListener("wheel", onWheel, { capture: true, passive: true });
 document.addEventListener("mousedown", onMouseDown, true);
 document.addEventListener("click", onClick, true);
 window.addEventListener("blur", () => {

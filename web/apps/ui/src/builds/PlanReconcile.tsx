@@ -10,6 +10,7 @@ import {
   conflictOptions,
   conflictQuestion,
   refusalText,
+  sameBase,
   unitConflicts,
   type PlanData,
   type UnitConflict,
@@ -33,7 +34,7 @@ export const withHeader =
   (data: PlanData | undefined) => {
     if (!data || !header) return data;
     if (!data.draft) {
-      const starts = from?.draft === null && from.base?.revision_id === data.base?.revision_id;
+      const starts = from?.draft === null && sameBase(from.base, data.base);
       return starts ? { ...data, started: header.header } : data;
     }
     const { workspace, header: before } = data.draft;

@@ -50,7 +50,7 @@ import {
   type OpenPlan,
   type PendingEdits,
 } from "./PlanRefresh";
-import { DRAFT_OPEN, NO_DRAFT, PLATES_CLEARED } from "./planCopy";
+import { DRAFT_OPEN, DRAFT_UNREAD, NO_DRAFT, PLATES_CLEARED } from "./planCopy";
 import {
   acceptBody,
   fieldName,
@@ -61,6 +61,7 @@ import {
   quantityChoice,
   quantityValue,
   refusalText,
+  sameBase,
   sameHeader,
   valueText,
   type BuildHeader,
@@ -68,6 +69,7 @@ import {
   type PartView,
   type PlanChoice,
   type PlanData,
+  type PlanDraftBasis,
   type PreviewChanges,
 } from "./plan";
 import { VirtualizedPartsList } from "../screen/VirtualizedPartsList";
@@ -158,11 +160,17 @@ function partEdits(choice: PlanChoice): PlanEdit[] {
   return [{ name: JSON.stringify([kind, target]), text: `${target.relative_path}${text}`, landed }];
 }
 
-/** What a write is sent with. A resend repeats it. */
-interface Sent {
-  key: string;
-  /** The draft on screen when the edit was made, if one was open. */
+/** The Plan on screen when an edit was made. */
+interface MadeOn {
+  /** Its draft, if one was open. */
   draftId: number | undefined;
+  /** Its accepted Plan. */
+  base: PlanDraftBasis;
+}
+
+/** What a write is sent with. A resend repeats it. */
+interface Sent extends MadeOn {
+  key: string;
 }
 
 interface FailedEdit extends PlanEdit, Sent {
@@ -177,6 +185,8 @@ let moment = 0;
 const nextMoment = () => (moment += 1);
 
 const draftIdOf = (data: PlanData | undefined) => data?.draft?.workspace.draft.draft_id;
+
+const madeOn = (data: PlanData): MadeOn => ({ draftId: draftIdOf(data), base: data.base });
 
 /**
  * The edits whose newest write failed, oldest first. A later save of another field must not hide
@@ -223,7 +233,7 @@ function useFailedEdits(data: PlanData) {
   };
 }
 
-/** An edit was not sent, because the draft it was made in is no longer the open one. */
+/** An edit was not sent, because the draft or accepted Plan it was made on has been replaced. */
 class DraftReplaced extends NotSentError {}
 
 /** Draft writes run one at a time, each against the draft the last one left. */
@@ -247,28 +257,31 @@ function useDraftWrites(
     if (!bodies.current.has(key)) bodies.current.set(key, build());
     return bodies.current.get(key) as T;
   };
-  // The cache can hold another draft before the screen shows it, so an edit takes its draft from
-  // the screen.
-  const shownDraft = useRef(draftIdOf(data));
+  // The cache can hold another Plan before the screen shows it, so an edit takes its draft and
+  // base from the screen.
+  const shownPlan = useRef(madeOn(data));
   useLayoutEffect(() => {
-    shownDraft.current = draftIdOf(data);
+    shownPlan.current = madeOn(data);
   }, [data]);
   // The draft that an edit made with none open has started here.
   const started = useRef<number>(undefined);
-  // Another draft can be open by the time a queued edit runs.
-  const openFor = (draftId: number | undefined) => {
+  // Another draft can be open, or accepted, by the time a queued edit runs.
+  const openFor = ({ draftId, base }: MadeOn) => {
     const data = latest();
     if (!data) throw new Error("The Plan has not loaded yet");
     const open = draftIdOf(data);
     if (open !== draftId && (draftId !== undefined || open !== started.current)) {
       throw new DraftReplaced("Another draft is open now.");
     }
+    if (open === undefined && !sameBase(data.base, base)) {
+      throw new DraftReplaced("The accepted Plan has changed since this edit.");
+    }
     return data;
   };
   /** What was sent, with the draft it named: Start can open one after the edit was made. */
-  const sentTo = ({ key, draftId }: Sent): Sent => ({
-    key,
-    draftId: draftId ?? draftIdOf(bodies.current.get(key)?.data),
+  const sentTo = (sent: Sent): Sent => ({
+    ...sent,
+    draftId: sent.draftId ?? draftIdOf(bodies.current.get(sent.key)?.data),
   });
   const settle = (key: string) => {
     bodies.current.delete(key);
@@ -298,10 +311,10 @@ function useDraftWrites(
     meta: KEEP_EDITS,
     // `changes` holds only the fields typed for this write. The rest come from the header
     // saved when the write starts, so a queued write never resends an older field value.
-    mutationFn: ({ changes, key, draftId }: Sent & { changes: Partial<HeaderFields> }) => {
+    mutationFn: ({ changes, key, ...made }: Sent & { changes: Partial<HeaderFields> }) => {
       if (recovery.current) throw new Error(SOURCE_CHANGED);
       const { body, data } = once(key, () => {
-        const data = openFor(draftId);
+        const data = openFor(made);
         const saved = data.draft?.header?.header ?? data.build;
         return {
           data,
@@ -330,10 +343,10 @@ function useDraftWrites(
     scope,
     mutationKey,
     meta: KEEP_EDITS,
-    mutationFn: ({ choice, key, draftId }: Sent & { choice: PlanChoice }) => {
+    mutationFn: ({ choice, key, ...made }: Sent & { choice: PlanChoice }) => {
       if (recovery.current) throw new Error(SOURCE_CHANGED);
       const { body, data } = once(key, () => {
-        const data = openFor(draftId);
+        const data = openFor(made);
         const draft = data.draft;
         if (!draft) throw new Error("No draft is open");
         return {
@@ -356,8 +369,7 @@ function useDraftWrites(
       return settle(sent.key);
     },
   });
-  const setBack = (edits: PlanEdit[]) =>
-    note(edits, { key: "", draftId: shownDraft.current }, true);
+  const setBack = (edits: PlanEdit[]) => note(edits, { key: "", ...shownPlan.current }, true);
   const { mutate: sendHeader } = header;
   const { mutate: sendPart } = parts;
   return {
@@ -365,11 +377,11 @@ function useDraftWrites(
     parts,
     saveHeader: useCallback(
       (changes: Partial<HeaderFields>, key: string) =>
-        sendHeader({ changes, key, draftId: shownDraft.current }),
+        sendHeader({ changes, key, ...shownPlan.current }),
       [sendHeader],
     ),
     savePart: useCallback(
-      (choice: PlanChoice, key: string) => sendPart({ choice, key, draftId: shownDraft.current }),
+      (choice: PlanChoice, key: string) => sendPart({ choice, key, ...shownPlan.current }),
       [sendPart],
     ),
     mutationKey,
@@ -1294,6 +1306,47 @@ function useShownPlan(data: PlanData, busy: boolean) {
   return { shown: held ? shown : data, saved, setStarted };
 }
 
+/** Which Plan this shows, and the button that starts or reviews a draft. */
+function PlanStatus({
+  draftId,
+  unread,
+  accepted,
+  locked,
+  onReview,
+  onStart,
+}: {
+  draftId: number | undefined;
+  /** A save here started a draft, and the read after it failed. */
+  unread: boolean;
+  accepted: AcceptDraftReceipt | null;
+  locked: boolean;
+  onReview: (draftId: number) => void;
+  onStart: () => void;
+}) {
+  const none = unread ? DRAFT_UNREAD : NO_DRAFT;
+  return (
+    <div className="pp-plan-status">
+      <p>{draftId === undefined ? none : DRAFT_OPEN}</p>
+      {accepted && (
+        <p role="status">
+          Accepted. The Plan is now version <span className="num">{accepted.plan_version}</span>.
+        </p>
+      )}
+      <div className="pp-row-actions">
+        {!locked && draftId !== undefined && (
+          <MutationButton primary onClick={() => onReview(draftId)}>
+            Review and accept
+          </MutationButton>
+        )}
+        {!locked && draftId === undefined && !unread && (
+          <MutationButton onClick={onStart}>Start a draft</MutationButton>
+        )}
+        <PointOfUseHelp topic="draft-accept" />
+      </div>
+    </div>
+  );
+}
+
 function PlanBody({
   id,
   queryData,
@@ -1373,32 +1426,14 @@ function PlanBody({
   const editorKey = refreshed ?? "original";
   return (
     <>
-      <div className="pp-plan-status">
-        <p>{draft ? DRAFT_OPEN : NO_DRAFT}</p>
-        {accepted && (
-          <p role="status">
-            Accepted. The Plan is now version <span className="num">{accepted.plan_version}</span>.
-          </p>
-        )}
-        {stale ? (
-          <div className="pp-row-actions">
-            <PointOfUseHelp topic="draft-accept" />
-          </div>
-        ) : (
-          <div className="pp-row-actions">
-            {draftId !== undefined ? (
-              <MutationButton primary onClick={() => !sourceRef.current && setGate(draftId)}>
-                Review and accept
-              </MutationButton>
-            ) : (
-              <MutationButton onClick={() => !saving() && writes.saveHeader({}, newKey())}>
-                Start a draft
-              </MutationButton>
-            )}
-            <PointOfUseHelp topic="draft-accept" />
-          </div>
-        )}
-      </div>
+      <PlanStatus
+        draftId={draftId}
+        unread={data.started !== undefined && !busy}
+        accepted={accepted}
+        locked={stale !== null}
+        onReview={(draftId) => !sourceRef.current && setGate(draftId)}
+        onStart={() => !saving() && writes.saveHeader({}, newKey())}
+      />
       {stale ? (
         <RefreshNotice
           refresh={refresh}

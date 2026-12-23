@@ -14,7 +14,7 @@ import { redirectServers } from "../core/redirectServers.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
 import type { PlanData } from "./plan";
-import { DRAFT_OPEN, NO_DRAFT, PLATES_CLEARED } from "./planCopy";
+import { DRAFT_OPEN, DRAFT_UNREAD, NO_DRAFT, PLATES_CLEARED } from "./planCopy";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -1630,6 +1630,77 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
         expected_base: { revision_id: revision },
         header: { name: "Published", customer: "Theirs", order_number: "New order" },
       });
+    });
+
+    /** The first save's draft is accepted elsewhere (`gone`) and later reads fail (`down`). */
+    const startedHere = () => {
+      const st = { gone: false, down: false };
+      let first: { answer: () => void; lose: () => void } | undefined;
+      const base = core({
+        open: false,
+        write: (_path, init) => {
+          const { header } = JSON.parse(String(init!.body));
+          const draft = { ...draftHeader(1).draft!, header };
+          const reply = {
+            receipt: { profile_id: 2, draft_id: 9, header: draft },
+            header: { ...draftHeader(1), draft },
+          };
+          return new Promise((done, refuse) => {
+            first = {
+              answer: () => done(json(reply)),
+              lose: () => refuse(new TypeError("Failed to fetch")),
+            };
+          });
+        },
+      });
+      const fetchMock: ReturnType<typeof core> = vi.fn((path: string, init?: RequestInit) => {
+        if (init?.method || path === "/health") return base(path, init);
+        if (st.down) return Promise.reject(new TypeError("Failed to fetch"));
+        if (!st.gone || path.endsWith("/drafts")) return base(path, init);
+        const build = { ...BUILD, name: "Different kit", customer: "Buyer B" };
+        return Promise.resolve(json({ build, base: { plan_version: 5, revision_id: 5 } }));
+      });
+      return { st, fetchMock, first: () => first! };
+    };
+
+    it("never saves an edit queued with no draft open to a Plan accepted meanwhile", async () => {
+      const { st, fetchMock, first } = startedHere();
+      const client = renderAt(fetchMock);
+      await screen.findByText(NO_DRAFT);
+      setName("For Buyer A");
+      await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+      fireEvent.change(field("Customer"), { target: { value: "Buyer A" } });
+      fireEvent.blur(field("Customer"));
+      st.gone = true;
+      await reread(client);
+      first().lose();
+      await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+      st.down = true;
+      first().answer();
+      await screen.findByText(
+        /^Not saved: The accepted Plan has changed since this edit\. Still not saved: Customer: Buyer A\./,
+      );
+      expect(writes(fetchMock)).toHaveLength(2);
+      await waitFor(() => expect(field("Customer").value).toBe("Buyer B"));
+    });
+
+    it("says that a draft started here could not be loaded, until a read shows it", async () => {
+      const { st, fetchMock, first } = startedHere();
+      const client = renderAt(fetchMock);
+      await screen.findByText(NO_DRAFT);
+      setName("First edit");
+      await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+      st.down = true;
+      first().answer();
+      await screen.findByText(DRAFT_UNREAD);
+      expect(field("Name").value).toBe("First edit");
+      expect(screen.queryByText(NO_DRAFT)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Start a draft" })).toBeNull();
+      st.down = false;
+      await reread(client);
+      await screen.findByText(NO_DRAFT);
+      expect(field("Name").value).toBe(BUILD.name);
+      expect(screen.getByRole("button", { name: "Start a draft" })).toBeTruthy();
     });
 
     it("names an edit lost on the draft that Start opened as that draft's own", async () => {

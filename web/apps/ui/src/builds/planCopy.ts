@@ -18,6 +18,10 @@ export const DRAFT_OPEN =
 export const NO_DRAFT =
   "No draft is open, so this shows the accepted Plan. Changing a field below starts a draft that saves as you go; the Build changes only when you accept it.";
 
+/** The Plan tab's line when a save here started a draft and the read after it failed. */
+export const DRAFT_UNREAD =
+  "Your last save started a draft, but it could not be loaded. The name and order below are what you saved; the rest is the accepted Plan.";
+
 /** History's empty state. */
 export const HISTORY_EMPTY =
   "Nothing has happened to this Build yet. Accepted Plans, checkoffs and sends appear here, and so do the snapshots Accept saves of the Plans it replaces. Restore as draft can bring a snapshot back.";

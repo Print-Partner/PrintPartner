@@ -12,7 +12,7 @@ import type {
 import { CoreError } from "../core/client";
 
 export type BuildHeader = BuildHeaderView["build"];
-type PlanDraftBasis = SaveDraftHeaderRequest["expected_base"];
+export type PlanDraftBasis = SaveDraftHeaderRequest["expected_base"];
 export type PlanDraftIdentity = NonNullable<SaveDraftHeaderRequest["expected_draft"]>;
 export type PlanChoice = SavePlanChoicesRequest["decisions"][number];
 export type UnitDecision = ReconcileDraftRequest["decisions"][number];
@@ -34,6 +34,9 @@ export interface PlanData {
   /** When the read began. Saving a draft puts its answer in here but keeps this. */
   read: number;
 }
+
+export const sameBase = (a: PlanDraftBasis, b: PlanDraftBasis) =>
+  a.revision_id === b.revision_id && a.plan_version === b.plan_version;
 
 export type PartView = DraftWorkspace["parts"][number];
 export type PreviewChanges = Extract<DraftAcceptPreview, { kind: "changed" }>["changes"];

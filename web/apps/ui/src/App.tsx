@@ -1,6 +1,7 @@
 import {
   QueryClient,
   QueryClientProvider,
+  onlineManager,
   type DefaultError,
   type DefaultedQueryObserverOptions,
   type FetchQueryOptions,
@@ -46,7 +47,9 @@ class AppQueryClient extends QueryClient {
     TData = TQueryFnData,
     TQueryKey extends QueryKey = QueryKey,
     TPageParam = never,
-  >(options: FetchQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>): Promise<TData> {
+  >(
+    options: FetchQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>,
+  ): Promise<TData> {
     if (options.retry !== undefined) return super.fetchQuery(options);
     const defaultRetry = this.getDefaultOptions().queries?.retry;
     const retry =
@@ -65,10 +68,33 @@ class AppQueryClient extends QueryClient {
         (typeof retry === "function" ? retry(failures, error) : retry === true || failures < retry),
     };
   }
+
+  /**
+   * The base class does nothing here while the browser is offline, so a retry that a hidden window
+   * paused would wait for the network. What the Plan tab holds (`PLAN_NETWORK`) stays held, so
+   * nothing may wait for it.
+   */
+  override resumePausedMutations(): Promise<unknown> {
+    if (onlineManager.isOnline()) return super.resumePausedMutations();
+    void this.getMutationCache().resumePausedMutations();
+    return Promise.resolve();
+  }
 }
 
+/**
+ * The core is the only judge of "online" (`frame/connection.tsx`), so requests never wait for the
+ * browser's network. By default TanStack Query holds them while the browser is offline: a core on
+ * this computer would then never be read, and a held change would go out on reconnect, long after
+ * it was pressed.
+ */
 export function createQueryClient(): QueryClient {
-  return new AppQueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: false } } });
+  return new AppQueryClient({
+    defaultOptions: {
+      // "always" would also turn off the refetch on reconnect.
+      queries: { refetchOnWindowFocus: false, networkMode: "always", refetchOnReconnect: true },
+      mutations: { networkMode: "always" },
+    },
+  });
 }
 
 /** An opted-in write (`KEEP_EDITS`) is in flight or was refused with 401: its edit is unsaved. */
@@ -79,8 +105,7 @@ const unsavedWrite = (queryClient: QueryClient) =>
     .some(
       ({ options, state }) =>
         keepsEdits(options.meta) &&
-        (state.status === "pending" ||
-          (state.status === "error" && signedOut(state.error))),
+        (state.status === "pending" || (state.status === "error" && signedOut(state.error))),
     );
 
 /**

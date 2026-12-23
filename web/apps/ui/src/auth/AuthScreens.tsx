@@ -27,9 +27,8 @@ function useAuthStatus() {
     queryFn: ({ signal }) => readCore("readAuthStatus", {}, signal),
     retry: false,
     gcTime: 0,
-    // A stopped core is the answer to show, so the read runs while the browser reports
-    // no network too.
-    networkMode: "always",
+    // A failed read takes the form away, with whatever is typed in it.
+    refetchOnReconnect: false,
   });
 }
 

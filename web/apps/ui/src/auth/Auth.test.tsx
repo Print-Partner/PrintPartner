@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -246,6 +247,22 @@ describe("first run", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(MISMATCH);
     expect(screen.getByLabelText("Password again").getAttribute("aria-invalid")).toBe("true");
     expect(sent(fetchMock, "/auth/register")).toEqual([]);
+  });
+
+  it("keeps what is typed when the network drops and comes back", async () => {
+    let up = true;
+    const fetchMock = core({
+      "/auth/status": () => (up ? json({ setup_required: true }) : problem(503, "down")),
+    });
+    renderAt(["/setup"], fetchMock);
+    await fill("Email", "owner@example.com");
+    up = false;
+    await act(async () => {
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+      await new Promise((settled) => setTimeout(settled, 20));
+    });
+    expect(screen.getByLabelText<HTMLInputElement>("Email").value).toBe("owner@example.com");
   });
 
   it("points to sign-in when the core confirms an owner already exists", async () => {

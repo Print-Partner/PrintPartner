@@ -15,15 +15,15 @@ function NoteForm({ close }: { close: () => void }) {
   const builds = useQuery({
     queryKey: ["core", "board-builds"],
     queryFn: ({ signal }) => readCore("listBoardBuilds", {}, signal),
+    // A refusal opens sign-in and drops the typed note, so a reconnect alone reads nothing.
+    refetchOnReconnect: false,
     enabled: connection !== "offline",
-    networkMode: "always",
   });
   const client = useQueryClient();
   const [build, setBuild] = useState("");
   const [note, setNote] = useState("");
   const save = useMutation({
     mutationFn: () => writeCore("createBoardNote", {}, { build_id: Number(build), body: note }),
-    networkMode: "always",
     retry: false,
     onSuccess: () => {
       close();
@@ -121,8 +121,9 @@ export function BoardScreen() {
   const feed = useQuery({
     queryKey: boardKey,
     queryFn: ({ signal }) => readCore("listBoardNotes", {}, signal),
+    // As in the note form, which this screen holds.
+    refetchOnReconnect: false,
     enabled: connection !== "offline",
-    networkMode: "always",
   });
   return (
     <ScreenTemplate

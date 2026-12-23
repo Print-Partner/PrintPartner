@@ -41,7 +41,6 @@ export function ModuleList({ modules }: { modules: NonNullable<Health["modules"]
   const change = useMutation({
     mutationKey: MODULE_CHANGE_KEY,
     retry: false,
-    networkMode: "always",
     mutationFn: async (target: Change) => {
       // A slow pre-change health read must not replace the write's returned state.
       await client.cancelQueries({ queryKey: healthQuery.queryKey });

@@ -1,6 +1,8 @@
 import type { Proposal, ProposalList } from "@print-partner/rust-client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useId } from "react";
 import { Link } from "react-router";
+import { usePlanHold } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
 import { writeCore } from "../core/rust";
 import { reason } from "../core/writes";
@@ -23,15 +25,23 @@ type Choice = { action: Proposal; route: "applyProposal" | "dismissProposal" };
 function Queue({
   list,
   disabled,
+  applyOff,
   choose,
 }: {
   list: ProposalList;
   disabled: boolean;
+  applyOff: string | null;
   choose: (choice: Choice) => void;
 }) {
+  const offId = useId();
   const byId = new Map(list.actions.map((action) => [action.id, action]));
   return (
     <>
+      {applyOff && (
+        <p id={offId} role="status" className="pp-mutation-reason">
+          {applyOff}
+        </p>
+      )}
       {list.omitted > 0 && <p>{list.omitted} older proposals are not shown.</p>}
       <ul className="pp-proposals">
         {list.actions.map((action) => {
@@ -72,7 +82,9 @@ function Queue({
                   type="button"
                   className="pp-button pp-button-primary"
                   disabled={disabled || action.state !== "pending" || waiting !== undefined}
-                  onClick={() => choose({ action, route: "applyProposal" })}
+                  aria-disabled={applyOff !== null || undefined}
+                  aria-describedby={applyOff ? offId : undefined}
+                  onClick={() => applyOff === null && choose({ action, route: "applyProposal" })}
                 >
                   Apply
                 </button>
@@ -95,6 +107,7 @@ function Queue({
 
 export function ApplyPanel() {
   const connection = useConnection();
+  const applyOff = usePlanHold("Apply");
   const client = useQueryClient();
   const list = useQuery({ ...proposalsQuery, enabled: connection !== "offline" });
   const decision = useMutation({
@@ -125,6 +138,7 @@ export function ApplyPanel() {
           <Queue
             list={data}
             disabled={connection !== "online" || list.isError || decision.isPending}
+            applyOff={applyOff}
             choose={decision.mutate}
           />
         )}

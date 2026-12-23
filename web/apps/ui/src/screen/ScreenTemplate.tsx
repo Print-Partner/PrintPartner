@@ -49,34 +49,36 @@ export function LoadedAt({ prefix, at }: { prefix: string; at?: number }) {
 }
 
 /**
- * The button for any change. Offline it stays focusable but does nothing, and the reason
- * is shown beside it and set as its accessible description.
+ * The button for any change. Offline, or while `off` says why it cannot run, it stays focusable
+ * but does nothing, and the reason is shown beside it and set as its accessible description.
  */
 export function MutationButton({
   children,
   onClick,
   primary = false,
+  off = null,
 }: {
   children: ReactNode;
   onClick: () => void;
   primary?: boolean;
+  off?: string | null;
 }) {
-  const offline = useConnection() === "offline";
+  const why = useConnection() === "offline" ? OFFLINE_REASON : off;
   const reasonId = useId();
   return (
     <span className="pp-mutation">
       <button
         type="button"
         className={primary ? "pp-button pp-button-primary" : "pp-button"}
-        aria-disabled={offline || undefined}
-        aria-describedby={offline ? reasonId : undefined}
-        onClick={offline ? undefined : onClick}
+        aria-disabled={why !== null || undefined}
+        aria-describedby={why !== null ? reasonId : undefined}
+        onClick={why !== null ? undefined : onClick}
       >
         {children}
       </button>
-      {offline && (
+      {why !== null && (
         <span id={reasonId} className="pp-mutation-reason">
-          {OFFLINE_REASON}
+          {why}
         </span>
       )}
     </span>

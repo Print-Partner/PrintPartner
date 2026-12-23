@@ -14,7 +14,6 @@ export function DesktopNotificationsSection({ desktop }: { desktop: NativeDeskto
   const [failed, setFailed] = useState(false);
   const change = useMutation({
     retry: false,
-    networkMode: "always",
     mutationFn: (enabled: boolean) => desktop.setBedClearNotifications(enabled),
     onSuccess: (next) => {
       client.setQueryData(query.queryKey, next);

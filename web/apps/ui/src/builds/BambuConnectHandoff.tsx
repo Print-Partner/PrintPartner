@@ -36,7 +36,6 @@ export function BambuConnectHandoff({ build }: { build: number }) {
   const enabled = useQuery({
     queryKey: ["core", "bambu-connect", build],
     enabled: openNative !== undefined,
-    networkMode: "always",
     queryFn: async ({ signal }) => {
       const response = await fetchCore(`/api/v2/plans/${build}/features`, { signal });
       const features: { effective?: { bambu?: { enabled?: boolean } } } = await response.json();
@@ -58,12 +57,10 @@ function HandoffForm({
   const offline = useConnection() === "offline";
   const stage = useMutation({
     mutationFn: (selected: File) => stageFile(build, selected),
-    networkMode: "always",
     retry: false,
   });
   const open = useMutation({
     mutationFn: (url: string) => openNative(url),
-    networkMode: "always",
     retry: false,
   });
   const busy = stage.isPending || open.isPending;

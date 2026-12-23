@@ -293,7 +293,8 @@ impl Watchers {
         }
     }
     pub fn route(&self, id: &str) -> Route {
-        if let Some(poller) = self.hosts.get(id) {
+        let live = |poller: &&Poller| !poller.cancel.is_cancelled();
+        if let Some(poller) = self.hosts.get(id).filter(live) {
             return match &*lock(&poller.status) {
                 Slot::Status(status) => Route::Cached(status.clone()),
                 Slot::Node => Route::Node,
@@ -372,7 +373,7 @@ impl Watchers {
         let removed: Vec<_> = self
             .hosts
             .iter()
-            .filter(|(id, p)| wanted.get(*id) != Some(&p.host))
+            .filter(|(id, p)| p.cancel.is_cancelled() || wanted.get(*id) != Some(&p.host))
             .map(|(id, _)| id.clone())
             .collect();
         for id in removed {
@@ -457,14 +458,17 @@ impl Watchers {
         }
     }
     /// Cancel and join one poller, then drop its observation: a stopped host
-    /// must not look live to observation readers.
+    /// must not look live to observation readers. Sleep can drop this future
+    /// while it joins, so the poller stays in `hosts` until its task has ended
+    /// and the next `replace` or `stop` finishes the job.
     async fn retire(&mut self, id: &str) {
-        if let Some(mut poller) = self.hosts.remove(id) {
+        if let Some(poller) = self.hosts.get_mut(id) {
             poller.cancel.cancel();
-            if let Some(task) = poller.task.take() {
+            if let Some(task) = &mut poller.task {
                 let _ = task.await;
             }
         }
+        self.hosts.remove(id);
         lock(&self.port.watching).remove(id);
         lock(&self.heard).remove(id);
         lock(&self.port.entered).remove(id);
@@ -1321,6 +1325,37 @@ mod tests {
         );
         watchers.stop().await;
         assert_eq!(from("moonraker", "http://127.0.0.1:9"), None);
+    }
+    /// Sleep drops a `replace` that is still joining the old poller.
+    #[tokio::test]
+    async fn gre_2492_an_interrupted_change_of_address_never_keeps_the_old_reading() {
+        const NEW: &str = "http://127.0.0.1:9";
+        let idle = br#"{"result":{"status":{"print_stats":{"state":"standby"}}}}"#;
+        let old = RecordedPrinter::start(vec![(200, idle), (200, idle)]).unwrap();
+        let mut watchers = watchers_every(Duration::from_secs(60));
+        let mut observations = watchers.observations();
+        let at = |url: &str| vec![named("p", url, true)];
+        for resumed_at in [NEW, old.url()] {
+            watchers.replace(at(old.url())).await.unwrap();
+            next_state(&mut observations, "p", State::Idle).await;
+            // One poll: the old poller cannot end until this task yields.
+            tokio::select! { biased;
+                _ = watchers.replace(at(NEW)) => panic!("the old poller had already ended"),
+                () = std::future::ready(()) => {}
+            }
+            assert!(matches!(watchers.route("p"), Route::Unavailable));
+            if resumed_at == NEW {
+                watchers.stop().await;
+                assert_eq!(observations.latest("p"), None);
+                assert_eq!(observations.latest_from("p", "moonraker", old.url()), None);
+            }
+            watchers.replace(at(resumed_at)).await.unwrap();
+            let first = observations.latest_from("p", "moonraker", resumed_at);
+            assert_eq!(first, Some(Status::unknown("Awaiting status")));
+        }
+        // Back at the old address, a new poller reads it again.
+        next_state(&mut observations, "p", State::Idle).await;
+        watchers.stop().await;
     }
 
     #[tokio::test]

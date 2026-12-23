@@ -632,6 +632,25 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
     expect(posts.at(-1)?.body).toEqual({ undo_token: "tok-2" });
   });
 
+  it("offers the last change's Undo once the queue is empty, and while it loads again", async () => {
+    let letGo = () => {};
+    const { posts, setQueue, queryClient } = serve({
+      hold: () => new Promise((done) => (letGo = done)),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Re-queue: d.gcode" }));
+    await within(bar()).findByText("Last change: Re-queued d.gcode on Core One 1");
+    setQueue([], 9);
+    act(() => letGo());
+    await screen.findByText("No sends in the queue.");
+    expect(within(bar()).getByRole("button", { name: "Undo" })).toBeTruthy();
+    act(() => void queryClient.resetQueries({ queryKey: ["core", "send-queue"] }));
+    await waitFor(() => expect(screen.queryByText("No sends in the queue.")).toBeNull());
+    expect(screen.queryByRole("grid", { name: "Send queue" })).toBeNull();
+    fireEvent.click(within(bar()).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(posts.at(-1)?.path).toBe(`${QUEUE}/undo`));
+    expect(posts.at(-1)?.body).toEqual({ undo_token: "tok-1" });
+  });
+
   it("offers no Undo for a re-queue answered after a Move that moved nothing", async () => {
     let deliver = () => {};
     const requeued = { item: plate("d2", "p1"), version: 8, undo_token: "tok-late" };

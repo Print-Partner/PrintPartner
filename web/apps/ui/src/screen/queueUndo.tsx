@@ -49,8 +49,14 @@ const undoQuery = {
 };
 
 async function rereadQueue(queryClient: QueryClient) {
-  void queryClient.invalidateQueries({ queryKey: ["core", "schedule"] });
-  await queryClient.invalidateQueries({ queryKey: sendQueueQuery.queryKey });
+  const reread = async (queryKey: readonly string[]) => {
+    // Invalidating joins a first read still in flight, which can answer with the queue as it was
+    // before the write.
+    await queryClient.cancelQueries({ queryKey, predicate: ({ state }) => !state.data });
+    await queryClient.invalidateQueries({ queryKey });
+  };
+  void reread(["core", "schedule"]);
+  await reread(sendQueueQuery.queryKey);
 }
 
 const lastWrite = (queryClient: QueryClient) =>
@@ -62,15 +68,17 @@ function setLastWrite(queryClient: QueryClient, change: Partial<LastWrite>) {
   return queryClient.setQueryData<LastWrite>(UNDO_KEY, next)!;
 }
 
-/** Marks tokens the farm log says can never undo anything again: no step offers them. */
+/**
+ * Marks tokens the farm log says can never undo anything again: no step offers them. Another
+ * change's step and message stay as they are.
+ */
 export function spendUndo(queryClient: QueryClient, tokens: readonly string[]) {
-  const { step, spent } = lastWrite(queryClient);
-  const fresh = tokens.filter((token) => !spent.includes(token));
+  const last = lastWrite(queryClient);
+  const fresh = tokens.filter((token) => !last.spent.includes(token));
   if (fresh.length === 0) return;
-  setLastWrite(queryClient, {
-    step: step && fresh.includes(step.token) ? null : step,
-    spent: [...spent, ...fresh],
-  });
+  const spent = [...last.spent, ...fresh];
+  if (last.step && fresh.includes(last.step.token)) setLastWrite(queryClient, { spent });
+  else queryClient.setQueryData<LastWrite>(UNDO_KEY, { ...last, spent });
 }
 
 /**
@@ -212,6 +220,11 @@ export function QueueUndoBar() {
     refocus.current = false;
     if (document.activeElement === document.body) nextControl(bar.current)?.focus();
   }, [token]);
+  // A press is for the change that was named when it began; another write can replace it meanwhile.
+  const pressed = useRef<string>(undefined);
+  const press = () => {
+    pressed.current = token;
+  };
   const run = useRef(() => {});
   run.current = () => {
     if (!step || queryClient.isMutating({ mutationKey: UNDO_MUTATION }) > 0) return;
@@ -244,7 +257,13 @@ export function QueueUndoBar() {
             aria-keyshortcuts="Control+Z Meta+Z"
             aria-disabled={offline || pending || undefined}
             aria-describedby={offline ? reasonId : undefined}
-            {...oncePerPress(() => run.current())}
+            onPointerDown={press}
+            onKeyDownCapture={press}
+            {...oncePerPress(() => {
+              const aimedAt = pressed.current;
+              pressed.current = undefined;
+              if (aimedAt === undefined || aimedAt === token) run.current();
+            })}
           >
             Undo
           </button>

@@ -494,3 +494,29 @@ it("still guards the place of a hold that closed its dialog, once the hold is le
   vi.advanceTimersByTime(150);
   expect(clickAt(button, 100)).toBe(false);
 });
+
+it("does nothing when a Space held since before a change is let go, and a hold still sees it", () => {
+  const letGo = vi.fn();
+  render(<button onKeyUp={letGo}>Apply</button>);
+  const button = screen.getByRole("button");
+  fireEvent.keyDown(button, { key: " " });
+  endPress();
+  // The browser clicks a button on this unless it is refused.
+  expect(fireEvent.keyUp(button, { key: " " })).toBe(false);
+  expect(letGo).toHaveBeenCalledOnce();
+  fireEvent.keyDown(button, { key: " " });
+  expect(fireEvent.keyUp(button, { key: " " })).toBe(true);
+});
+
+it("does nothing when a Space that went down on a control that was off is let go once it is on", () => {
+  const { rerender } = render(<button aria-disabled>Apply</button>);
+  const button = screen.getByRole("button");
+  fireEvent.keyDown(button, { key: " " });
+  // Still off, it may say why.
+  expect(fireEvent.keyUp(button, { key: " " })).toBe(true);
+  fireEvent.keyDown(button, { key: " " });
+  rerender(<button>Apply</button>);
+  expect(fireEvent.keyUp(button, { key: " " })).toBe(false);
+  fireEvent.keyDown(button, { key: " " });
+  expect(fireEvent.keyUp(button, { key: " " })).toBe(true);
+});

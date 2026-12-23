@@ -5,7 +5,8 @@
 // the move (GRE-2237), and axe finds no WCAG 2.2 AA violation with a selection
 // and with the picker open. The Enter or double click that closes the picker never presses the
 // page behind it, and a double click on Create never follows the link its answer puts there
-// (GRE-2501). Synthetic data only. Run `npm run build` first. Standalone:
+// (GRE-2501). Space held on Undo while another change replaces the one it named undoes nothing, and
+// an emptied queue still offers Undo (GRE-2545). Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/queue-move.browser.mjs [screenshot-dir]`. Exits 77 without Chromium.
 import { log } from "node:console";
 import path from "node:path";
@@ -597,6 +598,49 @@ async function checkCreateTwice(browser, origin) {
   log("PASS chromium queue-move: a double click on Create does not follow the link in its place");
 }
 
+/** Space held on Undo while another re-queue takes its place, then a queue read back empty. */
+async function checkUndoNamesItsChange(browser, origin) {
+  const queue = core();
+  let emptied = false;
+  let undos = 0;
+  current = (pathname, request) => {
+    if (request.method === "POST" && pathname === `${QUEUE}/undo`) undos += 1;
+    if (emptied && request.method === "GET" && pathname === QUEUE)
+      return { status: 200, body: { items: [], version: 9 } };
+    return queue(pathname, request);
+  };
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  try {
+    await page.goto(`${origin}/farm`, { waitUntil: "load" });
+    const farm = page.getByRole("region", { name: "Send queue" });
+    const requeue = farm.getByRole("button", { name: "Re-queue: plate-q5.gcode" });
+    const bar = farm.getByRole("group", { name: "Queue changes" });
+    const undo = bar.getByRole("button", { name: "Undo" });
+    await requeue.click({ timeout: 20_000 });
+    await undo.focus({ timeout: 10_000 });
+    await page.keyboard.down("Space");
+    // A click from script leaves the focus, and so the held Space, on Undo.
+    const answered = page.waitForResponse((response) => response.url().endsWith("/requeue"));
+    await requeue.evaluate((button) => button.click());
+    await answered;
+    await page.waitForTimeout(300);
+    await page.keyboard.up("Space");
+    await page.waitForTimeout(300);
+    if (undos !== 0) throw new Error("Space let go on Undo took back the change made meanwhile");
+    emptied = true;
+    await requeue.click();
+    await farm.getByText("No sends in the queue.").waitFor({ timeout: 10_000 });
+    if (SHOTS) await farm.screenshot({ path: path.join(SHOTS, "queue-empty-undo.png") });
+    await undo.press("Space", { timeout: 5_000 });
+    await bar.getByText(/^Undone: Re-queued/).waitFor({ timeout: 10_000 });
+    if (undos !== 1) throw new Error(`Space on Undo sent ${undos} undos`);
+  } finally {
+    await context.close();
+  }
+  log("PASS chromium queue-move: Undo takes back only the change it named, on an empty queue too");
+}
+
 const executablePath = chromiumExecutable();
 if (!executablePath) {
   log("SKIP chromium: Chrome or Chromium not found; set PLAYWRIGHT_CHROMIUM_EXECUTABLE");
@@ -615,6 +659,7 @@ try {
     await checkScrolledPicker(browser, origin, by);
   for (const by of ["swipe", "tap"]) await checkPressThenPicker(browser, origin, by);
   await checkCreateTwice(browser, origin);
+  await checkUndoNamesItsChange(browser, origin);
 } finally {
   await browser.close();
   server.close();

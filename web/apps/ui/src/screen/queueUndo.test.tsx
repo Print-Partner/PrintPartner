@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -13,7 +13,7 @@ import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ConnectionOverride, OFFLINE_REASON, type ConnectionStatus } from "../frame/connection";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
-import { QueueUndoBar, useRecordUndo, useRequeue } from "./queueUndo";
+import { QueueUndoBar, spendUndo, useRecordUndo, useRequeue } from "./queueUndo";
 
 afterEach(() => {
   cleanup();
@@ -209,4 +209,70 @@ it("keeps focus on the bar when no row or link is left to take it", async () => 
   await waitFor(() =>
     expect(document.activeElement).toBe(screen.getByRole("group", { name: "Queue changes" })),
   );
+});
+
+it("reads the queue again after a re-queue made while the queue was first being read", async () => {
+  function Files() {
+    const queue = useQuery(sendQueueQuery);
+    return <p>{queue.data?.items.map(({ id }) => id).join(" ") ?? "Loading"}</p>;
+  }
+  const again = { ...PLATE, id: "f2", state: "queued" as const };
+  let first = (_: Response) => {};
+  let reads = 0;
+  mount(
+    <>
+      <Files />
+      <Requeue version={7} />
+    </>,
+    (path) => {
+      if (path.endsWith("/requeue"))
+        return Response.json({ item: again, version: 8, undo_token: "tok-1" });
+      if (path !== "/api/v2/printer-send-queue") return Response.json({}, { status: 503 });
+      reads += 1;
+      if (reads === 1) return new Promise((done) => (first = done));
+      return Response.json({ items: [PLATE, again], version: 8 });
+    },
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
+  await screen.findByText(/^f\.gcode re-queued on Core One/);
+  await act(async () => first(Response.json({ items: [PLATE], version: 7 })));
+  expect(await screen.findByText("f f2")).toBeTruthy();
+});
+
+it("keeps a re-queue's message when another change's token is spent, not when its own is", async () => {
+  const core = mount(<Requeue version={7} />, (path) =>
+    path.endsWith("/requeue")
+      ? Response.json({ item: { ...PLATE, id: "f2" }, version: 8, undo_token: "tok-new" })
+      : Response.json({}, { status: 503 }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
+  await screen.findByText(/^f\.gcode re-queued on Core One/);
+  // The cache tells its screens in a later task, so wait for that before looking.
+  await act(async () => {
+    spendUndo(core.client, ["tok-older"]);
+    await new Promise((told) => setTimeout(told, 10));
+  });
+  expect(screen.getByText(/^f\.gcode re-queued on Core One/)).toBeTruthy();
+  act(() => spendUndo(core.client, ["tok-new"]));
+  await waitFor(() => expect(screen.queryByText(/^f\.gcode re-queued/)).toBeNull());
+});
+
+it("never undoes a change that took the place of the one Undo was pressed for", async () => {
+  const core = mount(<QueueUndoBar />, () => Response.json({ items: [], version: 11 }));
+  core.record("reorder", { undo_token: "tok-8", version: 8 }, "Moved a up");
+  const undo = await screen.findByRole("button", { name: "Undo" });
+  const undone = () => core.fetchMock.mock.calls.filter(([path]) => path.endsWith("/undo"));
+  const replaceAndLetGo = async (version: number) => {
+    core.record("move", { undo_token: `tok-${version}`, version }, `Move ${version}`);
+    await screen.findByText(`Last change: Move ${version}`);
+    fireEvent.click(undo, { detail: 1 });
+    expect(undone()).toHaveLength(0);
+  };
+  fireEvent.keyDown(undo, { key: " " });
+  await replaceAndLetGo(9);
+  fireEvent.pointerDown(undo);
+  await replaceAndLetGo(10);
+  fireEvent.pointerDown(undo);
+  fireEvent.click(undo, { detail: 1 });
+  await waitFor(() => expect(undone()).toHaveLength(1));
 });

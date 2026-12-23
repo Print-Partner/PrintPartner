@@ -362,8 +362,8 @@ export function ReflowControl({ printers }: { printers: Printers }) {
           printers={printers}
           onClose={() => setOpen(false)}
           onApplied={(summary, receipt) => {
-            recordUndo("reflow", receipt, summary);
-            say(`${summary}.${receipt.undo_token ? " Undo with Ctrl+Z." : ""}`);
+            const recorded = recordUndo("reflow", receipt, summary);
+            say(`${summary}.${recorded?.token ? " Undo with Ctrl+Z." : ""}`);
             setOpen(false);
           }}
         />

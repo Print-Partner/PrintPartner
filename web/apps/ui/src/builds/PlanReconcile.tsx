@@ -2,6 +2,7 @@ import type { DraftWorkspace } from "@print-partner/rust-client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CoreError, RedirectedWrite } from "../core/client";
+import { PLAN_NETWORK } from "../core/planNetwork";
 import { writeCore } from "../core/rust";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { useConnection } from "../frame/connection";
@@ -17,13 +18,6 @@ import {
 } from "./plan";
 
 export const planKey = (id: number) => ["core", "plan", id] as const;
-
-/**
- * The Plan tab, and History's Restore as draft that replaces its draft, still wait for the browser's
- * network, as every screen did before GRE-2500. The tab's writes read the draft that the last read
- * left, so nothing may change it while they wait. GRE-2544 ends this.
- */
-export const PLAN_NETWORK = { networkMode: "online" } as const;
 
 export const shouldRetryReconcile = (failures: number, error: Error) =>
   !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);

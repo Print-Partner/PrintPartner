@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -69,7 +70,8 @@ function renderSettings(
   vi.stubGlobal("fetch", fetchMock);
   const router = createMemoryRouter(routes, { initialEntries: ["/settings"] });
   const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
+  const defaults = queryClient.getDefaultOptions();
+  queryClient.setDefaultOptions({ ...defaults, queries: { ...defaults.queries, retry: false } });
   render(<App router={router} queryClient={queryClient} />);
   return { router, calls, writes: () => calls.filter((call) => call.method !== "GET") };
 }
@@ -160,6 +162,25 @@ describe("Settings devices", () => {
       .getByRole("button", { name: "Revoke and sign out" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
     expect(writes()).toEqual([{ path: `/settings/devices/${LAPTOP.id}`, method: "DELETE" }]);
+  });
+
+  it("does not sign this device out ahead of an edit the Plan tab holds for the network", async () => {
+    const { router, writes } = renderSettings(() => json({ total: 1, devices: [LAPTOP] }), (_path, method) =>
+      method === "DELETE" ? json({ success: true }) : undefined);
+    await section();
+    await screen.findByText("Laptop", { selector: "dt" });
+    try {
+      onlineManager.setOnline(false);
+      fireEvent.click(within(row("Laptop")).getByRole("button", { name: "Revoke Laptop" }));
+      fireEvent.click(within(screen.getByRole("dialog", { name: "Revoke this device?" }))
+        .getByRole("button", { name: "Revoke and sign out" }));
+      await new Promise((settled) => setTimeout(settled, 50));
+      expect(writes()).toEqual([]);
+    } finally {
+      onlineManager.setOnline(true);
+    }
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(writes()).toHaveLength(1);
   });
 
   describe("redirected revoke", () => {

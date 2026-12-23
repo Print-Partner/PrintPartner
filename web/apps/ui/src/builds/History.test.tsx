@@ -537,6 +537,26 @@ describe("UI8-02 R on a snapshot opens Restore as draft into the Accept gate", (
     expect(writes(fetchMock)).toHaveLength(1);
   });
 
+  it("sends no restore on reconnect that joined a Plan read held for the network", async () => {
+    const fetchMock = restoreCore(restored, { open: true });
+    const { router } = renderAt("/builds/2/history", fetchMock);
+    await screen.findByText("Snapshot before apply");
+    try {
+      onlineManager.setOnline(false);
+      fireEvent.click(screen.getByRole("link", { name: "Plan" }));
+      await waitFor(() => expect(router.state.location.pathname).toBe("/builds/2/plan"));
+      fireEvent.click(screen.getByRole("link", { name: "History" }));
+      fireEvent.keyDown(await waitFor(() => row("Snapshot before apply")), { key: "r" });
+      fireEvent.click(screen.getByRole("link", { name: "Overview" }));
+      await waitFor(() => expect(router.state.location.pathname).toBe("/builds/2"));
+    } finally {
+      onlineManager.setOnline(true);
+    }
+    await new Promise((settled) => setTimeout(settled, 100));
+    expect(writes(fetchMock)).toEqual([]);
+    expect(router.state.location.pathname).toBe("/builds/2");
+  });
+
   it("Restore as draft names the open draft it replaces", async () => {
     const fetchMock = restoreCore(restored, { open: true });
     renderAt("/builds/2/history", fetchMock);

@@ -1,6 +1,7 @@
 import type { Proposal, ProposalList } from "@print-partner/rust-client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
+import { PLAN_NETWORK } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
 import { writeCore } from "../core/rust";
 import { reason } from "../core/writes";
@@ -98,6 +99,8 @@ export function ApplyPanel() {
   const client = useQueryClient();
   const list = useQuery({ ...proposalsQuery, enabled: connection !== "offline" });
   const decision = useMutation({
+    // It can publish the draft that the Plan tab still holds an edit of.
+    ...PLAN_NETWORK,
     mutationFn: ({ action, route }: Choice) => writeCore(route, { id: action.id }),
     retry: false,
     onSettled: (_result, _error, { route }) =>

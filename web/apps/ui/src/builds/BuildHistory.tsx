@@ -3,6 +3,7 @@ import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-q
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Link, useNavigate, useOutletContext } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
+import { PLAN_NETWORK } from "../core/planNetwork";
 import { readCore, writeCore } from "../core/rust";
 import { isAutoRetryableLostSend, lostSend, newKey } from "../core/writes";
 import { useConnection } from "../frame/connection";
@@ -11,7 +12,6 @@ import { OlderEntries, pagedScreenState } from "../screen/OlderEntries";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import { NotFound } from "../screen/screens";
 import { planKey, planQuery, type RestoredState } from "./BuildPlan";
-import { PLAN_NETWORK } from "./PlanReconcile";
 import { BuildTabs, type WorkspaceContext } from "./BuildWorkspace";
 import { dateText } from "./format";
 import { identityOf } from "./plan";

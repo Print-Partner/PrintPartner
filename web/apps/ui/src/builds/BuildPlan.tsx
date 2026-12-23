@@ -26,6 +26,7 @@ import {
 import { Link, useLocation, useNavigate } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
 import { useModule } from "../core/modules";
+import { PLAN_NETWORK } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
 import { readCore, writeCore } from "../core/rust";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
@@ -39,7 +40,7 @@ import { ModuleOff, MutationButton, ScreenTemplate } from "../screen/ScreenTempl
 import { plural } from "../today/beds";
 import { BuildTabs } from "./BuildWorkspace";
 import { ExperimentOption, holdersOf } from "./ExperimentOption";
-import { PLAN_NETWORK, planKey, useMatchStep } from "./PlanReconcile";
+import { planKey, useMatchStep } from "./PlanReconcile";
 import {
   readPlanDraft,
   RefreshNotice,

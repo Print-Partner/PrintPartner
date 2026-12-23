@@ -9,13 +9,13 @@ import {
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "./App";
-import { PLAN_NETWORK } from "./builds/PlanReconcile";
 import { shouldRetryManualBurst } from "./builds/BuildCheckoff";
 import { shouldRetryRestoreDraft } from "./builds/BuildHistory";
 import { shouldRetryAcceptDraft, shouldRetryDraftWrite } from "./builds/BuildPlan";
 import { shouldRetryReconcile } from "./builds/PlanReconcile";
 import { PLAN_HELP } from "./builds/planCopy";
 import { CoreError, RedirectedRead, RedirectedWrite } from "./core/client";
+import { PLAN_NETWORK } from "./core/planNetwork";
 import { RequestContractError } from "./core/rust";
 import { sendQueueQuery } from "./core/sendQueue";
 import { clickAt } from "./frame/clickAt.test-utils";
@@ -409,9 +409,7 @@ describe("the app's QueryClient", () => {
   it("reads the core while the browser reports no network", async () => {
     onlineManager.setOnline(false);
     const { fetchMock } = renderAt("/builds");
-    await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith("/api/v2/plans", expect.anything()),
-    );
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/v2/plans", expect.anything()));
   });
 
   it("reads again when the browser's network is back", async () => {

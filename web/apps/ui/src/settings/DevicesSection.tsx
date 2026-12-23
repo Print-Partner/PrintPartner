@@ -8,6 +8,7 @@ import {
   type PairingCode,
   revokeDevice,
 } from "../core/devices";
+import { PLAN_NETWORK } from "../core/planNetwork";
 import { reason, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
@@ -187,6 +188,8 @@ function useRevoke(onRevoked: (device: Device) => void) {
   const client = useQueryClient();
   const navigate = useNavigate();
   return useMutation({
+    // Revoking this device signs it out, and an edit the Plan tab still holds would be lost.
+    ...PLAN_NETWORK,
     mutationFn: (device: Device) => revokeDevice(device.id),
     onSuccess: async (_answer, device) => {
       if (!device.current) {

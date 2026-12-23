@@ -56,8 +56,9 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   be on the same computer. A change that cannot reach the core fails, after its
   own retries; it is never held for the network. A retry due while the window is
   hidden runs when the window is back. Reads run again on reconnect. The Plan
-  tab is the exception until GRE-2544: its reads and saves, and History's
-  Restore as draft, wait for the browser's network (`PLAN_NETWORK`).
+  tab is the exception until GRE-2544: its reads and saves wait for the
+  browser's network, and so do the writes that could publish, replace or drop the
+  draft it holds an edit of (`PLAN_NETWORK` in `src/core/planNetwork.ts`).
 
 Every screen renders through `ScreenTemplate` (`src/screen/ScreenTemplate.tsx`).
 Loading reserves its

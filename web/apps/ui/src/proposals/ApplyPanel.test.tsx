@@ -1,4 +1,5 @@
 import type { Proposal } from "@print-partner/rust-client";
+import { onlineManager } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
@@ -63,4 +64,37 @@ it("shows the proposal source, expiry and dependencies, then reloads after apply
   expect(
     main.getAllByRole<HTMLButtonElement>("button", { name: "Apply" })[0].disabled,
   ).toBe(false);
+});
+
+it("does not publish ahead of an edit the Plan tab holds for the network", async () => {
+  const fetchMock = vi.fn(async (path: string) =>
+    Response.json(
+      path === "/api/v2/proposals"
+        ? { actions: [proposal], omitted: 0 }
+        : path.endsWith("/apply")
+          ? "applied"
+          : {},
+    ),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  render(
+    <App
+      router={createMemoryRouter(routes, { initialEntries: ["/apply"] })}
+      queryClient={createQueryClient()}
+    />,
+  );
+  const applied = () => fetchMock.mock.calls.filter(([path]) => path.endsWith("/apply")).length;
+  const main = within(await screen.findByRole("main"));
+  const apply = await main.findByRole<HTMLButtonElement>("button", { name: "Apply" });
+  await waitFor(() => expect(apply.disabled).toBe(false));
+  try {
+    onlineManager.setOnline(false);
+    fireEvent.click(apply);
+    await new Promise((settled) => setTimeout(settled, 50));
+    expect(applied()).toBe(0);
+  } finally {
+    onlineManager.setOnline(true);
+  }
+  expect(await main.findByText("Applied: Apply reviewed Draft")).toBeTruthy();
+  expect(applied()).toBe(1);
 });

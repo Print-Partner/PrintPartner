@@ -1075,21 +1075,24 @@ async fn gre_1896_add_refuses_checkoff_units_cut_blank_or_broken() {
     assert_eq!(queue.counts(), before);
 }
 
-/// q1 and q2 queued on p-a, q3 done, q4 queued on an unconfigured printer,
-/// q5 failed with its staged file gone, q6 removed with a file over the send
-/// limit; p-a and p-b share a profile and p-c has a deeper bed.
 /// GRE-2491: an item moved while its send runs is not sent to the printer it
 /// moved to, which the send neither selected nor checked.
 #[tokio::test]
 async fn gre_2491_an_item_moved_during_its_send_stays_queued() {
     let queued = [("a1", "p-a", "queued", None), ("a2", "p-a", "queued", None)];
-    for (path, body, moved) in [
-        ("a1/dispatch", "", "a1"),
-        ("drain", r#"{"printer_id":"p-a"}"#, "a1"),
-        // Moved after Send ready selected it, before its own check.
-        ("drain", r#"{"printer_id":"p-a"}"#, "a2"),
+    let ready = r#"{"printer_id":"p-a"}"#;
+    for (path, body, moved, busy, sent) in [
+        ("a1/dispatch", "", "a1", vec![], None),
+        ("drain", ready, "a1", vec![], Some("a2")),
+        // a1 is refused by its busy printer and a2 moves meanwhile, after
+        // Send ready selected it for that printer and before its own check.
+        ("drain", ready, "a2", vec!["p-a"], None),
     ] {
-        let queue = Queue::open(Targets::default(), &queued);
+        let targets = Targets {
+            busy,
+            ..Targets::default()
+        };
+        let queue = Queue::open(targets, &queued);
         let database = queue.root.join("print-partner.db");
         *queue.targets.on_prepare.lock().unwrap() = Some(Box::new(move |_| {
             rusqlite::Connection::open(database)
@@ -1103,24 +1106,27 @@ async fn gre_2491_an_item_moved_during_its_send_stays_queued() {
         let (status, answer) = queue
             .send("POST", &format!("/api/v2/printer-send-queue/{path}"), body)
             .await;
-        assert_eq!(queue.item(moved), ("queued".into(), None, None), "{path}");
-        let sent = if path == "drain" {
+        if path == "drain" {
             assert_eq!(status, StatusCode::OK);
-            let results = answer["results"].as_array().unwrap();
-            assert_eq!(results.len(), 1, "{answer}");
-            let other = if moved == "a1" { "a2" } else { "a1" };
-            assert_eq!(results[0]["item_id"], other);
-            1
+            let results = answer["results"].as_array().unwrap().iter();
+            let results: Vec<_> = results.filter_map(|r| r["item_id"].as_str()).collect();
+            assert_eq!(results, Vec::from_iter(sent), "{answer}");
         } else {
             assert_eq!(status, StatusCode::CONFLICT);
             assert_eq!(detail(&answer), "Item changed concurrently");
-            0
-        };
-        assert_eq!(queue.counts(), (2, sent), "{path} {moved}");
-        assert_eq!(*queue.targets.dispatches.lock().unwrap(), sent as usize);
+        }
+        for id in ["a1", "a2"].into_iter().filter(|id| Some(*id) != sent) {
+            assert_eq!(queue.item(id), ("queued".into(), None, None), "{path} {id}");
+        }
+        let jobs = usize::from(sent.is_some());
+        assert_eq!(queue.counts(), (2, jobs as i64), "{path} {moved}");
+        assert_eq!(*queue.targets.dispatches.lock().unwrap(), jobs);
     }
 }
 
+/// q1 and q2 queued on p-a, q3 done, q4 queued on an unconfigured printer,
+/// q5 failed with its staged file gone, q6 removed with a file over the send
+/// limit; p-a and p-b share a profile and p-c has a deeper bed.
 fn moving_queue() -> Queue {
     let items = [
         ("q1", "p-a", "queued", None),

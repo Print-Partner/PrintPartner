@@ -117,24 +117,45 @@ export const shouldRetryDraftWrite = (failures: number, error: Error) =>
 export const shouldRetryAcceptDraft = (failures: number, error: Error) =>
   !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);
 
-const headerEdits = (changes: Partial<HeaderFields>) =>
+interface PlanEdit {
+  name: string;
+  text: string;
+  /** Whether the Plan already holds it: an unconfirmed write may have landed. */
+  landed: (data: PlanData) => boolean;
+}
+
+const savedHeader = (data: PlanData) => data.draft?.header?.header ?? data.build;
+
+const headerEdits = (changes: Partial<HeaderFields>): PlanEdit[] =>
   HEADER_FIELDS.filter(({ field }) => field in changes).map(({ field, label }) => ({
     name: `header ${field}`,
     text: `${label}: ${changes[field] || "(blank)"}`,
+    landed: (data) => {
+      const saved = fieldsOf(savedHeader(data));
+      return headerOf({ ...saved, [field]: changes[field] })[field] === headerOf(saved)[field];
+    },
   }));
 
-function partEdits(choice: PlanChoice) {
+function partEdits(choice: PlanChoice): PlanEdit[] {
   const { kind, target } = choice;
   const text =
     kind === "set_included"
       ? `: ${choice.value ? "Include" : "Exclude"}`
-      : ` quantity: ${"value" in choice && choice.value ? choice.value : "(from Source)"}`;
-  return [{ name: JSON.stringify([kind, target]), text: `${target.relative_path}${text}` }];
+      : ` quantity: ${choice.value ?? "(from Source)"}`;
+  const landed = (data: PlanData) => {
+    const part = data.draft?.workspace.parts.find(
+      (p) =>
+        p.part_key === target.part_key &&
+        p.relative_path === target.relative_path &&
+        p.source_layer === target.source_layer,
+    );
+    if (!part) return false;
+    return (kind === "set_included" ? part.included : part.quantity_override) === choice.value;
+  };
+  return [{ name: JSON.stringify([kind, target]), text: `${target.relative_path}${text}`, landed }];
 }
 
-interface FailedEdit {
-  name: string;
-  text: string;
+interface FailedEdit extends PlanEdit {
   /** The write that failed. */
   key: string;
 }
@@ -145,7 +166,7 @@ interface FailedEdit {
  */
 function useFailedEdits() {
   const [failed, setFailed] = useState<readonly FailedEdit[]>([]);
-  const settle = (edits: readonly { name: string; text: string }[], failedKey: string | null) =>
+  const settle = (edits: readonly PlanEdit[], failedKey: string | null) =>
     setFailed((before) => [
       ...before.filter(({ name }) => !edits.some((edit) => edit.name === name)),
       ...(failedKey === null ? [] : edits.map((edit) => ({ ...edit, key: failedKey }))),
@@ -297,7 +318,7 @@ function useSettledWrites(writes: Writes, keys: readonly string[]) {
 }
 
 /** What the last write did, and every earlier edit it leaves unsaved, read out politely. */
-function SaveStatus({ writes }: { writes: Writes }) {
+function SaveStatus({ data, writes }: { data: PlanData; writes: Writes }) {
   // Writes run one at a time, so the last submitted is the last settled.
   const last = writes.header.submittedAt >= writes.parts.submittedAt ? writes.header : writes.parts;
   const failed = last.error;
@@ -315,7 +336,9 @@ function SaveStatus({ writes }: { writes: Writes }) {
   // When the Sources moved, the locked workspace shows each unsaved value itself.
   const others = moved
     ? []
-    : writes.failed.filter(({ key }) => !failed || key !== last.variables?.key);
+    : writes.failed.filter(
+        ({ key, landed }) => (!failed || key !== last.variables?.key) && !landed(data),
+      );
   return (
     <p
       role="status"
@@ -364,7 +387,7 @@ function HeaderForm({
   locked: boolean;
   pending: PendingEdits;
 }) {
-  const saved = data.draft?.header?.header ?? data.build;
+  const saved = savedHeader(data);
   const [fields, setFields] = useState(() => fieldsOf(saved));
   // The header the fields last took, or null after a write settles, so they take it again.
   const [shown, setShown] = useState<BuildHeader | null>(saved);
@@ -956,10 +979,8 @@ function AcceptGate({
     offline,
     accepting: accept.isPending || stage.isPending,
   });
-  // Closed, the dialog could not show that a repeated Accept went through.
-  const close = () => !accept.isPending && onClose();
   return (
-    <Dialog title="Accept this draft" onClose={close} className="pp-gate">
+    <Dialog title="Accept this draft" onClose={onClose} className="pp-gate">
       {restoredFrom && (
         <p className="pp-gate-restored">
           This draft restores {restoredFrom}. Accepting publishes that Plan. Printed units and
@@ -1010,12 +1031,7 @@ function AcceptGate({
         </p>
       )}
       <div className="pp-dialog-actions">
-        <button
-          type="button"
-          className="pp-button"
-          aria-disabled={accept.isPending}
-          onClick={close}
-        >
+        <button type="button" className="pp-button" onClick={onClose}>
           Cancel
         </button>
         <button
@@ -1190,7 +1206,7 @@ function PlanBody({
         <p role="status">Draft refreshed from current Sources.</p>
       ) : null}
       <UnsavedEdits edits={unsaved} onDismiss={() => setUnsaved([])} />
-      <SaveStatus writes={writes} />
+      <SaveStatus data={data} writes={writes} />
       <HeaderForm
         key={`header-${editorKey}`}
         data={data}

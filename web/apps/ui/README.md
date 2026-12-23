@@ -53,8 +53,7 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   be on the same computer. A change that cannot reach the core fails, after its
   own retries; it is never held for the network. A retry due while the window is
   hidden runs when the window is back. The Plan tab keeps naming each edit that
-  was not saved until that field is saved, and Accept cannot be cancelled while it
-  may still go through.
+  was not saved until the Plan holds it.
 
 Every screen renders through `ScreenTemplate` (`src/screen/ScreenTemplate.tsx`).
 Loading reserves its

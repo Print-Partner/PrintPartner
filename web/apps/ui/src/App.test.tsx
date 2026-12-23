@@ -419,10 +419,13 @@ describe("the app's QueryClient", () => {
   it("sends a change at once or fails it, and never holds it for a reconnect", async () => {
     onlineManager.setOnline(false);
     const mutationFn = vi.fn(() => Promise.reject(new TypeError("Failed to fetch")));
-    const observer = new MutationObserver(createQueryClient(), { mutationFn });
+    const client = createQueryClient();
+    client.mount();
+    const observer = new MutationObserver(client, { mutationFn });
     await expect(observer.mutate()).rejects.toThrow("Failed to fetch");
     onlineManager.setOnline(true);
     await new Promise((settled) => setTimeout(settled, 20));
+    client.unmount();
     expect(mutationFn).toHaveBeenCalledTimes(1);
   });
 

@@ -5,7 +5,7 @@ import type {
   DraftWorkspace,
   Health,
 } from "@print-partner/rust-client";
-import { onlineManager } from "@tanstack/react-query";
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -1101,6 +1101,98 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     expect(writes(fetchMock).filter((w) => w.method === "PUT")).toHaveLength(1);
   });
 
+  it("does not call an edit lost when the Plan shows that it landed", async () => {
+    const parts = workspace().parts;
+    let gear = false;
+    const fetchMock = core({
+      draft: () => ({
+        ...workspace(),
+        parts: [parts[0]!, { ...parts[1]!, included: gear }],
+      }),
+      write: (path, init) => {
+        if (path !== "/api/v2/plans/2/drafts/save") return undefined;
+        const [decision] = JSON.parse(String(init!.body)).decisions;
+        if (decision.kind === "set_included") {
+          // It commits, but no answer ever arrives.
+          gear = true;
+          return Promise.reject(new TypeError("Failed to fetch"));
+        }
+        return json({
+          receipt: {
+            profile_id: 2,
+            draft_id: 9,
+            reconciliation_id: 1,
+            snapshot_digest: DIGEST,
+            saved_at: "2026-11-07T00:00:00.000Z",
+          },
+          workspace: { ...workspace(), parts: [parts[0]!, { ...parts[1]!, included: true }] },
+        });
+      },
+    });
+    renderAt(fetchMock);
+    const include = await screen.findByRole<HTMLInputElement>("checkbox", {
+      name: "Include gear.stl",
+    });
+    fireEvent.click(include);
+    await screen.findByText(/^Save not confirmed/);
+    await waitFor(() => expect(include.checked).toBe(true));
+    const quantity = field("Quantity of bracket.stl, blank for 2 from the Source");
+    fireEvent.change(quantity, { target: { value: "5" } });
+    fireEvent.blur(quantity);
+    await screen.findByText("Saved to the draft. The Build changes only when you accept.");
+  });
+
+  it("sends an edit queued behind a read that paused while the window was hidden", async () => {
+    let up = true;
+    let saves = 0;
+    let first = () => {};
+    const receipt = {
+      profile_id: 2,
+      draft_id: 9,
+      reconciliation_id: 1,
+      snapshot_digest: DIGEST,
+      saved_at: "2026-11-07T00:00:00.000Z",
+    };
+    const base = core({
+      write: (path) => {
+        if (path !== "/api/v2/plans/2/drafts/save") return undefined;
+        saves += 1;
+        const saved = () => json({ receipt, workspace: workspace() });
+        return saves > 1 ? saved() : new Promise((done) => (first = () => done(saved())));
+      },
+    });
+    const fetchMock = vi.fn((path: string, init?: RequestInit) =>
+      up || path === "/health" ? base(path, init) : Promise.reject(new TypeError("Failed to fetch")),
+    );
+    const client = renderAt(fetchMock);
+    const quantity = await screen.findByRole("textbox", { name: /Quantity of bracket\.stl/ });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Include gear.stl" }));
+    fireEvent.change(quantity, { target: { value: "7" } });
+    fireEvent.blur(quantity);
+    await waitFor(() => expect(saves).toBe(1));
+    try {
+      act(() => {
+        focusManager.setFocused(false);
+        onlineManager.setOnline(false);
+      });
+      up = false;
+      first();
+      await waitFor(() =>
+        expect(client.getQueryState(["core", "plan", 2])?.fetchStatus).toBe("paused"),
+      );
+      expect(saves).toBe(1);
+      up = true;
+      act(() => focusManager.setFocused(true));
+      await waitFor(() => expect(saves).toBe(2));
+      await screen.findByText("Saved to the draft. The Build changes only when you accept.");
+    } finally {
+      act(() => {
+        focusManager.setFocused(undefined);
+        onlineManager.setOnline(true);
+      });
+    }
+  });
+
   it("names each edit a dropped network lost, until that edit is saved", async () => {
     let up = false;
     const fetchMock = core({
@@ -1531,31 +1623,6 @@ describe("UI6-03 and UI6-04 Accept sends the previewed revision", () => {
     const [first, replay] = writes(fetchMock);
     expect(replay!.key).toBe(first!.key);
     expect(previews).toBe(1);
-  });
-
-  it("cannot be cancelled while it may still go through", async () => {
-    let answer = () => {};
-    const fetchMock = core({
-      write: (path) =>
-        path === "/api/v2/plans/2/drafts/9/apply"
-          ? new Promise<Response>((done) => (answer = () => done(json(RECEIPT))))
-          : undefined,
-    });
-    renderAt(fetchMock);
-    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
-    const gate = await screen.findByRole("dialog", { name: "Accept this draft" });
-    await within(gate).findByText(/saves a snapshot/);
-    const cancel = within(gate).getByRole("button", { name: "Cancel" });
-    expect(cancel.getAttribute("aria-disabled")).toBe("false");
-    fireEvent.click(within(gate).getByRole("button", { name: "Accept" }));
-    await within(gate).findByText("Accepting.");
-    expect(cancel.getAttribute("aria-disabled")).toBe("true");
-    fireEvent.click(cancel);
-    fireEvent.keyDown(gate, { key: "Escape" });
-    expect(screen.getByRole("dialog", { name: "Accept this draft" })).toBeTruthy();
-    await act(async () => answer());
-    await screen.findByText(/Accepted\. The Plan is now version/);
-    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("keeps the Accept key after unknown outcomes, so the next Accept replays it", async () => {

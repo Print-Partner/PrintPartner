@@ -69,9 +69,12 @@ class AppQueryClient extends QueryClient {
   /**
    * A retry waits while the window is hidden. The base class then also waits for the browser's
    * network, so a change could go out on reconnect; here it goes on once the window is back.
+   * It also makes paused reads wait for the changes, which never ends when a change is queued
+   * behind such a read (the Plan's saves read the draft in between), so here nothing waits.
    */
   override resumePausedMutations(): Promise<unknown> {
-    return this.getMutationCache().resumePausedMutations();
+    void this.getMutationCache().resumePausedMutations();
+    return Promise.resolve();
   }
 }
 

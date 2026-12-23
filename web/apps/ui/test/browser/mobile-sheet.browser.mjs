@@ -29,19 +29,20 @@ const columnCount = (row) =>
     const cells = [...element.children].map((cell) => cell.getBoundingClientRect());
     return new Set(cells.filter((r) => r.width > 0).map((r) => Math.round(r.left))).size;
   });
-/** Pairs of Today's sections that sit side by side instead of stacking. */
+/** Pairs of Today's sections, beds, printers or tasks that sit side by side, not stacked. */
 const sideBySide = (page) =>
   page.evaluate(() => {
-    const sections = [...globalThis.document.querySelectorAll("main section")];
-    const boxes = sections.map((section) => section.getBoundingClientRect());
-    const name = (section) => section.ariaLabel ?? section.querySelector("h2, h3")?.textContent;
-    return sections.flatMap((section, i) =>
-      sections.slice(i + 1).flatMap((other, offset) => {
+    const blocks = [
+      ...globalThis.document.querySelectorAll("main section, main .pp-beds > li, main ol > li"),
+    ];
+    const boxes = blocks.map((block) => block.getBoundingClientRect());
+    const name = (block) =>
+      block.ariaLabel ?? (block.querySelector("h2, h3") ?? block).textContent.slice(0, 40);
+    return blocks.flatMap((block, i) =>
+      blocks.slice(i + 1).flatMap((other, offset) => {
         const [a, b] = [boxes[i], boxes[i + 1 + offset]];
         const level = a.top < b.bottom && b.top < a.bottom && a.height > 0 && b.height > 0;
-        return !section.contains(other) && level
-          ? [`${name(section)} | ${name(other)}`]
-          : [];
+        return !block.contains(other) && level ? [`${name(block)} | ${name(other)}`] : [];
       }),
     );
   });
@@ -172,8 +173,12 @@ async function checkPhone(browser, origin) {
     });
     const todayOverflow = await overflow(page);
     if (todayOverflow > 0) problems.push(`Today overflows sideways by ${todayOverflow}px`);
+    for (const list of ["Tonight's printers", "Ranked tasks"]) {
+      const rows = await page.getByRole("list", { name: list }).getByRole("listitem").count();
+      if (rows < 2) problems.push(`${list} has ${rows} rows, too few to check stacking`);
+    }
     const beside = await sideBySide(page);
-    if (beside.length) problems.push(`Today sets sections side by side: ${beside.join("; ")}`);
+    if (beside.length) problems.push(`Today sets blocks side by side: ${beside.join("; ")}`);
 
     if (errors.length) problems.push(`page errors: ${errors.join("; ")}`);
   } finally {

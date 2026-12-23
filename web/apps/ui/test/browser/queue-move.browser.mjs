@@ -332,6 +332,90 @@ async function checkClosingPress(browser, origin) {
   log("PASS chromium queue-move: the press that closes the picker does nothing behind it");
 }
 
+/**
+ * The second press of a double click, by mouse and by touch, on what a dialog's opening or closing
+ * put under it: not a print's hold, not the backdrop, and not a native select.
+ */
+async function checkSecondPress(browser, origin, touch) {
+  current = core();
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    hasTouch: touch,
+  });
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  const problems = [];
+  const [down, up] = touch
+    ? ["touchStart", "touchEnd"].map((type) => async ([x, y]) => {
+        const touchPoints = type === "touchStart" ? [{ x, y }] : [];
+        await cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+      })
+    : [(at) => page.mouse.move(...at).then(() => page.mouse.down()), () => page.mouse.up()];
+  const press = async (at, hold = 30) => {
+    await down(at);
+    await page.waitForTimeout(hold);
+    await up(at);
+  };
+  const middle = async (locator) => {
+    const box = await locator.boundingBox();
+    return [box.x + box.width / 2, box.y + box.height / 2];
+  };
+  try {
+    await page.goto(`${origin}/farm`, { waitUntil: "load" });
+    await page.getByRole("checkbox", { name: "Select plate-q2.gcode" }).click({ timeout: 20_000 });
+    const dialog = page.getByRole("dialog", { name: "Move 1 plate to a printer" });
+    const opener = page.getByRole("button", { name: "Move to printer…" });
+    await opener.scrollIntoViewIfNeeded();
+    const at = await middle(opener);
+    await press(at);
+    await dialog.waitFor({ timeout: 10_000 });
+    const over = await page.evaluate(
+      (point) => globalThis.document.elementFromPoint(...point)?.className,
+      at,
+    );
+    if (over !== "pp-backdrop") problems.push(`the opener is under ${over}, not the backdrop`);
+    await page.waitForTimeout(140);
+    await press(at);
+    await page.waitForTimeout(100);
+    if (!(await dialog.isVisible())) throw new Error("a double click closed the dialog it opened");
+    await page.waitForTimeout(900);
+    await press(at);
+    await dialog.waitFor({ state: "detached", timeout: 10_000 });
+
+    // The backdrop press just closed the dialog. Put a native select and then a button that acts
+    // on the press itself, as Start print does, where it was.
+    await page.evaluate(([x, y]) => {
+      const probe = globalThis.document.createElement("select");
+      probe.id = "probe";
+      probe.append(new globalThis.Option("one"), new globalThis.Option("two"));
+      probe.style.cssText = `position: fixed; z-index: 99; width: 80px; height: 40px; left: ${x - 40}px; top: ${y - 20}px`;
+      globalThis.pressed = 0;
+      probe.addEventListener("pointerdown", () => (globalThis.pressed += 1));
+      globalThis.document.body.append(probe);
+    }, at);
+    await press(at, 875);
+    const state = () =>
+      page.evaluate(() => {
+        const probe = globalThis.document.getElementById("probe");
+        return { pressed: globalThis.pressed, open: probe.matches(":open") };
+      });
+    const second = await state();
+    if (second.pressed || second.open)
+      problems.push(`the second press reached what was behind: ${JSON.stringify(second)}`);
+    // Held that long, it was no double click: the next press works.
+    await press(at);
+    await page.waitForTimeout(200);
+    const third = await state();
+    if (third.pressed !== 1 || !third.open)
+      problems.push(`a later press did not open the select: ${JSON.stringify(third)}`);
+  } finally {
+    await context.close();
+  }
+  const by = touch ? "touch" : "mouse";
+  if (problems.length) throw new Error(`chromium second press by ${by}: ${problems.join("; ")}`);
+  log(`PASS chromium queue-move: the second ${by} press of a double click does nothing`);
+}
+
 const executablePath = chromiumExecutable();
 if (!executablePath) {
   log("SKIP chromium: Chrome or Chromium not found; set PLAYWRIGHT_CHROMIUM_EXECUTABLE");
@@ -344,6 +428,8 @@ try {
   await check(browser, origin, { width: 390, height: 844 });
   await check(browser, origin, { width: 1440, height: 900 });
   await checkClosingPress(browser, origin);
+  await checkSecondPress(browser, origin, false);
+  await checkSecondPress(browser, origin, true);
 } finally {
   await browser.close();
   server.close();

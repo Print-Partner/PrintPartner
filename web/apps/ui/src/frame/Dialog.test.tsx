@@ -3,6 +3,8 @@ import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { DetailSheet } from "./DetailSheet";
 import { Dialog } from "./Dialog";
+import { HoldConfirmButton } from "./HoldConfirmButton";
+import { endPress } from "./press";
 
 afterEach(() => {
   cleanup();
@@ -93,10 +95,7 @@ const clickAt = (el: Element, clientX: number, hold = 0) => {
 it.each([0, 900])(
   "keeps the second click of a double click, the first held %i ms, from pressing what is under the dialog",
   async (hold) => {
-    vi.useFakeTimers({
-      toFake: ["performance", "setTimeout", "clearTimeout"],
-      shouldAdvanceTime: true,
-    });
+    fakeTime();
     render(<Page />);
     const opener = screen.getByRole("button", { name: "Opener" });
     fireEvent.click(opener);
@@ -123,4 +122,88 @@ it("lets a click through at once elsewhere, or after a key press", async () => {
   fireEvent.click(opener);
   expect(clickAt(await screen.findByRole("button", { name: "Done" }), 100)).toBe(true);
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+const fakeTime = () =>
+  vi.useFakeTimers({
+    toFake: ["performance", "setTimeout", "clearTimeout"],
+    shouldAdvanceTime: true,
+  });
+const at = { clientX: 100, clientY: 300, button: 0 };
+
+it("never starts a hold with the second press of the double click that opened its sheet", async () => {
+  fakeTime();
+  const onConfirm = vi.fn();
+  function Send() {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>
+          Send now
+        </button>
+        {open && (
+          <DetailSheet title="Send" onClose={() => setOpen(false)}>
+            <HoldConfirmButton onConfirm={onConfirm}>Start print</HoldConfirmButton>
+          </DetailSheet>
+        )}
+      </>
+    );
+  }
+  render(<Send />);
+  clickAt(screen.getByRole("button", { name: "Send now" }), 100);
+  const start = await screen.findByRole("button", { name: "Start print" });
+  vi.advanceTimersByTime(110);
+  clickAt(start, 100, 875);
+  expect(onConfirm).not.toHaveBeenCalled();
+
+  // That long press ended the double click: the next hold confirms, and so does the first Enter.
+  vi.advanceTimersByTime(100);
+  clickAt(start, 100, 875);
+  expect(onConfirm).toHaveBeenCalledTimes(1);
+  fireEvent.keyDown(start, { key: "Enter" });
+  fireEvent.click(start, { detail: 0 });
+  expect(onConfirm).toHaveBeenCalledTimes(2);
+});
+
+it("leaves the first Enter working after a short refused press on a hold button", async () => {
+  const onConfirm = vi.fn();
+  render(<HoldConfirmButton onConfirm={onConfirm}>Start print</HoldConfirmButton>);
+  const start = screen.getByRole("button", { name: "Start print" });
+  clickAt(document.body, 100);
+  endPress();
+  clickAt(start, 100);
+  fireEvent.keyDown(start, { key: "Enter" });
+  fireEvent.click(start, { detail: 0 });
+  expect(onConfirm).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a double click on the opener from closing the dialog by its backdrop", async () => {
+  render(<Page />);
+  clickAt(screen.getByRole("button", { name: "Opener" }), 100);
+  await screen.findByRole("dialog");
+  // Radix starts to listen for presses outside in a timer of its own.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const backdrop = document.querySelector(".pp-backdrop")!;
+  clickAt(backdrop, 100);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(screen.queryByRole("dialog")).toBeTruthy();
+  clickAt(backdrop, 400);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("stops the mouse press that would open a native select, and counts from the change", () => {
+  fakeTime();
+  render(<select aria-label="Build" />);
+  const select = screen.getByRole("combobox");
+  clickAt(document.body, 100);
+  // A dialog that closes long after the press still guards the place of that press.
+  vi.advanceTimersByTime(1100);
+  endPress();
+  vi.advanceTimersByTime(200);
+  fireEvent.pointerDown(select, at);
+  expect(fireEvent.mouseDown(select, at)).toBe(false);
+  fireEvent.pointerUp(select, at);
+  vi.advanceTimersByTime(900);
+  fireEvent.pointerDown(select, at);
+  expect(fireEvent.mouseDown(select, at)).toBe(true);
 });

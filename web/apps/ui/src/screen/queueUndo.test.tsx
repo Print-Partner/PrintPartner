@@ -12,6 +12,8 @@ import axe from "axe-core";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ConnectionOverride, OFFLINE_REASON, type ConnectionStatus } from "../frame/connection";
+// Every page has these listeners.
+import "../frame/press";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
 import { QueueUndoBar, spendUndo, useRecordUndo, useRequeue } from "./queueUndo";
 
@@ -269,6 +271,7 @@ async function undoReplaced() {
   const undo = await screen.findByRole("button", { name: "Undo" });
   return {
     undo,
+    core,
     replace: async () => {
       core.record("move", { undo_token: "tok-9", version: 9 }, "Move 9");
       await screen.findByText("Last change: Move 9");
@@ -339,6 +342,60 @@ it("undoes nothing for a pointer held while another change took its place", asyn
   fireEvent.pointerDown(undo, { pointerId: 1 });
   clickBy(undo, 1);
   expect(await undone()).toEqual([{ undo_token: "tok-9" }]);
+});
+
+it.each<[string, (undo: HTMLElement) => void]>([
+  ["", (undo) => clickBy(undo, 1)],
+  [
+    ", where a click does not say which pointer it is",
+    (undo) => fireEvent.click(undo, { detail: 1 }),
+  ],
+  [
+    ", also after a second pointer pressed the new one",
+    (undo) => {
+      fireEvent.pointerDown(undo, { pointerId: 2 });
+      clickBy(undo, 1);
+    },
+  ],
+])(
+  "undoes nothing for a pointer held while Undo went away and came back%s",
+  async (_name, letGo) => {
+    const { undo, core, undone } = await undoReplaced();
+    fireEvent.pointerDown(undo, { pointerId: 1 });
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await waitFor(() => expect(undo.isConnected).toBe(false));
+    core.record("move", { undo_token: "tok-12", version: 12 }, "Move 12");
+    const back = await screen.findByRole("button", { name: "Undo" });
+    // The browser clicks what lies under the finger as it is lifted.
+    letGo(back);
+    expect(await undone()).toEqual([{ undo_token: "tok-8" }]);
+    fireEvent.pointerDown(back, { pointerId: 1 });
+    clickBy(back, 1);
+    expect(await undone()).toEqual([{ undo_token: "tok-8" }, { undo_token: "tok-12" }]);
+  },
+);
+
+it("does not send a failed Undo again for a pointer that went down while it was running", async () => {
+  let fail = (_: Response) => {};
+  let sent = 0;
+  const core = mount(<QueueUndoBar />, (path) => {
+    if (!path.endsWith("/undo")) return Response.json({ items: [], version: 8 });
+    sent += 1;
+    return new Promise((done) => (fail = done));
+  });
+  core.record("reorder", { undo_token: "tok-8", version: 8 }, "Moved a up");
+  const undo = await screen.findByRole("button", { name: "Undo" });
+  fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+  await waitFor(() => expect(undo.getAttribute("aria-disabled")).toBe("true"));
+  fireEvent.pointerDown(undo, { pointerId: 1 });
+  fail(Response.json({}, { status: 503 }));
+  await waitFor(() => expect(undo.hasAttribute("aria-disabled")).toBe(false));
+  clickBy(undo, 1);
+  await act(() => new Promise((time) => setTimeout(time, 20)));
+  expect(sent).toBe(1);
+  fireEvent.pointerDown(undo, { pointerId: 1 });
+  clickBy(undo, 1);
+  await waitFor(() => expect(sent).toBe(2));
 });
 
 it("undoes nothing for a held pointer where a click does not say which pointer it is", async () => {

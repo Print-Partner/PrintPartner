@@ -1,4 +1,5 @@
 use super::FilenameExport;
+use crate::printer_hosts::HostIdentity;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -163,6 +164,10 @@ pub enum Payload {
         checkoff_units: Vec<CheckoffUnit>,
         #[serde(default)]
         unlabeled_names: Vec<String>,
+        /// The host this send was checked against (GRE-2492). `None` in a job
+        /// stored before it was recorded; the send worker refuses that job.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checked_host: Option<HostIdentity>,
     },
     PrinterStart(PrinterStartRequest),
     /// An explicit user cancel of the print `expected_filename` on
@@ -411,9 +416,14 @@ impl Payload {
             host_name,
             checkoff_units,
             unlabeled_names,
+            checked_host,
             ..
         } = self
         {
+            ensure!(
+                checked_host.as_ref().is_none_or(HostIdentity::valid),
+                "Invalid checked host"
+            );
             if let Some(host) = host_name {
                 utf16_text(host, 200)?;
             }

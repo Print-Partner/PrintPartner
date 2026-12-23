@@ -4,7 +4,8 @@
 // from the clicked checkbox reorders and focus follows the row, focus returns to a row after
 // the move (GRE-2237), and axe finds no WCAG 2.2 AA violation with a selection
 // and with the picker open. The Enter or double click that closes the picker never presses the
-// page behind it (GRE-2501). Synthetic data only. Run `npm run build` first. Standalone:
+// page behind it, and a double click on Create never follows the link its answer puts there
+// (GRE-2501). Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/queue-move.browser.mjs [screenshot-dir]`. Exits 77 without Chromium.
 import { log } from "node:console";
 import path from "node:path";
@@ -304,6 +305,8 @@ async function checkClosingPress(browser, origin) {
     await page.keyboard.up("Enter");
     if (await dialog.isVisible()) await page.keyboard.press("Escape");
 
+    // The keys above took less time than a double click of the opener may take.
+    await page.waitForTimeout(800);
     const box = await (await openAtCancel()).boundingBox();
     const at = [box.x + box.width / 2, box.y + box.height / 2];
     await page.mouse.click(...at);
@@ -319,7 +322,10 @@ async function checkClosingPress(browser, origin) {
       return globalThis.document.elementFromPoint(x, y)?.closest("button") === button;
     }, at);
     if (!under) problems.push("no reorder button was under the second click");
-    await page.mouse.click(...at);
+    // Another key while the button is down does not make the second click a new one.
+    await page.mouse.down();
+    await page.keyboard.press("F8");
+    await page.mouse.up();
     await page.waitForTimeout(900);
     if (posts.length) problems.push(`the second click sent ${posts.join(", ")}`);
     await page.mouse.click(...at);
@@ -354,6 +360,8 @@ async function checkSecondPress(browser, origin, touch) {
   const press = async (at, hold = 30) => {
     await down(at);
     await page.waitForTimeout(hold);
+    // Another key pressed meanwhile changes nothing.
+    await page.keyboard.press("F8");
     await up(at);
   };
   const middle = async (locator) => {
@@ -416,6 +424,179 @@ async function checkSecondPress(browser, origin, touch) {
   log(`PASS chromium queue-move: the second ${by} press of a double click does nothing`);
 }
 
+/** In a short window, a press on what the user just scrolled under the pointer works at once. */
+async function checkScrolledPicker(browser, origin, by) {
+  current = core();
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 480 },
+    hasTouch: by === "swipe",
+  });
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  let moves = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("/move")) moves += 1;
+  });
+  const touch = (type, ...touchPoints) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+  const press = ([x, y]) => (by === "swipe" ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
+  try {
+    await page.goto(`${origin}/farm`, { waitUntil: "load" });
+    await page.getByRole("checkbox", { name: "Select plate-q2.gcode" }).click({ timeout: 20_000 });
+    await page.getByRole("button", { name: "Move to printer…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Move 1 plate to a printer" });
+    const trident = dialog.getByRole("button", { name: /^Trident/ });
+    await trident.waitFor({ timeout: 10_000 });
+    await page.waitForTimeout(900);
+    const middle = async (locator) => {
+      const box = await locator.boundingBox();
+      return [box.x + box.width / 2, box.y + box.height / 2];
+    };
+    // Voron 2.4 cannot take the plate. Trident is below it, close enough to scroll there.
+    const at = await middle(dialog.getByRole("button", { name: /^Voron 2.4/ }));
+    const [, y] = await middle(trident);
+    const far = y - at[1];
+    const scroll = {
+      wheel: () => page.mouse.wheel(0, far),
+      swipe: async () => {
+        await touch("touchStart", { x: 200, y: 400 });
+        // The first 15 px or so only start the scroll.
+        for (const up of [16, 40, far, far + 15]) await touch("touchMove", { x: 200, y: 400 - up });
+        // Held still first, so letting go does not fling.
+        await page.waitForTimeout(100);
+        await touch("touchEnd");
+      },
+      // Dragging it, like moving focus with Tab, scrolls with no wheel, touch or arrow key.
+      scrollbar: () =>
+        page.evaluate((by) => {
+          globalThis.document.querySelector(".pp-backdrop").scrollTop += by;
+        }, far),
+      keys: async () => {
+        await page.keyboard.press("ArrowDown");
+        await page.keyboard.press("ArrowDown");
+      },
+    }[by];
+    await press(at);
+    await scroll();
+    await page.waitForTimeout(150);
+    const under = await page.evaluate(
+      (point) => globalThis.document.elementFromPoint(...point)?.closest("button")?.textContent,
+      at,
+    );
+    if (!under?.startsWith("Trident")) throw new Error(`the ${by} put ${under} under the pointer`);
+    await press(at);
+    await dialog.waitFor({ state: "detached", timeout: 5_000 });
+    if (moves !== 1) throw new Error(`the press after the ${by} sent ${moves} moves`);
+  } finally {
+    await context.close();
+  }
+  log(`PASS chromium queue-move: a press works at once on what the ${by} scrolled under it`);
+}
+
+/**
+ * A swipe that scrolls the queue, or a tap on it, where the picker that is then opened has a
+ * printer.
+ */
+async function checkPressThenPicker(browser, origin, by) {
+  current = core();
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+  });
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  let moves = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("/move")) moves += 1;
+  });
+  try {
+    await page.goto(`${origin}/farm`, { waitUntil: "load" });
+    await page.getByRole("checkbox", { name: "Select plate-q2.gcode" }).click({ timeout: 20_000 });
+    const opener = page.getByRole("button", { name: "Move to printer…" });
+    const dialog = page.getByRole("dialog", { name: "Move 1 plate to a printer" });
+    await opener.click();
+    const box = await dialog.getByRole("button", { name: /^Trident/ }).boundingBox();
+    // Near its bottom edge: a tap higher up is taken for one on Clear selection.
+    const [x, y] = [box.x + 40, box.y + box.height - 5];
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    const start = {
+      swipe: async () => {
+        await page.evaluate(() => {
+          const { document } = globalThis;
+          document.addEventListener("pointercancel", () => (globalThis.cancelled = true));
+        });
+        const touch = (type, ...touchPoints) =>
+          cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+        await touch("touchStart", { x, y });
+        for (const up of [16, 40, 60]) await touch("touchMove", { x, y: y - up });
+        // Held still first, so letting go does not fling.
+        await page.waitForTimeout(100);
+        await touch("touchEnd");
+        if (!(await page.evaluate(() => globalThis.cancelled))) throw new Error("nothing scrolled");
+      },
+      tap: () => page.touchscreen.tap(x, y),
+    }[by];
+    await page.waitForTimeout(900);
+    await start();
+    const to = await opener.boundingBox();
+    await page.touchscreen.tap(to.x + to.width / 2, to.y + to.height / 2);
+    await dialog.waitFor({ timeout: 5_000 });
+    await page.touchscreen.tap(x, y);
+    await dialog.waitFor({ state: "detached", timeout: 5_000 });
+    if (moves !== 1) throw new Error(`the tap after the ${by} sent ${moves} moves`);
+  } finally {
+    await context.close();
+  }
+  log(`PASS chromium queue-move: a tap works at once where a ${by} before the dialog began`);
+}
+
+/** A double click on Create, whose answer puts a link to the Build with that name under it. */
+async function checkCreateTwice(browser, origin) {
+  const queue = core();
+  const name = "Fixture Build 00001";
+  let creates = 0;
+  current = (pathname, request) => {
+    if (pathname === "/api/v1/sources") return { status: 200, body: { sources: [] } };
+    if (request.method !== "POST" || pathname !== "/api/v2/plans") return queue(pathname, request);
+    creates += 1;
+    const type = "urn:print-partner:problem:validation";
+    const detail = `Profile already exists: ${name}`;
+    return { status: 400, body: { type, title: "Refused", status: 400, detail } };
+  };
+  const context = await browser.newContext({ viewport: { width: 420, height: 800 } });
+  const page = await context.newPage();
+  try {
+    await page.goto(`${origin}/builds`, { waitUntil: "load" });
+    await page.getByRole("button", { name: "Create Build" }).click({ timeout: 20_000 });
+    const dialog = page.getByRole("dialog", { name: "Create Build" });
+    await dialog.getByRole("textbox", { name: "Name" }).fill(name);
+    const create = dialog.getByRole("button", { name: "Create", exact: true });
+    await create.and(page.locator(":not([aria-disabled])")).waitFor({ timeout: 10_000 });
+    const box = await create.boundingBox();
+    const link = dialog.getByRole("link", { name: `Open ${name}` });
+    const at = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.click(...at);
+    await link.waitFor({ timeout: 10_000 });
+    const under = await page.evaluate(
+      (point) => globalThis.document.elementFromPoint(...point)?.tagName,
+      at,
+    );
+    if (under !== "A") throw new Error(`Create is under ${under}, not the link`);
+    await page.mouse.click(...at);
+    await page.waitForTimeout(100);
+    if (!page.url().endsWith("/builds") || !(await link.isVisible()))
+      throw new Error(`a double click on Create went on to ${page.url()}`);
+    if (creates !== 1) throw new Error(`a double click on Create sent ${creates} creates`);
+    await page.waitForTimeout(900);
+    await page.mouse.click(...at);
+    await page.waitForURL(/\/builds\/\d+/, { timeout: 10_000 });
+  } finally {
+    await context.close();
+  }
+  log("PASS chromium queue-move: a double click on Create does not follow the link in its place");
+}
+
 const executablePath = chromiumExecutable();
 if (!executablePath) {
   log("SKIP chromium: Chrome or Chromium not found; set PLAYWRIGHT_CHROMIUM_EXECUTABLE");
@@ -430,6 +611,10 @@ try {
   await checkClosingPress(browser, origin);
   await checkSecondPress(browser, origin, false);
   await checkSecondPress(browser, origin, true);
+  for (const by of ["wheel", "swipe", "keys", "scrollbar"])
+    await checkScrolledPicker(browser, origin, by);
+  for (const by of ["swipe", "tap"]) await checkPressThenPicker(browser, origin, by);
+  await checkCreateTwice(browser, origin);
 } finally {
   await browser.close();
   server.close();

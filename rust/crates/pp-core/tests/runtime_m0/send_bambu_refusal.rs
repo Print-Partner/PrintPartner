@@ -239,6 +239,7 @@ async fn gre_1250_bambu_upload_refusal_in_child() {
                     host_name: Some("Bambu host".into()),
                     checkoff_units: Vec::new(),
                     unlabeled_names: Vec::new(),
+                    checked_host: None,
                 },
             },
             &AtomicBool::new(false),

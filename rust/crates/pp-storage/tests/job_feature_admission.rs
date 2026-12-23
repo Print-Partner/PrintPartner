@@ -240,6 +240,7 @@ fn printer(name: &str, plan: Option<PositiveId>, start: bool) -> Payload {
         host_name: None,
         checkoff_units: vec![],
         unlabeled_names: vec![],
+        checked_host: None,
     }
 }
 fn intent(operation: EffectOperation, target: &str) -> EffectIntent {

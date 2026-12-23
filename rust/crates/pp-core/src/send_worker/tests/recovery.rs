@@ -23,7 +23,7 @@ const RESTART_RECOVERED_INTERRUPTION: Recovery = Recovery {
 };
 
 impl Farm {
-    fn reopen(self) -> Self {
+    pub(super) fn reopen(self) -> Self {
         let Self { root, owner, token } = self;
         owner.shutdown().unwrap();
         let (owner, _) =

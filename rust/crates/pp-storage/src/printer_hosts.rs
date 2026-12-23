@@ -10,7 +10,9 @@
 //! fails closed where Node's `JSON.parse` would accept it.
 use crate::{SettingSnapshot, SettingsClient, tls_pins::Pin};
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 /// Node's setting key for the integration list.
@@ -291,6 +293,35 @@ pub struct StoredIntegration {
     pub storage: Option<String>,
     /// False only when `config.enabled` is exactly `false`.
     pub enabled: bool,
+}
+
+impl StoredIntegration {
+    pub fn identity(&self) -> HostIdentity {
+        HostIdentity::new(&self.kind, &self.id, &self.base_url)
+    }
+}
+
+/// Which host a send was checked against: a digest of the integration's type,
+/// id and address, so a stored job names no address. It changes when a
+/// printer is linked to another host or its host gets another address, not
+/// when a name or credential changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct HostIdentity(String);
+
+impl HostIdentity {
+    pub fn new(kind: &str, id: &str, base_url: &str) -> Self {
+        let mut digest = Sha256::new();
+        for part in [kind, id, base_url] {
+            digest.update((part.len() as u64).to_le_bytes());
+            digest.update(part);
+        }
+        Self(hex::encode(digest.finalize()))
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        self.0.len() == 64 && self.0.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
 }
 
 /// How a fleet printer reaches its host, as Node's `printerHostCapability`

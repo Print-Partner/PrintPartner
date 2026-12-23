@@ -1,9 +1,10 @@
 import type { IntegrationView } from "@print-partner/rust-client";
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { CoreError } from "../core/client";
 import { RequestContractError, writeCoreAnswer } from "../core/rust";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON } from "../frame/connection";
+import { endPress } from "../frame/press";
 import { shownAddress } from "./connections";
 
 export type SpoolmanAction = { kind: "add" } | { kind: "edit" | "remove"; integration: IntegrationView };
@@ -95,6 +96,8 @@ export function SpoolmanDialog({ action, offline, onClose, onSaved, refresh, onR
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [recovery, setRecovery] = useState<Recovery | null>(null);
+  // The save button gives way to "Reload integrations".
+  useLayoutEffect(endPress, [recovery]);
   const running = useRef(false);
   const missingRevision = action.kind === "edit" && !integration?.revision;
   const close = () => {

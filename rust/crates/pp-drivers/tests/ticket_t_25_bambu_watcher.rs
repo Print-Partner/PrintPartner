@@ -3,13 +3,22 @@
 //! PrusaLink pollers. Simulated broker only; the broker log shows every packet
 //! the watcher sent.
 use pp_drivers::{
-    bambu::{CERTIFICATE_CHANGED, Config, Fingerprint, status_from_print},
+    bambu::{
+        CERTIFICATE_CHANGED, Config, Driver, Fingerprint, PUSHALL_SPACING, Session,
+        status_from_print,
+    },
     moonraker::{Host, HostKind, PrinterHostState, PrinterObservations, Transition, Watchers},
 };
-use pp_net::outbound::{HttpGuard, SystemResolver};
+use pp_net::outbound::{HttpGuard, Resolution, Resolver, SystemResolver};
 use pp_testkit::bambu::{Broker, Identity, Reply, Script};
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 use tokio::sync::broadcast;
 
 const CODE: &str = "synthetic-code";
@@ -233,6 +242,86 @@ async fn ticket_t_25_bambu_reconnect_awaits_a_fresh_report_without_a_second_push
     );
     watchers.stop().await;
     status_only(&broker);
+}
+
+/// Resolves every name to this computer, but panics on its second call.
+#[derive(Default)]
+struct PanicsOnce(AtomicUsize);
+
+impl Resolver for PanicsOnce {
+    fn resolve(&self, _: String) -> Resolution {
+        let call = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+        assert_ne!(call, 2, "injected resolver panic");
+        Box::pin(async { Ok(vec![[127, 0, 0, 1].into()]) })
+    }
+}
+
+#[tokio::test]
+async fn gre_2537_a_bambu_read_that_panics_keeps_the_pushall_spacing() {
+    let (broker, identity) = printer(vec![Reply::Close]).await;
+    let resolver = Arc::new(PanicsOnce::default());
+    let guard = HttpGuard::new(resolver.clone(), Duration::from_secs(2), 1 << 20).unwrap();
+    let mut watchers =
+        Watchers::with_guard(guard, Duration::from_millis(20)).without_node_fallback();
+    let mut host = bambu("x1c", &broker, Ok(identity.fingerprint), true);
+    let config = json!({"host": "printer.test", "port": broker.addr.port(), "serial": SERIAL, "access_code": CODE});
+    host.kind = HostKind::Bambu {
+        config: Config::from_stored(&config),
+        pin: Ok(identity.fingerprint),
+    };
+    watchers.replace(vec![host.clone()]).await.unwrap();
+    until("the read panics", || resolver.0.load(Ordering::SeqCst) >= 2).await;
+    // The gateway reads the settings again every second.
+    for _ in 0..3 {
+        watchers.replace(vec![host.clone()]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    until("the next session subscribes", || {
+        count(&broker, "SUBSCRIBE device/FIXTURE01/report") >= 2
+    })
+    .await;
+    // A pushall would follow the subscription at once.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(count(&broker, PUSHALL), 1);
+    watchers.stop().await;
+    status_only(&broker);
+}
+
+/// A session can end in a panic, which skips whatever its end would have done.
+#[tokio::test]
+async fn gre_2537_a_pushall_sent_late_counts_however_its_session_ends() {
+    let (broker, identity) = printer(vec![]).await;
+    let guard = HttpGuard::new(Arc::new(SystemResolver), Duration::from_secs(2), 1 << 20).unwrap();
+    let config = json!({"host": "127.0.0.1", "port": broker.addr.port(), "serial": SERIAL, "access_code": CODE});
+    let driver = Arc::new(Driver::new(guard, Config::from_stored(&config).unwrap()));
+    let session = Arc::new(tokio::sync::Mutex::new(Session::default()));
+    // Panics on the first report, just after the pushall that asked for it.
+    let panics = || {
+        let (driver, session) = (driver.clone(), session.clone());
+        tokio::spawn(async move {
+            let mut session = session.lock().await;
+            driver
+                .watch(identity.fingerprint, &mut session, |_, heard| {
+                    assert!(!heard, "injected report panic");
+                })
+                .await;
+        })
+    };
+    assert!(panics().await.unwrap_err().is_panic());
+    assert_eq!(count(&broker, PUSHALL), 1);
+    tokio::time::pause();
+    tokio::time::advance(PUSHALL_SPACING - Duration::from_millis(500)).await;
+    tokio::time::resume();
+    assert!(panics().await.unwrap_err().is_panic());
+    assert_eq!(count(&broker, PUSHALL), 2);
+    let third = panics();
+    until("the third session subscribes", || {
+        count(&broker, "SUBSCRIBE device/FIXTURE01/report") == 3
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    third.abort();
+    assert_eq!(count(&broker, PUSHALL), 2);
 }
 
 /// A change report carries `gcode_state` when the state changes, but little

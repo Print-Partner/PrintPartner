@@ -612,16 +612,16 @@ impl Driver {
         };
         // Changes made while no session was open never arrive as changes, so
         // a report held from an earlier session is stale.
-        session.print = None;
-        session.requested = false;
+        let Session { base, pushed } = session;
+        *base = Base::default();
         report(located(Status::unknown("Awaiting status")), false);
         if deferred.is_none() {
             stream
                 .write_all(&mqtt::pushall(&self.config.serial))
                 .await?;
             stream.flush().await?;
-            session.pushed = Some(tokio::time::Instant::now());
-            session.requested = true;
+            *pushed = Some(tokio::time::Instant::now());
+            base.requested = true;
         }
         let pushed_late = std::sync::atomic::AtomicBool::new(false);
         let (mut reader, mut writer) = tokio::io::split(stream);
@@ -631,16 +631,15 @@ impl Driver {
                 let packet = tokio::time::timeout(idle, mqtt::read(&mut reader))
                     .await
                     .map_err(|_| Failure::Offline(TIMED_OUT.into()))??;
-                if pushed_late.load(std::sync::atomic::Ordering::Relaxed) && session.print.is_none()
-                {
-                    session.requested = true;
+                if pushed_late.load(std::sync::atomic::Ordering::Relaxed) && base.print.is_none() {
+                    base.requested = true;
                 }
                 if let mqtt::Packet::Publish {
                     topic: from,
                     payload,
                 } = packet
                     && from == topic
-                    && let Some(status) = session.merge(&payload)
+                    && let Some(status) = base.merge(&payload)
                 {
                     report(located(status), true);
                 }
@@ -654,7 +653,8 @@ impl Driver {
                 let packet = tokio::select! {
                     _ = tick.tick() => mqtt::pingreq(),
                     () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
-                        due = None;
+                        // Now, not when the session ends: a panic skips that.
+                        *pushed = due.take();
                         pushed_late.store(true, std::sync::atomic::Ordering::Relaxed);
                         mqtt::pushall(&self.config.serial)
                     }
@@ -663,14 +663,10 @@ impl Driver {
                 writer.flush().await?;
             }
         };
-        let ended = tokio::select! {
+        tokio::select! {
             ended = reading => ended,
             ended = writing => ended,
-        };
-        if pushed_late.into_inner() {
-            session.pushed = deferred;
         }
-        ended
     }
 }
 
@@ -708,14 +704,20 @@ pub const PUSHALL_SPACING: Duration = Duration::from_secs(300);
 /// What one watched host's sessions carry from one connection to the next.
 #[derive(Default)]
 pub struct Session {
+    base: Base,
+    pushed: Option<tokio::time::Instant>,
+}
+
+/// What one session's changes are merged into.
+#[derive(Default)]
+struct Base {
     /// The last full `print` object, with every later change merged in.
     print: Option<Value>,
-    pushed: Option<tokio::time::Instant>,
     /// This session sent pushall and has no full report yet.
     requested: bool,
 }
 
-impl Session {
+impl Base {
     /// Merges one report's `print` object into the last full one. Only the
     /// answer to this session's pushall is full: the first report with a
     /// non-blank `gcode_state` after the session sent it. A change report

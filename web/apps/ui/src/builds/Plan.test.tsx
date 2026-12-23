@@ -1468,6 +1468,126 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
       expect(field("Name").value).toBe(name);
     });
 
+    describe("a correction after a save whose refresh did not answer", () => {
+      /** Holds what is saved on draft 9. Its reads fail while `down` says so. */
+      const start = async (open: boolean) => {
+        const st = { version: open ? 1 : 0, header: draftHeader(1).draft!.header, down: false };
+        let qty: number | null = null;
+        const plan = () => ({ ...workspace(), parts: overridden(0).parts.map((p, i) => (i ? p : { ...p, quantity_override: qty })) });
+        const head = () => ({
+          ...draftHeader(1),
+          draft: { ...draftHeader(1).draft!, header: st.header, header_version: st.version },
+        });
+        const base = core({
+          draft: plan,
+          write: (path, init) => {
+            const body = JSON.parse(String(init!.body));
+            if (st.version > 0 !== (body.expected_draft !== null)) return problem(409, "draft_changed");
+            if (path.endsWith("/save")) {
+              qty = body.decisions[0].value;
+              return json({ receipt, workspace: plan() });
+            }
+            if (st.version > 0 && body.expected_header_version !== st.version) {
+              return problem(409, "header_changed");
+            }
+            st.version += 1;
+            st.header = body.header;
+            return json({ receipt: { profile_id: 2, draft_id: 9, header: head().draft }, header: head() });
+          },
+        });
+        const fetchMock: ReturnType<typeof core> = vi.fn((path: string, init?: RequestInit) => {
+          if (init?.method || path === "/health") return base(path, init);
+          if (st.down) return Promise.reject(new TypeError("Failed to fetch"));
+          if (path.endsWith("/drafts") && st.version === 0) {
+            return Promise.resolve(json({ profile_id: 2, drafts: [] }));
+          }
+          return path.endsWith("/9/header") ? Promise.resolve(json(head())) : base(path, init);
+        });
+        const client = renderAt(fetchMock);
+        await screen.findByText(open ? DRAFT_OPEN : NO_DRAFT);
+        return { st, client, fetchMock, settled: () => waitFor(() => expect(client.isMutating()).toBe(0)) };
+      };
+
+      it("is sent on the draft that was open", async () => {
+        const { st, fetchMock, settled } = await start(true);
+        const was = field("Name").value;
+        st.down = true;
+        setName("Temporary");
+        await settled();
+        expect(field("Name").value).toBe("Temporary");
+        setName(was);
+        await settled();
+        expect(writes(fetchMock)).toHaveLength(2);
+        expect(st.header.name).toBe(was);
+      });
+
+      it("is named as not saved when the save had started the draft", async () => {
+        const { st, settled } = await start(false);
+        const was = field("Name").value;
+        st.down = true;
+        setName("Temporary");
+        await settled();
+        setName(was);
+        await settled();
+        st.down = false;
+        await screen.findByText(/^Not saved/);
+        expect(field("Name").value).toBe(was);
+      });
+    });
+
+    it.each([
+      ["name", "Name: Bracket kit v2"],
+      ["quantity", "stl/bracket.stl quantity: (from Source)"],
+    ])("names a %s changed back on a draft that was replaced meanwhile", async (kind, named) => {
+      const set = kind === "name" ? setName : setQuantity;
+      let replaced = false;
+      let reads = 0;
+      let answer: (() => void) | undefined;
+      const base = twoDrafts(
+        () => replaced,
+        { ...overridden(7), draft: { ...DRAFT, draft_id: 17 } },
+        core({
+          write: (path, init) => {
+            const { header } = JSON.parse(String(init!.body));
+            replaced = true;
+            if (path.endsWith("/save")) return json({ receipt, workspace: overridden(6) });
+            const draft = { ...draftHeader(2).draft!, header };
+            return json({
+              receipt: { profile_id: 2, draft_id: 9, header: draft },
+              header: { ...draftHeader(2), draft },
+            });
+          },
+        }),
+      );
+      const fetchMock: ReturnType<typeof core> = vi.fn((path: string, init?: RequestInit) => {
+        // The first save's read finds draft 17. The one for the refused Include is held.
+        if (replaced && path.endsWith("/drafts") && (reads += 1) === 2) {
+          return new Promise((done) => (answer = () => done(base(path, init))));
+        }
+        if (path.endsWith("/drafts/17/header")) {
+          const draft = { ...draftHeader(1).draft!, header: { ...BUILD, name: "Other kit" } };
+          return Promise.resolve(json({ ...draftHeader(1), draft_id: 17, draft }));
+        }
+        return base(path, init);
+      });
+      renderAt(fetchMock);
+      await screen.findByText(DRAFT_OPEN);
+      const box = () =>
+        field(kind === "name" ? "Name" : "Quantity of bracket.stl, blank for 2 from the Source");
+      const was = box().value;
+      set("6");
+      fireEvent.click(gearIncluded());
+      await waitFor(() => expect(answer).toBeDefined());
+      expect(box().value).toBe("6");
+      set(was);
+      answer!();
+      await waitFor(() => expect(box().value).toBe(kind === "name" ? "Other kit" : "7"));
+      await waitFor(() =>
+        expect(document.querySelector(".pp-save-status")!.textContent).toContain(named),
+      );
+      expect(writes(fetchMock)).toHaveLength(1);
+    });
+
     it("names an edit lost on the draft that Start opened as that draft's own", async () => {
       let open = false;
       let answer = () => {};

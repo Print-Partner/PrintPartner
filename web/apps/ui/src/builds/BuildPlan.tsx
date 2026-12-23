@@ -5,6 +5,7 @@ import type {
   DraftWorkspace,
 } from "@print-partner/rust-client";
 import {
+  notifyManager,
   useIsMutating,
   useMutation,
   useMutationState,
@@ -38,7 +39,7 @@ import { ModuleOff, MutationButton, ScreenTemplate } from "../screen/ScreenTempl
 import { plural } from "../today/beds";
 import { BuildTabs } from "./BuildWorkspace";
 import { ExperimentOption, holdersOf } from "./ExperimentOption";
-import { planKey, useMatchStep, withWorkspace } from "./PlanReconcile";
+import { planKey, useMatchStep, withHeader, withWorkspace } from "./PlanReconcile";
 import {
   readPlanDraft,
   RefreshNotice,
@@ -229,12 +230,17 @@ class DraftReplaced extends NotSentError {}
 function useDraftWrites(
   id: number,
   data: PlanData,
-  pinDraft: PinDraft,
   recovery: RefObject<OpenPlan | null>,
-  markStale: (data: OpenPlan) => void,
+  on: { header: (draftId: number) => void; saved: Saved; stale: (data: OpenPlan) => void },
 ) {
   const client = useQueryClient();
   const latest = () => client.getQueryData<PlanData>(planKey(id));
+  // Later edits are compared with this answer, even if the read after it fails.
+  const confirm = (update: PlanUpdate) => {
+    client.setQueryData(planKey(id), update);
+    // After the query has told the screen, which otherwise puts its older copy back.
+    notifyManager.schedule(() => on.saved(update));
+  };
   // A resend must repeat its first body: the core replays a key only for the same request.
   const bodies = useRef(new Map<string, { data: PlanData }>());
   const once = <T extends { data: PlanData }>(key: string, build: () => T): T => {
@@ -273,7 +279,7 @@ function useDraftWrites(
       return await save();
     } catch (error) {
       if (staleInputs(error) && data.draft && !recovery.current) {
-        markStale({ ...data, draft: data.draft });
+        on.stale({ ...data, draft: data.draft });
       }
       throw error;
     }
@@ -296,7 +302,7 @@ function useDraftWrites(
       if (recovery.current) throw new Error(SOURCE_CHANGED);
       const { body, data } = once(key, () => {
         const data = openFor(draftId);
-        const saved = data.draft?.header?.header ?? data.build;
+        const saved = savedHeader(data);
         return {
           data,
           body: {
@@ -312,7 +318,8 @@ function useDraftWrites(
     retry,
     onSuccess: ({ header }, { draftId }) => {
       if (draftId === undefined) started.current = header.draft_id;
-      pinDraft(header.draft_id, true);
+      on.header(header.draft_id);
+      confirm(withHeader(header));
     },
     onSettled: (_data, error, { changes, ...sent }) => {
       note(headerEdits(changes), sentTo(sent), !error);
@@ -343,7 +350,7 @@ function useDraftWrites(
     },
     retry,
     // The next write in the queue names the draft this one left.
-    onSuccess: ({ workspace }) => client.setQueryData(planKey(id), withWorkspace(workspace)),
+    onSuccess: ({ workspace }) => confirm(withWorkspace(workspace)),
     onSettled: (_data, error, { choice, ...sent }) => {
       note(partEdits(choice), sentTo(sent), !error);
       return settle(sent.key);
@@ -1267,6 +1274,10 @@ function useInstalledPlan(queryData: PlanData) {
   return [installed ?? queryData, setInstalled] as const;
 }
 
+type PlanUpdate = (data: PlanData | undefined) => PlanData | undefined;
+/** Puts what a save answered in the Plan that is shown. */
+type Saved = (update: PlanUpdate) => void;
+
 /**
  * The Plan to show. A read can find that another draft replaced this one while a write to this one
  * is still retried. This one stays on screen until its writes settle, so that no field mixes its
@@ -1275,11 +1286,12 @@ function useInstalledPlan(queryData: PlanData) {
  */
 function useShownPlan(data: PlanData, busy: boolean) {
   const [shown, setShown] = useState(data);
-  const [saved, setSaved] = useState<number>();
-  const started = !shown.draft && draftIdOf(data) === saved;
-  if (busy && draftIdOf(data) !== draftIdOf(shown) && !started) return [shown, setSaved] as const;
-  if (data !== shown) setShown(data);
-  return [data, setSaved] as const;
+  const [started, setStarted] = useState<number>();
+  const own = !shown.draft && draftIdOf(data) === started;
+  const held = busy && draftIdOf(data) !== draftIdOf(shown) && !own;
+  if (!held && data !== shown) setShown(data);
+  const saved: Saved = useCallback((update) => setShown((plan) => update(plan) ?? plan), []);
+  return { shown: held ? shown : data, saved, setStarted };
 }
 
 function PlanBody({
@@ -1300,7 +1312,7 @@ function PlanBody({
   const client = useQueryClient();
   const sourceRef = useRef<OpenPlan | null>(null);
   const busy = useIsMutating({ mutationKey: draftWriteKey(id) }) > 0;
-  const [shown, setSaved] = useShownPlan(queryData, busy);
+  const { shown, saved, setStarted } = useShownPlan(queryData, busy);
   const [current, setInstalled] = useInstalledPlan(shown);
   const data = stale ?? current;
   const draft = data.draft;
@@ -1316,15 +1328,18 @@ function PlanBody({
   // The draft that was on screen when the user opened the gate. Another can take its place.
   const [gate, setGate] = useState(() => restored && restored.draftId);
   if (!active && gate !== null) setGate(null);
-  const onSaved: PinDraft = (savedId, onlyIfPinned) => {
-    setSaved(savedId);
-    pinDraft(savedId, onlyIfPinned);
-  };
-  const writes = useDraftWrites(id, data, onSaved, sourceRef, (source) => {
-    sourceRef.current = source;
-    pinDraft(source.draft.workspace.draft.draft_id);
-    setStale(source);
-    setGate(null);
+  const writes = useDraftWrites(id, data, sourceRef, {
+    header: (savedId) => {
+      setStarted(savedId);
+      pinDraft(savedId, true);
+    },
+    saved,
+    stale: (source) => {
+      sourceRef.current = source;
+      pinDraft(source.draft.workspace.draft.draft_id);
+      setStale(source);
+      setGate(null);
+    },
   });
   useEffect(() => {
     if (active && restoredOf(location.state)) {

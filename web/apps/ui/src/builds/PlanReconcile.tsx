@@ -1,4 +1,4 @@
-import type { DraftWorkspace } from "@print-partner/rust-client";
+import type { DraftHeaderView, DraftWorkspace } from "@print-partner/rust-client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CoreError, RedirectedWrite } from "../core/client";
@@ -23,6 +23,21 @@ export const withWorkspace = (workspace: DraftWorkspace) => (data: PlanData | un
   data?.draft?.workspace.draft.draft_id === workspace.draft.draft_id
     ? { ...data, draft: { ...data.draft, workspace } }
     : data;
+
+/**
+ * The same for a saved header, unless a newer one was read: a resend repeats its first answer.
+ * With no draft read yet, the save has just started this one.
+ */
+export const withHeader =
+  ({ draft_id, draft: header }: DraftHeaderView) =>
+  (data: PlanData | undefined) => {
+    if (!data || !header) return data;
+    if (!data.draft) return { ...data, build: header.header };
+    const { workspace, header: before } = data.draft;
+    if (workspace.draft.draft_id !== draft_id) return data;
+    if (before && before.header_version > header.header_version) return data;
+    return { ...data, draft: { workspace, header } };
+  };
 
 export const shouldRetryReconcile = (failures: number, error: Error) =>
   !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);

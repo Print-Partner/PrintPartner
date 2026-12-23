@@ -419,6 +419,21 @@ it.each([
   expect(clickAt(screen.getByRole("button"), 100)).toBe(true);
 });
 
+it.each([
+  ["before the dialog opened", false],
+  ["that closed another dialog", true],
+])("does not refuse a press where one was made %s, after a click elsewhere", (_, changed) => {
+  render(<button>Trident</button>);
+  const button = screen.getByRole("button");
+  clickAt(button, 100);
+  if (changed) endPress();
+  vi.advanceTimersByTime(200);
+  clickAt(document.body, 400);
+  endPress();
+  vi.advanceTimersByTime(200);
+  expect(clickAt(button, 100)).toBe(true);
+});
+
 it("still guards the place of a hold that changed something and was then cancelled", () => {
   render(<button>Send now</button>);
   fireEvent.pointerDown(document.body, at);

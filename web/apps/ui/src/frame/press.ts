@@ -32,6 +32,9 @@ let last: Press | null = null;
 /** A key or assistive technology was used since then, so it may be what makes the next change. */
 let keyed = false;
 
+type Point = Pick<Press, "x" | "y">;
+const near = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y) <= DOUBLE_CLICK_PX;
+
 /** Its click has come, or never will, so there is nothing left to refuse. */
 function settle(press: Press) {
   press.pending = false;
@@ -136,9 +139,7 @@ function onPointerDown(event: PointerEvent) {
   const now = performance.now();
   const control = dialogControl(event.target);
   const refused = presses.some(
-    (press) =>
-      Math.hypot(x - press.x, y - press.y) <= DOUBLE_CLICK_PX &&
-      (now <= press.guarded || movedAway(press, now, control)),
+    (press) => near(press, { x, y }) && (now <= press.guarded || movedAway(press, now, control)),
   );
   const place = control && placeOf(control);
   last = { id, x, y, control, place, at: now, up: false, pending: true, refused, guarded: 0 };
@@ -190,6 +191,9 @@ function onClick(event: MouseEvent) {
   const press = pointerId === undefined ? last : pressOf(pointerId);
   if (press?.refused) swallow(event);
   for (const press of presses) if (press.up) settle(press);
+  // Nobody clicks elsewhere within a double click, so this ends that of every other place. A
+  // second finger or a key makes no such click.
+  if (press) presses = presses.filter((other) => other.pending || near(other, press));
 }
 
 // One set of listeners for the page's life: a key can be down before the first dialog opens.

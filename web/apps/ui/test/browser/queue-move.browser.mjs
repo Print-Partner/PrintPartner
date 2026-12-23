@@ -493,8 +493,11 @@ async function checkScrolledPicker(browser, origin, by) {
   log(`PASS chromium queue-move: a press works at once on what the ${by} scrolled under it`);
 }
 
-/** A swipe that scrolls the queue, from where the picker it then opens has a printer. */
-async function checkSwipeThenPicker(browser, origin) {
+/**
+ * A swipe that scrolls the queue, or a tap on it, where the picker that is then opened has a
+ * printer.
+ */
+async function checkPressThenPicker(browser, origin, by) {
   current = core();
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
@@ -513,31 +516,39 @@ async function checkSwipeThenPicker(browser, origin) {
     const dialog = page.getByRole("dialog", { name: "Move 1 plate to a printer" });
     await opener.click();
     const box = await dialog.getByRole("button", { name: /^Trident/ }).boundingBox();
-    const [x, y] = [box.x + 40, box.y + box.height / 2];
+    // Near its bottom edge: a tap higher up is taken for one on Clear selection.
+    const [x, y] = [box.x + 40, box.y + box.height - 5];
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
+    const start = {
+      swipe: async () => {
+        await page.evaluate(() => {
+          const { document } = globalThis;
+          document.addEventListener("pointercancel", () => (globalThis.cancelled = true));
+        });
+        const touch = (type, ...touchPoints) =>
+          cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+        await touch("touchStart", { x, y });
+        for (const up of [16, 40, 60]) await touch("touchMove", { x, y: y - up });
+        // Held still first, so letting go does not fling.
+        await page.waitForTimeout(100);
+        await touch("touchEnd");
+        if (!(await page.evaluate(() => globalThis.cancelled))) throw new Error("nothing scrolled");
+      },
+      tap: () => page.touchscreen.tap(x, y),
+    }[by];
     await page.waitForTimeout(900);
-    await page.evaluate(() => {
-      globalThis.document.addEventListener("pointercancel", () => (globalThis.cancelled = true));
-    });
-    const touch = (type, ...touchPoints) =>
-      cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
-    await touch("touchStart", { x, y });
-    for (const up of [16, 40, 60]) await touch("touchMove", { x, y: y - up });
-    // Held still first, so letting go does not fling.
-    await page.waitForTimeout(100);
-    await touch("touchEnd");
-    if (!(await page.evaluate(() => globalThis.cancelled))) throw new Error("nothing scrolled");
+    await start();
     const to = await opener.boundingBox();
     await page.touchscreen.tap(to.x + to.width / 2, to.y + to.height / 2);
     await dialog.waitFor({ timeout: 5_000 });
     await page.touchscreen.tap(x, y);
     await dialog.waitFor({ state: "detached", timeout: 5_000 });
-    if (moves !== 1) throw new Error(`the tap after the swipe sent ${moves} moves`);
+    if (moves !== 1) throw new Error(`the tap after the ${by} sent ${moves} moves`);
   } finally {
     await context.close();
   }
-  log("PASS chromium queue-move: a tap works at once where a swipe before the dialog began");
+  log(`PASS chromium queue-move: a tap works at once where a ${by} before the dialog began`);
 }
 
 /** A double click on Create, whose answer puts a link to the Build with that name under it. */
@@ -602,7 +613,7 @@ try {
   await checkSecondPress(browser, origin, true);
   for (const by of ["wheel", "swipe", "keys", "scrollbar"])
     await checkScrolledPicker(browser, origin, by);
-  await checkSwipeThenPicker(browser, origin);
+  for (const by of ["swipe", "tap"]) await checkPressThenPicker(browser, origin, by);
   await checkCreateTwice(browser, origin);
 } finally {
   await browser.close();

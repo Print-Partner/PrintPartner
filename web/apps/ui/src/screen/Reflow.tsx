@@ -1,14 +1,6 @@
 import type { ReflowResult, ScheduleView } from "@print-partner/rust-client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  use,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react";
+import { use, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
 import { scheduleQuery } from "../core/schedule";
@@ -17,7 +9,7 @@ import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { Dialog } from "../frame/Dialog";
 import { endPress } from "../frame/press";
 import { SingleKeys, useScreenKey } from "../frame/useShortcuts";
-import { durationText, KIND_WORDS, plural } from "./plate";
+import { durationText, plural } from "./plate";
 import {
   lastWriteId,
   oncePerPress,
@@ -102,87 +94,6 @@ function buildName(plate: Move | Skip, block: Block | undefined) {
   return block?.build_name?.trim() || `Build #${plate.build_id}`;
 }
 
-type Bar = { id: string; label: string; seconds: number | null; isNew: boolean };
-
-function targetBars(
-  moves: readonly Move[],
-  view: ScheduleView,
-  blocks: ReadonlyMap<string, Block>,
-) {
-  const targets = [...new Set(moves.map((move) => move.to_printer_id))];
-  return targets.map((id) => {
-    const moved = moves.filter((move) => move.to_printer_id === id);
-    // The schedule is a later read than the preview, so it can hold a moved plate here already.
-    const held = (view.printers.find((printer) => printer.printer_id === id)?.blocks ?? []).filter(
-      (block) => !moves.some((move) => move.item_id === block.id),
-    );
-    const bars: Bar[] = [
-      ...held.map((block) => ({
-        id: block.id,
-        label: [KIND_WORDS[block.kind], block.filename].filter(Boolean).join(" · "),
-        seconds: block.estimated_duration_seconds || null,
-        isNew: false,
-      })),
-      ...moved.map((move) => ({
-        id: move.item_id,
-        label: `New · ${move.filename}`,
-        seconds: blocks.get(move.item_id)?.estimated_duration_seconds || null,
-        isNew: true,
-      })),
-    ];
-    return { id, bars, seconds: bars.reduce((sum, bar) => sum + (bar.seconds ?? 0), 0) };
-  });
-}
-
-/** Each target printer's plates in queue order, on one time scale, with the new ones marked. */
-function TargetStrip({
-  targets,
-  nameOf,
-}: {
-  targets: ReturnType<typeof targetBars>;
-  nameOf: (id: string) => string;
-}) {
-  const heading = useId();
-  const longest = Math.max(1, ...targets.map((target) => target.seconds));
-  return (
-    <section aria-labelledby={heading}>
-      <h3 id={heading}>Target printers after Reflow</h3>
-      <p className="pp-muted">
-        Plates are in queue order. A longer bar is a longer print. A long queue continues on the
-        next line, and its shortest bars are only as wide as their text needs. A dashed bar is new.
-      </p>
-      <dl className="pp-reflow-strip">
-        {targets.map(({ id, bars }) => (
-          <div key={id}>
-            <dt>{nameOf(id)}</dt>
-            <dd>
-              <ol>
-                {bars.map((bar) => (
-                  <li
-                    key={bar.id}
-                    data-new={bar.isNew || undefined}
-                    style={
-                      bar.seconds === null
-                        ? undefined
-                        : // Under 100%, so rounding never wraps the longest printer's last bar.
-                          ({ "--pp-bar": `${(bar.seconds / longest) * 99.9}%` } as CSSProperties)
-                    }
-                  >
-                    <span>{bar.label}</span>
-                    <span className="num">
-                      {bar.seconds === null ? "Time not recorded" : durationText(bar.seconds)}
-                    </span>
-                  </li>
-                ))}
-              </ol>
-            </dd>
-          </div>
-        ))}
-      </dl>
-    </section>
-  );
-}
-
 function Plan({ preview, printers }: { preview: Preview; printers: Printers }) {
   const schedule = useQuery({ ...scheduleQuery, refetchOnMount: "always" });
   // Only a schedule read for this preview: an older one can show plates where they no longer are.
@@ -253,9 +164,6 @@ function Plan({ preview, printers }: { preview: Preview; printers: Printers }) {
       {moves.length > 0 && !view && !schedule.isError && <p role="status">Reading print times…</p>}
       {moves.length > 0 && schedule.isError && (
         <p className="pp-muted">Could not read print times: {reason(schedule.error)}</p>
-      )}
-      {moves.length > 0 && view && blocks && (
-        <TargetStrip targets={targetBars(moves, view, blocks)} nameOf={nameOf} />
       )}
     </>
   );

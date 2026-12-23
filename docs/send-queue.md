@@ -497,11 +497,11 @@ with focus on **Keep the plan** and asks for a preview, which it lists:
 - each move with its Build, time and grams from `GET /schedule`, the printer
   it leaves, the printer it joins and the core's reason, under a total. A
   plate with no recorded weight or time is counted as such, never as zero;
-- each plate that stays, with its `reason_code` in words and the reason;
-- a strip per target printer: its present plates, then the new ones with a
-  dashed edge, as long as their recorded print time on one scale. A long queue
-  continues on the next line. The strip, times and grams need a `GET /schedule`
-  made for this preview: when that fails the dialog says so and leaves them out.
+- each plate that stays, with its `reason_code` in words and the reason.
+
+Times and grams need a `GET /schedule` made for this preview: when that fails the
+dialog says so and leaves them out. GRE-2546 adds what each target printer then
+holds.
 
 **Apply reflow** is the one confirm. It becomes the queue's last change, so
 the Undo button and Ctrl+Z take it back in one step. On `queue_changed` or

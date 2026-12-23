@@ -1,10 +1,11 @@
 // Verifies GRE-1024 in real Chromium. At 1440x900 and 390x844, F on Farm opens the Reflow
 // preview with focus on Keep the plan, a hostile file name stays text, nothing overflows
-// sideways, both choices stay on screen, axe finds no WCAG 2.2 AA violation, one Apply moves the plates and one Ctrl+Z puts
-// them back. A target with a long queue never widens the dialog. Enter held on Apply never acts
-// on the page behind, and Space held since before a new plan never applies it. Bars are as long as
-// their print time at both sizes. On a phone a refusal is in view and Preview again never applies a new plan. Synthetic data only. Run `npm run build` first. Standalone:
-// `node test/browser/reflow.browser.mjs [screenshot-dir]`. Exits 77 without Chromium.
+// sideways, both choices stay on screen, axe finds no WCAG 2.2 AA violation, one Apply moves the
+// plates and one Ctrl+Z puts them back. Enter held on Apply never acts on the page behind, and
+// Space held since before a new plan never applies it. On a phone a refusal under a long plan is
+// in view, and Preview again never applies a new plan. Synthetic data only. Run `npm run build`
+// first. Standalone: `node test/browser/reflow.browser.mjs [screenshot-dir]`. Exits 77 without
+// Chromium.
 import { log } from "node:console";
 import path from "node:path";
 import process from "node:process";
@@ -83,7 +84,9 @@ const skipped = [
   stays("q5", "nozzle_mismatch", "No printer can take this file: 2 nozzle mismatch"),
 ];
 
-function core({ held = 1, refuse = false, replacement = null } = {}) {
+/** `kept` more plates that stay make the plan too long for a phone. */
+function core({ kept = 0, refuse = false, replacement = null } = {}) {
+  const more = Array.from({ length: kept }, (_, n) => ({ ...skipped[0], item_id: `kept${n}` }));
   const base = fakeCore(3);
   const before = PLATES.map(item);
   let items = before;
@@ -97,7 +100,8 @@ function core({ held = 1, refuse = false, replacement = null } = {}) {
       previewed = !previewed;
       if (previewed) {
         previews += 1;
-        const plan = previews > 1 && replacement ? replacement : { moves, skipped };
+        const plan =
+          previews > 1 && replacement ? replacement : { moves, skipped: [...skipped, ...more] };
         return answer({ mode: "preview", preview_id: "pv", queue_version: version, ...plan });
       }
       if (refuse) return { status: 409, body: { code: "queue_changed", message: "changed" } };
@@ -120,14 +124,11 @@ function core({ held = 1, refuse = false, replacement = null } = {}) {
         blocks,
       });
       const queued = PLATES.map(block);
-      const waiting = Array.from({ length: held }, (_, n) =>
-        block({ id: `held${n}`, filename: "brackets.gcode", hours: 1.5, grams: 45 }, n),
-      );
       return answer({
         generated_at: "2026-12-11T13:00:00Z",
         printers: [
           row("voron", "Voron 2.4", queued, "printing", "printing"),
-          row("micron", "Micron", waiting, "idle", "ready"),
+          row("micron", "Micron", [], "idle", "ready"),
           row("trident", "Trident", [], "idle", "ready"),
         ],
       });
@@ -151,23 +152,8 @@ async function openReflow(page, origin, opener) {
   await page.keyboard.press("f");
   const dialog = page.getByRole("dialog", { name: "Reflow the queue" });
   await dialog.getByText("Moves 3 plates to 2 printers: 364 g, 11 h.").waitFor({ timeout: 10_000 });
-  await dialog.getByRole("region", { name: "Target printers after Reflow" }).waitFor();
   return { dialog, posts };
 }
-
-/** The strip's bars: the plates themselves, or on a phone the line below each. */
-const barWidths = (dialog, phone) =>
-  dialog
-    .locator(".pp-reflow-strip li")
-    .evaluateAll(
-      (all, part) =>
-        all.map((el) =>
-          part
-            ? parseFloat(globalThis.getComputedStyle(el, part).width)
-            : el.getBoundingClientRect().width,
-        ),
-      phone ? "::after" : null,
-    );
 
 const APPLIED = [
   '/reflow {"mode":"preview"}',
@@ -219,7 +205,7 @@ async function checkHeldSpace(browser, origin) {
 
 /** On a phone: a refusal is in view, and a second click on Preview again never applies. */
 async function checkRefusalOnPhone(browser, origin) {
-  current = core({ held: 9, refuse: true });
+  current = core({ kept: 9, refuse: true });
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await context.newPage();
   const problems = [];
@@ -229,6 +215,8 @@ async function checkRefusalOnPhone(browser, origin) {
     await apply.click();
     const alert = dialog.getByRole("alert");
     await alert.waitFor({ timeout: 10_000 });
+    if ((await dialog.boundingBox()).height <= 844)
+      problems.push("the plan is not longer than the screen, so this checks nothing");
     const said = await alert.boundingBox();
     if (said.y < 0 || said.y + said.height > 844) problems.push(`the refusal is at y=${said.y}`);
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "reflow-refused-390x844.png") });
@@ -257,7 +245,7 @@ async function checkRefusalOnPhone(browser, origin) {
  * then moves it to where Preview again was: a second press there, by mouse or touch, never applies.
  */
 async function checkShorterPlanOnNarrowPhone(browser, origin, touch) {
-  current = core({ held: 9, refuse: true, replacement: { moves: moves.slice(0, 1), skipped: [] } });
+  current = core({ kept: 9, refuse: true, replacement: { moves: moves.slice(0, 1), skipped: [] } });
   const context = await browser.newContext({
     viewport: { width: 310, height: 900 },
     hasTouch: touch,
@@ -298,9 +286,9 @@ async function checkShorterPlanOnNarrowPhone(browser, origin, touch) {
   log(`PASS chromium reflow: at 310px a second ${by} press never applies a shorter new plan`);
 }
 
-/** Enter held from "Move up" through Apply, and a target with eleven plates at four widths. */
-async function checkHeldEnterAndLongQueue(browser, origin) {
-  current = core({ held: 9 });
+/** Enter held from "Move up" through Apply, with the dialog at four widths. */
+async function checkHeldEnter(browser, origin) {
+  current = core();
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const problems = [];
@@ -310,13 +298,7 @@ async function checkHeldEnterAndLongQueue(browser, origin) {
     for (const width of [390, 641, 768, 1440]) {
       await page.setViewportSize({ width, height: 900 });
       const wide = await dialog.evaluate((el) => el.scrollWidth - el.clientWidth);
-      if (wide > 0) problems.push(`a long queue overflows the ${width}px dialog by ${wide}px`);
-      if (width === 390) {
-        // Nine plates of 1.5 h, then the new ones of 3.5 and 4.5 h.
-        const [held, first, second] = (await barWidths(dialog, true)).slice(8);
-        if (!(held < first && first < second))
-          problems.push(`bars at 390px are ${[held, first, second]}px long`);
-      }
+      if (wide > 0) problems.push(`the plan overflows the ${width}px dialog by ${wide}px`);
     }
     await page.keyboard.press("Tab");
     await page.keyboard.down("Shift");
@@ -339,7 +321,7 @@ async function checkHeldEnterAndLongQueue(browser, origin) {
   }
   if (problems.length) throw new Error(`chromium reflow: ${problems.join("; ")}`);
   log(
-    "PASS chromium reflow: 11 plates fit at four widths, held Enter applies once and moves nothing else",
+    "PASS chromium reflow: the plan fits at four widths, held Enter applies once and moves nothing else",
   );
 }
 
@@ -366,9 +348,6 @@ async function check(browser, origin, viewport) {
       if (!box || box.y < 0 || box.y + box.height > viewport.height)
         problems.push(`${name} is off screen`);
     }
-    const bars = await barWidths(dialog, viewport.width < 640);
-    // The first target has 1.5, 3.5 and 4.5 h.
-    if (!(bars[0] < bars[1] && bars[1] < bars[2])) problems.push(`bars are ${bars}px wide`);
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `reflow-preview-${size}.png`) });
 
     await dialog.getByRole("button", { name: "Apply reflow" }).dblclick({ delay: 50 });
@@ -408,7 +387,7 @@ const browser = await chromium.launch({ headless: true, executablePath });
 try {
   await check(browser, origin, { width: 390, height: 844 });
   await check(browser, origin, { width: 1440, height: 900 });
-  await checkHeldEnterAndLongQueue(browser, origin);
+  await checkHeldEnter(browser, origin);
   await checkHeldSpace(browser, origin);
   await checkRefusalOnPhone(browser, origin);
   await checkShorterPlanOnNarrowPhone(browser, origin, false);

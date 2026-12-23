@@ -253,24 +253,6 @@ describe("Reflow", () => {
     ]);
   });
 
-  it("draws each target's plates on one time scale, new ones last and marked", async () => {
-    serve();
-    const box = await openWithF();
-    const strip = await within(box).findByRole("region", { name: "Target printers after Reflow" });
-    const bars = within(strip)
-      .getAllByRole("listitem")
-      .map((li) => [
-        li.textContent,
-        li.dataset.new,
-        Math.round(parseFloat(li.style.getPropertyValue("--pp-bar"))),
-      ]);
-    expect(bars).toEqual([
-      ["Bed to clear · held.gcode30 min", undefined, 25],
-      [`New · ${HOSTILE}1 h`, "true", 50],
-      ["New · b.gcode2 h", "true", 100],
-    ]);
-  });
-
   it("applies once after one confirm, sends nothing, and is undone in one step", async () => {
     const { posts } = serve();
     const box = await openWithF();
@@ -442,7 +424,7 @@ describe("Reflow", () => {
       fireEvent.click(button, { ...at, detail: 1 });
     };
     const box = await openWithF();
-    await within(box).findByRole("region", { name: "Target printers after Reflow" });
+    await within(box).findByText(/^Moves .* g, /);
     fireEvent.click(applyButton(box));
     const again = await within(box).findByRole("button", { name: "Preview again" });
     let answer = () => {};
@@ -452,7 +434,7 @@ describe("Reflow", () => {
     // The core takes longer to answer than a double click lasts.
     vi.advanceTimersByTime(1100);
     await act(async () => answer());
-    await within(box).findByRole("region", { name: "Target printers after Reflow" });
+    await within(box).findByText(/^Moves .* g, /);
     vi.advanceTimersByTime(200);
     press(applyButton(box));
     vi.advanceTimersByTime(900);
@@ -510,7 +492,6 @@ describe("Reflow", () => {
     const box = await openWithF();
     await within(box).findByText(/^Could not read print times:/);
     expect(within(box).getByText("Moves 2 plates to 2 printers.")).toBeTruthy();
-    expect(within(box).queryByRole("region", { name: "Target printers after Reflow" })).toBeNull();
     expect(applyButton(box).getAttribute("aria-disabled")).toBeNull();
   });
 
@@ -526,21 +507,7 @@ describe("Reflow", () => {
     await act(() => router.navigate("/farm"));
     const box = await openWithF();
     await within(box).findByText(/^Could not read print times:/);
-    expect(within(box).queryByRole("region", { name: "Target printers after Reflow" })).toBeNull();
-  });
-
-  it("draws a plate once when the schedule already has it on its new printer", async () => {
-    const later = structuredClone(SCHEDULE);
-    const [from, to] = later.printers;
-    to!.blocks.push(...from!.blocks.splice(0, 1));
-    serve({ schedule: () => json(later) });
-    const box = await openWithF();
-    const strip = await within(box).findByRole("region", { name: "Target printers after Reflow" });
-    expect(
-      within(strip)
-        .getAllByRole("listitem")
-        .map((li) => li.querySelector("span")!.textContent),
-    ).toEqual(["Bed to clear · held.gcode", `New · ${HOSTILE}`, "New · b.gcode"]);
+    expect(within(box).getByText("Moves 2 plates to 2 printers.")).toBeTruthy();
   });
 
   it("leaves F alone in a dialog, after G, held down, and when single keys are off", async () => {
@@ -568,7 +535,7 @@ describe("Reflow", () => {
   it("has no axe violations", async () => {
     serve();
     const box = await openWithF();
-    await within(box).findByRole("region", { name: "Target printers after Reflow" });
+    await within(box).findByText(/^Moves .* g, /);
     const { violations } = await axe.run(box);
     expect(violations).toEqual([]);
   });

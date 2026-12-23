@@ -1,6 +1,6 @@
 import type { ScheduleView } from "@print-partner/rust-client";
 import * as core from "../core/schedule";
-import { KIND_WORDS, listWords, NOT_RECORDED, plural } from "../screen/plate";
+import { listWords, NOT_RECORDED, plural } from "../screen/plate";
 
 export type SchedulePrinter = ScheduleView["printers"][number];
 export type ScheduleBlock = SchedulePrinter["blocks"][number];
@@ -10,6 +10,12 @@ export const scheduleQuery = {
   ...core.scheduleQuery,
   refetchInterval: 30_000,
 } as const;
+
+const KIND_WORDS: Record<ScheduleBlock["kind"], string> = {
+  active: "Printing",
+  bed_to_clear: "Bed to clear",
+  queued: "Queued",
+};
 
 /** The block's kind in words; an active print on a paused printer reads Paused, as its status does. */
 export const kindWords = (printer: SchedulePrinter, block: ScheduleBlock) =>

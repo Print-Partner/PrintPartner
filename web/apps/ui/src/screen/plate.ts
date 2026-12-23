@@ -1,7 +1,3 @@
-import type { ScheduleView } from "@print-partner/rust-client";
-
-type BlockKind = ScheduleView["printers"][number]["blocks"][number]["kind"];
-
 /** Shown for every plate detail the core does not record. */
 export const NOT_RECORDED = "Not recorded";
 
@@ -10,12 +6,6 @@ export const listWords = (words: readonly string[]) =>
   words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
 
 export const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
-
-export const KIND_WORDS: Record<BlockKind, string> = {
-  active: "Printing",
-  bed_to_clear: "Bed to clear",
-  queued: "Queued",
-};
 
 /** A slicer time in hours and minutes; under a minute reads in seconds. */
 export function durationText(seconds: number | null): string {

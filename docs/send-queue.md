@@ -430,9 +430,10 @@ spools when none has enough. A spool id is counted once, even when two slots
 name it. Then, in queue order, each `queued` item on a busy or offline printer
 goes to the other printer that passes every check below and has the fewest
 items so far, ties by printer id, and takes its grams from that printer's
-spool instead. Grams a move frees go first to items that stay and are short of
-them. The passes repeat until one moves nothing, so a move never spends grams
-an item that stays needs, and no skipped item could still move. An item whose
+spool instead. The grams it lets go first fill the other items that are short
+of them, even when it would move to a printer that names the same spool. So a
+known spool an item moves onto has enough for every item on it. The passes
+repeat until one moves nothing, so no skipped item could still move. An item whose
 printer is no longer configured has no known profile, so it is always skipped.
 The checks run in this order:
 
@@ -448,7 +449,7 @@ The checks run in this order:
 A skipped item's `reason_code` is the furthest check any printer reached, and
 its `reason` counts the printers each check stopped, such as `No printer can
 take this file: 1 offline, 1 busy`. A move's `reason` says only what was
-checked: it names an unrecorded nozzle size, a file with no filament or no
+checked: it gives both printers' names, and names an unrecorded nozzle size, a file with no filament or no
 weight, and a spool with unknown weight, each of which passes unchecked.
 
 **Nozzle size.** `PATCH /api/v2/printers/{id}` takes `nozzle_um`, the fitted

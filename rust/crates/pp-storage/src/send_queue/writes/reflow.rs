@@ -163,14 +163,17 @@ fn spool_key(id: &str) -> String {
 fn holds(slot: &LoadedFilament, color: &str, spools: &HashMap<String, LiveSpool>) -> bool {
     let live = slot.spool_id.as_deref().map(spool_key);
     let live = live.and_then(|key| spools.get(&key));
-    match live.zip(spoolman_filament(color)) {
-        Some((spool, wanted)) => spoolman_filament(&spool.filament_id) == Some(wanted),
-        None => slot.filament_color_id.as_deref() == Some(color),
-    }
+    let stored = slot.filament_color_id.as_deref();
+    let Some(wanted) = spoolman_filament(color) else {
+        return stored == Some(color);
+    };
+    let loaded = live.map(|spool| spool.filament_id.as_str()).or(stored);
+    loaded.and_then(spoolman_filament) == Some(wanted)
 }
 
 /// Weights are added and compared in whole micrograms, so 30.4 g holds
-/// 10.1 g and 20.3 g exactly.
+/// 10.1 g and 20.3 g exactly. A weight past `u64` becomes `u64::MAX`, which
+/// no spool holds: [`plan`] caps each spool below it.
 fn micrograms(grams: f64) -> u64 {
     (grams * 1e6).round() as u64
 }
@@ -306,7 +309,7 @@ impl<'a> Planner<'a> {
             Availability::Idle => {}
         }
         let (hold, spool) = self.reserve(to, item)?;
-        let verified = format!("{} is idle with the same {same}; {spool}", to.id);
+        let verified = format!("{} is idle with the same {same}; {spool}", to.name);
         Ok((hold, verified))
     }
 
@@ -316,24 +319,23 @@ impl<'a> Planner<'a> {
         let others = self.fleet.iter().filter(|p| p.id != item.printer_id);
         let mut candidates: Vec<&Printer> = others.collect();
         candidates.sort_by_key(|p| (self.load.get(&p.id).copied().unwrap_or(0), &p.id));
-        let source = self.source(item);
         let mut failed: BTreeMap<SkipCode, usize> = BTreeMap::new();
+        let Some(from) = self.source(item) else {
+            return Err(skip(item, false, &failed));
+        };
         for to in candidates {
-            let fit = source
-                .ok_or(SkipCode::ProfileMismatch)
-                .and_then(|from| self.fits(item, from, to));
-            match fit {
+            match self.fits(item, from, to) {
                 Ok((hold, verified)) => {
                     *self.load.entry(to.id.clone()).or_default() += 1;
-                    return Ok((hold, self.planned(item, to, &verified)));
+                    return Ok((hold, self.planned(item, from, to, &verified)));
                 }
                 Err(code) => *failed.entry(code).or_default() += 1,
             }
         }
-        Err(skip(item, source.is_some(), &failed))
+        Err(skip(item, true, &failed))
     }
 
-    fn planned(&self, item: &Queued, to: &Printer, verified: &str) -> ReflowMove {
+    fn planned(&self, item: &Queued, from: &Printer, to: &Printer, verified: &str) -> ReflowMove {
         let why = match state(self.facts, &item.printer_id) {
             Availability::Busy => "busy",
             _ => "offline",
@@ -344,22 +346,68 @@ impl<'a> Planner<'a> {
             filename: item.filename.clone(),
             from_printer_id: item.printer_id.clone(),
             to_printer_id: to.id.clone(),
-            reason: format!("{} is {why}; {verified}", item.printer_id),
+            reason: format!("{} is {why}; {verified}", from.name),
+        }
+    }
+
+    /// Gives the grams item `except` let go to the staying items that are
+    /// short of them, in queue order, and answers what those held before.
+    fn fill_short(
+        &mut self,
+        items: &[Queued],
+        held: &mut [Hold],
+        except: usize,
+    ) -> Vec<(usize, Hold)> {
+        if held[except].spent.iter().all(|(_, weight)| *weight == 0) {
+            return Vec::new();
+        }
+        let short = |(index, hold): &(usize, &mut Hold)| hold.short && *index != except;
+        let before: Vec<(usize, Hold)> = held
+            .iter_mut()
+            .enumerate()
+            .filter(short)
+            .map(|(index, hold)| (index, std::mem::take(hold)))
+            .collect();
+        for (_, hold) in &before {
+            self.release(hold);
+        }
+        for (index, _) in &before {
+            held[*index] = self.stay(&items[*index]);
+        }
+        before
+    }
+
+    /// Undoes a [`Self::fill_short`].
+    fn unfill(&mut self, held: &mut [Hold], before: Vec<(usize, Hold)>) {
+        for (index, _) in &before {
+            self.release(&held[*index]);
+        }
+        for (index, hold) in before {
+            self.retake(&hold);
+            held[index] = hold;
+        }
+    }
+
+    fn retake(&mut self, hold: &Hold) {
+        for (key, weight) in &hold.spent {
+            self.take(key, *weight);
         }
     }
 }
 
 /// The moves, and the items no printer can take. Every item holds its weight
-/// where it is until it moves, so a move never spends grams an item that
-/// stays needs. A move can free grams or let a short item fill up, so the
-/// passes repeat until one moves nothing: no skipped item could still move.
+/// where it is until it moves, and what it lets go fills the items short of
+/// it before the item may take any back. So a spool an item moves onto has
+/// enough for every item on it. A move can free grams, so the passes repeat
+/// until one moves nothing: no skipped item could still move.
 pub(super) fn plan(
     fleet: &[Printer],
     items: &[Queued],
     facts: &Facts,
 ) -> (Vec<ReflowMove>, Vec<ReflowSkip>) {
     let weighed = |(key, spool): (&String, &LiveSpool)| {
-        Some((key.clone(), micrograms(spool.remaining_grams?)))
+        let left = micrograms(spool.remaining_grams?).min(u64::MAX - 1);
+        Some((key.clone(), left))
     };
     let mut planner = Planner {
         fleet,
@@ -381,16 +429,15 @@ pub(super) fn plan(
                 continue;
             }
             planner.release(&held[index]);
+            let filled = planner.fill_short(items, &mut held, index);
             match planner.place(item) {
                 Ok((hold, planned)) => {
                     held[index] = hold;
                     moves.insert(index, planned);
-                    fill_short(&mut planner, items, &mut held);
                 }
                 Err(skip) => {
-                    for (key, weight) in &held[index].spent {
-                        planner.take(key, *weight);
-                    }
+                    planner.unfill(&mut held, filled);
+                    planner.retake(&held[index]);
                     skipped.push(skip);
                 }
             }
@@ -398,18 +445,6 @@ pub(super) fn plan(
         if moves.len() == before {
             return (moves.into_values().collect(), skipped);
         }
-    }
-}
-
-/// Gives the grams a move freed to the staying items that are short of them,
-/// in queue order, before another item can move onto them.
-fn fill_short(planner: &mut Planner<'_>, items: &[Queued], held: &mut [Hold]) {
-    let short = |hold: &&mut Hold| hold.short;
-    for hold in held.iter_mut().filter(short) {
-        planner.release(hold);
-    }
-    for (item, hold) in items.iter().zip(held).filter(|(_, hold)| hold.short) {
-        *hold = planner.stay(item);
     }
 }
 

@@ -8,7 +8,7 @@ use Availability::{Busy, Idle};
 use std::collections::BTreeMap;
 
 fn printer(id: &str, depth: u32, nozzle_um: Option<u32>, slots: Value) -> Value {
-    let mut printer = json!({"id": id, "name": id, "model": "MK4", "bed_width_mm": 250,
+    let mut printer = json!({"id": id, "name": id.to_uppercase(), "model": "MK4", "bed_width_mm": 250,
         "bed_depth_mm": depth, "bed_height_mm": 220, "margin_mm": 5, "max_filament_slots": 4,
         "loaded_filaments": slots, "preset_id": "mk4"});
     if let Some(nozzle) = nozzle_um {
@@ -107,7 +107,7 @@ fn gre_1015_the_planner_names_why_an_item_cannot_move() {
         ),
     ];
     for (nozzle, grams, expected) in verified {
-        let expected = format!("src is busy; dst is idle with the same {expected}");
+        let expected = format!("SRC is busy; DST is idle with the same {expected}");
         assert_eq!(moved(nozzle, grams), ("dst".into(), expected));
     }
 
@@ -216,6 +216,8 @@ fn gre_1015_spoolman_decides_which_filament_a_spool_is() {
     assert_eq!(plan(Some(needed), Some(other)), wrong, "the spool changed");
     assert_eq!(plan(Some(needed), None), None, "Spoolman is not read");
     assert_eq!(plan(None, None), wrong);
+    let padded = plan(Some("spoolman:sm:filament:03"), None);
+    assert_eq!(padded, None, "the slot pads the number");
 }
 
 /// Plans items of `(id, printer, grams)` and answers each item's target or
@@ -313,6 +315,47 @@ fn gre_1015_an_exact_fit_is_not_lost_to_floating_point() {
     assert_eq!(weighed(&fleet, &items, &spools), outcome(&expected));
 }
 
+#[test]
+fn gre_1015_an_item_leaves_a_shared_spool_to_the_items_short_of_it() {
+    let fleet = json!([
+        printer("src", 210, None, red("s7")),
+        printer("dst", 210, None, red("s7")),
+        printer("far", 210, None, red("s8")),
+    ]);
+    let states = [("src", Busy), ("dst", Idle), ("far", Idle)];
+    let items = [("a1", "src", 20.0), ("b1", "dst", 20.0)];
+    let plan = |s7: f64, s8: f64| {
+        let spools = facts(&states, &[("s7", s7), ("s8", s8)]);
+        weighed(&fleet, &items, &spools)
+    };
+    let short = [("a1", "spool_too_light")];
+    assert_eq!(
+        plan(30.0, 5.0),
+        outcome(&short),
+        "b1 needs 20 g of the 30 g"
+    );
+    assert_eq!(plan(30.0, 20.0), outcome(&[("a1", "far")]));
+    let both = [
+        ("b1", "dst", 20.0),
+        ("b2", "dst", 20.0),
+        ("a1", "src", 20.0),
+    ];
+    let spools = facts(&states, &[("s7", 60.0), ("s8", 5.0)]);
+    assert_eq!(weighed(&fleet, &both, &spools), outcome(&[("a1", "dst")]));
+}
+
+#[test]
+fn gre_1015_a_weight_past_the_range_fits_no_spool() {
+    let fleet = json!([
+        printer("src", 210, None, json!([])),
+        printer("dst", 210, None, red("s1")),
+    ]);
+    let spools = facts(&[("src", Busy), ("dst", Idle)], &[("s1", 2e13)]);
+    let plan = |grams| weighed(&fleet, &[("a1", "src", grams)], &spools);
+    assert_eq!(plan(3e13), outcome(&[("a1", "spool_too_light")]));
+    assert_eq!(plan(1e13), outcome(&[("a1", "dst")]));
+}
+
 /// Random farms of one-slot printers that share three spools: a spool an item
 /// moved onto holds every item now on it, and no skipped item still fits.
 #[test]
@@ -377,10 +420,7 @@ fn gre_1015_no_plan_overspends_a_spool_or_strands_an_item() {
             if to != *from {
                 moved += 1;
                 let spool = farm[to].1;
-                assert!(
-                    farm[*from].1 == spool || used(spool, "") <= LEFT[spool],
-                    "{context}"
-                );
+                assert!(used(spool, "") <= LEFT[spool], "{context}");
             } else if planned.contains_key(id) {
                 skipped += 1;
                 for (_, spool, nozzle, state) in &farm {
@@ -590,7 +630,7 @@ fn gre_1015_apply_refuses_a_stale_plan_and_changes_nothing() {
     queue.reflow_fleet("blue");
     refused(&id, &["p-a"], "the second target's slot now holds blue");
     queue.reflow_fleet("red");
-    let renamed = "UPDATE app_settings SET value=replace(value,'\"name\":\"p-c\"','\"name\":\"Spare\"') WHERE key='printer.fleet'";
+    let renamed = "UPDATE app_settings SET value=replace(value,'\"name\":\"P-C\"','\"name\":\"Spare\"') WHERE key='printer.fleet'";
     queue.database().execute(renamed, []).unwrap();
     refused(&id, &["p-a"], "a printer was edited");
     queue.reflow_fleet("red");

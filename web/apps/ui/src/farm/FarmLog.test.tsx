@@ -170,6 +170,35 @@ describe("UI8-04 farm log with undo where allowed", () => {
     ).toBe("/builds/2/history");
   });
 
+  it("undoes a queue change once, though the first answer was lost", async () => {
+    const moved = entry("queue_move", "4", 50, "Moved a.gcode from Trident to Voron", ALLOWED);
+    const older = entry("queue_reorder", "3", 40, "Changed the place of b.gcode", refused("queue_changed"));
+    let posts = 0;
+    const fetchMock = core((path, init) => {
+      if (path === "/api/v2/farm-log/queue_move%3A4/undo" && init?.method === "POST") {
+        posts += 1;
+        if (posts === 1) throw new TypeError("connection reset");
+        return json(
+          { title: "Conflict", status: 409, detail: "This change was already undone", code: "already_undone" },
+          409,
+        );
+      }
+      if (path === "/api/v2/farm-log") return json({ entries: [moved, older], next_cursor: null });
+      return json({ title: "Not Found", status: 404 }, 404);
+    });
+    renderAt("/farm/log", fetchMock);
+    await screen.findByText("Moved a.gcode from Trident to Voron");
+    expect(row("Changed the place of b.gcode").lastElementChild!.textContent).toBe(
+      "Not undoableThe send queue changed since",
+    );
+    fireEvent.click(
+      within(row("Moved a.gcode from Trident to Voron")).getByRole("button", { name: "Undo" }),
+    );
+    expect(await screen.findByText("Undid the queue move.", {}, { timeout: 5000 })).toBeTruthy();
+    expect(posts).toBe(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("undoes a burst with a bodyless POST and reloads the log", async () => {
     const fetchMock = farmLog();
     renderAt("/farm/log", fetchMock);

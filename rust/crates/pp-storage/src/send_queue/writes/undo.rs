@@ -2,19 +2,22 @@
 //! that changes a row records what it changed under an undo token in the
 //! tenant's [`UNDO_KEY`] setting, in the same transaction. Undo puts those
 //! rows back only while the queue is still at the version the action
-//! produced, so it never overwrites a later change. Nothing here dispatches.
+//! produced, so it never overwrites a later change. Each change and each undo
+//! also writes one farm log entry (GRE-2239). Nothing here dispatches.
 
 use super::{
     Reply, Request, item,
     moves::{self, NOT_FOUND_CODE, PRINTER_UNKNOWN, PROFILE_MISMATCH, STALE, refusal},
 };
 use crate::{
+    checkoff_progress::farm_log::{self, QueueChange},
     read_model::farm::iso_time,
     send_queue::{bump, rows, version},
 };
 use anyhow::{Result, anyhow};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::time::SystemTime;
 
 /// The tenant's recent undo tokens, newest last, as JSON.
@@ -24,6 +27,16 @@ pub const STAGED_FILE_MISSING: &str = "staged_file_missing";
 pub const ALREADY_UNDONE: &str = "already_undone";
 /// Tokens kept, so an older token is still told apart from an unknown one.
 const KEPT: usize = 20;
+
+/// What changed the queue, for its farm log entry.
+#[derive(Clone, Copy)]
+pub(super) enum Action<'a> {
+    Move,
+    /// Only the named item was moved by the user; the others made room.
+    Reorder(&'a str),
+    Requeue,
+    Reflow,
+}
 
 /// A changed row as it was before the action.
 #[derive(Debug, Serialize, Deserialize)]
@@ -102,11 +115,76 @@ pub(super) fn store<T: Serialize>(
     Ok(())
 }
 
-/// Raises the version for an action that changed `rows` and inserted
-/// `added`, and records them under a new token: the version and the token.
+/// The farm log entry of `action`, which already changed the queue.
+fn describe(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    action: Action<'_>,
+    rows: &[Prior],
+    added: &[String],
+) -> Result<QueueChange> {
+    let ids: Vec<&str> = match action {
+        Action::Reorder(id) => vec![id],
+        Action::Requeue => added.iter().map(String::as_str).collect(),
+        Action::Move | Action::Reflow => rows.iter().map(|row| row.id.as_str()).collect(),
+    };
+    let names = moves::printer_names(tx, tenant)?;
+    let name = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_owned());
+    let (mut build_ids, mut printer_ids) = (Vec::new(), Vec::new());
+    let (mut filename, mut to) = (String::new(), String::new());
+    for id in &ids {
+        let build: Option<i64>;
+        (filename, build, to) = tx.query_row(
+            "SELECT filename,profile_id,printer_id FROM printer_send_queue WHERE tenant_id=?1 AND id=?2",
+            params![tenant, id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        build_ids.extend(build);
+        printer_ids.push(to.clone());
+    }
+    let from = rows.iter().filter(|row| ids.contains(&row.id.as_str()));
+    printer_ids.extend(from.map(|row| row.printer_id.clone()));
+    build_ids.sort_unstable();
+    build_ids.dedup();
+    printer_ids.sort();
+    printer_ids.dedup();
+    let to = name(&to);
+    let from = rows.first().map(|row| name(&row.printer_id));
+    let (kind, summary) = match (action, ids.len()) {
+        (Action::Move, 1) => (
+            "queue_move",
+            format!("Moved {filename} from {} to {to}", from.unwrap_or_default()),
+        ),
+        (Action::Move, count) => ("queue_move", format!("Moved {count} queued items to {to}")),
+        (Action::Reorder(_), _) => (
+            "queue_reorder",
+            format!("Changed the place of {filename} in the queue of {to}"),
+        ),
+        (Action::Requeue, _) => ("queue_requeue", format!("Queued {filename} again for {to}")),
+        (Action::Reflow, 1) => (
+            "queue_reflow",
+            format!(
+                "Reflow moved {filename} from {} to {to}",
+                from.unwrap_or_default()
+            ),
+        ),
+        (Action::Reflow, count) => ("queue_reflow", format!("Reflow moved {count} queued items")),
+    };
+    Ok(QueueChange {
+        kind,
+        summary,
+        build_ids,
+        printer_ids,
+    })
+}
+
+/// Raises the version for an `action` that changed `rows` and inserted
+/// `added`, records them under a new token and logs the action: the version
+/// and the token.
 pub(super) fn changed(
     tx: &Transaction<'_>,
     tenant: &str,
+    action: Action<'_>,
     rows: Vec<Prior>,
     added: Vec<String>,
 ) -> Result<(u64, Option<String>)> {
@@ -117,6 +195,8 @@ pub(super) fn changed(
         older.added.clear();
     }
     let token = crate::checkoff_progress::links::uuid();
+    let entry = describe(tx, tenant, action, &rows, &added)?;
+    farm_log::append_queue(tx, tenant, &token, &entry)?;
     log.push(Entry {
         token: token.clone(),
         version,
@@ -256,7 +336,8 @@ fn requeue(
         ),
         params![tenant, id, new, staged, target, iso_time(SystemTime::now())],
     )?;
-    let (version, undo_token) = changed(tx, tenant, Vec::new(), vec![new.clone()])?;
+    let (version, undo_token) =
+        changed(tx, tenant, Action::Requeue, Vec::new(), vec![new.clone()])?;
     let item = item(tx, tenant, &new)?.ok_or_else(|| anyhow!("Requeued item vanished"))?;
     Ok(Reply::Moved {
         moved: vec![item],
@@ -264,6 +345,28 @@ fn requeue(
         version,
         undo_token,
     })
+}
+
+/// The token Undo would accept now: the last change's, while nothing changed
+/// the queue since and it was not undone.
+pub(crate) fn undoable(tx: &Transaction<'_>, tenant: &str) -> Result<Option<String>> {
+    let log: Vec<Entry> = load(tx, tenant, UNDO_KEY)?;
+    let version = version(tx, tenant)?;
+    Ok(log
+        .into_iter()
+        .next_back()
+        .filter(|entry| !entry.spent && entry.version == version)
+        .map(|entry| entry.token))
+}
+
+/// Undoes the change behind `token`, which [`undoable`] just answered in
+/// this transaction: the items it deleted, whose staged files the route
+/// discards.
+pub(crate) fn undo_change(tx: &Transaction<'_>, tenant: &str, token: &str) -> Result<Vec<Value>> {
+    match undo(tx, tenant, token)? {
+        Reply::Undone { removed, .. } => Ok(removed),
+        _ => Err(anyhow!("An undoable queue change was refused")),
+    }
 }
 
 /// Puts back what the action behind `token` changed, when nothing changed
@@ -309,6 +412,7 @@ fn undo(tx: &Transaction<'_>, tenant: &str, token: &str) -> Result<Reply> {
     }
     entry.spent = true;
     store(tx, tenant, UNDO_KEY, &log)?;
+    farm_log::append_queue_undo(tx, tenant, token)?;
     let version = bump(tx, tenant)?;
     let mut queue = rows(tx, tenant)?.unwrap_or_default();
     crate::send_queue::mark_outcomes(Some(tx), tenant, &mut queue)?;

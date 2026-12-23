@@ -38,7 +38,13 @@ impl Fixture {
     }
 
     pub fn open(&self) -> (WriterOwner, Router) {
-        self.open_with(|config, owner| checkoff_router(config, owner.checkoff_progress().unwrap()))
+        self.open_with(|config, owner| {
+            checkoff_router(
+                config,
+                owner.checkoff_progress().unwrap(),
+                std::sync::Arc::new(|_| {}),
+            )
+        })
     }
 
     /// Opens the writer and mounts `router` with the loopback config.

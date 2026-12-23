@@ -1575,6 +1575,7 @@ pub(crate) mod codegen {
             refused(FarmUndoReason::PrinterCommand),
             refused(FarmUndoReason::UndoEntry),
             refused(FarmUndoReason::PrinterCommand),
+            refused(FarmUndoReason::QueueChanged),
         ];
         let entries = undos
             .into_iter()

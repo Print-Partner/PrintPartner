@@ -24,12 +24,16 @@ fn mount(fixture: &Fixture) -> (WriterOwner, Router) {
             session_tenant: SessionTenantPolicy::AccountTenant,
             first_user: FirstUserTenant::NewUser,
         };
-        checkoff_router(config.clone(), owner.checkoff_progress().unwrap())
-            .merge(accepted_router(
-                config.clone(),
-                owner.accepted_reads().unwrap(),
-            ))
-            .merge(history_router(config, owner.build_history(policy).unwrap()))
+        checkoff_router(
+            config.clone(),
+            owner.checkoff_progress().unwrap(),
+            std::sync::Arc::new(|_| {}),
+        )
+        .merge(accepted_router(
+            config.clone(),
+            owner.accepted_reads().unwrap(),
+        ))
+        .merge(history_router(config, owner.build_history(policy).unwrap()))
     })
 }
 

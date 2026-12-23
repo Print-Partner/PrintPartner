@@ -55,13 +55,24 @@ pub(super) fn profile(printer: &Printer) -> Profile {
     )
 }
 
+fn stored_printers(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<Printer>> {
+    match crate::snapshot(tx, tenant, crate::FLEET_SETTING)? {
+        crate::SettingSnapshot::Missing => Ok(Vec::new()),
+        crate::SettingSnapshot::Stored { value } => {
+            printers::parse(&value).map_err(|_| anyhow!("Stored printers are invalid"))
+        }
+    }
+}
+
 pub(super) fn fleet(tx: &Transaction<'_>, tenant: &str) -> Result<HashMap<String, Profile>> {
-    let stored = match crate::snapshot(tx, tenant, crate::FLEET_SETTING)? {
-        crate::SettingSnapshot::Missing => return Ok(HashMap::new()),
-        crate::SettingSnapshot::Stored { value } => value,
-    };
-    let fleet = printers::parse(&stored).map_err(|_| anyhow!("Stored printers are invalid"))?;
+    let fleet = stored_printers(tx, tenant)?;
     Ok(fleet.iter().map(|p| (p.id.clone(), profile(p))).collect())
+}
+
+/// Each configured printer's name by id.
+pub(super) fn printer_names(tx: &Transaction<'_>, tenant: &str) -> Result<HashMap<String, String>> {
+    let fleet = stored_printers(tx, tenant)?;
+    Ok(fleet.into_iter().map(|p| (p.id, p.name)).collect())
 }
 
 /// The item's state and printer.
@@ -150,7 +161,7 @@ pub(super) fn move_items(
     let (version, undo_token) = if changed.is_empty() {
         (expected, None)
     } else {
-        undo::changed(tx, tenant, changed, Vec::new())?
+        undo::changed(tx, tenant, undo::Action::Move, changed, Vec::new())?
     };
     Ok(Reply::Moved {
         moved,
@@ -226,7 +237,7 @@ pub(super) fn reorder(
                 params![slot, now, tenant, id, other],
             )?;
         }
-        undo::changed(tx, tenant, before, Vec::new())?
+        undo::changed(tx, tenant, undo::Action::Reorder(id), before, Vec::new())?
     };
     let moved = item(tx, tenant, id)?.ok_or_else(|| anyhow!("Reordered item vanished"))?;
     Ok(Reply::Moved {

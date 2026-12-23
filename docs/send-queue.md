@@ -483,7 +483,7 @@ preview with no moves applies without a version change and answers
 `undo_token: null`. [Undo](#requeue-and-undo-gre-2234) with the token restores
 every moved item's printer, position, host name and `updated_at`.
 
-The farm log does not record reflow yet (GRE-2239).
+Apply and undo each write one [farm log](farm-log.md) entry; a preview writes none.
 
 ## Checkoff units a send links (GRE-1896)
 

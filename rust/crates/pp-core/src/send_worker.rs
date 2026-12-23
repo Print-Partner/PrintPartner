@@ -671,7 +671,7 @@ fn stage_with(
 
 /// Deletes a staged file's own directory, as Node's
 /// `cleanupPrinterUploadArtifactDir` does after a sent or removed item.
-fn discard(exports: &Path, path: &str) {
+pub(crate) fn discard(exports: &Path, path: &str) {
     if let Ok(file) = staged(exports, Path::new(path))
         && let Some(directory) = file.parent()
         && directory.parent().and_then(Path::file_name) == Some("printer-uploads".as_ref())

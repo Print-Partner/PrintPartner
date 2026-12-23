@@ -6,6 +6,7 @@ use axum::{Router, http::StatusCode};
 use loopback::ORIGIN;
 use pp_api::{
     accepted::{AcceptedHttpConfig, InventoryReader},
+    checkoff::checkoff_router,
     send_queue::{Prepared, Restaged, SendTargets, send_queue_router},
 };
 use pp_storage::{
@@ -185,12 +186,18 @@ impl Queue {
         }
         let targets = Arc::new(targets);
         let config = AcceptedHttpConfig::new(ORIGIN, "default").unwrap();
+        let discarding = Arc::clone(&targets);
         let router = send_queue_router(
-            config,
+            config.clone(),
             owner.send_queue(POLICY).unwrap(),
             owner.accepted_reads_with_policy(POLICY).unwrap(),
             Arc::clone(&targets) as Arc<dyn SendTargets>,
-        );
+        )
+        .merge(checkoff_router(
+            config,
+            owner.checkoff_progress_with_policy(POLICY).unwrap(),
+            Arc::new(move |item| discarding.discard(item)),
+        ));
         Self {
             root,
             _owner: owner,
@@ -1622,4 +1629,255 @@ async fn gre_1015_reflow_checks_the_spool_spoolman_reports() {
     let (status, applied) = reflow(apply).await;
     assert_eq!(status, StatusCode::OK, "{applied}");
     assert_eq!(applied["moves"].as_array().unwrap().len(), 1);
+}
+
+impl Queue {
+    /// The farm log's queue entries, newest first, as
+    /// `[id, summary, builds, printers, undoes, undoable, reason]`.
+    async fn log(&self) -> Vec<Value> {
+        let cookie = Some("pp_session=required-unit-fixture-secret");
+        let (status, page) =
+            loopback::send(&self.router, "GET", "/api/v2/farm-log", None, cookie).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let entries = page["entries"].as_array().unwrap().iter();
+        entries
+            .filter(|entry| entry["kind"].as_str().unwrap().starts_with("queue_"))
+            .map(|entry| {
+                json!([
+                    entry["id"],
+                    entry["summary"],
+                    entry["build_ids"],
+                    entry["printer_ids"],
+                    entry["undoes"],
+                    entry["undo"]["undoable"],
+                    entry["undo"]["reason"]
+                ])
+            })
+            .collect()
+    }
+
+    async fn undo_logged(&self, id: &str) -> (StatusCode, Value) {
+        let id = id.replace(':', "%3A");
+        self.send("POST", &format!("/api/v2/farm-log/{id}/undo"), "")
+            .await
+    }
+}
+
+#[tokio::test]
+async fn gre_2239_each_queue_change_writes_one_farm_log_entry() {
+    let queue = moving_queue();
+    let database = rusqlite::Connection::open(queue.root.join("print-partner.db")).unwrap();
+    database
+        .execute(
+            "UPDATE printer_send_queue SET profile_id=7 WHERE id IN ('q1','q3')",
+            [],
+        )
+        .unwrap();
+    database
+        .execute(
+            "UPDATE app_settings SET value=replace(value,'\"name\":\"p-b\"','\"name\":\"Bench\"') WHERE key='printer.fleet'",
+            [],
+        )
+        .unwrap();
+    let path = |tail: &str| format!("/api/v2/printer-send-queue/{tail}");
+
+    // Refused calls and one that changes no row write nothing.
+    for (tail, body) in [
+        (
+            "items/q1/move",
+            r#"{"target_printer_id":"p-c","expected_version":0}"#,
+        ),
+        (
+            "items/q1/move",
+            r#"{"target_printer_id":"p-b","expected_version":9}"#,
+        ),
+        (
+            "items/q1/move",
+            r#"{"target_printer_id":"p-a","expected_version":0}"#,
+        ),
+        ("undo", r#"{"undo_token":"nope"}"#),
+    ] {
+        queue.send("POST", &path(tail), body).await;
+        assert_eq!(queue.log().await, Vec::<Value>::new(), "{tail} {body}");
+    }
+
+    let (_, reordered) = queue
+        .send(
+            "POST",
+            &path("items/q2/position"),
+            r#"{"to_top":true,"expected_version":0}"#,
+        )
+        .await;
+    assert_eq!(reordered["version"], 1, "{reordered}");
+    let (_, moved) = queue
+        .send(
+            "POST",
+            &path("items/q1/move"),
+            r#"{"target_printer_id":"p-b","expected_version":1}"#,
+        )
+        .await;
+    assert_eq!(moved["version"], 2, "{moved}");
+    let reorder = json!([
+        "queue_reorder:1",
+        "Changed the place of a.gcode in the queue of p-a",
+        [],
+        ["p-a"],
+        null,
+        false,
+        "queue_changed"
+    ]);
+    let mv = |undoable: bool, reason: Option<&str>| {
+        json!([
+            "queue_move:2",
+            "Moved a.gcode from p-a to Bench",
+            [7],
+            ["p-a", "p-b"],
+            null,
+            undoable,
+            reason
+        ])
+    };
+    assert_eq!(queue.log().await, [mv(true, None), reorder.clone()]);
+
+    // Only the newest change can be undone, by either undo route.
+    let before = queue.snapshot();
+    let (status, stale) = queue.undo_logged("queue_reorder:1").await;
+    assert_eq!(
+        (status, &stale["code"]),
+        (StatusCode::CONFLICT, &json!("version_changed"))
+    );
+    assert_eq!(queue.snapshot(), before);
+    let undo = json!({"undo_token": moved["undo_token"]}).to_string();
+    let (status, _) = queue.send("POST", &path("undo"), &undo).await;
+    assert_eq!(status, StatusCode::OK);
+    let undone = json!([
+        "queue_undo:3",
+        "Undid: Moved a.gcode from p-a to Bench",
+        [7],
+        ["p-a", "p-b"],
+        "queue_move:2",
+        false,
+        "undo_entry"
+    ]);
+    assert_eq!(
+        queue.log().await,
+        [undone, mv(false, Some("already_undone")), reorder]
+    );
+    for (id, code) in [
+        ("queue_move:2", json!("already_undone")),
+        ("queue_undo:3", json!(null)),
+    ] {
+        let (status, refused) = queue.undo_logged(id).await;
+        assert_eq!(
+            (status, &refused["code"]),
+            (StatusCode::CONFLICT, &code),
+            "{refused}"
+        );
+    }
+    let (status, _) = queue.undo_logged("queue_move:9").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (_, bulk) = queue
+        .send(
+            "POST",
+            &path("move"),
+            r#"{"item_ids":["q1","q2","q4"],"target_printer_id":"p-b","expected_version":3}"#,
+        )
+        .await;
+    assert_eq!(bulk["version"], 4, "{bulk}");
+    assert_eq!(
+        queue.log().await[0],
+        json!([
+            "queue_move:4",
+            "Moved 2 queued items to Bench",
+            [7],
+            ["p-a", "p-b"],
+            null,
+            true,
+            null
+        ])
+    );
+    assert_eq!(
+        (*queue.targets.dispatches.lock().unwrap(), queue.counts().1),
+        (0, 0)
+    );
+}
+
+#[tokio::test]
+async fn gre_2239_the_farm_log_undoes_a_requeue_and_deletes_its_staged_copy() {
+    let queue = moving_queue();
+    let before = queue.snapshot();
+    let (_, added) = queue
+        .send(
+            "POST",
+            "/api/v2/printer-send-queue/items/q3/requeue",
+            r#"{"expected_version":0}"#,
+        )
+        .await;
+    let copy = added["item"]["id"].as_str().unwrap();
+    assert_eq!(
+        queue.log().await,
+        [json!([
+            "queue_requeue:1",
+            "Queued a.gcode again for p-a",
+            [],
+            ["p-a"],
+            null,
+            true,
+            null
+        ])]
+    );
+    assert_eq!(
+        *queue.targets.discarded.lock().unwrap(),
+        Vec::<String>::new()
+    );
+    let (status, entry) = queue.undo_logged("queue_requeue:1").await;
+    assert_eq!(status, StatusCode::OK, "{entry}");
+    assert_eq!(
+        (&entry["id"], &entry["kind"], &entry["undoes"]),
+        (
+            &json!("queue_undo:2"),
+            &json!("queue_undo"),
+            &json!("queue_requeue:1")
+        )
+    );
+    assert_eq!(queue.snapshot(), before);
+    assert_eq!(*queue.targets.discarded.lock().unwrap(), [copy]);
+    // A second undo changes nothing and deletes nothing more.
+    let (status, _) = queue.undo_logged("queue_requeue:1").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(queue.targets.discarded.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn gre_2239_a_reflow_and_its_undo_each_write_one_entry() {
+    let queue = moving_queue_with(vec!["p-a"]);
+    let path = "/api/v2/printer-send-queue/reflow";
+    let before = queue.snapshot();
+    let (_, preview) = queue.send("POST", path, r#"{"mode":"preview"}"#).await;
+    assert_eq!(
+        queue.log().await,
+        Vec::<Value>::new(),
+        "a preview is not logged"
+    );
+    let apply = json!({"mode": "apply", "preview_id": preview["preview_id"]}).to_string();
+    let (status, applied) = queue.send("POST", path, &apply).await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    let moved = applied["moves"].as_array().unwrap().len();
+    assert_eq!(moved, 2, "{applied}");
+    let log = queue.log().await;
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(
+        (&log[0][0], &log[0][1], &log[0][5]),
+        (
+            &json!("queue_reflow:1"),
+            &json!("Reflow moved 2 queued items"),
+            &json!(true)
+        )
+    );
+    let (status, _) = queue.undo_logged("queue_reflow:1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(queue.snapshot(), before);
+    let log = queue.log().await;
+    assert_eq!((log.len(), &log[0][0]), (2, &json!("queue_undo:2")));
 }

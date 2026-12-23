@@ -160,6 +160,17 @@ export function notifyUnauthorized(write: boolean): void {
   for (const listener of unauthorized) listener({ write });
 }
 
+const answered = new Set<() => void>();
+
+/**
+ * Calls `listener` whenever the core answers a request that needs a session, so the app knows
+ * it has one. Returns the function that stops the calls.
+ */
+export function onAnswered(listener: () => void): () => void {
+  answered.add(listener);
+  return () => void answered.delete(listener);
+}
+
 export async function fetchCore(
   path: string,
   init?: RequestInit,
@@ -195,6 +206,8 @@ export async function fetchCore(
     error.problem = own ?? false;
     throw error;
   }
+  // `/health` and `/auth` answer without a session.
+  if (path.startsWith("/api/")) for (const listener of answered) listener();
   return response;
 }
 

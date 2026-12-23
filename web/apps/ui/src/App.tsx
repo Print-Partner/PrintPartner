@@ -11,9 +11,9 @@ import { useEffect } from "react";
 import { RouterProvider, type createBrowserRouter } from "react-router";
 import { isAuthPath, signInFor } from "./auth/next";
 import { keepsEdits, signedOut } from "./auth/SignedOutNote";
-import { onUnauthorized, RedirectedRead, RedirectedWrite } from "./core/client";
+import { onAnswered, onUnauthorized, RedirectedRead, RedirectedWrite } from "./core/client";
 import { keptPage } from "./frame/SignedOutBanner";
-import { hasTypedText } from "./frame/typedText";
+import { forgetTyped, typedHere } from "./frame/typedText";
 
 type AppRouter = ReturnType<typeof createBrowserRouter>;
 type MutationOptionsAny = NonNullable<Parameters<QueryClient["defaultMutationOptions"]>[0]>;
@@ -73,8 +73,8 @@ export function createQueryClient(): QueryClient {
   return new AppQueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: false } } });
 }
 
-/** Reads of `/health`, which needs no session, by the second part of their key. */
-const ANSWERS_ANYONE = new Set<unknown>(["health", "modules"]);
+/** One Build is one page: its Plan keeps what the user typed while they look at another tab. */
+const pageOf = (pathname: string) => pathname.split("/", 3).join("/");
 
 /** An opted-in write (`KEEP_EDITS`) is in flight or was refused with 401: its edit is unsaved. */
 const unsavedWrite = (queryClient: QueryClient) =>
@@ -93,9 +93,8 @@ const unsavedWrite = (queryClient: QueryClient) =>
  * afterwards. Reads report through `fetchCore`; mutations through the mutation cache. A
  * mutation marked `KEEP_EDITS` (the Plan's header save and autosave) never navigates, so
  * its unsaved edit stays on screen with `SignedOutNote`; while one is pending or refused,
- * read 401s (such as the refetch after the failed save) do not navigate either. A page with
- * typed text that is not saved stays open too, with `SignedOutBanner`. Every other 401 opens
- * sign-in. Sign-in clears the cache. Provisional (GRE-1429 review). The public account
+ * read 401s (such as the refetch after the failed save) do not navigate either. A page
+ * the user typed on stays open too, with `SignedOutBanner`. Every other 401 opens sign-in. Sign-in clears the cache. Provisional (GRE-1429 review). The public account
  * screens handle their own answers.
  */
 function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
@@ -104,7 +103,7 @@ function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
       const location = router.state.location;
       if (isAuthPath(location.pathname) || unsavedWrite(queryClient)) return;
       const link = signInFor(location);
-      if (hasTypedText()) return keptPage.set(link);
+      if (typedHere()) return keptPage.set(link);
       void router.navigate(link, { replace: true });
     };
     const reads = onUnauthorized(({ write }) => {
@@ -114,21 +113,22 @@ function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
       if (event.type !== "updated" || event.action.type !== "error") return;
       if (signedOut(event.action.error) && !keepsEdits(event.mutation.options.meta)) signIn();
     });
-    // A read works again, as after signing in from another tab.
-    const answered = queryClient.getQueryCache().subscribe((event) => {
-      if (event.type !== "updated" || event.action.type !== "success") return;
-      if (!event.action.manual && !ANSWERS_ANYONE.has(event.query.queryKey[1])) keptPage.set(null);
-    });
-    let { pathname } = router.state.location;
-    const left = router.subscribe(({ location }) => {
-      if (location.pathname !== pathname) keptPage.set(null);
-      pathname = location.pathname;
+    // There is a session again, as after signing in from another tab.
+    const answered = onAnswered(() => keptPage.get() && keptPage.set(null));
+    let page = pageOf(router.state.location.pathname);
+    const moved = router.subscribe(({ location }) => {
+      if (pageOf(location.pathname) !== page) {
+        page = pageOf(location.pathname);
+        forgetTyped();
+        keptPage.set(null);
+      } else if (keptPage.get()) keptPage.set(signInFor(location));
     });
     return () => {
       reads();
       writes();
       answered();
-      left();
+      moved();
+      forgetTyped();
       keptPage.set(null);
     };
   }, [router, queryClient]);

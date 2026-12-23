@@ -118,12 +118,12 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   saved. Copy it before you sign in.", with a sign-in link
   (`src/auth/SignedOutNote.tsx`), and while one is pending or refused, read 401s
   (such as the refetch after the failed save) do not navigate either. A page
-  with typed text also stays open, and says "You were signed out, and the text
-  you typed is not saved. Copy it before you sign in."
-  (`src/frame/SignedOutBanner.tsx`) until a read works again or the user goes to
-  another page. Typed text is text in a form or dialog the user typed in, or in
-  a Plan field they are still in (`src/frame/typedText.ts`). Search boxes and
-  passwords do not count. Provisional.
+  the user has typed on also stays open, and says "You were signed out. Copy any
+  text you have not saved before you sign in." (`src/frame/SignedOutBanner.tsx`)
+  until the core answers again or the user goes to another page. It stays even
+  when that text is saved by now: a wrong guess would lose text
+  (`src/frame/typedText.ts`). Search boxes and passwords do not count.
+  Provisional.
   If `/auth/status` itself answers
   401, the browser's link to the core has ended, and the screen asks for a new
   sign-in link.

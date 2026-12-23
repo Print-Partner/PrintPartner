@@ -2177,16 +2177,28 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     expect(writes(fetchMock)).toHaveLength(1);
   });
 
-  it("opens sign-in at once after a field got its saved value back and was left", async () => {
+  it("stays when a blank name holds back what was typed in another field", async () => {
     const { fetchMock, endSession } = await openPlan();
-    const name = field("Name");
-    const saved = name.value;
-    enter(name, "Bracket kit v9");
-    enter(name, saved);
-    fireEvent.blur(name);
+    enter(field("Name"), "");
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.blur(field("Customer"));
     await endSession();
-    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
+    expect(field("Customer").value).toBe("Acme Tools");
     expect(writes(fetchMock)).toEqual([]);
+  });
+
+  it("stays on another tab of the Build, which keeps the Plan's fields", async () => {
+    const { endSession } = await openPlan(() => problem(409, "header_changed"));
+    enter(field("Name"), "Bracket kit v9");
+    fireEvent.blur(field("Name"));
+    await screen.findByText(/^Not saved: /);
+    fireEvent.click(screen.getByRole("link", { name: "History" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull());
+    await endSession();
+    fireEvent.click(screen.getByRole("link", { name: "Plan" }));
+    expect((await screen.findByRole<HTMLInputElement>("textbox", { name: "Name" })).value).toBe(
+      "Bracket kit v9",
+    );
   });
 });
 

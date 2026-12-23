@@ -3,7 +3,7 @@ import { Link } from "react-router";
 
 let signIn: string | null = null;
 const listeners = new Set<() => void>();
-/** The sign-in link while the session has ended and the page stays open for its typed text. */
+/** The sign-in link while the session has ended and the page stays open because the user typed on it. */
 export const keptPage = {
   subscribe(listener: () => void) {
     listeners.add(listener);
@@ -22,7 +22,7 @@ export function SignedOutBanner() {
   if (link === null) return null;
   return (
     <p role="alert" className="pp-banner" data-kind="error">
-      You were signed out, and the text you typed is not saved. Copy it before you{" "}
+      You were signed out. Copy any text you have not saved before you{" "}
       <Link to={link}>sign in</Link>.
     </p>
   );

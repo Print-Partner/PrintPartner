@@ -57,6 +57,12 @@ function openApp(path: string) {
     "/api/v2/plans": { profiles: [BUILD] },
     "/api/v2/library/projects": { projects: [] },
     "/api/v2/printers": { printers: [] },
+    "/api/v2/first-run": {
+      data_state: "fresh",
+      import_summary: null,
+      sharing_off: true,
+      explicit_listener: false,
+    },
     "/api/v2/integrations": { integrations: [] },
     "/api/v1/sources": { sources: [] },
     "/api/v1/sources/activity?limit=100": { events: [] },
@@ -99,9 +105,8 @@ function openApp(path: string) {
 }
 
 const type = (box: HTMLElement, value: string) => fireEvent.input(box, { target: { value } });
-const NOT_SAVED = /the text you typed is not saved/;
-const SIGNED_OUT =
-  "You were signed out, and the text you typed is not saved. Copy it before you sign in.";
+const NOT_SAVED = /^You were signed out/;
+const SIGNED_OUT = "You were signed out. Copy any text you have not saved before you sign in.";
 const note = async () => {
   const add = await screen.findByRole<HTMLButtonElement>("button", { name: "Add note" });
   await waitFor(() => expect(add.disabled).toBe(false));
@@ -151,23 +156,23 @@ describe("typed text when the session ends", () => {
     expect(within(dialog).getByText(NOT_SAVED).textContent).toBe(SIGNED_OUT);
   });
 
-  it.each([
-    ["nothing typed", () => {}],
-    ["the text removed", (box: HTMLElement) => (type(box, "Check"), type(box, " "))],
-  ])("opens sign-in at once with %s", async (_name, typing) => {
+  it("opens sign-in at once when the user typed nothing here, only on the page before", async () => {
     const app = openApp("/board");
-    typing(await note());
+    type(await note(), NOTE.body);
+    await app.go("/builds");
+    await screen.findByRole("heading", { name: "Builds" });
     await app.endSession();
     expect(app.path()).toBe("/login");
   });
 
-  it("opens sign-in at once when what was typed is saved, or its form closed", async () => {
+  it("guesses nothing about what is saved: once typed on, the page stays", async () => {
     const app = openApp("/board");
     type(await note(), NOTE.body);
     fireEvent.click(screen.getByRole("button", { name: "Save note" }));
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "Note" })).toBeNull());
     await app.endSession();
-    expect(app.path()).toBe("/login");
+    expect(app.path()).toBe("/board");
+    expect(screen.getByText(NOT_SAVED).textContent).toBe(SIGNED_OUT);
   });
 
   it("keeps a note whose own save is refused", async () => {
@@ -181,7 +186,7 @@ describe("typed text when the session ends", () => {
     expect(box.isConnected && box.value).toBe(NOTE.body);
   });
 
-  it("keeps a dialog that has put a new box in place of the one typed in", async () => {
+  it("keeps text that is in the dialog but not on screen", async () => {
     const app = openApp("/library");
     fireEvent.click(await screen.findByRole("button", { name: "Add Source" }));
     const dialog = within(await screen.findByRole("dialog", { name: "Add Source" }));
@@ -190,9 +195,9 @@ describe("typed text when the session ends", () => {
     kind("GitHub repository");
     type(url(), "https://github.com/owner/kit");
     kind("ZIP archive");
-    kind("GitHub repository");
     await app.endSession();
     expect(app.path()).toBe("/library");
+    kind("GitHub repository");
     expect(url().value).toBe("https://github.com/owner/kit");
   });
 
@@ -206,6 +211,16 @@ describe("typed text when the session ends", () => {
     for (const retry of screen.getAllByRole("button", { name: "Retry" })) fireEvent.click(retry);
     await waitFor(() => expect(screen.queryByText(NOT_SAVED)).toBeNull());
     expect(box.isConnected && box.value).toBe(NOTE.body);
+  });
+
+  it("comes back to the first-run step the user is on now", async () => {
+    const app = openApp("/first-run?step=printer");
+    type(await screen.findByLabelText("Address"), "192.0.2.10");
+    await app.endSession();
+    const link = () => screen.getByRole("link", { name: "sign in" }).getAttribute("href");
+    expect(decodeURIComponent(link()!)).toContain("step=printer");
+    await app.go("/first-run?step=plate");
+    expect(decodeURIComponent(link()!)).toContain("step=plate");
   });
 
   it("does not follow the user to another page", async () => {

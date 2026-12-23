@@ -1533,6 +1533,96 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
       },
     );
 
+    describe.each(["name", "quantity"])("a %s changed back while its first save is lost", (kind) => {
+      const named = kind === "name";
+      const first = named ? "Second name" : "6";
+      /** The core holds what is saved here, and can go away before it answers. */
+      const start = async () => {
+        const core9 = { name: "", quantity: null as number | null, down: false };
+        const header = () => {
+          const { draft, ...rest } = draftHeader(1);
+          const name = core9.name || draft!.header.name;
+          return { ...rest, draft: { ...draft!, header: { ...draft!.header, name } } };
+        };
+        const plan = () => {
+          const [bracket, gear] = workspace().parts;
+          return {
+            ...workspace(),
+            parts: [{ ...bracket!, quantity_override: core9.quantity }, gear!],
+          };
+        };
+        let lose = () => {};
+        const base = core({
+          draft: plan,
+          write: (path, init) => {
+            const { header: sent, decisions } = JSON.parse(String(init!.body));
+            if (decisions?.[0].kind === "set_included") return json({ receipt, workspace: plan() });
+            if (path.endsWith("/save")) core9.quantity = decisions[0].value;
+            else core9.name = sent.name;
+            return new Promise((_done, reject) => {
+              lose = () => {
+                core9.down = true;
+                reject(new TypeError("Failed to fetch"));
+              };
+            });
+          },
+        });
+        const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+          if (core9.down && path !== "/health") {
+            return Promise.reject(new TypeError("Failed to fetch"));
+          }
+          if (!init?.method && path.endsWith("/drafts/9/header")) {
+            return Promise.resolve(json(header()));
+          }
+          return base(path, init);
+        });
+        const client = renderAt(fetchMock);
+        await screen.findByText(DRAFT_OPEN);
+        const box = named
+          ? field("Name")
+          : field("Quantity of bracket.stl, blank for 2 from the Source");
+        const was = box.value;
+        (named ? setName : setQuantity)(first);
+        await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+        const settle = () => waitFor(() => expect(client.isMutating()).toBe(0));
+        const saveAnother = async () => {
+          fireEvent.click(gearIncluded());
+          await settle();
+          await waitFor(() => expect(client.isFetching()).toBe(0));
+        };
+        return { core9, client, fetchMock, box, was, lose: () => lose(), settle, saveAnother };
+      };
+
+      it("is sent when it was typed before the failure and left after it", async () => {
+        const { core9, fetchMock, box, was, lose, settle } = await start();
+        fireEvent.change(box, { target: { value: was } });
+        lose();
+        await settle();
+        const sent = writes(fetchMock).length;
+        core9.down = false;
+        fireEvent.blur(box);
+        await waitFor(() => expect(writes(fetchMock).length).toBeGreaterThan(sent));
+        const { body } = writes(fetchMock).at(-1)!;
+        expect(named ? body.header.name : (body.decisions[0].value ?? "")).toBe(was);
+      });
+
+      it("follows the Plan again once a read shows it saved", async () => {
+        const { core9, client, box, was, lose, settle, saveAnother } = await start();
+        (named ? setName : setQuantity)(was);
+        lose();
+        await settle();
+        fireEvent.focus(box);
+        fireEvent.blur(box);
+        // The core had taken the second save too.
+        Object.assign(core9, { name: "", quantity: null, down: false });
+        await saveAnother();
+        expect(box.value).toBe(was);
+        Object.assign(core9, { name: "Theirs", quantity: 8 });
+        await reread(client);
+        await waitFor(() => expect(box.value).toBe(named ? "Theirs" : "8"));
+      });
+    });
+
     it("keeps a lost Exclude when a read from before it answers late", async () => {
       let gear = false;
       let hold = false;

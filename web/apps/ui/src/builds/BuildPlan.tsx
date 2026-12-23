@@ -212,6 +212,7 @@ function useFailedEdits(data: PlanData) {
     earlier: lost.filter(
       ({ draftId, redone, landed }) => draftId !== shown && !redone && !landed(data),
     ),
+    has: ([edit]: readonly PlanEdit[]) => lost.some(({ name }) => name === edit?.name),
     /** A write of this field may have landed since the last read, so its saved value is unknown. */
     unsure: ([edit]: readonly PlanEdit[]) =>
       newest.current.lost.some(({ name, at }) => name === edit?.name && at > newest.current.read),
@@ -280,7 +281,7 @@ function useDraftWrites(
     !(error instanceof RedirectedWrite) &&
     !recovery.current &&
     shouldRetryDraftWrite(failures, error);
-  const { failed, earlier, unsure, settle: note, clear } = useFailedEdits(data);
+  const { failed, earlier, has, unsure, settle: note, clear } = useFailedEdits(data);
   const scope = { id: `plan-draft-${id}` };
   const mutationKey = draftWriteKey(id);
   const header = useMutation({
@@ -366,6 +367,9 @@ function useDraftWrites(
     mutationKey,
     failed,
     earlier,
+    /** Whether the newest write of this field failed, and no read has shown it saved since. */
+    lost: (choice: PlanChoice) => failed.length + earlier.length > 0 && has(partEdits(choice)),
+    lostHeader: (field: keyof HeaderFields) => has(headerEdits({ [field]: "" })),
     unsure: (choice: PlanChoice) => unsure(partEdits(choice)),
     unsureHeader: (field: keyof HeaderFields) => unsure(headerEdits({ [field]: "" })),
     /** A field set back to its saved value has nothing left to save. */
@@ -493,6 +497,7 @@ function HeaderForm({
     held.map((write) => write.key),
   );
   let kept = typed;
+  let left = lost;
   if (settled.length > 0) {
     const failed = new Set(settled.filter((write) => write.failed).map((write) => write.key));
     const done = new Set(settled.map((write) => write.key));
@@ -506,9 +511,19 @@ function HeaderForm({
     );
     kept = new Set([...typed, ...restored]);
     setHeld(held.filter((write) => !done.has(write.key)));
-    setTyped(kept);
-    setLost(new Set([...lost, ...restored]));
+    left = new Set([...lost, ...restored.filter((field) => !typed.has(field))]);
   }
+  // A read showed the value left here saved, so the field follows the Plan again.
+  const landed = [...left].filter(
+    (field) =>
+      !writes.lostHeader(field) && headerOf(fields)[field] === headerOf(fieldsOf(saved))[field],
+  );
+  if (landed.length > 0) {
+    kept = new Set([...kept].filter((field) => !landed.includes(field)));
+    left = new Set([...left].filter((field) => !landed.includes(field)));
+  }
+  if (kept !== typed) setTyped(kept);
+  if (left !== lost) setLost(left);
   if (settled.length > 0 || shown === null || !sameHeader(saved, shown)) {
     if (busy) {
       if (shown !== null) setShown(null);
@@ -618,6 +633,21 @@ function HeaderForm({
 }
 
 /**
+ * Whether a quantity's text is still to be saved. "lost" when a write that failed left it and
+ * nothing was typed since, "waiting" once a blur has found it equal to an answer from before that
+ * write, as in the header form.
+ */
+type Unsaved = false | "typed" | "lost" | "waiting";
+
+const isLeft = (unsaved: Unsaved) => unsaved === "lost" || unsaved === "waiting";
+
+/** `landed` when the saved quantity is the one in the field and no failed write says otherwise. */
+function settleUnsaved(unsaved: Unsaved, failed: boolean, landed: boolean): Unsaved {
+  if (failed && !unsaved) return "lost";
+  return landed && isLeft(unsaved) ? false : unsaved;
+}
+
+/**
  * A Part's quantity field. It shows the saved quantity, except text typed since the last
  * save was sent, or sent by a save that failed, even because another window saved this
  * Part: the field keeps that text, and the next blur or Enter sends it.
@@ -632,21 +662,23 @@ function useQuantityField(
   const [text, setText] = useState(part.quantity_override?.toString() ?? "");
   // The quantity the text last took, or undefined after a write settles, so it takes it again.
   const [shown, setShown] = useState<number | null | undefined>(part.quantity_override);
-  // "lost" when a write that failed left the text here and nothing was typed since, "waiting"
-  // once a blur has found it equal to an answer from before that write, as in the header form.
-  const [edited, setEdited] = useState<false | "typed" | "lost" | "waiting">(false);
+  const [before, setEdited] = useState<Unsaved>(false);
   const [sentKey, setSentKey] = useState<string | null>(null);
   const [settled] = useSettledWrites(writes, sentKey === null ? [] : [sentKey]);
-  if (settled) {
-    setSentKey(null);
-    if (settled.failed) setEdited("lost");
-  }
+  if (settled) setSentKey(null);
+  const edited = settleUnsaved(
+    before,
+    settled?.failed ?? false,
+    quantityValue(text) === part.quantity_override &&
+      !writes.lost(quantityChoice(part, part.quantity_override)),
+  );
+  if (edited !== before) setEdited(edited);
   if (settled || shown === undefined || part.quantity_override !== shown) {
     if (queued) {
       if (shown !== undefined) setShown(undefined);
     } else {
       setShown(part.quantity_override);
-      if (!edited && !settled?.failed) setText(part.quantity_override?.toString() ?? "");
+      if (!edited) setText(part.quantity_override?.toString() ?? "");
     }
   }
   const [invalid, setInvalid] = useState(false);
@@ -654,7 +686,7 @@ function useQuantityField(
   return {
     text,
     invalid,
-    pending: edited !== false || settled?.failed,
+    pending: edited !== false,
     type: (value: string) => {
       setText(value);
       setEdited("typed");
@@ -667,7 +699,7 @@ function useQuantityField(
       const choice = quantityChoice(part, value);
       const known = queued?.kind === choice.kind || !writes.unsure(choice);
       const equal = value === sent;
-      if (!(equal && known) && !entered && (edited === "waiting" || (equal && edited === "lost"))) {
+      if (!(equal && known) && !entered && (edited === "waiting" || (equal && isLeft(edited)))) {
         setEdited("waiting");
         return;
       }
@@ -798,6 +830,8 @@ const MemoPartRow = memo(
   (previous, next) =>
     previous.part === next.part &&
     previous.writes.savePart === next.writes.savePart &&
+    previous.writes.lost(quantityChoice(next.part, null)) ===
+      next.writes.lost(quantityChoice(next.part, null)) &&
     previous.writes.mutationKey[0] === next.writes.mutationKey[0] &&
     previous.writes.mutationKey[1] === next.writes.mutationKey[1] &&
     previous.writes.mutationKey[2] === next.writes.mutationKey[2] &&

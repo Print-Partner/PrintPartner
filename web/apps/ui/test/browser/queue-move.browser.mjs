@@ -4,7 +4,8 @@
 // from the clicked checkbox reorders and focus follows the row, focus returns to a row after
 // the move (GRE-2237), and axe finds no WCAG 2.2 AA violation with a selection
 // and with the picker open. The Enter or double click that closes the picker never presses the
-// page behind it (GRE-2501). Synthetic data only. Run `npm run build` first. Standalone:
+// page behind it, and a double click on Create never follows the link its answer puts there
+// (GRE-2501). Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/queue-move.browser.mjs [screenshot-dir]`. Exits 77 without Chromium.
 import { log } from "node:console";
 import path from "node:path";
@@ -423,6 +424,52 @@ async function checkSecondPress(browser, origin, touch) {
   log(`PASS chromium queue-move: the second ${by} press of a double click does nothing`);
 }
 
+/** A double click on Create, whose answer puts a link to the Build with that name under it. */
+async function checkCreateTwice(browser, origin) {
+  const queue = core();
+  const name = "Fixture Build 00001";
+  let creates = 0;
+  current = (pathname, request) => {
+    if (pathname === "/api/v1/sources") return { status: 200, body: { sources: [] } };
+    if (request.method !== "POST" || pathname !== "/api/v2/plans") return queue(pathname, request);
+    creates += 1;
+    const type = "urn:print-partner:problem:validation";
+    const detail = `Profile already exists: ${name}`;
+    return { status: 400, body: { type, title: "Refused", status: 400, detail } };
+  };
+  const context = await browser.newContext({ viewport: { width: 420, height: 800 } });
+  const page = await context.newPage();
+  try {
+    await page.goto(`${origin}/builds`, { waitUntil: "load" });
+    await page.getByRole("button", { name: "Create Build" }).click({ timeout: 20_000 });
+    const dialog = page.getByRole("dialog", { name: "Create Build" });
+    await dialog.getByRole("textbox", { name: "Name" }).fill(name);
+    const create = dialog.getByRole("button", { name: "Create", exact: true });
+    await create.and(page.locator(":not([aria-disabled])")).waitFor({ timeout: 10_000 });
+    const box = await create.boundingBox();
+    const link = dialog.getByRole("link", { name: `Open ${name}` });
+    const at = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.click(...at);
+    await link.waitFor({ timeout: 10_000 });
+    const under = await page.evaluate(
+      (point) => globalThis.document.elementFromPoint(...point)?.tagName,
+      at,
+    );
+    if (under !== "A") throw new Error(`Create is under ${under}, not the link`);
+    await page.mouse.click(...at);
+    await page.waitForTimeout(100);
+    if (!page.url().endsWith("/builds") || !(await link.isVisible()))
+      throw new Error(`a double click on Create went on to ${page.url()}`);
+    if (creates !== 1) throw new Error(`a double click on Create sent ${creates} creates`);
+    await page.waitForTimeout(900);
+    await page.mouse.click(...at);
+    await page.waitForURL(/\/builds\/\d+/, { timeout: 10_000 });
+  } finally {
+    await context.close();
+  }
+  log("PASS chromium queue-move: a double click on Create does not follow the link in its place");
+}
+
 const executablePath = chromiumExecutable();
 if (!executablePath) {
   log("SKIP chromium: Chrome or Chromium not found; set PLAYWRIGHT_CHROMIUM_EXECUTABLE");
@@ -437,6 +484,7 @@ try {
   await checkClosingPress(browser, origin);
   await checkSecondPress(browser, origin, false);
   await checkSecondPress(browser, origin, true);
+  await checkCreateTwice(browser, origin);
 } finally {
   await browser.close();
   server.close();

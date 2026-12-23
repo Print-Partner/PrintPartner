@@ -311,6 +311,54 @@ it("refuses nothing more once a refused touch is cancelled", () => {
   expect(fireEvent.mouseDown(screen.getByRole("combobox"), { ...at, clientX: 400 })).toBe(true);
 });
 
+/** A dialog whose Save, once pressed, is replaced by a link, or moves down under a new line. */
+function Answers({ moves = false }: { moves?: boolean }) {
+  const [answered, setAnswered] = useState(false);
+  const save = <button onClick={() => setAnswered(true)}>Save</button>;
+  return (
+    <Dialog title="Box" onClose={() => {}}>
+      {answered && <a href="#other">Open the other one</a>}
+      {(!answered || moves) && save}
+    </Dialog>
+  );
+}
+
+it("refuses a double click whose button an answer moved away, until its time is up", () => {
+  render(<Answers />);
+  clickAt(screen.getByRole("button", { name: "Save" }), 100);
+  const link = screen.getByRole("link");
+  const layout = vi.spyOn(document, "elementFromPoint").mockReturnValue(link);
+  vi.advanceTimersByTime(300);
+  expect(clickAt(link, 100)).toBe(false);
+  expect(clickAt(link, 400)).toBe(true);
+  vi.advanceTimersByTime(501);
+  expect(clickAt(link, 100)).toBe(true);
+  layout.mockRestore();
+});
+
+it("does not refuse the same button when it moved a little", () => {
+  render(<Answers moves />);
+  const save = screen.getByRole("button", { name: "Save" });
+  clickAt(save, 100);
+  const layout = vi.spyOn(document, "elementFromPoint").mockReturnValue(screen.getByRole("link"));
+  expect(clickAt(save, 110)).toBe(true);
+  layout.mockRestore();
+});
+
+it("does not refuse another button close by when nothing moved", () => {
+  render(
+    <Dialog title="Box" onClose={() => {}}>
+      <button>Less</button>
+      <button>More</button>
+    </Dialog>,
+  );
+  const less = screen.getByRole("button", { name: "Less" });
+  const layout = vi.spyOn(document, "elementFromPoint").mockReturnValue(less);
+  clickAt(less, 100);
+  expect(clickAt(screen.getByRole("button", { name: "More" }), 120)).toBe(true);
+  layout.mockRestore();
+});
+
 it("acts again 800 ms after the change, however often it is clicked meanwhile", () => {
   render(<button>Done</button>);
   const button = screen.getByRole("button");

@@ -8,6 +8,8 @@ interface Press {
   id: number;
   x: number;
   y: number;
+  /** The control in a dialog that it was on, if any. */
+  control: Element | null;
   /** When it went down or, after that, up. */
   at: number;
   up: boolean;
@@ -39,7 +41,8 @@ function settle(press: Press) {
  * Ends the current press: a key that is down does nothing more until it is let go, and neither
  * does the second press of a double click. A new key press, or a press elsewhere, works at once.
  * Call it when a press changes what lies under the pointer or has focus. A dialog's opening and
- * closing do that by themselves; one that puts another button in a button's place must call it.
+ * closing do that by themselves. In a dialog, a double click whose control moved away is refused
+ * without it; a control that turns into another one, or that an answer may replace late, needs it.
  *
  * The press that made the change is guarded from now on, because the change may come long after
  * it. Any other is guarded for as long as a double click of it can last, whichever input made the
@@ -91,15 +94,32 @@ function onKeyUp(event: KeyboardEvent) {
   spentKeys.delete(keyOf(event));
 }
 
+const CONTROL = "button, a, input, select, textarea, label, summary, [role=option]";
+
+function dialogControl(target: EventTarget | null) {
+  const control = target instanceof Element ? target.closest(CONTROL) : null;
+  return control?.closest("[role=dialog], [role=alertdialog]") ? control : null;
+}
+
+/** A press in a dialog put something else where its control was, as when an answer shows a link. */
+function movedAway({ x, y, at, control }: Press, now: number, pressed: Element | null) {
+  if (!control || control === pressed || now > at + DOUBLE_CLICK_MS) return false;
+  const there = document.elementFromPoint(x, y);
+  return there !== null && !control.contains(there);
+}
+
 function onPointerDown(event: PointerEvent) {
   const { clientX: x, clientY: y, pointerId: id } = event;
   const now = performance.now();
+  const control = dialogControl(event.target);
   const refused = presses.some(
-    (press) => now <= press.guarded && Math.hypot(x - press.x, y - press.y) <= DOUBLE_CLICK_PX,
+    (press) =>
+      Math.hypot(x - press.x, y - press.y) <= DOUBLE_CLICK_PX &&
+      (now <= press.guarded || movedAway(press, now, control)),
   );
   // A press that ended without a click, such as a drag, gets none after this.
   for (const press of presses) if (press.up) settle(press);
-  last = { id, x, y, at: now, up: false, pending: true, refused, guarded: 0 };
+  last = { id, x, y, control, at: now, up: false, pending: true, refused, guarded: 0 };
   keyed = false;
   presses = presses.filter(
     (press) => press.pending || now <= Math.max(press.guarded, press.at + DOUBLE_CLICK_MS),

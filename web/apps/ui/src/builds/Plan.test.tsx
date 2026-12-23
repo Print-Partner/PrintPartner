@@ -1293,6 +1293,187 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
         "Still not saved: stl/gear.stl: Exclude",
       );
     });
+
+    const setName = (value: string) => {
+      fireEvent.change(field("Name"), { target: { value } });
+      fireEvent.blur(field("Name"));
+    };
+
+    it.each([
+      ["its own draft", false, [null, 9]],
+      ["a draft another window opened", true, [null]],
+    ])("holds an edit made while Start a draft runs for %s", async (_, other, sent) => {
+      let open = false;
+      let answer = () => {};
+      const saved = (version: number) =>
+        json({
+          receipt: { profile_id: 2, draft_id: 9, header: draftHeader(version).draft },
+          header: draftHeader(version),
+        });
+      const base = core({
+        write: () =>
+          writes(fetchMock).length > 1
+            ? saved(2)
+            : new Promise((done) => {
+                answer = () =>
+                  done(other ? problem(409, "draft_changed") : saved(1));
+              }),
+      });
+      const fetchMock: ReturnType<typeof core> = vi.fn((path: string, init?: RequestInit) =>
+        !open && !init?.method && path.endsWith("/drafts")
+          ? Promise.resolve(json({ profile_id: 2, drafts: [] }))
+          : base(path, init),
+      );
+      const client = renderAt(fetchMock);
+      fireEvent.click(await screen.findByRole("button", { name: "Start a draft" }));
+      await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+      setName("Typed meanwhile");
+      open = true;
+      if (other) await reread(client);
+      answer();
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      expect(
+        writes(fetchMock).map(({ body }) => body.expected_draft?.draft_id ?? null),
+      ).toEqual(sent);
+      if (other) {
+        await screen.findByText(/Still not saved: Name: Typed meanwhile/);
+      } else {
+        await screen.findByText("Saved to the draft. The Build changes only when you accept.");
+      }
+    });
+
+    it("keeps a lost name when only a Part's save answers", async () => {
+      let name = draftHeader(1).build.name;
+      const was = name;
+      let down = false;
+      let lose = () => {};
+      const base = core({
+        write: (path) =>
+          path.endsWith("/save")
+            ? json({ receipt, workspace: overridden(5) })
+            : new Promise((_done, reject) => {
+                // It commits, then the core goes away before it answers.
+                name = "Second name";
+                lose = () => {
+                  down = true;
+                  reject(new TypeError("Failed to fetch"));
+                };
+              }),
+      });
+      const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+        if (down && path !== "/health") return Promise.reject(new TypeError("Failed to fetch"));
+        if (!init?.method && path.endsWith("/drafts/9/header")) {
+          const { draft, ...rest } = draftHeader(1);
+          return Promise.resolve(
+            json({ ...rest, draft: { ...draft!, header: { ...draft!.header, name } } }),
+          );
+        }
+        return base(path, init);
+      });
+      const client = renderAt(fetchMock);
+      await screen.findByText(DRAFT_OPEN);
+      setName("Second name");
+      await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+      setName(was);
+      await waitFor(() => expect(client.isMutating()).toBe(2));
+      lose();
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      down = false;
+      setQuantity("5");
+      expect((await screen.findByText(/^Saved to the draft/)).textContent).toContain(
+        `Still not saved: Name: ${was}`,
+      );
+    });
+
+    it("keeps a lost Exclude when a read from before it answers late", async () => {
+      let gear = false;
+      let hold = false;
+      let late = () => {};
+      let fail = () => {};
+      const base = core({
+        draft: () => withGear(workspace(), { included: gear }),
+        write: (_path, init) => {
+          const { kind, value } = decisionOf(init);
+          if (kind !== "set_included") {
+            return json({ receipt, workspace: withGear(overridden(5), { included: gear }) });
+          }
+          if (!value) return problem(409, "draft_changed");
+          return new Promise((done) => {
+            fail = () => {
+              gear = true;
+              done(json({ receipt, workspace: withGear(workspace(), { included: true }) }));
+            };
+          });
+        },
+      });
+      const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+        if (hold && !init?.method && path.endsWith("/drafts/9")) {
+          hold = false;
+          const old = json(withGear(workspace(), { included: false }));
+          return new Promise<Response>((done) => (late = () => done(old)));
+        }
+        if (path.startsWith("/api/v2/plans/2/history")) {
+          return Promise.resolve(json({ plan_id: 2, entries: [], next_cursor: null }));
+        }
+        return base(path, init);
+      });
+      const client = renderAt(fetchMock);
+      await screen.findByText(DRAFT_OPEN);
+      fireEvent.click(gearIncluded());
+      await waitFor(() => expect(gearIncluded().checked).toBe(true));
+      fireEvent.click(gearIncluded());
+      await waitFor(() => expect(client.isMutating()).toBe(2));
+      hold = true;
+      void client.refetchQueries({ queryKey: ["core", "plan", 2] });
+      await waitFor(() => expect(hold).toBe(false));
+      // Off the Plan tab, a settled save does not start a read of its own.
+      fireEvent.click(screen.getByRole("link", { name: "History" }));
+      fail();
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      await act(async () => late());
+      await waitFor(() => expect(client.isFetching({ queryKey: ["core", "plan", 2] })).toBe(0));
+      fireEvent.click(screen.getByRole("link", { name: /^Plan/ }));
+      await waitFor(() => expect(gearIncluded().checked).toBe(true));
+      setQuantity("5");
+      expect((await screen.findByText(/^Saved to the draft/)).textContent).toContain(
+        "Still not saved: stl/gear.stl: Exclude",
+      );
+    });
+
+    it("names it again on its own draft after the same edit saved on another", async () => {
+      let replaced = false;
+      let gear = false;
+      const next = () =>
+        withGear(workspace({ ...DRAFT, draft_id: 17 }), { draft_part_id: 991, included: gear });
+      const base = core({
+        write: (_path, init) => {
+          if (decisionOf(init).kind !== "set_included") {
+            return json({ receipt, workspace: overridden(5) });
+          }
+          if (!replaced) return problem(409, "draft_changed");
+          gear = true;
+          return json({ receipt: { ...receipt, draft_id: 17 }, workspace: next() });
+        },
+      });
+      const fetchMock = vi.fn((path: string, init?: RequestInit) =>
+        twoDrafts(() => replaced, next(), base)(path, init),
+      );
+      const client = renderAt(fetchMock);
+      await screen.findByText(DRAFT_OPEN);
+      fireEvent.click(gearIncluded());
+      await screen.findByText(/^Not saved/);
+      replaced = true;
+      await reread(client);
+      await waitFor(() => expect(gearIncluded().checked).toBe(false));
+      fireEvent.click(gearIncluded());
+      await screen.findByText("Saved to the draft. The Build changes only when you accept.");
+      expect(writes(fetchMock).at(-1)!.body.expected_draft.draft_id).toBe(17);
+      replaced = false;
+      await reread(client);
+      await waitFor(() => expect(gearIncluded().checked).toBe(false));
+      setQuantity("5");
+      await screen.findByText(/^Saved to the draft.*Still not saved: stl\/gear\.stl: Include/);
+    });
   });
 
   it("sends an edit queued behind a read that paused while the window was hidden", async () => {

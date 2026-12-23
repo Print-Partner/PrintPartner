@@ -26,6 +26,8 @@ export interface PlanData {
   build: BuildHeader;
   base: PlanDraftBasis;
   draft: { workspace: DraftWorkspace; header: DraftHeaderView["draft"] } | null;
+  /** When the read began. Saving a draft puts its answer in here but keeps this. */
+  read: number;
 }
 
 export type PartView = DraftWorkspace["parts"][number];

@@ -5,7 +5,6 @@ import type {
   DraftWorkspace,
 } from "@print-partner/rust-client";
 import {
-  hashKey,
   useIsMutating,
   useMutation,
   useMutationState,
@@ -95,6 +94,7 @@ const restoredOf = (state: unknown): RestoredState["restored"] | null => {
 export const planQuery = (id: number, selected?: RefObject<number | null>) => ({
   queryKey: planKey(id),
   queryFn: async ({ signal }: { signal: AbortSignal }): Promise<PlanData> => {
+    const read = nextMoment();
     const [drafts, { build, base }] = await Promise.all([
       readCore("listDrafts", { id }, signal, undefined, { rejectRedirect: true }),
       readCore("readBuildHeader", { id }, signal, undefined, { rejectRedirect: true }),
@@ -102,11 +102,11 @@ export const planQuery = (id: number, selected?: RefObject<number | null>) => ({
     const open = drafts.drafts.find(
       (d) => d.state === "open" && (selected?.current == null || d.draft_id === selected.current),
     );
-    if (!open) return { build, base, draft: null };
+    if (!open) return { build, base, draft: null, read };
     const loaded = await readPlanDraft(id, open.draft_id, signal, { rejectRedirect: true });
     return loaded.draft.workspace.draft.state === "open"
-      ? { ...loaded, base }
-      : { build, base, draft: null };
+      ? { ...loaded, base, read }
+      : { build, base, draft: null, read };
   },
   retry: (failures: number, error: Error) =>
     !(error instanceof RedirectedRead) &&
@@ -165,39 +165,49 @@ interface Sent {
   draftId: number | undefined;
 }
 
-type FailedEdit = PlanEdit & Sent;
+interface FailedEdit extends PlanEdit, Sent {
+  /** When it failed, on the clock of `PlanData.read`. */
+  at: number;
+  /** Its field has been set on another draft since. */
+  redone: boolean;
+}
+
+/** Orders reads and failures: a read that began before a failure says nothing about it. */
+let moment = 0;
+const nextMoment = () => (moment += 1);
 
 const draftIdOf = (data: PlanData | undefined) => data?.draft?.workspace.draft.draft_id;
 
 /**
  * The edits whose newest write failed, oldest first. A later save of another field must not hide
- * them, so each stays until its own field is saved or set back, or the core answers that its draft
- * holds it. Then it is done with, even if another window changes that field again. What was read
- * before the write failed says nothing about it.
+ * them, so each stays until its own field is saved or set back on its own draft, or a read that
+ * began after the failure shows that draft holding it. Then it is done with, even if another window
+ * changes that field again. Saving the field on another draft hides it while that one is open.
  */
-function useFailedEdits(id: number) {
-  const client = useQueryClient();
+function useFailedEdits(data: PlanData) {
   const [failed, setFailed] = useState<readonly FailedEdit[]>([]);
-  useEffect(() => {
-    const plan = hashKey(planKey(id));
-    return client.getQueryCache().subscribe((event) => {
-      if (event.type !== "updated" || event.action.type !== "success") return;
-      if (event.query.queryHash !== plan) return;
-      const data = event.query.state.data as PlanData;
-      setFailed((before) =>
-        before.filter(
-          ({ landed, draftId }) =>
-            !landed(data) || (draftId !== undefined && draftId !== draftIdOf(data)),
-        ),
-      );
-    });
-  }, [client, id]);
-  const settle = (edits: readonly PlanEdit[], lost: Sent | null) =>
+  const shown = draftIdOf(data);
+  const lost = failed.filter(
+    ({ landed, draftId, at }) =>
+      data.read < at || (draftId !== undefined && draftId !== shown) || !landed(data),
+  );
+  if (lost.length < failed.length) setFailed(lost);
+  const settle = (edits: readonly PlanEdit[], sent: Sent, saved: boolean) => {
+    const at = nextMoment();
     setFailed((before) => [
-      ...before.filter(({ name }) => !edits.some((edit) => edit.name === name)),
-      ...(lost ? edits.map((edit) => ({ ...edit, ...lost })) : []),
+      ...before.flatMap((old) => {
+        if (!edits.some((edit) => edit.name === old.name)) return [old];
+        const elsewhere = old.draftId !== undefined && old.draftId !== sent.draftId;
+        return elsewhere ? [{ ...old, redone: true }] : [];
+      }),
+      ...(saved ? [] : edits.map((edit) => ({ ...edit, ...sent, at, redone: false }))),
     ]);
-  return { failed, settle, clear: () => setFailed([]) };
+  };
+  return {
+    failed: lost.filter(({ redone, draftId }) => !redone || draftId === shown),
+    settle,
+    clear: () => setFailed([]),
+  };
 }
 
 /** An edit was not sent, because the draft it was made in is no longer the open one. */
@@ -225,11 +235,14 @@ function useDraftWrites(
   useLayoutEffect(() => {
     shownDraft.current = draftIdOf(data);
   }, [data]);
+  // The draft that an edit made with none open has started here.
+  const started = useRef<number>(undefined);
   // Another draft can be open by the time a queued edit runs.
   const openFor = (draftId: number | undefined) => {
     const data = latest();
     if (!data) throw new Error("The Plan has not loaded yet");
-    if (draftId !== undefined && draftIdOf(data) !== draftId) {
+    const open = draftIdOf(data);
+    if (open !== draftId && (draftId !== undefined || open !== started.current)) {
       throw new DraftReplaced("Another draft is open now.");
     }
     return data;
@@ -252,7 +265,7 @@ function useDraftWrites(
     !(error instanceof RedirectedWrite) &&
     !recovery.current &&
     shouldRetryDraftWrite(failures, error);
-  const { failed, settle: note, clear } = useFailedEdits(id);
+  const { failed, settle: note, clear } = useFailedEdits(data);
   const scope = { id: `plan-draft-${id}` };
   const mutationKey = draftWriteKey(id);
   const header = useMutation({
@@ -280,9 +293,12 @@ function useDraftWrites(
       return observed(data, () => writeCore("saveDraftHeader", { id }, body, key));
     },
     retry,
-    onSuccess: ({ header }) => pinDraft(header.draft_id, true),
+    onSuccess: ({ header }, { draftId }) => {
+      if (draftId === undefined) started.current = header.draft_id;
+      pinDraft(header.draft_id, true);
+    },
     onSettled: (_data, error, { changes, key, draftId }) => {
-      note(headerEdits(changes), error && { key, draftId });
+      note(headerEdits(changes), { key, draftId }, !error);
       return settle(key);
     },
   });
@@ -312,10 +328,12 @@ function useDraftWrites(
     // The next write in the queue names the draft this one left.
     onSuccess: ({ workspace }) => client.setQueryData(planKey(id), withWorkspace(workspace)),
     onSettled: (_data, error, { choice, key, draftId }) => {
-      note(partEdits(choice), error && { key, draftId });
+      note(partEdits(choice), { key, draftId }, !error);
       return settle(key);
     },
   });
+  const setBack = (edits: PlanEdit[]) =>
+    note(edits, { key: "", draftId: shownDraft.current }, true);
   const { mutate: sendHeader } = header;
   const { mutate: sendPart } = parts;
   return {
@@ -333,8 +351,8 @@ function useDraftWrites(
     mutationKey,
     failed,
     /** A field set back to its saved value has nothing left to save. */
-    setBack: (choice: PlanChoice) => note(partEdits(choice), null),
-    setBackHeader: (fields: Partial<HeaderFields>) => note(headerEdits(fields), null),
+    setBack: (choice: PlanChoice) => setBack(partEdits(choice)),
+    setBackHeader: (fields: Partial<HeaderFields>) => setBack(headerEdits(fields)),
     reset: () => {
       header.reset();
       parts.reset();

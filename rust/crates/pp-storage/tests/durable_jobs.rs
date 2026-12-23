@@ -110,6 +110,7 @@ fn printer(name: &str) -> Payload {
         host_name: None,
         checkoff_units: vec![],
         unlabeled_names: vec![],
+        checked_host: None,
     }
 }
 fn cancel(name: &str) -> Payload {

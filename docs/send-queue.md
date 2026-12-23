@@ -638,8 +638,9 @@ with the Rust-only runtime. When idle it waits for a dispatch to wake it, or
 Shutdown lets an upload in flight finish for up
 to the mutation drain bound. For each job it:
 
-1. checks the job's original authority, resolves the host, and reads the
-   staged file (at most 64 MiB);
+1. checks the job's original authority, resolves the host, refuses one other
+   than the send was checked against, and reads the staged file (at most
+   64 MiB);
 2. admits one effect (`printer_upload`, or `printer_upload_and_start`)
    before any request. Storage admits it only while Farm is still on, so a
    send whose Farm was turned off after Send now fails with `Feature farm is
@@ -663,8 +664,17 @@ to the mutation drain bound. For each job it:
    An unknown outcome (for example a connection closed with no answer) leaves
    the job awaiting reconciliation. Nothing is retried.
 
-A job that fails before the effect (unlinked printer, missing or foreign
-file, an authority or effect admission that storage refuses) fails with its
+The dispatch stores which host it checked in the job, as a digest of the
+host's type, id and address (`checked_host`, GRE-2492). If the printer is
+linked to another host by the time the worker runs, or that host has another
+address, the send fails with "The printer's host changed after this send was
+checked" and contacts neither host. Send now then checks the new host. A new
+name or credential does not stop a send. A job stored before `checked_host`
+existed never uploads: startup settles it as a send that did not begin, and the
+worker refuses it too.
+
+A job that fails before the effect (unlinked printer, another host, missing or
+foreign file, an authority or effect admission that storage refuses) fails with its
 reason at once and contacts no printer, so its item is `error` and the
 printer is free. Shutdown stops claiming new uploads before the gateway
 drains. A claimed upload that has not started when shutdown begins fails

@@ -9,6 +9,7 @@ use pp_storage::{
     Limits, WriterOwner,
     auth::Secret,
     jobs::{JobKind, PersistentState, WorkerAdmission},
+    printer_hosts::HostIdentity,
     read_model::Credential,
     send_queue::{
         NOT_STARTED_ERROR,
@@ -243,6 +244,7 @@ fn dispatch_through_writer(queue: &SendQueueClient, token: &str, staged: &Value)
             id: id.clone(),
             printer_id: printer.clone(),
             host_name: printer.clone(),
+            host: HostIdentity::new("moonraker", &printer, "http://127.0.0.1:1"),
         },
     );
     let Reply::Dispatched { item, job_id } = reply else {

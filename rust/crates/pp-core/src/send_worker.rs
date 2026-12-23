@@ -3,7 +3,8 @@
 //! a user's Send now or Send ready. Per job it:
 //!
 //! 1. checks the job's original authority, resolves the printer's Moonraker
-//!    or PrusaLink host, and reads the staged file from under `exports`;
+//!    or PrusaLink host, refuses one other than the send was checked against
+//!    (GRE-2492), and reads the staged file from under `exports`;
 //! 2. admits one printer effect in storage before any request:
 //!    `printer_upload`, or `printer_upload_and_start` when the item starts
 //!    the print;
@@ -29,7 +30,7 @@ use pp_storage::{
         AttemptLease, ClaimedAttempt, CompletedResult, EffectIntent, EffectOperation, JobFailure,
         JobKind, Payload, PrinterUploadResult, ResultArtifact, ServerWorkerClient, WorkerOperation,
     },
-    printer_hosts::{self, PrinterLink},
+    printer_hosts::{self, HostIdentity, PrinterLink},
     read_model::farm::{HostState, Observation},
     send_queue::writes::MISSING_ARTIFACT,
     send_queue::writes::reflow::Availability,
@@ -59,6 +60,9 @@ const NOT_AUTHORIZED: &str =
 /// later with no user action.
 const NOT_STARTED: &str = pp_storage::send_queue::NOT_ADMITTED_ERROR;
 const STOPPING: &str = "The send did not start because Print Partner was stopping. Nothing was sent to the printer. Send now sends it.";
+/// The printer was linked to another host, or its host got another address,
+/// after the send was checked.
+const HOST_CHANGED: &str = "The printer's host changed after this send was checked. Nothing was sent to the printer. Send now checks the new host and sends it.";
 /// Node's `isAllowedPrinterUploadFilename` refusal: only sliced files print.
 /// Storage refuses to enqueue any other upload; the route says why first.
 const NOT_SLICED: &str = "Only .gcode / .bgcode / .gco files can be sent to a printer";
@@ -177,6 +181,7 @@ impl SendWorker {
             filename,
             start,
             host_name,
+            checked_host,
             ..
         } = job.payload.clone()
         else {
@@ -187,7 +192,9 @@ impl SendWorker {
             let reason = authorize_failure(&error);
             return Ok(self.give_up(&mut lease, reason).await);
         }
-        let prepared = self.prepare(&printer_id, &artifact_path).await;
+        let prepared = self
+            .prepare(&printer_id, &artifact_path, checked_host.as_ref())
+            .await;
         let (target, kind, integration_id, file) = match prepared {
             Ok(prepared) => prepared,
             Err(reason) => {
@@ -330,11 +337,13 @@ impl SendWorker {
     }
 
     /// The host, its type and id, and the staged file, or the reason the job
-    /// fails without sending.
+    /// fails without sending. The host must be the one the send was checked
+    /// against, `checked`.
     async fn prepare(
         &self,
         printer_id: &str,
         artifact_path: &str,
+        checked: Option<&HostIdentity>,
     ) -> std::result::Result<
         (
             pp_gateway::printer_host::HostTarget,
@@ -359,10 +368,14 @@ impl SendWorker {
             PrinterLink::NotAvailable => return Err("Linked host not found".into()),
         };
         let (kind, id) = (integration.kind.clone(), integration.id.clone());
+        let identity = integration.identity();
         let Some(crate::printer_host::Host::Read(target)) = crate::printer_host::host(integration)
         else {
             return Err(format!("Upload is not supported for {kind}"));
         };
+        if checked != Some(&identity) {
+            return Err(HOST_CHANGED.into());
+        }
         let file = read_artifact(&self.exports, Path::new(artifact_path)).await?;
         Ok((target, kind, id, file))
     }
@@ -441,7 +454,7 @@ impl SendTargets for QueueTargets {
             Err(MISSING_ARTIFACT) => return Prepared::Missing,
             Err(reason) => return refused(StatusCode::BAD_REQUEST, reason),
         }
-        let (kind, id) = match prepared_host(host) {
+        let (kind, id, identity) = match prepared_host(host) {
             Ok(host) => host,
             Err((status, detail)) => return Prepared::Refused { status, detail },
         };
@@ -476,6 +489,7 @@ impl SendTargets for QueueTargets {
         match printer_hosts::send_labels(&self.settings, READER_WAIT, printer) {
             Ok(labels) => Prepared::Ready {
                 host_name: labels.host_name.unwrap_or_default(),
+                host: identity,
             },
             Err(_) => refused(StatusCode::SERVICE_UNAVAILABLE, SETTINGS_UNAVAILABLE),
         }
@@ -528,7 +542,11 @@ impl SendTargets for QueueTargets {
 
 /// How `printer`'s linked host resolves for queue admission and dispatch.
 enum HostCheck {
-    Read { kind: String, id: String },
+    Read {
+        kind: String,
+        id: String,
+        identity: HostIdentity,
+    },
     Unsupported(String),
     NotFound,
     NotLinked,
@@ -545,15 +563,16 @@ fn check_host(settings: &SettingsClient, printer: &str) -> HostCheck {
         Err(_) => return HostCheck::SettingsUnavailable,
     };
     let (kind, id) = (integration.kind.clone(), integration.id.clone());
+    let identity = integration.identity();
     match crate::printer_host::host(integration) {
-        Some(crate::printer_host::Host::Read(_)) => HostCheck::Read { kind, id },
+        Some(crate::printer_host::Host::Read(_)) => HostCheck::Read { kind, id, identity },
         _ => HostCheck::Unsupported(kind),
     }
 }
 
-fn prepared_host(host: HostCheck) -> Result<(String, String), (StatusCode, String)> {
+fn prepared_host(host: HostCheck) -> Result<(String, String, HostIdentity), (StatusCode, String)> {
     match host {
-        HostCheck::Read { kind, id } => Ok((kind, id)),
+        HostCheck::Read { kind, id, identity } => Ok((kind, id, identity)),
         HostCheck::Unsupported(kind) => Err((
             StatusCode::BAD_REQUEST,
             format!("Upload is not supported for {kind}"),

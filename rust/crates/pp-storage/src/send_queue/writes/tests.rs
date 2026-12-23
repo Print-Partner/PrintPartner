@@ -205,6 +205,7 @@ impl Harness {
             id: id.into(),
             printer_id: printer.optional().unwrap().unwrap_or_default(),
             host_name: "Micron".into(),
+            host: checked_host(),
         }
     }
 
@@ -234,6 +235,11 @@ impl Harness {
             other => panic!("dispatch refused: {other:?}"),
         }
     }
+}
+
+/// The host each test's Send now was checked against.
+fn checked_host() -> HostIdentity {
+    HostIdentity::new("moonraker", "moon", "http://127.0.0.1:1")
 }
 
 fn refused(status: u16, detail: &'static str) -> Reply {
@@ -300,7 +306,7 @@ fn ticket_t_26_dispatch_claims_an_item_and_enqueues_its_upload_in_one_transactio
         document["payload"],
         json!({"kind": "printer-upload", "payload": {"printer_id": "p-moon", "artifact_path": "/data/exports/printer-uploads/q1/q1.gcode",
                "filename": "q1.gcode", "start": false, "profile_id": null, "host_name": "Micron",
-               "checkoff_units": [{"part_id": 4, "unit_index": 1, "object_name": null}], "unlabeled_names": []}})
+               "checkoff_units": [{"part_id": 4, "unit_index": 1, "object_name": null}], "unlabeled_names": [], "checked_host": checked_host()}})
     );
     assert_eq!(queue.send("q2"), refused(409, "Item changed concurrently"));
     assert_eq!(queue.item("q2"), ("queued".into(), None, None));

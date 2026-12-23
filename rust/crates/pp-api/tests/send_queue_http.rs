@@ -12,6 +12,7 @@ use pp_api::{
 use pp_storage::{
     Limits, WriterOwner,
     auth::{AuthPolicy, FirstUserTenant, RegistrationPolicy, SessionTenantPolicy},
+    printer_hosts::HostIdentity,
     read_model::stock::{Inventory, InventorySpool, SpoolmanIntegration},
     send_queue::{
         INTERRUPTED_ERROR,
@@ -85,6 +86,7 @@ impl SendTargets for Targets {
         }
         Prepared::Ready {
             host_name: format!("{printer} host"),
+            host: HostIdentity::new("moonraker", printer, "http://127.0.0.1:1"),
         }
     }
 

@@ -42,6 +42,7 @@ use super::{legacy, rows};
 use crate::{
     Envelope, Shared, auth,
     jobs::{self, CheckoffUnit, JobFailure, Outcome, Payload, UserOperation},
+    printer_hosts::HostIdentity,
     read_model::{Credential, farm::iso_time},
 };
 use anyhow::{Result, anyhow};
@@ -110,11 +111,13 @@ pub enum Request {
     },
     /// Claim `id` for an upload to `printer_id`, labelled `host_name`. Refused
     /// when the item is on another printer by now: `printer_id` is the one the
-    /// caller selected and checked.
+    /// caller selected and checked, and `host` the host it was linked to. The
+    /// worker sends to no other host.
     Dispatch {
         id: String,
         printer_id: String,
         host_name: String,
+        host: HostIdentity,
     },
     Remove {
         id: String,
@@ -373,11 +376,13 @@ fn transact(
                 id,
                 printer_id,
                 host_name,
+                host,
             } => {
                 let claim = Claim {
                     id: &id,
                     printer_id: &printer_id,
                     host_name: &host_name,
+                    host,
                 };
                 dispatch(&tx, &tenant, &subject, authority, claim)?
             }
@@ -505,6 +510,7 @@ struct Claim<'a> {
     id: &'a str,
     printer_id: &'a str,
     host_name: &'a str,
+    host: HostIdentity,
 }
 
 fn dispatch(
@@ -518,6 +524,7 @@ fn dispatch(
         id,
         printer_id,
         host_name,
+        host,
     } = claim;
     let stored = match sendable(tx, tenant, id)? {
         Ok(stored) => stored,
@@ -573,6 +580,7 @@ fn dispatch(
         host_name: Some(host_name.to_owned()).filter(|name| !name.trim().is_empty()),
         checkoff_units,
         unlabeled_names: Vec::new(),
+        checked_host: Some(host),
     };
     if payload.validate().is_err() {
         return Ok(UNSENDABLE);

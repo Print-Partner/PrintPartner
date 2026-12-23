@@ -119,9 +119,14 @@ fn refused(status: StatusCode, detail: &str) -> Prepared {
     }
 }
 
-fn ready(host: &str) -> Prepared {
+/// Ready for host `id` of `farm`, as its settings store it.
+fn ready(farm: &Farm, id: &str) -> Prepared {
+    let host = printer_hosts::integration(&farm.owner.client(), READER_WAIT, id)
+        .unwrap()
+        .unwrap();
     Prepared::Ready {
-        host_name: format!("{host} host"),
+        host_name: format!("{id} host"),
+        host: host.identity(),
     }
 }
 
@@ -197,7 +202,7 @@ async fn gre_1267_send_checks_refuse_every_host_that_is_not_read() {
         for idle in [false, true] {
             let prepared = prepare(&targets, &item, idle).await;
             match (read, idle) {
-                (true, false) => assert_eq!(prepared, ready(&format!("h{n}")), "{kind:?}"),
+                (true, false) => assert_eq!(prepared, ready(&farm, &format!("h{n}")), "{kind:?}"),
                 // Send ready on a Read host waits on the watchers instead.
                 (true, true) => assert!(
                     matches!(
@@ -279,13 +284,17 @@ async fn gre_1267_send_ready_waits_for_the_watchers_to_see_idle() {
     for (id, expected) in [
         ("busy", printing_now()),
         ("mk4", printing_now()),
-        ("idle", ready("idle")),
+        ("idle", ready(&farm, "idle")),
         ("tls", unavailable()),
     ] {
         let item = staged_item(&farm, &format!("q-{id}"), &format!("p-{id}"));
         assert_eq!(prepare(&targets, &item, true).await, expected, "{id}");
         // Send now dispatches without waiting for Idle.
-        assert_eq!(prepare(&targets, &item, false).await, ready(id), "{id}");
+        assert_eq!(
+            prepare(&targets, &item, false).await,
+            ready(&farm, id),
+            "{id}"
+        );
     }
 
     // Once the watchers are gone nothing is observed, so even the idle
@@ -319,7 +328,10 @@ async fn gre_1267_send_checks_take_only_a_sliced_file_staged_in_printer_uploads(
     let invalid = refused(StatusCode::BAD_REQUEST, INVALID_ARTIFACT);
 
     let staged = staged_item(&farm, "q1", "p-moon");
-    assert_eq!(prepare(&targets, &staged, false).await, ready("moon"));
+    assert_eq!(
+        prepare(&targets, &staged, false).await,
+        ready(&farm, "moon")
+    );
     let path = PathBuf::from(staged["artifact_path"].as_str().unwrap());
 
     // Under `exports` but outside `printer-uploads`, and outside `exports`.

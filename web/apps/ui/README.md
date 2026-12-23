@@ -48,7 +48,10 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   `/ws/printers`; see [Farm and the pulse line](#farm-and-the-pulse-line).
 - `src/frame/connection.tsx` polls `GET /health` every 30 s, or 5 s while it
   fails, and shares `checking`, `online` or `offline`. Each probe gives up after
-  4 s, and it keeps running while the browser reports no network.
+  4 s. The core alone decides: reads and changes also run while the browser
+  reports no network (`createQueryClient` in `src/App.tsx`), since the core can
+  be on the same computer. A change that cannot reach the core fails; it is never
+  held and sent later.
 
 Every screen renders through `ScreenTemplate` (`src/screen/ScreenTemplate.tsx`).
 Loading reserves its

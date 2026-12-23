@@ -53,13 +53,14 @@ function blockedReason(
 /**
  * Duplication takes no idempotency key, so an unknown outcome is never resent by itself. The
  * user may press again: the core gives no two Builds one name, so the same name makes no second
- * experiment. `unsure` is the name whose outcome is unknown.
+ * experiment. `unsure` holds the names whose outcome is still unknown. The text says which name
+ * it means, since the field may hold another by now.
  */
-function failureText(error: Error, sent: string | undefined, unsure: string | null): string {
+function failureText(error: Error, sent: string, unsure: ReadonlySet<string>): string {
   if (resendable(error))
-    return "The core could not confirm the experiment. Press the button again: with the same name it cannot make a second one.";
+    return `The core could not confirm the experiment ${sent}. You can start it again: with that same name it cannot make a second one.`;
   const landed = error instanceof CoreError && error.code === "duplicate_build_name";
-  return landed && sent === unsure
+  return landed && unsure.has(sent)
     ? `A Build named ${sent} exists now, so the first try may have made it. Look for it in the Builds list.`
     : refusalText(error);
 }
@@ -77,16 +78,19 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
   const [parentId, setParentId] = useState(holders[0]?.profileId);
   const parent = holders.find((h) => h.profileId === parentId) ?? holders[0];
   const [name, setName] = useState(() => (parent ? defaultName(parent.name) : ""));
-  const [unsure, setUnsure] = useState<string | null>(null);
+  const [unsure, setUnsure] = useState<ReadonlySet<string>>(new Set());
   const create = useMutation({
     mutationFn: (body: { parent: OrderHolder; name: string }) =>
       writeCore("duplicateBuild", { id: body.parent.profileId }, { name: body.name }),
     retry: false,
     // Send now or fail now: a paused mutation would create the Build after the gate closed.
     networkMode: "always",
-    onSuccess: () => client.invalidateQueries({ queryKey: ["core", "builds"] }),
+    onSuccess: (_copy, { name }) => {
+      setUnsure((names) => new Set([...names].filter((other) => other !== name)));
+      return client.invalidateQueries({ queryKey: ["core", "builds"] });
+    },
     onError: (error, { name }) => {
-      if (resendable(error)) setUnsure(name);
+      if (resendable(error)) setUnsure((names) => new Set(names).add(name));
     },
   });
   if (!parent) return null;
@@ -160,7 +164,7 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
       )}
       {create.isError && (
         <p role="alert" className="pp-field-error">
-          {failureText(create.error, create.variables?.name, unsure)}
+          {failureText(create.error, create.variables.name, unsure)}
         </p>
       )}
     </div>

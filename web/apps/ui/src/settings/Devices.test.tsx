@@ -1,5 +1,5 @@
 import { onlineManager } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
@@ -164,23 +164,33 @@ describe("Settings devices", () => {
     expect(writes()).toEqual([{ path: `/settings/devices/${LAPTOP.id}`, method: "DELETE" }]);
   });
 
-  it("does not sign this device out ahead of an edit the Plan tab holds for the network", async () => {
-    const { router, writes } = renderSettings(() => json({ total: 1, devices: [LAPTOP] }), (_path, method) =>
-      method === "DELETE" ? json({ success: true }) : undefined);
+  it("refuses to revoke this device without a network, but not another", async () => {
+    let devices = [LAPTOP, TABLET];
+    const { router, writes } = renderSettings(() => json({ total: devices.length, devices }), (_path, method) => {
+      if (method !== "DELETE") return undefined;
+      devices = [LAPTOP];
+      return json({ success: true });
+    });
     await section();
     await screen.findByText("Laptop", { selector: "dt" });
+    const revoke = () => within(screen.getByRole("dialog", { name: "Revoke this device?" }))
+      .getByRole("button", { name: "Revoke and sign out" });
     try {
       onlineManager.setOnline(false);
+      fireEvent.click(within(row("Shop tablet")).getByRole("button", { name: "Revoke Shop tablet" }));
+      expect(await screen.findByText("Revoked Shop tablet.")).toBeTruthy();
       fireEvent.click(within(row("Laptop")).getByRole("button", { name: "Revoke Laptop" }));
-      fireEvent.click(within(screen.getByRole("dialog", { name: "Revoke this device?" }))
-        .getByRole("button", { name: "Revoke and sign out" }));
-      await new Promise((settled) => setTimeout(settled, 50));
-      expect(writes()).toEqual([]);
+      expect(document.getElementById(revoke().getAttribute("aria-describedby")!)?.textContent)
+        .toBe("Revoke is off: this device has no network, and Plan edits wait until it is back.");
+      fireEvent.click(revoke());
     } finally {
-      onlineManager.setOnline(true);
+      act(() => onlineManager.setOnline(true));
     }
+    await new Promise((settled) => setTimeout(settled, 50));
+    expect(writes()).toEqual([{ path: `/settings/devices/${TABLET.id}`, method: "DELETE" }]);
+    expect(router.state.location.pathname).toBe("/settings");
+    fireEvent.click(revoke());
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
-    expect(writes()).toHaveLength(1);
   });
 
   describe("redirected revoke", () => {

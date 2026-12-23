@@ -520,41 +520,36 @@ describe("UI8-02 R on a snapshot opens Restore as draft into the Accept gate", (
     expect(requested(fetchMock)).toContain("/api/v2/plans/2/drafts/12/accept-preview");
   });
 
-  it("replaces no draft while the browser has no network, as the Plan tab may hold an edit of it", async () => {
+  it("refuses Restore without a network, with the reason, and sends nothing on reconnect", async () => {
     const fetchMock = restoreCore(restored, { open: true });
-    renderAt("/builds/2/history", fetchMock);
-    await screen.findByText("Snapshot before apply");
+    const { router } = renderAt("/builds/2/plan", fetchMock);
+    await screen.findByText("bracket.stl");
     try {
       onlineManager.setOnline(false);
+      // The first visit: History itself loads from the core.
+      fireEvent.click(screen.getByRole("link", { name: "History" }));
+      await screen.findByText("Snapshot before apply");
+      const restore = screen.getByRole("button", { name: "Restore as draft" });
+      const why = document.getElementById(restore.getAttribute("aria-describedby")!);
+      expect(why?.textContent).toBe(
+        "Restore as draft is off: this device has no network, and Plan edits wait until it is back.",
+      );
+      fireEvent.click(restore);
       fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
-      await new Promise((settled) => setTimeout(settled, 50));
-      expect(writes(fetchMock)).toEqual([]);
-      expect(requested(fetchMock)).not.toContain("/api/v2/plans/2/drafts");
-    } finally {
-      onlineManager.setOnline(true);
-    }
-    await screen.findByRole("dialog", { name: "Accept this draft" });
-    expect(writes(fetchMock)).toHaveLength(1);
-  });
-
-  it("sends no restore on reconnect that joined a Plan read held for the network", async () => {
-    const fetchMock = restoreCore(restored, { open: true });
-    const { router } = renderAt("/builds/2/history", fetchMock);
-    await screen.findByText("Snapshot before apply");
-    try {
-      onlineManager.setOnline(false);
+      expect(screen.queryByText(/^Restoring/)).toBeNull();
       fireEvent.click(screen.getByRole("link", { name: "Plan" }));
       await waitFor(() => expect(router.state.location.pathname).toBe("/builds/2/plan"));
-      fireEvent.click(screen.getByRole("link", { name: "History" }));
-      fireEvent.keyDown(await waitFor(() => row("Snapshot before apply")), { key: "r" });
-      fireEvent.click(screen.getByRole("link", { name: "Overview" }));
-      await waitFor(() => expect(router.state.location.pathname).toBe("/builds/2"));
     } finally {
       onlineManager.setOnline(true);
     }
     await new Promise((settled) => setTimeout(settled, 100));
     expect(writes(fetchMock)).toEqual([]);
-    expect(router.state.location.pathname).toBe("/builds/2");
+    expect(router.state.location.pathname).toBe("/builds/2/plan");
+    fireEvent.click(screen.getByRole("link", { name: "History" }));
+    await screen.findByText("Snapshot before apply");
+    fireEvent.click(screen.getByRole("button", { name: "Restore as draft" }));
+    await screen.findByRole("dialog", { name: "Accept this draft" });
+    expect(writes(fetchMock)).toHaveLength(1);
   });
 
   it("Restore as draft names the open draft it replaces", async () => {

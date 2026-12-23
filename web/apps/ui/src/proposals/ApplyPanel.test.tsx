@@ -1,6 +1,6 @@
 import type { Proposal } from "@print-partner/rust-client";
 import { onlineManager } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
@@ -66,7 +66,7 @@ it("shows the proposal source, expiry and dependencies, then reloads after apply
   ).toBe(false);
 });
 
-it("does not publish ahead of an edit the Plan tab holds for the network", async () => {
+it("refuses Apply without a network, with the reason, and sends nothing on reconnect", async () => {
   const fetchMock = vi.fn(async (path: string) =>
     Response.json(
       path === "/api/v2/proposals"
@@ -77,24 +77,32 @@ it("does not publish ahead of an edit the Plan tab holds for the network", async
     ),
   );
   vi.stubGlobal("fetch", fetchMock);
-  render(
-    <App
-      router={createMemoryRouter(routes, { initialEntries: ["/apply"] })}
-      queryClient={createQueryClient()}
-    />,
-  );
   const applied = () => fetchMock.mock.calls.filter(([path]) => path.endsWith("/apply")).length;
-  const main = within(await screen.findByRole("main"));
-  const apply = await main.findByRole<HTMLButtonElement>("button", { name: "Apply" });
-  await waitFor(() => expect(apply.disabled).toBe(false));
   try {
     onlineManager.setOnline(false);
+    render(
+      <App
+        router={createMemoryRouter(routes, { initialEntries: ["/apply"] })}
+        queryClient={createQueryClient()}
+      />,
+    );
+    const main = within(await screen.findByRole("main"));
+    const apply = await main.findByRole<HTMLButtonElement>("button", { name: "Apply" });
+    const dismiss = main.getByRole<HTMLButtonElement>("button", { name: "Dismiss" });
+    // Dismiss turns on with the core's first answer, so Apply is off for the network alone.
+    await waitFor(() => expect(dismiss.disabled).toBe(false));
+    expect(apply.disabled).toBe(true);
+    expect(document.getElementById(apply.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "Apply is off: this device has no network, and Plan edits wait until it is back.",
+    );
     fireEvent.click(apply);
-    await new Promise((settled) => setTimeout(settled, 50));
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(apply.disabled).toBe(false));
     expect(applied()).toBe(0);
+    fireEvent.click(apply);
+    expect(await main.findByText("Applied: Apply reviewed Draft")).toBeTruthy();
+    expect(applied()).toBe(1);
   } finally {
     onlineManager.setOnline(true);
   }
-  expect(await main.findByText("Applied: Apply reviewed Draft")).toBeTruthy();
-  expect(applied()).toBe(1);
 });

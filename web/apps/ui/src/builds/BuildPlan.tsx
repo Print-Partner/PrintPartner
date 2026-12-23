@@ -26,7 +26,7 @@ import {
 import { Link, useLocation, useNavigate } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
 import { useModule } from "../core/modules";
-import { PLAN_NETWORK } from "../core/planNetwork";
+import { PLAN_NETWORK, planScope } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
 import { readCore, writeCore } from "../core/rust";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
@@ -154,7 +154,7 @@ function useDraftWrites(
     !(error instanceof RedirectedWrite) &&
     !recovery.current &&
     shouldRetryDraftWrite(failures, error);
-  const scope = { id: `plan-draft-${id}` };
+  const scope = planScope(id);
   const mutationKey = draftWriteKey(id);
   const header = useMutation({
     ...PLAN_NETWORK,

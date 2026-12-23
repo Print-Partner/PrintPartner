@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import {
   createPairingCode,
@@ -8,7 +8,7 @@ import {
   type PairingCode,
   revokeDevice,
 } from "../core/devices";
-import { PLAN_NETWORK } from "../core/planNetwork";
+import { usePlanHold } from "../core/planNetwork";
 import { reason, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
@@ -168,15 +168,21 @@ function ConfirmSignOut({ busy, problem, onConfirm, onClose }: {
   onConfirm: () => void;
   onClose: () => void;
 }) {
+  // Signing out drops the Plan cache, and with it an edit the Plan tab still holds.
+  const off = usePlanHold("Revoke");
+  const offId = useId();
   return (
     <Dialog title="Revoke this device?" onClose={onClose}>
       <p>This is the device you are using now. Revoking it signs this browser out at once.</p>
       {busy && <p role="status">Revoking this device.</p>}
       {problem && <p role="alert" className="pp-field-error">{problem}</p>}
+      {off && !busy && <p id={offId} role="status" className="pp-mutation-reason">{off}</p>}
       <div className="pp-dialog-actions">
         <button type="button" className="pp-button" onClick={onClose}>Cancel</button>
-        <button type="button" className="pp-button pp-button-primary" aria-disabled={busy || undefined}
-          onClick={() => !busy && onConfirm()}>
+        <button type="button" className="pp-button pp-button-primary"
+          aria-disabled={busy || off !== null || undefined}
+          aria-describedby={off && !busy ? offId : undefined}
+          onClick={() => !busy && off === null && onConfirm()}>
           Revoke and sign out
         </button>
       </div>
@@ -188,8 +194,6 @@ function useRevoke(onRevoked: (device: Device) => void) {
   const client = useQueryClient();
   const navigate = useNavigate();
   return useMutation({
-    // Revoking this device signs it out, and an edit the Plan tab still holds would be lost.
-    ...PLAN_NETWORK,
     mutationFn: (device: Device) => revokeDevice(device.id),
     onSuccess: async (_answer, device) => {
       if (!device.current) {

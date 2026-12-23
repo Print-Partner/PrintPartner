@@ -57,8 +57,10 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   own retries; it is never held for the network. A retry due while the window is
   hidden runs when the window is back. Reads run again on reconnect. The Plan
   tab is the exception until GRE-2544: its reads and saves wait for the
-  browser's network, and so do the writes that could publish, replace or drop the
-  draft it holds an edit of (`PLAN_NETWORK` in `src/core/planNetwork.ts`).
+  browser's network (`PLAN_NETWORK` in `src/core/planNetwork.ts`). An action that
+  could publish, replace or drop the draft it holds an edit of (Restore as draft,
+  Apply, revoking this device) is off, with the reason, while there is no network
+  or a Plan save is running (`usePlanHold`).
 
 Every screen renders through `ScreenTemplate` (`src/screen/ScreenTemplate.tsx`).
 Loading reserves its

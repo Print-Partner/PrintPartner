@@ -38,7 +38,8 @@ function settle(press: Press) {
 /**
  * Ends the current press: a key that is down does nothing more until it is let go, and neither
  * does the second press of a double click. A new key press, or a press elsewhere, works at once.
- * Call it when a press changes what lies under the pointer or has focus.
+ * Call it when a press changes what lies under the pointer or has focus. A dialog's opening and
+ * closing do that by themselves; one that puts another button in a button's place must call it.
  *
  * The press that made the change is guarded from now on, because the change may come long after
  * it. Any other is guarded for as long as a double click of it can last, whichever input made the
@@ -70,13 +71,19 @@ function swallow(event: Event) {
   event.stopImmediatePropagation();
 }
 
+/** A held Enter presses a button or link, or submits a form, once. In a text box it adds lines. */
+const pressesAgain = ({ key, isComposing, target }: KeyboardEvent) =>
+  key === "Enter" &&
+  !isComposing &&
+  !(target instanceof HTMLElement && (target.isContentEditable || target.matches("textarea")));
+
 function onKeyDown(event: KeyboardEvent) {
   const key = keyOf(event);
   held.add(key);
   if (!event.repeat) {
     spentKeys.delete(key);
     keyed = true;
-  } else if (spentKeys.has(key)) swallow(event);
+  } else if (spentKeys.has(key) || pressesAgain(event)) swallow(event);
 }
 
 function onKeyUp(event: KeyboardEvent) {

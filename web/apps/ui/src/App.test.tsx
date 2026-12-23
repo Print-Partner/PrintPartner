@@ -11,6 +11,7 @@ import { PLAN_HELP } from "./builds/planCopy";
 import { CoreError, RedirectedRead, RedirectedWrite } from "./core/client";
 import { RequestContractError } from "./core/rust";
 import { sendQueueQuery } from "./core/sendQueue";
+import { clickAt } from "./frame/clickAt.test-utils";
 import { HEALTH_TIMEOUT_MS } from "./frame/connection";
 import { SEQUENCE_MS } from "./frame/useShortcuts";
 import { routes } from "./routes";
@@ -145,7 +146,9 @@ describe("FRM-02 palette and shortcut list by keyboard", () => {
     const status = screen.getByText(/No command matches/).closest("[role=status]")!;
     expect(status.textContent).toContain("No command matches “zzz”.");
     expect(status.textContent).toContain("Try a screen name such as Builds or Library");
-    fireEvent.click(within(status as HTMLElement).getByRole("button", { name: "Clear search" }));
+    clickAt(within(status as HTMLElement).getByRole("button", { name: "Clear search" }));
+    // A double click does not run the command that comes back in its place.
+    expect(clickAt(screen.getAllByRole("option")[0]!)).toBe(false);
     expect(screen.getAllByRole("option")).toHaveLength(all);
     expect(document.activeElement).toBe(input);
   });

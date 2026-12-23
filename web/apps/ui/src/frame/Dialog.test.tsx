@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { clickAt } from "./clickAt.test-utils";
 import { DetailSheet } from "./DetailSheet";
 import { Dialog } from "./Dialog";
 import { HoldConfirmButton } from "./HoldConfirmButton";
@@ -65,12 +66,10 @@ it.each([
     expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(false);
     fireEvent.keyUp(opener, { key: "Enter" });
     expect(fireEvent.keyDown(opener, { key: "Enter" })).toBe(true);
-    expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(true);
 
     // A new press works at once, even when the window never saw the key let go.
     await closeIt();
     expect(fireEvent.keyDown(opener, { key: "Enter" })).toBe(true);
-    expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(true);
 
     // Leaving the window and coming back does not let go of the key.
     await closeIt();
@@ -89,18 +88,28 @@ it("keeps a key held since before a dialog opened from acting in it or after it"
   expect(fireEvent.keyDown(done, { key: "Enter", repeat: true })).toBe(false);
   fireEvent.keyDown(done, { key: "Escape" });
   await waitFor(() => expect(document.activeElement).toBe(opener));
+  // Nor does Escape go on to close what is behind it.
+  expect(fireEvent.keyDown(opener, { key: "Escape", repeat: true })).toBe(false);
   expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(false);
   fireEvent.keyUp(opener, { key: "Enter" });
 });
 
-/** One mouse click, `hold` ms from press to release. Returns false when it was stopped. */
-const clickAt = (el: Element, clientX: number, hold = 0) => {
-  const at = { clientX, clientY: 300, button: 0 };
-  fireEvent.pointerDown(el, at);
-  if (hold) vi.advanceTimersByTime(hold);
-  fireEvent.pointerUp(el, at);
-  return fireEvent.click(el, { ...at, detail: 1 });
-};
+it.each([
+  ["button", <button>Go</button>, false],
+  ["link", <a href="/x">Go</a>, false],
+  ["text field", <input aria-label="Go" />, false],
+  ["text box", <textarea aria-label="Go" />, true],
+])("presses a %s once however long Enter is held", (_, control, repeats) => {
+  const { container } = render(control);
+  const el = container.firstElementChild!;
+  expect(fireEvent.keyDown(el, { key: "Enter" })).toBe(true);
+  expect(fireEvent.keyDown(el, { key: "Enter", repeat: true })).toBe(repeats);
+  expect(fireEvent.keyDown(el, { key: "ArrowLeft", repeat: true })).toBe(true);
+});
+
+/** A click `ms` long from press to release. */
+const holdAt = (el: Element, clientX: number, ms: number) =>
+  clickAt(el, clientX, () => vi.advanceTimersByTime(ms));
 
 it.each([0, 900])(
   "keeps the second click of a double click, the first held %i ms, from pressing what is under the dialog",
@@ -108,7 +117,7 @@ it.each([0, 900])(
     render(<Page />);
     const opener = screen.getByRole("button", { name: "Opener" });
     fireEvent.click(opener);
-    clickAt(await screen.findByRole("button", { name: "Done" }), 100, hold);
+    holdAt(await screen.findByRole("button", { name: "Done" }), 100, hold);
     expect(screen.queryByRole("dialog")).toBeNull();
     vi.advanceTimersByTime(150);
     expect(clickAt(opener, 104)).toBe(false);
@@ -151,12 +160,12 @@ it("never starts a hold with the second press of the double click that opened it
   clickAt(screen.getByRole("button", { name: "Send now" }), 100);
   const start = await screen.findByRole("button", { name: "Start print" });
   vi.advanceTimersByTime(110);
-  clickAt(start, 100, 875);
+  holdAt(start, 100, 875);
   expect(onConfirm).not.toHaveBeenCalled();
 
   // That long press ended the double click: the next hold confirms, and so does the first Enter.
   vi.advanceTimersByTime(100);
-  clickAt(start, 100, 875);
+  holdAt(start, 100, 875);
   expect(onConfirm).toHaveBeenCalledTimes(1);
   fireEvent.keyDown(start, { key: "Enter" });
   fireEvent.click(start, { detail: 0 });

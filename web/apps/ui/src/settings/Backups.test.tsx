@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-libra
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { routes } from "../routes";
 import { LOST_RESTORE } from "./BackupsSection";
 import { forgetRestore } from "./restoreOutcome";
@@ -684,8 +685,11 @@ describe("Backups: restore", () => {
     let sent = 0;
     const fake = core(undefined, { stage: () => json(PREVIEW), restore: () => (++sent === 1 ? refusal() : json(RESTORED)) });
     const { region, dialog } = await confirming(fake);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Replace this installation" }));
+    const place = newPlace();
+    clickAt(within(dialog).getByRole("button", { name: "Replace this installation" }), place);
     expect((await within(dialog).findByRole("alert")).textContent).toBe("The restore was refused: Refused here. This installation is unchanged.");
+    // A double click does not close it unread.
+    expect(clickAt(within(dialog).getByRole("button", { name: "Close" }), place)).toBe(false);
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     fireEvent.click(within(region).getByRole("button", { name: "Restore this backup" }));
     fireEvent.click(within(await page().findByRole("dialog")).getByRole("button", { name: "Replace this installation" }));

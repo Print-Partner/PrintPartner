@@ -11,6 +11,7 @@ import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import { clickAt } from "../frame/clickAt.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
 import { DRAFT_OPEN, NO_DRAFT, PLATES_CLEARED } from "./planCopy";
@@ -1829,8 +1830,10 @@ describe("GRE-1276 the Accept gate matches printed units first", () => {
         name: "Keep the units already printed for the accepted gear.stl.",
       }),
     );
-    fireEvent.click(save);
+    clickAt(save);
     await within(gate).findByText(/^Printed units matched/);
+    // A double click does not go on to Accept.
+    expect(clickAt(within(gate).getByRole("button", { name: "Accept" }))).toBe(false);
     expect(reconciles(fetchMock).map((sent) => sent.body)).toEqual([
       {
         expected_snapshot_digest: DIGEST,

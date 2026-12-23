@@ -16,6 +16,7 @@ import {
   memo,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -31,6 +32,7 @@ import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { endPress } from "../frame/press";
 import { queryScreenState } from "../screen/queryState";
 import { NotFound } from "../screen/screens";
 import { ModuleOff, MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
@@ -879,6 +881,8 @@ function AcceptGate({
   const data = preview.isError ? undefined : preview.data;
   // A match clears the last Accept refusal; the next Accept answers against a new preview.
   const match = useMatchStep(id, workspace, preview, () => accept.reset());
+  // A new answer can put Accept where the button that asked for it was.
+  useLayoutEffect(endPress, [match.needed, preview.isError]);
   const blocked = gateBlocked({
     preview,
     data,

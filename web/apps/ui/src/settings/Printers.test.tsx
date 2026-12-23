@@ -4,6 +4,7 @@ import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { routes } from "../routes";
 
 type Printer = FarmPrinterList["printers"][number];
@@ -232,8 +233,11 @@ describe("A printer write whose answer was lost", () => {
     await fillAdd("http://micron.test");
     press("Check address");
     await screen.findByText("The printer answered.");
-    press("Save printer");
+    const place = newPlace();
+    clickAt(screen.getByRole("button", { name: "Save printer" }), place);
     await screen.findByRole("alert");
+    // A double click does not save the printer again.
+    expect(clickAt(screen.getByRole("button", { name: "Save printer" }), place)).toBe(false);
     return writes;
   }
   const sent = (writes: [string, unknown][]) => writes.map(([key]) => key).slice(1);
@@ -595,9 +599,12 @@ describe("Deleting a printer", () => {
       "DELETE /api/v2/integrations/i-1": () => reply(),
     });
     fireEvent.click(await screen.findByRole("button", { name: "Delete Voron" }));
-    press("Delete printer");
+    const place = newPlace();
+    clickAt(screen.getByRole("button", { name: "Delete printer" }), place);
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("The printer was deleted, but whether its connection was deleted is not confirmed: Service unavailable.");
+    // A double click does not go on to the connection.
+    expect(clickAt(screen.getByRole("button", { name: "Delete connection" }), place)).toBe(false);
     reply = () => problem(409, "Connection still in use");
     press("Delete connection");
     await waitFor(() =>

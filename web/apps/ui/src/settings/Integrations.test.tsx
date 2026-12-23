@@ -5,6 +5,7 @@ import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import { clickAt } from "../frame/clickAt.test-utils";
 import { routes } from "../routes";
 
 const json = (body: unknown, status = 200) =>
@@ -256,9 +257,10 @@ describe("Spoolman settings", () => {
     const add = screen.getByRole("dialog", { name: "Add Spoolman" });
     fill(add, "Name", "Spools");
     fill(add, "Base URL", SPOOLMAN_URL);
-    saveSpoolman(add);
+    clickAt(within(add).getByRole("button", { name: "Save Spoolman" }));
     await within(add).findByText(/The current integrations couldn't be loaded/);
     expect(within(add).queryByRole("button", { name: "Save Spoolman" })).toBeNull();
+    expect(clickAt(within(add).getByRole("button", { name: "Reload integrations" }))).toBe(false);
     const readsBeforeReload = readsAfterWrite;
     expect(readsBeforeReload).toBe(4);
     failRefresh = false;

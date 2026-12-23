@@ -1,6 +1,14 @@
 import type { ReflowResult, ScheduleView } from "@print-partner/rust-client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  use,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
 import { scheduleQuery } from "../core/schedule";
@@ -8,13 +16,14 @@ import { reason, resendable } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { Dialog } from "../frame/Dialog";
 import { endPress } from "../frame/press";
-import { useScreenKey } from "../frame/useShortcuts";
+import { SingleKeys, useScreenKey } from "../frame/useShortcuts";
 import { durationText, KIND_WORDS, plural } from "./plate";
 import {
   oncePerPress,
   rereadQueue,
   useAnnouncer,
   useRecordUndo,
+  warnOfWrite,
   type UndoReceipt,
 } from "./queueUndo";
 import "./reflow.css";
@@ -154,7 +163,7 @@ function TargetStrip({
                       bar.seconds === null
                         ? undefined
                         : // Under 100%, so rounding never wraps the longest printer's last bar.
-                          { flexBasis: `${(bar.seconds / longest) * 99.9}%` }
+                          ({ "--pp-bar": `${(bar.seconds / longest) * 99.9}%` } as CSSProperties)
                     }
                   >
                     <span>{bar.label}</span>
@@ -309,6 +318,13 @@ function ReflowDialog({
     asked.current = true;
     ask();
   }, [ask]);
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
   // The outcome shows at once; it never waits for the queue to be read again.
   const apply = useMutation({
     mutationFn: applyPreview,
@@ -317,7 +333,11 @@ function ReflowDialog({
       onApplied(`Reflow moved ${plural(receipt.moves.length, "plate")}`, receipt);
       void rereadQueue(queryClient);
     },
-    onError: () => void rereadQueue(queryClient),
+    onError: (error) => {
+      // `G` then a key, or Back, leaves the screen and its dialog while the core still answers.
+      if (!shown.current) warnOfWrite(queryClient, `Reflow: ${applyProblem(error)}`);
+      void rereadQueue(queryClient);
+    },
   });
   const again = () => {
     endPress();
@@ -387,13 +407,14 @@ export function ReflowControl({ printers }: { printers: Printers }) {
   const recordUndo = useRecordUndo();
   const start = () => (offline ? say(OFFLINE_REASON) : setOpen(true));
   useScreenKey("f", start);
+  const singleKeys = use(SingleKeys);
   return (
     <div className="pp-reflow-control">
       <button
         type="button"
         className="pp-button"
         aria-haspopup="dialog"
-        aria-keyshortcuts="F"
+        aria-keyshortcuts={singleKeys ? "F" : undefined}
         aria-disabled={offline || undefined}
         aria-describedby={offline ? reasonId : undefined}
         onClick={start}

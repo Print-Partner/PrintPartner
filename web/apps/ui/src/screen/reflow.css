@@ -98,7 +98,7 @@
 
 .pp-reflow-strip li {
   display: grid;
-  flex: 0 1 8rem;
+  flex: 0 1 var(--pp-bar, 8rem);
   align-content: center;
   box-sizing: border-box;
   min-width: 5rem;
@@ -124,6 +124,7 @@
   }
 
   .pp-reflow-strip li {
-    flex-basis: auto !important;
+    flex-basis: auto;
+    width: var(--pp-bar, auto);
   }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, useEffect, useRef, useState } from "react";
 import { DESTINATIONS } from "./destinations";
 import { forgetClicks } from "./press";
 
@@ -40,6 +40,9 @@ export function useCharacterShortcuts(): [boolean, (on: boolean) => void] {
   };
   return [on, set];
 }
+
+/** Whether single-key shortcuts are on, for the screen in the frame. */
+export const SingleKeys = createContext(true);
 
 let screenKeys: readonly { key: string; call: () => void }[] = [];
 

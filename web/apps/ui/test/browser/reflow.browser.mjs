@@ -2,7 +2,8 @@
 // preview with focus on Keep the plan, a hostile file name stays text, nothing overflows
 // sideways, both choices stay on screen, axe finds no WCAG 2.2 AA violation, one Apply moves the plates and one Ctrl+Z puts
 // them back. A target with a long queue never widens the dialog. Enter held on Apply never acts
-// on the page behind. On a phone a refusal is in view and Preview again never applies a new plan. Synthetic data only. Run `npm run build` first. Standalone:
+// on the page behind, and Space held since before a new plan never applies it. Bars are as long as
+// their print time at both sizes. On a phone a refusal is in view and Preview again never applies a new plan. Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/reflow.browser.mjs [screenshot-dir]`. Exits 77 without Chromium.
 import { log } from "node:console";
 import path from "node:path";
@@ -160,6 +161,48 @@ const APPLIED = [
   '/undo {"undo_token":"undo"}',
 ];
 
+/** Holds the answer to the next Reflow request longer than a double click lasts. */
+const slowNextReflow = (page) =>
+  page.route(
+    "**/reflow",
+    async (route) => {
+      await page.waitForTimeout(1100);
+      await route.continue();
+    },
+    { times: 1 },
+  );
+
+/** Space held on Apply since before the new plan came does nothing when it is let go. */
+async function checkHeldSpace(browser, origin) {
+  current = core({ refuse: true });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const problems = [];
+  try {
+    const { dialog, posts } = await openReflow(page, origin);
+    await dialog.getByRole("button", { name: "Apply reflow" }).click();
+    const again = dialog.getByRole("button", { name: "Preview again" });
+    await again.waitFor({ timeout: 10_000 });
+    await slowNextReflow(page);
+    await again.click();
+    await page.keyboard.press("Tab");
+    await page.keyboard.down("Space");
+    await dialog.getByText("Checking which queued plates can move…").waitFor({ timeout: 10_000 });
+    await dialog.locator('button:not([aria-disabled]):text("Apply reflow")').waitFor();
+    await page.keyboard.up("Space");
+    await page.waitForTimeout(200);
+    const applies = () => posts.filter((post) => post.includes('"apply"')).length;
+    if (applies() !== 1) problems.push("letting go of Space applied a plan nobody had read");
+    await page.keyboard.press("Space");
+    await again.waitFor({ timeout: 10_000 });
+    if (applies() !== 2) problems.push(`a new press of Space sent ${applies() - 1} requests`);
+  } finally {
+    await context.close();
+  }
+  if (problems.length) throw new Error(`chromium reflow by Space: ${problems.join("; ")}`);
+  log("PASS chromium reflow: a held Space never applies a plan that came after it went down");
+}
+
 /** On a phone: a refusal is in view, and a second click on Preview again never applies. */
 async function checkRefusalOnPhone(browser, origin) {
   current = core({ held: 9, refuse: true });
@@ -215,14 +258,7 @@ async function checkShorterPlanOnNarrowPhone(browser, origin, touch) {
     await apply.click();
     const again = dialog.getByRole("button", { name: "Preview again" });
     await again.waitFor({ timeout: 10_000 });
-    await page.route(
-      "**/reflow",
-      async (route) => {
-        await page.waitForTimeout(1100);
-        await route.continue();
-      },
-      { times: 1 },
-    );
+    await slowNextReflow(page);
     const was = await again.boundingBox();
     await press(middle(was));
     const ready = dialog.locator('button:not([aria-disabled]):text("Apply reflow")');
@@ -310,6 +346,11 @@ async function check(browser, origin, viewport) {
       if (!box || box.y < 0 || box.y + box.height > viewport.height)
         problems.push(`${name} is off screen`);
     }
+    const bars = await dialog
+      .locator(".pp-reflow-strip li")
+      .evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().width)));
+    // The first target has 1.5, 3.5 and 4.5 h.
+    if (!(bars[0] < bars[1] && bars[1] < bars[2])) problems.push(`bars are ${bars}px wide`);
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `reflow-preview-${size}.png`) });
 
     await dialog.getByRole("button", { name: "Apply reflow" }).dblclick({ delay: 50 });
@@ -350,6 +391,7 @@ try {
   await check(browser, origin, { width: 390, height: 844 });
   await check(browser, origin, { width: 1440, height: 900 });
   await checkHeldEnterAndLongQueue(browser, origin);
+  await checkHeldSpace(browser, origin);
   await checkRefusalOnPhone(browser, origin);
   await checkShorterPlanOnNarrowPhone(browser, origin, false);
   await checkShorterPlanOnNarrowPhone(browser, origin, true);

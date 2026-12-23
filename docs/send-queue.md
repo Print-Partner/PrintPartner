@@ -511,13 +511,16 @@ moved. It says so at once, without waiting for the queue to be read again, and
 stays open if the queue has emptied. The outcome shows beside the buttons, which
 stay in view under a long plan. An Apply or an Undo pressed offline fails and is
 never kept to send later. Farm shows the Undo step even while the queue is still
-loading. The dialog never sends a file to a printer.
+loading. If you leave the screen while an Apply is running, Farm and Today show
+beside Undo when it failed or its answer was lost. The dialog never sends a file
+to a printer.
 
 A press never carries over into another action (`frame/press.ts`): Enter held on
 Apply, or a double click on it, does nothing to the queue behind the dialog, where
 a reorder would replace Reflow's Undo. When a new plan or its print times appear,
 the buttons can move, so for 800 ms a press where the last one was does nothing:
-a second press on **Preview again** cannot apply a plan nobody has read.
+a second press on **Preview again** cannot apply a plan nobody has read. Neither
+can Space held on Apply since before the plan came.
 
 ## Checkoff units a send links (GRE-1896)
 

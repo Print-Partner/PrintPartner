@@ -259,7 +259,11 @@ describe("Reflow", () => {
     const strip = await within(box).findByRole("region", { name: "Target printers after Reflow" });
     const bars = within(strip)
       .getAllByRole("listitem")
-      .map((li) => [li.textContent, li.dataset.new, Math.round(parseFloat(li.style.flexBasis))]);
+      .map((li) => [
+        li.textContent,
+        li.dataset.new,
+        Math.round(parseFloat(li.style.getPropertyValue("--pp-bar"))),
+      ]);
     expect(bars).toEqual([
       ["Bed to clear · held.gcode30 min", undefined, 25],
       [`New · ${HOSTILE}1 h`, "true", 50],
@@ -320,6 +324,24 @@ describe("Reflow", () => {
     expect((await within(box).findByRole("alert")).textContent).toMatch(/may have moved/);
     fireEvent.click(within(box).getByRole("button", { name: "Keep the plan" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it.each([
+    ["/farm", "t", () => Promise.reject(new TypeError("network")), /^Reflow: .*may have moved/],
+    ["/today", "f", () => problem(409, "queue_changed"), /^Reflow: .*so nothing moved/],
+  ])("keeps the outcome of an Apply whose screen, %s, was left", async (path, key, end, words) => {
+    let answer = () => {};
+    serve({ path, apply: () => new Promise((done) => (answer = () => done(end()))) });
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    await within(box).findByRole("button", { name: "Applying…" });
+    fireEvent.keyDown(document.body, { key: "g" });
+    fireEvent.keyDown(document.body, { key });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await trigger();
+    await act(async () => answer());
+    expect((await screen.findByText(words)).getAttribute("role")).toBe("alert");
+    expect(screen.queryByText(/^Last change:/)).toBeNull();
   });
 
   it("never holds an Apply pressed offline to send it on reconnect", async () => {
@@ -514,6 +536,7 @@ describe("Reflow", () => {
     await trigger();
     fireEvent.keyDown(document.body, { key: "f" });
     expect(off.reflows()).toHaveLength(0);
+    expect((await trigger()).getAttribute("aria-keyshortcuts")).toBeNull();
   });
 
   it("has no axe violations", async () => {

@@ -112,6 +112,8 @@ function onKeyDown(event: KeyboardEvent) {
 }
 
 function onKeyUp(event: KeyboardEvent) {
+  // Space presses a button when it is let go. A hold still has to see that, to stop.
+  if (event.key === " " && spentKeys.has(keyOf(event))) event.preventDefault();
   held.delete(keyOf(event));
   spentKeys.delete(keyOf(event));
 }

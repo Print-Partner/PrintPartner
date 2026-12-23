@@ -179,11 +179,13 @@ pub fn router(owner: &WriterOwner, auth: AuthRoutes) -> Result<Router> {
 }
 
 /// The printer Checkoff routes and the print-file assignment routes, which
-/// read print files off printers through the stored printer hosts.
+/// read print files off printers through the stored printer hosts. A farm log
+/// undo deletes staged files under `exports`.
 fn checkoff_routes(
     config: AcceptedHttpConfig,
     client: ProgressClient,
     settings: SettingsClient,
+    exports: std::path::PathBuf,
 ) -> Result<Router> {
     let snapshots = settings.print_file_snapshots();
     let hosts = crate::printer_host::StoredPrinterHosts::new(
@@ -192,7 +194,11 @@ fn checkoff_routes(
         crate::printer_host::home_assistant::CheckedHaTransport::new()?,
     );
     let files = file_assignments_router(config.clone(), client.clone(), snapshots, Arc::new(hosts));
-    Ok(checkoff_router(config, client).merge(files))
+    let discard = move |item: &serde_json::Value| {
+        let path = item["artifact_path"].as_str().unwrap_or_default();
+        crate::send_worker::discard(&exports, path);
+    };
+    Ok(checkoff_router(config, client, Arc::new(discard)).merge(files))
 }
 
 /// Accepted Plan reads and the exports built from them, on one `ReadClient`.
@@ -607,7 +613,12 @@ fn read_router_with_updates(
         workflow_client.clone(),
     );
     let events = events_router(config.clone(), events_client, StreamLimits::default());
-    let checkoff = checkoff_routes(config.clone(), checkoff_client.clone(), settings.clone())?;
+    let checkoff = checkoff_routes(
+        config.clone(),
+        checkoff_client.clone(),
+        settings.clone(),
+        admin_files.data_directory().join("exports"),
+    )?;
     let plates = plates_router(config.clone(), plates_client).merge(source_file_routes(
         &owner,
         policy,

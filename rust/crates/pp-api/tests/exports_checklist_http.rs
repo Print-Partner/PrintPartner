@@ -30,12 +30,16 @@ const CSP: &str = "default-src 'none'; img-src data:; style-src 'unsafe-inline'"
 
 fn mount(fixture: &Fixture) -> (WriterOwner, Router) {
     fixture.open_with(|config, owner| {
-        checkoff_router(config.clone(), owner.checkoff_progress().unwrap())
-            .merge(accepted_router(
-                config.clone(),
-                owner.accepted_reads().unwrap(),
-            ))
-            .merge(exports_router(config, owner.accepted_reads().unwrap()))
+        checkoff_router(
+            config.clone(),
+            owner.checkoff_progress().unwrap(),
+            std::sync::Arc::new(|_| {}),
+        )
+        .merge(accepted_router(
+            config.clone(),
+            owner.accepted_reads().unwrap(),
+        ))
+        .merge(exports_router(config, owner.accepted_reads().unwrap()))
     })
 }
 

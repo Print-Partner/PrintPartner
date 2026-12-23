@@ -26,6 +26,11 @@ the screen says it was undone. If every send is lost, it says the undo may not
 have reached the core and shows the reloaded log. With the Farm module off the
 screen says so and never reads the log.
 
+An undo here may be of the change that Farm and Today offer to undo with Ctrl+Z.
+They compare the `undo_token` of each entry with the one they hold, and stop
+offering a change that was undone here or that a read of this log says can no
+longer be undone.
+
 ## Filament deductions
 
 The screen opens with a **Filament deductions** list of Spoolman deductions
@@ -65,15 +70,24 @@ that the module is off.
 | `checkoff_burst` | An entry storage appends to the `printer.farm_log` setting in the same transaction as a new `POST /printer-checkoff/verify-batch` burst | Allowed while the burst's undo checks pass |
 | `checkoff_burst_undo` | An entry appended in the same transaction as a successful burst undo, through any undo route: `POST /printer-checkoff/verify-batch/undo`, this log's, or Build history's (GRE-1259, [Build history](build-history.md)) | Never (no redo) |
 | `send` | The existing items of the `printer.send_queue` setting, read as the farm reads parse them; items without `created_at` are skipped | Never: dispatch and cancel are printer commands |
+| `queue_move` | An entry appended in the same transaction as a Move of one queued item, or one entry for a whole Bulk move ([Send queue](send-queue.md), GRE-2239) | Allowed while nothing changed the send queue since |
+| `queue_reorder` | The same, for a Reorder | As `queue_move` |
+| `queue_requeue` | The same, for a Requeue. Its undo deletes the copy, then tries once to delete its staged file | As `queue_move` |
+| `queue_reflow` | The same, one entry for a whole Reflow apply; a preview writes none | As `queue_move` |
+| `queue_undo` | An entry appended in the same transaction as the undo of any of these four, through `POST /printer-send-queue/undo` or this log's undo. Its summary is `Undid:` and the summary of the change, or `Undid a queue change` when the log no longer keeps that change | Never (no redo) |
 | `printer_cancel` | A durable `printer-cancel` job that is `succeeded`, `reconciliation_required`, or `failed` after reconciliation ([Printer cancel](printer-cancel.md), GRE-2224). Its summary is `Cancelled …`, `Cancel of … has an unknown outcome` or `Cancel of … did not reach the print` | Never: a printer command |
 
 The log copies nothing it can reuse. A burst entry stores its sequence
 number, time, undo token, Build and printer ids, unit counts and bed count; the
 burst receipt in `printer.checkoff_bursts` stays the only copy of what undo
-restores. A send entry is the queue item itself, so a cancelled send shows
-`send_state: "cancelled"` on its one entry rather than a second record. Its
-`summary` follows the state, using History's wording and naming the printer
-by the item's `host_name`, or by its `printer_id` when it has none: `Queued`,
+restores. A queue entry stores its summary, naming printers as they were called
+then, since the rows it names later change or go away; the queue's own undo
+record stays the only copy of what undo restores. A queue call that is refused,
+or changes no row, writes no entry. A send entry is the queue item itself, so a
+cancelled send shows `send_state: "cancelled"` on its one entry rather than a
+second record. Its `summary` follows the state, using History's wording and
+naming the printer by the item's `host_name`, or by the configured printer's
+name when it has none (Move clears it), then by its `printer_id`: `Queued`,
 `Sending`, `Sent`, `Send of … failed`, or `Cancelled send of …`.
 
 An idempotent replay of a burst returns its stored receipt before any write,
@@ -81,23 +95,24 @@ so it appends nothing; a resend of an undone burst's key is refused with 409
 `burst_undone` and appends nothing. A refused burst or refused undo rolls its transaction
 back and appends nothing. The log keeps the newest 10,000 entries
 (`MAX_ENTRIES`); sequence numbers keep increasing after older entries are
-dropped. The farm log adds no queue reflow, bulk move, requeue or redo.
+dropped. The farm log adds no redo.
 
 ## Entries
 
-Every `FarmLogEntry` has `id` (`checkoff_burst:{seq}`,
-`checkoff_burst_undo:{seq}`, `send:{queue item id}` or
-`printer_cancel:{job id}`), `kind`, `at`
+Every `FarmLogEntry` has `id` (`send:{queue item id}`,
+`printer_cancel:{job id}`, or `{kind}:{seq}` for every other kind), `kind`, `at`
 (RFC 3339), `summary`, `build_ids`, `printer_ids`, `units_confirmed` and
-`units_rejected` (bursts only), `undoes` (an undo's burst entry, when still
-kept), `send_state` (sends only) and `undo`:
+`units_rejected` (bursts only), `undoes` (the entry an undo reversed, when still
+kept), `send_state` (sends only), `undo_token` (queue changes only: the token the
+change's own answer gave) and `undo`:
 
 | `undo` | Meaning |
 | --- | --- |
 | `{"undoable": true, "reason": null, "detail": null}` | `POST /api/v2/farm-log/{id}/undo` would succeed now |
-| `already_undone` | The burst was undone |
+| `already_undone` | The burst or queue change was undone |
 | `receipt_expired` | The burst's receipt is older than the 100 receipts storage keeps |
 | `state_changed` | A link, progress row or outcome the burst wrote, or a later verify or progress change that depends on its units, changed since; `detail` is the undo route's refusal text |
+| `queue_changed` | Something changed the send queue after this queue change |
 | `archived` | A Build the burst touched is archived |
 | `printer_command` | A send |
 | `undo_entry` | An undo entry |
@@ -114,8 +129,14 @@ the reason when the burst was already undone or its touched state changed,
 409 `A printer command cannot be undone` for a send, 409 `An undo cannot be
 undone` for an undo entry, and 404 `Farm log entry not found` (code `farm_log_entry_not_found`)
 for an id that is not in the tenant's log or send queue, whatever its prefix. A burst entry whose receipt is gone answers the burst
-undo's 404 `Checkoff burst not found`. No printer, webhook or Spoolman call
-happens.
+undo's 404 `Checkoff burst not found`.
+
+For a queue entry it runs the send queue's undo and answers the `queue_undo`
+entry. It answers 409 `already_undone`, or 409 `version_changed` when anything
+changed the queue since, and then changes nothing. After an undone Requeue
+commits, the route tries once to delete the copy's staged file; a file it
+cannot delete, or a crash before the delete, leaves the copy on disk. No
+printer, webhook or Spoolman call happens.
 
 The burst and its undo run through `checkoff_progress`, so they write the
 `checkoff.progress_changed` domain events it already writes, one per changed

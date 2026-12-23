@@ -572,7 +572,7 @@ pub(super) fn apply(tx: &Transaction<'_>, tenant: &str, id: &str, facts: &Facts)
     let (version, undo_token) = if before.is_empty() {
         (preview.version, None)
     } else {
-        undo::changed(tx, tenant, before, Vec::new())?
+        undo::changed(tx, tenant, undo::Action::Reflow, before, Vec::new())?
     };
     Ok(Reply::Reflowed(Reflow {
         preview_id: None,

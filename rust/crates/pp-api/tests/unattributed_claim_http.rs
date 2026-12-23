@@ -223,7 +223,12 @@ fn open_with_reads(fixture: &Fixture) -> (pp_storage::WriterOwner, axum::Router)
         first_user: FirstUserTenant::NewUser,
     };
     fixture.open_with(|config, owner| {
-        checkoff_router(config.clone(), owner.checkoff_progress().unwrap()).merge(farm_router(
+        checkoff_router(
+            config.clone(),
+            owner.checkoff_progress().unwrap(),
+            std::sync::Arc::new(|_| {}),
+        )
+        .merge(farm_router(
             config,
             owner.farm_reads(policy).unwrap(),
             Arc::new(Unwatched),

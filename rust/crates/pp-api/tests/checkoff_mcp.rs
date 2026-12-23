@@ -99,6 +99,7 @@ impl Served {
         let router = checkoff_router(
             AcceptedHttpConfig::new(&origin, "default").unwrap(),
             progress.clone(),
+            std::sync::Arc::new(|_| {}),
         )
         .merge(accepted_router(
             AcceptedHttpConfig::new(&origin, "default")

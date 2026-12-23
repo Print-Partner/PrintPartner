@@ -595,6 +595,65 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
     },
   );
 
+  it.each([
+    ["re-queue", { item: plate("d2", "p1"), version: 8, undo_token: "tok-late" }],
+    ["Move that moved nothing", { moved: [], skipped: [], version: 7, undo_token: null }],
+  ])("keeps a newer reorder's Undo when the answer to a %s arrives late", async (what, late) => {
+    let deliver = () => {};
+    const { posts, setQueue, queryClient } = serve({
+      answer: ({ path }) =>
+        path.endsWith("/requeue") || path === `${QUEUE}/move`
+          ? new Promise((done) => (deliver = () => done(json(late))))
+          : undefined,
+    });
+    await grid();
+    if (what === "re-queue") {
+      fireEvent.click(await screen.findByRole("button", { name: "Re-queue: d.gcode" }));
+      await waitFor(() => expect(posts).toHaveLength(1));
+      const items = ["a", "b", "c", "d2"].map((id) => plate(id, "p1"));
+      setQueue(items, 8);
+      await act(() => queryClient.invalidateQueries({ queryKey: ["core", "send-queue"] }));
+      await waitFor(() => expect(order()).toContain("d2.gcode"));
+    } else {
+      await moveToCoreOne2("a");
+      await waitFor(() => expect(posts).toHaveLength(1));
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
+    act(() => rowOf("b").focus());
+    fireEvent.keyDown(rowOf("b"), { key: "ArrowUp", altKey: true });
+    await within(bar()).findByText(/^Last change: Moved b\.gcode up/);
+    await act(async () => deliver());
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(within(bar()).getByText(/^Last change: Moved b\.gcode up/)).toBeTruthy();
+    expect(document.querySelector(".pp-travel-chip")).toBeNull();
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await waitFor(() => expect(undoSaid()).toMatch(/^Undone: Moved b\.gcode up/));
+    expect(posts.at(-1)?.body).toEqual({ undo_token: "tok-2" });
+  });
+
+  it("offers no Undo for a re-queue answered after a Move that moved nothing", async () => {
+    let deliver = () => {};
+    const requeued = { item: plate("d2", "p1"), version: 8, undo_token: "tok-late" };
+    const { posts, setQueue, queryClient } = serve({
+      answer: ({ path }) =>
+        path.endsWith("/requeue")
+          ? new Promise((done) => (deliver = () => done(json(requeued))))
+          : json({ moved: [], skipped: [], version: 8, undo_token: null }),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Re-queue: d.gcode" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    setQueue([plate("a", "p1"), plate("d2", "p1")], 8);
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "send-queue"] }));
+    await moveToCoreOne2("a");
+    await waitFor(() => expect(posts).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await act(async () => deliver());
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(document.querySelector(".pp-travel-chip")).toBeNull();
+    expect(within(bar()).queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
   it("says why an undo or a re-queue was refused, and rereads the queue", async () => {
     const { posts, reads } = serve({
       items: [plate("a", "p1"), plate("f", "p1", "done")],
@@ -667,13 +726,16 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
           requeues += 1;
           if (requeues === 6) return problem(409, "staged_file_missing");
           const item = { ...plate(`f${requeues}`, "p1"), unit_count: 1 };
-          return json({ item, version: 7, undo_token: `tok-r${requeues}` });
+          return json({ item, version: 7 + posts.length, undo_token: `tok-r${requeues}` });
         }
         if (path !== `${QUEUE}/undo`) return undefined;
         undos += 1;
         return undos === 3
           ? problem(409, "version_changed")
-          : json({ items: [plate("a", "p1"), plate("f", "p1", "error")], version: 7 });
+          : json({
+              items: [plate("a", "p1"), plate("f", "p1", "error")],
+              version: 7 + posts.length,
+            });
       },
     });
     const chip = () => document.querySelector(".pp-travel-chip");

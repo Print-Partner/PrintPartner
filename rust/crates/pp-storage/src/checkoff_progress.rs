@@ -267,6 +267,12 @@ pub enum Body {
     Receipt(Value),
     FarmLog(Box<farm_log::FarmLogPage>),
     FarmLogEntry(Box<farm_log::FarmLogEntry>),
+    /// A queue change undone from the farm log. The route answers `entry`
+    /// and deletes the staged files of the `removed` items.
+    QueueUndone {
+        entry: Box<farm_log::FarmLogEntry>,
+        removed: Vec<Value>,
+    },
     HistoryUndo(Box<crate::read_model::history::Undone>),
     /// A claimed unattributed print: its new printer Checkoff link.
     Claimed {

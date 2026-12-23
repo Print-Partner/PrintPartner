@@ -344,10 +344,10 @@ Send now. Any other refusal is listed as `{item_id, error}`.
 
 ## Moving queued items (GRE-1029)
 
-Move, Bulk move and Reorder change only a `queued` item's printer or its
-place in its printer's queue. Each runs in one writer transaction, writes only
-`printer_send_queue` rows, the queue version and its undo record, and never enqueues a job,
-prepares a send or contacts a printer.
+Move, Bulk move and Reorder change only a `queued` item's printer or its place
+in its printer's queue. Each runs in one writer transaction, writes only
+`printer_send_queue` rows, the queue version, its undo record and one farm log
+entry, and never enqueues a job, prepares a send or contacts a printer.
 
 **Queue version.** The tenant's `printer.queue_version` setting is a
 whole number, 0 until the queue first changes. Every committed change to the
@@ -387,7 +387,7 @@ printer.
 | Route | Answer |
 | --- | --- |
 | `POST /printer-send-queue/items/{id}/requeue` | Body `{target_printer_id?, expected_version}`; the item's own printer when `target_printer_id` is absent. The item must be `done`, `error` or `cancelled`. 200 `QueueMoveReceipt` with the new item: a new id, `queued`, after every other item, with the original's file name, plan, match, units, schedule estimates and options. The original stays as it was. Requeue never trims history, even at the 50-item cap, so Undo restores the exact earlier queue; the next other change trims. The new item gets its own copy of the staged file, streamed and only after every check below passed, so a refused requeue copies nothing and removing either item never deletes the other's file. A file over the 64 MiB send limit is 400. Refused with 409 `version_changed`, 404 `not_found`, 409 `not_requeueable` (queued or sending), 404 `printer_unknown` (target not configured), 409 `profile_mismatch` (another profile, or the item's own printer is no longer configured) or 409 `staged_file_missing`: a sent or removed item's file is deleted, so it must be exported again. A file deleted while it is copied is also `staged_file_missing`. |
-| `POST /printer-send-queue/undo` | Body `{undo_token}`. 200 `SendQueue`, the whole queue after the undo with its new `version`. The changed items get back their printer, position, host name and `updated_at`; an item Requeue added is deleted with its staged copy. Refused with 404 `not_found` (unknown token), 409 `already_undone`, or 409 `version_changed` when anything changed the queue after the action, an undo included. |
+| `POST /printer-send-queue/undo` | Body `{undo_token}`. 200 `SendQueue`, the whole queue after the undo with its new `version`. The changed items get back their printer, position, host name and `updated_at`; an item Requeue added is deleted, then its staged copy, on one try after the commit. Refused with 404 `not_found` (unknown token), 409 `already_undone`, or 409 `version_changed` when anything changed the queue after the action, an undo included. |
 
 Move, Bulk move, Reorder and Requeue answer `undo_token`, null when no row
 changed. Storage records what the action changed under that token in the same
@@ -483,7 +483,8 @@ preview with no moves applies without a version change and answers
 `undo_token: null`. [Undo](#requeue-and-undo-gre-2234) with the token restores
 every moved item's printer, position, host name and `updated_at`.
 
-The farm log does not record reflow yet (GRE-2239).
+An Apply that moves something and an undo each write one [farm
+log](farm-log.md) entry; a preview and an Apply with no moves write none.
 
 ## Checkoff units a send links (GRE-1896)
 

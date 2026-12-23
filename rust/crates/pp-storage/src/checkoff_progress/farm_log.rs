@@ -8,6 +8,10 @@
 //! keep only counts and ids; the receipt in `printer.checkoff_bursts` stays
 //! the one copy of what undo restores.
 //!
+//! The send queue's Move, Reorder, Requeue, Reflow and their undo (GRE-2239)
+//! append the same way, from [`crate::send_queue`]'s undo record, which keeps
+//! what undo restores.
+//!
 //! Sends are read from the send queue records (`crate::send_queue`), not copied.
 //! A send is a printer command (dispatch or cancel), so it never offers undo,
 //! and neither does an undo entry: there is no redo. A printer cancel
@@ -15,7 +19,7 @@
 //! is confirmed or its outcome unknown, and never offers undo either.
 
 use super::{Body, Outcome, Response, burst};
-use crate::read_model::farm::{Farm, SendState, queue_list};
+use crate::read_model::farm::{Farm, SendState, printer_names, queue_list};
 use anyhow::Result;
 use rusqlite::Transaction;
 use serde::Serialize;
@@ -31,6 +35,7 @@ const BURST: &str = "checkoff_burst";
 const UNDO: &str = "checkoff_burst_undo";
 const SEND: &str = "send";
 const CANCEL: &str = "printer_cancel";
+const QUEUE_UNDO: &str = "queue_undo";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,6 +45,36 @@ pub enum FarmLogKind {
     CheckoffBurstUndo,
     Send,
     PrinterCancel,
+    QueueMove,
+    QueueReorder,
+    QueueRequeue,
+    QueueReflow,
+    QueueUndo,
+}
+
+impl FarmLogKind {
+    /// The kind of an entry the log stores; sends and printer cancels are
+    /// read from their own records.
+    fn stored(kind: &str) -> Option<Self> {
+        Some(match kind {
+            BURST => Self::CheckoffBurst,
+            UNDO => Self::CheckoffBurstUndo,
+            "queue_move" => Self::QueueMove,
+            "queue_reorder" => Self::QueueReorder,
+            "queue_requeue" => Self::QueueRequeue,
+            "queue_reflow" => Self::QueueReflow,
+            QUEUE_UNDO => Self::QueueUndo,
+            _ => return None,
+        })
+    }
+
+    /// A queue change that [`crate::send_queue`] may undo.
+    fn queue_change(self) -> bool {
+        matches!(
+            self,
+            Self::QueueMove | Self::QueueReorder | Self::QueueRequeue | Self::QueueReflow
+        )
+    }
 }
 
 /// Why an entry offers no undo.
@@ -52,6 +87,8 @@ pub enum FarmUndoReason {
     ReceiptExpired,
     /// Something the burst wrote, or something that depends on it, changed.
     StateChanged,
+    /// The send queue changed after this queue change.
+    QueueChanged,
     /// A Build the burst touched is archived.
     Archived,
     /// Dispatch and cancel are printer commands.
@@ -116,7 +153,7 @@ pub struct FarmLogEntry {
         schemars(with = "pp_contracts::RequiredNullable<u32>")
     )]
     pub units_rejected: Option<u32>,
-    /// For an undo, the burst entry it reversed, when still kept.
+    /// For an undo, the entry it reversed, when still kept.
     #[cfg_attr(
         feature = "codegen",
         schemars(with = "pp_contracts::RequiredNullable<String>")
@@ -127,6 +164,13 @@ pub struct FarmLogEntry {
         schemars(with = "pp_contracts::RequiredNullable<SendState>")
     )]
     pub send_state: Option<SendState>,
+    /// For a send queue change, the token its own answer gave, so a client
+    /// that holds that token can tell which change this is.
+    #[cfg_attr(
+        feature = "codegen",
+        schemars(with = "pp_contracts::RequiredNullable<String>")
+    )]
+    pub undo_token: Option<String>,
     pub undo: FarmLogUndo,
 }
 
@@ -188,7 +232,7 @@ fn decode(raw: &str) -> Option<(i128, String)> {
 /// zero-padded so `checkoff_burst:10` sorts after `checkoff_burst:9`.
 fn tie_break(id: &str) -> String {
     match id.rsplit_once(':') {
-        Some((kind, seq)) if [BURST, UNDO].contains(&kind) => match seq.parse::<u64>() {
+        Some((kind, seq)) if FarmLogKind::stored(kind).is_some() => match seq.parse::<u64>() {
             Ok(seq) => format!("{kind}:{seq:020}"),
             Err(_) => id.to_owned(),
         },
@@ -280,17 +324,94 @@ pub(super) fn append_undo(
     Ok(format!("{UNDO}:{seq}"))
 }
 
+/// A send queue change to log. `crate::send_queue` writes the words, because
+/// the rows they name change or go away later.
+pub(crate) struct QueueChange {
+    pub kind: &'static str,
+    pub summary: String,
+    pub build_ids: Vec<i64>,
+    pub printer_ids: Vec<String>,
+}
+
+/// Logs a queue change under its undo token, in the change's transaction.
+pub(crate) fn append_queue(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    token: &str,
+    change: &QueueChange,
+) -> Result<()> {
+    let entry = json!({
+        "kind": change.kind,
+        "undo_token": token,
+        "summary": change.summary,
+        "build_ids": change.build_ids,
+        "printer_ids": change.printer_ids,
+    });
+    append(tx, tenant, entry.as_object().cloned().unwrap_or_default()).map(|_| ())
+}
+
+/// Logs the undo of the queue change with `token`, in the undo's
+/// transaction. It names that change's Builds and printers while the log
+/// still keeps it.
+pub(crate) fn append_queue_undo(tx: &Transaction<'_>, tenant: &str, token: &str) -> Result<()> {
+    let stored = burst::load_list(tx, tenant, KEY)?;
+    let undone = stored.iter().find(|e| e["undo_token"] == token);
+    let of = |key: &str| undone.map_or(Value::Null, |e| e[key].clone());
+    let entry = json!({
+        "kind": QUEUE_UNDO,
+        "undo_token": token,
+        "undoes": undone.and_then(entry_id),
+        "summary": of("summary").as_str().map_or_else(
+            || "Undid a queue change".to_owned(),
+            |summary| format!("Undid: {summary}"),
+        ),
+        "build_ids": of("build_ids"),
+        "printer_ids": of("printer_ids"),
+    });
+    append(tx, tenant, entry.as_object().cloned().unwrap_or_default()).map(|_| ())
+}
+
+/// The refusal an undo of the queue change with `token` gets, or `None` when
+/// it would succeed. The log itself says what was undone, since the queue
+/// keeps only its newest tokens; `current` is the one token it can undo now.
+fn queue_blocked(
+    stored: &[Value],
+    token: &str,
+    current: Option<&str>,
+) -> Option<(FarmUndoReason, &'static str, &'static str)> {
+    if stored
+        .iter()
+        .any(|e| e["kind"] == QUEUE_UNDO && e["undo_token"] == token)
+    {
+        return Some((
+            FarmUndoReason::AlreadyUndone,
+            "This change was already undone",
+            crate::send_queue::writes::undo::ALREADY_UNDONE,
+        ));
+    }
+    (current != Some(token)).then_some((
+        FarmUndoReason::QueueChanged,
+        "The send queue changed after this, so it can no longer be undone",
+        crate::send_queue::writes::moves::VERSION_CHANGED,
+    ))
+}
+
+/// A stored entry's id, `{kind}:{seq}`.
+fn entry_id(entry: &Value) -> Option<String> {
+    Some(format!(
+        "{}:{}",
+        entry["kind"].as_str()?,
+        entry["seq"].as_u64()?
+    ))
+}
+
 fn count(value: &Value) -> Option<u32> {
     value.as_u64().map(|n| u32::try_from(n).unwrap_or(u32::MAX))
 }
 
 fn logged(entry: &Value) -> Option<FarmLogEntry> {
-    let seq = entry["seq"].as_u64()?;
-    let kind = match entry["kind"].as_str()? {
-        BURST => FarmLogKind::CheckoffBurst,
-        UNDO => FarmLogKind::CheckoffBurstUndo,
-        _ => return None,
-    };
+    let id = entry_id(entry)?;
+    let kind = FarmLogKind::stored(entry["kind"].as_str()?)?;
     let units_confirmed = count(&entry["units_confirmed"]);
     let units_rejected = count(&entry["units_rejected"]);
     let summary = match kind {
@@ -300,10 +421,11 @@ fn logged(entry: &Value) -> Option<FarmLogEntry> {
             units_rejected.unwrap_or(0),
             entry["beds"].as_u64().unwrap_or(0)
         ),
-        _ => "Undid a Checkoff burst".to_owned(),
+        FarmLogKind::CheckoffBurstUndo => "Undid a Checkoff burst".to_owned(),
+        _ => entry["summary"].as_str()?.to_owned(),
     };
     Some(FarmLogEntry {
-        id: format!("{}:{seq}", entry["kind"].as_str()?),
+        id,
         kind,
         at: entry["at"].as_str()?.to_owned(),
         summary,
@@ -323,12 +445,17 @@ fn logged(entry: &Value) -> Option<FarmLogEntry> {
         units_rejected,
         undoes: entry["undoes"].as_str().map(str::to_owned),
         send_state: None,
+        undo_token: entry["undo_token"]
+            .as_str()
+            .filter(|_| kind.queue_change())
+            .map(str::to_owned),
         undo: FarmLogUndo::refused(FarmUndoReason::UndoEntry, "An undo cannot be undone"),
     })
 }
 
 fn sends(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<FarmLogEntry>> {
     let queue = queue_list(tx, tenant)?;
+    let names = printer_names(tx, tenant)?;
     let text = |value: &Value, key: &str| {
         value[key]
             .as_str()
@@ -346,7 +473,8 @@ fn sends(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<FarmLogEntry>> {
         .into_iter()
         .filter_map(|item| {
             let file = &item.filename;
-            let printer = hosts.get(&item.id).unwrap_or(&item.printer_id);
+            let id = &item.printer_id;
+            let printer = hosts.get(&item.id).or(names.get(id)).unwrap_or(id);
             let summary = match item.state {
                 SendState::Queued => format!("Queued {file} for {printer}"),
                 SendState::Sending => format!("Sending {file} to {printer}"),
@@ -365,6 +493,7 @@ fn sends(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<FarmLogEntry>> {
                 units_rejected: None,
                 undoes: None,
                 send_state: Some(item.state),
+                undo_token: None,
                 undo: FarmLogUndo::refused(
                     FarmUndoReason::PrinterCommand,
                     "A printer command cannot be undone",
@@ -410,6 +539,7 @@ fn cancels(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<FarmLogEntry>> {
             units_rejected: None,
             undoes: None,
             send_state: None,
+            undo_token: None,
             undo: FarmLogUndo::refused(
                 FarmUndoReason::PrinterCommand,
                 "A printer command cannot be undone",
@@ -419,16 +549,24 @@ fn cancels(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<FarmLogEntry>> {
     Ok(entries)
 }
 
-/// Whether the log still holds the entry with this id.
-fn held(stored: &[Value], id: &str) -> bool {
-    stored.iter().any(|e| {
-        e["kind"]
-            .as_str()
-            .is_some_and(|kind| id == format!("{kind}:{}", e["seq"]))
-    })
+/// The stored entry with this id.
+fn find<'a>(stored: &'a [Value], id: &str) -> Option<&'a Value> {
+    stored.iter().find(|e| entry_id(e).as_deref() == Some(id))
 }
 
-/// One page, newest first. Only the page's bursts are checked for undo.
+/// Whether the log still holds the entry with this id.
+fn held(stored: &[Value], id: &str) -> bool {
+    find(stored, id).is_some()
+}
+
+/// The undo token of the stored entry with this id.
+fn token<'a>(stored: &'a [Value], id: &str) -> &'a str {
+    find(stored, id)
+        .and_then(|e| e["undo_token"].as_str())
+        .unwrap_or_default()
+}
+
+/// One page, newest first. Only the page's entries are checked for undo.
 pub(super) fn page(tx: &Transaction<'_>, tenant: &str, query: &Query, repos: &Path) -> Outcome {
     let stored = burst::load_list(tx, tenant, KEY)?;
     let mut entries: Vec<((i128, String), FarmLogEntry)> = stored
@@ -448,18 +586,21 @@ pub(super) fn page(tx: &Transaction<'_>, tenant: &str, query: &Query, repos: &Pa
         page.last().map(|(key, _)| encode(key))
     });
     let receipts = burst::load_receipts(tx, tenant)?;
+    let current = crate::send_queue::writes::undo::undoable(tx, tenant)?;
     let mut out = Vec::with_capacity(page.len());
     for (_, mut entry) in page {
         entry.undoes = entry.undoes.filter(|target| held(&stored, target));
         if entry.kind == FarmLogKind::CheckoffBurst {
-            let token = stored
-                .iter()
-                .find(|e| e["kind"] == BURST && entry.id == format!("{BURST}:{}", e["seq"]))
-                .and_then(|e| e["undo_token"].as_str())
-                .unwrap_or_default();
+            let token = token(&stored, &entry.id);
             entry.undo = match burst::undo_blocked(tx, tenant, &receipts, token, repos)? {
                 None => FarmLogUndo::allowed(),
                 Some(blocked) => blocked.into(),
+            };
+        } else if entry.kind.queue_change() {
+            let token = token(&stored, &entry.id);
+            entry.undo = match queue_blocked(&stored, token, current.as_deref()) {
+                None => FarmLogUndo::allowed(),
+                Some((reason, detail, _)) => FarmLogUndo::refused(reason, detail),
             };
         }
         out.push(entry);
@@ -484,7 +625,8 @@ impl From<burst::Blocked> for FarmLogUndo {
 }
 
 /// `POST /api/v2/farm-log/{id}/undo`: undoes a logged burst through the
-/// burst undo and answers the appended undo entry.
+/// burst undo, or a logged queue change through the queue's, and answers the
+/// appended undo entry.
 pub(super) fn undo_entry(tx: &Transaction<'_>, tenant: &str, id: &str, repos: &Path) -> Outcome {
     let refuse = |status, detail| Ok(Ok(Response::failure(status, detail, None)));
     let missing = || {
@@ -505,37 +647,43 @@ pub(super) fn undo_entry(tx: &Transaction<'_>, tenant: &str, id: &str, repos: &P
         return missing();
     }
     let stored = burst::load_list(tx, tenant, KEY)?;
-    let Some(entry) = stored.iter().find(|e| {
-        e["kind"]
-            .as_str()
-            .is_some_and(|kind| id == format!("{kind}:{}", e["seq"]))
-    }) else {
+    let entry = find(&stored, id);
+    let (Some(kind), token) = (
+        entry
+            .and_then(|e| e["kind"].as_str())
+            .and_then(FarmLogKind::stored),
+        token(&stored, id),
+    ) else {
         return missing();
     };
-    if entry["kind"] == UNDO {
-        return refuse(409, "An undo cannot be undone");
-    }
-    let Some(token) = entry["undo_token"]
-        .as_str()
-        .filter(|_| entry["kind"] == BURST)
-    else {
-        return missing();
+    let removed = match kind {
+        FarmLogKind::CheckoffBurstUndo | FarmLogKind::QueueUndo => {
+            return refuse(409, "An undo cannot be undone");
+        }
+        FarmLogKind::CheckoffBurst => match burst::undo_batch(tx, tenant, token, repos)? {
+            Ok(Response { status: 200, .. }) => None,
+            other => return Ok(other),
+        },
+        _ => {
+            let current = crate::send_queue::writes::undo::undoable(tx, tenant)?;
+            if let Some((_, detail, code)) = queue_blocked(&stored, token, current.as_deref()) {
+                return Ok(Ok(Response::failure(409, detail, Some(code))));
+            }
+            Some(crate::send_queue::writes::undo::undo_change(
+                tx, tenant, token,
+            )?)
+        }
     };
-    let token = token.to_owned();
-    match burst::undo_batch(tx, tenant, &token, repos)? {
-        Ok(Response { status: 200, .. }) => {}
-        other => return Ok(other),
-    }
-    let stored = burst::load_list(tx, tenant, KEY)?;
-    let entry = stored
-        .iter()
-        .rev()
-        .find(|e| e["kind"] == UNDO && e["undo_token"] == token.as_str())
-        .and_then(logged);
-    match entry {
+    let after = burst::load_list(tx, tenant, KEY)?;
+    // The undo just appended the newest entry.
+    match after.last().and_then(logged) {
         Some(mut entry) => {
-            entry.undoes = entry.undoes.filter(|target| held(&stored, target));
-            Ok(Ok(Response::ok(Body::FarmLogEntry(Box::new(entry)))))
+            entry.undoes = entry.undoes.filter(|target| held(&after, target));
+            let entry = Box::new(entry);
+            Ok(Ok(Response::ok(match removed {
+                None => Body::FarmLogEntry(entry),
+                Some(removed) => Body::QueueUndone { entry, removed },
+            })))
         }
         None => Ok(Err(super::Refusal::Internal)),
     }

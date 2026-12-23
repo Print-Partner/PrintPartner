@@ -35,7 +35,7 @@ function offline() {
 it("keeps Undo focusable offline with the reason, and sends nothing", async () => {
   const { fetchMock, wrapper } = offline();
   const { result } = renderHook(() => useRecordUndo(), { wrapper });
-  result.current("move", "tok-1", "Moved 1 plate to Core One 2");
+  result.current("move", { undo_token: "tok-1", version: 8 }, "Moved 1 plate to Core One 2");
   const { container } = render(<QueueUndoBar />, { wrapper });
   const undo = await screen.findByRole("button", { name: "Undo" });
   expect(undo.getAttribute("aria-disabled")).toBe("true");
@@ -110,7 +110,7 @@ it("refuses Undo and Re-queue offline, and drops the refusal once online", async
     </>,
     () => Response.json({}, { status: 503 }),
   );
-  core.record("move", "tok-1", "Moved 1 plate");
+  core.record("move", { undo_token: "tok-1", version: 8 }, "Moved 1 plate");
   core.connect("offline");
   fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
   fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
@@ -131,6 +131,7 @@ it("drops the missing-version refusal once the queue is read with a version", as
 });
 
 it("promises no Undo for a re-queue without an undo token, and shows it only until the next write", async () => {
+  let version = 8;
   const core = mount(
     <>
       <QueueUndoBar />
@@ -138,15 +139,15 @@ it("promises no Undo for a re-queue without an undo token, and shows it only unt
     </>,
     (path) =>
       path.endsWith("/requeue")
-        ? Response.json({ item: { ...PLATE, state: "queued" }, version: 8, undo_token: null })
-        : Response.json({ items: [], version: 8 }),
+        ? Response.json({ item: { ...PLATE, state: "queued" }, version, undo_token: null })
+        : Response.json({ items: [], version: (version = 10) }),
   );
   fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
   const said = "f.gcode re-queued on Core One · 1 unit.";
   expect(await screen.findByText(said)).toBeTruthy();
   expect(screen.queryByText(/Ctrl\+Z/)).toBeNull();
   // A later write hides it, and undoing that write does not bring it back.
-  core.record("move", "tok-move", "Moved 1 plate");
+  core.record("move", { undo_token: "tok-move", version: 9 }, "Moved 1 plate");
   await waitFor(() => expect(screen.queryByText(said)).toBeNull());
   fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
   await screen.findByText("Undone: Moved 1 plate");
@@ -154,7 +155,7 @@ it("promises no Undo for a re-queue without an undo token, and shows it only unt
   // So does a later write that changed nothing.
   fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
   expect(await screen.findByText(said)).toBeTruthy();
-  core.record("move", null, "Moved nothing");
+  core.record("move", { undo_token: null, version: 10 }, "Moved nothing");
   await waitFor(() => expect(screen.queryByText(said)).toBeNull());
 });
 
@@ -162,7 +163,7 @@ it("promises no Undo for a re-queue without an undo token, and shows it only unt
 async function undoInFlight() {
   let answer = (_: Response) => {};
   const core = mount(<QueueUndoBar />, () => new Promise((resolve) => (answer = resolve)));
-  core.record("move", "tok-1", "Moved 1 plate");
+  core.record("move", { undo_token: "tok-1", version: 8 }, "Moved 1 plate");
   fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() => expect(core.fetchMock).toHaveBeenCalledTimes(1));
   return { ...core, answer: (response: Response) => act(async () => answer(response)) };
@@ -170,7 +171,7 @@ async function undoInFlight() {
 
 it("shows no refusal for a late Undo once a later write cleared its step", async () => {
   const core = await undoInFlight();
-  core.record("move", null, "Moved nothing");
+  core.record("move", { undo_token: null, version: 8 }, "Moved nothing");
   await core.answer(Response.json({}, { status: 500 }));
   await waitFor(() => expect(core.client.isMutating()).toBe(0));
   expect(screen.queryByRole("alert")).toBeNull();

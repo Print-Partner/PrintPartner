@@ -47,6 +47,7 @@ const LOG: FarmLogPage = {
       units_rejected: 0,
       undoes: null,
       send_state: null,
+  undo_token: null,
       undo: { undoable: false, reason: "printer_command", detail: null },
     },
   ],
@@ -309,7 +310,7 @@ describe("GRE-411 PR 4: Filament deductions on the Farm log", () => {
 
   it("lists deductions while the farm log itself is empty", async () => {
     renderAt(core({ log: { entries: [], next_cursor: null } }));
-    await screen.findByText("No farm actions yet. Checkoff bursts and sends appear here.");
+    await screen.findByText("No farm actions yet. Checkoff bursts, sends and queue changes appear here.");
     await screen.findByRole("table", { name: "Filament deductions" });
     expect(buttons(row("Spool 7"))).toEqual(["Deducted", "Retry", "Dismiss"]);
     expect(screen.getByRole("heading", { name: "Actions" })).toBeTruthy();

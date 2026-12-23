@@ -31,8 +31,10 @@
 //! shares the router and the same writer transaction rules.
 //!
 //! The farm log (GRE-1126) shares the router: `GET /farm-log` pages the
-//! fleet's logged bursts, undos and sends, and `POST /farm-log/{id}/undo`
-//! undoes a logged burst through the same compensating burst undo.
+//! fleet's logged bursts, sends, queue changes and undos, and
+//! `POST /farm-log/{id}/undo` undoes a logged burst through the same
+//! compensating burst undo, or a logged queue change through the queue's
+//! (GRE-2239), whose staged files [`DiscardStaged`] deletes after the commit.
 //!
 //! Manual Checkoff bursts (GRE-1191) share it: `POST /plans/{id}/checkoff/bursts`
 //! sets printed and assembled state on a Build's Required units as one burst
@@ -70,6 +72,11 @@ use pp_storage::checkoff_progress::{
 };
 use serde::Serialize;
 use serde_json::Value;
+use std::sync::Arc;
+
+/// Deletes the staged file directory of a send queue item an undo removed,
+/// as `send_queue::SendTargets::discard` does. Called on a blocking thread.
+pub type DiscardStaged = Arc<dyn Fn(&Value) + Send + Sync>;
 
 /// Node's `MAX_BULK_JSON_BODY_BYTES` for the import route.
 const IMPORT_BODY_LIMIT: usize = 8 * 1024 * 1024;
@@ -78,11 +85,16 @@ const IMPORT_BODY_LIMIT: usize = 8 * 1024 * 1024;
 struct App {
     gate: Gate,
     client: ProgressClient,
+    discard: DiscardStaged,
 }
 
 /// Mounts the burst routes at `/` and `/api/v2`. Manual-complete, single-link verify and dismiss
 /// also keep Node's `/api/v1` alias.
-pub fn checkoff_router(config: AcceptedHttpConfig, client: ProgressClient) -> Router {
+pub fn checkoff_router(
+    config: AcceptedHttpConfig,
+    client: ProgressClient,
+    discard: DiscardStaged,
+) -> Router {
     let gate = Gate::open(config);
     let routes = Router::new()
         .route(
@@ -131,7 +143,11 @@ pub fn checkoff_router(config: AcceptedHttpConfig, client: ProgressClient) -> Ro
         .route("/printer-checkoff/verify", post(verify_link))
         .route("/printer-checkoff/dismiss", post(dismiss_link));
     gate.guard(routes.clone().nest("/api/v2", routes).nest("/api/v1", v1))
-        .with_state(App { gate, client })
+        .with_state(App {
+            gate,
+            client,
+            discard,
+        })
 }
 
 /// Node's `POST /printer-checkoff/{id}/manual-complete`.
@@ -301,7 +317,21 @@ async fn undo_farm_log_entry(
     Extension(presented): Extension<PresentedCredential>,
     Path(id): Path<String>,
 ) -> Response {
-    run(app, presented, Request::UndoFarmLogEntry { id }).await
+    let (client, discard) = (app.client, app.discard);
+    let undo = move |credential, cancelled: std::sync::Arc<_>, wait| {
+        let mut response = client.apply(
+            credential,
+            Request::UndoFarmLogEntry { id },
+            &cancelled,
+            wait,
+        )?;
+        if let Body::QueueUndone { entry, removed } = response.body {
+            removed.iter().for_each(|item| discard(item));
+            response.body = Body::FarmLogEntry(entry);
+        }
+        Ok(response)
+    };
+    app.gate.respond(presented, undo, present).await
 }
 
 /// A Build id that is not a positive decimal integer still authenticates in

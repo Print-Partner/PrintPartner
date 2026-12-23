@@ -1575,6 +1575,7 @@ pub(crate) mod codegen {
             refused(FarmUndoReason::PrinterCommand),
             refused(FarmUndoReason::UndoEntry),
             refused(FarmUndoReason::PrinterCommand),
+            refused(FarmUndoReason::QueueChanged),
         ];
         let entries = undos
             .into_iter()
@@ -1586,6 +1587,7 @@ pub(crate) mod codegen {
                     }
                     Some(FarmUndoReason::PrinterCommand) => FarmLogKind::Send,
                     Some(FarmUndoReason::UndoEntry) => FarmLogKind::CheckoffBurstUndo,
+                    Some(FarmUndoReason::QueueChanged) => FarmLogKind::QueueMove,
                     _ => FarmLogKind::CheckoffBurst,
                 };
                 let filled = index % 2 == 0;
@@ -1600,6 +1602,7 @@ pub(crate) mod codegen {
                     units_rejected: filled.then_some(0),
                     undoes: (kind == FarmLogKind::CheckoffBurstUndo).then(|| "entry:0".into()),
                     send_state: (kind == FarmLogKind::Send).then_some(SendState::Cancelled),
+                    undo_token: (kind == FarmLogKind::QueueMove).then(|| UNICODE.into()),
                     undo,
                 }
             })

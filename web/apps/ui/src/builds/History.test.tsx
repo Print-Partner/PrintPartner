@@ -5,7 +5,7 @@ import type {
   Health,
 } from "@print-partner/rust-client";
 import { onlineManager } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
@@ -575,6 +575,9 @@ describe("UI8-02 R on a snapshot opens Restore as draft into the Accept gate", (
     fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
     answer(json({ title: "Conflict", status: 409, code: "stale_draft" }, 409));
     await waitFor(() => expect(restore.hasAttribute("aria-disabled")).toBe(false));
+    // `R` is still held from before the core refused the edit, which only the Plan tab shows.
+    fireEvent.keyDown(row("Snapshot before apply"), { key: "r", repeat: true });
+    await act(() => new Promise((settled) => setTimeout(settled, 20)));
     expect(writes(fetchMock)).toHaveLength(1);
   });
 

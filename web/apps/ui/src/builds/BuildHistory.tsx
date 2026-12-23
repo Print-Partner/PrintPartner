@@ -173,7 +173,8 @@ function HistoryTable({
     if (event.ctrlKey || event.metaKey || event.altKey || event.key.toLowerCase() !== "r") return;
     if (entry.type !== "snapshot" || entry.restorable !== true) return;
     event.preventDefault();
-    if (restoreOff === null) onRestore(entry);
+    // A key held since Restore was off is no new press.
+    if (restoreOff === null && !event.repeat) onRestore(entry);
   };
   return (
     <>

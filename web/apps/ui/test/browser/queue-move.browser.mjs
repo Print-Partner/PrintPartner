@@ -357,6 +357,8 @@ async function checkSecondPress(browser, origin, touch) {
   const press = async (at, hold = 30) => {
     await down(at);
     await page.waitForTimeout(hold);
+    // Another key pressed meanwhile changes nothing.
+    await page.keyboard.press("F8");
     await up(at);
   };
   const middle = async (locator) => {

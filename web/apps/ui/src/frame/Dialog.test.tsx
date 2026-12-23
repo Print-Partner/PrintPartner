@@ -1,16 +1,25 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { DetailSheet } from "./DetailSheet";
 import { Dialog } from "./Dialog";
 import { HoldConfirmButton } from "./HoldConfirmButton";
 import { endPress } from "./press";
 
+// One clock for the file: the guard lives as long as the page, so each test starts after its time.
+beforeAll(() => {
+  vi.useFakeTimers({
+    toFake: ["performance", "setTimeout", "clearTimeout"],
+    shouldAdvanceTime: true,
+  });
+});
 afterEach(() => {
   cleanup();
   fireEvent.blur(window);
-  vi.useRealTimers();
+  clickAt(document.body, -1000);
+  vi.advanceTimersByTime(1000);
 });
+afterAll(() => vi.useRealTimers());
 
 function Page({ Box = Dialog }: { Box?: typeof Dialog | typeof DetailSheet }) {
   const [open, setOpen] = useState(false);
@@ -95,7 +104,6 @@ const clickAt = (el: Element, clientX: number, hold = 0) => {
 it.each([0, 900])(
   "keeps the second click of a double click, the first held %i ms, from pressing what is under the dialog",
   async (hold) => {
-    fakeTime();
     render(<Page />);
     const opener = screen.getByRole("button", { name: "Opener" });
     fireEvent.click(opener);
@@ -110,29 +118,18 @@ it.each([0, 900])(
   },
 );
 
-it("lets a click through at once elsewhere, or after a key press", async () => {
+it("lets a click through at once elsewhere", async () => {
   render(<Page />);
   const opener = screen.getByRole("button", { name: "Opener" });
   fireEvent.click(opener);
   clickAt(await screen.findByRole("button", { name: "Done" }), 100);
   expect(clickAt(opener, 400)).toBe(true);
-  // Opened again with the keyboard, then closed from the same place as before.
-  clickAt(await screen.findByRole("button", { name: "Done" }), 100);
-  fireEvent.keyDown(opener, { key: "Enter" });
-  fireEvent.click(opener);
-  expect(clickAt(await screen.findByRole("button", { name: "Done" }), 100)).toBe(true);
-  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(await screen.findByRole("dialog")).toBeTruthy();
 });
 
-const fakeTime = () =>
-  vi.useFakeTimers({
-    toFake: ["performance", "setTimeout", "clearTimeout"],
-    shouldAdvanceTime: true,
-  });
 const at = { clientX: 100, clientY: 300, button: 0 };
 
 it("never starts a hold with the second press of the double click that opened its sheet", async () => {
-  fakeTime();
   const onConfirm = vi.fn();
   function Send() {
     const [open, setOpen] = useState(false);
@@ -192,7 +189,6 @@ it("keeps a double click on the opener from closing the dialog by its backdrop",
 });
 
 it("stops the mouse press that would open a native select, and counts from the change", () => {
-  fakeTime();
   render(<select aria-label="Build" />);
   const select = screen.getByRole("combobox");
   clickAt(document.body, 100);
@@ -208,29 +204,66 @@ it("stops the mouse press that would open a native select, and counts from the c
   expect(fireEvent.mouseDown(select, at)).toBe(true);
 });
 
+const F8 = () => fireEvent.keyDown(document.body, { key: "F8" });
+const SHIFT = () => fireEvent.keyDown(document.body, { key: "Shift" });
+const FINGER = () => fireEvent.pointerDown(document.body, { ...at, clientX: 400, pointerId: 9 });
+
 it.each([
-  ["a key", () => fireEvent.keyDown(document.body, { key: "F8" })],
-  [
-    "a second finger",
-    () => fireEvent.pointerDown(document.body, { ...at, clientX: 400, pointerId: 9 }),
-  ],
-])("keeps refusing a press while it is down, whatever %s does", (_, other) => {
-  const onClick = vi.fn();
-  render(<button onClick={onClick}>Send now</button>);
-  const button = screen.getByRole("button");
+  ["a key", F8],
+  ["a modifier", SHIFT],
+  ["a second finger", FINGER],
+])(
+  "refuses the second press whatever %s does before, between or during the presses",
+  (_, other) => {
+    const onClick = vi.fn();
+    render(<button onClick={onClick}>Send now</button>);
+    const button = screen.getByRole("button");
+    const one = { ...at, pointerId: 1 };
+    for (const when of ["during the first", "between", "during the second"]) {
+      fireEvent.pointerDown(document.body, one);
+      if (when === "during the first") other();
+      fireEvent.pointerUp(document.body, one);
+      fireEvent.click(document.body, { ...one, detail: 1 });
+      endPress();
+      if (when === "between") other();
+      const onPress = vi.fn();
+      button.addEventListener("pointerdown", onPress);
+      fireEvent.pointerDown(button, one);
+      if (when === "during the second") other();
+      fireEvent.pointerUp(button, one);
+      fireEvent.click(button, { ...one, detail: 1 });
+      expect([when, onPress.mock.calls.length, onClick.mock.calls.length]).toEqual([when, 0, 0]);
+      vi.advanceTimersByTime(900);
+    }
+    clickAt(button, 100);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each([
+  ["a key", F8],
+  ["a second finger", FINGER],
+])("guards the place of a hold that %s interrupted before it closed its dialog", (_, other) => {
+  render(<button>Send now</button>);
+  const one = { ...at, pointerId: 1 };
+  fireEvent.pointerDown(document.body, one);
+  other();
+  endPress();
+  fireEvent.pointerUp(document.body, one);
+  fireEvent.click(document.body, { ...one, detail: 1 });
+  expect(clickAt(screen.getByRole("button"), 100)).toBe(false);
+});
+
+it("refuses nothing more once a refused touch is cancelled", () => {
+  render(<select aria-label="Build" />);
   clickAt(document.body, 100);
   endPress();
-  fireEvent.pointerDown(button, { ...at, pointerId: 1 });
-  other();
-  fireEvent.pointerUp(button, { ...at, pointerId: 1 });
-  fireEvent.click(button, { ...at, detail: 1 });
-  expect(onClick).not.toHaveBeenCalled();
-  clickAt(button, 250);
-  expect(onClick).toHaveBeenCalledTimes(1);
+  fireEvent.pointerDown(document.body, { ...at, pointerId: 7 });
+  fireEvent.pointerCancel(document.body, { ...at, pointerId: 7 });
+  expect(fireEvent.mouseDown(screen.getByRole("combobox"), { ...at, clientX: 400 })).toBe(true);
 });
 
 it("acts again 800 ms after the change, however often it is clicked meanwhile", () => {
-  fakeTime();
   render(<button>Done</button>);
   const button = screen.getByRole("button");
   clickAt(button, 100);
@@ -255,18 +288,7 @@ it("does not refuse the mouse while another pointer's refused press is still dow
   expect(fireEvent.mouseDown(select, { ...at, clientX: 400 })).toBe(true);
 });
 
-it("does not count a modifier key as a new press", () => {
-  render(<button>Send now</button>);
-  const button = screen.getByRole("button");
-  clickAt(document.body, 100);
-  endPress();
-  fireEvent.keyDown(button, { key: "Shift" });
-  fireEvent.keyUp(button, { key: "Shift" });
-  expect(clickAt(button, 100)).toBe(false);
-});
-
 it("still guards the place of a hold that closed its dialog, once the hold is let go", () => {
-  fakeTime();
   render(<button>Send now</button>);
   const button = screen.getByRole("button");
   fireEvent.pointerDown(document.body, at);

@@ -5,7 +5,7 @@ import type {
   DraftWorkspace,
   Health,
 } from "@print-partner/rust-client";
-import { focusManager, onlineManager } from "@tanstack/react-query";
+import { focusManager, onlineManager, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -1146,6 +1146,153 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     await act(() => client.refetchQueries({ queryKey: ["core", "plan", 2] }));
     await waitFor(() => expect(include.checked).toBe(false));
     expect(screen.queryByText(/Still not saved/)).toBeNull();
+  });
+
+  describe("a lost edit against another draft or an old answer", () => {
+    const receipt = {
+      profile_id: 2,
+      draft_id: 9,
+      reconciliation_id: 1,
+      snapshot_digest: DIGEST,
+      saved_at: "2026-11-07T00:00:00.000Z",
+    };
+    const reread = (client: QueryClient) =>
+      act(() => client.refetchQueries({ queryKey: ["core", "plan", 2] }));
+    const setQuantity = (value: string) => {
+      const box = field("Quantity of bracket.stl, blank for 2 from the Source");
+      fireEvent.change(box, { target: { value } });
+      fireEvent.blur(box);
+    };
+    const gearIncluded = () =>
+      screen.getByRole<HTMLInputElement>("checkbox", { name: "Include gear.stl" });
+    const withGear = (base: ReturnType<typeof workspace>, gear: object) => ({
+      ...base,
+      parts: [base.parts[0]!, { ...base.parts[1]!, ...gear }],
+    });
+    /** Reads answer with draft 17 while `replaced` says so, and with draft 9 otherwise. */
+    const twoDrafts = (
+      replaced: () => boolean,
+      next: ReturnType<typeof workspace>,
+      base: ReturnType<typeof core>,
+    ) =>
+      vi.fn((path: string, init?: RequestInit) => {
+        const read = replaced() && !init?.method;
+        if (read && path.endsWith("/drafts")) {
+          return Promise.resolve(json({ profile_id: 2, drafts: [next.draft, DRAFT] }));
+        }
+        if (read && path.endsWith("/drafts/17")) return Promise.resolve(json(next));
+        if (read && path.endsWith("/drafts/17/header")) {
+          return Promise.resolve(json({ ...draftHeader(1), draft_id: 17 }));
+        }
+        return base(path, init);
+      });
+    const decisionOf = (init?: RequestInit) => JSON.parse(String(init!.body)).decisions[0];
+
+    it("sends an edit to the draft on screen, not to one that was only read so far", async () => {
+      let replaced = false;
+      let answer = () => {};
+      const next = withGear(workspace({ ...DRAFT, draft_id: 17 }), { draft_part_id: 991 });
+      const fetchMock = twoDrafts(
+        () => replaced,
+        next,
+        core({
+          write: (_path, init) =>
+            decisionOf(init).kind === "set_quantity_override"
+              ? new Promise((done) => (answer = () => done(problem(409, "draft_changed"))))
+              : json({ receipt: { ...receipt, draft_id: 17 }, workspace: next }),
+        }),
+      );
+      const client = renderAt(fetchMock);
+      await screen.findByText(DRAFT_OPEN);
+      setQuantity("6");
+      await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+      const include = gearIncluded();
+      replaced = true;
+      // Not in act(): the click lands after the read and before the screen shows it.
+      await client.refetchQueries({ queryKey: ["core", "plan", 2] });
+      expect(
+        client.getQueryData<PlanData>(["core", "plan", 2])!.draft!.workspace.draft.draft_id,
+      ).toBe(17);
+      fireEvent.click(include);
+      expect(client.isMutating()).toBe(2);
+      answer();
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      expect(writes(fetchMock).map(({ body }) => body.expected_draft.draft_id)).toEqual([9]);
+    });
+
+    it("keeps it when another draft holds the same value", async () => {
+      let replaced = false;
+      const next = withGear(workspace({ ...DRAFT, draft_id: 17 }), {
+        draft_part_id: 991,
+        included: true,
+      });
+      const fetchMock = twoDrafts(
+        () => replaced,
+        next,
+        core({
+          write: (_path, init) =>
+            decisionOf(init).kind === "set_included"
+              ? problem(409, "draft_changed")
+              : json({ receipt, workspace: overridden(5) }),
+        }),
+      );
+      const client = renderAt(fetchMock);
+      await screen.findByText(DRAFT_OPEN);
+      fireEvent.click(gearIncluded());
+      await screen.findByText(/^Not saved/);
+      replaced = true;
+      await reread(client);
+      await waitFor(() => expect(gearIncluded().checked).toBe(true));
+      replaced = false;
+      await reread(client);
+      await waitFor(() => expect(gearIncluded().checked).toBe(false));
+      setQuantity("5");
+      expect((await screen.findByText(/^Saved to the draft/)).textContent).toContain(
+        "Still not saved: stl/gear.stl: Include",
+      );
+    });
+
+    it("keeps a lost Exclude when only an answer from before it says excluded", async () => {
+      let gear = false;
+      let down = false;
+      let lose = () => {};
+      const base = core({
+        draft: () => withGear(workspace(), { included: gear }),
+        write: (_path, init) => {
+          if (decisionOf(init).kind === "set_included") {
+            // The Include commits, then the core goes away before it answers.
+            gear = true;
+            return new Promise((_done, reject) => {
+              lose = () => {
+                down = true;
+                reject(new TypeError("Failed to fetch"));
+              };
+            });
+          }
+          return json({ receipt, workspace: withGear(overridden(5), { included: gear }) });
+        },
+      });
+      const fetchMock = vi.fn((path: string, init?: RequestInit) =>
+        down && path !== "/health"
+          ? Promise.reject(new TypeError("Failed to fetch"))
+          : base(path, init),
+      );
+      const client = renderAt(fetchMock);
+      await screen.findByText(DRAFT_OPEN);
+      fireEvent.click(gearIncluded());
+      await waitFor(() => expect(gearIncluded().checked).toBe(true));
+      fireEvent.click(gearIncluded());
+      await waitFor(() => expect(client.isMutating()).toBe(2));
+      lose();
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      down = false;
+      await reread(client);
+      await waitFor(() => expect(gearIncluded().checked).toBe(true));
+      setQuantity("5");
+      expect((await screen.findByText(/^Saved to the draft/)).textContent).toContain(
+        "Still not saved: stl/gear.stl: Exclude",
+      );
+    });
   });
 
   it("sends an edit queued behind a read that paused while the window was hidden", async () => {

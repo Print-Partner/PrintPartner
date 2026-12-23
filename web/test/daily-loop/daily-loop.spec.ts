@@ -1023,7 +1023,8 @@ const sendRow = (page: Page, file: string) =>
     .getByRole("row")
     .filter({ has: page.getByRole("cell", { name: file, exact: true }) });
 
-/** Longer than HoldConfirmButton's 800 ms, so a short click that sent anything has done it. */
+/** HoldConfirmButton's hold, and a wait after a short click that outlasts it. */
+const HOLD_MS = 800;
 const PAST_HOLD_MS = 1000;
 
 async function uploadAndStart(
@@ -1051,8 +1052,11 @@ async function uploadAndStart(
   // Any write the page makes is a send here: the send is added first, then dispatched. The
   // simulator's counters alone would miss an add whose answer is still on its way.
   const writes: string[] = [];
+  let firstWriteAt = 0;
   const record = (request: Request) => {
-    if (request.method() !== "GET") writes.push(`${request.method()} ${request.url()}`);
+    if (request.method() === "GET") return;
+    if (writes.length === 0) firstWriteAt = performance.now();
+    writes.push(`${request.method()} ${request.url()}`);
   };
   page.on("request", record);
   try {
@@ -1068,12 +1072,15 @@ async function uploadAndStart(
     ]);
     // Hold until the page asks to add the send, however late its hold timer runs.
     await start.hover();
+    const pressedAt = performance.now();
     await page.mouse.down();
     try {
       await expect.poll(() => writes.length, { timeout: 15_000, intervals: [100] }).toBeGreaterThan(0);
     } finally {
       await page.mouse.up();
     }
+    // An earlier one would be the short click's, sent late.
+    expect(firstWriteAt - pressedAt, "ms from press to send").toBeGreaterThanOrEqual(HOLD_MS);
   } finally {
     page.off("request", record);
   }

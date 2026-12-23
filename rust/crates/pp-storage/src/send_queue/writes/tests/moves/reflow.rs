@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     printer_setup::printers,
+    read_model::spools::LiveSpool,
     send_queue::writes::reflow::{self, Availability, Facts, Queued, SkipCode},
 };
 use Availability::{Busy, Idle};
@@ -22,7 +23,17 @@ fn red(spool: &str) -> Value {
 fn facts(printers: &[(&str, Availability)], spools: &[(&str, f64)]) -> Facts {
     Facts {
         printers: printers.iter().map(|(id, a)| ((*id).into(), *a)).collect(),
-        spool_grams: spools.iter().map(|(id, g)| ((*id).into(), *g)).collect(),
+        spools: spools
+            .iter()
+            .map(|(id, grams)| ((*id).into(), live("spoolman:sm:filament:1", *grams)))
+            .collect(),
+    }
+}
+
+fn live(filament: &str, grams: f64) -> LiveSpool {
+    LiveSpool {
+        filament_id: filament.into(),
+        remaining_grams: Some(grams),
     }
 }
 
@@ -145,6 +156,65 @@ fn gre_1015_a_spool_is_spent_once_across_earlier_and_planned_items() {
     let queued = [("b1", "p-b"), ("a1", "src")];
     let planned = targets("s4", &queued, &[("s2", 30.0), ("s4", 5.0)]);
     assert_eq!(planned, ["spool_too_light"], "b1 stays and uses s2");
+}
+
+#[test]
+fn gre_1015_an_item_that_cannot_move_keeps_its_grams_from_earlier_moves() {
+    let fleet = json!([
+        printer("src", 210, Some(400), red("s0")),
+        printer("wide", 210, Some(600), red("s1")),
+        printer("idle", 210, Some(400), red("s1")),
+    ]);
+    let states = [("src", Busy), ("wide", Busy), ("idle", Idle)];
+    // w1 fits no other nozzle, so it prints on "wide" from s1, which "idle" shares.
+    let codes = |items: &[(&str, &str)], grams| -> Vec<String> {
+        let planned = flow(fleet.clone(), items, &facts(&states, &[("s1", grams)]));
+        planned.into_iter().map(|(code, _)| code).collect()
+    };
+    let (a1, w1) = (("a1", "src"), ("w1", "wide"));
+    assert_eq!(
+        codes(&[a1, w1], 30.0),
+        ["spool_too_light", "nozzle_mismatch"]
+    );
+    assert_eq!(
+        codes(&[w1, a1], 30.0),
+        ["nozzle_mismatch", "spool_too_light"]
+    );
+    assert_eq!(codes(&[a1, w1], 40.0), ["idle", "nozzle_mismatch"]);
+}
+
+#[test]
+fn gre_1015_spoolman_decides_which_filament_a_spool_is() {
+    let (needed, other) = ("spoolman:sm:filament:3", "spoolman:sm:filament:4");
+    let plan = |slot: Option<&str>, spool: Option<&str>| {
+        let slots = json!([{"slot": 1, "filament_color_id": slot, "label": "", "spool_id": "s1"}]);
+        let fleet = json!([
+            printer("src", 210, None, json!([])),
+            printer("dst", 210, None, slots)
+        ]);
+        let mut facts = facts(&[("src", Busy), ("dst", Idle)], &[]);
+        facts
+            .spools
+            .extend(spool.map(|filament| ("s1".into(), live(filament, 20.5))));
+        let item = Queued {
+            id: "q1".into(),
+            printer_id: "src".into(),
+            filename: "q1.gcode".into(),
+            build_id: None,
+            color: Some(needed.into()),
+            grams: Some(20.5),
+            sending: false,
+        };
+        let fleet = printers::parse(&fleet.to_string()).unwrap();
+        let (_, skipped) = reflow::plan(&fleet, &[item], &facts);
+        skipped.first().map(|skip| skip.reason_code)
+    };
+    let wrong = Some(SkipCode::WrongFilament);
+    assert_eq!(plan(None, Some(needed)), None, "the slot names no filament");
+    assert_eq!(plan(Some(other), Some(needed)), None, "the slot is stale");
+    assert_eq!(plan(Some(needed), Some(other)), wrong, "the spool changed");
+    assert_eq!(plan(Some(needed), None), None, "Spoolman is not read");
+    assert_eq!(plan(None, None), wrong);
 }
 
 impl Harness {

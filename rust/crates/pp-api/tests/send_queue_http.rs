@@ -5,12 +5,13 @@
 use axum::{Router, http::StatusCode};
 use loopback::ORIGIN;
 use pp_api::{
-    accepted::AcceptedHttpConfig,
+    accepted::{AcceptedHttpConfig, InventoryReader},
     send_queue::{Prepared, Restaged, SendTargets, send_queue_router},
 };
 use pp_storage::{
     Limits, WriterOwner,
     auth::{AuthPolicy, FirstUserTenant, RegistrationPolicy, SessionTenantPolicy},
+    read_model::stock::{Inventory, InventorySpool, SpoolmanIntegration},
     send_queue::{
         INTERRUPTED_ERROR,
         writes::{NOT_PRINTED, reflow::Availability},
@@ -18,7 +19,9 @@ use pp_storage::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     path::PathBuf,
+    pin::Pin,
     sync::{Arc, Mutex},
 };
 
@@ -1490,4 +1493,75 @@ async fn gre_1015_reflow_previews_without_writing_and_applies_all_or_nothing() {
         (0, 0),
         "nothing dispatched"
     );
+}
+
+/// Spoolman's one spool: its filament and grams left, which a test changes.
+struct Stock(Mutex<(i64, f64)>);
+
+impl InventoryReader for Stock {
+    fn read(
+        &self,
+        _: SpoolmanIntegration,
+    ) -> Pin<Box<dyn Future<Output = Option<Inventory>> + Send>> {
+        let (filament_id, grams) = *self.0.lock().unwrap();
+        let spool = InventorySpool {
+            id: 7,
+            filament_id,
+            remaining_g: Some(grams),
+            ..Default::default()
+        };
+        Box::pin(std::future::ready(Some(Inventory {
+            filaments: HashMap::new(),
+            spools: vec![spool],
+        })))
+    }
+}
+
+/// Reflow checks the filament and the exact weight Spoolman reports, at
+/// preview and again at apply.
+#[tokio::test]
+async fn gre_1015_reflow_checks_the_spool_spoolman_reports() {
+    let queue = moving_queue_with(vec!["p-a"]);
+    let sql = rusqlite::Connection::open(queue.root.join("print-partner.db")).unwrap();
+    sql.execute_batch(
+        r#"DELETE FROM printer_send_queue WHERE id<>'q1';
+           UPDATE printer_send_queue SET estimated_grams=20.5,filament_color_id='spoolman:sm:filament:3';
+           UPDATE app_settings SET value='{"farm":true,"spoolman":true}' WHERE tenant_id='default' AND key='feature_toggles';
+           INSERT OR REPLACE INTO app_settings(tenant_id,key,value) VALUES('default','integrations','[{"id":"sm","type":"spoolman","name":"Shop","config":{"base_url":"http://127.0.0.1:9"}}]');
+           UPDATE app_settings SET value=json_set(value,'$[1].loaded_filaments',json('[{"slot":1,"filament_color_id":null,"label":"","spool_id":"spoolman:sm:spool:7"}]')) WHERE tenant_id='default' AND key='printer.fleet';"#,
+    )
+    .unwrap();
+    let stock = Arc::new(Stock(Mutex::new((3, 20.8))));
+    let router = send_queue_router(
+        AcceptedHttpConfig::new(ORIGIN, "default")
+            .unwrap()
+            .with_stock(stock.clone()),
+        queue._owner.send_queue(POLICY).unwrap(),
+        queue._owner.accepted_reads_with_policy(POLICY).unwrap(),
+        Arc::clone(&queue.targets) as Arc<dyn SendTargets>,
+    );
+    let reflow = async |body: Value| {
+        let path = "/api/v2/printer-send-queue/reflow";
+        let cookie = Some("pp_session=required-unit-fixture-secret");
+        loopback::send(&router, "POST", path, Some(&body.to_string()), cookie).await
+    };
+    let (_, preview) = reflow(json!({"mode": "preview"})).await;
+    assert_eq!(preview["moves"][0]["to_printer_id"], "p-b", "{preview}");
+    let apply = json!({"mode": "apply", "preview_id": preview["preview_id"]});
+
+    for changed in [(4, 20.8), (3, 20.4)] {
+        *stock.0.lock().unwrap() = changed;
+        let before = queue.snapshot();
+        let (status, refused) = reflow(apply.clone()).await;
+        assert_eq!(
+            (status, &refused["code"]),
+            (StatusCode::CONFLICT, &json!("queue_changed")),
+            "{changed:?}"
+        );
+        assert_eq!(queue.snapshot(), before);
+    }
+    *stock.0.lock().unwrap() = (3, 20.8);
+    let (status, applied) = reflow(apply).await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert_eq!(applied["moves"].as_array().unwrap().len(), 1);
 }

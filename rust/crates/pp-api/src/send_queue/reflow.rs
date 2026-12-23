@@ -13,7 +13,7 @@ use super::{App, internal, ok_json, present, read_error, writes};
 use crate::loopback::PresentedCredential;
 use axum::{Extension, body::Bytes, extract::State, response::Response};
 use pp_storage::{
-    read_model::spools::{self, FleetSpoolList},
+    read_model::spools::{self, LiveSpool},
     send_queue::writes::{
         Reply, Request,
         reflow::{Facts, ReflowMove, ReflowSkip},
@@ -83,8 +83,8 @@ pub(super) async fn reflow(
         ReflowRequest::Apply { preview_id } => Some(preview_id.trim().to_owned()),
         ReflowRequest::Preview {} => None,
     };
-    let spool_grams = match grams(&app, presented.clone()).await {
-        Ok(grams) => grams,
+    let spools = match live_spools(&app, presented.clone()).await {
+        Ok(spools) => spools,
         Err(response) => return *response,
     };
     let reply = writes(&app, presented, move |writes, targets| {
@@ -98,7 +98,7 @@ pub(super) async fn reflow(
         });
         let facts = Facts {
             printers: printers.collect(),
-            spool_grams,
+            spools,
         };
         writes.apply(match preview_id {
             Some(preview_id) => Request::ReflowApply { preview_id, facts },
@@ -124,12 +124,12 @@ pub(super) async fn reflow(
     }
 }
 
-/// Spoolman's remaining grams by the spool id a printer slot stores. A
-/// spool with no entry has unknown weight.
-async fn grams(
+/// Spoolman's spools by the spool id a printer slot stores. Nothing is known
+/// of a spool with no entry.
+async fn live_spools(
     app: &App,
     presented: PresentedCredential,
-) -> Result<HashMap<String, f64>, Box<Response>> {
+) -> Result<HashMap<String, LiveSpool>, Box<Response>> {
     let Some(inventory) = app.gate.stock() else {
         return Ok(HashMap::new());
     };
@@ -153,13 +153,7 @@ async fn grams(
         let id = integration.id.clone();
         inventories.insert(id, inventory.read(integration).await);
     }
-    Ok(match spools::fleet_spools(&inputs, &inventories) {
-        FleetSpoolList::Ready { spools, .. } => spools
-            .into_iter()
-            .filter_map(|spool| Some((spool.spool_id, spool.remaining_grams? as f64)))
-            .collect(),
-        FleetSpoolList::ModuleOff { .. } => HashMap::new(),
-    })
+    Ok(spools::live_spools(&inventories))
 }
 
 #[cfg(feature = "codegen")]

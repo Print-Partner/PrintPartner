@@ -415,13 +415,15 @@ it was sliced from, not a Plate.
 **What both modes read.** The route lists the configured printers on the
 reader pool and reads each one's state from the status watchers' cache: idle
 (Idle or Complete), busy (Printing, Paused or Error), or offline (anything
-else, including a printer with no linked, watched host). It reads remaining
-grams from Spoolman when the Spoolman Module is on; a spool Spoolman does not
-report has unknown weight.
+else, including a printer with no linked, watched host). When the Spoolman
+Module is on it reads each spool's filament and its remaining grams, without
+rounding; nothing is known of a spool Spoolman does not report.
 
-**The plan.** A `sending` item and a `queued` item on an idle printer stay.
-Each takes its `estimated_grams` from a loaded spool of its filament first,
-so later items see what is left. A spool id is counted once, even when two
+**The plan.** A `sending` item, a `queued` item on an idle printer and an item
+no printer can take stay. Each takes its `estimated_grams` from a loaded spool
+of its filament before any item moves, wherever it is in the queue, so a move
+never spends grams an item that stays needs. An item found stuck part way
+through restarts the plan with it staying. A spool id is counted once, even when two
 slots name it. Then, in queue order, each `queued` item on a busy or offline
 printer goes to the other printer that passes every check below and has the
 fewest items so far, ties by printer id, and takes its grams from that
@@ -434,8 +436,8 @@ profile, so it is always skipped. The checks run in this order:
 | `nozzle_mismatch` | Both printers store a `nozzle_um` and they differ: a file sliced for 0.4 mm does not go to a 0.6 mm printer. |
 | `printer_offline` | It is offline. |
 | `printer_busy` | It is busy. |
-| `wrong_filament` | The item names a filament color and no slot of the printer has it loaded. |
-| `spool_too_light` | Every such slot's spool has a known weight, and none has the item's `estimated_grams` left after the items before it. |
+| `wrong_filament` | The item names a filament color and no slot of the printer has it loaded. A Spoolman filament is checked against the one Spoolman reports for the slot's spool, even when the slot stores none or another; without a report, the slot's own filament counts. |
+| `spool_too_light` | Every such slot's spool has a known weight, and none has the item's `estimated_grams` left after the items that stay and the moves before it. |
 
 A skipped item's `reason_code` is the furthest check any printer reached, and
 its `reason` counts the printers each check stopped, such as `No printer can

@@ -106,10 +106,7 @@ fn ticket_t_27_invalid_persisted_mode_refuses_dispatch_without_a_job() {
         .unwrap();
     let reply = queue.client.apply(
         Credential::Session(Secret::new(queue.token.clone())),
-        Request::Dispatch {
-            id: "q1".into(),
-            host_name: "Moon".into(),
-        },
+        queue.claim("q1"),
         &AtomicBool::new(false),
         Duration::from_secs(5),
     );

@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent,
   type ReactNode,
 } from "react";
 import { Link } from "react-router";
@@ -57,10 +58,16 @@ const sameItems = (a: readonly TonightItem[], b: readonly TonightItem[]) =>
 export function TonightTaskList({
   items,
   controls,
+  action,
+  onRowKey,
 }: {
   items: readonly TonightItem[];
   /** Extra controls for a row, such as Cancel print on a running printer. */
   controls?: (item: TonightItem) => ReactNode;
+  /** A control that takes the place of the row's next-step link, such as Re-queue. */
+  action?: (item: TonightItem) => ReactNode;
+  /** Keys pressed while focus is inside a row. */
+  onRowKey?: (item: TonightItem, event: KeyboardEvent<HTMLLIElement>) => void;
 }) {
   const reduced = useReducedMotion();
   const [shown, setShown] = useState(items);
@@ -161,6 +168,8 @@ export function TonightTaskList({
           heldHeight={held.get(item.id)}
           open={open.has(item.id)}
           controls={controls?.(item)}
+          action={action?.(item)}
+          onKey={onRowKey && ((event) => onRowKey(item, event))}
           onToggle={() => toggle(item.id)}
           rowRef={(el) => {
             if (el) rows.current.set(item.id, el);
@@ -177,9 +186,13 @@ function TonightRow({
   heldHeight,
   open,
   controls,
+  action,
+  onKey,
   onToggle,
   rowRef,
 }: {
+  action: ReactNode;
+  onKey?: (event: KeyboardEvent<HTMLLIElement>) => void;
   item: TonightItem;
   heldHeight: number | undefined;
   open: boolean;
@@ -196,6 +209,7 @@ function TonightRow({
       data-severity={item.severity}
       data-phase={holding ? "resolving" : undefined}
       style={holding ? { minHeight: `${heldHeight}px` } : undefined}
+      onKeyDown={onKey}
     >
       <div className="pp-tonight-head">
         <span className="pp-tonight-status" data-severity={item.severity}>
@@ -203,13 +217,15 @@ function TonightRow({
           {item.status}
         </span>
         <span className="pp-tonight-name">{item.printer}</span>
-        <Link
-          to={item.action.to}
-          className="pp-link pp-tonight-action"
-          aria-label={`${item.action.label} ${item.printer}`}
-        >
-          {item.action.label}
-        </Link>
+        {action ?? (
+          <Link
+            to={item.action.to}
+            className="pp-link pp-tonight-action"
+            aria-label={`${item.action.label} ${item.printer}`}
+          >
+            {item.action.label}
+          </Link>
+        )}
         <button
           type="button"
           className="pp-button pp-tonight-why"

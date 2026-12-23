@@ -194,11 +194,22 @@ impl Harness {
             .unwrap()
     }
 
-    fn send(&self, id: &str) -> Reply {
-        self.apply(Request::Dispatch {
+    /// Send now for the item on the printer it is stored on.
+    fn claim(&self, id: &str) -> Request {
+        let printer = self.database().query_row(
+            "SELECT printer_id FROM printer_send_queue WHERE tenant_id=?1 AND id=?2",
+            params![self.tenant, id],
+            |row| row.get(0),
+        );
+        Request::Dispatch {
             id: id.into(),
+            printer_id: printer.optional().unwrap().unwrap_or_default(),
             host_name: "Micron".into(),
-        })
+        }
+    }
+
+    fn send(&self, id: &str) -> Reply {
+        self.apply(self.claim(id))
     }
 
     /// Dispatches the item and leaves its upload with an unknown outcome.
@@ -218,10 +229,7 @@ impl Harness {
     }
 
     fn dispatch(&self, id: &str) -> String {
-        match self.apply(Request::Dispatch {
-            id: id.into(),
-            host_name: "Micron".into(),
-        }) {
+        match self.send(id) {
             Reply::Dispatched { job_id, .. } => job_id,
             other => panic!("dispatch refused: {other:?}"),
         }
@@ -250,6 +258,28 @@ fn claim(worker: &ServerWorkerClient) -> ClaimedAttempt {
 }
 
 #[test]
+fn gre_2491_a_claim_for_another_printer_is_refused_and_writes_nothing() {
+    let queue = Harness::open();
+    queue.seed(&[("q1", "p-moon", "queued", None)]);
+    let claim = queue.claim("q1");
+    queue
+        .database()
+        .execute("UPDATE printer_send_queue SET printer_id='p-prusa'", [])
+        .unwrap();
+    assert_eq!(
+        queue.apply(claim),
+        refused(409, "Item changed concurrently")
+    );
+    assert_eq!(queue.item("q1"), ("queued".into(), None, None));
+    let jobs: i64 = queue
+        .database()
+        .query_row("SELECT count(*) FROM durable_jobs", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(jobs, 0);
+    assert!(matches!(queue.send("q1"), Reply::Dispatched { .. }));
+}
+
+#[test]
 fn ticket_t_26_dispatch_claims_an_item_and_enqueues_its_upload_in_one_transaction() {
     let queue = Harness::open();
     queue.seed(&[
@@ -257,10 +287,7 @@ fn ticket_t_26_dispatch_claims_an_item_and_enqueues_its_upload_in_one_transactio
         ("q2", "p-moon", "queued", None),
         ("q3", "p-prusa", "done", Some("job-node")),
     ]);
-    let Reply::Dispatched { item, job_id } = queue.apply(Request::Dispatch {
-        id: "q1".into(),
-        host_name: "Micron".into(),
-    }) else {
+    let Reply::Dispatched { item, job_id } = queue.send("q1") else {
         panic!("dispatch refused")
     };
     assert_eq!(item["state"], "sending");
@@ -275,26 +302,14 @@ fn ticket_t_26_dispatch_claims_an_item_and_enqueues_its_upload_in_one_transactio
                "filename": "q1.gcode", "start": false, "profile_id": null, "host_name": "Micron",
                "checkoff_units": [{"part_id": 4, "unit_index": 1, "object_name": null}], "unlabeled_names": []}})
     );
-    assert_eq!(
-        queue.apply(Request::Dispatch {
-            id: "q2".into(),
-            host_name: "Micron".into()
-        }),
-        refused(409, "Item changed concurrently")
-    );
+    assert_eq!(queue.send("q2"), refused(409, "Item changed concurrently"));
     assert_eq!(queue.item("q2"), ("queued".into(), None, None));
     for (id, reply) in [
         ("q3", refused(409, "Item is not dispatchable")),
         ("q1", refused(409, "Item is not dispatchable")),
         ("nope", refused(404, "Queue item not found")),
     ] {
-        assert_eq!(
-            queue.apply(Request::Dispatch {
-                id: id.into(),
-                host_name: "Micron".into()
-            }),
-            reply
-        );
+        assert_eq!(queue.send(id), reply);
     }
     let jobs: i64 = queue
         .database()
@@ -499,13 +514,7 @@ fn observed_upload(
     printer: &str,
 ) -> String {
     let session = queue.login();
-    let Reply::Dispatched { job_id, .. } = queue.apply_as(
-        &session,
-        Request::Dispatch {
-            id: id.into(),
-            host_name: "Micron".into(),
-        },
-    ) else {
+    let Reply::Dispatched { job_id, .. } = queue.apply_as(&session, queue.claim(id)) else {
         panic!("dispatch refused")
     };
     let mut attempt = claim(worker);
@@ -853,10 +862,7 @@ fn ticket_t_26_a_queue_left_in_the_legacy_setting_cannot_change() {
     for request in [
         Request::Get { id: "a".into() },
         Request::Ready { printer_id: None },
-        Request::Dispatch {
-            id: "a".into(),
-            host_name: "Micron".into(),
-        },
+        queue.claim("a"),
         Request::Remove { id: "a".into() },
         Request::Missing { id: "a".into() },
         Request::Reconcile {

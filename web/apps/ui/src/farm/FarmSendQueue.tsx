@@ -7,6 +7,7 @@ import { SENDING_POLL_MS, sendQueueQuery, sendStatus, type QueuedSend } from "..
 import { useConnection } from "../frame/connection";
 import { DetailSheet } from "../frame/DetailSheet";
 import { queryScreenState } from "../screen/queryState";
+import { QueueUndoBar } from "../screen/queueUndo";
 import { ScreenTemplate } from "../screen/ScreenTemplate";
 import { QueueFilterRow } from "./QueueFilterRow";
 import { QueueGrid, type Row } from "./QueueGrid";
@@ -92,6 +93,7 @@ export function FarmSendQueue({
         const shown = rows.filter((row) => matches(row.filter, filters));
         return (
           <>
+            <QueueUndoBar />
             <QueueFilterRow
               rows={rows.map((row) => row.filter)}
               shown={shown.length}

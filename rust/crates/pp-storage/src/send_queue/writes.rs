@@ -108,9 +108,12 @@ pub enum Request {
     Ready {
         printer_id: Option<String>,
     },
-    /// Claim `id` for an upload to its own printer, labelled `host_name`.
+    /// Claim `id` for an upload to `printer_id`, labelled `host_name`. Refused
+    /// when the item is on another printer by now: `printer_id` is the one the
+    /// caller selected and checked.
     Dispatch {
         id: String,
+        printer_id: String,
         host_name: String,
     },
     Remove {
@@ -236,6 +239,13 @@ const NOT_DISPATCHABLE: Reply = Reply::Refused {
     detail: "Item is not dispatchable",
     code: None,
 };
+/// The item left the printer its send was for, or another item is `sending`
+/// to that printer.
+pub const CHANGED: Reply = Reply::Refused {
+    status: 409,
+    detail: "Item changed concurrently",
+    code: None,
+};
 const UNSENDABLE: Reply = Reply::Refused {
     status: 400,
     detail: "Item cannot be sent to a printer",
@@ -359,8 +369,17 @@ fn transact(
             Request::Get { id } => item(&tx, &tenant, &id)?.map_or(NOT_FOUND, Reply::Item),
             Request::Check { id } => check(&tx, &tenant, &id)?,
             Request::Ready { printer_id } => ready(&tx, &tenant, printer_id.as_deref())?,
-            Request::Dispatch { id, host_name } => {
-                dispatch(&tx, &tenant, &subject, authority, &id, &host_name)?
+            Request::Dispatch {
+                id,
+                printer_id,
+                host_name,
+            } => {
+                let claim = Claim {
+                    id: &id,
+                    printer_id: &printer_id,
+                    host_name: &host_name,
+                };
+                dispatch(&tx, &tenant, &subject, authority, claim)?
             }
             Request::Remove { id } => remove(&tx, &tenant, &subject, &id)?,
             Request::Missing { id } => missing(&tx, &tenant, &id)?,
@@ -481,29 +500,39 @@ fn node_send_unresolved(tx: &Transaction<'_>, tenant: &str, printer_id: &str) ->
     Ok(false)
 }
 
+/// [`Request::Dispatch`]'s item and the printer it was checked against.
+struct Claim<'a> {
+    id: &'a str,
+    printer_id: &'a str,
+    host_name: &'a str,
+}
+
 fn dispatch(
     tx: &Transaction<'_>,
     tenant: &str,
     subject: &str,
     authority: Option<auth::authority::AuthorityBasis>,
-    id: &str,
-    host_name: &str,
+    claim: Claim<'_>,
 ) -> Result<Reply> {
+    let Claim {
+        id,
+        printer_id,
+        host_name,
+    } = claim;
     let stored = match sendable(tx, tenant, id)? {
         Ok(stored) => stored,
         Err(refusal) => return Ok(refusal),
     };
+    if stored.printer_id != printer_id {
+        return Ok(CHANGED);
+    }
     let sending: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM printer_send_queue WHERE tenant_id=?1 AND printer_id=?2 AND state='sending')",
         params![tenant, stored.printer_id],
         |row| row.get(0),
     )?;
     if sending {
-        return Ok(Reply::Refused {
-            status: 409,
-            detail: "Item changed concurrently",
-            code: None,
-        });
+        return Ok(CHANGED);
     }
     if jobs::printer_reserved(tx, tenant, &stored.printer_id)?
         || node_send_unresolved(tx, tenant, &stored.printer_id)?

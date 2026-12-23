@@ -54,7 +54,8 @@ use pp_storage::{
     checkoff_progress::print_file::MAX_UPLOAD_BYTES,
     read_model::{ReadClient, farm::QueuedSend},
     send_queue::writes::{
-        BAD_UNITS, NewItem, Reply, Request, SendQueueClient, may_have_written, reflow::Availability,
+        BAD_UNITS, CHANGED, NewItem, Reply, Request, SendQueueClient, may_have_written,
+        reflow::Availability,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -274,21 +275,32 @@ impl Writes<'_> {
     }
 
     /// Send now: storage's own refusals first, so an unknown outcome is
-    /// always `send_outcome_unknown`, then the printer, then the claim.
+    /// always `send_outcome_unknown`, then the printer, then the claim. The
+    /// claim is for the printer checked here, which is `selected` when Send
+    /// ready picked the item for it.
     fn dispatch(
         &self,
         targets: &dyn SendTargets,
         id: String,
+        selected: Option<&str>,
         force: bool,
     ) -> anyhow::Result<Reply> {
         let item = match self.apply(Request::Check { id: id.clone() })? {
             Reply::Item(item) => item,
             refused => return Ok(refused),
         };
+        let printer_id = item["printer_id"].as_str().unwrap_or_default().to_owned();
+        if selected.is_some_and(|selected| selected != printer_id) {
+            return Ok(CHANGED);
+        }
         let idle = item["wait_for_idle"] == true && !force;
         match targets.prepare(&item, idle) {
             Prepared::Ready { host_name } => {
-                let reply = self.apply(Request::Dispatch { id, host_name })?;
+                let reply = self.apply(Request::Dispatch {
+                    id,
+                    printer_id,
+                    host_name,
+                })?;
                 if matches!(reply, Reply::Dispatched { .. }) {
                     targets.dispatched();
                 }
@@ -559,7 +571,7 @@ async fn dispatch(
     let force = body.get("force") == Some(&Value::Bool(true));
     present(
         writes(&app, presented, move |writes, targets| {
-            writes.dispatch(targets, id, force)
+            writes.dispatch(targets, id, None, force)
         })
         .await,
     )
@@ -644,7 +656,7 @@ async fn drain(
             if used.contains(printer) {
                 continue;
             }
-            let reply = match writes.dispatch(targets, id.to_owned(), false) {
+            let reply = match writes.dispatch(targets, id.to_owned(), Some(printer), false) {
                 Ok(reply) => reply,
                 Err(error) => match error.downcast::<Refusal>() {
                     Ok(Refusal(status, _)) if status == StatusCode::CONFLICT => continue,

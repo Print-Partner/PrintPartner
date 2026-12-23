@@ -221,7 +221,8 @@ impl<'a> Planner<'a> {
         item: &Queued,
     ) -> Result<(Hold, &'static str), SkipCode> {
         let Some(color) = &item.color else {
-            return Ok((Hold::default(), "the file names no filament"));
+            let unchecked = "no single filament is recorded for the file, so its filament and weight were not checked";
+            return Ok((Hold::default(), unchecked));
         };
         let spools = self.spools(printer, color);
         if spools.is_empty() {

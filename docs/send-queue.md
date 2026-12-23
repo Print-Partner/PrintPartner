@@ -450,9 +450,14 @@ run in this order:
 
 A skipped item's `reason_code` is the furthest check any printer reached, and
 its `reason` counts the printers each check stopped, such as `No printer can
-take this file: 1 offline, 1 busy`. A move's `reason` says only what was
-checked: it gives both printers' names, and names an unrecorded nozzle size, a file with no filament or no
-weight, and a spool with unknown weight, each of which passes unchecked.
+take this file: 1 offline, 1 busy`. With no other printer configured it is
+`profile_mismatch` with `No other printer is configured`. A move's `reason`
+gives both printers' names and says only what was checked. An unrecorded nozzle
+size, a file with no recorded weight and a spool of unknown weight pass
+unchecked, and the reason says so. So does an item with no recorded filament:
+Send records one only when every Part the file's units link to names the same
+one, and it does not read the filament the G-code names. Such an item can move
+to a printer with nothing loaded.
 
 **Nozzle size.** `PATCH /api/v2/printers/{id}` takes `nozzle_um`, the fitted
 nozzle's diameter in micrometres (100 to 2000; 400 is 0.4 mm). No answer
@@ -466,17 +471,17 @@ tenant's `printer.queue_reflow_previews` setting, so a preview survives a
 restart; the last 10 are kept. Apply runs in the queue's one writer
 transaction: it plans again from the states and weights the route just read,
 and refuses unless the version, the stored printers (compared by the SHA-256 of
-their setting) and every move, reason included, match the preview. So any
-printer edit since the preview, a target that went busy or offline, and a spool
-change that alters any move or its reason refuse the whole plan. A spool change
-that alters neither, such as one of two matching spools going missing, does
-not. It then gives each item its new printer at the end of the queue with
-`host_name` cleared, through the same row change Move uses, raises the version
-once, records one undo under `printer.queue_undo`, and removes the preview. A
-failure after a row changed rolls every row back. A preview with no moves
-applies without a version change and answers `undo_token: null`.
-[Undo](#requeue-and-undo-gre-2234) with the token restores every moved item's
-printer, position, host name and `updated_at`.
+their setting) and every move, reason included, match the preview. So stored
+printers that differ from the preview's in any field, a target that went busy
+or offline, and a spool change that alters any move or its reason refuse the
+whole plan. A spool change that alters neither, such as one of two matching
+spools going missing, does not. It then gives each item its new printer at the
+end of the queue with `host_name` cleared, through the same row change Move
+uses, raises the version once, records one undo under `printer.queue_undo`, and
+removes the preview. A failure after a row changed rolls every row back. A
+preview with no moves applies without a version change and answers
+`undo_token: null`. [Undo](#requeue-and-undo-gre-2234) with the token restores
+every moved item's printer, position, host name and `updated_at`.
 
 The farm log does not record reflow yet (GRE-2239).
 

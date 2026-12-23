@@ -220,6 +220,31 @@ fn gre_1015_spoolman_decides_which_filament_a_spool_is() {
     assert_eq!(padded, None, "the slot pads the number");
 }
 
+#[test]
+fn gre_1015_an_item_with_no_recorded_filament_moves_and_says_it_was_not_checked() {
+    let empty = |id| printer(id, 210, Some(400), json!([]));
+    let fleet = json!([empty("src"), empty("dst")]);
+    let fleet = printers::parse(&fleet.to_string()).unwrap();
+    let item = Queued {
+        id: "q1".into(),
+        printer_id: "src".into(),
+        filename: "q1.gcode".into(),
+        build_id: None,
+        color: None,
+        grams: Some(200.0),
+        sending: false,
+    };
+    let (moves, _) = reflow::plan(
+        &fleet,
+        &[item],
+        &facts(&[("src", Busy), ("dst", Idle)], &[]),
+    );
+    assert_eq!(
+        moves[0].reason,
+        "SRC is busy; DST is idle with the same profile and nozzle size; no single filament is recorded for the file, so its filament and weight were not checked"
+    );
+}
+
 /// Plans items of `(id, printer, grams)` and answers each item's target or
 /// skip code, by item id.
 fn weighed(fleet: &Value, items: &[(&str, &str, f64)], facts: &Facts) -> BTreeMap<String, String> {

@@ -224,7 +224,6 @@ a.pp-header-button {
 }
 
 /* Offline mutations stay focusable so the reason can be read, and never look filled. */
-.pp-proposal .pp-button:disabled,
 .pp-button[aria-disabled="true"] {
   border: 1px dashed var(--line-strong);
   background: var(--surface-base);

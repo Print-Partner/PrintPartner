@@ -55,7 +55,8 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   reports no network (`createQueryClient` in `src/App.tsx`), since the core can
   be on the same computer. A change that cannot reach the core fails, after its
   own retries; it is never held for the network. A retry due while the window is
-  hidden runs when the window is back. Reads run again on reconnect. The Plan
+  hidden runs when the window is back. Reads run again on reconnect, except on
+  Board and account setup, where a refused read would drop typed text. The Plan
   tab is the exception until GRE-2544: its reads and saves wait for the
   browser's network (`PLAN_NETWORK` in `src/core/planNetwork.ts`). An action that
   could publish, replace or drop the draft it holds an edit of (Restore as draft,

@@ -552,6 +552,32 @@ describe("UI8-02 R on a snapshot opens Restore as draft into the Accept gate", (
     expect(writes(fetchMock)).toHaveLength(1);
   });
 
+  it("refuses Restore until a header edit of the Plan is saved", async () => {
+    let answer = (_: Response) => {};
+    const plan = restoreCore(restored, { open: true });
+    const fetchMock = core((path, init) =>
+      path === "/api/v2/plans/2/drafts/header" && init?.method === "PUT"
+        ? new Promise<Response>((resolve) => (answer = resolve))
+        : plan(path, init),
+    );
+    renderAt("/builds/2/plan", fetchMock);
+    const name = await screen.findByRole("textbox", { name: "Name" });
+    fireEvent.change(name, { target: { value: "Bracket kit v2" } });
+    fireEvent.keyDown(name, { key: "Enter" });
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+    fireEvent.click(screen.getByRole("link", { name: "History" }));
+    await screen.findByText("Snapshot before apply");
+    const restore = screen.getByRole("button", { name: "Restore as draft" });
+    expect(document.getElementById(restore.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "Restore as draft is off until the Plan has saved your last edit.",
+    );
+    fireEvent.click(restore);
+    fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
+    answer(json({ title: "Conflict", status: 409, code: "stale_draft" }, 409));
+    await waitFor(() => expect(restore.hasAttribute("aria-disabled")).toBe(false));
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
   it("Restore as draft names the open draft it replaces", async () => {
     const fetchMock = restoreCore(restored, { open: true });
     renderAt("/builds/2/history", fetchMock);

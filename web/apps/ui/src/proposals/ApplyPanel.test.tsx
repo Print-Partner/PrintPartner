@@ -91,13 +91,14 @@ it("refuses Apply without a network, with the reason, and sends nothing on recon
     const dismiss = main.getByRole<HTMLButtonElement>("button", { name: "Dismiss" });
     // Dismiss turns on with the core's first answer, so Apply is off for the network alone.
     await waitFor(() => expect(dismiss.disabled).toBe(false));
-    expect(apply.disabled).toBe(true);
+    expect(apply.disabled).toBe(false);
+    expect(apply.getAttribute("aria-disabled")).toBe("true");
     expect(document.getElementById(apply.getAttribute("aria-describedby")!)?.textContent).toBe(
       "Apply is off: this device has no network, and Plan edits wait until it is back.",
     );
     fireEvent.click(apply);
     act(() => onlineManager.setOnline(true));
-    await waitFor(() => expect(apply.disabled).toBe(false));
+    await waitFor(() => expect(apply.hasAttribute("aria-disabled")).toBe(false));
     expect(applied()).toBe(0);
     fireEvent.click(apply);
     expect(await main.findByText("Applied: Apply reviewed Draft")).toBeTruthy();

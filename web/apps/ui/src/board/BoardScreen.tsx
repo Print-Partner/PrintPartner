@@ -15,6 +15,8 @@ function NoteForm({ close }: { close: () => void }) {
   const builds = useQuery({
     queryKey: ["core", "board-builds"],
     queryFn: ({ signal }) => readCore("listBoardBuilds", {}, signal),
+    // A refusal opens sign-in and drops the typed note, so a reconnect alone reads nothing.
+    refetchOnReconnect: false,
     enabled: connection !== "offline",
   });
   const client = useQueryClient();
@@ -119,6 +121,8 @@ export function BoardScreen() {
   const feed = useQuery({
     queryKey: boardKey,
     queryFn: ({ signal }) => readCore("listBoardNotes", {}, signal),
+    // As in the note form, which this screen holds.
+    refetchOnReconnect: false,
     enabled: connection !== "offline",
   });
   return (

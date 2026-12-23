@@ -1,6 +1,6 @@
 import type { BoardNote, ProfileSummary } from "@print-partner/rust-client";
 import { onlineManager } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
@@ -92,6 +92,22 @@ it("sends a Board note immediately when the browser reports offline but the core
   } finally {
     onlineManager.setOnline(true);
   }
+});
+
+it("keeps an unfinished note when the network returns after the session expired", async () => {
+  const fetchMock = await openNoteForm();
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Note" });
+  fireEvent.change(input, { target: { value: note.body } });
+  fetchMock.mockImplementation(async (path) =>
+    path === "/health" ? Response.json({}) : Response.json({}, { status: 401 }),
+  );
+  act(() => {
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+  });
+  await act(() => new Promise((settled) => setTimeout(settled, 50)));
+  expect(screen.getByRole("textbox", { name: "Note" })).toBe(input);
+  expect(input.value).toBe(note.body);
 });
 
 it("lets an owner select the 65th Build when the full Build list is refused", async () => {

@@ -81,14 +81,10 @@ function Queue({
                 <button
                   type="button"
                   className="pp-button pp-button-primary"
-                  disabled={
-                    disabled ||
-                    applyOff !== null ||
-                    action.state !== "pending" ||
-                    waiting !== undefined
-                  }
+                  disabled={disabled || action.state !== "pending" || waiting !== undefined}
+                  aria-disabled={applyOff !== null || undefined}
                   aria-describedby={applyOff ? offId : undefined}
-                  onClick={() => choose({ action, route: "applyProposal" })}
+                  onClick={() => applyOff === null && choose({ action, route: "applyProposal" })}
                 >
                   Apply
                 </button>

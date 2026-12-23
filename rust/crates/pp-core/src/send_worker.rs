@@ -30,7 +30,7 @@ use pp_storage::{
         AttemptLease, ClaimedAttempt, CompletedResult, EffectIntent, EffectOperation, JobFailure,
         JobKind, Payload, PrinterUploadResult, ResultArtifact, ServerWorkerClient, WorkerOperation,
     },
-    printer_hosts::{self, HostIdentity, PrinterLink},
+    printer_hosts::{self, HostIdentity, PrinterLink, SendLabels},
     read_model::farm::{HostState, Observation},
     send_queue::writes::MISSING_ARTIFACT,
     send_queue::writes::reflow::Availability,
@@ -227,16 +227,7 @@ impl SendWorker {
                     }),
                 )
                 .await?;
-                let (settings, printer) = (self.settings.clone(), printer_id.clone());
-                // The printer has the file: labels are display text, so a failed
-                // read must not keep the send from finishing.
-                let labels = tokio::task::spawn_blocking(move || {
-                    printer_hosts::send_labels(&settings, READER_WAIT, &printer)
-                })
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default();
+                let labels = self.labels(&printer_id).await;
                 let host_name = host_name
                     .or(labels.host_name)
                     .unwrap_or_else(|| "Printer".into());
@@ -277,6 +268,19 @@ impl SendWorker {
             Sent::Refused => {}
         }
         Ok(sent)
+    }
+
+    /// The names a finished send shows. The printer has the file and these are
+    /// display text, so a failed read must not keep the send from finishing.
+    async fn labels(&self, printer_id: &str) -> SendLabels {
+        let (settings, printer) = (self.settings.clone(), printer_id.to_owned());
+        tokio::task::spawn_blocking(move || {
+            printer_hosts::send_labels(&settings, READER_WAIT, &printer)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default()
     }
 
     /// Admits the send's effect, or returns how the attempt ended instead. A

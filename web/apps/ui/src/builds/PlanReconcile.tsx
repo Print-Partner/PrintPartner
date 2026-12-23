@@ -21,6 +21,13 @@ export const planKey = (id: number) => ["core", "plan", id] as const;
 export const shouldRetryReconcile = (failures: number, error: Error) =>
   !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);
 
+/** One send of a draft's match. */
+interface Match {
+  decisions: UnitDecision[];
+  key: string;
+  draftId: number;
+}
+
 /**
  * Saves and selects the draft's Required-unit reconciliation: the core's automatic one
  * (no decisions), or the user's decisions. It shares the draft writes' scope, so it runs
@@ -41,11 +48,13 @@ function useReconcile(id: number, draftId: number) {
   const mutation = useMutation({
     scope: { id: `plan-draft-${id}` },
     mutationKey: ["core", "plan-reconcile", id],
-    mutationFn: ({ decisions, key }: { decisions: UnitDecision[]; key: string }) => {
+    // It names its draft: a retry can run after another draft replaced this one on screen.
+    mutationFn: ({ decisions, key, draftId }: Match) => {
       let digest = digests.current.get(key);
       if (!digest) {
-        digest = client.getQueryData<PlanData>(planKey(id))?.draft?.workspace.draft.snapshot_digest;
-        if (!digest) throw new Error("No draft is open");
+        const open = client.getQueryData<PlanData>(planKey(id))?.draft?.workspace.draft;
+        if (open?.draft_id !== draftId) throw new Error("This draft is no longer open");
+        digest = open.snapshot_digest;
         digests.current.set(key, digest);
       }
       return writeCore(
@@ -62,7 +71,9 @@ function useReconcile(id: number, draftId: number) {
       forget(key);
       await client.cancelQueries({ queryKey: planKey(id) });
       client.setQueryData<PlanData>(planKey(id), (data) =>
-        data?.draft ? { ...data, draft: { ...data.draft, workspace } } : data,
+        data?.draft?.workspace.draft.draft_id === workspace.draft.draft_id
+          ? { ...data, draft: { ...data.draft, workspace } }
+          : data,
       );
     },
     onError: (error, { key }) => {
@@ -75,7 +86,7 @@ function useReconcile(id: number, draftId: number) {
     const text = JSON.stringify(decisions);
     const key = unsure.current?.decisions === text ? unsure.current.key : newKey();
     unsure.current = { key, decisions: text };
-    mutation.mutate({ decisions, key }, { onSuccess: onSaved });
+    mutation.mutate({ decisions, key, draftId }, { onSuccess: onSaved });
   };
   return { mutation, send };
 }

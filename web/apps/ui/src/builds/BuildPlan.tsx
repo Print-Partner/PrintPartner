@@ -915,6 +915,13 @@ function gateBlocked({
   return preview.isFetching ? "Checking what Accept would change." : null;
 }
 
+/** What Accept was pressed for. */
+interface AcceptPress {
+  draftId: number;
+  previewed: DraftAcceptPreview;
+  key: string;
+}
+
 /**
  * The Accept gate: previews old against new through Accept's own checks, says that a
  * snapshot is saved first, and accepts exactly the revision it previewed.
@@ -949,8 +956,9 @@ function AcceptGate({
     retry: false,
   });
   const accept = useMutation({
-    mutationFn: (previewed: DraftAcceptPreview) =>
-      writeCore("acceptDraft", { id, draft_id: draftId }, acceptBody(previewed), key),
+    // A retry can run after another draft replaced this one on screen, so the press names it.
+    mutationFn: ({ previewed, ...sent }: AcceptPress) =>
+      writeCore("acceptDraft", { id, draft_id: sent.draftId }, acceptBody(previewed), sent.key),
     retry: shouldRetryAcceptDraft,
     onSuccess: onAccepted,
     onError: (error) => {
@@ -1047,7 +1055,7 @@ function AcceptGate({
           className="pp-button pp-button-primary"
           aria-disabled={blocked ? true : undefined}
           aria-describedby={blocked ? reasonId : undefined}
-          onClick={() => !blocked && data && accept.mutate(data)}
+          onClick={() => !blocked && data && accept.mutate({ draftId, previewed: data, key })}
         >
           Accept
         </button>

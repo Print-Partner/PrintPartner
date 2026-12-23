@@ -13,6 +13,7 @@ import { App, createQueryClient } from "../App";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
+import type { PlanData } from "./plan";
 import { DRAFT_OPEN, NO_DRAFT, PLATES_CLEARED } from "./planCopy";
 
 const json = (body: unknown, status = 200) =>
@@ -1865,6 +1866,59 @@ describe("GRE-1276 the Accept gate matches printed units first", () => {
     expect(within(gate).queryByText(/Another Build/)).toBeNull();
     await accept(gate);
     expect(reconciles(fetchMock)).toHaveLength(2);
+  });
+
+  it.each([
+    ["Accept", "/api/v2/plans/2/drafts/9/apply"],
+    ["the match", RECONCILE],
+  ])("retries %s for the draft it was sent for, not one opened since", async (_, path) => {
+    const matching = path === RECONCILE;
+    let sends = 0;
+    let lose = () => {};
+    const fetchMock = core({
+      draft: matching ? unmatched : workspace,
+      ...(matching && { preview: needsMatch }),
+      write: (sent) => {
+        if (!sent.endsWith(path.slice(path.lastIndexOf("/")))) return undefined;
+        sends += 1;
+        if (sends > 1) return json(matching ? matched() : RECEIPT);
+        return new Promise((_, refuse) => (lose = () => refuse(new TypeError("Failed to fetch"))));
+      },
+    });
+    const client = renderAt(fetchMock);
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    if (!matching) {
+      const gate = await screen.findByRole("dialog", { name: "Accept this draft" });
+      await within(gate).findByText(/saves a snapshot/);
+      fireEvent.click(within(gate).getByRole("button", { name: "Accept" }));
+    }
+    await waitFor(() => expect(sends).toBe(1));
+    const [write] = client.getMutationCache().findAll({ status: "pending" });
+    const shown = () => client.getQueryData<PlanData>(["core", "plan", 2])!.draft!.workspace;
+    try {
+      act(() => focusManager.setFocused(false));
+      lose();
+      await waitFor(() => expect(write!.state.isPaused).toBe(true));
+      const draft = workspace({ ...DRAFT, draft_id: 17 });
+      act(() => {
+        client.setQueryData<PlanData>(["core", "plan", 2], (data) => ({
+          ...data!,
+          draft: { ...data!.draft!, workspace: draft },
+        }));
+      });
+      // The gate now shows draft 17.
+      await waitFor(() =>
+        expect(client.getQueryState(["core", "accept-preview", 2, 17])).toBeDefined(),
+      );
+      act(() => focusManager.setFocused(true));
+      await waitFor(() => expect(write!.state.status).toBe("success"));
+      const [first, retry] = writes(fetchMock);
+      expect(first!.path).toBe(path);
+      expect(retry).toEqual(first);
+      if (matching) expect(shown().draft.draft_id).toBe(17);
+    } finally {
+      act(() => focusManager.setFocused(undefined));
+    }
   });
 
   it("keeps Accept off and shows the step while the match is saving", async () => {

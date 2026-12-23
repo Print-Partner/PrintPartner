@@ -1,8 +1,8 @@
-import type { DraftHeaderView, DraftWorkspace } from "@print-partner/rust-client";
+import type { DraftWorkspace } from "@print-partner/rust-client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CoreError, RedirectedWrite } from "../core/client";
-import { NotSentError, writeCore } from "../core/rust";
+import { writeCore } from "../core/rust";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { plural } from "../today/beds";
@@ -10,7 +10,6 @@ import {
   conflictOptions,
   conflictQuestion,
   refusalText,
-  sameBase,
   unitConflicts,
   type PlanData,
   type UnitConflict,
@@ -19,39 +18,15 @@ import {
 
 export const planKey = (id: number) => ["core", "plan", id] as const;
 
-/** The Plan with a saved draft's new state, unless another draft is open by now. */
-export const withWorkspace = (workspace: DraftWorkspace) => (data: PlanData | undefined) =>
-  data?.draft?.workspace.draft.draft_id === workspace.draft.draft_id
-    ? { ...data, draft: { ...data.draft, workspace } }
-    : data;
-
 /**
- * The same for a header saved while the Plan was `from`, unless a newer one was read: a resend
- * repeats its first answer.
+ * The Plan tab alone still waits for the browser's network, as every screen did before GRE-2500.
+ * Its writes read the draft that the last read left, so they must not run beside reads that go on
+ * while they wait. GRE-2544 ends this.
  */
-export const withHeader =
-  ({ draft_id, draft: header }: DraftHeaderView, from: PlanData | undefined) =>
-  (data: PlanData | undefined) => {
-    if (!data || !header) return data;
-    if (!data.draft) {
-      const starts = from?.draft === null && sameBase(from.base, data.base);
-      return starts ? { ...data, started: header.header } : data;
-    }
-    const { workspace, header: before } = data.draft;
-    if (workspace.draft.draft_id !== draft_id) return data;
-    if (before && before.header_version > header.header_version) return data;
-    return { ...data, draft: { workspace, header } };
-  };
+export const PLAN_NETWORK = { networkMode: "online" } as const;
 
 export const shouldRetryReconcile = (failures: number, error: Error) =>
   !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);
-
-/** One send of a draft's match. */
-interface Match {
-  decisions: UnitDecision[];
-  key: string;
-  draftId: number;
-}
 
 /**
  * Saves and selects the draft's Required-unit reconciliation: the core's automatic one
@@ -62,7 +37,7 @@ interface Match {
  */
 function useReconcile(id: number, draftId: number) {
   const client = useQueryClient();
-  // The key of a send whose outcome is not known yet, and the draft and decisions it carried.
+  // The key of a send whose outcome is not known yet, and the decisions it carried.
   const unsure = useRef<{ key: string; decisions: string } | null>(null);
   // Each key's expected snapshot, read when it first runs, so a resend repeats its body.
   const digests = useRef(new Map<string, string>());
@@ -71,16 +46,14 @@ function useReconcile(id: number, draftId: number) {
     digests.current.delete(key);
   };
   const mutation = useMutation({
+    ...PLAN_NETWORK,
     scope: { id: `plan-draft-${id}` },
     mutationKey: ["core", "plan-reconcile", id],
-    // It names its draft: a retry can run after another draft replaced this one on screen.
-    mutationFn: ({ decisions, key, draftId }: Match) => {
+    mutationFn: ({ decisions, key }: { decisions: UnitDecision[]; key: string }) => {
       let digest = digests.current.get(key);
       if (!digest) {
-        const open = client.getQueryData<PlanData>(planKey(id))?.draft?.workspace.draft;
-        if (open?.draft_id !== draftId)
-          throw new NotSentError("Another draft is open now. Nothing was matched.");
-        digest = open.snapshot_digest;
+        digest = client.getQueryData<PlanData>(planKey(id))?.draft?.workspace.draft.snapshot_digest;
+        if (!digest) throw new Error("No draft is open");
         digests.current.set(key, digest);
       }
       return writeCore(
@@ -96,7 +69,9 @@ function useReconcile(id: number, draftId: number) {
     onSuccess: async (workspace: DraftWorkspace, { key }) => {
       forget(key);
       await client.cancelQueries({ queryKey: planKey(id) });
-      client.setQueryData(planKey(id), withWorkspace(workspace));
+      client.setQueryData<PlanData>(planKey(id), (data) =>
+        data?.draft ? { ...data, draft: { ...data.draft, workspace } } : data,
+      );
     },
     onError: (error, { key }) => {
       if (resendable(error)) return;
@@ -105,10 +80,10 @@ function useReconcile(id: number, draftId: number) {
     },
   });
   const send = (decisions: UnitDecision[], onSaved: (workspace: DraftWorkspace) => void) => {
-    const text = JSON.stringify([draftId, decisions]);
+    const text = JSON.stringify(decisions);
     const key = unsure.current?.decisions === text ? unsure.current.key : newKey();
     unsure.current = { key, decisions: text };
-    mutation.mutate({ decisions, key, draftId }, { onSuccess: onSaved });
+    mutation.mutate({ decisions, key }, { onSuccess: onSaved });
   };
   return { mutation, send };
 }
@@ -200,7 +175,6 @@ function ReconcileStep({
   workspace,
   reconcile,
   sent,
-  replaced,
   checking,
   headingRef,
   onSend,
@@ -209,8 +183,6 @@ function ReconcileStep({
   reconcile: Reconcile["mutation"];
   /** Whether a match was already sent from this gate. */
   sent: boolean;
-  /** Whether another draft took the place of the one the gate was opened for. */
-  replaced: boolean;
   headingRef: (node: HTMLHeadingElement | null) => void;
   /** Whether the gate is previewing again after a match. */
   checking: boolean;
@@ -239,14 +211,12 @@ function ReconcileStep({
   // A draft with nothing to decide is matched without asking, once per gate and only before
   // any other send, so the user's answers are never replaced. If the core still asks after
   // that, the user sends it again, so a core that keeps refusing is never written in a loop.
-  // Opening the gate asked for its own draft only, so the user also sends it for another.
   const sentOnce = useRef(false);
   useEffect(() => {
-    if (!automatic || sent || replaced || offline || sentOnce.current || reconcile.isPending)
-      return;
+    if (!automatic || sent || offline || sentOnce.current || reconcile.isPending) return;
     sentOnce.current = true;
     onSend([]);
-  }, [automatic, sent, replaced, offline, reconcile.isPending, onSend]);
+  }, [automatic, sent, offline, reconcile.isPending, onSend]);
 
   const decidable = conflicts.filter((c) => conflictOptions(workspace, c).length > 0);
   const blocked = stepBlocked({
@@ -291,9 +261,7 @@ function ReconcileStep({
         </p>
       )}
       {/* The automatic match offers its button only once its own send has settled. */}
-      {(!automatic ||
-        reconcile.isError ||
-        ((sent || replaced) && !reconcile.isPending && !checking)) && (
+      {(!automatic || reconcile.isError || (sent && !reconcile.isPending && !checking)) && (
         <div className="pp-dialog-actions">
           <button
             type="button"
@@ -332,27 +300,18 @@ function ReconcileStep({
  * off. After a match is saved the gate previews again, and once that preview loads,
  * focus moves to what the match did.
  */
-export function useMatchStep({
-  id,
-  openedFor,
-  workspace,
-  preview,
-  onMatched,
-}: {
-  id: number;
-  /** The draft the user opened the gate for. */
-  openedFor: number;
-  workspace: DraftWorkspace;
+export function useMatchStep(
+  id: number,
+  workspace: DraftWorkspace,
   preview: {
     error: Error | null;
     isError: boolean;
     isFetching: boolean;
     refetch: () => Promise<unknown>;
-  };
-  onMatched: () => void;
-}): { needed: boolean; step: ReactNode; done: ReactNode } {
-  const draftId = workspace.draft.draft_id;
-  const reconcile = useReconcile(id, draftId);
+  },
+  onMatched: () => void,
+): { needed: boolean; step: ReactNode; done: ReactNode } {
+  const reconcile = useReconcile(id, workspace.draft.draft_id);
   const [sent, setSent] = useState(false);
   const [matched, setMatched] = useState(false);
   // Where focus goes once the answer is on screen: the summary, or the step's questions.
@@ -385,7 +344,6 @@ export function useMatchStep({
         workspace={workspace}
         reconcile={reconcile.mutation}
         sent={sent}
-        replaced={draftId !== openedFor}
         checking={preview.isFetching}
         headingRef={focusOn("step")}
         onSend={send}

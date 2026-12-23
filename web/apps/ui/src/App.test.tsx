@@ -9,6 +9,7 @@ import {
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "./App";
+import { PLAN_NETWORK } from "./builds/PlanReconcile";
 import { shouldRetryManualBurst } from "./builds/BuildCheckoff";
 import { shouldRetryRestoreDraft } from "./builds/BuildHistory";
 import { shouldRetryAcceptDraft, shouldRetryDraftWrite } from "./builds/BuildPlan";
@@ -471,6 +472,31 @@ describe("the app's QueryClient", () => {
       onlineManager.setOnline(true);
       await new Promise((settled) => setTimeout(settled, 20));
       expect(mutationFn).toHaveBeenCalledTimes(2);
+    } finally {
+      focusManager.setFocused(undefined);
+      onlineManager.setOnline(true);
+      client.unmount();
+    }
+  });
+
+  it("goes on with that retry beside a Plan save that waits for the network", async () => {
+    const held = vi.fn(async () => "saved");
+    const mutationFn = vi.fn(() => Promise.reject(new TypeError("Failed to fetch")));
+    const client = createQueryClient();
+    client.mount();
+    const plan = new MutationObserver(client, { mutationFn: held, ...PLAN_NETWORK });
+    const observer = new MutationObserver(client, { mutationFn, retry: 1, retryDelay: 0 });
+    try {
+      onlineManager.setOnline(false);
+      focusManager.setFocused(false);
+      const saved = plan.mutate();
+      const sent = observer.mutate().catch((error: Error) => error.message);
+      await waitFor(() => expect(observer.getCurrentResult().isPaused).toBe(true));
+      focusManager.setFocused(true);
+      expect(await sent).toBe("Failed to fetch");
+      expect(held).not.toHaveBeenCalled();
+      onlineManager.setOnline(true);
+      expect(await saved).toBe("saved");
     } finally {
       focusManager.setFocused(undefined);
       onlineManager.setOnline(true);

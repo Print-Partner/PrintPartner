@@ -22,11 +22,8 @@ export class ContractError extends Error {
   }
 }
 
-/** A write refused here, before it was sent, so its outcome is known. */
-export class NotSentError extends Error {}
-
 /** A write body that fails the generated request schema; it is never sent. */
-export class RequestContractError extends NotSentError {
+export class RequestContractError extends Error {
   constructor(path: string) {
     super(`The request for ${path} does not match the client contract, so it was not sent`);
     this.name = "RequestContractError";

@@ -1,6 +1,7 @@
 import {
   QueryClient,
   QueryClientProvider,
+  onlineManager,
   type DefaultError,
   type DefaultedQueryObserverOptions,
   type FetchQueryOptions,
@@ -69,12 +70,12 @@ class AppQueryClient extends QueryClient {
   }
 
   /**
-   * The base class calls this, waits for it, and then lets reads run. They do not wait here: a
-   * change can be queued behind a read that paused with it (the Plan's saves read the draft in
-   * between), or never be answered. So a read can replace what is on screen while a change is
-   * under way, and each change must name what it was made for.
+   * The base class does nothing here while the browser is offline, so a retry that a hidden window
+   * paused would wait for the network. What the Plan tab holds (`PLAN_NETWORK`) stays held, so
+   * nothing may wait for it.
    */
   override resumePausedMutations(): Promise<unknown> {
+    if (onlineManager.isOnline()) return super.resumePausedMutations();
     void this.getMutationCache().resumePausedMutations();
     return Promise.resolve();
   }

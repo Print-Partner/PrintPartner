@@ -204,7 +204,9 @@ function core({
   });
 }
 
-function renderAt(fetchImpl: ReturnType<typeof core>) {
+const renderAt = (fetchImpl: ReturnType<typeof core>) => renderRouted(fetchImpl).queryClient;
+
+function renderRouted(fetchImpl: ReturnType<typeof core>) {
   vi.stubGlobal("fetch", fetchImpl);
   const router = createMemoryRouter(routes, { initialEntries: ["/builds/2/plan"] });
   const queryClient = createQueryClient();
@@ -213,7 +215,7 @@ function renderAt(fetchImpl: ReturnType<typeof core>) {
     mutations: { ...queryClient.getDefaultOptions().mutations, retryDelay: 0 },
   });
   render(<App router={router} queryClient={queryClient} />);
-  return queryClient;
+  return { router, queryClient };
 }
 
 const writes = (fetchMock: ReturnType<typeof core>) =>
@@ -2461,6 +2463,134 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     await within(gate).findByText(/Bracket v2/);
     // The browser clicks a button when Space is let go, unless the page stops that.
     expect(fireEvent.keyUp(accept, { key: " ", code: "Space" })).toBe(false);
+  });
+});
+
+describe("GRE-2506 an edit that is not saved is named until the user saves it or lets it go", () => {
+  const HEADER = "/api/v2/plans/2/drafts/header";
+  const SAVE = "/api/v2/plans/2/drafts/save";
+  const NAME = "Name: Bracket kit v3";
+  const BRACKET = "stl/bracket.stl quantity: 7";
+  /** A core that refuses every edit unless `answer` says otherwise. */
+  const refusing = (answer: Handler = () => undefined) =>
+    core({
+      write: (path, init) =>
+        answer(path, init) ??
+        (path === HEADER || path === SAVE ? problem(409, "header_changed") : undefined),
+    });
+  const edit = async (name: string, value: string) => {
+    const box = await screen.findByRole<HTMLInputElement>("textbox", { name });
+    fireEvent.change(box, { target: { value } });
+    fireEvent.blur(box);
+  };
+  const BRACKETS = "Quantity of bracket.stl, blank for 2 from the Source";
+  const refusal = () => screen.findByText(/^Not saved: /);
+  const openGate = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    return screen.findByRole("dialog", { name: "Accept this draft" });
+  };
+  const listed = (list: HTMLElement) =>
+    within(list)
+      .queryAllByRole("listitem")
+      .map((item) => item.textContent);
+  const notes = () => screen.queryByRole("region", { name: "Unsaved edits" });
+  const leave = async () => {
+    fireEvent.click(document.querySelector('a[href="/builds"]')!);
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull());
+  };
+  const comeBack = async (router: ReturnType<typeof createMemoryRouter>) => {
+    await act(() => router.navigate("/builds/2/plan"));
+    await screen.findByRole("textbox", { name: "Name" });
+  };
+
+  it("names them in the gate, which accepts only once the user goes on without them", async () => {
+    const fetchMock = refusing((path) => (path.endsWith("/apply") ? json(RECEIPT) : undefined));
+    renderAt(fetchMock);
+    await edit("Name", "Bracket kit v3");
+    await refusal();
+    await edit(BRACKETS, "7");
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+    const gate = await openGate();
+    const warning = await within(gate).findByRole("alert");
+    expect(listed(warning)).toEqual([NAME, BRACKET]);
+    const accept = within(gate).getByRole("button", { name: "Accept" });
+    await within(gate).findByText("Save the edits named above, or go on without them.");
+    fireEvent.click(accept);
+    expect(
+      within(gate).getByRole<HTMLButtonElement>("button", { name: "Stage for Apply" }).disabled,
+    ).toBe(true);
+    fireEvent.click(within(gate).getByRole("checkbox", { name: "Go on without them" }));
+    expect(accept.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(accept);
+    await screen.findByText(/^Accepted\./);
+    expect(writes(fetchMock).filter(({ path }) => path.endsWith("/apply"))).toHaveLength(1);
+    // They are still named, and nothing sends them to the next draft by itself.
+    expect(listed(notes()!)).toEqual([NAME, BRACKET]);
+    expect(field("Name").value).toBe("Bracket kit v2");
+    const sent = writes(fetchMock).length;
+    fireEvent.blur(field("Name"));
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(writes(fetchMock)).toHaveLength(sent);
+  });
+
+  it("names an edit refused before the user left, until it is saved", async () => {
+    let refuse = true;
+    const fetchMock = refusing((path) =>
+      path === HEADER && !refuse
+        ? json({
+            receipt: { profile_id: 2, draft_id: 9, header: draftHeader(2).draft },
+            header: draftHeader(2),
+          })
+        : undefined,
+    );
+    const { router } = renderRouted(fetchMock);
+    await edit("Name", "Bracket kit v3");
+    await refusal();
+    await leave();
+    await comeBack(router);
+    expect(listed(notes()!)).toEqual([NAME]);
+    refuse = false;
+    await edit("Name", "Bracket kit v3");
+    await waitFor(() => expect(notes()).toBeNull());
+  });
+
+  it("names an edit refused after the user left, until it is dismissed", async () => {
+    let refuse!: () => void;
+    const fetchMock = refusing((path) =>
+      path === SAVE
+        ? new Promise<Response>((answer) => {
+            refuse = () => answer(problem(409, "draft_changed"));
+          })
+        : undefined,
+    );
+    const { router } = renderRouted(fetchMock);
+    await edit(BRACKETS, "7");
+    await waitFor(() => expect(refuse).toBeTruthy());
+    await leave();
+    refuse();
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    await comeBack(router);
+    expect(listed(notes()!)).toEqual([BRACKET]);
+    const gate = await openGate();
+    expect(listed(await within(gate).findByRole("alert"))).toEqual([BRACKET]);
+    fireEvent.click(within(gate).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss unsaved edits" }));
+    await waitFor(() => expect(notes()).toBeNull());
+    expect(within(await openGate()).queryByRole("alert")).toBeNull();
+  });
+
+  it.each([
+    ["a header field", "Name", "Bracket kit v3", "Bracket kit v2"],
+    ["a quantity", BRACKETS, "7", ""],
+  ])("drops the refusal of %s once it holds its saved value again", async (_, box, value, back) => {
+    const fetchMock = refusing();
+    renderAt(fetchMock);
+    await edit(box, value);
+    await refusal();
+    await edit(box, back);
+    await waitFor(() => expect(screen.queryByText(/^Not saved: /)).toBeNull());
+    expect(writes(fetchMock)).toHaveLength(1);
+    expect(within(await openGate()).queryByRole("alert")).toBeNull();
   });
 });
 

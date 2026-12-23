@@ -130,7 +130,8 @@ Only the server entry point allows environment-driven update checks. By coordina
   `/__desktop/moonraker-hosts` route does; both replay
   `fixtures/drivers/moonraker/host-snapshot-parity.json`. The gateway rereads
   the setting every second, so a changed, disabled or removed host replaces or
-  cancels its one poller. A malformed setting stops every poller and the route
+  cancels its one poller, and one that panicked is replaced, its last reading
+  dropped (GRE-2507). A malformed setting stops every poller and the route
   answers 503 `Printer monitoring unavailable`.
   PrusaLink status (GRE-1175): the same watchers also poll the stored
   PrusaLink hosts, through the PrusaLink driver's Digest-authenticated status

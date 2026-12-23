@@ -52,6 +52,7 @@ use axum::{
 };
 use pp_storage::{
     checkoff_progress::print_file::MAX_UPLOAD_BYTES,
+    printer_hosts::HostIdentity,
     read_model::{ReadClient, farm::QueuedSend},
     send_queue::writes::{
         BAD_UNITS, CHANGED, NewItem, Reply, Request, SendQueueClient, may_have_written,
@@ -107,7 +108,7 @@ pub struct ReconcileSendRequest {
 /// Whether a stored item can go to its printer now. `pp-core` implements it
 /// over the fleet settings, the staged file and the status watchers.
 pub trait SendTargets: Send + Sync + 'static {
-    /// The host name to label the send with, or why it cannot be sent.
+    /// The host the printer is linked to, or why the item cannot be sent.
     /// `idle` asks for an idle printer. Called on a blocking thread.
     fn prepare(&self, item: &Value, idle: bool) -> Prepared;
     /// The host name to label a new item for `printer_id` with, or why that
@@ -145,7 +146,10 @@ pub enum Restaged {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Prepared {
     Ready {
+        /// Labels the send.
         host_name: String,
+        /// The only host the worker may send it to.
+        host: HostIdentity,
     },
     /// The staged file is gone: the item becomes an error.
     Missing,
@@ -295,11 +299,12 @@ impl Writes<'_> {
         }
         let idle = item["wait_for_idle"] == true && !force;
         match targets.prepare(&item, idle) {
-            Prepared::Ready { host_name } => {
+            Prepared::Ready { host_name, host } => {
                 let reply = self.apply(Request::Dispatch {
                     id,
                     printer_id,
                     host_name,
+                    host,
                 })?;
                 if matches!(reply, Reply::Dispatched { .. }) {
                     targets.dispatched();

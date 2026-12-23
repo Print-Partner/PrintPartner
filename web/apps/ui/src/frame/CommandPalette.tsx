@@ -1,6 +1,7 @@
 import { Command as Cmdk } from "cmdk";
 import { useRef, useState } from "react";
 import { Dialog } from "./Dialog";
+import { endPress } from "./press";
 
 export interface Command {
   id: string;
@@ -79,6 +80,8 @@ export function CommandPalette({
           <NoMatch
             search={search}
             clear={() => {
+              // The commands come back under the pointer.
+              endPress();
               setSearch("");
               input.current?.focus();
             }}

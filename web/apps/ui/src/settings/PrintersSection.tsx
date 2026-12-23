@@ -1,11 +1,12 @@
 import type { RouteRequest, RouteResponse } from "@print-partner/rust-client";
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { useId, useState, type ComponentProps, type FormEvent } from "react";
+import { useId, useLayoutEffect, useState, type ComponentProps, type FormEvent } from "react";
 import { CoreError } from "../core/client";
 import { readCore, RequestContractError, writeCore } from "../core/rust";
 import { reason, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { endPress } from "../frame/press";
 import {
   HIDDEN_NOTE,
   integrationsQuery,
@@ -120,6 +121,8 @@ function AddPrinter({ onClose, onDone }: { onClose: () => void; onDone: (text: s
   const checked = probe?.of === target ? probe.result : null;
   const passed = answered(checked);
   const held = saved !== null || unsure !== null;
+  // The buttons change what they do, so a double click must not go on to the new ones.
+  useLayoutEffect(endPress, [held, unchecked]);
   const mayAdd = held || checked !== null;
   const unread = (what: string, failure: unknown) => {
     setUnchecked(true);
@@ -424,6 +427,8 @@ function RemovePrinter({ printer, shared, onClose, onRemoved }: { printer: Print
   const [printerGone, setPrinterGone] = useState(false);
   const [connectionUncertain, setConnectionUncertain] = useState(false);
   const write = useWrite();
+  // "Delete printer" becomes "Delete connection", which is for the user to press.
+  useLayoutEffect(endPress, [printerGone]);
   const link = shared ? null : printer.integration;
   const remove = () =>
     write.run(async () => {

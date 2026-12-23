@@ -11,6 +11,7 @@ import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
 import type { PlanData } from "./plan";
@@ -2990,6 +2991,31 @@ describe("GRE-1276 the Accept gate matches printed units first", () => {
     act(() => held.splice(0).forEach((resolve) => resolve(json(matched()))));
   });
 
+  it("does not open Apply with the double click that stages the draft", async () => {
+    const proposal = {
+      id: "draft-9",
+      plan_id: 2,
+      label: "Accept the draft",
+      summary: "Accept the draft.",
+      params: {},
+      staged_by: "synthetic",
+      state: "pending",
+      created_at: "2026-11-26T15:00:00Z",
+      expires_at: "2026-11-26T23:00:00Z",
+      depends_on: [],
+    };
+    renderAt(core({ write: (path) => (path.endsWith("/propose") ? json(proposal) : undefined) }));
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    const gate = await screen.findByRole("dialog", { name: "Accept this draft" });
+    await within(gate).findByText(/saves a snapshot/);
+    const place = newPlace();
+    clickAt(within(gate).getByRole("button", { name: "Stage for Apply" }), place);
+    clickAt(await within(gate).findByRole("link", { name: "Open Apply" }), place);
+    // Let a navigation the click started finish before checking that there was none.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(gate.isConnected).toBe(true);
+  });
+
   it("changes nothing for a draft that needs no match", async () => {
     const fetchMock = core({
       write: (path) => (path.endsWith("/apply") ? json(RECEIPT) : undefined),
@@ -3071,8 +3097,11 @@ describe("GRE-1276 the Accept gate matches printed units first", () => {
         name: "Keep the units already printed for the accepted gear.stl.",
       }),
     );
-    fireEvent.click(save);
+    const place = newPlace();
+    clickAt(save, place);
     await within(gate).findByText(/^Printed units matched/);
+    // A double click does not go on to Accept.
+    expect(clickAt(within(gate).getByRole("button", { name: "Accept" }), place)).toBe(false);
     expect(reconciles(fetchMock).map((sent) => sent.body)).toEqual([
       {
         expected_snapshot_digest: DIGEST,

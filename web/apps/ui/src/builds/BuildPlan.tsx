@@ -33,6 +33,7 @@ import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { endPress } from "../frame/press";
 import { queryScreenState } from "../screen/queryState";
 import { NotFound } from "../screen/screens";
 import { ModuleOff, MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
@@ -1156,6 +1157,8 @@ function AcceptGate({
     preview,
     onMatched: () => accept.reset(),
   });
+  // An answer can put Accept, or a link, where the button that asked for it was.
+  useLayoutEffect(endPress, [match.needed, preview.isError, stage.isSuccess]);
   const blocked = gateBlocked({
     preview,
     data,

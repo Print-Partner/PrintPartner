@@ -104,8 +104,16 @@ impl Farm {
         rusqlite::Connection::open(self.root.path().join("print-partner.db")).unwrap()
     }
 
+    /// The host a Send now checks for `printer`, as [`QueueTargets`] reads it.
+    fn host(&self, printer: &str) -> HostIdentity {
+        match printer_hosts::printer_link(&self.owner.client(), READER_WAIT, printer).unwrap() {
+            PrinterLink::Linked(integration) => integration.identity(),
+            other => panic!("{printer} has no host: {other:?}"),
+        }
+    }
+
     fn send(&self, id: &str) -> Reply {
-        let printer_id = self
+        let printer_id: String = self
             .database()
             .query_row(
                 "SELECT printer_id FROM printer_send_queue WHERE id=?1",
@@ -120,6 +128,7 @@ impl Farm {
                 Credential::Session(Secret::new(self.token.clone())),
                 Request::Dispatch {
                     id: id.into(),
+                    host: self.host(&printer_id),
                     printer_id,
                     host_name: "Micron host".into(),
                 },
@@ -1042,6 +1051,7 @@ async fn run_next_never_claims_a_source_import() {
 }
 
 mod prusalink;
+mod relinked;
 mod upload_only;
 
 #[tokio::test(flavor = "multi_thread")]

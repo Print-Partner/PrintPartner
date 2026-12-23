@@ -160,6 +160,8 @@ const confirmByKey = () => fireEvent.click(holdButton(), { detail: 0 });
 
 afterEach(() => {
   cleanup();
+  // The next test's first press is not the second click of this one's.
+  fireEvent.blur(window);
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -289,6 +291,33 @@ describe("GRE-2228 Cancel print alertdialog", () => {
     expect(posts()).toEqual([]);
   });
 
+  it("never sends with the press or the key that opened it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { posts } = core(() => json(receipt()));
+    const trigger = renderButton();
+    trigger.focus();
+    const at = { button: 0, clientX: 295, clientY: 318 };
+    const press = (button: HTMLElement, hold: number) => {
+      fireEvent.pointerDown(button, at);
+      act(() => vi.advanceTimersByTime(hold));
+      fireEvent.pointerUp(button, at);
+      fireEvent.click(button, { ...at, detail: 1 });
+    };
+    press(trigger, 30);
+    act(() => vi.advanceTimersByTime(110));
+    press(holdButton(), 875);
+    expect(posts()).toEqual([]);
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Keep printing" }));
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(trigger);
+    const keep = within(dialog()).getByRole("button", { name: "Keep printing" });
+    // `fireEvent` returns false when the repeat was stopped before it could press the button.
+    expect(fireEvent.keyDown(keep, { key: "Enter", repeat: true })).toBe(false);
+    fireEvent.keyUp(keep, { key: "Enter" });
+  });
+
   it("sends only after a full hold, once, with the expected file and a request id", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { posts } = core(() => json(receipt()));
@@ -355,6 +384,7 @@ describe("GRE-2228 Cancel print alertdialog", () => {
   ])("explains an unknown outcome when %s and never sends again", async (_, answer) => {
     const { posts } = core(answer);
     open();
+    fireEvent.keyDown(holdButton(), { key: "Enter" });
     confirmByKey();
     const alert = await within(dialog()).findByRole("alert");
     expect(alert.textContent).toContain("could not confirm whether Micron cancelled");
@@ -362,7 +392,11 @@ describe("GRE-2228 Cancel print alertdialog", () => {
     // The core's own reassurance is not repeated inside the banner.
     expect(alert.textContent).not.toContain("is never resent");
     expect(within(dialog()).queryByRole("button", { name: "Cancel print" })).toBeNull();
-    expect(document.activeElement).toBe(within(dialog()).getByRole("button", { name: "Close" }));
+    const close = within(dialog()).getByRole("button", { name: "Close" });
+    expect(document.activeElement).toBe(close);
+    // Enter, still held, does not close the warning. A new press does.
+    expect(fireEvent.keyDown(close, { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(close, { key: "Enter" })).toBe(true);
     expect(posts()).toHaveLength(1);
   });
 

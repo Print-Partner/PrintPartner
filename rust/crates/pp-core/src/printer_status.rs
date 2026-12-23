@@ -211,6 +211,18 @@ pub(crate) fn observed(status: &MoonrakerStatus, id: &str) -> Observation {
     observe(&observations, id, observations.latest(id))
 }
 
+/// [`observed`], but only a status that came from the host a send would go to.
+pub(crate) fn observed_from(
+    status: &MoonrakerStatus,
+    host: &crate::send_worker::ReadHost,
+) -> Observation {
+    let Some(observations) = status.observations() else {
+        return Observation::Unavailable;
+    };
+    let latest = observations.latest_from(&host.id, &host.kind, &host.base_url);
+    observe(&observations, &host.id, latest)
+}
+
 /// Whether the status watchers poll this kind of integration.
 fn watched(kind: &IntegrationKind) -> bool {
     matches!(

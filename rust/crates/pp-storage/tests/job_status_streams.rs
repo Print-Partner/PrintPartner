@@ -73,6 +73,7 @@ fn printer_upload() -> Payload {
         host_name: None,
         checkoff_units: vec![],
         unlabeled_names: vec![],
+        checked_host: None,
     }
 }
 

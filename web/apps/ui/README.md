@@ -46,8 +46,9 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   the package itself. A dialog that puts another button in a button's place while
   it is open calls `endPress` from `src/frame/press.ts`. A browser presses a button
   when Space is let go, so that file also refuses a Space that went down before
-  `endPress`, or on a button that was off (`aria-disabled`) and is on by then. On a
-  button that is still off, Space can still say why. Type to filter, Up and Down,
+  `endPress`. A press by Space, mouse or touch that went down on a button that was
+  off (`aria-disabled`) does nothing if the button is on by the time it is let go;
+  if it is still off, the press can still say why. Type to filter, Up and Down,
   Enter, Escape; keys that belong to an IME composition are left alone.
   Focus stays in the dialog and returns to the element that opened it.
 - The "Printer pulse" header region counts printers by state from

@@ -252,16 +252,18 @@ orders** in a ready preview, and under a `duplicate_order` preview refusal whose
 only when there are several) and a name, which defaults to
 `<holding Build> experiment`. The holder's name is shortened so the default fits
 the 4,096-code-point Build name limit, and the gate refuses a longer edited name
-before sending. The option sends no `Idempotency-Key`, so the gate
-sends it when clicked, even while the browser reports offline, and never queues
-or resends it: after a lost answer or a 5xx it tells the user to check the
-Builds list. On 201 it links to the experiment's Plan tab. The draft in the gate
-and the holding Build are not changed. The gate's text says the experiment
-starts with a draft only when the holding Build has an Accepted Plan, and on a
-201 with `draft_id: null` it says the experiment has no draft yet. A draft that
-proposes a held order stays refused at Accept (`duplicate_order`). A Build that
-already shared its order in copied data keeps it, so its ready preview lists the
-duplicate and Accept stays available.
+before sending. It sends a run of spaces as one, as the page shows it. The option sends no `Idempotency-Key`, so the gate sends it when
+clicked, even while the browser reports offline, and never queues or resends it.
+After a lost answer or a 5xx the user may press again: no two Builds have one
+name, so the core refuses a repeat with `duplicate_build_name` if the first one
+landed, and the gate then points to the Builds list. On 201 it links to the
+experiment's Plan tab, and the button stays off until the name changes. The
+draft in the gate and the holding Build are not changed. The gate's text says
+the experiment starts with a draft only when the holding Build has an Accepted
+Plan, and on a 201 with `draft_id: null` it says the experiment has no draft
+yet. A draft that proposes a held order stays refused at Accept
+(`duplicate_order`). A Build that already shared its order in copied data keeps
+it, so its ready preview lists the duplicate and Accept stays available.
 
 Deleting a Build with experiments returns 409 `build_has_experiments` with
 `builds: [{build_id, name}]`, ordered by ID, and writes nothing. Archived

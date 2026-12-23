@@ -513,8 +513,9 @@ loading. The dialog never sends a file to a printer.
 
 A press never carries over into another action (`frame/press.ts`): Enter held on
 Apply, or a double click on it, does nothing to the queue behind the dialog, where
-a reorder would replace Reflow's Undo. **Preview again** is never where **Apply**
-is, so a second click cannot apply a plan nobody has read.
+a reorder would replace Reflow's Undo. When a new plan or its print times appear,
+the buttons can move, so for 800 ms a press where the last one was does nothing:
+a second press on **Preview again** cannot apply a plan nobody has read.
 
 ## Checkoff units a send links (GRE-1896)
 

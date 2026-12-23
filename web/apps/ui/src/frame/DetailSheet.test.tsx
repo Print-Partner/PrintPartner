@@ -46,6 +46,8 @@ function openSheet(props: Parameters<typeof Harness>[0] = {}) {
 
 afterEach(() => {
   cleanup();
+  // The next test's first press is not the second click of this one's.
+  fireEvent.blur(window);
   vi.useRealTimers();
 });
 

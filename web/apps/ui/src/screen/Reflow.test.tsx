@@ -126,6 +126,7 @@ function serve({
   path = "/farm",
   preview = PREVIEW,
   schedule = () => json(SCHEDULE),
+  planned,
   apply,
   reread,
   firstRead,
@@ -134,6 +135,8 @@ function serve({
   path?: string;
   preview?: typeof PREVIEW;
   schedule?: () => Response;
+  /** Holds each preview's answer. */
+  planned?: () => Promise<void> | undefined;
   apply?: () => Response | Promise<Response>;
   /** Answers queue reads after an Apply was sent, in place of the queue. */
   reread?: () => Response | Promise<Response>;
@@ -151,7 +154,10 @@ function serve({
     if (init?.method === "POST") {
       const call = { path, body: JSON.parse(String(init.body)) as Record<string, unknown> };
       posts.push(call);
-      if (path === REFLOW && call.body.mode === "preview") return json(preview);
+      if (path === REFLOW && call.body.mode === "preview") {
+        await planned?.();
+        return json(preview);
+      }
       if (path === REFLOW) {
         const custom = await apply?.();
         if (custom) return custom;
@@ -372,6 +378,66 @@ describe("Reflow", () => {
     expect(reflows()).toHaveLength(2);
     // The outcome sits with the choices, which stay in view under a long plan.
     expect(alert.parentElement).toBe(again.closest(".pp-reflow-foot"));
+  });
+
+  it("never applies a new plan with a press aimed at what was there before it", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    let slow: Promise<void> | undefined;
+    const { reflows } = serve({
+      planned: () => slow,
+      apply: () => problem(409, "queue_changed"),
+    });
+    const press = (button: HTMLElement) => {
+      const at = { clientX: 100, clientY: 800, button: 0 };
+      fireEvent.pointerDown(button, at);
+      fireEvent.pointerUp(button, at);
+      fireEvent.click(button, { ...at, detail: 1 });
+    };
+    const box = await openWithF();
+    await within(box).findByRole("region", { name: "Target printers after Reflow" });
+    fireEvent.click(applyButton(box));
+    const again = await within(box).findByRole("button", { name: "Preview again" });
+    let answer = () => {};
+    slow = new Promise((done) => (answer = done));
+    press(again);
+    await within(box).findByText("Checking which queued plates can move…");
+    // The core takes longer to answer than a double click lasts.
+    vi.advanceTimersByTime(1100);
+    await act(async () => answer());
+    await within(box).findByRole("region", { name: "Target printers after Reflow" });
+    vi.advanceTimersByTime(200);
+    press(applyButton(box));
+    vi.advanceTimersByTime(900);
+    press(applyButton(box));
+    await within(box).findByRole("alert");
+    const modes = reflows().map((post) => post.body.mode);
+    expect(modes).toEqual(["preview", "apply", "preview", "apply"]);
+    fireEvent.blur(window);
+    vi.useRealTimers();
+  });
+
+  it("says why Apply is off while it checks, and names nothing that is not there", async () => {
+    let answer = () => {};
+    serve({
+      apply: () => new Promise((done) => (answer = () => done(problem(409, "queue_changed")))),
+    });
+    await trigger();
+    fireEvent.keyDown(document.body, { key: "f" });
+    const box = screen.getByRole("dialog", { name: "Reflow the queue" });
+    const why = () => {
+      const id = applyButton(box).getAttribute("aria-describedby");
+      return id && document.getElementById(id)!.textContent;
+    };
+    expect(why()).toBe("Checking which queued plates can move…");
+    await waitFor(() => expect(applyButton(box).getAttribute("aria-disabled")).toBeNull());
+    expect(why()).toBeNull();
+    fireEvent.click(applyButton(box));
+    const pending = await within(box).findByRole("button", { name: "Applying…" });
+    expect(pending.getAttribute("aria-disabled")).toBe("true");
+    expect(pending.getAttribute("aria-describedby")).toBeNull();
+    await act(async () => answer());
+    await within(box).findByRole("alert");
+    expect(why()).toMatch(/so nothing moved/);
   });
 
   it("previews once under StrictMode", async () => {

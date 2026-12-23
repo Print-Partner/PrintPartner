@@ -1,6 +1,6 @@
 import type { ReflowResult, ScheduleView } from "@print-partner/rust-client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
 import { scheduleQuery } from "../core/schedule";
@@ -176,6 +176,10 @@ function Plan({ preview, printers }: { preview: Preview; printers: Printers }) {
   const schedule = useQuery({ ...scheduleQuery, refetchOnMount: "always" });
   // Only a schedule read for this preview: an older one can show plates where they no longer are.
   const view = schedule.isFetchedAfterMount && !schedule.isError ? schedule.data : undefined;
+  // A new plan, then its print times, move the buttons: the next press may be aimed at what was
+  // there, so it must not apply a plan nobody has read.
+  const timed = view !== undefined;
+  useLayoutEffect(endPress, [timed, schedule.isError]);
   const { moves, skipped } = preview;
   const names = new Map(printers.map(({ id, name }) => [id, name]));
   const nameOf = (id: string) => names.get(id) ?? id;
@@ -271,7 +275,6 @@ function WhyNoApply({
       <p id={id} role="alert">
         {problem}
       </p>
-      {/* Never where Apply is, so a second click cannot apply a plan nobody has read. */}
       <p>
         <button type="button" className="pp-button" {...oncePerPress(onAgain)}>
           Preview again
@@ -324,11 +327,8 @@ function ReflowDialog({
   };
   const close = () => !apply.isPending && onClose();
   const plan = preview.data;
-  const off = offline
-    ? OFFLINE_REASON
-    : plan?.moves.length === 0
-      ? "There is nothing to apply."
-      : null;
+  const nothing = plan?.moves.length === 0 ? "There is nothing to apply." : null;
+  const off = plan && offline ? OFFLINE_REASON : nothing;
   const problem = preview.isError
     ? `Could not preview Reflow: ${reason(preview.error)}`
     : apply.isError
@@ -340,11 +340,15 @@ function ReflowDialog({
       {plan ? (
         <Plan preview={plan} printers={printers} />
       ) : (
-        !problem && <p role="status">Checking which queued plates can move…</p>
+        !problem && (
+          <p id={why} role="status">
+            Checking which queued plates can move…
+          </p>
+        )
       )}
       {/* Beside the choices, which stay in view: a long plan would hide the outcome above it. */}
       <div className="pp-reflow-foot">
-        <WhyNoApply id={why} problem={problem} off={plan ? off : null} onAgain={again} />
+        <WhyNoApply id={why} problem={problem} off={off} onAgain={again} />
         <div className="pp-dialog-actions">
           <button
             ref={keep}
@@ -359,7 +363,7 @@ function ReflowDialog({
             type="button"
             className="pp-button pp-button-primary"
             aria-disabled={!ready || undefined}
-            aria-describedby={ready ? undefined : why}
+            aria-describedby={problem || off || !plan ? why : undefined}
             {...oncePerPress(() => ready && apply.mutate(plan.preview_id))}
           >
             {apply.isPending ? "Applying…" : "Apply reflow"}

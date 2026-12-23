@@ -82,25 +82,23 @@ const skipped = [
   stays("q5", "nozzle_mismatch", "No printer can take this file: 2 nozzle mismatch"),
 ];
 
-function core({ held = 1, refuse = false } = {}) {
+function core({ held = 1, refuse = false, replacement = null } = {}) {
   const base = fakeCore(3);
   const before = PLATES.map(item);
   let items = before;
   let version = 3;
   let previewed = false;
+  let previews = 0;
   return (pathname, request) => {
     const answer = (body) => ({ status: 200, body });
     if (request.method === "POST" && pathname === `${QUEUE}/reflow`) {
       // The dialog previews first; the next request is the apply. `check` reads the bodies.
       previewed = !previewed;
-      if (previewed)
-        return answer({
-          mode: "preview",
-          preview_id: "pv",
-          queue_version: version,
-          moves,
-          skipped,
-        });
+      if (previewed) {
+        previews += 1;
+        const plan = previews > 1 && replacement ? replacement : { moves, skipped };
+        return answer({ mode: "preview", preview_id: "pv", queue_version: version, ...plan });
+      }
       if (refuse) return { status: 409, body: { code: "queue_changed", message: "changed" } };
       items = before.map((i) => ({ ...i, printer_id: TARGET[i.id] ?? i.printer_id }));
       version += 1;
@@ -195,6 +193,59 @@ async function checkRefusalOnPhone(browser, origin) {
   }
   if (problems.length) throw new Error(`chromium reflow on a phone: ${problems.join("; ")}`);
   log("PASS chromium reflow: a refusal is in view, and Preview again never applies the new plan");
+}
+
+/**
+ * On the narrowest phone the two choices wrap, so Apply starts a line. A slow, shorter new plan
+ * then moves it to where Preview again was: a second press there, by mouse or touch, never applies.
+ */
+async function checkShorterPlanOnNarrowPhone(browser, origin, touch) {
+  current = core({ held: 9, refuse: true, replacement: { moves: moves.slice(0, 1), skipped: [] } });
+  const context = await browser.newContext({
+    viewport: { width: 310, height: 900 },
+    hasTouch: touch,
+  });
+  const page = await context.newPage();
+  const press = (at) => (touch ? page.touchscreen.tap(...at) : page.mouse.click(...at));
+  const middle = (box) => [box.x + box.width / 2, box.y + box.height / 2];
+  const problems = [];
+  try {
+    const { dialog, posts } = await openReflow(page, origin);
+    const apply = dialog.getByRole("button", { name: "Apply reflow" });
+    await apply.click();
+    const again = dialog.getByRole("button", { name: "Preview again" });
+    await again.waitFor({ timeout: 10_000 });
+    await page.route(
+      "**/reflow",
+      async (route) => {
+        await page.waitForTimeout(1100);
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    const was = await again.boundingBox();
+    await press(middle(was));
+    const ready = dialog.locator('button:not([aria-disabled]):text("Apply reflow")');
+    await ready.waitFor({ timeout: 10_000 });
+    await page.waitForTimeout(200);
+    await press(middle(was));
+    const now = await ready.boundingBox();
+    const keep = await dialog.getByRole("button", { name: "Keep the plan" }).boundingBox();
+    if (now.y <= keep.y) problems.push("the choices did not wrap, so this checks nothing");
+    if (now.x < was.x + was.width / 2 + 24)
+      problems.push(`Apply is at x=${now.x}, under the press`);
+    await page.waitForTimeout(900);
+    const applies = () => posts.filter((post) => post.includes('"apply"')).length;
+    if (applies() !== 1) problems.push("the second press applied a plan nobody had read");
+    await press(middle(await ready.boundingBox()));
+    await page.waitForTimeout(200);
+    if (applies() !== 2) problems.push(`a press on the new Apply sent ${applies() - 1} requests`);
+  } finally {
+    await context.close();
+  }
+  const by = touch ? "touch" : "mouse";
+  if (problems.length) throw new Error(`chromium reflow at 310px by ${by}: ${problems.join("; ")}`);
+  log(`PASS chromium reflow: at 310px a second ${by} press never applies a shorter new plan`);
 }
 
 /** Enter held from "Move up" through Apply, and a target with eleven plates at four widths. */
@@ -300,6 +351,8 @@ try {
   await check(browser, origin, { width: 1440, height: 900 });
   await checkHeldEnterAndLongQueue(browser, origin);
   await checkRefusalOnPhone(browser, origin);
+  await checkShorterPlanOnNarrowPhone(browser, origin, false);
+  await checkShorterPlanOnNarrowPhone(browser, origin, true);
 } finally {
   await browser.close();
   server.close();

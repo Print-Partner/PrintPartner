@@ -40,6 +40,13 @@
   margin: 0;
 }
 
+/* On its own line, Apply stays clear of where Preview again was, on the left. */
+@media (max-width: 40em) {
+  .pp-reflow-foot .pp-button-primary {
+    margin-left: auto;
+  }
+}
+
 .pp-reflow h3 {
   margin: 16px 0 8px;
   font-size: var(--text-md);

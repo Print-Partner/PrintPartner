@@ -769,22 +769,23 @@ describe("UI7-02 duplicate order experiment option", () => {
       name: "Start an experiment from Other kit",
     });
     const name = within(gate).getByRole("textbox", { name: "Experiment name" });
-    fireEvent.change(name, { target: { value: " First " } });
+    fireEvent.change(name, { target: { value: " First  try " } });
     fireEvent.click(start);
     const alert = await within(gate).findByRole("alert");
-    // The text keeps the name it is about when the field holds another.
-    fireEvent.change(name, { target: { value: "first" } });
+    // The text keeps the name it is about when the field holds another. Two spaces look like one
+    // in it, so they are sent as one: the core tells such names apart.
+    fireEvent.change(name, { target: { value: "first try" } });
     await act(() => new Promise((settled) => setTimeout(settled, 50)));
     expect(alert.textContent).toBe(
-      "The core could not confirm the experiment First. You can start it again: with that same name it cannot make a second one.",
+      "The core could not confirm the experiment First try. You can start it again: with that same name it cannot make a second one.",
     );
     expect(sends).toBe(1);
-    fireEvent.change(name, { target: { value: "First" } });
+    fireEvent.change(name, { target: { value: "First try" } });
     fireEvent.click(start);
-    await within(gate).findByText(/^A Build named First already exists\. If you started/);
+    await within(gate).findByText(/^A Build named First try already exists\. If you started/);
     expect(duplicates(fetchMock).map(({ body }) => body)).toEqual([
-      { name: "First" },
-      { name: "First" },
+      { name: "First try" },
+      { name: "First try" },
     ]);
   });
 

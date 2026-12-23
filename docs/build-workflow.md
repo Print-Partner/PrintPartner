@@ -252,7 +252,7 @@ orders** in a ready preview, and under a `duplicate_order` preview refusal whose
 only when there are several) and a name, which defaults to
 `<holding Build> experiment`. The holder's name is shortened so the default fits
 the 4,096-code-point Build name limit, and the gate refuses a longer edited name
-before sending. The option sends no `Idempotency-Key`, so the gate sends it when
+before sending. It sends a run of spaces as one, as the page shows it. The option sends no `Idempotency-Key`, so the gate sends it when
 clicked, even while the browser reports offline, and never queues or resends it.
 After a lost answer or a 5xx the user may press again: no two Builds have one
 name, so the core refuses a repeat with `duplicate_build_name` if the first one

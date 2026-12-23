@@ -33,6 +33,9 @@ const defaultName = (parent: string) =>
     .slice(0, NAME_MAX - SUFFIX.length)
     .join("") + SUFFIX;
 
+/** The name to send. The page shows a run of spaces as one, so names that look alike are one name. */
+const nameOf = (text: string) => text.trim().replace(/\s+/g, " ");
+
 /** Why Start is off, or null when it can send. `started` is the name of the last experiment. */
 function blockedReason(
   offline: boolean,
@@ -41,7 +44,7 @@ function blockedReason(
   started: string | undefined,
 ): string | null {
   if (offline) return OFFLINE_REASON;
-  const trimmed = name.trim();
+  const trimmed = nameOf(name);
   if (!trimmed) return "An experiment needs a name.";
   if (codePoints(trimmed).length > NAME_MAX) {
     return `An experiment name can have at most ${NAME_MAX.toLocaleString("en-US")} characters.`;
@@ -134,7 +137,7 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
           className="pp-button"
           aria-disabled={blocked ? true : undefined}
           aria-describedby={blocked ? ids.reason : undefined}
-          onClick={() => !blocked && create.mutate({ parent, name: name.trim() })}
+          onClick={() => !blocked && create.mutate({ parent, name: nameOf(name) })}
         >
           Start an experiment from {parent.name}
         </button>

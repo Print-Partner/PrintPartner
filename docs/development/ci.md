@@ -503,7 +503,14 @@ audited with data. Set `PP_UI_EVIDENCE_DIR` to save its screenshots.
 the time to the first and last row and from each Down or End key to the next
 frame. It fails when a row is missing, next actions never load, or focus lands
 on the wrong row; the
-timings are recorded, not judged. Under `xvfb-run` the harness reads the
+timings are recorded, not judged. Five more run in Chromium against the fake
+core at 1440x900 and 390x844: `mobile-sheet` (Farm and Today details),
+`beds-expand`, `schedule`, `queue-move` and `fleet-spools`. The last four fail
+on sideways overflow at both sizes, and all of those but `beds-expand` on an axe
+violation. `mobile-sheet` checks overflow, stacked rows, the focus trap and axe
+(with a printer's sheet open) on the phone only; at 1440x900 it checks the side
+panel's position and size. `all.mjs`
+lists its checks by name, so add a new `*.browser.mjs` file there. Under `xvfb-run` the harness reads the
 script's stderr on its own descriptor, because `xvfb-run` merges stderr into
 stdout. A missing engine prints `SKIP <engine>`. `test/browser/all.mjs` runs
 every check even when one skips or fails, and exits with the worst status: a

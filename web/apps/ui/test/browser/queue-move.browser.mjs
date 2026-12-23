@@ -154,16 +154,19 @@ async function check(browser, origin, viewport) {
     await page
       .getByText(/Moved plate-q3\.gcode down/)
       .waitFor({ state: "attached", timeout: 10_000 });
-    await page.waitForFunction(() =>
-      globalThis.document.activeElement?.textContent?.includes("plate-q3.gcode"),
-    );
-    const after = await grid.getByRole("row").allTextContents();
-    if (
-      after.findIndex((t) => t.includes("plate-q3")) <
-      after.findIndex((t) => t.includes("plate-q4"))
-    ) {
-      problems.push("Alt+Down left q3 above q4");
-    }
+    // The announcement comes before the queue is read again, so wait for the new order with
+    // focus on the row itself. The body's text also names the file, so compare elements.
+    const reordered = () => {
+      const { activeElement } = globalThis.document;
+      const rows = [...globalThis.document.querySelectorAll("[role=grid] tbody tr")];
+      const at = (id) => rows.findIndex((r) => r.textContent.includes(`plate-${id}.gcode`));
+      return at("q4") >= 0 && at("q3") > at("q4") && rows[at("q3")] === activeElement;
+    };
+    await page.waitForFunction(reordered, null, { timeout: 10_000 }).catch(async () => {
+      const tag = await page.evaluate(() => globalThis.document.activeElement?.tagName);
+      const order = (await grid.getByRole("row").allTextContents()).join(" / ");
+      problems.push(`after Alt+Down focus is on ${tag} and the rows read ${order}`);
+    });
     if (errors.length) problems.push(`page errors: ${errors.join("; ")}`);
   } finally {
     await context.close();

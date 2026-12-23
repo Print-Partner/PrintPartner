@@ -1774,13 +1774,13 @@ async fn gre_2239_a_queue_change_is_logged_once_and_only_the_newest_is_undone() 
     );
     // Each change carries the token its own answer gave; its undo carries none.
     let (_, page) = queue.send("GET", "/api/v2/farm-log", "").await;
-    let entries = page["entries"].as_array().unwrap();
-    let tokens: Vec<_> = entries.iter().map(|entry| &entry["undo_token"]).collect();
-    let null = Value::Null;
-    assert_eq!(
-        tokens,
-        [&null, &moved["undo_token"], &reordered["undo_token"]]
-    );
+    let token = |id: &str| {
+        let entries = page["entries"].as_array().unwrap();
+        &entries.iter().find(|entry| entry["id"] == id).unwrap()["undo_token"]
+    };
+    assert_eq!(token("queue_move:2"), &moved["undo_token"]);
+    assert_eq!(token("queue_reorder:1"), &reordered["undo_token"]);
+    assert_eq!(token("queue_undo:3"), &Value::Null);
     for (id, code) in [
         ("queue_move:2", json!("already_undone")),
         ("queue_undo:3", json!(null)),

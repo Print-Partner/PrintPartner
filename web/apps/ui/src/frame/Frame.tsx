@@ -9,6 +9,7 @@ import { CommandPalette, type Command } from "./CommandPalette";
 import { ConnectionProvider, useConnection } from "./connection";
 import { DESTINATIONS, shortcutLabel } from "./destinations";
 import { HelpDialog } from "./HelpDialog";
+import { SignedOutBanner } from "./SignedOutBanner";
 import { useNativeMenu } from "./useNativeMenu";
 import { useCharacterShortcuts, useShortcuts } from "./useShortcuts";
 
@@ -157,6 +158,7 @@ function FrameBody() {
         </ul>
       </nav>
       <main id="main" tabIndex={-1} className="pp-main">
+        <SignedOutBanner />
         <Outlet />
       </main>
       {overlay === "palette" && <CommandPalette commands={commands} onClose={close} />}

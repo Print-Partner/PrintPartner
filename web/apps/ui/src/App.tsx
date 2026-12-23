@@ -12,6 +12,8 @@ import { RouterProvider, type createBrowserRouter } from "react-router";
 import { isAuthPath, signInFor } from "./auth/next";
 import { keepsEdits, signedOut } from "./auth/SignedOutNote";
 import { onUnauthorized, RedirectedRead, RedirectedWrite } from "./core/client";
+import { keptPage } from "./frame/SignedOutBanner";
+import { hasTypedText, typedTextSaved } from "./frame/typedText";
 
 type AppRouter = ReturnType<typeof createBrowserRouter>;
 type MutationOptionsAny = NonNullable<Parameters<QueryClient["defaultMutationOptions"]>[0]>;
@@ -88,27 +90,41 @@ const unsavedWrite = (queryClient: QueryClient) =>
  * afterwards. Reads report through `fetchCore`; mutations through the mutation cache. A
  * mutation marked `KEEP_EDITS` (the Plan's header save and autosave) never navigates, so
  * its unsaved edit stays on screen with `SignedOutNote`; while one is pending or refused,
- * read 401s (such as the refetch after the failed save) do not navigate either. Every other
- * mutation's 401 opens sign-in as before. Sign-in clears the cache. Provisional (GRE-1429
- * review). The public account screens handle their own answers.
+ * read 401s (such as the refetch after the failed save) do not navigate either. A page with
+ * typed text that is not saved stays open too, with `SignedOutBanner`. Every other 401 opens
+ * sign-in. Sign-in clears the cache. Provisional (GRE-1429 review). The public account
+ * screens handle their own answers.
  */
 function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
   useEffect(() => {
     const signIn = () => {
       const location = router.state.location;
       if (isAuthPath(location.pathname) || unsavedWrite(queryClient)) return;
-      void router.navigate(signInFor(location), { replace: true });
+      const link = signInFor(location);
+      if (hasTypedText()) return keptPage.set(link);
+      void router.navigate(link, { replace: true });
     };
     const reads = onUnauthorized(({ write }) => {
       if (!write) signIn();
     });
     const writes = queryClient.getMutationCache().subscribe((event) => {
-      if (event.type !== "updated" || event.action.type !== "error") return;
+      if (event.type !== "updated") return;
+      if (event.action.type === "success") {
+        // The session works again, as after signing in from another tab.
+        keptPage.set(null);
+        return typedTextSaved(event.mutation.state.variables);
+      }
+      if (event.action.type !== "error") return;
       if (signedOut(event.action.error) && !keepsEdits(event.mutation.options.meta)) signIn();
+    });
+    const left = router.subscribe(({ location }) => {
+      if (isAuthPath(location.pathname)) keptPage.set(null);
     });
     return () => {
       reads();
       writes();
+      left();
+      keptPage.set(null);
     };
   }, [router, queryClient]);
 }

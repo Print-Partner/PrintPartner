@@ -24,6 +24,8 @@ const spentKeys = new Set<string>();
 const presses = new Map<number, Press>();
 /** The press that went down or up last. Its mouse events come next, and they do not name it. */
 let last: Press | null = null;
+/** A key went down since then: while one is down, it is the key that makes a change. */
+let keyed = false;
 /** The presses that may have made the last change. A double click of any of them may not act. */
 let spent: Press[] = [];
 
@@ -45,7 +47,7 @@ export function endPress() {
   for (const key of held) spentKeys.add(key);
   const causes = new Set(presses.values());
   for (const press of causes) press.refused = true;
-  if (last) causes.add(last);
+  if (last && !(keyed && held.size > 0)) causes.add(last);
   for (const press of causes) press.at = performance.now();
   spent = [...spent.filter((press) => !causes.has(press) && isRecent(press)), ...causes];
 }
@@ -69,8 +71,10 @@ function swallow(event: Event) {
 function onKeyDown(event: KeyboardEvent) {
   const key = keyOf(event);
   held.add(key);
-  if (!event.repeat) spentKeys.delete(key);
-  else if (spentKeys.has(key)) swallow(event);
+  if (!event.repeat) {
+    spentKeys.delete(key);
+    keyed = true;
+  } else if (spentKeys.has(key)) swallow(event);
 }
 
 function onKeyUp(event: KeyboardEvent) {
@@ -86,6 +90,7 @@ function onPointerDown(event: PointerEvent) {
   // A press that ended without a click, such as a drag, gets none after this.
   for (const [id, press] of presses) if (press.up) forget(id, press);
   last = { x, y, at: performance.now(), refused, up: false };
+  keyed = false;
   presses.set(pointerId, last);
   // A hold starts, and a dialog's backdrop closes it, on the press itself.
   if (refused) event.stopImmediatePropagation();
@@ -97,6 +102,7 @@ function onPointerUp({ pointerId }: PointerEvent) {
   press.up = true;
   press.at = performance.now();
   last = press;
+  keyed = false;
 }
 
 function onPointerCancel({ pointerId }: PointerEvent) {

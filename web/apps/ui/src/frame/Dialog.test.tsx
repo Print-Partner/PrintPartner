@@ -254,6 +254,26 @@ it.each([
   expect(clickAt(screen.getByRole("button"), 100)).toBe(false);
 });
 
+it("lets the opener be clicked at once after a key closed its dialog", async () => {
+  render(<Page />);
+  const opener = screen.getByRole("button", { name: "Opener" });
+  clickAt(opener, 100);
+  const dialog = await screen.findByRole("dialog");
+  vi.advanceTimersByTime(900);
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  fireEvent.keyUp(document.body, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(clickAt(opener, 100)).toBe(true);
+});
+
+it("still guards a click made with a modifier key down", () => {
+  render(<button>Send now</button>);
+  fireEvent.keyDown(document.body, { key: "Shift" });
+  clickAt(document.body, 100);
+  endPress();
+  expect(clickAt(screen.getByRole("button"), 100)).toBe(false);
+});
+
 it("refuses nothing more once a refused touch is cancelled", () => {
   render(<select aria-label="Build" />);
   clickAt(document.body, 100);

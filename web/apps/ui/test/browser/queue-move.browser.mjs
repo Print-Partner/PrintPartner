@@ -304,6 +304,8 @@ async function checkClosingPress(browser, origin) {
     await page.keyboard.up("Enter");
     if (await dialog.isVisible()) await page.keyboard.press("Escape");
 
+    // The keys above took less time than a double click of the opener may take.
+    await page.waitForTimeout(800);
     const box = await (await openAtCancel()).boundingBox();
     const at = [box.x + box.width / 2, box.y + box.height / 2];
     await page.mouse.click(...at);

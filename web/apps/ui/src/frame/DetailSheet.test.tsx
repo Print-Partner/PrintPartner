@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
 import { useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ConnectionOverride, OFFLINE_REASON, type ConnectionStatus } from "./connection";
 import { DetailSheet } from "./DetailSheet";
 import { HoldConfirmButton } from "./HoldConfirmButton";
@@ -44,12 +44,7 @@ function openSheet(props: Parameters<typeof Harness>[0] = {}) {
   };
 }
 
-afterEach(() => {
-  cleanup();
-  // The next test's first press is not the second click of this one's.
-  fireEvent.blur(window);
-  vi.useRealTimers();
-});
+afterEach(cleanup);
 
 describe("DetailSheet", () => {
   it("traps focus inside the sheet and hides the page behind it", () => {
@@ -100,10 +95,25 @@ describe("DetailSheet", () => {
 });
 
 describe("HoldConfirmButton", () => {
+  // One clock: the next test's first press is not the second click of this one's.
+  beforeAll(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    cleanup();
+    // One test never lets its press go.
+    fireEvent.blur(window);
+    fireEvent.pointerDown(document.body, { clientX: -1000 });
+    fireEvent.pointerUp(document.body, { clientX: -1000 });
+    vi.advanceTimersByTime(1000);
+  });
+  afterAll(() => {
+    vi.useRealTimers();
+  });
+
   const holdButton = () => screen.getByRole("button", { name: "Start print" });
 
   it("confirms once after a pointer holds it, and not when released early", () => {
-    vi.useFakeTimers();
     const onConfirm = vi.fn();
     openSheet({ onConfirm });
     const button = holdButton();
@@ -138,7 +148,6 @@ describe("HoldConfirmButton", () => {
   });
 
   it("is aria-disabled with the offline reason, and neither a hold nor a key confirms", () => {
-    vi.useFakeTimers();
     const onConfirm = vi.fn();
     openSheet({ status: "offline", onConfirm });
     const button = holdButton();
@@ -152,7 +161,6 @@ describe("HoldConfirmButton", () => {
   });
 
   it("ignores a second pointer, so releasing the first early cancels the only hold", () => {
-    vi.useFakeTimers();
     const onConfirm = vi.fn();
     openSheet({ onConfirm });
     const button = holdButton();
@@ -171,7 +179,6 @@ describe("HoldConfirmButton", () => {
   });
 
   it("cancels a hold when Print Partner goes offline mid-hold", () => {
-    vi.useFakeTimers();
     const onConfirm = vi.fn();
     const { rerender } = openSheet({ onConfirm });
     fireEvent.pointerDown(holdButton(), { button: 0, pointerId: 1 });
@@ -193,7 +200,6 @@ describe("HoldConfirmButton", () => {
     ["pointerLeave", fireEvent.pointerLeave],
     ["pointerCancel", fireEvent.pointerCancel],
   ] as const)("still confirms from the keyboard after a hold ends by %s", (_, end) => {
-    vi.useFakeTimers();
     const onConfirm = vi.fn();
     openSheet({ onConfirm });
     const button = holdButton();
@@ -207,7 +213,6 @@ describe("HoldConfirmButton", () => {
   });
 
   it("cancels a hold when the button loses focus", () => {
-    vi.useFakeTimers();
     const onConfirm = vi.fn();
     openSheet({ onConfirm });
     const button = holdButton();

@@ -9,7 +9,13 @@ import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { Dialog } from "../frame/Dialog";
 import { useScreenKey } from "../frame/useShortcuts";
 import { durationText, KIND_WORDS, plural } from "./plate";
-import { oncePerPress, rereadQueue, useAnnouncer, useRecordUndo } from "./queueUndo";
+import {
+  oncePerPress,
+  rereadQueue,
+  useAnnouncer,
+  useRecordUndo,
+  type UndoReceipt,
+} from "./queueUndo";
 import "./reflow.css";
 
 type Preview = Extract<ReflowResult, { mode: "preview" }>;
@@ -37,6 +43,12 @@ const APPLY_REFUSED: Record<string, string> = {
 async function readPreview(): Promise<Preview> {
   const answer = await writeCore("reflowSendQueue", {}, { mode: "preview" });
   if (answer.mode !== "preview") throw new Error("The core did not answer with a preview.");
+  return answer;
+}
+
+async function applyPreview(previewId: string) {
+  const answer = await writeCore("reflowSendQueue", {}, { mode: "apply", preview_id: previewId });
+  if (answer.mode !== "apply") throw new Error("The core did not answer that it applied Reflow.");
   return answer;
 }
 
@@ -80,7 +92,11 @@ function buildName(plate: Move | Skip, block: Block | undefined) {
 
 type Bar = { id: string; label: string; seconds: number | null; isNew: boolean };
 
-function targetBars(moves: readonly Move[], view: ScheduleView, blocks: ReadonlyMap<string, Block>) {
+function targetBars(
+  moves: readonly Move[],
+  view: ScheduleView,
+  blocks: ReadonlyMap<string, Block>,
+) {
   const targets = [...new Set(moves.map((move) => move.to_printer_id))];
   return targets.map((id) => {
     const held = view.printers.find((printer) => printer.printer_id === id)?.blocks ?? [];
@@ -178,8 +194,7 @@ function Plan({ preview, printers }: { preview: Preview; printers: Printers }) {
               ? "No plate can move now."
               : "Nothing to move: no queued plate is waiting on a busy or offline printer."}
         </strong>{" "}
-        {moves.length > 0 &&
-          "Nothing moves until you apply, and one Undo puts every plate back. "}
+        {moves.length > 0 && "Nothing moves until you apply, and one Undo puts every plate back. "}
         Reflow never sends a file to a printer.
       </p>
       {moves.length > 0 && (
@@ -231,7 +246,7 @@ function ReflowDialog({
 }: {
   printers: Printers;
   onClose: () => void;
-  onApplied: (summary: string, undoToken: string | null) => void;
+  onApplied: (summary: string, receipt: UndoReceipt) => void;
 }) {
   const queryClient = useQueryClient();
   const offline = useConnection() === "offline";
@@ -243,11 +258,9 @@ function ReflowDialog({
   const { mutate: ask } = preview;
   useEffect(() => ask(), [ask]);
   const apply = useMutation({
-    mutationFn: (previewId: string) =>
-      writeCore("reflowSendQueue", {}, { mode: "apply", preview_id: previewId }),
-    onSuccess: async (answer) => {
-      const undoToken = answer.mode === "apply" ? answer.undo_token : null;
-      onApplied(`Reflow moved ${plural(answer.moves.length, "plate")}`, undoToken);
+    mutationFn: applyPreview,
+    onSuccess: async (receipt) => {
+      onApplied(`Reflow moved ${plural(receipt.moves.length, "plate")}`, receipt);
       await rereadQueue(queryClient);
     },
     onError: () => rereadQueue(queryClient),
@@ -348,9 +361,9 @@ export function ReflowControl({ printers }: { printers: Printers }) {
         <ReflowDialog
           printers={printers}
           onClose={() => setOpen(false)}
-          onApplied={(summary, undoToken) => {
-            recordUndo("reflow", undoToken, summary);
-            say(`${summary}.${undoToken ? " Undo with Ctrl+Z." : ""}`);
+          onApplied={(summary, receipt) => {
+            recordUndo("reflow", receipt, summary);
+            say(`${summary}.${receipt.undo_token ? " Undo with Ctrl+Z." : ""}`);
             setOpen(false);
           }}
         />

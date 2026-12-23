@@ -382,9 +382,9 @@ describe("Reflow", () => {
 
   it("never applies a new plan with a press aimed at what was there before it", async () => {
     vi.useFakeTimers({ toFake: ["performance"] });
-    let slow: Promise<void> | undefined;
+    const held: Promise<void>[] = [];
     const { reflows } = serve({
-      planned: () => slow,
+      planned: () => held[0],
       apply: () => problem(409, "queue_changed"),
     });
     const press = (button: HTMLElement) => {
@@ -398,7 +398,7 @@ describe("Reflow", () => {
     fireEvent.click(applyButton(box));
     const again = await within(box).findByRole("button", { name: "Preview again" });
     let answer = () => {};
-    slow = new Promise((done) => (answer = done));
+    held.push(new Promise((done) => (answer = done)));
     press(again);
     await within(box).findByText("Checking which queued plates can move…");
     // The core takes longer to answer than a double click lasts.

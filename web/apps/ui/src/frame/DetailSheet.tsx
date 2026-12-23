@@ -1,7 +1,7 @@
 import * as RadixDialog from "@radix-ui/react-dialog";
 import { useRef, useState, type PointerEvent, type ReactNode } from "react";
-import { useClosingPress } from "./closingPress";
 import { useConnection } from "./connection";
+import { useDialogPress } from "./press";
 import "./sheet.css";
 
 /** How far, in CSS pixels, a downward drag on the handle must travel to close the sheet. */
@@ -27,7 +27,7 @@ export function DetailSheet({
   // Radix returns focus to a Dialog.Trigger; sheets open from rows and buttons that are
   // not triggers, so remember whatever had focus when this one opened.
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
-  useClosingPress();
+  useDialogPress();
   const offline = useConnection() === "offline";
   const dragFrom = useRef<number | null>(null);
   const [drag, setDrag] = useState(0);

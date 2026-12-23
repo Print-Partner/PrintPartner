@@ -264,7 +264,7 @@ async function check(browser, origin, viewport) {
   );
 }
 
-/** Cancels the picker with a held Shift+Enter, then with a double click, over live buttons. */
+/** Cancels the picker with a held Shift+Enter, with Escape under a held Enter, then with a double click, over live buttons. */
 async function checkClosingPress(browser, origin) {
   current = core();
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -293,6 +293,17 @@ async function checkClosingPress(browser, origin) {
     await page.keyboard.up("Enter");
     if (await dialog.isVisible()) await page.keyboard.press("Escape");
 
+    // Enter held on the opener, with Escape pressed before it repeats.
+    await opener.focus();
+    await page.keyboard.down("Enter");
+    await dialog.waitFor({ timeout: 10_000 });
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached", timeout: 10_000 });
+    for (let n = 0; n < 5; n += 1) await page.keyboard.down("Enter");
+    if (await dialog.isVisible()) problems.push("Enter held since the opener opened it again");
+    await page.keyboard.up("Enter");
+    if (await dialog.isVisible()) await page.keyboard.press("Escape");
+
     const box = await (await openAtCancel()).boundingBox();
     const at = [box.x + box.width / 2, box.y + box.height / 2];
     await page.mouse.click(...at);
@@ -309,7 +320,7 @@ async function checkClosingPress(browser, origin) {
     }, at);
     if (!under) problems.push("no reorder button was under the second click");
     await page.mouse.click(...at);
-    await page.waitForTimeout(700);
+    await page.waitForTimeout(900);
     if (posts.length) problems.push(`the second click sent ${posts.join(", ")}`);
     await page.mouse.click(...at);
     await page.waitForTimeout(100);

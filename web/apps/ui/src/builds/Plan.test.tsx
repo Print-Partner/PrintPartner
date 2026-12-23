@@ -1588,6 +1588,50 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
       expect(writes(fetchMock)).toHaveLength(1);
     });
 
+    it.each([
+      ["a draft that another window accepted", true, 5],
+      ["a draft started here that another window discarded", false, BASE.revision_id],
+    ])("never builds on a late answer for %s", async (_, open, revision) => {
+      let gone = false;
+      let down = false;
+      let answer = () => {};
+      const base = core({
+        open,
+        write: (_path, init) => {
+          if (writes(fetchMock).length > 1) return problem(409, "draft_changed");
+          const draft = { ...draftHeader(2).draft!, header: JSON.parse(String(init!.body)).header };
+          const reply = {
+            receipt: { profile_id: 2, draft_id: 9, header: draft },
+            header: { ...draftHeader(2), draft },
+          };
+          return new Promise((done) => (answer = () => done(json(reply))));
+        },
+      });
+      const fetchMock: ReturnType<typeof core> = vi.fn((path: string, init?: RequestInit) => {
+        if (init?.method || !gone || path === "/health") return base(path, init);
+        if (down) return Promise.reject(new TypeError("Failed to fetch"));
+        if (path.endsWith("/drafts")) return Promise.resolve(json({ profile_id: 2, drafts: [] }));
+        const build = { ...BUILD, name: "Published", customer: "Theirs" };
+        return Promise.resolve(json({ build, base: { ...BASE, revision_id: revision } }));
+      });
+      const client = renderAt(fetchMock);
+      await screen.findByText(open ? DRAFT_OPEN : NO_DRAFT);
+      setName("Before publish");
+      await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+      gone = true;
+      await reread(client);
+      down = true;
+      answer();
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      fireEvent.change(field("Order number"), { target: { value: "New order" } });
+      fireEvent.blur(field("Order number"));
+      await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+      expect(writes(fetchMock)[1]!.body).toMatchObject({
+        expected_base: { revision_id: revision },
+        header: { name: "Published", customer: "Theirs", order_number: "New order" },
+      });
+    });
+
     it("names an edit lost on the draft that Start opened as that draft's own", async () => {
       let open = false;
       let answer = () => {};

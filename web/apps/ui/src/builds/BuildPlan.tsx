@@ -127,7 +127,7 @@ interface PlanEdit {
   landed: (data: PlanData) => boolean;
 }
 
-const savedHeader = (data: PlanData) => data.draft?.header?.header ?? data.build;
+const savedHeader = (data: PlanData) => data.draft?.header?.header ?? data.started ?? data.build;
 
 const headerEdits = (changes: Partial<HeaderFields>): PlanEdit[] =>
   HEADER_FIELDS.filter(({ field }) => field in changes).map(({ field, label }) => ({
@@ -302,7 +302,7 @@ function useDraftWrites(
       if (recovery.current) throw new Error(SOURCE_CHANGED);
       const { body, data } = once(key, () => {
         const data = openFor(draftId);
-        const saved = savedHeader(data);
+        const saved = data.draft?.header?.header ?? data.build;
         return {
           data,
           body: {
@@ -316,10 +316,10 @@ function useDraftWrites(
       return observed(data, () => writeCore("saveDraftHeader", { id }, body, key));
     },
     retry,
-    onSuccess: ({ header }, { draftId }) => {
+    onSuccess: ({ header }, { draftId, key }) => {
       if (draftId === undefined) started.current = header.draft_id;
       on.header(header.draft_id);
-      confirm(withHeader(header));
+      confirm(withHeader(header, bodies.current.get(key)?.data));
     },
     onSettled: (_data, error, { changes, ...sent }) => {
       note(headerEdits(changes), sentTo(sent), !error);

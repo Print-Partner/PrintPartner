@@ -25,14 +25,17 @@ export const withWorkspace = (workspace: DraftWorkspace) => (data: PlanData | un
     : data;
 
 /**
- * The same for a saved header, unless a newer one was read: a resend repeats its first answer.
- * With no draft read yet, the save has just started this one.
+ * The same for a header saved while the Plan was `from`, unless a newer one was read: a resend
+ * repeats its first answer.
  */
 export const withHeader =
-  ({ draft_id, draft: header }: DraftHeaderView) =>
+  ({ draft_id, draft: header }: DraftHeaderView, from: PlanData | undefined) =>
   (data: PlanData | undefined) => {
     if (!data || !header) return data;
-    if (!data.draft) return { ...data, build: header.header };
+    if (!data.draft) {
+      const starts = from?.draft === null && from.base?.revision_id === data.base?.revision_id;
+      return starts ? { ...data, started: header.header } : data;
+    }
     const { workspace, header: before } = data.draft;
     if (workspace.draft.draft_id !== draft_id) return data;
     if (before && before.header_version > header.header_version) return data;

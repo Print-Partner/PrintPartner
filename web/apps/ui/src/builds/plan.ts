@@ -26,6 +26,11 @@ export interface PlanData {
   build: BuildHeader;
   base: PlanDraftBasis;
   draft: { workspace: DraftWorkspace; header: DraftHeaderView["draft"] } | null;
+  /**
+   * What a save here put in the draft it started, until a read shows that draft. Edits are compared
+   * with it, but never built on it: the draft may be gone by then.
+   */
+  started?: BuildHeader;
   /** When the read began. Saving a draft puts its answer in here but keeps this. */
   read: number;
 }

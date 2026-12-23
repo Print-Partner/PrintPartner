@@ -2128,6 +2128,68 @@ describe("GRE-1276 the Accept gate matches printed units first", () => {
   });
 });
 
+describe("GRE-2549 a Plan field that is not saved when the session ends", () => {
+  /** The Plan on a core that can end the session, after which a read finds out. */
+  const openPlan = async (write?: Handler) => {
+    let ended = false;
+    const signedIn = core({ write });
+    const fetchMock = vi.fn((path: string, init?: RequestInit) =>
+      ended && path !== "/health"
+        ? Promise.resolve(problem(401, "unauthenticated"))
+        : signedIn(path, init),
+    );
+    const queryClient = renderAt(fetchMock);
+    await screen.findByRole("textbox", { name: /^Quantity of bracket\.stl/ });
+    const endSession = async () => {
+      ended = true;
+      await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+    };
+    return { fetchMock, endSession };
+  };
+  const quantity = (part: string) =>
+    screen.getByRole<HTMLInputElement>("textbox", { name: new RegExp(`^Quantity of ${part}`) });
+  const enter = (box: HTMLElement, value: string) => {
+    act(() => box.focus());
+    fireEvent.change(box, { target: { value } });
+    fireEvent.input(box, { target: { value } });
+  };
+
+  it("stays while a field is being typed in, also when another with the same text was saved", async () => {
+    const { fetchMock, endSession } = await openPlan((path) =>
+      path === "/api/v2/plans/2/drafts/save"
+        ? json({
+            receipt: {
+              profile_id: 2,
+              draft_id: 9,
+              reconciliation_id: 1,
+              snapshot_digest: DIGEST,
+              saved_at: "2026-11-07T00:00:00.000Z",
+            },
+            workspace: overridden(5),
+          })
+        : undefined,
+    );
+    enter(quantity("bracket"), "5");
+    enter(quantity("gear"), "5");
+    await screen.findByText(/^Saved to the draft/);
+    await endSession();
+    expect(quantity("gear").value).toBe("5");
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  it("opens sign-in at once after a field got its saved value back and was left", async () => {
+    const { fetchMock, endSession } = await openPlan();
+    const name = field("Name");
+    const saved = name.value;
+    enter(name, "Bracket kit v9");
+    enter(name, saved);
+    fireEvent.blur(name);
+    await endSession();
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
+    expect(writes(fetchMock)).toEqual([]);
+  });
+});
+
 describe("UI6-05 keyboard, focus, disabled reasons and states", () => {
   it("opens the gate with focus inside and returns focus on Escape", async () => {
     renderAt(core());

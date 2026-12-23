@@ -13,7 +13,7 @@ import { isAuthPath, signInFor } from "./auth/next";
 import { keepsEdits, signedOut } from "./auth/SignedOutNote";
 import { onUnauthorized, RedirectedRead, RedirectedWrite } from "./core/client";
 import { keptPage } from "./frame/SignedOutBanner";
-import { hasTypedText, typedTextSaved } from "./frame/typedText";
+import { hasTypedText } from "./frame/typedText";
 
 type AppRouter = ReturnType<typeof createBrowserRouter>;
 type MutationOptionsAny = NonNullable<Parameters<QueryClient["defaultMutationOptions"]>[0]>;
@@ -73,6 +73,9 @@ export function createQueryClient(): QueryClient {
   return new AppQueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: false } } });
 }
 
+/** Reads of `/health`, which needs no session, by the second part of their key. */
+const ANSWERS_ANYONE = new Set<unknown>(["health", "modules"]);
+
 /** An opted-in write (`KEEP_EDITS`) is in flight or was refused with 401: its edit is unsaved. */
 const unsavedWrite = (queryClient: QueryClient) =>
   queryClient
@@ -108,21 +111,23 @@ function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
       if (!write) signIn();
     });
     const writes = queryClient.getMutationCache().subscribe((event) => {
-      if (event.type !== "updated") return;
-      if (event.action.type === "success") {
-        // The session works again, as after signing in from another tab.
-        keptPage.set(null);
-        return typedTextSaved(event.mutation.state.variables);
-      }
-      if (event.action.type !== "error") return;
+      if (event.type !== "updated" || event.action.type !== "error") return;
       if (signedOut(event.action.error) && !keepsEdits(event.mutation.options.meta)) signIn();
     });
+    // A read works again, as after signing in from another tab.
+    const answered = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.action.type !== "success") return;
+      if (!event.action.manual && !ANSWERS_ANYONE.has(event.query.queryKey[1])) keptPage.set(null);
+    });
+    let { pathname } = router.state.location;
     const left = router.subscribe(({ location }) => {
-      if (isAuthPath(location.pathname)) keptPage.set(null);
+      if (location.pathname !== pathname) keptPage.set(null);
+      pathname = location.pathname;
     });
     return () => {
       reads();
       writes();
+      answered();
       left();
       keptPage.set(null);
     };

@@ -1,30 +1,41 @@
-/** Text boxes typed in on this page whose text no change is known to have saved. */
-const typed = new Set<HTMLInputElement | HTMLTextAreaElement>();
-
 /** Boxes that hold the user's words. A search or a password is not worth keeping a page for. */
 const TEXT =
   "textarea, input:is([type=text], [type=email], [type=url], [type=number], [type=date], :not([type])):not([role=combobox])";
+/**
+ * Marks where the user typed: the dialog or form, which goes away once it is saved or closed and
+ * may swap its boxes before that, or else the box itself. A mark goes with its element, so no
+ * text is kept here.
+ */
+const TYPED = "data-typed";
+
+const isText = (target: EventTarget | null): target is HTMLInputElement | HTMLTextAreaElement =>
+  target instanceof Element && target.matches(TEXT);
 
 document.addEventListener(
   "input",
   ({ target }) => {
-    if (!(target instanceof Element && target.matches(TEXT))) return;
-    typed.add(target as HTMLInputElement | HTMLTextAreaElement);
-    for (const box of typed) if (!box.isConnected) typed.delete(box);
+    if (!isText(target)) return;
+    const holder = target.closest("[role=dialog]") ?? target.closest("form") ?? target;
+    holder.setAttribute(TYPED, "");
   },
   true,
 );
 
-/** Whether the page still shows typed text that closing it would lose. */
-export const hasTypedText = () =>
-  [...typed].some((box) => box.isConnected && box.value.trim() !== "");
+// A box outside a form, as in the Plan, saves when the user leaves it.
+document.addEventListener(
+  "focusout",
+  ({ target }) => {
+    if (isText(target)) target.removeAttribute(TYPED);
+  },
+  true,
+);
 
-const holds = (sent: unknown, text: string): boolean =>
-  typeof sent === "object" && sent !== null
-    ? Object.values(sent).some((part) => holds(part, text))
-    : String(sent).trim() === text;
-
-/** A change that sent `sent` was saved, and with it each box whose text it held. */
-export function typedTextSaved(sent: unknown) {
-  for (const box of typed) if (holds(sent, box.value.trim())) typed.delete(box);
+/** Whether the page shows typed text that closing it would lose. */
+export function hasTypedText() {
+  const boxes = document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(TEXT);
+  return [...boxes].some(
+    (box) =>
+      box.value.trim() !== "" &&
+      (box.closest(`[${TYPED}]`) !== null || box.getAttribute("aria-invalid") === "true"),
+  );
 }

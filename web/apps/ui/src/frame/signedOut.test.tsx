@@ -2,7 +2,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
-import { hasTypedText, typedTextSaved } from "./typedText";
 import { routes } from "../routes";
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
@@ -51,6 +50,7 @@ afterEach(() => {
 /** The app at `path` on a core whose session can end, after which it refuses everything. */
 function openApp(path: string) {
   let signedIn = true;
+  let refuseWrites = false;
   const answers: Record<string, unknown> = {
     "/api/v2/board/builds": { builds: [BUILD] },
     "/api/v2/board/notes": { notes: [], imported_posts: [] },
@@ -58,12 +58,14 @@ function openApp(path: string) {
     "/api/v2/library/projects": { projects: [] },
     "/api/v2/printers": { printers: [] },
     "/api/v2/integrations": { integrations: [] },
+    "/api/v1/sources": { sources: [] },
+    "/api/v1/sources/activity?limit=100": { events: [] },
   };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/health") return json(HEALTH);
-      if (!signedIn) return json({ detail: "refused" }, 401);
+      if (!signedIn || (refuseWrites && init?.method)) return json({ detail: "refused" }, 401);
       if (init?.method === "POST") return json(NOTE);
       return url in answers ? json(answers[url]) : json({}, 503);
     }),
@@ -77,6 +79,11 @@ function openApp(path: string) {
   render(<App router={router} queryClient={queryClient} />);
   return {
     path: () => router.state.location.pathname,
+    go: (to: string) => act(() => router.navigate(to)),
+    /** The session ends, and nothing is read before the user's next change. */
+    refuseWrites: () => {
+      refuseWrites = true;
+    },
     /** The session ends, and a read finds out while the user is on the page. */
     endSession: async () => {
       signedIn = false;
@@ -113,10 +120,6 @@ describe("typed text when the session ends", () => {
     expect(app.path()).toBe("/board");
     expect(box.isConnected && box.value).toBe("Check the fi");
     expect(screen.getByText(NOT_SAVED).textContent).toBe(SIGNED_OUT);
-    // Saving is refused too, and keeps the text.
-    fireEvent.click(screen.getByRole("button", { name: "Save note" }));
-    await act(() => new Promise((settled) => setTimeout(settled, 30)));
-    expect(box.isConnected && box.value).toBe("Check the fi");
     fireEvent.click(screen.getByRole("link", { name: "sign in" }));
     await waitFor(() => expect(app.path()).toBe("/login"));
     expect(screen.queryByText(NOT_SAVED)).toBeNull();
@@ -167,27 +170,52 @@ describe("typed text when the session ends", () => {
     expect(app.path()).toBe("/login");
   });
 
-  it("counts only text that a saved change held as saved", async () => {
-    openApp("/board");
-    type(await note(), " Check the fit. ");
-    typedTextSaved(undefined);
-    typedTextSaved({ item: "job-1", version: 3 });
-    typedTextSaved({ body: "Check the fit. Then ship." });
-    expect(hasTypedText()).toBe(true);
-    typedTextSaved({ changes: [{ body: "Check the fit." }] });
-    expect(hasTypedText()).toBe(false);
+  it("keeps a note whose own save is refused", async () => {
+    const app = openApp("/board");
+    const box = await note();
+    type(box, NOTE.body);
+    app.refuseWrites();
+    fireEvent.click(screen.getByRole("button", { name: "Save note" }));
+    expect((await screen.findByText(NOT_SAVED)).textContent).toBe(SIGNED_OUT);
+    expect(app.path()).toBe("/board");
+    expect(box.isConnected && box.value).toBe(NOTE.body);
   });
 
-  it("stops saying so once a change is saved again, as after signing in elsewhere", async () => {
+  it("keeps a dialog that has put a new box in place of the one typed in", async () => {
+    const app = openApp("/library");
+    fireEvent.click(await screen.findByRole("button", { name: "Add Source" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Add Source" }));
+    const kind = (name: string) => fireEvent.click(dialog.getByRole("radio", { name }));
+    const url = () => dialog.getByRole<HTMLInputElement>("textbox", { name: "Repository URL" });
+    kind("GitHub repository");
+    type(url(), "https://github.com/owner/kit");
+    kind("ZIP archive");
+    kind("GitHub repository");
+    await app.endSession();
+    expect(app.path()).toBe("/library");
+    expect(url().value).toBe("https://github.com/owner/kit");
+  });
+
+  it("stops saying so once reads work again, as after signing in elsewhere", async () => {
     const app = openApp("/board");
-    type(await note(), NOTE.body);
+    const box = await note();
+    type(box, NOTE.body);
     await app.endSession();
     expect(screen.getByText(NOT_SAVED).textContent).toBe(SIGNED_OUT);
     app.signInElsewhere();
     for (const retry of screen.getAllByRole("button", { name: "Retry" })) fireEvent.click(retry);
-    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save note" });
-    await waitFor(() => expect(save.disabled).toBe(false));
-    fireEvent.click(screen.getByRole("button", { name: "Save note" }));
     await waitFor(() => expect(screen.queryByText(NOT_SAVED)).toBeNull());
+    expect(box.isConnected && box.value).toBe(NOTE.body);
+  });
+
+  it("does not follow the user to another page", async () => {
+    const app = openApp("/board");
+    type(await note(), NOTE.body);
+    await app.endSession();
+    expect(screen.getByText(NOT_SAVED)).toBeTruthy();
+    app.signInElsewhere();
+    await app.go("/builds");
+    await screen.findByRole("heading", { name: "Builds" });
+    expect(screen.queryByText(NOT_SAVED)).toBeNull();
   });
 });

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import process from "node:process";
 import { DatabaseSync } from "node:sqlite";
 import { crc32, inflateRawSync } from "node:zlib";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Request } from "@playwright/test";
 import { importerRunArgs, productRunArgs, treeDigest } from "./installation.mjs";
 import { STEPS } from "./steps.mjs";
 
@@ -1023,8 +1023,8 @@ const sendRow = (page: Page, file: string) =>
     .getByRole("row")
     .filter({ has: page.getByRole("cell", { name: file, exact: true }) });
 
-/** Long enough to confirm a HoldConfirmButton, which needs 800 ms. */
-const HOLD_CLICK_MS = 1000;
+/** Longer than HoldConfirmButton's 800 ms, so a short click that sent anything has done it. */
+const PAST_HOLD_MS = 1000;
 
 async function uploadAndStart(
   page: Page,
@@ -1048,17 +1048,35 @@ async function uploadAndStart(
   const confirm = page.getByRole("dialog", { name: "Start this print?" });
   await expect(confirm).toContainText(`uploads ${file} to ${PRINTER} and starts the print`);
   const start = confirm.getByRole("button", { name: "Start print" });
-  // A click shorter than HoldConfirmButton's 800 ms sends nothing, even after that time passes.
-  const before = (await simulator("log")).counts;
-  await start.click();
-  await page.waitForTimeout(HOLD_CLICK_MS);
-  await expect(confirm).toBeVisible();
-  const after = (await simulator("log")).counts;
-  expect([after.uploads, after.starts], "uploads and starts after a short click").toEqual([
-    before.uploads,
-    before.starts,
-  ]);
-  await start.click({ delay: HOLD_CLICK_MS });
+  // Any write the page makes is a send here: the send is added first, then dispatched. The
+  // simulator's counters alone would miss an add whose answer is still on its way.
+  const writes: string[] = [];
+  const record = (request: Request) => {
+    if (request.method() !== "GET") writes.push(`${request.method()} ${request.url()}`);
+  };
+  page.on("request", record);
+  try {
+    const before = (await simulator("log")).counts;
+    await start.click();
+    await page.waitForTimeout(PAST_HOLD_MS);
+    await expect(confirm).toBeVisible();
+    expect(writes, "requests a short click makes").toEqual([]);
+    const after = (await simulator("log")).counts;
+    expect([after.uploads, after.starts], "uploads and starts after a short click").toEqual([
+      before.uploads,
+      before.starts,
+    ]);
+    // Hold until the page asks to add the send, however late its hold timer runs.
+    await start.hover();
+    await page.mouse.down();
+    try {
+      await expect.poll(() => writes.length, { timeout: 15_000, intervals: [100] }).toBeGreaterThan(0);
+    } finally {
+      await page.mouse.up();
+    }
+  } finally {
+    page.off("request", record);
+  }
   await expect(confirm).toBeHidden();
 }
 

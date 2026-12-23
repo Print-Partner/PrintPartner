@@ -1,0 +1,211 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import axe from "axe-core";
+import type { ReactNode } from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import { ConnectionOverride, OFFLINE_REASON, type ConnectionStatus } from "../frame/connection";
+import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
+import { QueueUndoBar, useRecordUndo, useRequeue } from "./queueUndo";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+function offline() {
+  const fetchMock = vi.fn(async () => Response.json({}, { status: 503 }));
+  vi.stubGlobal("fetch", fetchMock);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <ConnectionOverride status="offline">{children}</ConnectionOverride>
+    </QueryClientProvider>
+  );
+  return { fetchMock, wrapper };
+}
+
+it("keeps Undo focusable offline with the reason, and sends nothing", async () => {
+  const { fetchMock, wrapper } = offline();
+  const { result } = renderHook(() => useRecordUndo(), { wrapper });
+  result.current("move", "tok-1", "Moved 1 plate to Core One 2");
+  const { container } = render(<QueueUndoBar />, { wrapper });
+  const undo = await screen.findByRole("button", { name: "Undo" });
+  expect(undo.getAttribute("aria-disabled")).toBe("true");
+  expect(undo.hasAttribute("disabled")).toBe(false);
+  expect(document.getElementById(undo.getAttribute("aria-describedby")!)?.textContent).toBe(
+    OFFLINE_REASON,
+  );
+  fireEvent.click(undo);
+  fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toBe(OFFLINE_REASON);
+  const results = await axe.run(container);
+  expect(results.violations).toEqual([]);
+});
+
+const PLATE: QueuedSend = {
+  id: "f",
+  filename: "f.gcode",
+  state: "error",
+  profile_id: null,
+  printer_id: "p1",
+  start: false,
+  wait_for_idle: false,
+  unit_count: 1,
+  created_at: null,
+  updated_at: null,
+  error: null,
+  upload_job_id: null,
+  outcome_unknown: false,
+};
+
+function Requeue({ version }: { version?: number }) {
+  const { requeue, feedback } = useRequeue();
+  return (
+    <>
+      <button type="button" onClick={() => requeue(PLATE, "Core One", version)}>
+        Re-queue
+      </button>
+      {feedback}
+    </>
+  );
+}
+
+function mount(node: ReactNode, answer: (path: string) => Response | Promise<Response>) {
+  const fetchMock = vi.fn(async (path: string) => answer(path));
+  vi.stubGlobal("fetch", fetchMock);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const at = (status: ConnectionStatus) => (
+    <QueryClientProvider client={client}>
+      <ConnectionOverride status={status}>{node}</ConnectionOverride>
+    </QueryClientProvider>
+  );
+  const record = renderHook(() => useRecordUndo(), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  }).result.current;
+  const { rerender } = render(at("online"));
+  return {
+    client,
+    fetchMock,
+    record: (...step: Parameters<typeof record>) => act(() => void record(...step)),
+    connect: (status: ConnectionStatus) => rerender(at(status)),
+  };
+}
+
+it("refuses Undo and Re-queue offline, and drops the refusal once online", async () => {
+  const core = mount(
+    <>
+      <QueueUndoBar />
+      <Requeue version={7} />
+    </>,
+    () => Response.json({}, { status: 503 }),
+  );
+  core.record("move", "tok-1", "Moved 1 plate");
+  core.connect("offline");
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
+  const alerts = () => screen.queryAllByRole("alert").map((alert) => alert.textContent);
+  expect(alerts()).toEqual([OFFLINE_REASON, OFFLINE_REASON]);
+  core.connect("online");
+  expect(alerts()).toEqual([]);
+  expect(core.fetchMock).not.toHaveBeenCalled();
+});
+
+it("drops the missing-version refusal once the queue is read with a version", async () => {
+  const core = mount(<Requeue />, () => Response.json({}, { status: 503 }));
+  fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
+  expect(screen.getByRole("alert").textContent).toContain("did not report the queue version");
+  act(() => void core.client.setQueryData(sendQueueQuery.queryKey, { items: [], version: 8 }));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(core.fetchMock).not.toHaveBeenCalled();
+});
+
+it("promises no Undo for a re-queue without an undo token, and shows it only until the next write", async () => {
+  const core = mount(
+    <>
+      <QueueUndoBar />
+      <Requeue version={7} />
+    </>,
+    (path) =>
+      path.endsWith("/requeue")
+        ? Response.json({ item: { ...PLATE, state: "queued" }, version: 8, undo_token: null })
+        : Response.json({ items: [], version: 8 }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
+  const said = "f.gcode re-queued on Core One · 1 unit.";
+  expect(await screen.findByText(said)).toBeTruthy();
+  expect(screen.queryByText(/Ctrl\+Z/)).toBeNull();
+  // A later write hides it, and undoing that write does not bring it back.
+  core.record("move", "tok-move", "Moved 1 plate");
+  await waitFor(() => expect(screen.queryByText(said)).toBeNull());
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await screen.findByText("Undone: Moved 1 plate");
+  expect(screen.queryByText(said)).toBeNull();
+  // So does a later write that changed nothing.
+  fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
+  expect(await screen.findByText(said)).toBeTruthy();
+  core.record("move", null, "Moved nothing");
+  await waitFor(() => expect(screen.queryByText(said)).toBeNull());
+});
+
+/** A recorded move whose Undo was sent and not answered yet. */
+async function undoInFlight() {
+  let answer = (_: Response) => {};
+  const core = mount(<QueueUndoBar />, () => new Promise((resolve) => (answer = resolve)));
+  core.record("move", "tok-1", "Moved 1 plate");
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(core.fetchMock).toHaveBeenCalledTimes(1));
+  return { ...core, answer: (response: Response) => act(async () => answer(response)) };
+}
+
+it("shows no refusal for a late Undo once a later write cleared its step", async () => {
+  const core = await undoInFlight();
+  core.record("move", null, "Moved nothing");
+  await core.answer(Response.json({}, { status: 500 }));
+  await waitFor(() => expect(core.client.isMutating()).toBe(0));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("keeps a newer cached queue when an older Undo answer arrives late", async () => {
+  const core = await undoInFlight();
+  act(() => void core.client.setQueryData(sendQueueQuery.queryKey, { items: [], version: 10 }));
+  await core.answer(Response.json({ items: [PLATE], version: 9 }));
+  await screen.findByText("Undone: Moved 1 plate");
+  expect(core.client.getQueryData(sendQueueQuery.queryKey)).toEqual({ items: [], version: 10 });
+});
+
+it("sends a pending Undo once, even from the bar of another screen", async () => {
+  const core = await undoInFlight();
+  cleanup();
+  render(
+    <QueryClientProvider client={core.client}>
+      <ConnectionOverride status="online">
+        <QueueUndoBar />
+      </ConnectionOverride>
+    </QueryClientProvider>,
+  );
+  const undo = screen.getByRole("button", { name: "Undo" });
+  expect(undo.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(undo);
+  fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+  expect(core.fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it("keeps focus on the bar when no row or link is left to take it", async () => {
+  const core = await undoInFlight();
+  screen.getByRole("button", { name: "Undo" }).focus();
+  await core.answer(Response.json({ items: [], version: 9 }));
+  await waitFor(() =>
+    expect(document.activeElement).toBe(screen.getByRole("group", { name: "Queue changes" })),
+  );
+});

@@ -1,4 +1,5 @@
 import type { CheckoffResultList, FarmPrinterList } from "@print-partner/rust-client";
+import type { QueuedSend } from "../core/sendQueue";
 import { filled, loadedSlotFor, slotFromCore } from "../core/filament";
 
 type CheckoffResult = CheckoffResultList["results"][number];
@@ -61,7 +62,13 @@ const REASON_TEXT: Record<NonNullable<FarmPrinter["reason"]>, string> = {
 const heard = (p: FarmPrinter) =>
   p.last_heard_at ? ` Last heard ${p.last_heard_at}.` : " Never heard from.";
 
-/** The newest result on this printer in `state`, if any. */
+const newest = (times: readonly (string | null | undefined)[]) =>
+  Math.max(...times.map((at) => (at ? Date.parse(at) : -Infinity)));
+
+/** When a result's print last ran, as far as it says: an upload can be started much later. */
+const ranAt = (r: CheckoffResult) => newest([r.created_at, r.started_at, r.completed_at]);
+
+/** The result on this printer in `state` that ran last, if any. */
 function latest(
   results: readonly CheckoffResult[],
   printerId: string,
@@ -69,7 +76,7 @@ function latest(
 ) {
   return results
     .filter((r) => r.printer_id === printerId && r.state === state)
-    .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+    .sort((a, b) => ranAt(b) - ranAt(a))[0];
 }
 
 const checkoffOf = (r: CheckoffResult | undefined) =>
@@ -79,7 +86,7 @@ const checkoffOf = (r: CheckoffResult | undefined) =>
  * The `state` result for the printer's current print. When the printer names one, only that
  * one, even if this results read does not have it yet. A watching printer running a file it
  * names without a result runs a print Print Partner did not send: no result is its print.
- * Otherwise its newest `state` result.
+ * Otherwise the `state` result that ran last.
  */
 function current(
   results: readonly CheckoffResult[],
@@ -89,6 +96,56 @@ function current(
   if (p.result_id != null) return results.find((r) => r.id === p.result_id && r.state === state);
   if (state === "watching" && filled(p.active_filename)) return undefined;
   return latest(results, p.id, state);
+}
+
+/**
+ * The result of a failed printer's print. The core names no result once a print has failed, so
+ * the failed result counts only when its print is the last one the printer is known to have
+ * run. A cancelled print did not fail, so the failure is another print's.
+ */
+function failedResult(results: readonly CheckoffResult[], p: FarmPrinter) {
+  const failed = current(results, p, "host_failed");
+  if (!failed || p.result_id != null) return failed;
+  if (failed.host_outcome === "cancelled") return undefined;
+  if (filled(p.active_filename) && p.active_filename !== failed.filename) return undefined;
+  const superseded = results.some(
+    (r) => r.id !== failed.id && r.printer_id === p.id && ranAt(r) >= ranAt(failed),
+  );
+  return superseded ? undefined : failed;
+}
+
+/**
+ * The send that printed a failed printer's plate: the only sent send in the queue with the
+ * failed result's printer, Build and file that was queued before that result began. A result names no send, so a removed send never
+ * counts and several matches give none. A send without Checkoff units has no result: it is never
+ * the match, and a later one to that printer may be the print that failed, which gives none too.
+ */
+export function failedSend(
+  results: readonly CheckoffResult[],
+  p: FarmPrinter,
+  sends: readonly QueuedSend[],
+): QueuedSend | undefined {
+  const failed = failedResult(results, p);
+  if (!failed) return undefined;
+  const sent = sends.filter(
+    (send) =>
+      (send.state === "done" || send.state === "error") &&
+      send.unit_count > 0 &&
+      newest([send.created_at]) <= Date.parse(failed.created_at) &&
+      send.printer_id === p.id &&
+      send.profile_id === failed.profile_id &&
+      send.filename === failed.filename,
+  );
+  const [only] = sent;
+  if (!only || sent.length > 1) return undefined;
+  const maybeLater = sends.some(
+    (send) =>
+      send.printer_id === p.id &&
+      send.unit_count === 0 &&
+      (send.state === "done" || send.outcome_unknown) &&
+      newest([send.updated_at, send.created_at]) >= ranAt(failed),
+  );
+  return maybeLater ? undefined : only;
 }
 
 /** "1 h 5 min", "12 min" or "under a minute". */

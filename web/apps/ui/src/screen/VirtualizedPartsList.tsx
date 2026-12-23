@@ -167,16 +167,20 @@ export function VirtualizedPartsList<T>(props: Props<T>) {
   const onFocus = (event: FocusEvent<HTMLElement>) => {
     if (!virtual) return;
     const key = rowKey(event.target);
-    if (key !== undefined && !sticky.has(key)) setSticky(new Set(sticky).add(key));
+    if (key === undefined) return;
+    setSticky((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
   };
 
   const onBlur = (event: FocusEvent<HTMLElement>) => {
     if (!virtual || !props.releaseOnBlur) return;
     const key = rowKey(event.target);
-    if (key === undefined || rowKey(event.relatedTarget) === key || !sticky.has(key)) return;
-    const next = new Set(sticky);
-    next.delete(key);
-    setSticky(next);
+    if (key === undefined || rowKey(event.relatedTarget) === key) return;
+    setSticky((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
   };
 
   let indices: number[];

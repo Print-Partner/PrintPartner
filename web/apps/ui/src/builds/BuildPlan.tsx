@@ -37,7 +37,7 @@ import { ModuleOff, MutationButton, ScreenTemplate } from "../screen/ScreenTempl
 import { plural } from "../today/beds";
 import { BuildTabs } from "./BuildWorkspace";
 import { ExperimentOption, holdersOf } from "./ExperimentOption";
-import { planKey, useMatchStep } from "./PlanReconcile";
+import { planKey, useMatchStep, withWorkspace } from "./PlanReconcile";
 import {
   readPlanDraft,
   RefreshNotice,
@@ -266,12 +266,7 @@ function useDraftWrites(
     },
     retry,
     // The next write in the queue names the draft this one left.
-    onSuccess: ({ workspace }) =>
-      client.setQueryData<PlanData>(planKey(id), (data) =>
-        data?.draft?.workspace.draft.draft_id === workspace.draft.draft_id
-          ? { ...data, draft: { ...data.draft, workspace } }
-          : data,
-      ),
+    onSuccess: ({ workspace }) => client.setQueryData(planKey(id), withWorkspace(workspace)),
     onSettled: (_data, error, { choice, key }) => {
       note(partEdits(choice), error && key);
       return settle(key);

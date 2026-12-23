@@ -18,6 +18,12 @@ import {
 
 export const planKey = (id: number) => ["core", "plan", id] as const;
 
+/** The Plan with a saved draft's new state, unless another draft is open by now. */
+export const withWorkspace = (workspace: DraftWorkspace) => (data: PlanData | undefined) =>
+  data?.draft?.workspace.draft.draft_id === workspace.draft.draft_id
+    ? { ...data, draft: { ...data.draft, workspace } }
+    : data;
+
 export const shouldRetryReconcile = (failures: number, error: Error) =>
   !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);
 
@@ -70,11 +76,7 @@ function useReconcile(id: number, draftId: number) {
     onSuccess: async (workspace: DraftWorkspace, { key }) => {
       forget(key);
       await client.cancelQueries({ queryKey: planKey(id) });
-      client.setQueryData<PlanData>(planKey(id), (data) =>
-        data?.draft?.workspace.draft.draft_id === workspace.draft.draft_id
-          ? { ...data, draft: { ...data.draft, workspace } }
-          : data,
-      );
+      client.setQueryData(planKey(id), withWorkspace(workspace));
     },
     onError: (error, { key }) => {
       if (resendable(error)) return;

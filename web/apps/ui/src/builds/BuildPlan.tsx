@@ -162,10 +162,14 @@ interface FailedEdit extends PlanEdit {
 
 /**
  * The edits whose newest write failed, oldest first. A later save of another field must not hide
- * them, so each stays until its own field is saved or set back.
+ * them, so each stays until its own field is saved or set back, or the Plan holds it. Then it is
+ * done with, even if another window changes that field again.
  */
-function useFailedEdits() {
+function useFailedEdits(data: PlanData) {
   const [failed, setFailed] = useState<readonly FailedEdit[]>([]);
+  if (failed.some(({ landed }) => landed(data))) {
+    setFailed(failed.filter(({ landed }) => !landed(data)));
+  }
   const settle = (edits: readonly PlanEdit[], failedKey: string | null) =>
     setFailed((before) => [
       ...before.filter(({ name }) => !edits.some((edit) => edit.name === name)),
@@ -180,6 +184,7 @@ class DraftReplaced extends NotSentError {}
 /** Draft writes run one at a time, each against the draft the last one left. */
 function useDraftWrites(
   id: number,
+  data: PlanData,
   pinDraft: PinDraft,
   recovery: RefObject<OpenPlan | null>,
   markStale: (data: OpenPlan) => void,
@@ -225,7 +230,7 @@ function useDraftWrites(
     !(error instanceof RedirectedWrite) &&
     !recovery.current &&
     shouldRetryDraftWrite(failures, error);
-  const { failed, settle: note, clear } = useFailedEdits();
+  const { failed, settle: note, clear } = useFailedEdits(data);
   const scope = { id: `plan-draft-${id}` };
   const mutationKey = draftWriteKey(id);
   const header = useMutation({
@@ -334,7 +339,7 @@ function useSettledWrites(writes: Writes, keys: readonly string[]) {
 }
 
 /** What the last write did, and every earlier edit it leaves unsaved, read out politely. */
-function SaveStatus({ data, writes }: { data: PlanData; writes: Writes }) {
+function SaveStatus({ writes }: { writes: Writes }) {
   // Writes run one at a time, so the last submitted is the last settled.
   const last = writes.header.submittedAt >= writes.parts.submittedAt ? writes.header : writes.parts;
   const failed = last.error;
@@ -353,9 +358,7 @@ function SaveStatus({ data, writes }: { data: PlanData; writes: Writes }) {
   const others = moved
     ? []
     : writes.failed.filter(
-        ({ key, landed }) =>
-          (!failed || failed instanceof DraftReplaced || key !== last.variables?.key) &&
-          !landed(data),
+        ({ key }) => !failed || failed instanceof DraftReplaced || key !== last.variables?.key,
       );
   return (
     <p
@@ -946,12 +949,15 @@ interface AcceptPress {
  */
 function AcceptGate({
   id,
+  openedFor,
   workspace,
   restoredFrom,
   onClose,
   onAccepted,
 }: {
   id: number;
+  /** The draft the user opened it for. `workspace` can be another that replaced it. */
+  openedFor: number;
   workspace: DraftWorkspace;
   /** The snapshot this draft restores, when History opened the gate. */
   restoredFrom: string | null;
@@ -997,7 +1003,13 @@ function AcceptGate({
   // A failed re-preview keeps the old data; that preview is no longer what Accept checks.
   const data = preview.isError ? undefined : preview.data;
   // A match clears the last Accept refusal; the next Accept answers against a new preview.
-  const match = useMatchStep(id, workspace, preview, () => accept.reset());
+  const match = useMatchStep({
+    id,
+    openedFor,
+    workspace,
+    preview,
+    onMatched: () => accept.reset(),
+  });
   const blocked = gateBlocked({
     preview,
     data,
@@ -1157,13 +1169,14 @@ function PlanBody({
     const state = restoredOf(location.state);
     return state && state.draftId === draftId ? state : null;
   });
-  const [gate, setGate] = useState(restored !== null);
-  if (!active && gate) setGate(false);
-  const writes = useDraftWrites(id, pinDraft, sourceRef, (source) => {
+  // The draft that was on screen when the user opened the gate. Another can take its place.
+  const [gate, setGate] = useState(() => restored && restored.draftId);
+  if (!active && gate !== null) setGate(null);
+  const writes = useDraftWrites(id, data, pinDraft, sourceRef, (source) => {
     sourceRef.current = source;
     pinDraft(source.draft.workspace.draft.draft_id);
     setStale(source);
-    setGate(false);
+    setGate(null);
   });
   useEffect(() => {
     if (active && restoredOf(location.state)) {
@@ -1207,8 +1220,8 @@ function PlanBody({
           </div>
         ) : (
           <div className="pp-row-actions">
-            {draft ? (
-              <MutationButton primary onClick={() => !sourceRef.current && setGate(true)}>
+            {draftId !== undefined ? (
+              <MutationButton primary onClick={() => !sourceRef.current && setGate(draftId)}>
                 Review and accept
               </MutationButton>
             ) : (
@@ -1232,7 +1245,7 @@ function PlanBody({
         <p role="status">Draft refreshed from current Sources.</p>
       ) : null}
       <UnsavedEdits edits={unsaved} onDismiss={() => setUnsaved([])} />
-      <SaveStatus data={data} writes={writes} />
+      <SaveStatus writes={writes} />
       <HeaderForm
         key={`header-${editorKey}`}
         data={data}
@@ -1250,14 +1263,15 @@ function PlanBody({
           edits={edits.current}
         />
       )}
-      {active && gate && draft && !busy && !stale && (
+      {active && gate !== null && draft && !busy && !stale && (
         <AcceptGate
           id={id}
+          openedFor={gate}
           workspace={draft.workspace}
           restoredFrom={restored && restored.draftId === draftId ? restored.summary : null}
-          onClose={() => setGate(false)}
+          onClose={() => setGate(null)}
           onAccepted={(receipt) => {
-            setGate(false);
+            setGate(null);
             writes.reset();
             setAccepted(receipt);
             setRefreshed(null);

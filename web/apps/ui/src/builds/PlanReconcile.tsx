@@ -313,20 +313,27 @@ function ReconcileStep({
  * off. After a match is saved the gate previews again, and once that preview loads,
  * focus moves to what the match did.
  */
-export function useMatchStep(
-  id: number,
-  workspace: DraftWorkspace,
+export function useMatchStep({
+  id,
+  openedFor,
+  workspace,
+  preview,
+  onMatched,
+}: {
+  id: number;
+  /** The draft the user opened the gate for. */
+  openedFor: number;
+  workspace: DraftWorkspace;
   preview: {
     error: Error | null;
     isError: boolean;
     isFetching: boolean;
     refetch: () => Promise<unknown>;
-  },
-  onMatched: () => void,
-): { needed: boolean; step: ReactNode; done: ReactNode } {
+  };
+  onMatched: () => void;
+}): { needed: boolean; step: ReactNode; done: ReactNode } {
   const draftId = workspace.draft.draft_id;
   const reconcile = useReconcile(id, draftId);
-  const [openedFor] = useState(draftId);
   const [sent, setSent] = useState(false);
   const [matched, setMatched] = useState(false);
   // Where focus goes once the answer is on screen: the summary, or the step's questions.

@@ -1130,7 +1130,7 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
         });
       },
     });
-    renderAt(fetchMock);
+    const client = renderAt(fetchMock);
     const include = await screen.findByRole<HTMLInputElement>("checkbox", {
       name: "Include gear.stl",
     });
@@ -1141,6 +1141,11 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     fireEvent.change(quantity, { target: { value: "5" } });
     fireEvent.blur(quantity);
     await screen.findByText("Saved to the draft. The Build changes only when you accept.");
+    // Another window excludes the Part later. That is not this window's lost edit.
+    gear = false;
+    await act(() => client.refetchQueries({ queryKey: ["core", "plan", 2] }));
+    await waitFor(() => expect(include.checked).toBe(false));
+    expect(screen.queryByText(/Still not saved/)).toBeNull();
   });
 
   it("sends an edit queued behind a read that paused while the window was hidden", async () => {
@@ -1975,7 +1980,10 @@ describe("GRE-1276 the Accept gate matches printed units first", () => {
     }
   });
 
-  it("matches a draft that replaced the gate's own only when asked", async () => {
+  it.each([
+    ["at once", false],
+    ["after a while with none open", true],
+  ])("matches a draft that replaced the gate's own %s only when asked", async (_, between) => {
     const next = { ...DRAFT, draft_id: 17 };
     const base = core({
       write: (path) => {
@@ -1990,16 +1998,22 @@ describe("GRE-1276 the Accept gate matches printed units first", () => {
     );
     const client = renderAt(fetchMock);
     fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
-    const gate = await screen.findByRole("dialog", { name: "Accept this draft" });
+    let gate = await screen.findByRole("dialog", { name: "Accept this draft" });
     await within(gate).findByText(/saves a snapshot/);
     fireEvent.click(within(gate).getByRole("button", { name: "Accept" }));
     await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+    const own = client.getQueryData<PlanData>(["core", "plan", 2])!;
+    if (between) {
+      act(() => void client.setQueryData(["core", "plan", 2], { ...own, draft: null }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
     act(() => {
-      client.setQueryData<PlanData>(["core", "plan", 2], (data) => ({
-        ...data!,
-        draft: { ...data!.draft!, workspace: { ...unmatched(), draft: next } },
-      }));
+      client.setQueryData<PlanData>(["core", "plan", 2], {
+        ...own,
+        draft: { ...own.draft!, workspace: { ...unmatched(), draft: next } },
+      });
     });
+    gate = await screen.findByRole("dialog", { name: "Accept this draft" });
     const match = await within(gate).findByRole("button", { name: "Match printed units" });
     await waitFor(() => expect(match.getAttribute("aria-disabled")).toBeNull());
     expect(writes(fetchMock).map(({ path }) => path)).toEqual(["/api/v2/plans/2/drafts/9/apply"]);

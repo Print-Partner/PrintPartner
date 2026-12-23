@@ -21,8 +21,8 @@
   overflow-wrap: anywhere;
 }
 
-/* A long plan scrolls behind the two choices, so Keep the plan stays in view with focus. */
-.pp-reflow .pp-dialog-actions {
+/* A long plan scrolls behind the outcome and the two choices, so they stay in view. */
+.pp-reflow-foot {
   position: sticky;
   bottom: -16px;
   margin: 16px -16px -16px;
@@ -30,6 +30,14 @@
   border-top: 1px solid var(--line);
   border-radius: 0 0 8px 8px;
   background: var(--surface-overlay);
+}
+
+.pp-reflow-foot p {
+  margin: 0 0 12px;
+}
+
+.pp-reflow-foot .pp-dialog-actions {
+  margin: 0;
 }
 
 .pp-reflow h3 {

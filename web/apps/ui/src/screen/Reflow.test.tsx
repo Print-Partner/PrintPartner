@@ -128,6 +128,7 @@ function serve({
   schedule = () => json(SCHEDULE),
   apply,
   reread,
+  firstRead,
   strict = false,
 }: {
   path?: string;
@@ -136,11 +137,14 @@ function serve({
   apply?: () => Response | Promise<Response>;
   /** Answers queue reads after an Apply was sent, in place of the queue. */
   reread?: () => Response | Promise<Response>;
+  /** Holds the first queue read, which answers with the queue as it was when it was asked. */
+  firstRead?: Promise<void>;
   strict?: boolean;
 } = {}) {
   const before = [plate("a", "p1", HOSTILE), ...["b", "c", "d"].map((id) => plate(id, "p1"))];
   let queue = before;
   let version = 7;
+  let reads = 0;
   const posts: Call[] = [];
   const reflows = () => posts.filter((post) => post.path === REFLOW);
   const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
@@ -176,7 +180,12 @@ function serve({
     if (path === "/api/v2/printers") return json({ printers });
     if (path === "/api/v2/printer-checkoff") return json({ results: [] });
     if (path === QUEUE && reread && reflows().length > 1) return reread();
-    if (path === QUEUE) return json({ items: queue, version });
+    if (path === QUEUE) {
+      const answer = json({ items: queue, version });
+      reads += 1;
+      if (reads === 1) await firstRead;
+      return answer;
+    }
     if (path === "/api/v2/schedule") return schedule();
     return json({}, 404);
   });
@@ -333,6 +342,36 @@ describe("Reflow", () => {
     fireEvent.click(within(box).getByRole("button", { name: "Keep the plan" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByRole("button", { name: "Reflow the queue…" })).toBeTruthy();
+  });
+
+  it("offers its Undo and the new queue when it is applied before the queue has loaded", async () => {
+    let release = () => {};
+    const { posts } = serve({ firstRead: new Promise((done) => (release = done)) });
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    await screen.findByText("Last change: Reflow moved 2 plates");
+    await act(async () => release());
+    await waitFor(() =>
+      expect(screen.getByRole("row", { name: /b\.gcode/ }).textContent).toContain("Trident"),
+    );
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await screen.findByText("Undone: Reflow moved 2 plates");
+    expect(posts.at(-1)).toEqual({ path: `${QUEUE}/undo`, body: { undo_token: "undo-1" } });
+  });
+
+  it("keeps an Enter held through a lost answer from previewing again or closing", async () => {
+    const { reflows } = serve({ apply: () => Promise.reject(new TypeError("network")) });
+    const box = await openWithF();
+    fireEvent.click(applyButton(box));
+    const alert = await within(box).findByRole("alert");
+    const again = within(box).getByRole("button", { name: "Preview again" });
+    // `fireEvent` returns false when the repeat was stopped before it could press the button.
+    expect(fireEvent.keyDown(again, { key: "Enter", repeat: true })).toBe(false);
+    const keep = within(box).getByRole("button", { name: "Keep the plan" });
+    expect(fireEvent.keyDown(keep, { key: "Enter", repeat: true })).toBe(false);
+    expect(reflows()).toHaveLength(2);
+    // The outcome sits with the choices, which stay in view under a long plan.
+    expect(alert.parentElement).toBe(again.closest(".pp-reflow-foot"));
   });
 
   it("previews once under StrictMode", async () => {

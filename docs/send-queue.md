@@ -506,8 +506,15 @@ the Undo button and Ctrl+Z take it back in one step. On `queue_changed` or
 `not_found` nothing moves, the dialog says so and offers **Preview again**.
 When the answer is lost, or the core answers 5xx, it says the plates may have
 moved. It says so at once, without waiting for the queue to be read again, and
-stays open if the queue has emptied. An Apply pressed offline fails and is never
-kept to send later. The dialog never sends a file to a printer.
+stays open if the queue has emptied. The outcome shows beside the buttons, which
+stay in view under a long plan. An Apply or an Undo pressed offline fails and is
+never kept to send later. Farm shows the Undo step even while the queue is still
+loading. The dialog never sends a file to a printer.
+
+Closing any dialog also ends the press that closed it (`frame/closingPress.ts`):
+a key still held, or the second click of a double click, does nothing to the page
+behind. Without that, a held Enter or a double click on Apply went on to reorder a
+plate, and that reorder replaced Reflow's Undo.
 
 ## Checkoff units a send links (GRE-1896)
 

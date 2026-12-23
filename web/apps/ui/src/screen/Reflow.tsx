@@ -302,37 +302,40 @@ function ReflowDialog({
       ) : (
         <p role="status">Checking which queued plates can move…</p>
       )}
-      {apply.isError && <p role="alert">{applyProblem(apply.error)}</p>}
-      {plan && off && (
-        <p id={why} className="pp-mutation-reason">
-          {off}
-        </p>
-      )}
-      <div className="pp-dialog-actions">
-        <button
-          ref={keep}
-          type="button"
-          className="pp-button"
-          aria-disabled={apply.isPending || undefined}
-          onClick={close}
-        >
-          Keep the plan
-        </button>
-        {preview.isError || apply.isError ? (
-          <button type="button" className="pp-button pp-button-primary" onClick={again}>
-            Preview again
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="pp-button pp-button-primary"
-            aria-disabled={!ready || undefined}
-            aria-describedby={plan && off ? why : undefined}
-            {...oncePerPress(() => ready && apply.mutate(plan.preview_id))}
-          >
-            {apply.isPending ? "Applying…" : "Apply reflow"}
-          </button>
+      {/* Beside the choices, which stay in view: a long plan would hide the outcome above it. */}
+      <div className="pp-reflow-foot">
+        {apply.isError && <p role="alert">{applyProblem(apply.error)}</p>}
+        {plan && off && (
+          <p id={why} className="pp-mutation-reason">
+            {off}
+          </p>
         )}
+        <div className="pp-dialog-actions">
+          <button
+            ref={keep}
+            type="button"
+            className="pp-button"
+            aria-disabled={apply.isPending || undefined}
+            {...oncePerPress(close)}
+          >
+            Keep the plan
+          </button>
+          {preview.isError || apply.isError ? (
+            <button type="button" className="pp-button pp-button-primary" {...oncePerPress(again)}>
+              Preview again
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="pp-button pp-button-primary"
+              aria-disabled={!ready || undefined}
+              aria-describedby={plan && off ? why : undefined}
+              {...oncePerPress(() => ready && apply.mutate(plan.preview_id))}
+            >
+              {apply.isPending ? "Applying…" : "Apply reflow"}
+            </button>
+          )}
+        </div>
       </div>
     </Dialog>
   );

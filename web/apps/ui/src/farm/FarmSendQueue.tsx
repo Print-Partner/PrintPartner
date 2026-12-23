@@ -87,8 +87,14 @@ export function FarmSendQueue({
     <ScreenTemplate
       title="Send queue"
       heading="h2"
-      // In every state: a queue that empties under an open Reflow must not take its answer away.
-      subnav={<ReflowControl printers={printers} />}
+      // In every state: Reflow can apply while the queue loads or empties, and its answer and
+      // Undo must still show.
+      subnav={
+        <>
+          <ReflowControl printers={printers} />
+          <QueueUndoBar />
+        </>
+      }
       state={queryScreenState(queue, connection, ({ items }) => items.length === 0)}
       empty={{ message: "No sends in the queue." }}
       renderData={({ items, version }) => {
@@ -96,7 +102,6 @@ export function FarmSendQueue({
         const shown = rows.filter((row) => matches(row.filter, filters));
         return (
           <>
-            <QueueUndoBar />
             <QueueFilterRow
               rows={rows.map((row) => row.filter)}
               shown={shown.length}

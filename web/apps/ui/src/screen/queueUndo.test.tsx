@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -17,6 +17,7 @@ import { QueueUndoBar, spendUndo, useRecordUndo, useRequeue } from "./queueUndo"
 
 afterEach(() => {
   cleanup();
+  onlineManager.setOnline(true);
   vi.unstubAllGlobals();
 });
 
@@ -119,6 +120,23 @@ it("refuses Undo and Re-queue offline, and drops the refusal once online", async
   core.connect("online");
   expect(alerts()).toEqual([]);
   expect(core.fetchMock).not.toHaveBeenCalled();
+});
+
+it("never holds an Undo pressed offline to run it on reconnect", async () => {
+  const core = mount(<QueueUndoBar />, () => Promise.reject(new TypeError("offline")));
+  core.record("reflow", { undo_token: "tok-1", version: 8 }, "Reflow moved 2 plates");
+  await screen.findByRole("button", { name: "Undo" });
+  // The browser is offline and the app has not noticed yet.
+  act(() => onlineManager.setOnline(false));
+  fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+  expect((await screen.findByRole("alert")).textContent).toMatch(/^Could not undo:/);
+  const sent = core.fetchMock.mock.calls.length;
+  await act(async () => {
+    onlineManager.setOnline(true);
+    await new Promise((settled) => setTimeout(settled, 20));
+  });
+  expect(core.fetchMock.mock.calls).toHaveLength(sent);
+  expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
 });
 
 it("drops the missing-version refusal once the queue is read with a version", async () => {

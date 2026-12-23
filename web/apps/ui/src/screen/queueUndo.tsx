@@ -49,8 +49,14 @@ const undoQuery = {
 };
 
 export async function rereadQueue(queryClient: QueryClient) {
-  void queryClient.invalidateQueries({ queryKey: ["core", "schedule"] });
-  await queryClient.invalidateQueries({ queryKey: sendQueueQuery.queryKey });
+  const reread = async (queryKey: readonly string[]) => {
+    // Invalidating joins a first read still in flight, which can answer with the queue as it was
+    // before the write.
+    await queryClient.cancelQueries({ queryKey, predicate: ({ state }) => !state.data });
+    await queryClient.invalidateQueries({ queryKey });
+  };
+  void reread(["core", "schedule"]);
+  await reread(sendQueueQuery.queryKey);
 }
 
 const lastWrite = (queryClient: QueryClient) =>
@@ -192,6 +198,8 @@ export function QueueUndoBar() {
   const pending = useIsMutating({ mutationKey: UNDO_MUTATION }) > 0;
   const undo = useMutation({
     mutationKey: UNDO_MUTATION,
+    // Offline it fails at once. A paused Undo would run on reconnect.
+    networkMode: "always",
     mutationFn: ({ token }: UndoStep) => writeCore("undoQueueAction", {}, { undo_token: token }),
     onSuccess: async (queue: SendQueue, done) => {
       // A read that settled first can hold a newer queue than this answer.

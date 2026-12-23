@@ -383,7 +383,7 @@ impl ProductMcp {
         let d = self.found(p, args).await?;
         let s = &d.summary;
         let (mut licenses, mut author) = (Vec::new(), None);
-        if let Some(root) = d.resolved_root.as_deref() {
+        if let Some(root) = files_root(&d)? {
             for (p, ..) in walk_source_tree(root, false, false).unwrap_or_default() {
                 let b = p.rsplit('/').next().unwrap_or(&p).to_ascii_lowercase();
                 if matches!(b.split('.').next(), Some("license" | "copying" | "notice")) {

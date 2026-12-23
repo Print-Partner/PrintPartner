@@ -327,6 +327,7 @@ async fn a_stored_path_from_another_folder_is_never_read() {
         ("get_source_inventory", by_id),
         ("search_source_files", search),
         ("inspect_repo_tree", by_id),
+        ("audit_source_provenance", by_id),
         ("read_source_file", r#"{"source":"101","path":"README.md"}"#),
     ] {
         let (v, err) = json_call(&s, &h, tool, serde_json::from_str(args).unwrap()).await;

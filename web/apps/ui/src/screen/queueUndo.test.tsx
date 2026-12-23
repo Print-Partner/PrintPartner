@@ -13,7 +13,7 @@ import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ConnectionOverride, OFFLINE_REASON, type ConnectionStatus } from "../frame/connection";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
-import { QueueUndoBar, useRecordUndo, useRequeue } from "./queueUndo";
+import { QueueUndoBar, spendUndo, useRecordUndo, useRequeue } from "./queueUndo";
 
 afterEach(() => {
   cleanup();
@@ -209,4 +209,22 @@ it("keeps focus on the bar when no row or link is left to take it", async () => 
   await waitFor(() =>
     expect(document.activeElement).toBe(screen.getByRole("group", { name: "Queue changes" })),
   );
+});
+
+it("keeps a re-queue's message when another change's token is spent, not when its own is", async () => {
+  const core = mount(<Requeue version={7} />, (path) =>
+    path.endsWith("/requeue")
+      ? Response.json({ item: { ...PLATE, id: "f2" }, version: 8, undo_token: "tok-new" })
+      : Response.json({}, { status: 503 }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
+  await screen.findByText(/^f\.gcode re-queued on Core One/);
+  // The cache tells its screens in a later task, so wait for that before looking.
+  await act(async () => {
+    spendUndo(core.client, ["tok-older"]);
+    await new Promise((told) => setTimeout(told, 10));
+  });
+  expect(screen.getByText(/^f\.gcode re-queued on Core One/)).toBeTruthy();
+  act(() => spendUndo(core.client, ["tok-new"]));
+  await waitFor(() => expect(screen.queryByText(/^f\.gcode re-queued/)).toBeNull());
 });

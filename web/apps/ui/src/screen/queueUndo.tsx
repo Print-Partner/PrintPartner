@@ -62,15 +62,17 @@ function setLastWrite(queryClient: QueryClient, change: Partial<LastWrite>) {
   return queryClient.setQueryData<LastWrite>(UNDO_KEY, next)!;
 }
 
-/** Marks tokens the farm log says can never undo anything again: no step offers them. */
+/**
+ * Marks tokens the farm log says can never undo anything again: no step offers them. Another
+ * change's step and message stay as they are.
+ */
 export function spendUndo(queryClient: QueryClient, tokens: readonly string[]) {
-  const { step, spent } = lastWrite(queryClient);
-  const fresh = tokens.filter((token) => !spent.includes(token));
+  const last = lastWrite(queryClient);
+  const fresh = tokens.filter((token) => !last.spent.includes(token));
   if (fresh.length === 0) return;
-  setLastWrite(queryClient, {
-    step: step && fresh.includes(step.token) ? null : step,
-    spent: [...spent, ...fresh],
-  });
+  const spent = [...last.spent, ...fresh];
+  if (last.step && fresh.includes(last.step.token)) setLastWrite(queryClient, { spent });
+  else queryClient.setQueryData<LastWrite>(UNDO_KEY, { ...last, spent });
 }
 
 /**

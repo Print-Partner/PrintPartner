@@ -372,24 +372,9 @@ describe("in a dialog whose buttons stay", () => {
     expect(clickAt(button("Less"), 80)).toBe(true);
   });
 
-  const swipe = (el: Element) => {
-    fireEvent.pointerDown(el, { ...at, clientX: 300, pointerId: 7 });
-    fireEvent.pointerCancel(el, { ...at, clientX: 300, pointerId: 7 });
-  };
-  it.each([
-    ["the wheel", (el: Element) => fireEvent.wheel(el)],
-    ["a swipe", swipe],
-    ["a key", (el: Element) => fireEvent.keyDown(el, { key: "ArrowDown" })],
-  ])("does not refuse the button that the user scrolled there with %s", (_, scroll) => {
+  it("does not refuse the button that the user scrolled there", () => {
     clickAt(button("Less"), 100);
-    scroll(button("Less"));
-    layOut(40);
-    expect(clickAt(button("More"), 100)).toBe(true);
-  });
-
-  it("does not take a swipe that starts on a button for a press of it", () => {
-    fireEvent.pointerDown(button("Less"), { ...at, pointerId: 7 });
-    fireEvent.pointerCancel(button("Less"), { ...at, pointerId: 7 });
+    document.querySelector(".pp-backdrop")!.scrollLeft = 40;
     layOut(40);
     expect(clickAt(button("More"), 100)).toBe(true);
   });

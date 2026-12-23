@@ -8,9 +8,9 @@ interface Press {
   id: number;
   x: number;
   y: number;
-  /** The control in a dialog that it was on, if any, and where that was. */
+  /** The control in a dialog that it was on, if any, and where that was laid out. */
   control: Element | null;
-  box: DOMRect | undefined;
+  place: string | null;
   /** When it went down or, after that, up. */
   at: number;
   up: boolean;
@@ -81,16 +81,8 @@ const pressesAgain = ({ key, isComposing, target }: KeyboardEvent) =>
   !isComposing &&
   !(target instanceof HTMLElement && (target.isContentEditable || target.matches("textarea")));
 
-/** After the user scrolls, a control that is no longer in its place was moved on purpose. */
-function onScroll() {
-  for (const press of presses) press.control = null;
-}
-
-const SCROLL_KEYS = new Set("ArrowUp ArrowDown PageUp PageDown Home End".split(" ")).add(" ");
-
 function onKeyDown(event: KeyboardEvent) {
   const key = keyOf(event);
-  if (SCROLL_KEYS.has(event.key)) onScroll();
   held.add(key);
   if (!event.repeat) {
     spentKeys.delete(key);
@@ -110,12 +102,22 @@ function dialogControl(target: EventTarget | null) {
   return control?.closest("[role=dialog], [role=alertdialog]") ? control : null;
 }
 
+/** Where an element is laid out, which scrolling does not change. */
+function placeOf(element: Element) {
+  let { left, top } = element.getBoundingClientRect();
+  for (let above = element.parentElement; above; above = above.parentElement) {
+    left += above.scrollLeft;
+    top += above.scrollTop;
+  }
+  return `${Math.round(left)} ${Math.round(top)}`;
+}
+
 /** A press in a dialog put something else where its control was, as when an answer shows a link. */
-function movedAway({ x, y, at, control, box }: Press, now: number, pressed: Element | null) {
-  if (!control || !box || control === pressed || now > at + DOUBLE_CLICK_MS) return false;
+function movedAway({ x, y, at, control, place }: Press, now: number, pressed: Element | null) {
+  if (!control || control === pressed || now > at + DOUBLE_CLICK_MS) return false;
   if (!control.isConnected) return true;
+  if (placeOf(control) === place) return false;
   const { left, right, top, bottom } = control.getBoundingClientRect();
-  if (left === box.left && top === box.top) return false;
   return x < left || x > right || y < top || y > bottom;
 }
 
@@ -130,8 +132,8 @@ function onPointerDown(event: PointerEvent) {
   );
   // A press that ended without a click, such as a drag, gets none after this.
   for (const press of presses) if (press.up) settle(press);
-  const box = control?.getBoundingClientRect();
-  last = { id, x, y, control, box, at: now, up: false, pending: true, refused, guarded: 0 };
+  const place = control && placeOf(control);
+  last = { id, x, y, control, place, at: now, up: false, pending: true, refused, guarded: 0 };
   keyed = false;
   presses = presses.filter(
     (press) => press.pending || now <= Math.max(press.guarded, press.at + DOUBLE_CLICK_MS),
@@ -156,10 +158,7 @@ function onPointerUp({ pointerId }: PointerEvent) {
 
 function onPointerCancel({ pointerId }: PointerEvent) {
   const press = pressOf(pointerId);
-  if (!press) return;
-  settle(press);
-  // The browser made it a scroll.
-  onScroll();
+  if (press) settle(press);
 }
 
 function onMouseDown(event: MouseEvent) {
@@ -186,7 +185,6 @@ document.addEventListener("keyup", onKeyUp, true);
 document.addEventListener("pointerdown", onPointerDown, true);
 document.addEventListener("pointerup", onPointerUp, true);
 document.addEventListener("pointercancel", onPointerCancel, true);
-document.addEventListener("wheel", onScroll, { capture: true, passive: true });
 document.addEventListener("mousedown", onMouseDown, true);
 document.addEventListener("click", onClick, true);
 window.addEventListener("blur", () => {

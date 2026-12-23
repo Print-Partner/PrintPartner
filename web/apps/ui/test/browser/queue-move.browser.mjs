@@ -466,6 +466,11 @@ async function checkScrolledPicker(browser, origin, by) {
         await page.waitForTimeout(100);
         await touch("touchEnd");
       },
+      // Dragging it, like moving focus with Tab, scrolls with no wheel, touch or arrow key.
+      scrollbar: () =>
+        page.evaluate((by) => {
+          globalThis.document.querySelector(".pp-backdrop").scrollTop += by;
+        }, far),
       keys: async () => {
         await page.keyboard.press("ArrowDown");
         await page.keyboard.press("ArrowDown");
@@ -548,7 +553,8 @@ try {
   await checkClosingPress(browser, origin);
   await checkSecondPress(browser, origin, false);
   await checkSecondPress(browser, origin, true);
-  for (const by of ["wheel", "swipe", "keys"]) await checkScrolledPicker(browser, origin, by);
+  for (const by of ["wheel", "swipe", "keys", "scrollbar"])
+    await checkScrolledPicker(browser, origin, by);
   await checkCreateTwice(browser, origin);
 } finally {
   await browser.close();

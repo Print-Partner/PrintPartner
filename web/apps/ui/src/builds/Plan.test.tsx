@@ -254,6 +254,7 @@ describe("Plan refresh after Source changes", () => {
     const original = core();
     let currentSuccessor = refreshed;
     let madeSuccessor = false;
+    let successorOpen = true;
     let originalHeaderVersion = 1;
     const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
       if (path === savePath) {
@@ -281,7 +282,7 @@ describe("Plan refresh after Source changes", () => {
         return json({ source_draft_id: 9, successor_draft_id: 17 });
       }
       if (path === `${draftsPath}/9/header`) return json(draftHeader(originalHeaderVersion));
-      if (path === draftsPath && madeSuccessor) {
+      if (path === draftsPath && madeSuccessor && successorOpen) {
         return json({ profile_id: 2, drafts: [{ ...DRAFT, draft_id: 88 }, successor] });
       }
       if (path === `${draftsPath}/17`) return readSuccessor?.() ?? json(currentSuccessor);
@@ -294,6 +295,9 @@ describe("Plan refresh after Source changes", () => {
       fetchMock,
       changeHeader: () => {
         originalHeaderVersion = 8;
+      },
+      closeSuccessor: () => {
+        successorOpen = false;
       },
     };
   }
@@ -355,6 +359,17 @@ describe("Plan refresh after Source changes", () => {
     expect(
       fetchMock.mock.calls.some(([path]) => /accept-preview|reconciliation|\/apply$/.test(path)),
     ).toBe(false);
+  });
+
+  it("shows the draft that took the refreshed one's place, as after a restore", async () => {
+    const { client, closeSuccessor } = setup(() => undefined);
+    await staleSave();
+    click("Refresh from Sources");
+    await screen.findByRole("textbox", { name: /Quantity of renamed-bracket/ });
+    closeSuccessor();
+    await act(() => client.refetchQueries({ queryKey: ["core", "plan", 2] }));
+    expect(await screen.findByRole("textbox", { name: /Quantity of bracket/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Review and accept" })).toBeTruthy();
   });
 
   it("keeps the old workspace and pending values when a saved choice cannot carry", async () => {
@@ -2201,7 +2216,8 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     expect(writes(fetchMock)).toHaveLength(1);
   });
 
-  it("keeps to its draft when another one replaces it", async () => {
+  /** The Plan, whose draft 9 another window can replace with draft 17. */
+  const replaceable = (preview17: () => Response) => {
     const other = { ...DRAFT, draft_id: 17, snapshot_digest: "b".repeat(64) };
     const { fetchMock, held } = holding(APPLY);
     let replaced = false;
@@ -2214,17 +2230,25 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
       if (path.endsWith("/17/header")) {
         return Promise.resolve(json({ ...draftHeader(1), draft_id: 17 }));
       }
-      if (path.endsWith("/17/accept-preview")) {
-        return Promise.resolve(problem(409, "reconciliation_required"));
-      }
+      if (path.endsWith("/17/accept-preview")) return Promise.resolve(preview17());
       return fetchMock(path, init);
     });
     const queryClient = renderAt(both);
+    const replace = () => {
+      replaced = true;
+      return act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+    };
+    return { fetchMock: both, held, replace };
+  };
+
+  it("keeps to its draft when another one replaces it", async () => {
+    const { fetchMock, held, replace } = replaceable(() =>
+      problem(409, "reconciliation_required"),
+    );
     const gate = await openGate();
     await pressAccept(gate);
     await waitFor(() => expect(held).toHaveLength(1));
-    replaced = true;
-    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+    await replace();
     await within(gate).findByText(/^This draft is no longer open/);
     for (let send = 0; send < 3; send += 1) {
       await waitFor(() => expect(held).toHaveLength(send + 1));
@@ -2233,7 +2257,7 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     await within(gate).findByText(
       "The core could not confirm whether Accept went through. History lists every accepted revision.",
     );
-    const sent = writes(both);
+    const sent = writes(fetchMock);
     expect(sent).toHaveLength(3);
     for (const again of sent) expect(again).toEqual(sent[0]);
     expect(sent[0]!.body.expected_snapshot_digest).toBe(DIGEST);
@@ -2246,24 +2270,78 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     expect(within(await openGate()).queryByText(/no longer open/)).toBeNull();
   });
 
-  it("stops waiting for an answer after a minute, and Accept asks again with the same key", async () => {
+  it("does not close the gate of another draft when an earlier Accept lands", async () => {
+    const { held, replace } = replaceable(() => json(preview(1)));
+    const first = await openGate();
+    await pressAccept(first);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leaving[0]![1](first);
+    await replace();
+    const second = await openGate();
+    held[0]!.land(json(RECEIPT));
+    expect(await screen.findByText(/Accepted\. The Plan is now version/)).toBeTruthy();
+    expect(second.isConnected).toBe(true);
+  });
+
+  /** Presses Accept, loses its first answer after 55 seconds, and stops just after a minute. */
+  const acceptForAMinute = async () => {
     const { fetchMock, held } = holding(APPLY);
     renderAt(fetchMock);
     const gate = await openGate();
     await within(gate).findByText(/saves a snapshot/);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     fireEvent.click(within(gate).getByRole("button", { name: "Accept" }));
-    await act(() => vi.advanceTimersByTimeAsync(ACCEPT_ANSWER_MS - 1));
-    expect(held).toHaveLength(1);
+    await act(() => vi.advanceTimersByTimeAsync(ACCEPT_ANSWER_MS - 5_000));
+    held[0]!.lose();
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(held).toHaveLength(2);
     expect(within(gate).queryByRole("alert")).toBeNull();
-    await act(() => vi.advanceTimersByTimeAsync(10));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    return { gate, held };
+  };
+
+  it.each([
+    ["with the gate still open", () => {}],
+    ["after Cancel", leaving[0]![1]],
+  ])("says it cannot tell after a minute, and takes a later answer %s", async (_, then) => {
+    const { gate, held } = await acceptForAMinute();
     expect(within(gate).getByRole("alert").textContent).toBe(
-      "The core could not confirm whether Accept went through. Press Accept again to check; it will not accept twice.",
+      "The core has not answered yet, so it is not known whether Accept went through. This still waits for the answer. History lists every accepted revision.",
     );
-    fireEvent.click(within(gate).getByRole("button", { name: "Accept" }));
+    then(gate);
+    held[1]!.land(json(RECEIPT));
     await act(() => vi.advanceTimersByTimeAsync(10));
-    const [first, again] = writes(fetchMock);
-    expect(again).toEqual(first);
+    vi.useRealTimers();
+    expect(await screen.findByText(/Accepted\. The Plan is now version/)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("after a lost answer sends what was accepted, not a preview that is newer", async () => {
+    let version = 1;
+    const { fetchMock, held } = holding(APPLY, { preview: () => json(preview(version)) });
+    const queryClient = renderAt(fetchMock);
+    const gate = await openGate();
+    await pressAccept(gate);
+    for (let send = 0; send < 3; send += 1) {
+      await waitFor(() => expect(held).toHaveLength(send + 1));
+      held[send]!.lose();
+    }
+    await within(gate).findByText(/could not confirm whether Accept went through/);
+    // Another window edits the draft, and a reconnect reads the preview again.
+    version = 2;
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "accept-preview"] }));
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(4));
+    const sent = writes(fetchMock);
+    expect(sent[3]).toEqual(sent[0]);
+    // The core refuses it, so the next Accept is for what the gate shows now.
+    held[3]!.land(problem(409, "draft_changed"));
+    await within(gate).findByText(/draft changed/i);
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(5));
+    const last = writes(fetchMock)[4]!;
+    expect(last.body.expected_header_version).toBe(2);
+    expect(last.key).not.toBe(sent[0]!.key);
   });
 });
 

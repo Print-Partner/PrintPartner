@@ -103,9 +103,9 @@ export const planQuery = (id: number, selected?: RefObject<number | null>) => ({
       readCore("listDrafts", { id }, signal, undefined, { rejectRedirect: true }),
       readCore("readBuildHeader", { id }, signal, undefined, { rejectRedirect: true }),
     ]);
-    const open = drafts.drafts.find(
-      (d) => d.state === "open" && (selected?.current == null || d.draft_id === selected.current),
-    );
+    const opened = drafts.drafts.filter((d) => d.state === "open");
+    // Another draft can have taken the selected one's place.
+    const open = opened.find((d) => d.draft_id === selected?.current) ?? opened[0];
     if (!open) return { build, base, draft: null };
     const loaded = await readPlanDraft(id, open.draft_id, signal, { rejectRedirect: true });
     return loaded.draft.workspace.draft.state === "open"
@@ -122,15 +122,10 @@ export const shouldRetryDraftWrite = (failures: number, error: Error) =>
   !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);
 
 export const shouldRetryAcceptDraft = (failures: number, error: Error) =>
-  !(error instanceof RedirectedWrite || error instanceof NoAnswer) &&
-  failures < 2 &&
-  isAutoRetryableResend(error);
+  !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);
 
-/** Longer than any Accept takes. After this the gate stops waiting and says it cannot tell. */
+/** Longer than any Accept takes. After this the gate says that it cannot tell, and waits on. */
 export const ACCEPT_ANSWER_MS = 60_000;
-
-/** The core has not answered this Accept, which may still go through. */
-class NoAnswer extends Error {}
 
 interface SentAccept {
   id: number;
@@ -139,13 +134,21 @@ interface SentAccept {
   key: string;
 }
 
-async function sendAccept({ id, draftId, body, key }: SentAccept) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new NoAnswer("No answer to Accept")), ACCEPT_ANSWER_MS);
-  });
-  const answer = writeCore("acceptDraft", { id, draft_id: draftId }, body, key);
-  return Promise.race([answer, late]).finally(() => clearTimeout(timer));
+const sendAccept = ({ id, draftId, body, key }: SentAccept) =>
+  writeCore("acceptDraft", { id, draft_id: draftId }, body, key);
+
+/** Whether `pending` has lasted `ms`, over every try and the time between them. */
+function useOverdue(pending: boolean, ms: number) {
+  const [overdue, setOverdue] = useState(false);
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setTimeout(() => setOverdue(true), ms);
+    return () => {
+      clearTimeout(timer);
+      setOverdue(false);
+    };
+  }, [pending, ms]);
+  return overdue;
 }
 
 /** Draft writes run one at a time, each against the draft the last one left. */
@@ -903,14 +906,22 @@ function GatePreview({
 function GateOutcome({
   replaced,
   accept,
+  overdue,
   stage,
 }: {
   replaced: boolean;
   accept: Error | null;
+  overdue: boolean;
   stage: { error: Error | null; isSuccess: boolean };
 }) {
   return (
     <>
+      {overdue && (
+        <p role="alert" className="pp-field-error">
+          The core has not answered yet, so it is not known whether Accept went through. This still
+          waits for the answer. History lists every accepted revision.
+        </p>
+      )}
       {accept && (
         <p role="alert" className="pp-field-error">
           {replaced && resendable(accept)
@@ -960,7 +971,8 @@ function AcceptGate({
   const offline = useConnection() === "offline";
   const client = useQueryClient();
   const draftId = workspace.draft.draft_id;
-  const [key, setKey] = useState(newKey);
+  // The last Accept, while its outcome is unknown.
+  const unsure = useRef<SentAccept | null>(null);
   const reasonId = useId();
   const preview = useQuery({
     ...PLAN_NETWORK,
@@ -979,15 +991,14 @@ function AcceptGate({
     // Every try sends what was on screen when the user pressed Accept.
     ...whileHere(here, sendAccept, shouldRetryAcceptDraft),
     onSuccess: onAccepted,
-    onError: (error) => {
+    onError: (error, sent) => {
       // The gate is gone and cannot say what happened, so the Plan tab must show it.
       if (!here.current) return void refreshAfterAccept(client, id);
-      // A refusal ends this key; the next Accept is a new request against a new preview. An
-      // unknown outcome keeps it, so the next Accept replays the first receipt if one exists.
-      if (!resendable(error)) {
-        setKey(newKey());
-        void preview.refetch();
-      }
+      // After an unknown outcome the next Accept is the same request again, not one for a newer
+      // preview: the core replays its receipt, or accepts or refuses what the user saw then. A
+      // refusal ends it, and the next Accept is a new request against a new preview.
+      unsure.current = resendable(error) ? sent : null;
+      if (!unsure.current) void preview.refetch();
     },
   });
   const stage = useMutation({
@@ -1003,6 +1014,7 @@ function AcceptGate({
   const match = useMatchStep(id, workspace, preview, () => accept.reset(), replaced);
   // An answer can put Accept, or a link, where the button that asked for it was.
   useLayoutEffect(endPress, [match.needed, preview.isError, stage.isSuccess]);
+  const overdue = useOverdue(accept.isPending, ACCEPT_ANSWER_MS);
   const blocked = gateBlocked({
     replaced,
     preview,
@@ -1027,7 +1039,7 @@ function AcceptGate({
       ) : (
         <GatePreview preview={preview} data={data} match={match} />
       )}
-      <GateOutcome replaced={replaced} accept={accept.error} stage={stage} />
+      <GateOutcome replaced={replaced} accept={accept.error} overdue={overdue} stage={stage} />
       <div className="pp-dialog-actions">
         <button type="button" className="pp-button" onClick={onClose}>
           Cancel
@@ -1046,7 +1058,9 @@ function AcceptGate({
           aria-disabled={blocked ? true : undefined}
           aria-describedby={blocked ? reasonId : undefined}
           onClick={() =>
-            !blocked && data && accept.mutate({ id, draftId, body: acceptBody(data), key })
+            !blocked &&
+            data &&
+            accept.mutate(unsure.current ?? { id, draftId, body: acceptBody(data), key: newKey() })
           }
         >
           Accept
@@ -1245,7 +1259,8 @@ function PlanBody({
           }
           onClose={() => setGate(null)}
           onAccepted={(receipt) => {
-            setGate(null);
+            // It may answer after Cancel, when the gate is open for another draft.
+            setGate((open) => (open?.draft.draft_id === receipt.draft_id ? null : open));
             writes.header.reset();
             writes.parts.reset();
             setAccepted(receipt);

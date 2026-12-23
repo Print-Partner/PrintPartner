@@ -790,6 +790,18 @@ describe("GRE-2505 what was pressed stays with the Build, and the user is not pu
     expect(writes(fetchMock)).toHaveLength(1);
   });
 
+  it("reads the open Plan again when the restore's answer is lost", async () => {
+    const { fetchMock, router, first } = await restoring();
+    await act(() => router.navigate("/builds/2/plan"));
+    await screen.findByRole("heading", { name: "Plan" });
+    await settled();
+    const reads = () => requested(fetchMock).filter((path) => path === "/api/v2/plans/2/drafts");
+    const before = reads().length;
+    first.lose();
+    await waitFor(() => expect(reads().length).toBeGreaterThan(before));
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
   it("sends no restore when the user left during the read before it", async () => {
     const inner = restoreCore(restored);
     let read: (() => void) | undefined;

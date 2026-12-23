@@ -374,6 +374,27 @@ describe("CHK-03 in-flight and stale writes", () => {
     expect(warned).not.toHaveBeenCalled();
   });
 
+  it("does not carry an unsettled Undo over to the next Build", async () => {
+    const build2 = reads(units, (path) =>
+      path.endsWith("/undo") ? Promise.reject(new TypeError("Lost")) : answer(path),
+    );
+    const fetchMock = core((path, init) => build2(path.replace("/plans/3/", "/plans/2/"), init));
+    const router = renderAt(fetchMock);
+    const open = async (id: number) => {
+      await act(() => router.navigate(`/builds/${id}/checkoff`));
+      await screen.findByRole("group", { name: /^gear\.stl/ });
+    };
+    await open(3);
+    await open(2);
+    fireEvent.click(box("gear.stl", 1));
+    fireEvent.click(screen.getByRole("button", { name: /^Record / }));
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await screen.findByRole("button", { name: "Retry" });
+    await open(3);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    for (const { path } of posts(fetchMock)) expect(path).toMatch(/^\/api\/v2\/plans\/2\//);
+  });
+
   it("a lost send blocks a new burst until its same-key Retry settles it", async () => {
     let calls = 0;
     let answer: (r: Response) => void = () => {};

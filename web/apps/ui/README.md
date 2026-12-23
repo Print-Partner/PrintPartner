@@ -160,7 +160,9 @@ draft, its preview and the same key, and if another draft takes its place the
 gate says so and sends nothing for the new one. Accept, Restore as draft and the
 match of printed units are not sent again once the user has left or cancelled
 (`src/core/whileHere.ts`). An Accept with no answer after a minute says that the
-outcome is unknown, and Accept then asks again with the same key.
+outcome is unknown, and still waits for the answer. After an Accept whose answer
+was lost, the next Accept sends that same request again, so it cannot publish
+changes made since.
 
 The Sources tab lists each layer's Source and the revision the Accepted Plan
 used, then each Source's files grouped as in Library, with a thumbnail beside

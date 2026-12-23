@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import { DetailSheet } from "./DetailSheet";
 import { Dialog } from "./Dialog";
 
 afterEach(() => {
@@ -9,7 +10,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function Page() {
+function Page({ Box = Dialog }: { Box?: typeof Dialog | typeof DetailSheet }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -17,48 +18,54 @@ function Page() {
         Opener
       </button>
       {open && (
-        <Dialog title="Box" onClose={() => setOpen(false)}>
+        <Box title="Box" onClose={() => setOpen(false)}>
           <button type="button" onClick={() => setOpen(false)}>
             Done
           </button>
-        </Dialog>
+        </Box>
       )}
     </>
   );
 }
 
-it("keeps a key held since the dialog closed from pressing the control that gets focus", async () => {
-  render(<Page />);
-  const opener = screen.getByRole("button", { name: "Opener" });
-  const closeIt = async () => {
-    opener.focus();
-    fireEvent.click(opener);
-    const done = await screen.findByRole("button", { name: "Done" });
-    fireEvent.keyDown(done, { key: "Shift" });
-    fireEvent.keyDown(done, { key: "Enter", shiftKey: true });
-    fireEvent.click(done);
-    await waitFor(() => expect(document.activeElement).toBe(opener));
-  };
-  // `fireEvent` returns false when a handler prevented the key's own action.
-  await closeIt();
-  expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(false);
-  // Letting go of another key, or pressing one, does not let Enter's repeats through.
-  fireEvent.keyUp(opener, { key: "Shift" });
-  expect(fireEvent.keyDown(opener, { key: "ArrowDown" })).toBe(true);
-  expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(false);
-  fireEvent.keyUp(opener, { key: "Enter" });
-  expect(fireEvent.keyDown(opener, { key: "Enter" })).toBe(true);
-  expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(true);
+it.each([
+  ["dialog", Dialog],
+  ["sheet", DetailSheet],
+])(
+  "keeps a key held since a %s closed from pressing the control that gets focus",
+  async (_, Box) => {
+    render(<Page Box={Box} />);
+    const opener = screen.getByRole("button", { name: "Opener" });
+    const closeIt = async () => {
+      opener.focus();
+      fireEvent.click(opener);
+      const done = await screen.findByRole("button", { name: "Done" });
+      fireEvent.keyDown(done, { key: "Shift" });
+      fireEvent.keyDown(done, { key: "Enter", shiftKey: true });
+      fireEvent.click(done);
+      await waitFor(() => expect(document.activeElement).toBe(opener));
+    };
+    // `fireEvent` returns false when a handler prevented the key's own action.
+    await closeIt();
+    expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(false);
+    // Letting go of another key, or pressing one, does not let Enter's repeats through.
+    fireEvent.keyUp(opener, { key: "Shift" });
+    expect(fireEvent.keyDown(opener, { key: "ArrowDown" })).toBe(true);
+    expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(false);
+    fireEvent.keyUp(opener, { key: "Enter" });
+    expect(fireEvent.keyDown(opener, { key: "Enter" })).toBe(true);
+    expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(true);
 
-  // A new press works at once, even when the window never saw the key let go.
-  await closeIt();
-  expect(fireEvent.keyDown(opener, { key: "Enter" })).toBe(true);
-  expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(true);
+    // A new press works at once, even when the window never saw the key let go.
+    await closeIt();
+    expect(fireEvent.keyDown(opener, { key: "Enter" })).toBe(true);
+    expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(true);
 
-  await closeIt();
-  fireEvent.blur(window);
-  expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(true);
-});
+    await closeIt();
+    fireEvent.blur(window);
+    expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(true);
+  },
+);
 
 const clickAt = (el: Element, clientX: number) => {
   const at = { clientX, clientY: 300, button: 0 };

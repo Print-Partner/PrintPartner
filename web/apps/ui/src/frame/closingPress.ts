@@ -7,7 +7,7 @@ const DOUBLE_CLICK_PX = 24;
 const keyOf = (event: KeyboardEvent) => event.code || event.key;
 
 /**
- * Keeps the press that closed a dialog from also acting on the page behind it. After the
+ * Keeps the press that closed a dialog or sheet from also acting on the page behind it. After the
  * dialog unmounts, a key held since then does nothing until that key is let go, and neither
  * does the second click of a double click. Other keys and clicks work at once. The listeners go
  * once nothing is held and the double click has had its time, or when the window loses focus.

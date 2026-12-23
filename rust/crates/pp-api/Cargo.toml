@@ -47,6 +47,7 @@ zip = { version = "=9.0.4", default-features = false }
 tower = { version = "=0.5.3", default-features = false, features = ["util"] }
 hyper = { workspace = true, features = ["server"] }
 hyper-util.workspace = true
+pp-os = { path = "../pp-os" }
 pp-testkit = { path = "../pp-testkit" }
 
 [[test]]

@@ -2475,7 +2475,7 @@ fn with_source_revision(server: &ReadServer) {
         .sql()
         .execute(
             "UPDATE projects SET local_path=?1 WHERE id=1",
-            [revision.to_string_lossy()],
+            [pp_os::display_path(&revision).to_string_lossy()],
         )
         .unwrap();
 }

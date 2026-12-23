@@ -337,7 +337,7 @@ Tests: `pp-storage/src/restore/tests/activation.rs`. They observe stopped admiss
 
 ### Source paths after a restore or a move
 
-`projects.local_path` is an absolute path, so a backup restored into another folder, or a data directory that was moved, holds the old location. Every open and every activation sets it, for each Source with a current revision, to that revision's snapshot under the open data directory: `<data>/repos/<snapshot_locator>`, the path sync, upload and import store. It changes nothing else. A Source with no revision keeps its path, and so does one whose snapshot is missing here or whose locator leads outside `repos/<source id>`. Code: `pp-storage/src/source_paths.rs`; tests: `pp-storage/src/restore/tests/source_paths.rs`.
+`projects.local_path` is an absolute path, so a backup restored into another folder, or a data directory that was moved, holds the old location. Every open and every activation sets it, for each Source with a current revision, to that revision's snapshot under the open data directory: `<data>/repos/<snapshot_locator>`, the path sync, upload and import store. It changes nothing else. A Source with no revision keeps its path, and so does one whose snapshot is missing here or whose locator leads outside `repos/<source id>`. A `repos` that is itself a link is followed, as the Library follows it; a full backup refuses one. An upload admitted before the move still activates after it: activation compares the current revision, and compares the path only for a Source without one. Code: `pp-storage/src/source_paths.rs`; tests: `pp-storage/src/restore/tests/source_paths.rs` and `pp-storage/tests/import_phases.rs`.
 
 ### Stage and restore routes
 

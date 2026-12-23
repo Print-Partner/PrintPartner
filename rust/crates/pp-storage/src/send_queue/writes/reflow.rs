@@ -15,7 +15,11 @@ use super::{
 };
 use crate::{
     printer_setup::printers::{self, LoadedFilament, Printer},
-    read_model::{Credential, spools::LiveSpool, stock::spoolman_ref},
+    read_model::{
+        Credential,
+        spools::{LiveSpool, spool_ref},
+        stock::{spoolman_filament, spoolman_ref},
+    },
     send_queue::version,
 };
 use anyhow::{Result, anyhow};
@@ -147,166 +151,266 @@ fn state(facts: &Facts, printer: &str) -> Availability {
         .unwrap_or(Availability::Offline)
 }
 
+/// The key `live_spools` lists a slot's spool under. A slot may store its
+/// number another way, such as `07`.
+fn spool_key(id: &str) -> String {
+    spoolman_ref(id, ":spool:").map_or_else(|| id.to_owned(), |(host, n)| spool_ref(host, n))
+}
+
 /// Whether `slot` holds the filament `color`. A Spoolman filament is checked
 /// against the one Spoolman says its spool is, when it listed the spool; the
 /// slot's own filament may be missing or out of date.
 fn holds(slot: &LoadedFilament, color: &str, spools: &HashMap<String, LiveSpool>) -> bool {
-    let live = slot.spool_id.as_ref().and_then(|id| spools.get(id));
-    match live.filter(|_| spoolman_ref(color, ":filament:").is_some()) {
-        Some(spool) => spool.filament_id == color,
+    let live = slot.spool_id.as_deref().map(spool_key);
+    let live = live.and_then(|key| spools.get(&key));
+    match live.zip(spoolman_filament(color)) {
+        Some((spool, wanted)) => spoolman_filament(&spool.filament_id) == Some(wanted),
         None => slot.filament_color_id.as_deref() == Some(color),
     }
 }
 
-/// Takes `item`'s grams from a spool of its filament on `printer` and says
-/// what was checked. `left` is each known spool's grams after the items
-/// before this one, by spool id, so a spool two slots name is spent once.
-/// An item that is `staying` empties the spools it overruns.
-fn reserve(
-    left: &mut HashMap<String, f64>,
-    facts: &Facts,
-    printer: &Printer,
-    item: &Queued,
-    staying: bool,
-) -> Result<&'static str, SkipCode> {
-    let Some(color) = &item.color else {
-        return Ok("the file names no filament");
-    };
-    let spools: Vec<Option<&String>> = printer
-        .loaded_filaments
-        .iter()
-        .filter(|slot| holds(slot, color, &facts.spools))
-        .map(|slot| slot.spool_id.as_ref().filter(|id| left.contains_key(*id)))
-        .collect();
-    if spools.is_empty() {
-        return Err(SkipCode::WrongFilament);
+/// Weights are added and compared in whole micrograms, so 30.4 g holds
+/// 10.1 g and 20.3 g exactly.
+fn micrograms(grams: f64) -> u64 {
+    (grams * 1e6).round() as u64
+}
+
+/// What an item keeps of each spool, by spool key.
+#[derive(Default)]
+struct Hold {
+    spent: Vec<(String, u64)>,
+    /// The item stays, and its spools hold less than it needs.
+    short: bool,
+}
+
+/// A plan in progress. `left` is each known spool's weight after every
+/// hold, so a spool two slots name is spent once.
+struct Planner<'a> {
+    fleet: &'a [Printer],
+    facts: &'a Facts,
+    left: HashMap<String, u64>,
+    load: HashMap<String, usize>,
+}
+
+impl<'a> Planner<'a> {
+    fn source(&self, item: &Queued) -> Option<&'a Printer> {
+        self.fleet.iter().find(|p| p.id == item.printer_id)
     }
-    let Some(needed) = item.grams else {
-        return Ok("its filament is loaded; the file's weight is not known");
-    };
-    if let Some(id) = spools.iter().flatten().find(|id| left[**id] >= needed) {
-        left.entry((*id).clone())
-            .and_modify(|grams| *grams -= needed);
-        return Ok("its filament is loaded with enough left");
+
+    fn take(&mut self, key: &str, weight: u64) -> (String, u64) {
+        if let Some(left) = self.left.get_mut(key) {
+            *left -= weight;
+        }
+        (key.to_owned(), weight)
     }
-    if staying {
-        for id in spools.iter().flatten() {
-            left.insert((*id).clone(), 0.0);
+
+    fn release(&mut self, hold: &Hold) {
+        for (key, weight) in &hold.spent {
+            *self.left.entry(key.clone()).or_default() += weight;
         }
     }
-    if spools.contains(&None) {
-        Ok("its filament is loaded; the spool's weight is not known")
-    } else {
+
+    /// Takes `item`'s weight from one spool of its filament on `printer` and
+    /// says what was checked.
+    fn reserve(
+        &mut self,
+        printer: &Printer,
+        item: &Queued,
+    ) -> Result<(Hold, &'static str), SkipCode> {
+        let Some(color) = &item.color else {
+            return Ok((Hold::default(), "the file names no filament"));
+        };
+        let spools = self.spools(printer, color);
+        if spools.is_empty() {
+            return Err(SkipCode::WrongFilament);
+        }
+        let Some(needed) = item.grams.map(micrograms) else {
+            let checked = "its filament is loaded; the file's weight is not known";
+            return Ok((Hold::default(), checked));
+        };
+        let enough = spools
+            .iter()
+            .flatten()
+            .find(|key| self.left[*key] >= needed);
+        if let Some(key) = enough {
+            let spent = vec![self.take(key, needed)];
+            let hold = Hold {
+                spent,
+                short: false,
+            };
+            return Ok((hold, "its filament is loaded with enough left"));
+        }
+        if spools.contains(&None) {
+            let checked = "its filament is loaded; the spool's weight is not known";
+            return Ok((Hold::default(), checked));
+        }
         Err(SkipCode::SpoolTooLight)
     }
-}
 
-fn fits(
-    item: &Queued,
-    from: &Printer,
-    to: &Printer,
-    facts: &Facts,
-    left: &mut HashMap<String, f64>,
-) -> Result<String, SkipCode> {
-    if profile(from) != profile(to) {
-        return Err(SkipCode::ProfileMismatch);
+    /// The spool in each slot of `printer` that holds `color`; `None` for a
+    /// spool of unknown weight.
+    fn spools(&self, printer: &Printer, color: &str) -> Vec<Option<String>> {
+        let known = |slot: &LoadedFilament| {
+            let key = slot.spool_id.as_deref().map(spool_key);
+            key.filter(|key| self.left.contains_key(key))
+        };
+        let slots = printer.loaded_filaments.iter();
+        slots
+            .filter(|slot| holds(slot, color, &self.facts.spools))
+            .map(known)
+            .collect()
     }
-    let same = match (from.nozzle_um, to.nozzle_um) {
-        (Some(sliced), Some(fitted)) if sliced != fitted => return Err(SkipCode::NozzleMismatch),
-        (Some(_), Some(_)) => "profile and nozzle size",
-        _ => "profile (a nozzle size is not recorded)",
-    };
-    match state(facts, &to.id) {
-        Availability::Offline => return Err(SkipCode::PrinterOffline),
-        Availability::Busy => return Err(SkipCode::PrinterBusy),
-        Availability::Idle => {}
-    }
-    let spool = reserve(left, facts, to, item, false)?;
-    Ok(format!("{} is idle with the same {same}; {spool}", to.id))
-}
 
-/// The moves, and the items no printer can take. Every item that stays is
-/// charged to its spools before any item moves, so a move never spends grams
-/// a later item needs. Which items stay is known only once a round has tried
-/// to move them: a round that skips one starts over with it staying.
-pub(super) fn plan(
-    fleet: &[Printer],
-    items: &[Queued],
-    facts: &Facts,
-) -> (Vec<ReflowMove>, Vec<ReflowSkip>) {
-    let mut skipped = BTreeMap::new();
-    loop {
-        let (moves, stuck) = round(fleet, items, facts, &skipped);
-        if stuck.is_empty() {
-            return (moves, skipped.into_values().collect());
+    /// What `item` keeps while it stays: its weight from one spool, or all
+    /// that is left of its spools when none has enough.
+    fn stay(&mut self, item: &Queued) -> Hold {
+        let weight = item.grams.map(micrograms);
+        let (Some(printer), Some(color), Some(needed)) = (self.source(item), &item.color, weight)
+        else {
+            return Hold::default();
+        };
+        let spools: Vec<String> = self.spools(printer, color).into_iter().flatten().collect();
+        if let Some(key) = spools.iter().find(|key| self.left[*key] >= needed) {
+            let spent = vec![self.take(key, needed)];
+            return Hold {
+                spent,
+                short: false,
+            };
         }
-        skipped.extend(stuck);
-    }
-}
-
-/// One pass of [`plan`] with the items at `skipped`'s indexes staying, and
-/// the further items it could not move, by index.
-fn round(
-    fleet: &[Printer],
-    items: &[Queued],
-    facts: &Facts,
-    skipped: &BTreeMap<usize, ReflowSkip>,
-) -> (Vec<ReflowMove>, BTreeMap<usize, ReflowSkip>) {
-    let source = |item: &Queued| fleet.iter().find(|p| p.id == item.printer_id);
-    let stays = |index: usize, item: &Queued| {
-        let idle = state(facts, &item.printer_id) == Availability::Idle;
-        item.sending || skipped.contains_key(&index) || (idle && source(item).is_some())
-    };
-    let grams = |(id, spool): (&String, &LiveSpool)| Some((id.clone(), spool.remaining_grams?));
-    let mut left: HashMap<String, f64> = facts.spools.iter().filter_map(grams).collect();
-    let mut load: HashMap<&str, usize> = HashMap::new();
-    for (index, item) in items.iter().enumerate() {
-        *load.entry(item.printer_id.as_str()).or_default() += 1;
-        if let Some(printer) = source(item).filter(|_| stays(index, item)) {
-            let _ = reserve(&mut left, facts, printer, item, true);
+        let rest = |key: &String| self.take(key, self.left[key]);
+        Hold {
+            short: !spools.is_empty(),
+            spent: spools.iter().map(rest).collect(),
         }
     }
-    let (mut planned, mut stuck) = (Vec::new(), BTreeMap::new());
-    for (index, item) in items.iter().enumerate() {
-        if stays(index, item) {
-            continue;
+
+    fn fits(
+        &mut self,
+        item: &Queued,
+        from: &Printer,
+        to: &Printer,
+    ) -> Result<(Hold, String), SkipCode> {
+        if profile(from) != profile(to) {
+            return Err(SkipCode::ProfileMismatch);
         }
-        let mut candidates: Vec<&Printer> =
-            fleet.iter().filter(|p| p.id != item.printer_id).collect();
-        candidates.sort_by_key(|p| (load.get(p.id.as_str()).copied().unwrap_or(0), p.id.clone()));
+        let same = match (from.nozzle_um, to.nozzle_um) {
+            (Some(sliced), Some(fitted)) if sliced != fitted => {
+                return Err(SkipCode::NozzleMismatch);
+            }
+            (Some(_), Some(_)) => "profile and nozzle size",
+            _ => "profile (a nozzle size is not recorded)",
+        };
+        match state(self.facts, &to.id) {
+            Availability::Offline => return Err(SkipCode::PrinterOffline),
+            Availability::Busy => return Err(SkipCode::PrinterBusy),
+            Availability::Idle => {}
+        }
+        let (hold, spool) = self.reserve(to, item)?;
+        let verified = format!("{} is idle with the same {same}; {spool}", to.id);
+        Ok((hold, verified))
+    }
+
+    /// Finds `item` a printer, fewest items first. Changes nothing when no
+    /// printer can take it.
+    fn place(&mut self, item: &Queued) -> Result<(Hold, ReflowMove), ReflowSkip> {
+        let others = self.fleet.iter().filter(|p| p.id != item.printer_id);
+        let mut candidates: Vec<&Printer> = others.collect();
+        candidates.sort_by_key(|p| (self.load.get(&p.id).copied().unwrap_or(0), &p.id));
+        let source = self.source(item);
         let mut failed: BTreeMap<SkipCode, usize> = BTreeMap::new();
-        let mut chosen = None;
         for to in candidates {
-            let fit = source(item)
+            let fit = source
                 .ok_or(SkipCode::ProfileMismatch)
-                .and_then(|from| fits(item, from, to, facts, &mut left));
+                .and_then(|from| self.fits(item, from, to));
             match fit {
-                Ok(verified) => {
-                    chosen = Some((to, verified));
-                    break;
+                Ok((hold, verified)) => {
+                    *self.load.entry(to.id.clone()).or_default() += 1;
+                    return Ok((hold, self.planned(item, to, &verified)));
                 }
                 Err(code) => *failed.entry(code).or_default() += 1,
             }
         }
-        let Some((to, verified)) = chosen else {
-            stuck.insert(index, skip(item, source(item).is_some(), &failed));
-            continue;
-        };
-        *load.entry(to.id.as_str()).or_default() += 1;
-        let why = match state(facts, &item.printer_id) {
+        Err(skip(item, source.is_some(), &failed))
+    }
+
+    fn planned(&self, item: &Queued, to: &Printer, verified: &str) -> ReflowMove {
+        let why = match state(self.facts, &item.printer_id) {
             Availability::Busy => "busy",
             _ => "offline",
         };
-        planned.push(ReflowMove {
+        ReflowMove {
             item_id: item.id.clone(),
             build_id: item.build_id,
             filename: item.filename.clone(),
             from_printer_id: item.printer_id.clone(),
             to_printer_id: to.id.clone(),
             reason: format!("{} is {why}; {verified}", item.printer_id),
-        });
+        }
     }
-    (planned, stuck)
+}
+
+/// The moves, and the items no printer can take. Every item holds its weight
+/// where it is until it moves, so a move never spends grams an item that
+/// stays needs. A move can free grams or let a short item fill up, so the
+/// passes repeat until one moves nothing: no skipped item could still move.
+pub(super) fn plan(
+    fleet: &[Printer],
+    items: &[Queued],
+    facts: &Facts,
+) -> (Vec<ReflowMove>, Vec<ReflowSkip>) {
+    let weighed = |(key, spool): (&String, &LiveSpool)| {
+        Some((key.clone(), micrograms(spool.remaining_grams?)))
+    };
+    let mut planner = Planner {
+        fleet,
+        facts,
+        left: facts.spools.iter().filter_map(weighed).collect(),
+        load: HashMap::new(),
+    };
+    for item in items {
+        *planner.load.entry(item.printer_id.clone()).or_default() += 1;
+    }
+    let mut held: Vec<Hold> = items.iter().map(|item| planner.stay(item)).collect();
+    let mut moves = BTreeMap::new();
+    loop {
+        let (before, mut skipped) = (moves.len(), Vec::new());
+        for (index, item) in items.iter().enumerate() {
+            let idle = state(facts, &item.printer_id) == Availability::Idle;
+            let settled = item.sending || (idle && planner.source(item).is_some());
+            if settled || moves.contains_key(&index) {
+                continue;
+            }
+            planner.release(&held[index]);
+            match planner.place(item) {
+                Ok((hold, planned)) => {
+                    held[index] = hold;
+                    moves.insert(index, planned);
+                    fill_short(&mut planner, items, &mut held);
+                }
+                Err(skip) => {
+                    for (key, weight) in &held[index].spent {
+                        planner.take(key, *weight);
+                    }
+                    skipped.push(skip);
+                }
+            }
+        }
+        if moves.len() == before {
+            return (moves.into_values().collect(), skipped);
+        }
+    }
+}
+
+/// Gives the grams a move freed to the staying items that are short of them,
+/// in queue order, before another item can move onto them.
+fn fill_short(planner: &mut Planner<'_>, items: &[Queued], held: &mut [Hold]) {
+    let short = |hold: &&mut Hold| hold.short;
+    for hold in held.iter_mut().filter(short) {
+        planner.release(hold);
+    }
+    for (item, hold) in items.iter().zip(held).filter(|(_, hold)| hold.short) {
+        *hold = planner.stay(item);
+    }
 }
 
 /// Why `item` stays, from how many printers each check stopped.

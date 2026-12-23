@@ -5,6 +5,7 @@ use crate::{
     send_queue::writes::reflow::{self, Availability, Facts, Queued, SkipCode},
 };
 use Availability::{Busy, Idle};
+use std::collections::BTreeMap;
 
 fn printer(id: &str, depth: u32, nozzle_um: Option<u32>, slots: Value) -> Value {
     let mut printer = json!({"id": id, "name": id, "model": "MK4", "bed_width_mm": 250,
@@ -215,6 +216,220 @@ fn gre_1015_spoolman_decides_which_filament_a_spool_is() {
     assert_eq!(plan(Some(needed), Some(other)), wrong, "the spool changed");
     assert_eq!(plan(Some(needed), None), None, "Spoolman is not read");
     assert_eq!(plan(None, None), wrong);
+}
+
+/// Plans items of `(id, printer, grams)` and answers each item's target or
+/// skip code, by item id.
+fn weighed(fleet: &Value, items: &[(&str, &str, f64)], facts: &Facts) -> BTreeMap<String, String> {
+    let fleet = printers::parse(&fleet.to_string()).unwrap();
+    let item = |(id, printer, grams): &(&str, &str, f64)| Queued {
+        id: (*id).into(),
+        printer_id: (*printer).into(),
+        filename: format!("{id}.gcode"),
+        build_id: None,
+        color: Some("red".into()),
+        grams: Some(*grams),
+        sending: false,
+    };
+    let items: Vec<_> = items.iter().map(item).collect();
+    let (moves, skipped) = reflow::plan(&fleet, &items, facts);
+    let code = |code: SkipCode| serde_json::to_string(&code).unwrap().replace('"', "");
+    let moves = moves.into_iter().map(|m| (m.item_id, m.to_printer_id));
+    let skipped = skipped
+        .into_iter()
+        .map(|s| (s.item_id, code(s.reason_code)));
+    moves.chain(skipped).collect()
+}
+
+fn outcome(expected: &[(&str, &str)]) -> BTreeMap<String, String> {
+    let pair = |(id, end): &(&str, &str)| ((*id).into(), (*end).into());
+    expected.iter().map(pair).collect()
+}
+
+#[test]
+fn gre_1015_an_item_moves_when_the_one_before_it_turns_out_to_stay() {
+    let fleet = json!([
+        printer("src", 210, Some(400), red("s0")),
+        printer("wide", 210, Some(600), red("s1")),
+        printer("idle", 210, Some(400), red("s1")),
+    ]);
+    let states = [("src", Busy), ("wide", Busy), ("idle", Idle)];
+    let items = [
+        ("big", "src", 90.0),
+        ("small", "src", 20.0),
+        ("w1", "wide", 30.0),
+    ];
+    let planned = weighed(&fleet, &items, &facts(&states, &[("s1", 100.0)]));
+    let expected = [
+        ("big", "spool_too_light"),
+        ("small", "idle"),
+        ("w1", "nozzle_mismatch"),
+    ];
+    assert_eq!(planned, outcome(&expected));
+}
+
+#[test]
+fn gre_1015_grams_a_move_frees_go_to_a_short_item_before_another_move() {
+    let fleet = json!([
+        printer("home", 210, Some(600), red("s1")),
+        printer("wide", 210, Some(600), red("s2")),
+        printer("src", 210, Some(400), red("s0")),
+        printer("idle", 210, Some(400), red("s1")),
+    ]);
+    let states = [
+        ("home", Busy),
+        ("wide", Idle),
+        ("src", Busy),
+        ("idle", Idle),
+    ];
+    // h1 and h2 need 160 g of the 100 g on s1. h1 moves to "wide" and h2 then takes 80 g.
+    let items = [
+        ("h1", "home", 80.0),
+        ("h2", "home", 80.0),
+        ("a1", "src", 80.0),
+    ];
+    let spools = facts(&states, &[("s1", 100.0), ("s2", 80.0)]);
+    let expected = [
+        ("h1", "wide"),
+        ("h2", "spool_too_light"),
+        ("a1", "spool_too_light"),
+    ];
+    assert_eq!(weighed(&fleet, &items, &spools), outcome(&expected));
+    // The item before a move that frees its spool is tried again.
+    let items = [("a1", "src", 80.0), ("h1", "home", 80.0)];
+    let expected = [("a1", "idle"), ("h1", "wide")];
+    assert_eq!(weighed(&fleet, &items, &spools), outcome(&expected));
+}
+
+#[test]
+fn gre_1015_an_exact_fit_is_not_lost_to_floating_point() {
+    let fleet = json!([
+        printer("src", 210, None, json!([])),
+        printer("dst", 210, None, red("s1")),
+    ]);
+    let spools = facts(&[("src", Busy), ("dst", Idle)], &[("s1", 30.4)]);
+    let items = [("a1", "src", 10.1), ("a2", "src", 20.3), ("a3", "src", 0.1)];
+    let expected = [("a1", "dst"), ("a2", "dst"), ("a3", "spool_too_light")];
+    assert_eq!(weighed(&fleet, &items, &spools), outcome(&expected));
+}
+
+/// Random farms of one-slot printers that share three spools: a spool an item
+/// moved onto holds every item now on it, and no skipped item still fits.
+#[test]
+fn gre_1015_no_plan_overspends_a_spool_or_strands_an_item() {
+    const LEFT: [f64; 3] = [60.0, 100.0, 140.0];
+    let mut seed = 1_u64;
+    let mut pick = |below: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(seed >> 33).unwrap() % below
+    };
+    let (mut moved, mut skipped) = (0, 0);
+    for case in 0..2_000 {
+        let farm: Vec<_> = (0..5)
+            .map(|n| {
+                (
+                    format!("p{n}"),
+                    pick(3),
+                    [400, 600][pick(2)],
+                    [Busy, Idle][pick(2)],
+                )
+            })
+            .collect();
+        let queue: Vec<_> = (0..1 + pick(7))
+            .map(|n| {
+                (
+                    format!("q{n}"),
+                    pick(5),
+                    f64::from([10, 20, 30, 50, 80][pick(5)]),
+                )
+            })
+            .collect();
+        let slot = |spool: usize| red(&format!("s{spool}"));
+        let fleet = farm
+            .iter()
+            .map(|(id, spool, nozzle, _)| printer(id, 210, Some(*nozzle), slot(*spool)));
+        let fleet = Value::Array(fleet.collect());
+        let states: Vec<_> = farm.iter().map(|p| (p.0.as_str(), p.3)).collect();
+        let facts = facts(
+            &states,
+            &[("s0", LEFT[0]), ("s1", LEFT[1]), ("s2", LEFT[2])],
+        );
+        let items: Vec<_> = queue
+            .iter()
+            .map(|(id, from, grams)| (id.as_str(), farm[*from].0.as_str(), *grams))
+            .collect();
+        let planned = weighed(&fleet, &items, &facts);
+        let at = |id: &str, from: usize| {
+            let target = planned.get(id).map_or("", String::as_str);
+            farm.iter().position(|p| p.0 == target).unwrap_or(from)
+        };
+        let used = |spool: usize, except: &str| -> f64 {
+            let on = queue
+                .iter()
+                .filter(|(id, from, _)| id != except && farm[at(id, *from)].1 == spool);
+            on.map(|(_, _, grams)| grams).sum()
+        };
+        for (id, from, grams) in &queue {
+            let to = at(id, *from);
+            let context = format!("case {case}, {id}: {farm:?} {queue:?} {planned:?}");
+            if to != *from {
+                moved += 1;
+                let spool = farm[to].1;
+                assert!(
+                    farm[*from].1 == spool || used(spool, "") <= LEFT[spool],
+                    "{context}"
+                );
+            } else if planned.contains_key(id) {
+                skipped += 1;
+                for (_, spool, nozzle, state) in &farm {
+                    let could = *state == Idle && *nozzle == farm[*from].2;
+                    assert!(
+                        !could || LEFT[*spool] - used(*spool, id) < *grams,
+                        "{context}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        moved > 1_000 && skipped > 1_000,
+        "{moved} moved, {skipped} skipped"
+    );
+}
+
+#[test]
+fn gre_1015_a_spool_id_with_a_leading_zero_still_reads_its_live_spool() {
+    let wanted = "spoolman:sm:filament:3";
+    let slot = json!([{"slot": 1, "filament_color_id": wanted, "label": "",
+        "spool_id": "spoolman:sm:spool:07"}]);
+    let fleet = json!([
+        printer("src", 210, None, json!([])),
+        printer("dst", 210, None, slot)
+    ]);
+    let fleet = printers::parse(&fleet.to_string()).unwrap();
+    let plan = |filament: &str, grams: f64, color: &str| {
+        let mut facts = facts(&[("src", Busy), ("dst", Idle)], &[]);
+        let key = "spoolman:sm:spool:7".to_owned();
+        facts.spools.insert(key, live(filament, grams));
+        let item = Queued {
+            id: "q1".into(),
+            printer_id: "src".into(),
+            filename: "q1.gcode".into(),
+            build_id: None,
+            color: Some(color.into()),
+            grams: Some(20.5),
+            sending: false,
+        };
+        let (_, skipped) = reflow::plan(&fleet, &[item], &facts);
+        skipped.first().map(|skip| skip.reason_code)
+    };
+    assert_eq!(plan(wanted, 20.5, wanted), None);
+    assert_eq!(plan(wanted, 20.5, "spoolman:sm:filament:03"), None);
+    assert_eq!(plan(wanted, 1.0, wanted), Some(SkipCode::SpoolTooLight));
+    let other = plan("spoolman:sm:filament:4", 90.0, wanted);
+    assert_eq!(other, Some(SkipCode::WrongFilament));
 }
 
 impl Harness {

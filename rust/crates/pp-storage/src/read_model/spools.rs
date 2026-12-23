@@ -294,7 +294,7 @@ pub fn live_spools(inventories: &HashMap<String, Option<Inventory>>) -> HashMap<
     .collect()
 }
 
-fn spool_ref(integration: &str, id: i64) -> String {
+pub(crate) fn spool_ref(integration: &str, id: i64) -> String {
     format!("spoolman:{integration}:spool:{id}")
 }
 

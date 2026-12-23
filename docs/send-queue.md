@@ -416,20 +416,25 @@ it was sliced from, not a Plate.
 **What both modes read.** The route lists the configured printers on the
 reader pool and reads each one's state from the status watchers' cache: idle
 (Idle or Complete), busy (Printing, Paused or Error), or offline (anything
-else, including a printer with no linked, watched host). When the Spoolman
-Module is on it reads each spool's filament and its remaining grams, without
-rounding; nothing is known of a spool Spoolman does not report.
+else). A printer counts as offline when it has no linked, watched host that
+takes uploads, so a status-only Bambu host is offline here even while idle.
+When the Spoolman Module is on it reads each spool's filament and its
+remaining grams; nothing is known of a spool Spoolman does not report. Weights
+are compared in whole micrograms, and a slot's spool and filament ids match
+Spoolman's by number, so `spool:07` is spool 7.
 
 **The plan.** A `sending` item, a `queued` item on an idle printer and an item
-no printer can take stay. Each takes its `estimated_grams` from a loaded spool
-of its filament before any item moves, wherever it is in the queue, so a move
-never spends grams an item that stays needs. An item found stuck part way
-through restarts the plan with it staying. A spool id is counted once, even when two
-slots name it. Then, in queue order, each `queued` item on a busy or offline
-printer goes to the other printer that passes every check below and has the
-fewest items so far, ties by printer id, and takes its grams from that
-printer's spool. An item whose printer is no longer configured has no known
-profile, so it is always skipped. The checks run in this order:
+no printer can take stay. Every item first takes its `estimated_grams` from a
+loaded spool of its filament on the printer it is on, or what is left of those
+spools when none has enough. A spool id is counted once, even when two slots
+name it. Then, in queue order, each `queued` item on a busy or offline printer
+goes to the other printer that passes every check below and has the fewest
+items so far, ties by printer id, and takes its grams from that printer's
+spool instead. Grams a move frees go first to items that stay and are short of
+them. The passes repeat until one moves nothing, so a move never spends grams
+an item that stays needs, and no skipped item could still move. An item whose
+printer is no longer configured has no known profile, so it is always skipped.
+The checks run in this order:
 
 | `reason_code` | The printer fails when |
 | --- | --- |

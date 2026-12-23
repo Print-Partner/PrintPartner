@@ -7,6 +7,7 @@ import { scheduleQuery } from "../core/schedule";
 import { reason, resendable } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { Dialog } from "../frame/Dialog";
+import { endPress } from "../frame/press";
 import { useScreenKey } from "../frame/useShortcuts";
 import { durationText, KIND_WORDS, plural } from "./plate";
 import {
@@ -245,6 +246,41 @@ function Plan({ preview, printers }: { preview: Preview; printers: Printers }) {
   );
 }
 
+/** Why Apply is off: what the last request came to, with a new preview, or the plan's own reason. */
+function WhyNoApply({
+  id,
+  problem,
+  off,
+  onAgain,
+}: {
+  id: string;
+  problem: string | null;
+  off: string | null;
+  onAgain: () => void;
+}) {
+  if (!problem)
+    return (
+      off && (
+        <p id={id} className="pp-mutation-reason">
+          {off}
+        </p>
+      )
+    );
+  return (
+    <>
+      <p id={id} role="alert">
+        {problem}
+      </p>
+      {/* Never where Apply is, so a second click cannot apply a plan nobody has read. */}
+      <p>
+        <button type="button" className="pp-button" {...oncePerPress(onAgain)}>
+          Preview again
+        </button>
+      </p>
+    </>
+  );
+}
+
 function ReflowDialog({
   printers,
   onClose,
@@ -281,6 +317,7 @@ function ReflowDialog({
     onError: () => void rereadQueue(queryClient),
   });
   const again = () => {
+    endPress();
     apply.reset();
     keep.current?.focus();
     ask();
@@ -292,24 +329,22 @@ function ReflowDialog({
     : plan?.moves.length === 0
       ? "There is nothing to apply."
       : null;
-  const ready = plan && plan.moves.length > 0 && !offline && !apply.isPending && !apply.isError;
+  const problem = preview.isError
+    ? `Could not preview Reflow: ${reason(preview.error)}`
+    : apply.isError
+      ? applyProblem(apply.error)
+      : null;
+  const ready = plan && plan.moves.length > 0 && !offline && !apply.isPending && !problem;
   return (
     <Dialog title="Reflow the queue" onClose={close} className="pp-reflow">
-      {preview.isError ? (
-        <p role="alert">Could not preview Reflow: {reason(preview.error)}</p>
-      ) : plan ? (
+      {plan ? (
         <Plan preview={plan} printers={printers} />
       ) : (
-        <p role="status">Checking which queued plates can move…</p>
+        !problem && <p role="status">Checking which queued plates can move…</p>
       )}
       {/* Beside the choices, which stay in view: a long plan would hide the outcome above it. */}
       <div className="pp-reflow-foot">
-        {apply.isError && <p role="alert">{applyProblem(apply.error)}</p>}
-        {plan && off && (
-          <p id={why} className="pp-mutation-reason">
-            {off}
-          </p>
-        )}
+        <WhyNoApply id={why} problem={problem} off={plan ? off : null} onAgain={again} />
         <div className="pp-dialog-actions">
           <button
             ref={keep}
@@ -320,21 +355,15 @@ function ReflowDialog({
           >
             Keep the plan
           </button>
-          {preview.isError || apply.isError ? (
-            <button type="button" className="pp-button pp-button-primary" {...oncePerPress(again)}>
-              Preview again
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="pp-button pp-button-primary"
-              aria-disabled={!ready || undefined}
-              aria-describedby={plan && off ? why : undefined}
-              {...oncePerPress(() => ready && apply.mutate(plan.preview_id))}
-            >
-              {apply.isPending ? "Applying…" : "Apply reflow"}
-            </button>
-          )}
+          <button
+            type="button"
+            className="pp-button pp-button-primary"
+            aria-disabled={!ready || undefined}
+            aria-describedby={ready ? undefined : why}
+            {...oncePerPress(() => ready && apply.mutate(plan.preview_id))}
+          >
+            {apply.isPending ? "Applying…" : "Apply reflow"}
+          </button>
         </div>
       </div>
     </Dialog>

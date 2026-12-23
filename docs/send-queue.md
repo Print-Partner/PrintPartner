@@ -511,10 +511,10 @@ stay in view under a long plan. An Apply or an Undo pressed offline fails and is
 never kept to send later. Farm shows the Undo step even while the queue is still
 loading. The dialog never sends a file to a printer.
 
-Closing any dialog also ends the press that closed it (`frame/closingPress.ts`):
-a key still held, or the second click of a double click, does nothing to the page
-behind. Without that, a held Enter or a double click on Apply went on to reorder a
-plate, and that reorder replaced Reflow's Undo.
+A press never carries over into another action (`frame/press.ts`): Enter held on
+Apply, or a double click on it, does nothing to the queue behind the dialog, where
+a reorder would replace Reflow's Undo. **Preview again** is never where **Apply**
+is, so a second click cannot apply a plan nobody has read.
 
 ## Checkoff units a send links (GRE-1896)
 

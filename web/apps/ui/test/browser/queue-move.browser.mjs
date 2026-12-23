@@ -3,7 +3,8 @@
 // printer focusable with its reason, a bulk move announces moved and skipped counts, Alt+Down
 // from the clicked checkbox reorders and focus follows the row, focus returns to a row after
 // the move (GRE-2237), and axe finds no WCAG 2.2 AA violation with a selection
-// and with the picker open. Synthetic data only. Run `npm run build` first. Standalone:
+// and with the picker open. The Enter or double click that closes the picker never presses the
+// page behind it (GRE-2501). Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/queue-move.browser.mjs [screenshot-dir]`. Exits 77 without Chromium.
 import { log } from "node:console";
 import path from "node:path";
@@ -263,6 +264,74 @@ async function check(browser, origin, viewport) {
   );
 }
 
+/** Cancels the picker with a held Shift+Enter, with Escape under a held Enter, then with a double click, over live buttons. */
+async function checkClosingPress(browser, origin) {
+  current = core();
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const problems = [];
+  const posts = [];
+  page.on("request", (request) => request.method() === "POST" && posts.push(request.url()));
+  const dialog = page.getByRole("dialog", { name: "Move 1 plate to a printer" });
+  const opener = page.getByRole("button", { name: "Move to printer…" });
+  const openAtCancel = async () => {
+    await opener.click();
+    await dialog.getByRole("button", { name: "Trident" }).waitFor({ timeout: 10_000 });
+    return dialog.getByRole("button", { name: "Cancel" });
+  };
+  try {
+    await page.goto(`${origin}/farm`, { waitUntil: "load" });
+    await page.getByRole("checkbox", { name: "Select plate-q2.gcode" }).click({ timeout: 20_000 });
+    await (await openAtCancel()).focus();
+    await page.keyboard.down("Shift");
+    for (let n = 0; n < 12; n += 1) {
+      await page.keyboard.down("Enter"); // Every call after the first is a repeat.
+      if (n === 4) await page.keyboard.up("Shift");
+      await page.waitForTimeout(40);
+    }
+    if (await dialog.isVisible()) problems.push("a held Enter opened the picker again");
+    await page.keyboard.up("Enter");
+    if (await dialog.isVisible()) await page.keyboard.press("Escape");
+
+    // Enter held on the opener, with Escape pressed before it repeats.
+    await opener.focus();
+    await page.keyboard.down("Enter");
+    await dialog.waitFor({ timeout: 10_000 });
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached", timeout: 10_000 });
+    for (let n = 0; n < 5; n += 1) await page.keyboard.down("Enter");
+    if (await dialog.isVisible()) problems.push("Enter held since the opener opened it again");
+    await page.keyboard.up("Enter");
+    if (await dialog.isVisible()) await page.keyboard.press("Escape");
+
+    const box = await (await openAtCancel()).boundingBox();
+    const at = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.click(...at);
+    await dialog.waitFor({ state: "detached", timeout: 10_000 });
+    // Bring a reorder button under the pointer, then finish the double click.
+    const under = await page.evaluate(([x, y]) => {
+      const button = [...globalThis.document.querySelectorAll("button")].findLast((el) =>
+        /Move to top/.test(el.textContent),
+      );
+      const { left, top, width, height } = button.getBoundingClientRect();
+      const [dx, dy] = [left + width / 2 - x, top + height / 2 - y];
+      button.style.cssText = `position: relative; left: ${-dx}px; top: ${-dy}px; z-index: 99`;
+      return globalThis.document.elementFromPoint(x, y)?.closest("button") === button;
+    }, at);
+    if (!under) problems.push("no reorder button was under the second click");
+    await page.mouse.click(...at);
+    await page.waitForTimeout(900);
+    if (posts.length) problems.push(`the second click sent ${posts.join(", ")}`);
+    await page.mouse.click(...at);
+    await page.waitForTimeout(100);
+    if (posts.length !== 1) problems.push(`a later click sent ${posts.length} requests, not 1`);
+  } finally {
+    await context.close();
+  }
+  if (problems.length) throw new Error(`chromium closing press: ${problems.join("; ")}`);
+  log("PASS chromium queue-move: the press that closes the picker does nothing behind it");
+}
+
 const executablePath = chromiumExecutable();
 if (!executablePath) {
   log("SKIP chromium: Chrome or Chromium not found; set PLAYWRIGHT_CHROMIUM_EXECUTABLE");
@@ -274,6 +343,7 @@ const browser = await chromium.launch({ headless: true, executablePath });
 try {
   await check(browser, origin, { width: 390, height: 844 });
   await check(browser, origin, { width: 1440, height: 900 });
+  await checkClosingPress(browser, origin);
 } finally {
   await browser.close();
   server.close();

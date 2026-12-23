@@ -1,15 +1,16 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import { DetailSheet } from "./DetailSheet";
 import { Dialog } from "./Dialog";
 
 afterEach(() => {
   cleanup();
-  vi.restoreAllMocks();
+  fireEvent.blur(window);
   vi.useRealTimers();
 });
 
-function Page() {
+function Page({ Box = Dialog }: { Box?: typeof Dialog | typeof DetailSheet }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -17,95 +18,109 @@ function Page() {
         Opener
       </button>
       {open && (
-        <Dialog title="Box" onClose={() => setOpen(false)}>
+        <Box title="Box" onClose={() => setOpen(false)}>
           <button type="button" onClick={() => setOpen(false)}>
             Done
           </button>
-        </Dialog>
+        </Box>
       )}
     </>
   );
 }
 
-it("keeps a key held since the dialog closed from pressing the control that gets focus", async () => {
+it.each([
+  ["dialog", Dialog],
+  ["sheet", DetailSheet],
+])(
+  "keeps a key held since a %s closed from pressing the control that gets focus",
+  async (_, Box) => {
+    render(<Page Box={Box} />);
+    const opener = screen.getByRole("button", { name: "Opener" });
+    const closeIt = async () => {
+      opener.focus();
+      fireEvent.click(opener);
+      const done = await screen.findByRole("button", { name: "Done" });
+      fireEvent.keyDown(done, { key: "Shift" });
+      fireEvent.keyDown(done, { key: "Enter", shiftKey: true });
+      fireEvent.click(done);
+      await waitFor(() => expect(document.activeElement).toBe(opener));
+    };
+    // `fireEvent` returns false when a handler prevented the key's own action.
+    await closeIt();
+    expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(false);
+    // Letting go of another key, or pressing one, does not let Enter's repeats through.
+    fireEvent.keyUp(opener, { key: "Shift" });
+    expect(fireEvent.keyDown(opener, { key: "ArrowDown" })).toBe(true);
+    expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(false);
+    fireEvent.keyUp(opener, { key: "Enter" });
+    expect(fireEvent.keyDown(opener, { key: "Enter" })).toBe(true);
+    expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(true);
+
+    // A new press works at once, even when the window never saw the key let go.
+    await closeIt();
+    expect(fireEvent.keyDown(opener, { key: "Enter" })).toBe(true);
+    expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(true);
+
+    await closeIt();
+    fireEvent.blur(window);
+    expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(true);
+  },
+);
+
+it("keeps a key held since before a dialog opened from acting in it or after it", async () => {
   render(<Page />);
   const opener = screen.getByRole("button", { name: "Opener" });
-  const closeIt = async () => {
-    opener.focus();
-    fireEvent.click(opener);
-    const done = await screen.findByRole("button", { name: "Done" });
-    fireEvent.keyDown(done, { key: "Shift" });
-    fireEvent.keyDown(done, { key: "Enter", shiftKey: true });
-    fireEvent.click(done);
-    await waitFor(() => expect(document.activeElement).toBe(opener));
-  };
-  // `fireEvent` returns false when a handler prevented the key's own action.
-  await closeIt();
-  expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(false);
-  // Letting go of another key, or pressing one, does not let Enter's repeats through.
-  fireEvent.keyUp(opener, { key: "Shift" });
-  expect(fireEvent.keyDown(opener, { key: "ArrowDown" })).toBe(true);
+  opener.focus();
+  fireEvent.keyDown(opener, { key: "Enter" });
+  fireEvent.click(opener);
+  const done = await screen.findByRole("button", { name: "Done" });
+  expect(fireEvent.keyDown(done, { key: "Enter", repeat: true })).toBe(false);
+  fireEvent.keyDown(done, { key: "Escape" });
+  await waitFor(() => expect(document.activeElement).toBe(opener));
   expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(false);
   fireEvent.keyUp(opener, { key: "Enter" });
-  expect(fireEvent.keyDown(opener, { key: "Enter" })).toBe(true);
-  expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(true);
-
-  // A new press works at once, even when the window never saw the key let go.
-  await closeIt();
-  expect(fireEvent.keyDown(opener, { key: "Enter" })).toBe(true);
-  expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(true);
-
-  await closeIt();
-  fireEvent.blur(window);
-  expect(fireEvent.keyDown(opener, { key: "Enter", repeat: true })).toBe(true);
 });
 
-const clickAt = (el: Element, clientX: number) => {
+/** One mouse click, `hold` ms from press to release. Returns false when it was stopped. */
+const clickAt = (el: Element, clientX: number, hold = 0) => {
   const at = { clientX, clientY: 300, button: 0 };
   fireEvent.pointerDown(el, at);
+  if (hold) vi.advanceTimersByTime(hold);
+  fireEvent.pointerUp(el, at);
   return fireEvent.click(el, { ...at, detail: 1 });
 };
 
-it("keeps the second click of a double click from pressing what is under the dialog", async () => {
-  vi.useFakeTimers({
-    toFake: ["performance", "setTimeout", "clearTimeout"],
-    shouldAdvanceTime: true,
-  });
+it.each([0, 900])(
+  "keeps the second click of a double click, the first held %i ms, from pressing what is under the dialog",
+  async (hold) => {
+    vi.useFakeTimers({
+      toFake: ["performance", "setTimeout", "clearTimeout"],
+      shouldAdvanceTime: true,
+    });
+    render(<Page />);
+    const opener = screen.getByRole("button", { name: "Opener" });
+    fireEvent.click(opener);
+    clickAt(await screen.findByRole("button", { name: "Done" }), 100, hold);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    vi.advanceTimersByTime(150);
+    expect(clickAt(opener, 104)).toBe(false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    vi.advanceTimersByTime(900);
+    expect(clickAt(opener, 104)).toBe(true);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  },
+);
+
+it("lets a click through at once elsewhere, or after a key press", async () => {
   render(<Page />);
   const opener = screen.getByRole("button", { name: "Opener" });
   fireEvent.click(opener);
   clickAt(await screen.findByRole("button", { name: "Done" }), 100);
-  expect(screen.queryByRole("dialog")).toBeNull();
-  vi.advanceTimersByTime(150);
-  expect(clickAt(opener, 104)).toBe(false);
-  expect(screen.queryByRole("dialog")).toBeNull();
-  // Elsewhere, or later, a click works.
   expect(clickAt(opener, 400)).toBe(true);
-  fireEvent.keyDown(document.body, { key: "Escape" });
-  vi.advanceTimersByTime(700);
-  expect(clickAt(opener, 100)).toBe(true);
-});
-
-it("leaves no listener behind once the press is over", async () => {
-  vi.useFakeTimers({
-    toFake: ["performance", "setTimeout", "clearTimeout"],
-    shouldAdvanceTime: true,
-  });
-  const live = new Set<AbortSignal>();
-  const add = document.addEventListener.bind(document);
-  vi.spyOn(document, "addEventListener").mockImplementation(
-    (type: string, run: EventListenerOrEventListenerObject, options?: unknown) => {
-      const signal = (options as AddEventListenerOptions | undefined)?.signal;
-      if (signal) live.add(signal);
-      add(type, run, options as AddEventListenerOptions);
-    },
-  );
-  render(<Page />);
-  for (let n = 0; n < 6; n += 1) {
-    fireEvent.click(await screen.findByRole("button", { name: "Opener" }));
-    clickAt(await screen.findByRole("button", { name: "Done" }), 100 * n);
-  }
-  expect(live.size).toBe(6);
-  vi.advanceTimersByTime(700);
-  expect([...live].filter((signal) => !signal.aborted)).toHaveLength(0);
+  // Opened again with the keyboard, then closed from the same place as before.
+  clickAt(await screen.findByRole("button", { name: "Done" }), 100);
+  fireEvent.keyDown(opener, { key: "Enter" });
+  fireEvent.click(opener);
+  expect(clickAt(await screen.findByRole("button", { name: "Done" }), 100)).toBe(true);
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

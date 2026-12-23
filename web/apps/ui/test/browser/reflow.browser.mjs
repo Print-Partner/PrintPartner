@@ -1,8 +1,8 @@
 // Verifies GRE-1024 in real Chromium. At 1440x900 and 390x844, F on Farm opens the Reflow
 // preview with focus on Keep the plan, a hostile file name stays text, nothing overflows
 // sideways, both choices stay on screen, axe finds no WCAG 2.2 AA violation, one Apply moves the plates and one Ctrl+Z puts
-// them back. A target with a long queue never widens the dialog. Neither Enter held on Apply nor
-// the second click of a double click acts on the page behind, and a refusal shows on a phone. Synthetic data only. Run `npm run build` first. Standalone:
+// them back. A target with a long queue never widens the dialog. Enter held on Apply never acts
+// on the page behind. On a phone a refusal is in view and Preview again never applies a new plan. Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/reflow.browser.mjs [screenshot-dir]`. Exits 77 without Chromium.
 import { log } from "node:console";
 import path from "node:path";
@@ -162,53 +162,39 @@ const APPLIED = [
   '/undo {"undo_token":"undo"}',
 ];
 
-/** On a phone: a double click whose first click closes the dialog, then a refusal in view. */
-async function checkPhonePresses(browser, origin) {
+/** On a phone: a refusal is in view, and a second click on Preview again never applies. */
+async function checkRefusalOnPhone(browser, origin) {
+  current = core({ held: 9, refuse: true });
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
   const problems = [];
   try {
-    current = core();
-    const page = await context.newPage();
     const { dialog, posts } = await openReflow(page, origin);
-    const apply = await dialog.getByRole("button", { name: "Apply reflow" }).boundingBox();
-    const at = [apply.x + apply.width / 2, apply.y + apply.height / 2];
+    const apply = dialog.getByRole("button", { name: "Apply reflow" });
+    await apply.click();
+    const alert = dialog.getByRole("alert");
+    await alert.waitFor({ timeout: 10_000 });
+    const said = await alert.boundingBox();
+    if (said.y < 0 || said.y + said.height > 844) problems.push(`the refusal is at y=${said.y}`);
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "reflow-refused-390x844.png") });
+
+    const again = await dialog.getByRole("button", { name: "Preview again" }).boundingBox();
+    const at = [again.x + again.width / 2, again.y + again.height / 2];
     await page.mouse.click(...at);
-    await dialog.waitFor({ state: "detached", timeout: 10_000 });
-    // Bring a reorder button under the pointer, then finish the double click.
-    const under = await page.evaluate(([x, y]) => {
-      const button = [...globalThis.document.querySelectorAll("button")].findLast((el) =>
-        /Move to top/.test(el.textContent),
-      );
-      const { left, top, width, height } = button.getBoundingClientRect();
-      const [dx, dy] = [left + width / 2 - x, top + height / 2 - y];
-      button.style.cssText = `position: relative; left: ${-dx}px; top: ${-dy}px; z-index: 99`;
-      return globalThis.document.elementFromPoint(x, y)?.closest("button") === button;
-    }, at);
-    if (!under) problems.push("no reorder button was under the second click");
-    await page.mouse.click(...at);
-    await page.waitForTimeout(700);
-    if (posts.join() !== APPLIED.slice(0, 2).join())
-      problems.push(`a double click sent ${posts.join(", ")}`);
+    await dialog.locator('button:not([aria-disabled]):text("Apply reflow")').waitFor();
+    // A double click that drifted, then an impatient click after it: neither may apply.
+    await page.mouse.click(at[0] + 9, at[1]);
+    if (!(await dialog.isVisible())) problems.push("a double click on Preview again closed Reflow");
+    await page.waitForTimeout(1000);
     await page.mouse.click(...at);
     await page.waitForTimeout(100);
-    if (posts.length !== 3) problems.push("a later click did not reach the reorder button");
-
-    current = core({ held: 9, refuse: true });
-    const second = await context.newPage();
-    const refused = await openReflow(second, origin);
-    await refused.dialog.getByRole("button", { name: "Apply reflow" }).click();
-    const alert = refused.dialog.getByRole("alert");
-    await alert.waitFor({ timeout: 10_000 });
-    const box = await alert.boundingBox();
-    if (box.y < 0 || box.y + box.height > 844) problems.push(`the refusal is at y=${box.y}`);
-    if (SHOTS) await second.screenshot({ path: path.join(SHOTS, "reflow-refused-390x844.png") });
+    const kinds = posts.map((post) => (post.includes('"apply"') ? "apply" : "preview")).join();
+    if (kinds !== "preview,apply,preview") problems.push(`requests were ${kinds}`);
   } finally {
     await context.close();
   }
   if (problems.length) throw new Error(`chromium reflow on a phone: ${problems.join("; ")}`);
-  log(
-    "PASS chromium reflow: a double click on Apply presses nothing behind it, a refusal is in view",
-  );
+  log("PASS chromium reflow: a refusal is in view, and Preview again never applies the new plan");
 }
 
 /** Enter held from "Move up" through Apply, and a target with eleven plates at four widths. */
@@ -313,7 +299,7 @@ try {
   await check(browser, origin, { width: 390, height: 844 });
   await check(browser, origin, { width: 1440, height: 900 });
   await checkHeldEnterAndLongQueue(browser, origin);
-  await checkPhonePresses(browser, origin);
+  await checkRefusalOnPhone(browser, origin);
 } finally {
   await browser.close();
   server.close();

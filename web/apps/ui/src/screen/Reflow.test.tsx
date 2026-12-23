@@ -297,7 +297,7 @@ describe("Reflow", () => {
     fireEvent.click(applyButton(box), { detail: 1 });
     expect((await within(box).findByRole("alert")).textContent).toMatch(words);
     expect(screen.queryByText(/^Last change:/)).toBeNull();
-    expect(within(box).queryByRole("button", { name: "Apply reflow" })).toBeNull();
+    expect(applyButton(box).getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(within(box).getByRole("button", { name: "Preview again" }));
     await waitFor(() => expect(applyButton(box).getAttribute("aria-disabled")).toBeNull());
     expect(within(box).queryByRole("alert")).toBeNull();

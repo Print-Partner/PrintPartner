@@ -32,6 +32,9 @@ const POLICY: AuthPolicy = AuthPolicy {
     session_tenant: SessionTenantPolicy::SingleAccountDefault,
 };
 
+/// Called with the item id.
+type OnPrepare = Box<dyn FnOnce(&str) + Send>;
+
 /// Printer checks that answer from fixed state and record removals.
 #[derive(Default)]
 struct Targets {
@@ -50,12 +53,18 @@ struct Targets {
     /// Runs once when the next file is staged: after Add read its units,
     /// before its write.
     on_stage: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Runs once, with the item's id, when a send next checks its printer:
+    /// after the send read the item, before it claims it.
+    on_prepare: Mutex<Option<OnPrepare>>,
 }
 
 impl SendTargets for Targets {
     fn prepare(&self, item: &Value, idle: bool) -> Prepared {
         let id = item["id"].as_str().unwrap();
         let printer = item["printer_id"].as_str().unwrap();
+        if let Some(hook) = self.on_prepare.lock().unwrap().take() {
+            hook(id);
+        }
         if self.missing.contains(&id) {
             return Prepared::Missing;
         }
@@ -1064,6 +1073,55 @@ async fn gre_1896_add_refuses_checkoff_units_cut_blank_or_broken() {
         );
     }
     assert_eq!(queue.counts(), before);
+}
+
+/// GRE-2491: an item moved while its send runs is not sent to the printer it
+/// moved to, which the send neither selected nor checked.
+#[tokio::test]
+async fn gre_2491_an_item_moved_during_its_send_stays_queued() {
+    let queued = [("a1", "p-a", "queued", None), ("a2", "p-a", "queued", None)];
+    let ready = r#"{"printer_id":"p-a"}"#;
+    for (path, body, moved, busy, sent) in [
+        ("a1/dispatch", "", "a1", vec![], None),
+        ("drain", ready, "a1", vec![], Some("a2")),
+        // a1 is refused by its busy printer and a2 moves meanwhile, after
+        // Send ready selected it for that printer and before its own check.
+        ("drain", ready, "a2", vec!["p-a"], None),
+    ] {
+        let targets = Targets {
+            busy,
+            ..Targets::default()
+        };
+        let queue = Queue::open(targets, &queued);
+        let database = queue.root.join("print-partner.db");
+        *queue.targets.on_prepare.lock().unwrap() = Some(Box::new(move |_| {
+            rusqlite::Connection::open(database)
+                .unwrap()
+                .execute(
+                    "UPDATE printer_send_queue SET printer_id='p-b' WHERE id=?1",
+                    [moved],
+                )
+                .unwrap();
+        }));
+        let (status, answer) = queue
+            .send("POST", &format!("/api/v2/printer-send-queue/{path}"), body)
+            .await;
+        if path == "drain" {
+            assert_eq!(status, StatusCode::OK);
+            let results = answer["results"].as_array().unwrap().iter();
+            let results: Vec<_> = results.filter_map(|r| r["item_id"].as_str()).collect();
+            assert_eq!(results, Vec::from_iter(sent), "{answer}");
+        } else {
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(detail(&answer), "Item changed concurrently");
+        }
+        for id in ["a1", "a2"].into_iter().filter(|id| Some(*id) != sent) {
+            assert_eq!(queue.item(id), ("queued".into(), None, None), "{path} {id}");
+        }
+        let jobs = usize::from(sent.is_some());
+        assert_eq!(queue.counts(), (2, jobs as i64), "{path} {moved}");
+        assert_eq!(*queue.targets.dispatches.lock().unwrap(), jobs);
+    }
 }
 
 /// q1 and q2 queued on p-a, q3 done, q4 queued on an unconfigured printer,

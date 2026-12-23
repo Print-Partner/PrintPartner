@@ -97,7 +97,6 @@ function useSetBase(buildId: number) {
   const mutation = useMutation({
     mutationKey,
     retry: false,
-    networkMode: "always",
     mutationFn: (sourceId: number) => putBase(buildId, sourceId),
     // The answer is the Build's layers now: show them at once, closing the form.
     onSuccess: (answer) => {

@@ -67,8 +67,20 @@ class AppQueryClient extends QueryClient {
   }
 }
 
+/**
+ * The core is the only judge of "online" (`frame/connection.tsx`), so requests never wait for the
+ * browser's network. By default TanStack Query holds them while the browser is offline: a core on
+ * this computer would then never be read, and a held change would go out on reconnect, long after
+ * it was pressed.
+ */
 export function createQueryClient(): QueryClient {
-  return new AppQueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: false } } });
+  return new AppQueryClient({
+    defaultOptions: {
+      // "always" would also turn off the refetch on reconnect.
+      queries: { refetchOnWindowFocus: false, networkMode: "always", refetchOnReconnect: true },
+      mutations: { networkMode: "always" },
+    },
+  });
 }
 
 /** An opted-in write (`KEEP_EDITS`) is in flight or was refused with 401: its edit is unsaved. */

@@ -387,6 +387,39 @@ describe("the app's QueryClient", () => {
       networkMode: "always",
     }).mutate();
 
+  // A core on this computer answers while the network is down.
+  it("reads the core while the browser reports no network", async () => {
+    onlineManager.setOnline(false);
+    const { fetchMock } = renderAt("/builds");
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith("/api/v2/plans", expect.anything()),
+    );
+  });
+
+  it("reads again when the browser's network is back", async () => {
+    const queryFn = vi.fn(async () => "read");
+    const client = createQueryClient();
+    client.mount();
+    const observer = new QueryObserver(client, { queryKey: ["test"], queryFn });
+    const unsubscribe = observer.subscribe(() => {});
+    await waitFor(() => expect(observer.getCurrentResult().data).toBe("read"));
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+    await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+    unsubscribe();
+    client.unmount();
+  });
+
+  it("sends a change at once or fails it, and never holds it for a reconnect", async () => {
+    onlineManager.setOnline(false);
+    const mutationFn = vi.fn(() => Promise.reject(new TypeError("Failed to fetch")));
+    const observer = new MutationObserver(createQueryClient(), { mutationFn });
+    await expect(observer.mutate()).rejects.toThrow("Failed to fetch");
+    onlineManager.setOnline(true);
+    await new Promise((settled) => setTimeout(settled, 20));
+    expect(mutationFn).toHaveBeenCalledTimes(1);
+  });
+
   it("never retries a RedirectedWrite", async () => {
     const mutationFn = vi.fn(() =>
       Promise.reject(new RedirectedWrite("POST", "/api/v2/plans", 307)),

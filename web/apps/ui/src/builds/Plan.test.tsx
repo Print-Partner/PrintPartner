@@ -1422,6 +1422,52 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
       }
     });
 
+    it.each([
+      ["sends a name changed back", "Bracket kit", 3],
+      ["sends nothing for a name typed and undone", "Changed kit", 2],
+    ])("%s on the draft its first save started, while another save runs", async (_, name, sent) => {
+      let version = 0;
+      let header = draftHeader(null).build;
+      let answer = () => {};
+      const saved = () => ({
+        ...draftHeader(version),
+        draft: { ...draftHeader(version).draft!, header },
+      });
+      const base = core({
+        write: (_path, init) => {
+          version += 1;
+          header = JSON.parse(String(init!.body)).header;
+          const { draft, ...rest } = saved();
+          const reply = json({
+            receipt: { profile_id: 2, draft_id: 9, header: draft },
+            header: { ...rest, draft },
+          });
+          return version === 2 ? new Promise((done) => (answer = () => done(reply))) : reply;
+        },
+      });
+      const fetchMock: ReturnType<typeof core> = vi.fn((path: string, init?: RequestInit) => {
+        if (init?.method) return base(path, init);
+        if (path.endsWith("/drafts") && version === 0) {
+          return Promise.resolve(json({ profile_id: 2, drafts: [] }));
+        }
+        return path.endsWith("/9/header") ? Promise.resolve(json(saved())) : base(path, init);
+      });
+      const client = renderAt(fetchMock);
+      await screen.findByText(NO_DRAFT);
+      setName("Changed kit");
+      fireEvent.change(field("Customer"), { target: { value: "Acme" } });
+      fireEvent.blur(field("Customer"));
+      await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+      await screen.findByText(DRAFT_OPEN);
+      fireEvent.change(field("Name"), { target: { value: "Typo" } });
+      setName(name);
+      answer();
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      expect(writes(fetchMock)).toHaveLength(sent);
+      expect(header).toMatchObject({ name, customer: "Acme" });
+      expect(field("Name").value).toBe(name);
+    });
+
     it("names an edit lost on the draft that Start opened as that draft's own", async () => {
       let open = false;
       let answer = () => {};

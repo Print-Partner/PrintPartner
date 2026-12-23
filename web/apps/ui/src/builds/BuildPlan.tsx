@@ -1270,13 +1270,16 @@ function useInstalledPlan(queryData: PlanData) {
 /**
  * The Plan to show. A read can find that another draft replaced this one while a write to this one
  * is still retried. This one stays on screen until its writes settle, so that no field mixes its
- * own value or its running write with the other draft.
+ * own value or its running write with the other draft. A draft that a save here started replaces
+ * nothing, so it shows at once: later edits are compared with what it saved.
  */
 function useShownPlan(data: PlanData, busy: boolean) {
   const [shown, setShown] = useState(data);
-  if (busy && draftIdOf(data) !== draftIdOf(shown)) return shown;
+  const [saved, setSaved] = useState<number>();
+  const started = !shown.draft && draftIdOf(data) === saved;
+  if (busy && draftIdOf(data) !== draftIdOf(shown) && !started) return [shown, setSaved] as const;
   if (data !== shown) setShown(data);
-  return data;
+  return [data, setSaved] as const;
 }
 
 function PlanBody({
@@ -1297,7 +1300,8 @@ function PlanBody({
   const client = useQueryClient();
   const sourceRef = useRef<OpenPlan | null>(null);
   const busy = useIsMutating({ mutationKey: draftWriteKey(id) }) > 0;
-  const [current, setInstalled] = useInstalledPlan(useShownPlan(queryData, busy));
+  const [shown, setSaved] = useShownPlan(queryData, busy);
+  const [current, setInstalled] = useInstalledPlan(shown);
   const data = stale ?? current;
   const draft = data.draft;
   const draftId = draft?.workspace.draft.draft_id;
@@ -1312,7 +1316,11 @@ function PlanBody({
   // The draft that was on screen when the user opened the gate. Another can take its place.
   const [gate, setGate] = useState(() => restored && restored.draftId);
   if (!active && gate !== null) setGate(null);
-  const writes = useDraftWrites(id, data, pinDraft, sourceRef, (source) => {
+  const onSaved: PinDraft = (savedId, onlyIfPinned) => {
+    setSaved(savedId);
+    pinDraft(savedId, onlyIfPinned);
+  };
+  const writes = useDraftWrites(id, data, onSaved, sourceRef, (source) => {
     sourceRef.current = source;
     pinDraft(source.draft.workspace.draft.draft_id);
     setStale(source);

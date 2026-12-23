@@ -429,13 +429,15 @@ loaded spool of its filament on the printer it is on, or what is left of those
 spools when none has enough. A spool id is counted once, even when two slots
 name it. Then, in queue order, each `queued` item on a busy or offline printer
 goes to the other printer that passes every check below and has the fewest
-items so far, ties by printer id, and takes its grams from that printer's
-spool instead. The grams it lets go first fill the other items that are short
-of them, even when it would move to a printer that names the same spool. So a
-known spool an item moves onto has enough for every item on it. The passes
-repeat until one moves nothing, so no skipped item could still move. An item whose
-printer is no longer configured has no known profile, so it is always skipped.
-The checks run in this order:
+items so far, ties by printer id, and takes its grams from that printer's spool
+instead. The grams it lets go first fill the other items that are short of
+them, even when it would move to a printer that names the same spool. So a
+known spool an item moves onto has enough for every item of known weight on it.
+The passes repeat until one moves nothing. An item that stays keeps the spool
+it first took, so where a printer has one filament in several slots, a new
+preview after Apply can find a move this one did not. An item whose printer is
+no longer configured has no known profile, so it is always skipped. The checks
+run in this order:
 
 | `reason_code` | The printer fails when |
 | --- | --- |
@@ -463,16 +465,18 @@ an edit stores both printers' sizes Reflow does not compare them.
 tenant's `printer.queue_reflow_previews` setting, so a preview survives a
 restart; the last 10 are kept. Apply runs in the queue's one writer
 transaction: it plans again from the states and weights the route just read,
-and refuses unless the version, the stored printers (compared by the SHA-256
-of their setting) and every move, reason included, match the preview. So any
-printer edit since the preview, and a target that went busy or offline or
-lost its spool weight, refuses the whole plan. It then gives each item its new printer at the end of the
-queue with `host_name` cleared, through the same row change Move uses, raises
-the version once, records one undo under `printer.queue_undo`, and removes
-the preview. A failure after a row changed rolls every row back. A preview
-with no moves applies without a version change and answers
-`undo_token: null`. [Undo](#requeue-and-undo-gre-2234) with the token restores
-every moved item's printer, position, host name and `updated_at`.
+and refuses unless the version, the stored printers (compared by the SHA-256 of
+their setting) and every move, reason included, match the preview. So any
+printer edit since the preview, a target that went busy or offline, and a spool
+change that alters any move or its reason refuse the whole plan. A spool change
+that alters neither, such as one of two matching spools going missing, does
+not. It then gives each item its new printer at the end of the queue with
+`host_name` cleared, through the same row change Move uses, raises the version
+once, records one undo under `printer.queue_undo`, and removes the preview. A
+failure after a row changed rolls every row back. A preview with no moves
+applies without a version change and answers `undo_token: null`.
+[Undo](#requeue-and-undo-gre-2234) with the token restores every moved item's
+printer, position, host name and `updated_at`.
 
 The farm log does not record reflow yet (GRE-2239).
 

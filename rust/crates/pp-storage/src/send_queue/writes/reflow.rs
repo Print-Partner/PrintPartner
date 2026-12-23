@@ -173,7 +173,7 @@ fn holds(slot: &LoadedFilament, color: &str, spools: &HashMap<String, LiveSpool>
 
 /// Weights are added and compared in whole micrograms, so 30.4 g holds
 /// 10.1 g and 20.3 g exactly. A weight past `u64` becomes `u64::MAX`, which
-/// no spool holds: [`plan`] caps each spool below it.
+/// no weighed spool holds: [`plan`] caps each spool below it.
 fn micrograms(grams: f64) -> u64 {
     (grams * 1e6).round() as u64
 }
@@ -399,7 +399,9 @@ impl<'a> Planner<'a> {
 /// where it is until it moves, and what it lets go fills the items short of
 /// it before the item may take any back. So a spool an item moves onto has
 /// enough for every item on it. A move can free grams, so the passes repeat
-/// until one moves nothing: no skipped item could still move.
+/// until one moves nothing. An item keeps the spool it holds, so where one
+/// printer has a filament in several slots, planning again after an apply can
+/// find a move this plan did not.
 pub(super) fn plan(
     fleet: &[Printer],
     items: &[Queued],

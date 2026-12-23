@@ -12,8 +12,10 @@ import {
   useId,
   useRef,
   useState,
+  type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
@@ -155,34 +157,58 @@ function ownsUndo(target: EventTarget | null) {
 }
 
 /**
- * Button handlers that tell which `token` was shown when a press began, however long it is held.
- * `aimedAt` reads it from the click: a pointer's click counts its clicks in `detail`, a key's has
- * 0. A click with neither press before it, as assistive technology sends, has none.
+ * Keeps a press for the `token` that was shown when it began. Letting go of Space presses a button,
+ * so that is refused unless Space went down here, on this token. Enter presses as it goes down. Pointers can overlap, so each has its own token, and `isForShown` tells whether
+ * a click is for the token shown now. A click with no press, as assistive technology sends, is.
  */
-function usePressedOn(token: string | undefined) {
-  const pointer = useRef<string>(undefined);
-  const key = useRef<{ name: string; token: string | undefined }>(undefined);
+function usePressedOn(token: string) {
+  const space = useRef<string>(undefined);
+  const pointers = useRef(new Map<number, string>());
+  const lastPointer = useRef(token);
   const handlers = {
-    onPointerDown: () => {
-      pointer.current = token;
+    onPointerDown: ({ pointerId }: ReactPointerEvent) => {
+      pointers.current.set(pointerId, token);
+      lastPointer.current = token;
     },
-    onKeyDownCapture: ({ key: name, repeat }: ReactKeyboardEvent) => {
-      if (!repeat && (name === " " || name === "Enter")) key.current = { name, token };
+    onKeyDownCapture: ({ key, repeat }: ReactKeyboardEvent) => {
+      if (key === " " && !repeat) space.current = token;
     },
-    onKeyUp: ({ key: name }: ReactKeyboardEvent) => {
-      const press = key.current;
-      if (press?.name !== name) return;
-      // The browser clicks on Space right after this event, so that click must still see it.
-      setTimeout(() => {
-        if (key.current === press) key.current = undefined;
-      });
-    },
-    onBlur: () => {
-      key.current = undefined;
+    onKeyUp: (event: ReactKeyboardEvent) => {
+      if (event.key !== " ") return;
+      if (space.current !== token) event.preventDefault();
+      space.current = undefined;
     },
   };
-  const aimedAt = (click: MouseEvent) => (click.detail > 0 ? pointer.current : key.current?.token);
-  return [handlers, aimedAt] as const;
+  const isForShown = ({ detail, nativeEvent }: MouseEvent) => {
+    // Only a pointer's click counts its clicks in `detail`. Most browsers also say which pointer.
+    if (detail === 0) return true;
+    const { pointerId } = nativeEvent as Partial<PointerEvent>;
+    return (pointers.current.get(pointerId ?? -1) ?? lastPointer.current) === token;
+  };
+  return [handlers, isForShown] as const;
+}
+
+/** Undo for the change of `token`: it runs only for a press that began on that change. */
+function UndoButton({
+  token,
+  onUndo,
+  ...rest
+}: { token: string; onUndo: () => void } & ComponentProps<"button">) {
+  const [pressHandlers, isForShown] = usePressedOn(token);
+  return (
+    <button
+      type="button"
+      className="pp-button"
+      aria-keyshortcuts="Control+Z Meta+Z"
+      {...rest}
+      {...pressHandlers}
+      {...oncePerPress((click) => {
+        if (isForShown(click)) onUndo();
+      })}
+    >
+      Undo
+    </button>
+  );
 }
 
 /** What takes focus when Undo goes: a queue row, a row's action, or the bar itself. */
@@ -251,8 +277,6 @@ export function QueueUndoBar() {
     refocus.current = false;
     if (document.activeElement === document.body) nextControl(bar.current)?.focus();
   }, [token]);
-  // A press is for the change that was named when it began; another write can replace it meanwhile.
-  const [pressHandlers, aimedAt] = usePressedOn(token);
   const run = useRef(() => {});
   run.current = () => {
     if (!step || queryClient.isMutating({ mutationKey: UNDO_MUTATION }) > 0) return;
@@ -278,20 +302,13 @@ export function QueueUndoBar() {
       {step && (
         <p className="pp-queue-undo-step">
           <span>Last change: {step.summary}</span>
-          <button
+          <UndoButton
             ref={button}
-            type="button"
-            className="pp-button"
-            aria-keyshortcuts="Control+Z Meta+Z"
+            token={step.token}
+            onUndo={() => run.current()}
             aria-disabled={offline || pending || undefined}
             aria-describedby={offline ? reasonId : undefined}
-            {...pressHandlers}
-            {...oncePerPress((click) => {
-              if ((aimedAt(click) ?? token) === token) run.current();
-            })}
-          >
-            Undo
-          </button>
+          />
           <kbd className="pp-kbd">Ctrl+Z</kbd>
           {offline && (
             <span id={reasonId} className="pp-mutation-reason">

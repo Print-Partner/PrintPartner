@@ -5,9 +5,10 @@
 // the move (GRE-2237), and axe finds no WCAG 2.2 AA violation with a selection
 // and with the picker open. The Enter or double click that closes the picker never presses the
 // page behind it, and a double click on Create never follows the link its answer puts there
-// (GRE-2501). Space held on Undo while another change replaces the one it named undoes nothing, and
-// an emptied queue still offers Undo (GRE-2545). Synthetic data only. Run `npm run build` first. Standalone:
-// `node test/browser/queue-move.browser.mjs [screenshot-dir]`. Exits 77 without Chromium.
+// (GRE-2501). A press held on Undo while another change replaces the one it named undoes
+// nothing, and an emptied queue still offers Undo (GRE-2545). Synthetic data only. Run
+// `npm run build` first. Standalone: `node test/browser/queue-move.browser.mjs [screenshot-dir]`.
+// Exits 77 without Chromium.
 import { log } from "node:console";
 import path from "node:path";
 import process from "node:process";
@@ -598,7 +599,10 @@ async function checkCreateTwice(browser, origin) {
   log("PASS chromium queue-move: a double click on Create does not follow the link in its place");
 }
 
-/** Space held on Undo while another re-queue takes its place, then a queue read back empty. */
+/**
+ * Undo held by Space or the mouse while another re-queue takes the place of the change it named,
+ * then a queue read back empty.
+ */
 async function checkUndoNamesItsChange(browser, origin) {
   const queue = core();
   let emptied = false;
@@ -606,11 +610,16 @@ async function checkUndoNamesItsChange(browser, origin) {
   current = (pathname, request) => {
     if (request.method === "POST" && pathname === `${QUEUE}/undo`) undos += 1;
     if (emptied && request.method === "GET" && pathname === QUEUE)
-      return { status: 200, body: { items: [], version: 9 } };
+      return { status: 200, body: { items: [], version: 99 } };
     return queue(pathname, request);
   };
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    hasTouch: true,
+  });
   const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  const { keyboard, mouse } = page;
   try {
     await page.goto(`${origin}/farm`, { waitUntil: "load" });
     const farm = page.getByRole("region", { name: "Send queue" });
@@ -618,19 +627,53 @@ async function checkUndoNamesItsChange(browser, origin) {
     const bar = farm.getByRole("group", { name: "Queue changes" });
     const undo = bar.getByRole("button", { name: "Undo" });
     await requeue.click({ timeout: 20_000 });
-    await undo.focus({ timeout: 10_000 });
-    await page.keyboard.down("Space");
-    // A click from script leaves the focus, and so the held Space, on Undo.
-    const answered = page.waitForResponse((response) => response.url().endsWith("/requeue"));
-    await requeue.evaluate((button) => button.click());
-    await answered;
-    await page.waitForTimeout(300);
-    await page.keyboard.down("Space"); // A repeat: the key is still down.
-    await page.keyboard.press("Shift");
-    await page.keyboard.up("Space");
-    await page.waitForTimeout(300);
-    if (undos !== 0) throw new Error("Space let go on Undo took back the change made meanwhile");
+    await undo.waitFor({ timeout: 10_000 });
+    // A click from script leaves the focus, and so the held press, on Undo.
+    const replace = async () => {
+      const answered = page.waitForResponse((response) => response.url().endsWith("/requeue"));
+      await requeue.evaluate((button) => button.click());
+      await answered;
+      await page.waitForTimeout(300);
+    };
+    const nothingUndone = async (press) => {
+      await page.waitForTimeout(300);
+      if (undos !== 0) throw new Error(`${press} on Undo took back the change made meanwhile`);
+    };
+
+    await undo.focus();
+    await keyboard.down("Space");
+    await replace();
+    await keyboard.down("Space"); // A repeat: the key is still down.
+    await keyboard.press("Shift");
+    await keyboard.up("Space");
+    await nothingUndone("A held Space");
+
+    await undo.focus();
+    await keyboard.down("Space");
+    await keyboard.press("Tab");
+    await keyboard.press("Shift+Tab");
+    if (!(await undo.evaluate((el) => el === globalThis.document.activeElement)))
+      throw new Error("Shift+Tab did not go back to Undo, so this checks nothing");
+    await replace();
+    await keyboard.down("Space");
+    await keyboard.up("Space");
+    await nothingUndone("A held Space that left and came back");
+
+    await undo.scrollIntoViewIfNeeded();
+    const box = await undo.boundingBox();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await mouse.move(x, y);
+    await mouse.down();
+    await replace();
+    const touch = (type, ...touchPoints) =>
+      cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+    await touch("touchStart", { x, y });
+    await touch("touchCancel");
+    await mouse.up();
+    await nothingUndone("A held mouse button");
+
     emptied = true;
+    await page.waitForTimeout(600); // Past the time of a double click.
     await requeue.click();
     await farm.getByText("No sends in the queue.").waitFor({ timeout: 10_000 });
     if (SHOTS) await farm.screenshot({ path: path.join(SHOTS, "queue-empty-undo.png") });

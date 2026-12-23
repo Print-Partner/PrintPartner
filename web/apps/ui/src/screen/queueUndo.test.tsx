@@ -281,47 +281,77 @@ async function undoReplaced() {
   };
 }
 
-it.each([
-  ["Space", [{ key: " " }]],
-  ["Space that repeats", [{ key: " " }, { key: " ", repeat: true }]],
-  ["Space with Shift pressed later", [{ key: " " }, { key: "Shift" }]],
-])("undoes nothing for %s held while another change took its place", async (_name, keys) => {
+/** Lets go of Space as a browser does: the button is pressed unless the key-up is refused. */
+const letGoOfSpace = (button: HTMLElement) =>
+  fireEvent.keyUp(button, { key: " " }) && fireEvent.click(button, { detail: 0 });
+/** The click a browser sends for `pointerId`. */
+const clickBy = (button: HTMLElement, pointerId: number) =>
+  fireEvent(button, new PointerEvent("click", { bubbles: true, detail: 1, pointerId }));
+
+it.each<[string, (undo: HTMLElement) => void]>([
+  ["Space", () => {}],
+  ["Space that repeats", (undo) => fireEvent.keyDown(undo, { key: " ", repeat: true })],
+  [
+    "Space with Shift and Enter pressed later",
+    (undo) => {
+      for (const key of ["Shift", "Enter"]) {
+        fireEvent.keyDown(undo, { key });
+        fireEvent.keyUp(undo, { key });
+      }
+    },
+  ],
+  [
+    "Space that lost the focus and got it back",
+    (undo) => {
+      fireEvent.blur(undo);
+      fireEvent.focus(undo);
+      fireEvent.keyDown(undo, { key: " ", repeat: true });
+    },
+  ],
+])("undoes nothing for %s held while another change took its place", async (_name, meanwhile) => {
   const { undo, replace, undone } = await undoReplaced();
-  fireEvent.keyDown(undo, keys[0]);
+  fireEvent.keyDown(undo, { key: " " });
   await replace();
-  for (const key of keys.slice(1)) fireEvent.keyDown(undo, key);
-  fireEvent.keyUp(undo, { key: "Shift" });
-  await act(() => new Promise((told) => setTimeout(told, 5)));
-  fireEvent.keyUp(undo, { key: " " });
-  fireEvent.click(undo, { detail: 0 });
+  meanwhile(undo);
+  letGoOfSpace(undo);
   expect(await undone()).toEqual([]);
   fireEvent.keyDown(undo, { key: " " });
-  fireEvent.keyUp(undo, { key: " " });
-  fireEvent.click(undo, { detail: 0 });
+  letGoOfSpace(undo);
   expect(await undone()).toEqual([{ undo_token: "tok-9" }]);
+});
+
+it("undoes nothing for a Space that went down elsewhere", async () => {
+  const { undo, undone } = await undoReplaced();
+  fireEvent.keyDown(undo, { key: " ", repeat: true });
+  letGoOfSpace(undo);
+  expect(await undone()).toEqual([]);
 });
 
 it("undoes nothing for a pointer held while another change took its place", async () => {
   const { undo, replace, undone } = await undoReplaced();
-  fireEvent.pointerDown(undo);
+  fireEvent.pointerDown(undo, { pointerId: 1 });
   await replace();
-  fireEvent.keyDown(undo, { key: "Shift" });
-  fireEvent.click(undo, { detail: 1 });
+  // A second pointer that presses the new change, and is cancelled, does not change the first.
+  fireEvent.pointerDown(undo, { pointerId: 2 });
+  fireEvent.pointerCancel(undo, { pointerId: 2 });
+  clickBy(undo, 1);
   expect(await undone()).toEqual([]);
-  fireEvent.pointerDown(undo);
-  fireEvent.click(undo, { detail: 1 });
+  fireEvent.pointerDown(undo, { pointerId: 1 });
+  clickBy(undo, 1);
   expect(await undone()).toEqual([{ undo_token: "tok-9" }]);
 });
 
-it.each([
-  ["a pointer press that was cancelled", (undo: HTMLElement) => fireEvent.pointerDown(undo)],
-  [
-    "a Space let go elsewhere",
-    (undo: HTMLElement) => {
-      fireEvent.keyDown(undo, { key: " " });
-      fireEvent.blur(undo);
-    },
-  ],
+it("undoes nothing for a held pointer where a click does not say which pointer it is", async () => {
+  const { undo, replace, undone } = await undoReplaced();
+  fireEvent.pointerDown(undo);
+  await replace();
+  fireEvent.click(undo, { detail: 1 });
+  expect(await undone()).toEqual([]);
+});
+
+it.each<[string, (undo: HTMLElement) => void]>([
+  ["a pointer press that was cancelled", (undo) => fireEvent.pointerDown(undo)],
+  ["a Space whose key-up went elsewhere", (undo) => fireEvent.keyDown(undo, { key: " " })],
 ])("takes a click without a press, as from a screen reader, after %s", async (_name, begin) => {
   const { undo, replace, undone } = await undoReplaced();
   begin(undo);

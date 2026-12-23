@@ -54,11 +54,9 @@ async fn probe_classifies_recorded_printers_with_one_read_and_no_addresses_in_re
 
 #[tokio::test]
 async fn probe_refuses_metadata_addresses_and_reports_closed_loopback_as_unreachable() {
-    let printer = RecordedPrinter::start(vec![(200, b"unused")]).unwrap();
-    let closed = printer.url().to_owned();
-    drop(printer);
+    let closed = pp_testkit::ClosedPort::bind().unwrap();
     for address in [
-        closed.as_str(),
+        closed.origin().as_str(),
         "http://169.254.169.254",
         "http://[::]",
         "http://user:secret@127.0.0.1",

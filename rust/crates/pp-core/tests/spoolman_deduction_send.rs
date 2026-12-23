@@ -913,9 +913,13 @@ async fn deducted_applies_unknown_without_a_request_and_get_reports_grams() {
     );
     assert_eq!(detail["grams_now"], json!({"kind": "unknown"}));
     assert_eq!(requests(&fake), seen);
-    put(&fixture, "integrations", &integration(&fake.origin, "sm-1"));
 
-    drop(fake);
+    let closed = pp_testkit::ClosedPort::bind().unwrap();
+    put(
+        &fixture,
+        "integrations",
+        &integration(&closed.origin(), "sm-1"),
+    );
     let (status, detail) = get_deduction(&api.origin, id).await;
     assert_eq!(status, 200, "{detail}");
     assert_eq!(

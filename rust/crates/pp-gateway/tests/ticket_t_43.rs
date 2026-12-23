@@ -345,10 +345,7 @@ async fn ticket_t_43_reachability_reports_timeout_refused_reset_and_non_200() {
     let target = SocketAddr::new(LAN_IP, status.actual_port.unwrap());
 
     // Each real socket answers like a LAN path that fails.
-    let closed = {
-        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        socket.local_addr().unwrap()
-    };
+    let closed = pp_testkit::ClosedPort::bind().unwrap();
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let unavailable = answering(b"HTTP/1.1 503 Service Unavailable\r\n\r\n").await;
     let garbage = answering(b"SSH-2.0-not-http\r\n").await;
@@ -358,7 +355,7 @@ async fn ticket_t_43_reachability_reports_timeout_refused_reset_and_non_200() {
     use Health::{Fail, Forward, Hang};
     use LanSelfTestFailure::{HttpStatus, InvalidResponse, Refused, Reset, Timeout};
     for (health, expected) in [
-        (Forward(closed), Refused { target }),
+        (Forward(closed.address()), Refused { target }),
         (Forward(silent_at), Timeout { target }),
         (Hang, Timeout { target }),
         (
@@ -437,11 +434,8 @@ async fn ticket_t_43_firewall_guidance_names_the_actual_fallback_port_without_se
     assert_ne!(port, preferred);
     localhost_healthy(status).await;
 
-    let closed = {
-        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        socket.local_addr().unwrap()
-    };
-    let probe = Scripted::new(Ok(LAN_IP), Health::Forward(closed));
+    let closed = pp_testkit::ClosedPort::bind().unwrap();
+    let probe = Scripted::new(Ok(LAN_IP), Health::Forward(closed.address()));
     let report = lan.self_test_with(probe, None).await;
     let target = SocketAddr::new(LAN_IP, port);
     assert_eq!(

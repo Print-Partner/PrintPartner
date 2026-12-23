@@ -154,9 +154,12 @@ async function check(browser, origin, viewport) {
     await page
       .getByText(/Moved plate-q3\.gcode down/)
       .waitFor({ state: "attached", timeout: 10_000 });
-    await page.waitForFunction(() =>
-      globalThis.document.activeElement?.textContent?.includes("plate-q3.gcode"),
-    );
+    // The row itself holds focus. The body's text also names the file, so compare elements.
+    await page.waitForTimeout(200);
+    if (!(await row("q3").evaluate((el) => el === globalThis.document.activeElement))) {
+      const tag = await page.evaluate(() => globalThis.document.activeElement?.tagName);
+      problems.push(`focus after Alt+Down is on ${tag}, not the plate-q3 row`);
+    }
     const after = await grid.getByRole("row").allTextContents();
     if (
       after.findIndex((t) => t.includes("plate-q3")) <

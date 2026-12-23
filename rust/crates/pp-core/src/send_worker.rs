@@ -3,7 +3,8 @@
 //! a user's Send now or Send ready. Per job it:
 //!
 //! 1. checks the job's original authority, resolves the printer's Moonraker
-//!    or PrusaLink host, and reads the staged file from under `exports`;
+//!    or PrusaLink host, refuses one other than the send was checked against
+//!    (GRE-2492), and reads the staged file from under `exports`;
 //! 2. admits one printer effect in storage before any request:
 //!    `printer_upload`, or `printer_upload_and_start` when the item starts
 //!    the print;
@@ -29,7 +30,7 @@ use pp_storage::{
         AttemptLease, ClaimedAttempt, CompletedResult, EffectIntent, EffectOperation, JobFailure,
         JobKind, Payload, PrinterUploadResult, ResultArtifact, ServerWorkerClient, WorkerOperation,
     },
-    printer_hosts::{self, PrinterLink},
+    printer_hosts::{self, HostIdentity, PrinterLink, SendLabels},
     read_model::farm::{HostState, Observation},
     send_queue::writes::MISSING_ARTIFACT,
     send_queue::writes::reflow::Availability,
@@ -59,6 +60,9 @@ const NOT_AUTHORIZED: &str =
 /// later with no user action.
 const NOT_STARTED: &str = pp_storage::send_queue::NOT_ADMITTED_ERROR;
 const STOPPING: &str = "The send did not start because Print Partner was stopping. Nothing was sent to the printer. Send now sends it.";
+/// The printer was linked to another host, or its host got another address,
+/// after the send was checked.
+const HOST_CHANGED: &str = "The printer's host changed after this send was checked. Nothing was sent to the printer. Send now checks the new host and sends it.";
 /// Node's `isAllowedPrinterUploadFilename` refusal: only sliced files print.
 /// Storage refuses to enqueue any other upload; the route says why first.
 const NOT_SLICED: &str = "Only .gcode / .bgcode / .gco files can be sent to a printer";
@@ -177,6 +181,7 @@ impl SendWorker {
             filename,
             start,
             host_name,
+            checked_host,
             ..
         } = job.payload.clone()
         else {
@@ -187,7 +192,9 @@ impl SendWorker {
             let reason = authorize_failure(&error);
             return Ok(self.give_up(&mut lease, reason).await);
         }
-        let prepared = self.prepare(&printer_id, &artifact_path).await;
+        let prepared = self
+            .prepare(&printer_id, &artifact_path, checked_host.as_ref())
+            .await;
         let (target, kind, integration_id, file) = match prepared {
             Ok(prepared) => prepared,
             Err(reason) => {
@@ -220,16 +227,7 @@ impl SendWorker {
                     }),
                 )
                 .await?;
-                let (settings, printer) = (self.settings.clone(), printer_id.clone());
-                // The printer has the file: labels are display text, so a failed
-                // read must not keep the send from finishing.
-                let labels = tokio::task::spawn_blocking(move || {
-                    printer_hosts::send_labels(&settings, READER_WAIT, &printer)
-                })
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default();
+                let labels = self.labels(&printer_id).await;
                 let host_name = host_name
                     .or(labels.host_name)
                     .unwrap_or_else(|| "Printer".into());
@@ -270,6 +268,19 @@ impl SendWorker {
             Sent::Refused => {}
         }
         Ok(sent)
+    }
+
+    /// The names a finished send shows. The printer has the file and these are
+    /// display text, so a failed read must not keep the send from finishing.
+    async fn labels(&self, printer_id: &str) -> SendLabels {
+        let (settings, printer) = (self.settings.clone(), printer_id.to_owned());
+        tokio::task::spawn_blocking(move || {
+            printer_hosts::send_labels(&settings, READER_WAIT, &printer)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default()
     }
 
     /// Admits the send's effect, or returns how the attempt ended instead. A
@@ -330,11 +341,13 @@ impl SendWorker {
     }
 
     /// The host, its type and id, and the staged file, or the reason the job
-    /// fails without sending.
+    /// fails without sending. The host must be the one the send was checked
+    /// against, `checked`.
     async fn prepare(
         &self,
         printer_id: &str,
         artifact_path: &str,
+        checked: Option<&HostIdentity>,
     ) -> std::result::Result<
         (
             pp_gateway::printer_host::HostTarget,
@@ -359,10 +372,14 @@ impl SendWorker {
             PrinterLink::NotAvailable => return Err("Linked host not found".into()),
         };
         let (kind, id) = (integration.kind.clone(), integration.id.clone());
+        let identity = integration.identity();
         let Some(crate::printer_host::Host::Read(target)) = crate::printer_host::host(integration)
         else {
             return Err(format!("Upload is not supported for {kind}"));
         };
+        if checked != Some(&identity) {
+            return Err(HOST_CHANGED.into());
+        }
         let file = read_artifact(&self.exports, Path::new(artifact_path)).await?;
         Ok((target, kind, id, file))
     }
@@ -441,15 +458,16 @@ impl SendTargets for QueueTargets {
             Err(MISSING_ARTIFACT) => return Prepared::Missing,
             Err(reason) => return refused(StatusCode::BAD_REQUEST, reason),
         }
-        let (kind, id) = match prepared_host(host) {
+        let host = match prepared_host(host) {
             Ok(host) => host,
             Err((status, detail)) => return Prepared::Refused { status, detail },
         };
         if idle {
             let wait = "wait for Idle or force dispatch";
+            let kind = host.kind.as_str();
             let busy = match (
-                kind.as_str(),
-                crate::printer_status::observed(&self.status, &id),
+                kind,
+                crate::printer_status::observed_from(&self.status, &host),
             ) {
                 (
                     "moonraker" | "prusalink",
@@ -476,6 +494,7 @@ impl SendTargets for QueueTargets {
         match printer_hosts::send_labels(&self.settings, READER_WAIT, printer) {
             Ok(labels) => Prepared::Ready {
                 host_name: labels.host_name.unwrap_or_default(),
+                host: host.identity(),
             },
             Err(_) => refused(StatusCode::SERVICE_UNAVAILABLE, SETTINGS_UNAVAILABLE),
         }
@@ -509,10 +528,10 @@ impl SendTargets for QueueTargets {
     }
 
     fn availability(&self, printer_id: &str) -> Availability {
-        let HostCheck::Read { id, .. } = check_host(&self.settings, printer_id) else {
+        let HostCheck::Read(host) = check_host(&self.settings, printer_id) else {
             return Availability::Offline;
         };
-        match crate::printer_status::observed(&self.status, &id) {
+        match crate::printer_status::observed_from(&self.status, &host) {
             Observation::Seen {
                 state: HostState::Idle | HostState::Complete,
                 ..
@@ -526,9 +545,22 @@ impl SendTargets for QueueTargets {
     }
 }
 
+/// The linked host a send goes to, as the settings name it now.
+pub(crate) struct ReadHost {
+    pub(crate) kind: String,
+    pub(crate) id: String,
+    pub(crate) base_url: String,
+}
+
+impl ReadHost {
+    fn identity(&self) -> HostIdentity {
+        HostIdentity::new(&self.kind, &self.id, &self.base_url)
+    }
+}
+
 /// How `printer`'s linked host resolves for queue admission and dispatch.
 enum HostCheck {
-    Read { kind: String, id: String },
+    Read(ReadHost),
     Unsupported(String),
     NotFound,
     NotLinked,
@@ -544,16 +576,20 @@ fn check_host(settings: &SettingsClient, printer: &str) -> HostCheck {
         Ok(PrinterLink::NotAvailable) => return HostCheck::NotAvailable,
         Err(_) => return HostCheck::SettingsUnavailable,
     };
-    let (kind, id) = (integration.kind.clone(), integration.id.clone());
+    let host = ReadHost {
+        kind: integration.kind.clone(),
+        id: integration.id.clone(),
+        base_url: integration.base_url.clone(),
+    };
     match crate::printer_host::host(integration) {
-        Some(crate::printer_host::Host::Read(_)) => HostCheck::Read { kind, id },
-        _ => HostCheck::Unsupported(kind),
+        Some(crate::printer_host::Host::Read(_)) => HostCheck::Read(host),
+        _ => HostCheck::Unsupported(host.kind),
     }
 }
 
-fn prepared_host(host: HostCheck) -> Result<(String, String), (StatusCode, String)> {
+fn prepared_host(host: HostCheck) -> Result<ReadHost, (StatusCode, String)> {
     match host {
-        HostCheck::Read { kind, id } => Ok((kind, id)),
+        HostCheck::Read(host) => Ok(host),
         HostCheck::Unsupported(kind) => Err((
             StatusCode::BAD_REQUEST,
             format!("Upload is not supported for {kind}"),
@@ -574,7 +610,7 @@ fn prepared_host(host: HostCheck) -> Result<(String, String), (StatusCode, Strin
 /// a host the send worker can upload to. The answer is the host's name.
 fn queue_host(settings: &SettingsClient, printer: &str) -> Result<String, (StatusCode, String)> {
     match check_host(settings, printer) {
-        HostCheck::Read { .. } => {}
+        HostCheck::Read(_) => {}
         HostCheck::Unsupported(kind) => {
             return Err((
                 StatusCode::BAD_REQUEST,

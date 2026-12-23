@@ -12,8 +12,10 @@ import {
   useId,
   useRef,
   useState,
+  type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
@@ -49,8 +51,14 @@ const undoQuery = {
 };
 
 async function rereadQueue(queryClient: QueryClient) {
-  void queryClient.invalidateQueries({ queryKey: ["core", "schedule"] });
-  await queryClient.invalidateQueries({ queryKey: sendQueueQuery.queryKey });
+  const reread = async (queryKey: readonly string[]) => {
+    // Invalidating joins a first read still in flight, which can answer with the queue as it was
+    // before the write.
+    await queryClient.cancelQueries({ queryKey, predicate: ({ state }) => !state.data });
+    await queryClient.invalidateQueries({ queryKey });
+  };
+  void reread(["core", "schedule"]);
+  await reread(sendQueueQuery.queryKey);
 }
 
 const lastWrite = (queryClient: QueryClient) =>
@@ -62,15 +70,17 @@ function setLastWrite(queryClient: QueryClient, change: Partial<LastWrite>) {
   return queryClient.setQueryData<LastWrite>(UNDO_KEY, next)!;
 }
 
-/** Marks tokens the farm log says can never undo anything again: no step offers them. */
+/**
+ * Marks tokens the farm log says can never undo anything again: no step offers them. Another
+ * change's step and message stay as they are.
+ */
 export function spendUndo(queryClient: QueryClient, tokens: readonly string[]) {
-  const { step, spent } = lastWrite(queryClient);
-  const fresh = tokens.filter((token) => !spent.includes(token));
+  const last = lastWrite(queryClient);
+  const fresh = tokens.filter((token) => !last.spent.includes(token));
   if (fresh.length === 0) return;
-  setLastWrite(queryClient, {
-    step: step && fresh.includes(step.token) ? null : step,
-    spent: [...spent, ...fresh],
-  });
+  const spent = [...last.spent, ...fresh];
+  if (last.step && fresh.includes(last.step.token)) setLastWrite(queryClient, { spent });
+  else queryClient.setQueryData<LastWrite>(UNDO_KEY, { ...last, spent });
 }
 
 /**
@@ -100,9 +110,9 @@ export function useRecordUndo() {
  * repeats of a held Enter do nothing: the first write can settle between them, so a pending
  * flag alone lets them through as more writes.
  */
-export const oncePerPress = (action: () => void) => ({
+export const oncePerPress = (action: (event: MouseEvent) => void) => ({
   onClick: (event: MouseEvent) => {
-    if (event.detail <= 1) action();
+    if (event.detail <= 1) action(event);
   },
   onKeyDown: (event: ReactKeyboardEvent) => {
     if (event.key === "Enter" && event.repeat) event.preventDefault();
@@ -143,6 +153,61 @@ function ownsUndo(target: EventTarget | null) {
   if (target instanceof HTMLSelectElement) return true;
   return (
     target instanceof HTMLInputElement && !["checkbox", "radio", "button"].includes(target.type)
+  );
+}
+
+/**
+ * Keeps a press for the `token` that was shown when it began. Letting go of Space presses a button,
+ * so that is refused unless Space went down here, on this token. Enter presses as it goes down. Pointers can overlap, so each has its own token, and `isForShown` tells whether
+ * a click is for the token shown now. A click with no press, as assistive technology sends, is.
+ */
+function usePressedOn(token: string) {
+  const space = useRef<string>(undefined);
+  const pointers = useRef(new Map<number, string>());
+  const lastPointer = useRef(token);
+  const handlers = {
+    onPointerDown: ({ pointerId }: ReactPointerEvent) => {
+      pointers.current.set(pointerId, token);
+      lastPointer.current = token;
+    },
+    onKeyDownCapture: ({ key, repeat }: ReactKeyboardEvent) => {
+      if (key === " " && !repeat) space.current = token;
+    },
+    onKeyUp: (event: ReactKeyboardEvent) => {
+      if (event.key !== " ") return;
+      if (space.current !== token) event.preventDefault();
+      space.current = undefined;
+    },
+  };
+  const isForShown = ({ detail, nativeEvent }: MouseEvent) => {
+    // Only a pointer's click counts its clicks in `detail`. Most browsers also say which pointer.
+    if (detail === 0) return true;
+    const { pointerId } = nativeEvent as Partial<PointerEvent>;
+    return (pointers.current.get(pointerId ?? -1) ?? lastPointer.current) === token;
+  };
+  return [handlers, isForShown] as const;
+}
+
+/** Undo for the change of `token`: it runs only for a press that began on that change. */
+function UndoButton({
+  token,
+  onUndo,
+  ...rest
+}: { token: string; onUndo: () => void } & ComponentProps<"button">) {
+  const [pressHandlers, isForShown] = usePressedOn(token);
+  return (
+    <button
+      type="button"
+      className="pp-button"
+      aria-keyshortcuts="Control+Z Meta+Z"
+      {...rest}
+      {...pressHandlers}
+      {...oncePerPress((click) => {
+        if (isForShown(click)) onUndo();
+      })}
+    >
+      Undo
+    </button>
   );
 }
 
@@ -237,17 +302,13 @@ export function QueueUndoBar() {
       {step && (
         <p className="pp-queue-undo-step">
           <span>Last change: {step.summary}</span>
-          <button
+          <UndoButton
             ref={button}
-            type="button"
-            className="pp-button"
-            aria-keyshortcuts="Control+Z Meta+Z"
+            token={step.token}
+            onUndo={() => run.current()}
             aria-disabled={offline || pending || undefined}
             aria-describedby={offline ? reasonId : undefined}
-            {...oncePerPress(() => run.current())}
-          >
-            Undo
-          </button>
+          />
           <kbd className="pp-kbd">Ctrl+Z</kbd>
           {offline && (
             <span id={reasonId} className="pp-mutation-reason">

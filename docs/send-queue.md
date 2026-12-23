@@ -399,6 +399,11 @@ undone: any later change raises the version. The setting keeps the last 20
 tokens, so an older one is still `already_undone` or `version_changed` rather
 than `not_found`.
 
+Farm and Today name the last change beside one Undo button. Farm shows it while
+the queue loads and when it is empty too. Undo takes back only the change it
+named when the press began: if another change replaces it before the key or
+button is let go, nothing is undone (GRE-2545).
+
 ## Farm reflow (GRE-1015)
 
 `POST /printer-send-queue/reflow` moves queued items off printers that cannot

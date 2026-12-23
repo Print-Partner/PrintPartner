@@ -88,14 +88,11 @@ impl ReadClient {
                 let tenant = crate::write::authorize(tx, &cred, policy)?.id().to_owned();
                 let cats = catalog::categories::load(tx, &tenant).map_err(WriterFailure::from)?;
                 let fp = SourceFilesystemPolicy::for_auth(&policy);
-                let out = catalog::list(tx, &tenant)
-                    .map_err(WriterFailure::from)?
-                    .into_iter()
-                    .map(|mut s| {
-                        let r = attach_root(repos, fp, &mut s);
-                        (s, r)
-                    })
-                    .collect();
+                let mut out = Vec::new();
+                for mut s in catalog::list(tx, &tenant).map_err(WriterFailure::from)? {
+                    let r = attach_root(tx, &tenant, repos, fp, &mut s)?;
+                    out.push((s, r));
+                }
                 Ok((cats, out))
             })?
     }
@@ -115,7 +112,7 @@ impl ReadClient {
                 return Ok(SourceLookupOutcome::NotFound { available_names: all.into_iter().map(|s| s.name).collect() });
             };
             let sid = summary.id;
-            let resolved_root = attach_root(repos, SourceFilesystemPolicy::for_auth(&policy), &mut summary);
+            let resolved_root = attach_root(tx, &tenant, repos, SourceFilesystemPolicy::for_auth(&policy), &mut summary)?;
             let raw_rules: Option<String> = tx.query_row("SELECT imported_paths FROM projects WHERE tenant_id=?1 AND id=?2", params![tenant, sid], |r| r.get(0)).map_err(WriterFailure::from)?;
             Ok(SourceLookupOutcome::Found(Box::new(SourceLookupData {
                 summary, resolved_root, workspace_root: repos.join(sid.to_string()), import_rules: catalog::rules(raw_rules).0,
@@ -167,12 +164,31 @@ impl ReadClient {
     }
 }
 
-fn attach_root(repos: &Path, fp: SourceFilesystemPolicy, s: &mut SourceSummary) -> Option<PathBuf> {
-    let r = resolve_root(repos, fp, s.id, s.local_path.as_deref());
+/// The folder a Source's files are read from: its current revision's snapshot,
+/// as the Library reads it, or the stored path of a Source with no revision.
+fn attach_root(
+    tx: &rusqlite::Transaction<'_>,
+    tenant: &str,
+    repos: &Path,
+    fp: SourceFilesystemPolicy,
+    s: &mut SourceSummary,
+) -> Result<Option<PathBuf>, WriterFailure> {
+    let root = match s.current_source_revision_id {
+        Some(revision) => tx
+            .query_row(
+                "SELECT snapshot_locator FROM source_revisions WHERE tenant_id=?1 AND project_id=?2 AND id=?3",
+                params![tenant, s.id, revision],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(WriterFailure::from)?
+            .and_then(|locator| revision_root(repos, s.id, &locator)),
+        None => resolve_root(repos, fp, s.id, s.local_path.as_deref()),
+    };
     if fp == SourceFilesystemPolicy::Isolated {
         s.local_path = None;
     }
-    r
+    Ok(root)
 }
 fn rev_json(r: &Row<'_>) -> rusqlite::Result<Value> {
     Ok(

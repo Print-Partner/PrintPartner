@@ -936,6 +936,7 @@ pub(super) fn crashed(error: &anyhow::Error) -> bool {
 }
 
 mod activation;
+mod source_paths;
 
 static AFTER_ROLLBACK: Mutex<Vec<(PathBuf, Hook)>> = Mutex::new(Vec::new());
 pub(crate) fn after_rollback(root: &Path) {

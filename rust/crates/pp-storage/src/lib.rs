@@ -53,6 +53,7 @@ mod schema;
 pub mod secret_store;
 pub mod send_queue;
 pub mod source_files;
+mod source_paths;
 pub mod source_scan;
 pub mod source_sync;
 pub mod spoolman_deductions;
@@ -789,6 +790,7 @@ impl WriterOwner {
         {
             jobs::kit_bundle::recover(&connection, lease.data_dir())?;
             send_queue::recover(&mut connection)?;
+            source_paths::recover(&mut connection, lease.data_dir())?;
         }
         let event_feed = domain_events::Feed::open(&connection)?;
         let mut idle = Vec::new();

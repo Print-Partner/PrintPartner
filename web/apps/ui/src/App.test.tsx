@@ -1,5 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MutationObserver, QueryClient, QueryObserver, onlineManager } from "@tanstack/react-query";
+import {
+  MutationObserver,
+  QueryClient,
+  QueryObserver,
+  focusManager,
+  onlineManager,
+} from "@tanstack/react-query";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "./App";
@@ -9,6 +15,7 @@ import { shouldRetryAcceptDraft, shouldRetryDraftWrite } from "./builds/BuildPla
 import { shouldRetryReconcile } from "./builds/PlanReconcile";
 import { PLAN_HELP } from "./builds/planCopy";
 import { CoreError, RedirectedRead, RedirectedWrite } from "./core/client";
+import { PLAN_NETWORK } from "./core/planNetwork";
 import { RequestContractError } from "./core/rust";
 import { sendQueueQuery } from "./core/sendQueue";
 import { clickAt } from "./frame/clickAt.test-utils";
@@ -398,6 +405,103 @@ describe("the app's QueryClient", () => {
       retryDelay: 0,
       networkMode: "always",
     }).mutate();
+
+  // A core on this computer answers while the network is down.
+  it("reads the core while the browser reports no network", async () => {
+    onlineManager.setOnline(false);
+    const { fetchMock } = renderAt("/builds");
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/v2/plans", expect.anything()));
+  });
+
+  it("reads again when the browser's network is back", async () => {
+    const queryFn = vi.fn(async () => "read");
+    const client = createQueryClient();
+    client.mount();
+    const observer = new QueryObserver(client, { queryKey: ["test"], queryFn });
+    const unsubscribe = observer.subscribe(() => {});
+    await waitFor(() => expect(observer.getCurrentResult().data).toBe("read"));
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+    await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+    unsubscribe();
+    client.unmount();
+  });
+
+  it("reads again on reconnect while a change is still unanswered", async () => {
+    const queryFn = vi.fn(async () => "read");
+    const client = createQueryClient();
+    client.mount();
+    const read = new QueryObserver(client, { queryKey: ["test"], queryFn });
+    const stop = read.subscribe(() => {});
+    await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(1));
+    void new MutationObserver(client, { mutationFn: () => new Promise(() => {}) }).mutate();
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+    await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+    stop();
+    client.unmount();
+  });
+
+  it("sends a change at once or fails it, and never holds it for a reconnect", async () => {
+    onlineManager.setOnline(false);
+    const mutationFn = vi.fn(() => Promise.reject(new TypeError("Failed to fetch")));
+    const client = createQueryClient();
+    client.mount();
+    const observer = new MutationObserver(client, { mutationFn });
+    await expect(observer.mutate()).rejects.toThrow("Failed to fetch");
+    onlineManager.setOnline(true);
+    await new Promise((settled) => setTimeout(settled, 20));
+    client.unmount();
+    expect(mutationFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes on with a retry once a hidden window is back, with the network still down", async () => {
+    const mutationFn = vi.fn(() => Promise.reject(new TypeError("Failed to fetch")));
+    const client = createQueryClient();
+    client.mount();
+    const observer = new MutationObserver(client, { mutationFn, retry: 1, retryDelay: 0 });
+    try {
+      onlineManager.setOnline(false);
+      focusManager.setFocused(false);
+      const sent = observer.mutate().catch((error: Error) => error.message);
+      await waitFor(() => expect(observer.getCurrentResult().isPaused).toBe(true));
+      focusManager.setFocused(true);
+      expect(await sent).toBe("Failed to fetch");
+      expect(mutationFn).toHaveBeenCalledTimes(2);
+      onlineManager.setOnline(true);
+      await new Promise((settled) => setTimeout(settled, 20));
+      expect(mutationFn).toHaveBeenCalledTimes(2);
+    } finally {
+      focusManager.setFocused(undefined);
+      onlineManager.setOnline(true);
+      client.unmount();
+    }
+  });
+
+  it("goes on with that retry beside a Plan save that waits for the network", async () => {
+    const held = vi.fn(async () => "saved");
+    const mutationFn = vi.fn(() => Promise.reject(new TypeError("Failed to fetch")));
+    const client = createQueryClient();
+    client.mount();
+    const plan = new MutationObserver(client, { mutationFn: held, ...PLAN_NETWORK });
+    const observer = new MutationObserver(client, { mutationFn, retry: 1, retryDelay: 0 });
+    try {
+      onlineManager.setOnline(false);
+      focusManager.setFocused(false);
+      const saved = plan.mutate();
+      const sent = observer.mutate().catch((error: Error) => error.message);
+      await waitFor(() => expect(observer.getCurrentResult().isPaused).toBe(true));
+      focusManager.setFocused(true);
+      expect(await sent).toBe("Failed to fetch");
+      expect(held).not.toHaveBeenCalled();
+      onlineManager.setOnline(true);
+      expect(await saved).toBe("saved");
+    } finally {
+      focusManager.setFocused(undefined);
+      onlineManager.setOnline(true);
+      client.unmount();
+    }
+  });
 
   it("never retries a RedirectedWrite", async () => {
     const mutationFn = vi.fn(() =>

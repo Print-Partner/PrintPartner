@@ -87,8 +87,8 @@ export function FarmSendQueue({
     <ScreenTemplate
       title="Send queue"
       heading="h2"
-      // In every state: Reflow can apply while the queue loads or empties, and its answer and
-      // Undo must still show.
+      // In every state: a change can be made, and its answer and Undo must show, while the queue
+      // loads or once it is empty.
       subnav={
         <>
           <ReflowControl printers={printers} />

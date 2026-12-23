@@ -44,14 +44,28 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   asks. Import Radix Dialog from `src/frame/radixDialog.tsx`, which keeps the press
   that opens or closes a dialog from acting on the other side of it; ESLint refuses
   the package itself. A dialog that puts another button in a button's place while
-  it is open calls `endPress` from `src/frame/press.ts`. Type to filter, Up and
-  Down, Enter, Escape; keys that belong to an IME composition are left alone.
+  it is open calls `endPress` from `src/frame/press.ts`. A browser presses a button
+  when Space is let go, so that file also refuses a Space that went down before
+  `endPress`. A press by Space, mouse or touch that went down on a button that was
+  off (`aria-disabled`) does nothing if the button is on by the time it is let go;
+  if it is still off, the press can still say why. Type to filter, Up and Down,
+  Enter, Escape; keys that belong to an IME composition are left alone.
   Focus stays in the dialog and returns to the element that opened it.
 - The "Printer pulse" header region counts printers by state from
   `/ws/printers`; see [Farm and the pulse line](#farm-and-the-pulse-line).
 - `src/frame/connection.tsx` polls `GET /health` every 30 s, or 5 s while it
   fails, and shares `checking`, `online` or `offline`. Each probe gives up after
-  4 s, and it keeps running while the browser reports no network.
+  4 s. The core alone decides: reads and changes also run while the browser
+  reports no network (`createQueryClient` in `src/App.tsx`), since the core can
+  be on the same computer. A change that cannot reach the core fails, after its
+  own retries; it is never held for the network. A retry due while the window is
+  hidden runs when the window is back. Reads run again on reconnect, except on
+  Board and account setup, where a refused read would drop typed text. The Plan
+  tab is the exception until GRE-2544: its reads and saves wait for the
+  browser's network (`PLAN_NETWORK` in `src/core/planNetwork.ts`). An action that
+  could publish, replace or drop the draft it holds an edit of (Restore as draft,
+  Apply, revoking this device) is off, with the reason, while there is no network
+  or a Plan save is running (`usePlanHold`).
 
 Every screen renders through `ScreenTemplate` (`src/screen/ScreenTemplate.tsx`).
 Loading reserves its

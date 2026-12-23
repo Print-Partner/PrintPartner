@@ -12,8 +12,10 @@ import {
   useId,
   useRef,
   useState,
+  type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
@@ -123,9 +125,9 @@ export function useRecordUndo() {
  * repeats of a held Enter do nothing: the first write can settle between them, so a pending
  * flag alone lets them through as more writes.
  */
-export const oncePerPress = (action: () => void) => ({
+export const oncePerPress = (action: (event: MouseEvent) => void) => ({
   onClick: (event: MouseEvent) => {
-    if (event.detail <= 1) action();
+    if (event.detail <= 1) action(event);
   },
   onKeyDown: (event: ReactKeyboardEvent) => {
     if (event.key === "Enter" && event.repeat) event.preventDefault();
@@ -166,6 +168,64 @@ function ownsUndo(target: EventTarget | null) {
   if (target instanceof HTMLSelectElement) return true;
   return (
     target instanceof HTMLInputElement && !["checkbox", "radio", "button"].includes(target.type)
+  );
+}
+
+/**
+ * Keeps a press for the `token` that was shown when it began. Letting go of Space presses a button,
+ * so that is refused unless Space went down here, on this token. Enter presses as it goes down.
+ * Pointers can overlap, so each has its own token, and `isForShown` tells whether a click is for
+ * the token shown now. A click with no press, as assistive technology sends, is. One by a pointer
+ * that never went down here is not: this button took the place of the one it pressed.
+ */
+function usePressedOn(token: string) {
+  const space = useRef<string>(undefined);
+  const pointers = useRef(new Map<number, string>());
+  const lastPointer = useRef<string>(undefined);
+  const handlers = {
+    onPointerDown: ({ pointerId }: ReactPointerEvent) => {
+      pointers.current.set(pointerId, token);
+      lastPointer.current = token;
+    },
+    onKeyDownCapture: ({ key, repeat }: ReactKeyboardEvent) => {
+      if (key === " " && !repeat) space.current = token;
+    },
+    onKeyUp: (event: ReactKeyboardEvent) => {
+      if (event.key !== " ") return;
+      if (space.current !== token) event.preventDefault();
+      space.current = undefined;
+    },
+  };
+  const isForShown = ({ detail, nativeEvent }: MouseEvent) => {
+    // Only a pointer's click counts its clicks in `detail`. Most browsers also say which pointer.
+    if (detail === 0) return true;
+    const { pointerId } = nativeEvent as Partial<PointerEvent>;
+    const pressed = pointerId === undefined ? lastPointer.current : pointers.current.get(pointerId);
+    return pressed === token;
+  };
+  return [handlers, isForShown] as const;
+}
+
+/** Undo for the change of `token`: it runs only for a press that began on that change. */
+function UndoButton({
+  token,
+  onUndo,
+  ...rest
+}: { token: string; onUndo: () => void } & ComponentProps<"button">) {
+  const [pressHandlers, isForShown] = usePressedOn(token);
+  return (
+    <button
+      type="button"
+      className="pp-button"
+      aria-keyshortcuts="Control+Z Meta+Z"
+      {...rest}
+      {...pressHandlers}
+      {...oncePerPress((click) => {
+        if (isForShown(click)) onUndo();
+      })}
+    >
+      Undo
+    </button>
   );
 }
 
@@ -213,8 +273,6 @@ export function QueueUndoBar() {
   const pending = useIsMutating({ mutationKey: UNDO_MUTATION }) > 0;
   const undo = useMutation({
     mutationKey: UNDO_MUTATION,
-    // Offline it fails at once. A paused Undo would run on reconnect.
-    networkMode: "always",
     mutationFn: ({ token }: UndoStep) => writeCore("undoQueueAction", {}, { undo_token: token }),
     onSuccess: async (queue: SendQueue, done) => {
       // A read that settled first can hold a newer queue than this answer.
@@ -237,11 +295,6 @@ export function QueueUndoBar() {
     refocus.current = false;
     if (document.activeElement === document.body) nextControl(bar.current)?.focus();
   }, [token]);
-  // A press is for the change that was named when it began; another write can replace it meanwhile.
-  const pressed = useRef<string>(undefined);
-  const press = () => {
-    pressed.current = token;
-  };
   const run = useRef(() => {});
   run.current = () => {
     if (!step || queryClient.isMutating({ mutationKey: UNDO_MUTATION }) > 0) return;
@@ -267,23 +320,13 @@ export function QueueUndoBar() {
       {step && (
         <p className="pp-queue-undo-step">
           <span>Last change: {step.summary}</span>
-          <button
+          <UndoButton
             ref={button}
-            type="button"
-            className="pp-button"
-            aria-keyshortcuts="Control+Z Meta+Z"
+            token={step.token}
+            onUndo={() => run.current()}
             aria-disabled={offline || pending || undefined}
             aria-describedby={offline ? reasonId : undefined}
-            onPointerDown={press}
-            onKeyDownCapture={press}
-            {...oncePerPress(() => {
-              const aimedAt = pressed.current;
-              pressed.current = undefined;
-              if (aimedAt === undefined || aimedAt === token) run.current();
-            })}
-          >
-            Undo
-          </button>
+          />
           <kbd className="pp-kbd">Ctrl+Z</kbd>
           {offline && (
             <span id={reasonId} className="pp-mutation-reason">

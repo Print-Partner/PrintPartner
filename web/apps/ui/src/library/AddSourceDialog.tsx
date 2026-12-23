@@ -71,7 +71,6 @@ function AddSourceDialog({ onClose, start }: { onClose: () => void; start: Start
   const sending = useRef(false);
   const create = useMutation({
     retry: false,
-    networkMode: "always",
     mutationFn: async (body: CreateSourceRequest) => {
       const source = await writeCore("createSource", {}, body);
       if (body.source_kind === "github") {

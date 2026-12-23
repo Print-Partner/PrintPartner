@@ -5,8 +5,10 @@
 // the move (GRE-2237), and axe finds no WCAG 2.2 AA violation with a selection
 // and with the picker open. The Enter or double click that closes the picker never presses the
 // page behind it, and a double click on Create never follows the link its answer puts there
-// (GRE-2501). Synthetic data only. Run `npm run build` first. Standalone:
-// `node test/browser/queue-move.browser.mjs [screenshot-dir]`. Exits 77 without Chromium.
+// (GRE-2501). A press held on Undo while another change replaces the one it named undoes
+// nothing, and an emptied queue still offers Undo (GRE-2545). Synthetic data only. Run
+// `npm run build` first. Standalone: `node test/browser/queue-move.browser.mjs [screenshot-dir]`.
+// Exits 77 without Chromium.
 import { log } from "node:console";
 import path from "node:path";
 import process from "node:process";
@@ -60,7 +62,9 @@ function core() {
     send("q5", "micron", "done"),
   ];
   const history = [];
-  const token = () => (history.push({ items, version }), `tok-${history.length}`);
+  let tokens = 0;
+  // Every change has its own token, as in the core.
+  const token = () => (history.push({ items, version }), `tok-${(tokens += 1)}`);
   return (pathname, request) => {
     if (request.method === "POST" && pathname === `${QUEUE}/undo`) {
       ({ items } = history.pop());
@@ -597,6 +601,160 @@ async function checkCreateTwice(browser, origin) {
   log("PASS chromium queue-move: a double click on Create does not follow the link in its place");
 }
 
+/**
+ * Undo held by Space or the mouse while another re-queue takes the place of the change it named,
+ * then a queue read back empty.
+ */
+async function checkUndoNamesItsChange(browser, origin) {
+  const queue = core();
+  let emptied = false;
+  let undos = 0;
+  current = (pathname, request) => {
+    if (request.method === "POST" && pathname === `${QUEUE}/undo`) undos += 1;
+    if (emptied && request.method === "GET" && pathname === QUEUE)
+      return { status: 200, body: { items: [], version: 99 } };
+    return queue(pathname, request);
+  };
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    hasTouch: true,
+  });
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  const { keyboard, mouse } = page;
+  try {
+    await page.goto(`${origin}/farm`, { waitUntil: "load" });
+    const farm = page.getByRole("region", { name: "Send queue" });
+    const requeue = farm.getByRole("button", { name: "Re-queue: plate-q5.gcode" });
+    const bar = farm.getByRole("group", { name: "Queue changes" });
+    const undo = bar.getByRole("button", { name: "Undo" });
+    await requeue.click({ timeout: 20_000 });
+    await undo.waitFor({ timeout: 10_000 });
+    // A click from script leaves the focus, and so the held press, on Undo.
+    const replace = async () => {
+      const answered = page.waitForResponse((response) => response.url().endsWith("/requeue"));
+      await requeue.evaluate((button) => button.click());
+      await answered;
+      await page.waitForTimeout(300);
+    };
+    const nothingUndone = async (press) => {
+      await page.waitForTimeout(300);
+      if (undos !== 0) throw new Error(`${press} on Undo took back the change made meanwhile`);
+    };
+
+    await undo.focus();
+    await keyboard.down("Space");
+    await replace();
+    await keyboard.down("Space"); // A repeat: the key is still down.
+    await keyboard.press("Shift");
+    await keyboard.up("Space");
+    await nothingUndone("A held Space");
+
+    await undo.focus();
+    await keyboard.down("Space");
+    await keyboard.press("Tab");
+    await keyboard.press("Shift+Tab");
+    if (!(await undo.evaluate((el) => el === globalThis.document.activeElement)))
+      throw new Error("Shift+Tab did not go back to Undo, so this checks nothing");
+    await replace();
+    await keyboard.down("Space");
+    await keyboard.up("Space");
+    await nothingUndone("A held Space that left and came back");
+
+    await undo.scrollIntoViewIfNeeded();
+    const box = await undo.boundingBox();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await mouse.move(x, y);
+    await mouse.down();
+    await replace();
+    const touch = (type, ...touchPoints) =>
+      cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+    await touch("touchStart", { x, y });
+    await touch("touchCancel");
+    await mouse.up();
+    await nothingUndone("A held mouse button");
+
+    emptied = true;
+    await page.waitForTimeout(600); // Past the time of a double click.
+    await requeue.click();
+    await farm.getByText("No sends in the queue.").waitFor({ timeout: 10_000 });
+    if (SHOTS) await farm.screenshot({ path: path.join(SHOTS, "queue-empty-undo.png") });
+    await undo.press("Space", { timeout: 5_000 });
+    await bar.getByText(/^Undone: Re-queued/).waitFor({ timeout: 10_000 });
+    if (undos !== 1) throw new Error(`Space on Undo sent ${undos} undos`);
+  } finally {
+    await context.close();
+  }
+  log("PASS chromium queue-move: Undo takes back only the change it named, on an empty queue too");
+}
+
+/** A press held on Undo while it goes away and comes back, or while it is off (GRE-2548). */
+async function checkPressOutlivesUndo(browser, origin) {
+  current = core();
+  let undos = 0;
+  let refusal = null;
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    hasTouch: true,
+  });
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  await page.route(`**${QUEUE}/undo`, async (route) => {
+    undos += 1;
+    if (!refusal) return route.continue();
+    await refusal;
+    return route.fulfill({ status: 503, json: {} });
+  });
+  try {
+    await page.goto(`${origin}/farm`, { waitUntil: "load" });
+    const farm = page.getByRole("region", { name: "Send queue" });
+    const ended = farm.getByRole("row").filter({ hasText: "plate-q5.gcode" }).first();
+    const undo = farm.getByRole("button", { name: "Undo" });
+    const requeue = async () => {
+      await ended.focus({ timeout: 20_000 });
+      await page.keyboard.press("q");
+      await undo.waitFor({ timeout: 10_000 });
+      await page.waitForTimeout(300);
+    };
+    await requeue();
+    await undo.scrollIntoViewIfNeeded();
+    const box = await undo.boundingBox();
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const touch = (type, ...touchPoints) =>
+      cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+
+    await touch("touchStart", at);
+    await page.keyboard.press("Control+z");
+    await undo.waitFor({ state: "detached", timeout: 10_000 });
+    await requeue();
+    await touch("touchEnd");
+    await page.waitForTimeout(400);
+    if (undos !== 1) throw new Error("A touch held on Undo took back a later change");
+
+    await page.waitForTimeout(600); // Past the time of a double click.
+    let answer;
+    refusal = new Promise((done) => (answer = done));
+    await page.keyboard.press("Control+z");
+    await farm.locator('button[aria-disabled="true"]', { hasText: "Undo" }).waitFor();
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    answer();
+    await farm.getByText(/^Could not undo/).waitFor({ timeout: 10_000 });
+    // The message comes first. Undo is on again once the queue has been read.
+    await farm.locator("button:not([aria-disabled])", { hasText: "Undo" }).waitFor();
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+    if (undos !== 2) throw new Error("A press that began while Undo was off sent it again");
+    refusal = null;
+    await undo.click();
+    await undo.waitFor({ state: "detached", timeout: 10_000 });
+    if (undos !== 3) throw new Error(`One click on Undo sent ${undos - 2} undos`);
+  } finally {
+    await context.close();
+  }
+  log("PASS chromium queue-move: a press held on Undo while it was gone or off undoes nothing");
+}
+
 const executablePath = chromiumExecutable();
 if (!executablePath) {
   log("SKIP chromium: Chrome or Chromium not found; set PLAYWRIGHT_CHROMIUM_EXECUTABLE");
@@ -615,6 +773,8 @@ try {
     await checkScrolledPicker(browser, origin, by);
   for (const by of ["swipe", "tap"]) await checkPressThenPicker(browser, origin, by);
   await checkCreateTwice(browser, origin);
+  await checkUndoNamesItsChange(browser, origin);
+  await checkPressOutlivesUndo(browser, origin);
 } finally {
   await browser.close();
   server.close();

@@ -1,4 +1,4 @@
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -12,12 +12,13 @@ import axe from "axe-core";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ConnectionOverride, OFFLINE_REASON, type ConnectionStatus } from "../frame/connection";
+// Every page has these listeners.
+import "../frame/press";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
 import { QueueUndoBar, spendUndo, useRecordUndo, useRequeue } from "./queueUndo";
 
 afterEach(() => {
   cleanup();
-  onlineManager.setOnline(true);
   vi.unstubAllGlobals();
 });
 
@@ -122,23 +123,6 @@ it("refuses Undo and Re-queue offline, and drops the refusal once online", async
   expect(core.fetchMock).not.toHaveBeenCalled();
 });
 
-it("never holds an Undo pressed offline to run it on reconnect", async () => {
-  const core = mount(<QueueUndoBar />, () => Promise.reject(new TypeError("offline")));
-  core.record("reflow", { undo_token: "tok-1", version: 8 }, "Reflow moved 2 plates");
-  await screen.findByRole("button", { name: "Undo" });
-  // The browser is offline and the app has not noticed yet.
-  act(() => onlineManager.setOnline(false));
-  fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
-  expect((await screen.findByRole("alert")).textContent).toMatch(/^Could not undo:/);
-  const sent = core.fetchMock.mock.calls.length;
-  await act(async () => {
-    onlineManager.setOnline(true);
-    await new Promise((settled) => setTimeout(settled, 20));
-  });
-  expect(core.fetchMock.mock.calls).toHaveLength(sent);
-  expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
-});
-
 it("drops the missing-version refusal once the queue is read with a version", async () => {
   const core = mount(<Requeue />, () => Response.json({}, { status: 503 }));
   fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
@@ -229,6 +213,34 @@ it("keeps focus on the bar when no row or link is left to take it", async () => 
   );
 });
 
+it("reads the queue again after a re-queue made while the queue was first being read", async () => {
+  function Files() {
+    const queue = useQuery(sendQueueQuery);
+    return <p>{queue.data?.items.map(({ id }) => id).join(" ") ?? "Loading"}</p>;
+  }
+  const again = { ...PLATE, id: "f2", state: "queued" as const };
+  let first = (_: Response) => {};
+  let reads = 0;
+  mount(
+    <>
+      <Files />
+      <Requeue version={7} />
+    </>,
+    (path) => {
+      if (path.endsWith("/requeue"))
+        return Response.json({ item: again, version: 8, undo_token: "tok-1" });
+      if (path !== "/api/v2/printer-send-queue") return Response.json({}, { status: 503 });
+      reads += 1;
+      if (reads === 1) return new Promise((done) => (first = done));
+      return Response.json({ items: [PLATE, again], version: 8 });
+    },
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
+  await screen.findByText(/^f\.gcode re-queued on Core One/);
+  await act(async () => first(Response.json({ items: [PLATE], version: 7 })));
+  expect(await screen.findByText("f f2")).toBeTruthy();
+});
+
 it("keeps a re-queue's message when another change's token is spent, not when its own is", async () => {
   const core = mount(<Requeue version={7} />, (path) =>
     path.endsWith("/requeue")
@@ -247,22 +259,160 @@ it("keeps a re-queue's message when another change's token is spent, not when it
   await waitFor(() => expect(screen.queryByText(/^f\.gcode re-queued/)).toBeNull());
 });
 
-it("never undoes a change that took the place of the one Undo was pressed for", async () => {
+/** Undo beside a "Moved a up" of token `tok-8`, and a later change that takes its place. */
+async function undoReplaced() {
+  const undone: unknown[] = [];
   const core = mount(<QueueUndoBar />, () => Response.json({ items: [], version: 11 }));
+  core.fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path.endsWith("/undo")) undone.push(JSON.parse(String(init?.body)));
+    return Response.json({ items: [], version: 11 });
+  });
   core.record("reorder", { undo_token: "tok-8", version: 8 }, "Moved a up");
   const undo = await screen.findByRole("button", { name: "Undo" });
-  const undone = () => core.fetchMock.mock.calls.filter(([path]) => path.endsWith("/undo"));
-  const replaceAndLetGo = async (version: number) => {
-    core.record("reflow", { undo_token: `tok-${version}`, version }, `Reflow ${version}`);
-    await screen.findByText(`Last change: Reflow ${version}`);
-    fireEvent.click(undo, { detail: 1 });
-    expect(undone()).toHaveLength(0);
+  return {
+    undo,
+    core,
+    replace: async () => {
+      core.record("move", { undo_token: "tok-9", version: 9 }, "Move 9");
+      await screen.findByText("Last change: Move 9");
+    },
+    /** What was undone, once a request that a click started had time to go out. */
+    undone: async () => {
+      await act(() => new Promise((sent) => setTimeout(sent, 20)));
+      return undone;
+    },
   };
+}
+
+/** Lets go of Space as a browser does: the button is pressed unless the key-up is refused. */
+const letGoOfSpace = (button: HTMLElement) =>
+  fireEvent.keyUp(button, { key: " " }) && fireEvent.click(button, { detail: 0 });
+/** The click a browser sends for `pointerId`. */
+const clickBy = (button: HTMLElement, pointerId: number) =>
+  fireEvent(button, new PointerEvent("click", { bubbles: true, detail: 1, pointerId }));
+
+it.each<[string, (undo: HTMLElement) => void]>([
+  ["Space", () => {}],
+  ["Space that repeats", (undo) => fireEvent.keyDown(undo, { key: " ", repeat: true })],
+  [
+    "Space with Shift and Enter pressed later",
+    (undo) => {
+      for (const key of ["Shift", "Enter"]) {
+        fireEvent.keyDown(undo, { key });
+        fireEvent.keyUp(undo, { key });
+      }
+    },
+  ],
+  [
+    "Space that lost the focus and got it back",
+    (undo) => {
+      fireEvent.blur(undo);
+      fireEvent.focus(undo);
+      fireEvent.keyDown(undo, { key: " ", repeat: true });
+    },
+  ],
+])("undoes nothing for %s held while another change took its place", async (_name, meanwhile) => {
+  const { undo, replace, undone } = await undoReplaced();
   fireEvent.keyDown(undo, { key: " " });
-  await replaceAndLetGo(9);
+  await replace();
+  meanwhile(undo);
+  letGoOfSpace(undo);
+  expect(await undone()).toEqual([]);
+  fireEvent.keyDown(undo, { key: " " });
+  letGoOfSpace(undo);
+  expect(await undone()).toEqual([{ undo_token: "tok-9" }]);
+});
+
+it("undoes nothing for a Space that went down elsewhere", async () => {
+  const { undo, undone } = await undoReplaced();
+  fireEvent.keyDown(undo, { key: " ", repeat: true });
+  letGoOfSpace(undo);
+  expect(await undone()).toEqual([]);
+});
+
+it("undoes nothing for a pointer held while another change took its place", async () => {
+  const { undo, replace, undone } = await undoReplaced();
+  fireEvent.pointerDown(undo, { pointerId: 1 });
+  await replace();
+  // A second pointer that presses the new change, and is cancelled, does not change the first.
+  fireEvent.pointerDown(undo, { pointerId: 2 });
+  fireEvent.pointerCancel(undo, { pointerId: 2 });
+  clickBy(undo, 1);
+  expect(await undone()).toEqual([]);
+  fireEvent.pointerDown(undo, { pointerId: 1 });
+  clickBy(undo, 1);
+  expect(await undone()).toEqual([{ undo_token: "tok-9" }]);
+});
+
+it.each<[string, (undo: HTMLElement) => void]>([
+  ["", (undo) => clickBy(undo, 1)],
+  [
+    ", where a click does not say which pointer it is",
+    (undo) => fireEvent.click(undo, { detail: 1 }),
+  ],
+  [
+    ", also after a second pointer pressed the new one",
+    (undo) => {
+      fireEvent.pointerDown(undo, { pointerId: 2 });
+      clickBy(undo, 1);
+    },
+  ],
+])(
+  "undoes nothing for a pointer held while Undo went away and came back%s",
+  async (_name, letGo) => {
+    const { undo, core, undone } = await undoReplaced();
+    fireEvent.pointerDown(undo, { pointerId: 1 });
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await waitFor(() => expect(undo.isConnected).toBe(false));
+    core.record("move", { undo_token: "tok-12", version: 12 }, "Move 12");
+    const back = await screen.findByRole("button", { name: "Undo" });
+    // The browser clicks what lies under the finger as it is lifted.
+    letGo(back);
+    expect(await undone()).toEqual([{ undo_token: "tok-8" }]);
+    fireEvent.pointerDown(back, { pointerId: 1 });
+    clickBy(back, 1);
+    expect(await undone()).toEqual([{ undo_token: "tok-8" }, { undo_token: "tok-12" }]);
+  },
+);
+
+it("does not send a failed Undo again for a pointer that went down while it was running", async () => {
+  let fail = (_: Response) => {};
+  let sent = 0;
+  const core = mount(<QueueUndoBar />, (path) => {
+    if (!path.endsWith("/undo")) return Response.json({ items: [], version: 8 });
+    sent += 1;
+    return new Promise((done) => (fail = done));
+  });
+  core.record("reorder", { undo_token: "tok-8", version: 8 }, "Moved a up");
+  const undo = await screen.findByRole("button", { name: "Undo" });
+  fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+  await waitFor(() => expect(undo.getAttribute("aria-disabled")).toBe("true"));
+  fireEvent.pointerDown(undo, { pointerId: 1 });
+  fail(Response.json({}, { status: 503 }));
+  await waitFor(() => expect(undo.hasAttribute("aria-disabled")).toBe(false));
+  clickBy(undo, 1);
+  await act(() => new Promise((time) => setTimeout(time, 20)));
+  expect(sent).toBe(1);
+  fireEvent.pointerDown(undo, { pointerId: 1 });
+  clickBy(undo, 1);
+  await waitFor(() => expect(sent).toBe(2));
+});
+
+it("undoes nothing for a held pointer where a click does not say which pointer it is", async () => {
+  const { undo, replace, undone } = await undoReplaced();
   fireEvent.pointerDown(undo);
-  await replaceAndLetGo(10);
-  fireEvent.pointerDown(undo);
+  await replace();
   fireEvent.click(undo, { detail: 1 });
-  await waitFor(() => expect(undone()).toHaveLength(1));
+  expect(await undone()).toEqual([]);
+});
+
+it.each<[string, (undo: HTMLElement) => void]>([
+  ["a pointer press that was cancelled", (undo) => fireEvent.pointerDown(undo)],
+  ["a Space whose key-up went elsewhere", (undo) => fireEvent.keyDown(undo, { key: " " })],
+])("takes a click without a press, as from a screen reader, after %s", async (_name, begin) => {
+  const { undo, replace, undone } = await undoReplaced();
+  begin(undo);
+  await replace();
+  fireEvent.click(undo, { detail: 0 });
+  expect(await undone()).toEqual([{ undo_token: "tok-9" }]);
 });

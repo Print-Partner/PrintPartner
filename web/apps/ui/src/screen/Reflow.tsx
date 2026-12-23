@@ -218,9 +218,7 @@ function ReflowDialog({
   const keep = useRef<HTMLButtonElement>(null);
   // Reflow opens on the choice that changes nothing, before the preview has loaded.
   useEffect(() => keep.current?.focus(), []);
-  // "always": offline, a request fails at once. A paused one would hold the dialog open and then
-  // send itself on reconnect.
-  const preview = useMutation({ mutationFn: readPreview, networkMode: "always" });
+  const preview = useMutation({ mutationFn: readPreview });
   const { mutate: ask } = preview;
   const asked = useRef(false);
   useEffect(() => {
@@ -238,7 +236,6 @@ function ReflowDialog({
   // The outcome shows at once; it never waits for the queue to be read again.
   const apply = useMutation({
     mutationFn: applyPreview,
-    networkMode: "always",
     onMutate: () => lastWriteId(queryClient),
     onSuccess: (receipt) => {
       onApplied(`Reflow moved ${plural(receipt.moves.length, "plate")}`, receipt);

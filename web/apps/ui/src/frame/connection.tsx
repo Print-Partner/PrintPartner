@@ -33,9 +33,6 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
         () => true,
         () => false,
       ),
-    // The default "online" mode pauses the probe while the browser reports no network,
-    // which would leave the last success standing. The probe itself decides.
-    networkMode: "always",
     refetchInterval: (query) => (query.state.data === false ? OFFLINE_POLL_MS : ONLINE_POLL_MS),
   });
   const probed: ConnectionStatus =

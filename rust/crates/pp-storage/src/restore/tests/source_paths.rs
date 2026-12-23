@@ -51,7 +51,7 @@ fn stored_paths(root: &Path) -> Vec<String> {
 }
 
 fn expected(root: &Path) -> Vec<String> {
-    let snapshot = root.join("repos/1/revisions/r1");
+    let snapshot = root.canonicalize().unwrap().join("repos/1/revisions/r1");
     vec![
         snapshot.to_str().unwrap().into(),
         "/gone/two".into(),
@@ -108,6 +108,9 @@ fn a_restore_into_another_data_directory_points_sources_at_the_restored_files() 
     assert_eq!(stored_paths(&to_root), expected(&to_root));
     assert_eq!(without_projects(&to_root), backed_up);
     owner.shutdown().unwrap();
+    let settled = state(&to_root);
+    open(&to_root).unwrap().shutdown().unwrap();
+    assert_eq!(state(&to_root), settled, "a restart changes nothing");
 }
 
 #[test]

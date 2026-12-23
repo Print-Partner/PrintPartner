@@ -3469,7 +3469,6 @@ dependencies = [
  "hyper-util",
  "lettre",
  "log",
- "pp-os",
  "pp-services",
  "pp-storage",
  "pp-testkit",

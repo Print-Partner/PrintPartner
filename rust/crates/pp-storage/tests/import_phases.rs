@@ -842,9 +842,9 @@ fn a_replacement_interrupted_by_a_data_directory_move_still_activates() {
         .revision_id;
     let snapshot = |root: &std::path::Path| {
         let locator = format!("{}/revisions/{}", first.source_id, "c".repeat(64));
-        root.join("repos").join(locator)
+        pp_os::display_path(&root.canonicalize().unwrap().join("repos").join(locator))
     };
-    std::fs::create_dir_all(snapshot(&fixture.root)).unwrap();
+    pp_os::create_private_dir_all(&snapshot(&fixture.root)).unwrap();
     let second = admit_files(
         &fixture,
         fixture.physical(),

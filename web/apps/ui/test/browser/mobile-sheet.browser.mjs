@@ -171,12 +171,13 @@ async function checkPhone(browser, origin) {
     await page.waitForFunction(() => !globalThis.document.querySelector("[aria-busy=true]"), null, {
       timeout: 20_000,
     });
+    // Each list has its own read, and stacking needs two rows to compare.
+    for (const name of ["Tonight's printers", "Ranked tasks"]) {
+      const rows = page.getByRole("list", { name }).getByRole("listitem");
+      await rows.nth(1).waitFor({ timeout: 20_000 });
+    }
     const todayOverflow = await overflow(page);
     if (todayOverflow > 0) problems.push(`Today overflows sideways by ${todayOverflow}px`);
-    for (const list of ["Tonight's printers", "Ranked tasks"]) {
-      const rows = await page.getByRole("list", { name: list }).getByRole("listitem").count();
-      if (rows < 2) problems.push(`${list} has ${rows} rows, too few to check stacking`);
-    }
     const beside = await sideBySide(page);
     if (beside.length) problems.push(`Today sets blocks side by side: ${beside.join("; ")}`);
 

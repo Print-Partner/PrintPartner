@@ -659,6 +659,7 @@ fn sends(tx: &Transaction<'_>, tenant: &str, build: i64) -> Result<Vec<Entry>> {
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
     };
+    let names = super::farm::printer_names(tx, tenant)?;
     let mut entries = Vec::new();
     for item in &items {
         // Node's `parseItem` drops an item with an unknown state or a blank
@@ -684,7 +685,10 @@ fn sends(tx: &Transaction<'_>, tenant: &str, build: i64) -> Result<Vec<Entry>> {
         ) else {
             continue;
         };
-        let printer = text(item, "host_name").unwrap_or(printer_id);
+        // Move clears `host_name`, so the printer's own name comes next.
+        let printer = text(item, "host_name")
+            .or_else(|| names.get(&printer_id).cloned())
+            .unwrap_or(printer_id);
         let summary = match state {
             Some("done") => format!("Sent {file} to {printer}"),
             Some("sending") => format!("Sending {file} to {printer}"),

@@ -1,5 +1,5 @@
 import type { FarmLogPage } from "@print-partner/rust-client";
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, type RefObject } from "react";
 import { Link } from "react-router";
 import { useModule } from "../core/modules";
@@ -10,6 +10,7 @@ import { OlderEntries, pagedScreenState } from "../screen/OlderEntries";
 import { MutationButton, ScreenTemplate, type ScreenState } from "../screen/ScreenTemplate";
 import { dateText } from "../builds/format";
 import { FarmDeductions } from "./FarmDeductions";
+import { printersQuery } from "./queueMove";
 
 type Entry = FarmLogPage["entries"][number];
 type UndoReason = NonNullable<Entry["undo"]["reason"]>;
@@ -74,6 +75,9 @@ function LogTable({
   onUndo: (entry: Entry) => void;
   table: RefObject<HTMLTableElement | null>;
 }) {
+  const printers = useQuery(printersQuery).data?.printers;
+  // A printer no longer configured shows its id.
+  const name = (id: string) => printers?.find((printer) => printer.id === id)?.name ?? id;
   return (
     <table ref={table} className="pp-farm-table" aria-label="Farm log">
       <thead>
@@ -103,7 +107,7 @@ function LogTable({
                 </span>
               ))}
             </td>
-            <td>{entry.printer_ids.join(", ")}</td>
+            <td>{entry.printer_ids.map(name).join(", ")}</td>
             <td>
               <UndoCell entry={entry} onUndo={onUndo} />
             </td>

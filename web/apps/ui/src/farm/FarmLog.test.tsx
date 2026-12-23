@@ -1,5 +1,5 @@
-import type { FarmLogPage, Health } from "@print-partner/rust-client";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { FarmLogPage, FarmPrinterList, Health } from "@print-partner/rust-client";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
@@ -110,6 +110,18 @@ const PAGE: FarmLogPage = {
   next_cursor: null,
 };
 
+const VORON: FarmPrinterList["printers"][number] = {
+  id: "voron",
+  name: "Voron 2.4",
+  model: "Voron 2.4",
+  integration: null,
+  state: { execution: "idle", bed_clear: "clear", display: "ready" },
+  reason: null,
+  last_heard_at: null,
+  progress_percent: null,
+  loaded_filaments: [],
+};
+
 /** The log, and after an undo the log with the burst undone and its undo entry on top. */
 /** `undoAnswer` answers each undo POST; it calls `land` when the core applied that undo. */
 function farmLog(
@@ -125,6 +137,7 @@ function farmLog(
         undone = true;
       });
     }
+    if (path === "/api/v2/printers") return json({ printers: [VORON] });
     if (path !== "/api/v2/farm-log") return json({ title: "Not Found", status: 404 }, 404);
     if (!undone) return json(PAGE);
     return json({
@@ -168,6 +181,8 @@ describe("UI8-04 farm log with undo where allowed", () => {
         .getByRole("link", { name: "Build 2" })
         .getAttribute("href"),
     ).toBe("/builds/2/history");
+    const cells = row("Sent plate 1 to Voron 2.4").querySelectorAll("td");
+    await waitFor(() => expect(cells[2]!.textContent).toBe("Voron 2.4"));
   });
 
   it("undoes a queue change once, though the first answer was lost", async () => {

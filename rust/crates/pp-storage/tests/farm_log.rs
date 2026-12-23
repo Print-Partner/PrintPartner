@@ -120,6 +120,17 @@ fn farm_log_sends_follow_their_state_and_refuse_undo() {
         ],
         "a send's summary follows its state"
     );
+    let fleet = "INSERT INTO app_settings (tenant_id, key, value) VALUES ('default', 'printer.fleet', '[{\"id\":\"printer-1\",\"name\":\"Core One 1\"}]')";
+    fixture.sql().execute(fleet, []).unwrap();
+    let summaries = entries(&owner).into_iter().map(|e| e["summary"].clone());
+    assert_eq!(
+        summaries.collect::<Vec<_>>(),
+        [
+            "Cancelled send of plate.gcode to Bench MK4",
+            "Sent plate.gcode to Core One 1"
+        ],
+        "the configured name stands in for a missing host name"
+    );
     assert_eq!(
         undo_entry(&owner, "send:send-1"),
         json!({"status": 409, "body": {"detail": "A printer command cannot be undone"}})

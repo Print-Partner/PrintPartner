@@ -19,7 +19,7 @@
 //! is confirmed or its outcome unknown, and never offers undo either.
 
 use super::{Body, Outcome, Response, burst};
-use crate::read_model::farm::{Farm, SendState, queue_list};
+use crate::read_model::farm::{Farm, SendState, printer_names, queue_list};
 use anyhow::Result;
 use rusqlite::Transaction;
 use serde::Serialize;
@@ -444,6 +444,7 @@ fn logged(entry: &Value) -> Option<FarmLogEntry> {
 
 fn sends(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<FarmLogEntry>> {
     let queue = queue_list(tx, tenant)?;
+    let names = printer_names(tx, tenant)?;
     let text = |value: &Value, key: &str| {
         value[key]
             .as_str()
@@ -461,7 +462,8 @@ fn sends(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<FarmLogEntry>> {
         .into_iter()
         .filter_map(|item| {
             let file = &item.filename;
-            let printer = hosts.get(&item.id).unwrap_or(&item.printer_id);
+            let id = &item.printer_id;
+            let printer = hosts.get(&item.id).or(names.get(id)).unwrap_or(id);
             let summary = match item.state {
                 SendState::Queued => format!("Queued {file} for {printer}"),
                 SendState::Sending => format!("Sending {file} to {printer}"),

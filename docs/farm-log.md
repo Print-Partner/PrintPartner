@@ -78,10 +78,11 @@ burst receipt in `printer.checkoff_bursts` stays the only copy of what undo
 restores. A queue entry stores its summary, naming printers as they were called
 then, since the rows it names later change or go away; the queue's own undo
 record stays the only copy of what undo restores. A queue call that is refused,
-or changes no row, writes no entry. A send entry is the queue item itself, so a cancelled send shows
-`send_state: "cancelled"` on its one entry rather than a second record. Its
-`summary` follows the state, using History's wording and naming the printer
-by the item's `host_name`, or by its `printer_id` when it has none: `Queued`,
+or changes no row, writes no entry. A send entry is the queue item itself, so a
+cancelled send shows `send_state: "cancelled"` on its one entry rather than a
+second record. Its `summary` follows the state, using History's wording and
+naming the printer by the item's `host_name`, or by the configured printer's
+name when it has none (Move clears it), then by its `printer_id`: `Queued`,
 `Sending`, `Sent`, `Send of … failed`, or `Cancelled send of …`.
 
 An idempotent replay of a burst returns its stored receipt before any write,

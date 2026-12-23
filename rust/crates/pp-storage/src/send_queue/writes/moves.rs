@@ -55,24 +55,13 @@ pub(super) fn profile(printer: &Printer) -> Profile {
     )
 }
 
-fn stored_printers(tx: &Transaction<'_>, tenant: &str) -> Result<Vec<Printer>> {
-    match crate::snapshot(tx, tenant, crate::FLEET_SETTING)? {
-        crate::SettingSnapshot::Missing => Ok(Vec::new()),
-        crate::SettingSnapshot::Stored { value } => {
-            printers::parse(&value).map_err(|_| anyhow!("Stored printers are invalid"))
-        }
-    }
-}
-
 pub(super) fn fleet(tx: &Transaction<'_>, tenant: &str) -> Result<HashMap<String, Profile>> {
-    let fleet = stored_printers(tx, tenant)?;
+    let stored = match crate::snapshot(tx, tenant, crate::FLEET_SETTING)? {
+        crate::SettingSnapshot::Missing => return Ok(HashMap::new()),
+        crate::SettingSnapshot::Stored { value } => value,
+    };
+    let fleet = printers::parse(&stored).map_err(|_| anyhow!("Stored printers are invalid"))?;
     Ok(fleet.iter().map(|p| (p.id.clone(), profile(p))).collect())
-}
-
-/// Each configured printer's name by id.
-pub(super) fn printer_names(tx: &Transaction<'_>, tenant: &str) -> Result<HashMap<String, String>> {
-    let fleet = stored_printers(tx, tenant)?;
-    Ok(fleet.into_iter().map(|p| (p.id, p.name)).collect())
 }
 
 /// The item's state and printer.

@@ -735,6 +735,13 @@ pub(crate) fn setting_list(tx: &Transaction<'_>, tenant: &str, key: &str) -> Res
     Ok(json_list(value))
 }
 
+/// Each configured printer's name by id, for text that names a printer.
+pub(crate) fn printer_names(tx: &Transaction<'_>, tenant: &str) -> Result<HashMap<String, String>> {
+    let fleet = setting_list(tx, tenant, crate::FLEET_SETTING)?;
+    let named = |printer: &Value| Some((text(printer, "id")?, text(printer, "name")?));
+    Ok(fleet.iter().filter_map(named).collect())
+}
+
 fn text(value: &Value, key: &str) -> Option<String> {
     value[key]
         .as_str()

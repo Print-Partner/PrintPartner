@@ -128,7 +128,7 @@ fn describe(
         Action::Requeue => added.iter().map(String::as_str).collect(),
         Action::Move | Action::Reflow => rows.iter().map(|row| row.id.as_str()).collect(),
     };
-    let names = moves::printer_names(tx, tenant)?;
+    let names = crate::read_model::farm::printer_names(tx, tenant)?;
     let name = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_owned());
     let (mut build_ids, mut printer_ids) = (Vec::new(), Vec::new());
     let (mut filename, mut to) = (String::new(), String::new());

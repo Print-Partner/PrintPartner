@@ -319,7 +319,10 @@ async function checkClosingPress(browser, origin) {
       return globalThis.document.elementFromPoint(x, y)?.closest("button") === button;
     }, at);
     if (!under) problems.push("no reorder button was under the second click");
-    await page.mouse.click(...at);
+    // Another key while the button is down does not make the second click a new one.
+    await page.mouse.down();
+    await page.keyboard.press("F8");
+    await page.mouse.up();
     await page.waitForTimeout(900);
     if (posts.length) problems.push(`the second click sent ${posts.join(", ")}`);
     await page.mouse.click(...at);

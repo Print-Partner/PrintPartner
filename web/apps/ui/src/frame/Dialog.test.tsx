@@ -207,3 +207,48 @@ it("stops the mouse press that would open a native select, and counts from the c
   fireEvent.pointerDown(select, at);
   expect(fireEvent.mouseDown(select, at)).toBe(true);
 });
+
+it.each([
+  ["a key", () => fireEvent.keyDown(document.body, { key: "F8" })],
+  [
+    "a second finger",
+    () => fireEvent.pointerDown(document.body, { ...at, clientX: 400, pointerId: 9 }),
+  ],
+])("keeps refusing a press while it is down, whatever %s does", (_, other) => {
+  const onClick = vi.fn();
+  render(<button onClick={onClick}>Send now</button>);
+  const button = screen.getByRole("button");
+  clickAt(document.body, 100);
+  endPress();
+  fireEvent.pointerDown(button, { ...at, pointerId: 1 });
+  other();
+  fireEvent.pointerUp(button, { ...at, pointerId: 1 });
+  fireEvent.click(button, { ...at, detail: 1 });
+  expect(onClick).not.toHaveBeenCalled();
+  clickAt(button, 250);
+  expect(onClick).toHaveBeenCalledTimes(1);
+});
+
+it("does not count a modifier key as a new press", () => {
+  render(<button>Send now</button>);
+  const button = screen.getByRole("button");
+  clickAt(document.body, 100);
+  endPress();
+  fireEvent.keyDown(button, { key: "Shift" });
+  fireEvent.keyUp(button, { key: "Shift" });
+  expect(clickAt(button, 100)).toBe(false);
+});
+
+it("still guards the place of a hold that closed its dialog, once the hold is let go", () => {
+  fakeTime();
+  render(<button>Send now</button>);
+  const button = screen.getByRole("button");
+  fireEvent.pointerDown(document.body, at);
+  vi.advanceTimersByTime(800);
+  endPress();
+  vi.advanceTimersByTime(100);
+  fireEvent.pointerUp(document.body, at);
+  expect(fireEvent.click(button, { ...at, detail: 1 })).toBe(false);
+  vi.advanceTimersByTime(150);
+  expect(clickAt(button, 100)).toBe(false);
+});

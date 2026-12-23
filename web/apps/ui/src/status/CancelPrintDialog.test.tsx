@@ -160,6 +160,8 @@ const confirmByKey = () => fireEvent.click(holdButton(), { detail: 0 });
 
 afterEach(() => {
   cleanup();
+  // The next test's first press is not the second click of this one's.
+  fireEvent.blur(window);
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -287,6 +289,33 @@ describe("GRE-2228 Cancel print alertdialog", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
     expect(posts()).toEqual([]);
+  });
+
+  it("never sends with the press or the key that opened it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { posts } = core(() => json(receipt()));
+    const trigger = renderButton();
+    trigger.focus();
+    const at = { button: 0, clientX: 295, clientY: 318 };
+    const press = (button: HTMLElement, hold: number) => {
+      fireEvent.pointerDown(button, at);
+      act(() => vi.advanceTimersByTime(hold));
+      fireEvent.pointerUp(button, at);
+      fireEvent.click(button, { ...at, detail: 1 });
+    };
+    press(trigger, 30);
+    act(() => vi.advanceTimersByTime(110));
+    press(holdButton(), 875);
+    expect(posts()).toEqual([]);
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Keep printing" }));
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(trigger);
+    const keep = within(dialog()).getByRole("button", { name: "Keep printing" });
+    // `fireEvent` returns false when the repeat was stopped before it could press the button.
+    expect(fireEvent.keyDown(keep, { key: "Enter", repeat: true })).toBe(false);
+    fireEvent.keyUp(keep, { key: "Enter" });
   });
 
   it("sends only after a full hold, once, with the expected file and a request id", async () => {

@@ -10,18 +10,24 @@ const DOUBLE_CLICK_PX = 24;
 interface Press {
   x: number;
   y: number;
+  /** When it went down, and when it last ended or changed what lies under it. */
+  downAt: number;
   at: number;
+  /** It may do nothing more, whatever else is pressed before its click. */
+  refused: boolean;
+  up: boolean;
+  /** It is the second press of a double click, so it was refused from its start. */
+  second: boolean;
 }
 
 /** Keys that are down, and those of them that may not act again until they are let go. */
 const held = new Set<string>();
 const spentKeys = new Set<string>();
+/** Presses whose click may still come, by pointer. */
+const presses = new Map<number, Press>();
 /** The last pointer press, and the one whose double click may not act. */
-let press: Press | null = null;
-let spentPress: Press | null = null;
-/** Whether the last press may do nothing more, and whether it was refused from its start. */
-let pressIsSpent = false;
-let refusedAt: number | null = null;
+let last: Press | null = null;
+let spent: Press | null = null;
 
 /**
  * Ends the current press: a key that is down does nothing more until it is let go, and neither
@@ -30,9 +36,9 @@ let refusedAt: number | null = null;
  */
 export function endPress() {
   for (const key of held) spentKeys.add(key);
-  if (press) press.at = performance.now();
-  spentPress = press;
-  pressIsSpent = press !== null;
+  for (const press of presses.values()) press.refused = true;
+  if (last) last.at = performance.now();
+  spent = last;
 }
 
 /** Keeps the press that opens or closes a dialog on its own side of it. */
@@ -51,11 +57,12 @@ function swallow(event: Event) {
   event.stopImmediatePropagation();
 }
 
-function forgetPointer() {
-  press = null;
-  spentPress = null;
-  pressIsSpent = false;
-  refusedAt = null;
+const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta"]);
+
+/** The next press is no longer a double click. One that is already refused stays refused. */
+function forgetPress() {
+  last = null;
+  spent = null;
 }
 
 function onKeyDown(event: KeyboardEvent) {
@@ -63,7 +70,7 @@ function onKeyDown(event: KeyboardEvent) {
   held.add(key);
   if (!event.repeat) {
     spentKeys.delete(key);
-    forgetPointer();
+    if (!MODIFIERS.has(event.key)) forgetPress();
   } else if (spentKeys.has(key)) swallow(event);
 }
 
@@ -73,33 +80,45 @@ function onKeyUp(event: KeyboardEvent) {
 }
 
 function onPointerDown(event: PointerEvent) {
-  const { clientX: x, clientY: y } = event;
+  const { clientX: x, clientY: y, pointerId } = event;
   const at = performance.now();
-  pressIsSpent =
-    spentPress !== null &&
-    at - spentPress.at <= DOUBLE_CLICK_MS &&
-    Math.hypot(x - spentPress.x, y - spentPress.y) <= DOUBLE_CLICK_PX;
-  press = { x, y, at };
-  spentPress = pressIsSpent ? press : null;
-  refusedAt = pressIsSpent ? at : null;
+  const second =
+    spent !== null &&
+    at - spent.at <= DOUBLE_CLICK_MS &&
+    Math.hypot(x - spent.x, y - spent.y) <= DOUBLE_CLICK_PX;
+  // A press that ended without a click, such as a drag, gets none after this.
+  for (const [id, press] of presses) if (press.up) presses.delete(id);
+  last = { x, y, downAt: at, at, refused: second, up: false, second };
+  presses.set(pointerId, last);
+  spent = second ? last : null;
   // A hold starts, and a dialog's backdrop closes it, on the press itself.
-  if (pressIsSpent) event.stopImmediatePropagation();
+  if (second) event.stopImmediatePropagation();
+}
+
+function onPointerUp({ pointerId }: PointerEvent) {
+  const press = presses.get(pointerId);
+  if (!press) return;
+  press.up = true;
+  press.at = performance.now();
+  if (press === spent && press.second && press.at - press.downAt >= DOUBLE_CLICK_MS) spent = null;
+}
+
+/** Whether this mouse event belongs to a refused press. Not every browser says which press. */
+function isRefused(event: MouseEvent) {
+  const press = presses.get((event as Partial<PointerEvent>).pointerId ?? NaN);
+  return press ? press.refused : [...presses.values()].some(({ refused }) => refused);
 }
 
 function onMouseDown(event: MouseEvent) {
   // A native select opens here.
-  if (pressIsSpent) swallow(event);
-}
-
-function onPointerUp() {
-  if (!press) return;
-  press.at = performance.now();
-  if (refusedAt !== null && press.at - refusedAt >= DOUBLE_CLICK_MS) spentPress = null;
+  if (isRefused(event)) swallow(event);
 }
 
 function onClick(event: MouseEvent) {
   // A click made with the keyboard or by assistive technology has detail 0.
-  if (pressIsSpent && event.detail > 0) swallow(event);
+  if (event.detail === 0) return;
+  if (isRefused(event)) swallow(event);
+  for (const [id, press] of presses) if (press.up) presses.delete(id);
 }
 
 // One set of listeners for the page's life: a key can be down before the first dialog opens.
@@ -107,10 +126,11 @@ document.addEventListener("keydown", onKeyDown, true);
 document.addEventListener("keyup", onKeyUp, true);
 document.addEventListener("pointerdown", onPointerDown, true);
 document.addEventListener("pointerup", onPointerUp, true);
+document.addEventListener("pointercancel", ({ pointerId }) => presses.delete(pointerId), true);
 document.addEventListener("mousedown", onMouseDown, true);
 document.addEventListener("click", onClick, true);
 window.addEventListener("blur", () => {
   held.clear();
   spentKeys.clear();
-  forgetPointer();
+  forgetPress();
 });

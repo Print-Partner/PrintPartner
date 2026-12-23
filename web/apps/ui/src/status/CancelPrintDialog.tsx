@@ -3,7 +3,6 @@ import type {
   FarmPrinterList,
   PrinterCancelReceipt,
 } from "@print-partner/rust-client";
-import * as RadixDialog from "@radix-ui/react-dialog";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { CoreError } from "../core/client";
@@ -11,6 +10,7 @@ import { writeCore } from "../core/rust";
 import { newKey, reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { HoldConfirmButton } from "../frame/HoldConfirmButton";
+import * as RadixDialog from "../frame/radixDialog";
 import "./cancel-print.css";
 
 type CheckoffResult = CheckoffResultList["results"][number];

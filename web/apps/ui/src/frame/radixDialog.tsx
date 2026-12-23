@@ -1,0 +1,14 @@
+import { Root as RadixRoot, type DialogProps } from "@radix-ui/react-dialog";
+import { useDialogPress } from "./press";
+
+/**
+ * Radix Dialog for every modal in the app, with `Root` keeping presses on their own side. ESLint
+ * refuses a direct import of the package, so no dialog can be made without that.
+ */
+export { Close, Content, Overlay, Portal, Title } from "@radix-ui/react-dialog";
+
+/** Mount it only while the dialog is open. */
+export function Root(props: DialogProps) {
+  useDialogPress();
+  return <RadixRoot {...props} />;
+}

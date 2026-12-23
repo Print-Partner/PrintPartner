@@ -41,7 +41,9 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   choice is saved in `localStorage` (`pp.characterShortcuts`); if storage throws,
   they stay on. `Cmd/Ctrl+K` always works.
 - Dialogs use Radix Dialog and the palette uses cmdk, as `docs/architecture.md`
-  asks. Type to filter, Up and Down, Enter, Escape; keys that belong to an IME
+  asks. Import Radix Dialog from `src/frame/radixDialog.tsx`, which keeps the press
+  that opens or closes a dialog from acting on the other side of it; ESLint refuses
+  the package itself. Type to filter, Up and Down, Enter, Escape; keys that belong to an IME
   composition are left alone. Focus stays in the dialog and returns to the
   element that opened it.
 - The "Printer pulse" header region counts printers by state from

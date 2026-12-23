@@ -229,6 +229,32 @@ it.each([
   expect(onClick).toHaveBeenCalledTimes(1);
 });
 
+it("acts again 800 ms after the change, however often it is clicked meanwhile", () => {
+  fakeTime();
+  render(<button>Done</button>);
+  const button = screen.getByRole("button");
+  clickAt(button, 100);
+  endPress();
+  const acted = [1, 2, 3].map(() => {
+    vi.advanceTimersByTime(350);
+    return clickAt(button, 100);
+  });
+  expect(acted).toEqual([false, false, true]);
+});
+
+it("does not refuse the mouse while another pointer's refused press is still down", () => {
+  render(<select aria-label="Build" />);
+  const select = screen.getByRole("combobox");
+  clickAt(document.body, 100);
+  endPress();
+  // A pen whose release the window never sees.
+  fireEvent.pointerDown(document.body, { ...at, pointerId: 7 });
+  fireEvent.blur(window);
+  const mouse = { ...at, clientX: 400, pointerId: 1 };
+  fireEvent.pointerDown(select, mouse);
+  expect(fireEvent.mouseDown(select, { ...at, clientX: 400 })).toBe(true);
+});
+
 it("does not count a modifier key as a new press", () => {
   render(<button>Send now</button>);
   const button = screen.getByRole("button");

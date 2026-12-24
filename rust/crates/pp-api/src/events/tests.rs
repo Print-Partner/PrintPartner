@@ -1,9 +1,11 @@
 use super::*;
+use axum::{extract::ConnectInfo, http::Request};
 use pp_storage::{Limits, Setting, SettingCommand, WriterOwner};
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, time::Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tower::ServiceExt;
 
 const SECRET: &str = "events-session-secret";
 
@@ -108,9 +110,8 @@ impl Fixture {
         self.poke();
     }
 
-    /// One settings write; returns how long the writer took to answer.
-    fn poke(&self) -> Duration {
-        let started = Instant::now();
+    /// One settings write. A writer that never answers fails the test.
+    fn poke(&self) {
         let reply = self
             .owner
             .as_ref()
@@ -120,14 +121,16 @@ impl Fixture {
                 SettingCommand::Set(Setting {
                     tenant: "default".into(),
                     key: "events-test-poke".into(),
-                    value: format!("{started:?}"),
+                    value: format!("{:?}", Instant::now()),
                 }),
                 &AtomicBool::new(false),
                 Duration::from_secs(5),
             )
             .unwrap();
-        reply.recv().unwrap().unwrap();
-        started.elapsed()
+        reply
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the writer answers")
+            .unwrap();
     }
 
     async fn connect(&self, headers: &[(&str, &str)], query: &str) -> reqwest::Response {
@@ -347,12 +350,11 @@ async fn domain_events_stream_count_is_bounded() {
 }
 
 #[tokio::test]
-async fn domain_events_slow_consumer_is_disconnected_without_stalling_writers() {
+async fn domain_events_slow_consumer_is_disconnected_and_frees_its_slot() {
     let fixture = Fixture::start(StreamLimits {
         streams: 1,
         queued_frames: 2,
-        // One write can take over a second on a busy machine, and one has to fit in here.
-        slow_client_deadline: Duration::from_secs(3),
+        slow_client_deadline: Duration::from_millis(200),
         heartbeat: Duration::from_secs(60),
     })
     .await;
@@ -391,25 +393,15 @@ async fn domain_events_slow_consumer_is_disconnected_without_stalling_writers() 
         "a stalled connection keeps its slot: stalled at {stalled_at:?} with {state:?}, now {:?}",
         fixture.stream_state()
     );
-    let mut written_while_stalled = 0;
-    let overflowed_at = loop {
-        fixture.poke();
-        if fixture.stream_state().overflowed {
-            break started.elapsed();
-        }
-        written_while_stalled += 1;
+    while !fixture.stream_state().overflowed {
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "the slow stream never overflowed: {:?}",
             fixture.stream_state()
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    // A writer that waited for the slow client would finish only once that client was given up.
-    assert!(
-        written_while_stalled > 0,
-        "no write finished between the stall at {stalled_at:?} and the overflow at {overflowed_at:?}"
-    );
+    }
+    let overflowed_at = started.elapsed();
     let mut delivered = Vec::new();
     let drained =
         tokio::time::timeout(Duration::from_secs(5), slow.read_to_end(&mut delivered)).await;
@@ -440,6 +432,51 @@ async fn domain_events_slow_consumer_is_disconnected_without_stalling_writers() 
         fixture.connect(&[("Cookie", &cookie)], "").await.status(),
         200,
         "a released slot admits a new stream"
+    );
+}
+
+/// Nothing reads this stream's body, so its producer waits for room until the test ends. The other
+/// worker thread lets the producer run while the test waits for the writer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn domain_events_stalled_consumer_never_stalls_writers() {
+    let fixture = Fixture::start(StreamLimits {
+        streams: 1,
+        queued_frames: 2,
+        slow_client_deadline: Duration::from_secs(3600),
+        heartbeat: Duration::from_secs(3600),
+    })
+    .await;
+    let mut request = Request::get("/api/v1/events")
+        .header("Host", fixture.origin.strip_prefix("http://").unwrap())
+        .header("Cookie", format!("pp_session={SECRET}"))
+        .body(Body::empty())
+        .unwrap();
+    let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 50_000));
+    request.extensions_mut().insert(ConnectInfo(peer));
+    let unread = router(fixture.app.clone()).oneshot(request).await.unwrap();
+    assert_eq!(unread.status(), 200);
+    fixture.record(1..10, 10);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while fixture.stream_state().queue_capacity != Some(0) {
+        assert!(
+            Instant::now() < deadline,
+            "the unread stream never filled its queue: {:?}",
+            fixture.stream_state()
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // The writer answers a write before it wakes the streams about it, so only the second answer
+    // shows that waking the stalled one did not hold it.
+    fixture.record(10..11, 10);
+    fixture.poke();
+    assert_eq!(
+        fixture.stream_state(),
+        StreamState {
+            queue_capacity: Some(0),
+            overflowed: false,
+            free_slots: 0,
+        },
+        "the stream was stalled the whole time"
     );
 }
 

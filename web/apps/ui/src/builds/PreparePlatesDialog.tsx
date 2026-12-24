@@ -20,8 +20,19 @@ const FILTER_FROM = 8;
 const OFF = "Not on a Plate";
 const MIXED = "mixed";
 
-const printerLabel = ({ name, model }: PlatePrinter) =>
+const nameAndModel = ({ name, model }: PlatePrinter) =>
   name === model ? name : `${name} (${model})`;
+const bedSize = ({ bed_width_um, bed_depth_um, bed_height_um }: PlatePrinter) =>
+  `${[bed_width_um, bed_depth_um, bed_height_um].map((um) => um / 1000).join(" × ")} mm bed`;
+
+/** Tells `printer` from the others: printers can share a name and model, and then a bed size too. */
+function printerLabel(printer: PlatePrinter, printers: readonly PlatePrinter[]): string {
+  const alike = printers.filter((other) => nameAndModel(other) === nameAndModel(printer));
+  if (alike.length < 2) return nameAndModel(printer);
+  const sameBed = alike.filter((other) => bedSize(other) === bedSize(printer));
+  const id = sameBed.length > 1 ? `, ID ${printer.id}` : "";
+  return `${nameAndModel(printer)}, ${bedSize(printer)}${id}`;
+}
 
 function PrinterSelect({
   id,
@@ -52,7 +63,7 @@ function PrinterSelect({
       <option value="">{OFF}</option>
       {printers.map((printer) => (
         <option key={printer.id} value={printer.id}>
-          {printerLabel(printer)}
+          {printerLabel(printer, printers)}
         </option>
       ))}
     </select>
@@ -214,7 +225,7 @@ function Review({ parts, choice }: { parts: readonly PartUnits[]; choice: Choice
       {choice.printers.map((printer) => (
         <UnitList
           key={printer.id}
-          title={printerLabel(printer)}
+          title={printerLabel(printer, choice.printers)}
           parts={pickUnits(parts, (token) => choice.printerOf(token) === printer.id)}
         />
       ))}

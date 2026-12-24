@@ -188,6 +188,32 @@ describe("Prepare Plates", () => {
     expect(writes).toEqual([]);
   });
 
+  it("tells printers with one name and model apart, in the lists and in the review", async () => {
+    const printers = [
+      VORON,
+      { ...VORON, id: "tall", bed_height_um: 250_500 },
+      { ...VORON, id: "twin" },
+      MICRON,
+    ];
+    open(() => json(setupWorkspace({ printers })));
+    await openForm();
+    const list = screen.getByLabelText<HTMLSelectElement>("Printer for all 2 units");
+    expect([...list.options].map(({ text }) => text)).toEqual([
+      "Not on a Plate",
+      "Voron (Voron 2.4), 180 × 180 × 180 mm bed, ID voron",
+      "Voron (Voron 2.4), 180 × 180 × 250.5 mm bed",
+      "Voron (Voron 2.4), 180 × 180 × 180 mm bed, ID twin",
+      "Micron",
+    ]);
+    pick("Printer for all 2 units", "tall");
+    press("Review");
+    expect(
+      screen.getByRole("heading", {
+        name: "Voron (Voron 2.4), 180 × 180 × 250.5 mm bed: 2 units",
+      }),
+    ).toBeTruthy();
+  });
+
   it("chooses the only printer, and a filter limits what one choice covers", async () => {
     const units = Array.from({ length: 60 }, (_, i) => unit(i + 10, 1));
     const { writes } = open(() => json(setupWorkspace({ units, printers: [VORON] })));

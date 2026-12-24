@@ -653,8 +653,10 @@ impl Driver {
                 let packet = tokio::select! {
                     _ = tick.tick() => mqtt::pingreq(),
                     () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
-                        // Now, not when the session ends: a panic skips that.
-                        *pushed = due.take();
+                        // Now, not when the session ends: a panic skips that. A computer that
+                        // slept sends it later than it was due.
+                        due = None;
+                        *pushed = Some(tokio::time::Instant::now());
                         pushed_late.store(true, std::sync::atomic::Ordering::Relaxed);
                         mqtt::pushall(&self.config.serial)
                     }

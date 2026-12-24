@@ -287,7 +287,8 @@ async fn gre_2537_a_bambu_read_that_panics_keeps_the_pushall_spacing() {
     status_only(&broker);
 }
 
-/// A session can end in a panic, which skips whatever its end would have done.
+/// A session can end in a panic, which skips whatever its end would have done. A request can
+/// also go out later than it was due, and the next one is due five minutes after it was sent.
 #[tokio::test]
 async fn gre_2537_a_pushall_sent_late_counts_however_its_session_ends() {
     let (broker, identity) = printer(vec![]).await;
@@ -295,28 +296,46 @@ async fn gre_2537_a_pushall_sent_late_counts_however_its_session_ends() {
     let config = json!({"host": "127.0.0.1", "port": broker.addr.port(), "serial": SERIAL, "access_code": CODE});
     let driver = Arc::new(Driver::new(guard, Config::from_stored(&config).unwrap()));
     let session = Arc::new(tokio::sync::Mutex::new(Session::default()));
+    let awaiting = Arc::new(AtomicUsize::new(0));
     // Panics on the first report, just after the pushall that asked for it.
     let panics = || {
-        let (driver, session) = (driver.clone(), session.clone());
+        let (driver, session, awaiting) = (driver.clone(), session.clone(), awaiting.clone());
         tokio::spawn(async move {
             let mut session = session.lock().await;
             driver
                 .watch(identity.fingerprint, &mut session, |_, heard| {
                     assert!(!heard, "injected report panic");
+                    awaiting.fetch_add(1, Ordering::SeqCst);
                 })
                 .await;
         })
     };
+    let skip = async |time| {
+        tokio::time::pause();
+        tokio::time::advance(time).await;
+        tokio::time::resume();
+    };
+    let started = tokio::time::Instant::now();
     assert!(panics().await.unwrap_err().is_panic());
     assert_eq!(count(&broker, PUSHALL), 1);
-    tokio::time::pause();
-    tokio::time::advance(PUSHALL_SPACING - Duration::from_millis(500)).await;
-    tokio::time::resume();
-    assert!(panics().await.unwrap_err().is_panic());
+    skip(PUSHALL_SPACING - Duration::from_secs(10)).await;
+    let second = panics();
+    until("the second session awaits its report", || {
+        awaiting.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    assert!(
+        started.elapsed() < PUSHALL_SPACING,
+        "the second pushall must still be waiting"
+    );
+    // About 15 seconds past the time it was due.
+    skip(Duration::from_secs(25)).await;
+    assert!(second.await.unwrap_err().is_panic());
     assert_eq!(count(&broker, PUSHALL), 2);
+    skip(PUSHALL_SPACING - Duration::from_secs(8)).await;
     let third = panics();
-    until("the third session subscribes", || {
-        count(&broker, "SUBSCRIBE device/FIXTURE01/report") == 3
+    until("the third session awaits its report", || {
+        awaiting.load(Ordering::SeqCst) == 3
     })
     .await;
     tokio::time::sleep(Duration::from_millis(100)).await;

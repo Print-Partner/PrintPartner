@@ -7,7 +7,7 @@ import { writeCore } from "../core/rust";
 import type { QueuedSend } from "../core/sendQueue";
 import { scheduleQuery } from "../core/schedule";
 import { useSpoolJoin } from "../core/spools";
-import { reason, resendable } from "../core/writes";
+import { reason } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { noAnswer, useQueueChange, useRecordUndo } from "../screen/queueUndo";
@@ -25,11 +25,6 @@ type Pick = { target: { id: string; name: string }; verdict: Verdict };
 
 const isConflict = (error: Error) => error instanceof CoreError && error.code === "version_changed";
 
-const moveProblem = (error: Error) =>
-  resendable(error)
-    ? noAnswer("the plates may have moved", error)
-    : `Nothing moved: ${reason(error)}`;
-
 /**
  * Picks the printer the selected queued plates move to. Every printer stays listed and
  * focusable; one that cannot take any selected plate says why and does nothing when chosen.
@@ -39,13 +34,14 @@ export function MoveToPrinter({
   items,
   version,
   onClose,
-  onConflict,
+  onStopped,
   onMoved,
 }: {
   items: readonly QueuedSend[];
   version: number;
   onClose: () => void;
-  onConflict: () => void;
+  /** Nothing moved as the queue had changed, or no answer came. `lost` says what is known then. */
+  onStopped: (lost?: string) => void;
   /** Runs once the queue has been read again. */
   onMoved: (summary: string) => void;
 }) {
@@ -86,8 +82,10 @@ export function MoveToPrinter({
       recordUndo("move", receipt, summary.replace(/\.$/, ""));
       void reread.then(() => onMoved(summary));
     },
-    onFail: (error) => {
-      if (isConflict(error)) onConflict();
+    // The queue read that follows can take the plates out of view, and this dialog with them.
+    onFail: (error, _pick, lost) => {
+      if (lost) onStopped(noAnswer("the plates may have moved", error));
+      else if (isConflict(error)) onStopped();
     },
   });
 
@@ -117,7 +115,9 @@ export function MoveToPrinter({
                   className="pp-button pp-queue-target"
                   aria-disabled={off || undefined}
                   aria-describedby={note ? noteId : undefined}
-                  onClick={off ? undefined : () => move.change({ target: printer, verdict })}
+                  onClick={
+                    off ? undefined : () => move.change({ target: printer, verdict }, version)
+                  }
                 >
                   {printer.name}
                 </button>
@@ -135,7 +135,9 @@ export function MoveToPrinter({
           })}
         </ul>
       )}
-      {move.error && !isConflict(move.error) && <p role="alert">{moveProblem(move.error)}</p>}
+      {move.error && !isConflict(move.error) && (
+        <p role="alert">Nothing moved: {reason(move.error)}</p>
+      )}
       <p className="pp-queue-picker-hint">
         A plate moves only to a printer with the same model, bed size and slicer preset. The core
         checks the preset when the plates move.

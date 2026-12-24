@@ -1,5 +1,13 @@
 import type { ReorderSendRequest } from "@print-partner/rust-client";
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Link } from "react-router";
 import { VirtualizedPartsList } from "../screen/VirtualizedPartsList";
 import { CoreError } from "../core/client";
@@ -89,6 +97,22 @@ function RequeueReason({ id, reason, rows }: { id: string; reason: string | null
   );
 }
 
+function Notice(props: {
+  text: string | null;
+  button: RefObject<HTMLButtonElement | null>;
+  onReload: () => void;
+}) {
+  if (!props.text) return null;
+  return (
+    <div className="pp-queue-notice" role="alert">
+      <p>{props.text}</p>
+      <button ref={props.button} type="button" className="pp-button" onClick={props.onReload}>
+        Reload queue
+      </button>
+    </div>
+  );
+}
+
 /**
  * The Send queue as a multi-select grid. Queued plates can be selected (click, Space,
  * Shift+Up/Down, Ctrl+A, Esc clears), moved to another printer in bulk, or reordered within
@@ -168,6 +192,20 @@ export function QueueGrid({
     if (picking && chosen.length === 0) setPicking(false);
   }, [picking, chosen.length]);
 
+  // The plates that the toolbar or the picker was for can go from view, and it with them. Its focus
+  // then goes to what says why, or stays in the grid.
+  const reload = useRef<HTMLButtonElement>(null);
+  const none = useRef<HTMLParagraphElement>(null);
+  const isChoosing = picking || chosen.length > 0;
+  const wasChoosing = useRef(false);
+  useEffect(() => {
+    const isDone = wasChoosing.current && !isChoosing;
+    wasChoosing.current = isChoosing;
+    if (!isDone || document.activeElement !== document.body) return;
+    const row = rowEls.current.get(active ?? "");
+    (reload.current ?? row ?? none.current)?.focus({ preventScroll: true });
+  }, [isChoosing, active]);
+
   const reorder = useQueueChange({
     name: "reorder",
     send: ({ item, body }: { item: QueuedSend; body: ReorderSendRequest; said: string }) =>
@@ -205,7 +243,7 @@ export function QueueGrid({
       how === "top"
         ? `Moved ${item.filename} to the top of ${whose}.`
         : `Moved ${item.filename} ${how} to ${to + 1} of ${line.length} in ${whose}.`;
-    reorder.change({ item, body, said: words });
+    reorder.change({ item, body, said: words }, version);
   };
 
   const select = (ids: Iterable<string>) => setSelected(new Set(ids));
@@ -296,137 +334,136 @@ export function QueueGrid({
           )}
         </div>
       )}
-      {notice && (
-        <div className="pp-queue-notice" role="alert">
-          <p>{notice}</p>
-          <button
-            type="button"
-            className="pp-button"
-            onClick={() => {
-              setNotice(null);
-              onReload();
-            }}
-          >
-            Reload queue
-          </button>
-        </div>
-      )}
-      <table
-        className="pp-farm-table pp-queue-grid"
-        role="grid"
-        aria-label="Send queue"
-        aria-multiselectable="true"
-        aria-rowcount={rows.length + 1}
-        aria-busy={busy || reorder.pending || undefined}
-      >
-        <thead>
-          <tr aria-rowindex={1}>
-            <th scope="col">
-              <span className="pp-visually-hidden">Select</span>
-            </th>
-            <th scope="col">Build</th>
-            <th scope="col">File</th>
-            <th scope="col">Printer</th>
-            <th scope="col">State</th>
-            <th scope="col">Order</th>
-          </tr>
-        </thead>
-        <VirtualizedPartsList
-          as="tbody"
-          columns={6}
-          items={rows}
-          getKey={(row) => row.item.id}
-          pinned={focusNext ? new Set([focusNext.id]) : undefined}
-          releaseOnBlur
-          renderItem={(row, index) => {
-            const { item, filter } = row;
-            const build = item.profile_id;
-            const queued = isQueued(row);
-            return (
-              <tr
-                ref={(el) => {
-                  if (el) rowEls.current.set(item.id, el);
-                  else rowEls.current.delete(item.id);
-                }}
-                aria-rowindex={index + 2}
-                aria-selected={queued ? selected.has(item.id) : undefined}
-                tabIndex={active === item.id ? 0 : -1}
-                data-moved={moved === item.id ? "" : undefined}
-                onFocus={(event) => event.target === event.currentTarget && setCursor(item.id)}
-                onKeyDown={(event) => onKey(event, row, index)}
-                onAnimationEnd={() => setMoved(null)}
-              >
-                <td className="pp-queue-select">
-                  {queued && (
-                    <input
-                      type="checkbox"
-                      aria-label={`Select ${item.filename}`}
-                      checked={selected.has(item.id)}
-                      onChange={() => undefined}
-                      onClick={(event) => {
-                        if (event.shiftKey && anchor) select(range(anchor, item.id));
-                        else toggle(item.id);
-                      }}
-                    />
-                  )}
-                </td>
-                <th scope="row">
-                  {filter.build.label}
-                  {build !== null && (
-                    <span className="pp-fact-detail">
-                      <Link
-                        to={`/builds/${build}/production`}
-                        className="pp-link"
-                        aria-label={`Open Production for ${filter.build.label}`}
-                      >
-                        Production
-                      </Link>
-                    </span>
-                  )}
-                </th>
-                <td data-label="File">
-                  <button
-                    type="button"
-                    className="pp-row-open"
-                    aria-haspopup="dialog"
-                    onClick={() => setOpenId(item.id)}
-                  >
-                    {item.filename}
-                  </button>
-                </td>
-                <td data-label="Printer">{filter.printer.label}</td>
-                <td data-label="State">{sendStatus(item)}</td>
-                <td>
-                  {requeueable(item) && (
-                    <RequeueButton
-                      filename={item.filename}
-                      reasonId={requeueBlocked ? requeueReason : undefined}
-                      off={Boolean(requeueBlocked) || requeue.pending}
-                      onClick={() => requeue.requeue(item, filter.printer.label, version)}
-                    />
-                  )}
-                  {queued && (
-                    <div className="pp-queue-order">
-                      {(["up", "down", "top"] as const).map((how) => (
-                        <button
-                          key={how}
-                          type="button"
-                          className="pp-button pp-queue-step"
-                          aria-label={`${STEP_WORDS[how]}: ${item.filename}`}
-                          aria-disabled={blocked || reorder.pending ? true : undefined}
-                          onClick={() => step(row, how)}
+      <Notice
+        text={notice}
+        button={reload}
+        onReload={() => {
+          setNotice(null);
+          onReload();
+        }}
+      />
+      {rows.length === 0 ? (
+        <p ref={none} tabIndex={-1}>
+          No sends match these filters.
+        </p>
+      ) : (
+        <table
+          className="pp-farm-table pp-queue-grid"
+          role="grid"
+          aria-label="Send queue"
+          aria-multiselectable="true"
+          aria-rowcount={rows.length + 1}
+          aria-busy={busy || reorder.pending || undefined}
+        >
+          <thead>
+            <tr aria-rowindex={1}>
+              <th scope="col">
+                <span className="pp-visually-hidden">Select</span>
+              </th>
+              <th scope="col">Build</th>
+              <th scope="col">File</th>
+              <th scope="col">Printer</th>
+              <th scope="col">State</th>
+              <th scope="col">Order</th>
+            </tr>
+          </thead>
+          <VirtualizedPartsList
+            as="tbody"
+            columns={6}
+            items={rows}
+            getKey={(row) => row.item.id}
+            pinned={focusNext ? new Set([focusNext.id]) : undefined}
+            releaseOnBlur
+            renderItem={(row, index) => {
+              const { item, filter } = row;
+              const build = item.profile_id;
+              const queued = isQueued(row);
+              return (
+                <tr
+                  ref={(el) => {
+                    if (el) rowEls.current.set(item.id, el);
+                    else rowEls.current.delete(item.id);
+                  }}
+                  aria-rowindex={index + 2}
+                  aria-selected={queued ? selected.has(item.id) : undefined}
+                  tabIndex={active === item.id ? 0 : -1}
+                  data-moved={moved === item.id ? "" : undefined}
+                  onFocus={(event) => event.target === event.currentTarget && setCursor(item.id)}
+                  onKeyDown={(event) => onKey(event, row, index)}
+                  onAnimationEnd={() => setMoved(null)}
+                >
+                  <td className="pp-queue-select">
+                    {queued && (
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${item.filename}`}
+                        checked={selected.has(item.id)}
+                        onChange={() => undefined}
+                        onClick={(event) => {
+                          if (event.shiftKey && anchor) select(range(anchor, item.id));
+                          else toggle(item.id);
+                        }}
+                      />
+                    )}
+                  </td>
+                  <th scope="row">
+                    {filter.build.label}
+                    {build !== null && (
+                      <span className="pp-fact-detail">
+                        <Link
+                          to={`/builds/${build}/production`}
+                          className="pp-link"
+                          aria-label={`Open Production for ${filter.build.label}`}
                         >
-                          {STEP_WORDS[how]}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </td>
-              </tr>
-            );
-          }}
-        />
-      </table>
+                          Production
+                        </Link>
+                      </span>
+                    )}
+                  </th>
+                  <td data-label="File">
+                    <button
+                      type="button"
+                      className="pp-row-open"
+                      aria-haspopup="dialog"
+                      onClick={() => setOpenId(item.id)}
+                    >
+                      {item.filename}
+                    </button>
+                  </td>
+                  <td data-label="Printer">{filter.printer.label}</td>
+                  <td data-label="State">{sendStatus(item)}</td>
+                  <td>
+                    {requeueable(item) && (
+                      <RequeueButton
+                        filename={item.filename}
+                        reasonId={requeueBlocked ? requeueReason : undefined}
+                        off={Boolean(requeueBlocked) || requeue.pending}
+                        onClick={() => requeue.requeue(item, filter.printer.label, version)}
+                      />
+                    )}
+                    {queued && (
+                      <div className="pp-queue-order">
+                        {(["up", "down", "top"] as const).map((how) => (
+                          <button
+                            key={how}
+                            type="button"
+                            className="pp-button pp-queue-step"
+                            aria-label={`${STEP_WORDS[how]}: ${item.filename}`}
+                            aria-disabled={blocked || reorder.pending ? true : undefined}
+                            onClick={() => step(row, how)}
+                          >
+                            {STEP_WORDS[how]}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              );
+            }}
+          />
+        </table>
+      )}
       <p role="status" aria-live="polite" className="pp-visually-hidden">
         {said}
       </p>
@@ -438,9 +475,9 @@ export function QueueGrid({
           items={chosen.map((row) => row.item)}
           version={version}
           onClose={() => setPicking(false)}
-          onConflict={() => {
+          onStopped={(lost) => {
             setPicking(false);
-            setNotice(CONFLICT);
+            setNotice(lost ?? CONFLICT);
           }}
           onMoved={(summary) => {
             setPicking(false);

@@ -170,7 +170,7 @@ function serve({
       if (path === REFLOW && call.body.mode === "preview") {
         await planned?.();
         // Each preview has its own ID.
-        return json({ ...preview, preview_id: `pv-${reflows().length}` });
+        return json({ ...preview, queue_version: version, preview_id: `pv-${reflows().length}` });
       }
       if (path === REFLOW) {
         const custom = await apply?.();

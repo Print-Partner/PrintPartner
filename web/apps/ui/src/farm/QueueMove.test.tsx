@@ -201,7 +201,10 @@ const queueAxe = async () =>
   ).violations;
 const moveToCoreOne2 = async (name: string) => {
   fireEvent.click(await screen.findByRole("checkbox", { name: `Select ${name}.gcode` }));
-  fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
+  const open = screen.getByRole("button", { name: "Move to printer…" });
+  // As a real click does.
+  open.focus();
+  fireEvent.click(open);
   fireEvent.click(await screen.findByRole("button", { name: "Core One 2" }));
 };
 const announced = () =>
@@ -727,14 +730,19 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
     });
 
     it.each([
-      ["is lost", () => Promise.reject(new TypeError("network"))],
-      ["is a 503", () => problem(503, "unavailable")],
-    ])("undoes no earlier change when its answer %s, and reads the queue", async (_, end) => {
+      [
+        "is lost",
+        () => Promise.reject(new TypeError("network")),
+        "The core's answer did not arrive",
+      ],
+      ["is a 503", () => problem(503, "unavailable"), "The core could not confirm the change"],
+    ])("undoes no earlier change when its answer %s, and reads the queue", async (_, end, why) => {
       const { undos, closePicker, reads, answer } = await secondChange(write);
       const before = reads();
       await answer(end());
-      expect((await screen.findByText(/may have (been re-queued|moved)/)).textContent).toMatch(
-        /^The core's answer did not arrive, so .*Check the queue before you try again\./,
+      const { textContent } = await screen.findByText(/may have (been re-queued|moved)/);
+      expect(textContent).toMatch(
+        new RegExp(`^${why}, so .*Check the queue before you try again\\.`),
       );
       await waitFor(() => expect(reads()).toBeGreaterThan(before));
       await closePicker();
@@ -752,6 +760,62 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
       expect(undos().map((post) => post.body)).toEqual([{ undo_token: "tok-1" }]);
     });
   });
+
+  it.each([
+    ["it stays unanswered", undefined],
+    ["its answer is lost then", () => Promise.reject(new TypeError("network"))],
+  ])(
+    "undoes a reorder made at a later version than an unanswered Re-queue, when %s",
+    async (_, end) => {
+      let answer = (_: Response | Promise<Response>) => {};
+      const { posts } = serve({
+        answer: ({ path }) =>
+          path.endsWith("/requeue") ? new Promise((done) => (answer = done)) : undefined,
+      });
+      fireEvent.click(await requeueD());
+      await waitFor(() => expect(posts).toHaveLength(1));
+      fireEvent.keyDown(rowOf("b"), { key: "ArrowUp", altKey: true });
+      await within(bar()).findByText(/^Last change: Moved b\.gcode up/);
+      if (end) {
+        await act(async () => answer(end()));
+        await screen.findByText(/may have been re-queued/);
+      }
+      await pressUndo();
+      expect(posts.slice(2).map((post) => post.body)).toEqual([{ undo_token: "tok-2" }]);
+    },
+  );
+
+  it.each([
+    ["its queue is emptied", [plate("a", "p1")], [plate("a", "p2")]],
+    [
+      "other plates stay",
+      [plate("a", "p1"), plate("b", "p1")],
+      [plate("a", "p2"), plate("b", "p1")],
+    ],
+  ])(
+    "says a lost Move may have landed with one printer in view, when %s",
+    async (_, items, after) => {
+      const { setQueue } = serve({
+        items: [...items, plate("z", "p2")],
+        answer: () => {
+          setQueue([...after, plate("z", "p2")], 8);
+          return Promise.reject(new TypeError("network"));
+        },
+      });
+      await grid();
+      const filters = within(screen.getByRole("group", { name: "Queue filters" }));
+      fireEvent.click(filters.getByRole("button", { name: /^Printer/ }));
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: /Core One 1/ }));
+      await waitFor(() => expect(screen.queryByText("z.gcode")).toBeNull());
+      await moveToCoreOne2("a");
+      await waitFor(() => expect(screen.queryByText("a.gcode")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(screen.getByRole("alert").textContent).toMatch(/so the plates may have moved\./);
+      await waitFor(() =>
+        expect(document.activeElement).toBe(screen.getByRole("button", { name: "Reload queue" })),
+      );
+    },
+  );
 
   it("offers the Undo of each change before the queue has been read again", async () => {
     const { posts } = serve({

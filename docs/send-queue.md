@@ -412,6 +412,14 @@ lost or is a 5xx, the change before it can no longer be undone here: the page
 says what may have happened and reads the queue again. After a refusal it still
 can. Reflow also brings it back after some answers, as its section says.
 
+The core makes a change only at the queue version it was sent for. So an
+unanswered or lost change says nothing about one that left a later version:
+that one has its Undo, even while the other still has no answer.
+
+The Send queue table says what may have happened above its rows. That stays,
+with the focus on **Reload queue** if the Move dialog had it, when the filters
+no longer show the plates.
+
 ## Farm reflow (GRE-1015)
 
 `POST /printer-send-queue/reflow` moves queued items off printers that cannot

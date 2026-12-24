@@ -1,9 +1,10 @@
 import type { SendQueue } from "@print-partner/rust-client";
 import {
-  useIsMutating,
   useMutation,
+  useMutationState,
   useQuery,
   useQueryClient,
+  type Mutation,
   type QueryClient,
 } from "@tanstack/react-query";
 import {
@@ -33,6 +34,8 @@ export type UndoReceipt = { undo_token?: string | null; version: number };
  * The last queue write and its Undo step. `id` changes with every write and every Undo.
  * `version` is that write's, and `spent` lists the tokens the farm log says are used up.
  * `doubtedAt` is when another change may have followed it that this app has no answer about.
+ * `lostAfter` is the newest version that a change with a lost answer was sent for. Such a change
+ * can have followed any write up to that version.
  */
 type LastWrite = {
   id: number;
@@ -40,9 +43,17 @@ type LastWrite = {
   version: number;
   spent: readonly string[];
   doubtedAt: number | null;
+  lostAfter: number;
 };
 const UNDO_KEY = ["ui", "queue-undo"] as const;
-const NO_WRITE: LastWrite = { id: 0, step: null, version: 0, spent: [], doubtedAt: null };
+const NO_WRITE: LastWrite = {
+  id: 0,
+  step: null,
+  version: 0,
+  spent: [],
+  doubtedAt: null,
+  lostAfter: -1,
+};
 
 const undoQuery = {
   queryKey: UNDO_KEY,
@@ -105,12 +116,24 @@ function offeredStep(
 }
 
 /**
- * Holds back the Undo of write `id`, if it is still the last, until a queue read shows whether
- * another change followed it. Reads the queue even when no screen on the page does.
+ * What every queue change keeps as its mutation variables. The core makes a change only at the
+ * version it was sent for, so one sent before the last write can no longer follow that.
  */
-export async function doubtUndo(queryClient: QueryClient, id: number) {
-  const { id: last, step } = lastWrite(queryClient);
-  if (last !== id || step === null) return;
+export type SentAt = { sentAt: number };
+
+/** Starts the mutation key of a queue change that Undo waits for: it may be the next last one. */
+export const QUEUE_CHANGE = ["queue-change"] as const;
+
+const sentAtOf = (change: Mutation) =>
+  (change.state.variables as Partial<SentAt> | undefined)?.sentAt ?? Infinity;
+
+/**
+ * Holds back the Undo of the last write, if a change sent at `sentAt` may have followed it, until
+ * a queue read shows whether one did. Reads the queue even when no screen on the page does.
+ */
+export async function doubtUndo(queryClient: QueryClient, sentAt: number) {
+  const { step, version } = lastWrite(queryClient);
+  if (step === null || version > sentAt) return;
   setLastWrite(queryClient, { step, doubtedAt: Date.now() });
   const queue = queryClient.getQueryCache().find({ queryKey: sendQueueQuery.queryKey });
   if (queue?.isActive()) return;
@@ -118,17 +141,20 @@ export async function doubtUndo(queryClient: QueryClient, id: number) {
   await queryClient.prefetchQuery({ ...sendQueueQuery, staleTime: 0 });
 }
 
-/** Offers no Undo for write `id`, if it is still the last: one whose answer was lost may have followed. */
-export function forgetUndo(queryClient: QueryClient, id: number) {
-  if (lastWriteId(queryClient) === id) setLastWrite(queryClient, {});
+/**
+ * The answer to a change sent at `sentAt` was lost, so it may have followed any write up to then:
+ * offers no Undo for those, also when the answer to one of them has yet to come.
+ */
+export function forgetUndo(queryClient: QueryClient, sentAt: number) {
+  const last = lastWrite(queryClient);
+  const lostAfter = Math.max(last.lostAfter, sentAt);
+  if (last.version <= sentAt) setLastWrite(queryClient, { lostAfter });
+  else queryClient.setQueryData<LastWrite>(UNDO_KEY, { ...last, lostAfter });
 }
-
-/** Starts the mutation key of a queue change that Undo waits for: it may be the next last one. */
-export const QUEUE_CHANGE = ["queue-change"] as const;
 
 /** What to say when nothing tells whether a queue change was made: `may` is what may be so. */
 export const noAnswer = (may: string, error: Error) =>
-  `The core's answer did not arrive, so ${may}. Check the queue before you try again. ${reason(error)}`;
+  `${error instanceof CoreError ? "The core could not confirm the change" : "The core's answer did not arrive"}, so ${may}. Check the queue before you try again. ${reason(error)}`;
 
 /**
  * Sends one queue change at a time. Undo waits for its answer, and once that is lost it offers no
@@ -161,12 +187,11 @@ export function useQueueChange<Sent, Receipt>({
   };
   const change = useMutation({
     mutationKey: [...QUEUE_CHANGE, name],
-    mutationFn: send,
-    onMutate: () => lastWriteId(queryClient),
-    onSuccess: (receipt, sent) => onAnswer(receipt, sent, reread()),
-    onError: (error, sent, before) => {
+    mutationFn: ({ sent }: { sent: Sent } & SentAt) => send(sent),
+    onSuccess: (receipt, { sent }) => onAnswer(receipt, sent, reread()),
+    onError: (error, { sent, sentAt }) => {
       const lost = resendable(error);
-      if (lost && before !== undefined) forgetUndo(queryClient, before);
+      if (lost) forgetUndo(queryClient, sentAt);
       onFail?.(error, sent, lost);
       if (lost || rereadRefused) void reread();
       else running.current = false;
@@ -175,10 +200,11 @@ export function useQueueChange<Sent, Receipt>({
   return {
     pending: change.isPending || rereading,
     error: change.error,
-    change: (sent: Sent) => {
+    /** `sentAt` is the queue version that `sent` names. */
+    change: (sent: Sent, sentAt: number) => {
       if (running.current) return;
       running.current = true;
-      change.mutate(sent);
+      change.mutate({ sent, sentAt });
     },
   };
 }
@@ -195,7 +221,7 @@ export function useRecordUndo() {
     (write: UndoableWrite, { undo_token: token, version }: UndoReceipt, summary: string) => {
       const last = lastWrite(queryClient);
       if (token ? version <= last.version : version < last.version) return null;
-      const offered = token && !last.spent.includes(token);
+      const offered = token && !last.spent.includes(token) && version > last.lostAfter;
       return setLastWrite(queryClient, {
         version,
         step: offered ? { token, summary, write } : null,
@@ -345,6 +371,14 @@ export function QueueUndoBar() {
     refetchInterval: DOUBT_POLL_MS,
   });
   const step = offeredStep(write, queue);
+  const isPast = held !== null && (queue.data?.version ?? 0) > write.version;
+  useEffect(() => {
+    // For good: that read can be dropped from memory before the step is.
+    if (!isPast) return;
+    queryClient.setQueryData<LastWrite>(UNDO_KEY, (now) =>
+      now?.id === write.id ? { ...now, step: null } : now,
+    );
+  }, [isPast, queryClient, write.id]);
   const [said, say] = useAnnouncer();
   const [problem, setProblem] = useState<string | null>(null);
   const token = step?.token;
@@ -365,16 +399,19 @@ export function QueueUndoBar() {
   );
   /** Clears `sent` once spent; false when a later write already replaced or cleared it. */
   const consume = (sent: UndoStep, spent: boolean) => {
-    const now = queryClient.getQueryData<LastWrite>(UNDO_KEY);
-    if (now?.step?.token !== sent.token) return false;
+    if (lastWrite(queryClient).step?.token !== sent.token) return false;
     if (spent) setLastWrite(queryClient, {});
     return true;
   };
   // Farm and Today each mount a bar, so an Undo sent from one counts for the other.
-  const pending = useIsMutating({ mutationKey: QUEUE_CHANGE }) > 0;
+  const pending = useMutationState({
+    filters: { mutationKey: QUEUE_CHANGE, status: "pending" },
+    select: sentAtOf,
+  }).some((sentAt) => sentAt >= write.version);
   const undo = useMutation({
     mutationKey: UNDO_MUTATION,
-    mutationFn: ({ token }: UndoStep) => writeCore("undoQueueAction", {}, { undo_token: token }),
+    mutationFn: ({ token }: UndoStep & SentAt) =>
+      writeCore("undoQueueAction", {}, { undo_token: token }),
     onSuccess: async (queue: SendQueue, done) => {
       // A read that settled first can hold a newer queue than this answer.
       queryClient.setQueryData<SendQueue>(sendQueueQuery.queryKey, (held) =>
@@ -398,12 +435,15 @@ export function QueueUndoBar() {
   }, [token]);
   const run = useRef(() => {});
   run.current = () => {
-    if (!step || queryClient.isMutating({ mutationKey: QUEUE_CHANGE }) > 0) return;
+    if (!step) return;
     // A lost answer drops the step a moment before the page shows that.
+    const last = lastWrite(queryClient);
     const read = queryClient.getQueryState<SendQueue>(sendQueueQuery.queryKey);
-    if (offeredStep(lastWrite(queryClient), read)?.token !== step.token) return;
+    if (offeredStep(last, read)?.token !== step.token) return;
+    const mayFollow = (change: Mutation) => sentAtOf(change) >= last.version;
+    if (queryClient.isMutating({ mutationKey: QUEUE_CHANGE, predicate: mayFollow }) > 0) return;
     if (offline) return setProblem(OFFLINE_REASON);
-    undo.mutate(step);
+    undo.mutate({ ...step, sentAt: last.version });
   };
   const hasStep = step !== null;
   useEffect(() => {
@@ -510,7 +550,7 @@ export function useRequeue() {
   const requeue = (item: QueuedSend, printer: string, version: number | undefined) => {
     const why = blocked(version);
     if (why) return setProblem(why);
-    if (version !== undefined) change({ item, version, printer });
+    if (version !== undefined) change({ item, version, printer }, version);
   };
   const shown = chip?.write === last.id ? chip : null;
   const feedback = (shown || problem) && (

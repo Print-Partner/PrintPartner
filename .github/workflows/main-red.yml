@@ -49,6 +49,7 @@ jobs:
     steps:
       # A rerun tells a flaky failure from a real one. When the push run before this one failed
       # too, after its own rerun, main is known to be red and a rerun would fail again.
+      # If that cannot be read, it reruns.
       - name: Rerun failed jobs once
         id: rerun
         if: github.event.workflow_run.run_attempt == 1
@@ -58,7 +59,7 @@ jobs:
               -f branch=main -f event=push -f status=completed -F per_page=50 \
             | jq -r --argjson run "$RUN_ID" '[.workflow_runs[]
               | select(.id < $run and (.conclusion == "success" or .conclusion == "failure"))]
-              | max_by(.id).conclusion // "none"')
+              | max_by(.id).conclusion // "none"') || before=unknown
           if [ "$before" = failure ]; then
             echo "The run before this one failed too; not rerunning."
             echo "known=true" >> "$GITHUB_OUTPUT"

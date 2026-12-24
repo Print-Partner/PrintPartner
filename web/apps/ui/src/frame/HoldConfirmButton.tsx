@@ -61,8 +61,9 @@ export function HoldConfirmButton({
     const onOther = ({ target }: Event) => {
       if (!button.current?.contains(target as Node)) abandon();
     };
-    document.addEventListener("pointerdown", onOther, true);
-    return () => document.removeEventListener("pointerdown", onOther, true);
+    // On the window, so that it also sees a press that `press.ts` refuses as a double tap.
+    window.addEventListener("pointerdown", onOther, true);
+    return () => window.removeEventListener("pointerdown", onOther, true);
   }, [holding, abandon]);
   useEffect(() => {
     const pending = timer;

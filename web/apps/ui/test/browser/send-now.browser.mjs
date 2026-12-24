@@ -440,6 +440,7 @@ const SECOND_FINGERS = [
   "beside the sheet",
   "from beside the sheet onto it",
   "Cancel during the hold",
+  "Cancel during a hold right after Send",
 ];
 
 /**
@@ -448,7 +449,8 @@ const SECOND_FINGERS = [
  */
 async function stopWithSecondFinger(browser, origin, width, what, isFirstUpFirst) {
   const isSlide = what === "from beside the sheet onto it";
-  const isDuringHold = what === "Cancel during the hold";
+  const isAtOnce = what === "Cancel during a hold right after Send";
+  const isDuringHold = isAtOnce || what === "Cancel during the hold";
   const { page, context } = await open(browser, origin, width);
   const answers = (path, body) =>
     page.route(`**${path}`, (route) => route.fulfill({ status: 200, json: body }));
@@ -478,10 +480,12 @@ async function stopWithSecondFinger(browser, origin, width, what, isFirstUpFirst
   await page.getByLabel("Printer", { exact: true }).selectOption("micron");
   await page.getByRole("radio", { name: "Upload and start print" }).check();
   await page.waitForTimeout(900);
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-  await page.waitForTimeout(900);
-
   const cdp = await context.newCDPSession(page);
+  const sendButton = page.getByRole("button", { name: "Send", exact: true });
+  const sendBox = await sendButton.boundingBox();
+  await sendButton.click();
+  await page.waitForTimeout(isAtOnce ? 100 : 900);
+
   const touch = (type, ...touchPoints) =>
     cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
   const middleOf = async (name) => {
@@ -496,6 +500,13 @@ async function stopWithSecondFinger(browser, origin, width, what, isFirstUpFirst
   const isBeside = what.includes("beside the sheet");
   const button = isDuringHold ? "Cancel" : what;
   const second = { id: 2, ...(isBeside ? { x: 5, y: 5 } : await middleOf(button)) };
+  if (isAtOnce) {
+    // The part of Cancel nearest to where Send was, so that it counts as a double tap of that.
+    const box = await page.getByRole("button", { name: button }).boundingBox();
+    const near = (at, from, size) => Math.min(Math.max(at, from + 3), from + size - 3);
+    second.x = near(sendBox.x + sendBox.width / 2, box.x, box.width);
+    second.y = near(sendBox.y + sendBox.height / 2, box.y, box.height);
+  }
   await touch("touchStart", first, second);
   if (isSlide) {
     const sheet = await page.getByRole("dialog").boundingBox();

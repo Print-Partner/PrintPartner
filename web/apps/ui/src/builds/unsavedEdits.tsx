@@ -136,6 +136,12 @@ function createUnsavedEdits() {
     const own = confirmed.get(field);
     return own && own.at > was.at ? own.value : was.value;
   };
+  /** What the Plan holds as far as this page knows, also what another window put there. */
+  const latestIn = (field: string, edit: TypedValue) => {
+    const own = confirmed.get(field);
+    if (!lastRead || (own && own.at > lastRead.at)) return knownIn(field, edit);
+    return edit.read(lastRead.plan);
+  };
   const isNewer = (field: string, at: number) => (edits.get(field)?.at ?? 0) > at;
   const forgetSent = (field: string, isPast: (sent: SentValue) => boolean) =>
     void sentValues.set(
@@ -179,11 +185,11 @@ function createUnsavedEdits() {
     isNote,
     /**
      * The edits that the user cannot see in a field, also one whose save has no answer yet. A value set
-     * back to the saved one is none, unless a save that this page sent can have put another there.
+     * back to what the Plan holds is none, unless a save that this page sent can have put another there.
      */
     offScreen: () =>
       [...edits].filter(([field, edit]) => {
-        const isSetBack = edit.state === "typed" && edit.value === knownIn(field, edit);
+        const isSetBack = edit.state === "typed" && edit.value === latestIn(field, edit);
         const isSame = ({ value }: SentValue) => value === edit.value;
         return (
           !(isTabOpen && onScreen.has(edit.owner)) &&

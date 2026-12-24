@@ -376,6 +376,30 @@ describe("Production row actions", () => {
     expect(fetchMock.mock.calls.filter(([path]) => path !== "/health")).toHaveLength(1);
   });
 
+  it("keeps an unconfirmed start on the row when Send now is pressed again after sign-out", async () => {
+    const { fetchMock } = fakeCore({
+      items: [item("s", { filename: "start.gcode", start: true })],
+      dispatch: () => problem(401, "unauthenticated"),
+    });
+    renderAt(fetchMock);
+    const actions = await row("start.gcode");
+    typeOnPage();
+    fireEvent.click(actions.getByRole("button", { name: "Send now" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Start print" }));
+    await screen.findByText(/could not confirm what the core did/);
+    fetchMock.mockClear();
+    for (const name of ["Send now", "Remove"]) {
+      const button = actions.getByRole("button", { name });
+      await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
+      fireEvent.click(button);
+      await act(() => new Promise((settled) => setTimeout(settled, 50)));
+    }
+    expect(actions.getByRole("status").textContent).toMatch(
+      /could not confirm what the core did\. After you sign in, check the send queue/,
+    );
+    expect(fetchMock.mock.calls.filter(([path]) => path !== "/health")).toEqual([]);
+  });
+
   /** The session ends once `path` is asked for, and every read after that is refused too. */
   const endsAt = (path: string, fetchMock: ReturnType<typeof fakeCore>["fetchMock"]) => {
     let ended = false;

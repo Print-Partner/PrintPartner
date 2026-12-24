@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { CoreError, signedOut } from "../core/client";
+import { CoreError, requestsEnded, signedOut } from "../core/client";
 import { writeCore } from "../core/rust";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
 import { reason } from "../core/writes";
@@ -152,6 +152,9 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
 
   const press = (action: RowAction) => {
     if (busy || offline) return;
+    // Such a page can send nothing. What it could not confirm before still stands.
+    if (requestsEnded())
+      return setNotice((before) => (before === UNCONFIRMED ? before : SIGNED_OUT));
     setBusy(true);
     setNotice(null);
     void (action === "send-now" && item.start ? askToStart() : run(item, action));

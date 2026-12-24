@@ -2696,6 +2696,36 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     expect(await kept()).toEqual([{ build: "Bracket kit", edits: ["Name: (blank)"] }]);
   });
 
+  it.each([
+    ["the value from before, which the Plan no longer holds", "Acme", ["Customer: Acme"]],
+    ["the value that another window saved", "Beta", []],
+  ])("compares %s with the Plan as last read", async (_, last, listed) => {
+    let customer = "Acme";
+    let ended = false;
+    const rest = core();
+    const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      if (ended) return Promise.resolve(problem(401, "unauthenticated"));
+      if (path !== "/api/v2/plans/2/drafts/9/header") return rest(path, init);
+      const view = draftHeader(customer === "Acme" ? 1 : 2);
+      return Promise.resolve(
+        json({ ...view, draft: { ...view.draft!, header: { ...view.draft!.header, customer } } }),
+      );
+    });
+    const queryClient = renderAt(fetchMock);
+    await screen.findByRole("textbox", { name: /^Quantity of bracket\.stl/ });
+    enter(field("Name"), "");
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.blur(field("Customer"));
+    customer = "Beta";
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+    enter(field("Customer"), last);
+    fireEvent.blur(field("Customer"));
+    await openLibrary();
+    ended = true;
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+    expect(await kept()).toEqual([{ build: "Bracket kit", edits: ["Name: (blank)", ...listed] }]);
+  });
+
   const HEADER = "/api/v2/plans/2/drafts/header";
   /** A Plan whose next header save waits for `land`, sent with a new Customer. */
   const openWithSave = async () => {

@@ -1,80 +1,113 @@
-import { skipToken, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 
-/** Each Plan field's edits that are not saved, named for the user. */
-export interface PendingEdits {
-  set: (field: string, names: readonly string[]) => void;
-  all: () => readonly string[];
-  subscribe: (listener: () => void) => () => void;
+/** A field on screen. What it holds is not named elsewhere on the Plan tab while it is there. */
+interface Owner {
+  mounted: boolean;
 }
 
-function createPendingEdits(): PendingEdits {
-  const fields = new Map<string, readonly string[]>();
+/** The last value typed in one field, as the user would be told of it. */
+interface Edit {
+  name: string;
+  /** When it was typed or sent. An answer to an older save of the same field says nothing of it. */
+  at: number;
+  state: "typed" | "sent" | "failed";
+  owner: Owner;
+}
+
+/** One save, and the fields it carries. */
+export interface SentEdits {
+  at: number;
+  owner: Owner;
+  names: Readonly<Record<string, string>>;
+}
+
+/**
+ * The edits of one Build's Plan that the core has not saved, one for each field. It outlives the
+ * Plan tab, so an edit stays named when its field goes and when its save fails after that.
+ */
+function createUnsavedEdits() {
+  let edits: ReadonlyMap<string, Edit> = new Map();
+  let clock = 0;
   const listeners = new Set<() => void>();
-  let all: readonly string[] = [];
+  const change = (alter: (next: Map<string, Edit>) => void) => {
+    const next = new Map(edits);
+    alter(next);
+    edits = next;
+    listeners.forEach((listener) => listener());
+  };
+  const isNewer = (field: string, at: number) => (edits.get(field)?.at ?? 0) > at;
   return {
-    set: (field, names) => {
-      if (names.length > 0) fields.set(field, names);
-      else if (!fields.delete(field)) return;
-      all = [...fields.values()].flat();
-      listeners.forEach((listener) => listener());
-    },
-    all: () => all,
-    subscribe: (listener) => {
+    all: () => edits,
+    subscribe: (listener: () => void) => {
       listeners.add(listener);
-      return () => listeners.delete(listener);
+      return () => void listeners.delete(listener);
     },
+    type: (owner: Owner, field: string, name: string) =>
+      change((next) => next.set(field, { name, at: ++clock, state: "typed", owner })),
+    /** The field holds its saved value again, or the one a save on its way carries. */
+    clear: (field: string) => edits.has(field) && change((next) => next.delete(field)),
+    send: (owner: Owner, names: SentEdits["names"]): SentEdits => {
+      const at = ++clock;
+      change((next) =>
+        Object.entries(names).forEach(([field, name]) =>
+          next.set(field, { name, at, state: "sent", owner }),
+        ),
+      );
+      return { at, owner, names };
+    },
+    saved: ({ at, names }: SentEdits) =>
+      change((next) =>
+        Object.keys(names).forEach((field) => !isNewer(field, at) && next.delete(field)),
+      ),
+    failed: ({ at, owner, names }: SentEdits) =>
+      change((next) =>
+        Object.entries(names).forEach(
+          ([field, name]) =>
+            !isNewer(field, at) && next.set(field, { name, at, state: "failed", owner }),
+        ),
+      ),
+    /** Tells the lists that a field came or went. */
+    moved: () => change(() => {}),
+    dismiss: () =>
+      change((next) => edits.forEach((edit, field) => isNote(edit) && next.delete(field))),
   };
 }
 
-export function usePendingEdits(pending: PendingEdits, field: string, names: readonly string[]) {
-  const text = JSON.stringify(names);
-  useLayoutEffect(() => {
-    pending.set(field, JSON.parse(text) as string[]);
-    return () => pending.set(field, []);
-  }, [pending, field, text]);
-}
+export type UnsavedEdits = ReturnType<typeof createUnsavedEdits>;
 
-// Not under "core": nothing the core answers changes what the user typed.
-const notesKey = (id: number) => ["plan-unsaved", id] as const;
+/** Whether no field on screen holds the edit, nor a save that may yet go through. */
+const isNote = ({ owner, state }: Edit) => !owner.mounted && state !== "sent";
 
-/** Names edits whose field is gone, or is about to go. They stay until saved or dismissed. */
-export function noteUnsaved(client: QueryClient, id: number, names: readonly string[]) {
-  if (names.length === 0) return;
-  // The user may be on another screen for longer than a cached read is kept.
-  client.setQueryDefaults(notesKey(id), { gcTime: Infinity });
-  client.setQueryData<string[]>(notesKey(id), (old = []) => [...new Set([...old, ...names])]);
-}
+const byClient = new WeakMap<QueryClient, Map<number, UnsavedEdits>>();
 
-/** Drops the notes for edits that are now saved, or all of them. */
-export function forgetUnsaved(client: QueryClient, id: number, saved?: readonly string[]) {
-  client.setQueryData<string[]>(notesKey(id), (old) =>
-    old?.filter((name) => saved !== undefined && !saved.includes(name)),
-  );
-}
-
-/** The fields' own unsaved edits, and the notes for edits that no field holds any more. */
-export function useUnsavedEdits(id: number) {
+export function useUnsavedEdits(id: number): UnsavedEdits {
   const client = useQueryClient();
-  const [pending] = useState(createPendingEdits);
-  const { data: notes = [] } = useQuery<string[]>({
-    queryKey: notesKey(id),
-    queryFn: skipToken,
-    enabled: false,
-    gcTime: Infinity,
-  });
-  // Leaving takes the fields away, and with them what was typed.
-  useLayoutEffect(() => () => noteUnsaved(client, id, pending.all()), [client, id, pending]);
-  return { pending, notes };
+  const plans = byClient.get(client) ?? new Map<number, UnsavedEdits>();
+  byClient.set(client, plans);
+  const edits = plans.get(id) ?? createUnsavedEdits();
+  plans.set(id, edits);
+  return edits;
 }
 
-export function UnsavedNotes({
-  notes,
-  onDismiss,
-}: {
-  notes: readonly string[];
-  onDismiss: () => void;
-}) {
+/** Makes a component the owner of the edits typed in it, for as long as it is on screen. */
+export function useOwner(edits: UnsavedEdits): Owner {
+  const [owner] = useState<Owner>(() => ({ mounted: true }));
+  useLayoutEffect(() => {
+    owner.mounted = true;
+    return () => {
+      owner.mounted = false;
+      edits.moved();
+    };
+  }, [edits, owner]);
+  return owner;
+}
+
+/** The edits that no field on the Plan tab shows any more. */
+export function UnsavedNotes({ edits }: { edits: UnsavedEdits }) {
+  const notes = [...useSyncExternalStore(edits.subscribe, edits.all)].filter(([, edit]) =>
+    isNote(edit),
+  );
   if (!notes.length) return null;
   return (
     <section className="pp-plan-refresh" aria-label="Unsaved edits">
@@ -82,12 +115,12 @@ export function UnsavedNotes({
         These edits were not saved, or the core did not confirm them. Compare them with the Plan
         below and enter again any you still need.
       </p>
-      <ul>
-        {notes.map((note) => (
-          <li key={note}>{note}</li>
+      <ul className="pp-unsaved-edits">
+        {notes.map(([field, { name }]) => (
+          <li key={field}>{name}</li>
         ))}
       </ul>
-      <button className="pp-button" type="button" onClick={onDismiss}>
+      <button className="pp-button" type="button" onClick={edits.dismiss}>
         Dismiss unsaved edits
       </button>
     </section>
@@ -98,23 +131,22 @@ export function UnsavedNotes({
  * What Accept would leave out. The user goes on without exactly the edits named here, so the
  * choice ends when the list changes.
  */
-export function useLeftOut(pending: PendingEdits, notes: readonly string[]) {
-  const typed = useSyncExternalStore(pending.subscribe, pending.all);
-  const names = [...new Set([...typed, ...notes])];
-  const list = JSON.stringify(names);
+export function useLeftOut(edits: UnsavedEdits) {
+  const unsaved = [...useSyncExternalStore(edits.subscribe, edits.all)];
+  const list = JSON.stringify(unsaved.map(([field, { name }]) => [field, name]));
   const [chosen, setChosen] = useState<string | null>(null);
   const without = chosen === list;
   return {
-    waiting: names.length > 0 && !without,
-    warning: names.length > 0 && (
+    waiting: unsaved.length > 0 && !without,
+    warning: unsaved.length > 0 && (
       <div role="alert" className="pp-banner" data-kind="stale">
         <p>
           These edits were not saved, or the core did not confirm them. Accept uses only what is
           shown below this list.
         </p>
-        <ul>
-          {names.map((name) => (
-            <li key={name}>{name}</li>
+        <ul className="pp-unsaved-edits">
+          {unsaved.map(([field, { name }]) => (
+            <li key={field}>{name}</li>
           ))}
         </ul>
         <label className="pp-setting">

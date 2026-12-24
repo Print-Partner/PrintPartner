@@ -9,7 +9,8 @@ import type {
   SaveDraftHeaderRequest,
   SavePlanChoicesRequest,
 } from "@print-partner/rust-client";
-import { CoreError } from "../core/client";
+import { CoreError, RedirectedWrite } from "../core/client";
+import { lostSend } from "../core/writes";
 
 export type BuildHeader = BuildHeaderView["build"];
 type PlanDraftBasis = SaveDraftHeaderRequest["expected_base"];
@@ -260,6 +261,9 @@ export function refusalText(
   error: Error,
   write: "preview" | "accept" | "save" | "match" = "preview",
 ): string {
+  // No answer. A redirect says for itself that the outcome is unknown.
+  if (write === "accept" && !(error instanceof RedirectedWrite) && lostSend(error))
+    return ACCEPT_REFUSALS.outcome_unknown!;
   if (error instanceof CoreError) {
     if (error.code === "duplicate_order" && error.conflictingBuilds.length) {
       const names = error.conflictingBuilds.map((build) => build.name);

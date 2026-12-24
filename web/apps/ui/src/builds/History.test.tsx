@@ -446,7 +446,8 @@ const restoredPreview: DraftAcceptPreview = {
   },
 };
 
-type Restore = (init: RequestInit) => Response | Promise<Response>;
+/** `commit` restores the draft without an answer, as when that answer is lost. */
+type Restore = (init: RequestInit, commit: () => void) => Response | Promise<Response>;
 
 /**
  * A fake core for restore: History, the Plan reads, and `restore` for the restore POST.
@@ -456,8 +457,9 @@ function restoreCore(restore: Restore, { open = false } = {}) {
   let restored = false;
   return core((path, init) => {
     if (path === RESTORE_PATH) {
-      return Promise.resolve(restore(init!)).then((response) => {
-        if (response.ok) restored = true;
+      const commit = () => void (restored = true);
+      return Promise.resolve(restore(init!, commit)).then((response) => {
+        if (response.ok) commit();
         return response;
       });
     }
@@ -760,5 +762,94 @@ describe("UI8-02 R on a snapshot opens Restore as draft into the Accept gate", (
     await router.navigate("/builds/2/plan");
     await screen.findByText(/A draft is open/);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("GRE-2505 what was pressed stays with the Build, and the user is not pulled back", () => {
+  const settled = () => act(() => new Promise((done) => setTimeout(done, 50)));
+  const posted = (fetchMock: ReturnType<typeof core>) =>
+    fetchMock.mock.calls.filter(([, init]) => init?.method === "POST").map(([path]) => path);
+  const restoring = async () => {
+    const answers: { land: (response: Response) => void; lose: () => void }[] = [];
+    const fetchMock = restoreCore(
+      (_, commit) =>
+        new Promise<Response>((land, reject) => {
+          const lose = () => {
+            commit();
+            reject(new TypeError("Failed to fetch"));
+          };
+          answers.push({ land, lose });
+        }),
+    );
+    const { router } = renderAt("/builds/2/history", fetchMock);
+    await screen.findByText("Snapshot before apply");
+    fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
+    await waitFor(() => expect(answers).toHaveLength(1));
+    return { fetchMock, router, first: answers[0]! };
+  };
+
+  it("sends no second restore after the user left", async () => {
+    const { fetchMock, router, first } = await restoring();
+    await act(() => router.navigate("/builds/2/sources"));
+    first.lose();
+    await settled();
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  it("shows the restored draft on the open Plan when the restore's answer is lost", async () => {
+    const { fetchMock, router, first } = await restoring();
+    await act(() => router.navigate("/builds/2/plan"));
+    await screen.findByRole("heading", { name: "Plan" });
+    await screen.findByRole("button", { name: "Start a draft" });
+    first.lose();
+    await screen.findByText(/A draft is open/);
+    expect(screen.queryByRole("button", { name: "Start a draft" })).toBeNull();
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  it("sends no restore when the user left during the read before it", async () => {
+    const inner = restoreCore(restored);
+    let read: (() => void) | undefined;
+    const fetchMock = core((path, init) =>
+      read || !path.startsWith("/api/v2/plans/2/drafts")
+        ? inner(path, init)
+        : new Promise<Response>((done) => (read = () => done(inner(path, init)))),
+    );
+    const { router } = renderAt("/builds/2/history", fetchMock);
+    await screen.findByText("Snapshot before apply");
+    fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
+    await waitFor(() => expect(read).toBeTruthy());
+    await act(() => router.navigate("/builds/2/sources"));
+    act(() => read!());
+    await settled();
+    expect(writes(fetchMock)).toEqual([]);
+  });
+
+  it("stays where the user went when the restore lands, and the Plan tab has the draft", async () => {
+    const { router, first } = await restoring();
+    await act(() => router.navigate("/builds/2/sources"));
+    first.land(restored());
+    await settled();
+    expect(router.state.location.pathname).toBe("/builds/2/sources");
+    await act(() => router.navigate("/builds/2/plan"));
+    expect(await screen.findByRole("button", { name: "Review and accept" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("sends an Undo again to the Build it was pressed in", async () => {
+    let lose!: () => void;
+    const burst = undoable();
+    const fetchMock = core((path, init) =>
+      init?.method === "POST" && !lose
+        ? new Promise<Response>((_, reject) => (lose = () => reject(new TypeError("Lost"))))
+        : burst(path, init),
+    );
+    const { router } = renderAt("/builds/2/history", fetchMock);
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(lose).toBeTruthy());
+    await act(() => router.navigate("/builds/3/history"));
+    lose();
+    await waitFor(() => expect(posted(fetchMock)).toHaveLength(2));
+    expect(new Set(posted(fetchMock))).toEqual(new Set([UNDO_PATH]));
   });
 });

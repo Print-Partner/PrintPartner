@@ -833,6 +833,43 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
     await waitFor(() => expect(posts.at(-1)?.body).toEqual({ undo_token: "tok-move" }));
   });
 
+  it.each([true, false])(
+    "leaves the next selection alone when a closed Move's queue read ends, undone: %s",
+    async (undone) => {
+      let read = () => {};
+      const { posts } = serve({
+        hold: () => new Promise<void>((done) => (read = done)),
+        answer: ({ path }) =>
+          path === `${QUEUE}/move`
+            ? json({ moved: [plate("a", "p2")], skipped: [], version: 8, undo_token: "tok-move" })
+            : path === `${QUEUE}/undo`
+              ? json({ items: [plate("a", "p1"), plate("b", "p1")], version: 9 })
+              : undefined,
+      });
+      await moveToCoreOne2("a");
+      await within(bar()).findByText("Last change: Moved 1 plate to Core One 2");
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      if (undone) {
+        fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+        await within(bar()).findByText("Undone: Moved 1 plate to Core One 2");
+      }
+      expect(posts).toHaveLength(undone ? 2 : 1);
+      const next = screen.getByRole<HTMLInputElement>("checkbox", { name: "Select b.gcode" });
+      next.focus();
+      fireEvent.click(next);
+      await act(async () => {
+        read();
+        await new Promise((done) => setTimeout(done, 50));
+      });
+      expect(next.checked).toBe(true);
+      expect(document.activeElement).toBe(next);
+      const words = "Moved 1 plate to Core One 2.";
+      if (undone) expect(announced()).not.toContain(words);
+      else expect(announced()).toContain(words);
+    },
+  );
+
   it("offers no Undo once the queue shown is newer, and moves its focus to the grid", async () => {
     const { posts, setQueue, queryClient } = serve();
     await grid();

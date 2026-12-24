@@ -475,18 +475,15 @@ export function QueueGrid({
           items={chosen.map((row) => row.item)}
           version={version}
           onClose={() => setPicking(false)}
-          onStopped={(lost) => {
-            setPicking(false);
-            setNotice(lost ?? CONFLICT);
-          }}
-          onMoved={(summary) => {
-            setPicking(false);
+          onSend={() => setNotice(null)}
+          onStopped={(lost) => setNotice(lost ?? CONFLICT)}
+          onMoved={(summary, isOpen) => {
+            if (summary) say(summary);
+            if (!isOpen) return;
             clear();
             // The toolbar that opened the picker is gone, so focus returns to the grid's row.
             const back = active ?? queuedIds[0];
             if (back) setFocusNext({ id: back, after: "mount" });
-            say(summary);
-            setNotice(null);
           }}
         />
       )}

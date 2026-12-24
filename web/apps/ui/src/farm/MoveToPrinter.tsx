@@ -1,6 +1,6 @@
 import type { BulkMoveReceipt, PrinterConfig } from "@print-partner/rust-client";
-import { useQueries, useQuery } from "@tanstack/react-query";
-import { useId } from "react";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useId, useRef } from "react";
 import { CoreError } from "../core/client";
 import { filled } from "../core/filament";
 import { writeCore } from "../core/rust";
@@ -10,7 +10,7 @@ import { useSpoolJoin } from "../core/spools";
 import { reason } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
-import { noAnswer, useQueueChange, useRecordUndo } from "../screen/queueUndo";
+import { lastWriteId, noAnswer, useQueueChange, useRecordUndo } from "../screen/queueUndo";
 import {
   moveSummary,
   plates,
@@ -34,18 +34,31 @@ export function MoveToPrinter({
   items,
   version,
   onClose,
+  onSend,
   onStopped,
   onMoved,
 }: {
   items: readonly QueuedSend[];
   version: number;
   onClose: () => void;
+  onSend: () => void;
   /** Nothing moved as the queue had changed, or no answer came. `lost` says what is known then. */
   onStopped: (lost?: string) => void;
-  /** Runs once the queue has been read again. */
-  onMoved: (summary: string) => void;
+  /**
+   * Runs once the queue has been read again. `isOpen` is false when the user has closed this
+   * meanwhile and gone on, and `summary` is null when another change or an Undo came after it.
+   */
+  onMoved: (summary: string | null, isOpen: boolean) => void;
 }) {
+  const queryClient = useQueryClient();
   const recordUndo = useRecordUndo();
+  const isOpen = useRef(false);
+  useEffect(() => {
+    isOpen.current = true;
+    return () => {
+      isOpen.current = false;
+    };
+  }, []);
   const offline = useConnection() === "offline";
   const baseId = useId();
   const printers = useQuery({ ...printersQuery, select: useSpoolJoin(true) });
@@ -79,15 +92,25 @@ export function MoveToPrinter({
       ),
     onAnswer: (receipt, { target, verdict }, reread) => {
       const summary = moveSummary(receipt, verdict.held, target.name);
-      recordUndo("move", receipt, summary.replace(/\.$/, ""));
-      void reread.then(() => onMoved(summary));
+      const recorded = recordUndo("move", receipt, summary.replace(/\.$/, ""));
+      void reread.then(() => {
+        const isLast = recorded !== null && recorded.id === lastWriteId(queryClient);
+        onMoved(isLast ? summary : null, isOpen.current);
+        if (isOpen.current) onClose();
+      });
     },
     // The queue read that follows can take the plates out of view, and this dialog with them.
     onFail: (error, _pick, lost) => {
-      if (lost) onStopped(noAnswer("the plates may have moved", error));
-      else if (isConflict(error)) onStopped();
+      if (!lost && !isConflict(error)) return;
+      onStopped(lost ? noAnswer("the plates may have moved", error) : undefined);
+      if (isOpen.current) onClose();
     },
   });
+
+  const moveTo = (pick: Pick) => {
+    onSend();
+    move.change(pick, version);
+  };
 
   const title = `Move ${plates(items.length)} to a printer`;
   return (
@@ -115,9 +138,7 @@ export function MoveToPrinter({
                   className="pp-button pp-queue-target"
                   aria-disabled={off || undefined}
                   aria-describedby={note ? noteId : undefined}
-                  onClick={
-                    off ? undefined : () => move.change({ target: printer, verdict }, version)
-                  }
+                  onClick={off ? undefined : () => moveTo({ target: printer, verdict })}
                 >
                   {printer.name}
                 </button>

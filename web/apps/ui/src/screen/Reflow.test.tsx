@@ -168,7 +168,8 @@ function serve({
       posts.push(call);
       if (path === REFLOW && call.body.mode === "preview") {
         await planned?.();
-        return json(preview);
+        // Each preview has its own ID.
+        return json({ ...preview, preview_id: `pv-${reflows().length}` });
       }
       if (path === REFLOW) {
         const custom = await apply?.();
@@ -557,6 +558,38 @@ describe("Reflow", () => {
     expect(await screen.findByText(/^Last change:/)).toBeTruthy();
   });
 
+  it("offers the Undo again on Today after the user left it while it read the queue", async () => {
+    let hangs = true;
+    const { router } = serve({
+      apply: busyCore,
+      reread: () =>
+        hangs ? new Promise<Response>(() => {}) : json({ items: [plate("b", "p1")], version: 8 }),
+    });
+    const row = await screen.findByRole("row", { name: /b\.gcode/ });
+    fireEvent.keyDown(row, { key: "ArrowUp", altKey: true });
+    await screen.findByText(/^Last change:/);
+    await act(() => router.navigate("/today"));
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    await within(box).findByRole("alert");
+    fireEvent.click(within(box).getByRole("button", { name: "Keep the plan" }));
+    await act(() => router.navigate("/schedule"));
+    hangs = false;
+    await act(() => router.navigate("/today"));
+    expect(await screen.findByText(/^Last change:/)).toBeTruthy();
+  });
+
+  it("applies a plan once when Enter and a click arrive together", async () => {
+    const { reflows } = serve({});
+    const button = applyButton(await openWithF());
+    act(() => {
+      button.click();
+      button.click();
+    });
+    await screen.findByText("Last change: Reflow moved 2 plates");
+    expect(reflows().map((post) => post.body.mode)).toEqual(["preview", "apply"]);
+  });
+
   it("keeps the outcome when the dialog closes just as the answer is lost", async () => {
     let lose = () => {};
     const { reflows } = serve({
@@ -916,6 +949,13 @@ describe("Reflow", () => {
     expect(applyButton(box).getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(applyButton(box), { detail: 1 });
     expect(reflows()).toHaveLength(1);
+  });
+
+  it("says that names and times could not be read when every plate stays", async () => {
+    serve({ preview: { ...PREVIEW, moves: [] }, schedule: () => problem(500, "internal") });
+    await trigger();
+    fireEvent.keyDown(document.body, { key: "f" });
+    await within(await dialog()).findByText(/^Could not read printer names and print times:/);
   });
 
   it("still lists the moves when print times cannot be read", async () => {

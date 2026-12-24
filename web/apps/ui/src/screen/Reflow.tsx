@@ -206,7 +206,7 @@ function Plan({ preview: { moves, skipped }, schedule }: Proposed) {
           </ul>
         </section>
       )}
-      {moves.length > 0 && schedule instanceof Error && (
+      {moves.length + skipped.length > 0 && schedule instanceof Error && (
         <p className="pp-muted">Could not read printer names and print times: {reason(schedule)}</p>
       )}
     </>
@@ -311,6 +311,13 @@ function ReflowDialog({ onClose }: { onClose: () => void }) {
       ? applyProblem(apply.error)
       : null;
   const ready = plan && plan.moves.length > 0 && !offline && !apply.isPending && !problem;
+  // Enter and a click can both arrive before the page shows that Apply is on its way.
+  const applied = useRef<string>(undefined);
+  const applyOnce = () => {
+    if (!ready || applied.current === plan.preview_id) return;
+    applied.current = plan.preview_id;
+    apply.mutate(plan.preview_id);
+  };
   return (
     <Dialog title="Reflow the queue" onClose={onClose} className="pp-reflow">
       {preview.data ? (
@@ -334,7 +341,7 @@ function ReflowDialog({ onClose }: { onClose: () => void }) {
             className="pp-button pp-button-primary"
             aria-disabled={!ready || undefined}
             aria-describedby={problem || off || !plan ? why : undefined}
-            {...oncePerPress(() => ready && apply.mutate(plan.preview_id))}
+            {...oncePerPress(applyOnce)}
           >
             {apply.isPending ? "Applying…" : "Apply reflow"}
           </button>

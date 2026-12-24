@@ -275,7 +275,14 @@ export function QueueUndoBar() {
   const offline = useConnection() === "offline";
   const reasonId = useId();
   const write = useQuery(undoQuery).data;
-  const step = offeredStep(write, useQuery({ ...sendQueueQuery, enabled: false }));
+  const { step: held, doubtedAt } = write;
+  const queue = useQuery({
+    ...sendQueueQuery,
+    staleTime: 0,
+    // Leaving a screen ends the read that `doubtUndo` began, so the next bar reads the queue.
+    enabled: ({ state }) => held !== null && doubtedAt !== null && state.dataUpdatedAt < doubtedAt,
+  });
+  const step = offeredStep(write, queue);
   const [said, say] = useAnnouncer();
   const [problem, setProblem] = useState<string | null>(null);
   const token = step?.token;

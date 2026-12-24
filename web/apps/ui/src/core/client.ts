@@ -30,6 +30,8 @@ export class CoreError extends Error {
   problem = false;
   /** The problem's `type`, when the body is the core's own problem. */
   type?: string;
+  /** The Required unit a Plate refusal names, and the printer it was meant for. */
+  unit?: { token: string; printerId?: string };
 
   constructor(
     readonly status: number,
@@ -87,6 +89,7 @@ async function problem(response: Response): Promise<{
   conflictingBuilds?: HoldingBuild[];
   errors?: FieldProblem[];
   files?: UnavailableSourceFile[];
+  unit?: CoreError["unit"];
 }> {
   const body: unknown = await response.json().catch(() => undefined);
   if (typeof body !== "object" || body === null) return {};
@@ -134,7 +137,9 @@ async function problem(response: Response): Promise<{
       })
     : [];
   const [type, detail, code] = [own ? text("type") : undefined, text("detail"), text("code")];
-  return { own, type, detail, code, conflictingBuilds, errors, files };
+  const token = text("token");
+  const unit = token === undefined ? undefined : { token, printerId: text("printer_id") };
+  return { own, type, detail, code, conflictingBuilds, errors, files, unit };
 }
 
 // One leading slash only: "//host" and "/\host" are cross-origin in browsers. Tabs and
@@ -210,12 +215,14 @@ export async function fetchCore(
     if (response.status === 401 && options?.notifyUnauthorized !== false) {
       notifyUnauthorized(write);
     }
-    const { own, type, detail, code, conflictingBuilds, errors, files } = await problem(response);
+    const { own, type, detail, code, conflictingBuilds, errors, files, unit } =
+      await problem(response);
     const error = new CoreError(response.status, path, detail, code, conflictingBuilds);
     error.errors = errors ?? [];
     error.files = files ?? [];
     error.problem = own ?? false;
     error.type = type;
+    error.unit = unit;
     throw error;
   }
   return response;

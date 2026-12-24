@@ -3,7 +3,7 @@ import { useId, useState } from "react";
 import { CoreError, type UnavailableSourceFile } from "../core/client";
 import { reason } from "../core/writes";
 import { buildQuery } from "./BuildWorkspace";
-import { downloadCoreFile } from "./exportDownload";
+import { downloadCoreFile, FILE_REASONS } from "./exportDownload";
 
 type Download = "stl-pack" | "checklist";
 
@@ -11,20 +11,9 @@ type Download = "stl-pack" | "checklist";
 const exportPath = (build: number, download: Download, remaining = false) =>
   `/api/v2/plans/${build}/exports/${download}${download === "stl-pack" && remaining ? "?scope=remaining" : ""}`;
 
-const REASONS: Readonly<Record<string, string>> = {
-  missing: "is missing",
-  digest_mismatch: "changed since the Plan was accepted",
-  empty: "is empty",
-  symlink: "is a link, not a file",
-  not_file: "is not a file",
-  ambiguous_case: "matches more than one file when case is ignored",
-  unsafe_path: "has a path outside its Source",
-  io_error: "could not be read",
-};
-
 /** A Source file the pack refused, in words. An unknown reason reads "is unavailable". */
 const fileText = (file: UnavailableSourceFile) =>
-  `${file.source}: ${file.relative_path} ${REASONS[file.reason] ?? "is unavailable"}`;
+  `${file.source}: ${file.relative_path} ${FILE_REASONS[file.reason] ?? "is unavailable"}`;
 
 type Refusal = { download: Download; detail: string; files: readonly UnavailableSourceFile[] };
 

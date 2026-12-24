@@ -20,3 +20,15 @@ export async function downloadCoreFile(path: string): Promise<void> {
   anchor.click();
   anchor.remove();
 }
+
+/** Why the core cannot read a Source file of the accepted Plan, by its reason code. */
+export const FILE_REASONS: Readonly<Record<string, string>> = {
+  missing: "is missing",
+  digest_mismatch: "changed since the Plan was accepted",
+  empty: "is empty",
+  symlink: "is a link, not a file",
+  not_file: "is not a file",
+  ambiguous_case: "matches more than one file when case is ignored",
+  unsafe_path: "has a path outside its Source",
+  io_error: "could not be read",
+};

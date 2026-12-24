@@ -242,8 +242,13 @@ const NOT_DISPATCHABLE: Reply = Reply::Refused {
     detail: "Item is not dispatchable",
     code: None,
 };
-/// The item left the printer its send was for, or another item is `sending`
-/// to that printer.
+/// The item is not on the printer its send was for (GRE-2551).
+pub const MOVED: Reply = Reply::Refused {
+    status: 409,
+    detail: "This file moved to another printer, so nothing was sent.",
+    code: Some("send_moved"),
+};
+/// Another item is `sending` to the item's printer.
 const CHANGED: Reply = Reply::Refused {
     status: 409,
     detail: "Item changed concurrently",
@@ -531,7 +536,7 @@ fn dispatch(
         Err(refusal) => return Ok(refusal),
     };
     if stored.printer_id != printer_id {
-        return Ok(CHANGED);
+        return Ok(MOVED);
     }
     let sending: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM printer_send_queue WHERE tenant_id=?1 AND printer_id=?2 AND state='sending')",

@@ -1,11 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
 import { reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
-import { usePressedOn } from "../screen/queueUndo";
+import { endPress } from "../frame/press";
 import { StartConfirm } from "./SendSheet";
 import {
   actionsFor,
@@ -25,6 +25,7 @@ const LABELS: Readonly<Record<RowAction, string>> = {
 const UNCONFIRMED =
   "Print Partner could not confirm what the core did, so this row shows what the core has. Nothing was sent again.";
 const MOVED = "This file moved to another printer, so this window sent nothing.";
+const GONE = "This file is no longer waiting to be sent, so this window sent nothing.";
 const WAITING = "Waiting for the core's answer.";
 
 /**
@@ -48,24 +49,6 @@ async function write(item: QueuedSend, action: RowAction): Promise<string | null
   }
 }
 
-/** A button that acts only for a press that began while its item was on `printerId`. */
-function RowButton({
-  printerId,
-  onPress,
-  ...rest
-}: { printerId: string; onPress: () => void } & ComponentProps<"button">) {
-  const [pressHandlers, isForShown] = usePressedOn(printerId);
-  return (
-    <button
-      type="button"
-      className="pp-button"
-      {...rest}
-      {...pressHandlers}
-      onClick={(click) => isForShown(click) && onPress()}
-    />
-  );
-}
-
 /** What the start confirmation needs about the printer, read fresh. */
 type StartTarget = {
   item: QueuedSend;
@@ -79,10 +62,11 @@ type StartTarget = {
  * not print" and Remove for an Outcome unknown one. Each answer is its own labelled button
  * and none is the default, so a mis-tap or Enter never records a history entry. Send now on
  * an "Upload and start print" send reads the printer again and asks first, as the sheet does.
- * That question closes when the item moves to another printer: it was about the first one. A
- * press still held then does nothing either.
+ * That question closes when the item moves to another printer, which it was not about, or can
+ * no longer be sent. Another printer has other buttons, so a press or a focus from before the
+ * move does nothing.
  * One write at a time: the buttons stay off until the queue has been read again, and nothing
- * is repeated on its own.
+ * is repeated on its own. Its answer moves the buttons, so a double click ends with it.
  */
 export function SendRowActions({ item }: { item: QueuedSend }) {
   const queryClient = useQueryClient();
@@ -92,16 +76,18 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
   const [confirm, setConfirm] = useState<StartTarget | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const actions = actionsFor(item);
-  if (confirm && confirm.item.printer_id !== item.printer_id) {
+  const moved = confirm?.item.printer_id !== item.printer_id;
+  if (confirm && (moved || !actions.includes("send-now"))) {
     setConfirm(null);
-    setNotice(MOVED);
+    setNotice(moved ? MOVED : GONE);
   }
   const group = useRef<HTMLDivElement>(null);
   /** The button here that has focus. A button that is taken away tells nobody. */
   const focused = useRef<HTMLElement | null>(null);
   useEffect(() => {
     // The question closed by itself, and the button that opened it is gone too.
-    if (notice === MOVED && document.activeElement === document.body) group.current?.focus();
+    if ((notice === MOVED || notice === GONE) && document.activeElement === document.body)
+      group.current?.focus();
   }, [notice]);
   useEffect(() => {
     if (!focused.current || focused.current.isConnected) return;
@@ -112,13 +98,15 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
 
   const run = async (item: QueuedSend, action: RowAction) => {
     setConfirm(null);
-    setNotice(null);
     try {
-      setNotice(await write(item, action));
+      const answer = await write(item, action);
+      endPress();
+      setNotice(answer);
     } catch (error) {
       setNotice(error instanceof Error ? reason(error) : String(error));
     } finally {
       await queryClient.invalidateQueries({ queryKey: sendQueueQuery.queryKey });
+      endPress();
       setBusy(false);
     }
   };
@@ -144,6 +132,7 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
   const press = (action: RowAction) => {
     if (busy || offline) return;
     setBusy(true);
+    setNotice(null);
     void (action === "send-now" && item.start ? askToStart() : run(item, action));
   };
 
@@ -163,15 +152,16 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
       onBlur={() => (focused.current = null)}
     >
       {actions.map((action) => (
-        <RowButton
-          key={action}
-          printerId={item.printer_id}
-          onPress={() => press(action)}
+        <button
+          key={`${item.printer_id} ${action}`}
+          type="button"
+          className="pp-button"
+          onClick={() => press(action)}
           aria-disabled={off || undefined}
           aria-describedby={off ? reasonId : undefined}
         >
           {LABELS[action]}
-        </RowButton>
+        </button>
       ))}
       {off && (
         <span id={reasonId} className="pp-mutation-reason">

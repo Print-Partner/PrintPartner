@@ -1157,7 +1157,7 @@ async fn gre_2491_an_item_moved_during_its_send_stays_queued() {
             assert_eq!(results, Vec::from_iter(sent), "{answer}");
         } else {
             assert_eq!(status, StatusCode::CONFLICT);
-            assert_eq!(detail(&answer), "Item changed concurrently");
+            assert_eq!(answer["code"], "send_moved");
         }
         for id in ["a1", "a2"].into_iter().filter(|id| Some(*id) != sent) {
             assert_eq!(queue.item(id), ("queued".into(), None, None), "{path} {id}");

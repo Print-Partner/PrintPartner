@@ -44,7 +44,7 @@ A plate's Part list or the Plan's Parts table with more than 120 rows renders on
 - **Upload only:** Send runs Add with `start` and `wait_for_idle` off, then Send now.
 - **Upload and start print:** offered only when the printer's execution state is idle (Ready, or Bed to clear after a finished print), which is what the route accepts for a start. Otherwise it is disabled and says why. Send opens a confirmation naming the file and the printer, whose first line says when the bed needs clearing. Only its Start print runs Add with `start` and `wait_for_idle` on, then Send now.
 
-Send now names the printer that the row or the confirmation showed, and the core refuses it with nothing sent when the file has moved to another one (GRE-2551). A confirmation closes and says so when its file moves.
+Send now names the printer that the row or the confirmation showed, and the core refuses it with nothing sent when the file has moved to another one (GRE-2551). A confirmation closes and says so when its file moves or can no longer be sent. A press, a double click or a focus from before the move does nothing for the new printer.
 
 The UI never sends `force`. Nothing is sent when the tab or sheet opens, when a file is chosen, on reload or on reconnect. A refusal from Send now leaves a Not sent row and shows the core's reason. A lost answer, or a 5xx from Add or Send now (the write may have committed), re-reads the queue and repeats nothing.
 `Production and Send help` under the Build tabs discloses these rules and `Outcome unknown` reconciliation inline from `workflowHelp.ts`.

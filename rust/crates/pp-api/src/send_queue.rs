@@ -56,7 +56,8 @@ use pp_storage::{
     printer_hosts::HostIdentity,
     read_model::{ReadClient, farm::QueuedSend},
     send_queue::writes::{
-        BAD_UNITS, NewItem, Reply, Request, SendQueueClient, may_have_written, reflow::Availability,
+        BAD_UNITS, MOVED, NewItem, Reply, Request, SendQueueClient, may_have_written,
+        reflow::Availability,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -106,13 +107,6 @@ pub struct SendNowRequest {
     #[cfg_attr(feature = "codegen", schemars(skip))]
     pub force: bool,
 }
-
-/// The item is not on the printer the user or Send ready chose.
-const MOVED: Reply = Reply::Refused {
-    status: 409,
-    detail: "This file moved to another printer, so nothing was sent.",
-    code: Some("send_moved"),
-};
 
 /// Reconcile's body: whether the send `job_id` printed. `job_id` is the
 /// item's `upload_job_id` the user answered about, so a late answer never

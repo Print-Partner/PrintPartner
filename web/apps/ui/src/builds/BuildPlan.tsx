@@ -75,6 +75,8 @@ import {
 } from "./plan";
 import { VirtualizedPartsList } from "../screen/VirtualizedPartsList";
 import {
+  headerVersion,
+  partsVersion,
   UnsavedNotes,
   useFailedEdits,
   useLeftOut,
@@ -410,6 +412,7 @@ const headerValue = (saved: BuildHeader, field: keyof HeaderFields, text: string
   name: `${HEADER_FIELDS.find((known) => known.field === field)!.label}: ${text || "(blank)"}`,
   value: sentAs(saved, field, text),
   read: (plan: PlanData) => savedHeader(plan)[field],
+  version: headerVersion,
 });
 
 const carries = (write: HeldWrite, field: keyof HeaderFields) => field in write.changes;
@@ -680,6 +683,7 @@ const quantityEdit = (part: PartView, text: string) => ({
   name: `${part.relative_path} quantity: ${text || "(from Source)"}`,
   value: quantityValue(text),
   read: (plan: PlanData) => partIn(plan, quantityChoice(part, null))?.quantity_override,
+  version: partsVersion,
 });
 const choiceValue = (part: PartView, choice: PlanChoice) =>
   choice.kind === "set_included"
@@ -687,6 +691,7 @@ const choiceValue = (part: PartView, choice: PlanChoice) =>
         name: `${part.relative_path}: ${choice.value ? "Include" : "Exclude"}`,
         value: choice.value,
         read: (plan: PlanData) => partIn(plan, choice)?.included,
+        version: partsVersion,
       }
     : quantityEdit(part, choice.value?.toString() ?? "");
 
@@ -1215,7 +1220,7 @@ function AcceptGate({
     (receipt, { holds }) => {
       // This looks at every edit, those that the draft held too.
       onAccepted(receipt);
-      edits.published(holds);
+      edits.published(draftId, holds);
     },
     () => void preview.refetch(),
   );

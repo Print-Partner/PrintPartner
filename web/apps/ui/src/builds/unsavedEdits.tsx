@@ -10,6 +10,8 @@ interface TypedValue {
   value: FieldValue;
   /** What the same field holds in `plan`, or undefined when it has no such field. */
   read: (plan: PlanData) => FieldValue | undefined;
+  /** What the core checks a save of it against: `partsVersion` or `headerVersion`. */
+  version: (plan: PlanData) => string;
 }
 
 type Diff = NonNullable<PlanData["draft"]>["workspace"]["diff"];
@@ -22,11 +24,14 @@ const draftIdOf = ({ draft }: PlanData) => draft?.workspace.draft.draft_id ?? nu
 const seenIn = (plan: PlanData) => ({ seen: plan, draftId: draftIdOf(plan) });
 
 /**
- * Differs between two Plans when anything a save checks has changed. The core refuses a save made
- * for another version, so one that lands does so in the version it was sent for.
+ * What a Part save is checked against. The core refuses a save made for another version, so one
+ * that lands does so in the version it was sent for.
  */
-const versionOf = ({ draft }: PlanData) =>
-  JSON.stringify(draft && [identityOf(draft.workspace.draft), draft.header?.header_version]);
+export const partsVersion = ({ draft }: PlanData) =>
+  JSON.stringify(draft && identityOf(draft.workspace.draft));
+/** What a header save is checked against. A Part save lands whatever became of the header. */
+export const headerVersion = (plan: PlanData) =>
+  JSON.stringify([partsVersion(plan), plan.draft?.header?.header_version]);
 
 const hasNoChanges = ({ base_is_current, added, changed, removed }: Diff) =>
   base_is_current && added.length + changed.length + removed.length === 0;
@@ -127,10 +132,10 @@ function createUnsavedEdits() {
   const settle = (field: string, at: number) => note(field, at, { settledAt: ++clock });
   const readFrom = (plan: PlanData, at: number) => {
     lastRead = { plan, at };
-    const version = versionOf(plan);
     // The save has landed or never will: it has an outcome, or the version it was for is gone.
-    const isPast = ({ went, settledAt }: SentValue) =>
-      at > (settledAt ?? at) || (went !== undefined && at > went.at && version !== went.version);
+    const isPast = ({ went, settledAt, version }: SentValue) =>
+      at > (settledAt ?? at) ||
+      (went !== undefined && at > went.at && version(plan) !== went.version);
     // Another window has changed these since, so only it can bring the value back.
     for (const field of sentValues.keys()) {
       forgetSent(field, (sent) => isPast(sent) && !isSavedIn(sent, plan));
@@ -154,9 +159,10 @@ function createUnsavedEdits() {
     },
     type: (owner: string, field: string, value: TypedValue, plan: PlanData) => {
       const last = edits.get(field);
-      // The field shows the user's own text, so they have not seen what changed under it since.
+      // While that is so, or its save has no answer, the field shows the user's own text, so they
+      // have not seen what changed under it since.
       const { seen, draftId } =
-        last?.state === "typed" && last.owner === owner ? last : seenIn(plan);
+        last && last.state !== "failed" && last.owner === owner ? last : seenIn(plan);
       const at = ++clock;
       change((next) =>
         next.set(field, { ...value, at, stateAt: at, state: "typed", owner, seen, draftId }),
@@ -216,9 +222,12 @@ function createUnsavedEdits() {
         const isOurs = (sent: SentValue) => sent.at < at && sent.value === now;
         return now === read(seen) || sentValues.get(field)?.some(isOurs);
       });
-      const went = { at: ++clock, version: versionOf(plan) };
-      if (maySend) Object.keys(values).forEach((field) => note(field, at, { went }));
-      return maySend;
+      const wentAt = ++clock;
+      if (!maySend) return false;
+      for (const [field, { version }] of Object.entries(values)) {
+        note(field, at, { went: { at: wentAt, version: version(plan) } });
+      }
+      return true;
     },
     leftDraft: (draftId: number) => void (lastDraftId = draftId),
     saved: ({ at, values }: SentEdits) => {
@@ -272,13 +281,15 @@ function createUnsavedEdits() {
     hasFailed: ({ at }: SentEdits) => failures.has(at),
     /** The edits that `plan` holds, which an Accept of it publishes. */
     savedIn: (plan: PlanData): SomeEdits => [...edits].filter(([, edit]) => isSavedIn(edit, plan)),
-    /** Lets go of these, except where the user has typed since. */
-    published: (some: SomeEdits) =>
+    /** `acceptedId` was accepted. Lets go of these, except where the user has typed since. */
+    published: (acceptedId: number, some: SomeEdits) =>
       change((next) => {
         some.forEach(([field, edit]) => next.get(field) === edit && next.delete(field));
-        // The user pressed Accept, so what they are typing is for the next draft.
+        // The user pressed Accept, so what they are typing in that draft is for the next one.
         next.forEach((edit, field) => {
-          if (edit.state === "typed") next.set(field, { ...edit, draftId: null });
+          if (edit.state === "typed" && edit.draftId === acceptedId) {
+            next.set(field, { ...edit, draftId: null });
+          }
         });
       }),
     enter: (owner: string) => void onScreen.add(owner),

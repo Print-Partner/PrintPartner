@@ -32,6 +32,15 @@ function moveRowFocus(event: KeyboardEvent<HTMLTableSectionElement>) {
   if (!next) return;
   event.preventDefault();
   next.focus();
+  // Rows get their real height only as they come into view, and the taller ones, such as those
+  // with a long name on a phone, then push this one off the screen again.
+  let frames = 3;
+  const keepInView = () => {
+    if (document.activeElement !== next) return;
+    next.scrollIntoView({ block: "nearest" });
+    if (--frames > 0) requestAnimationFrame(keepInView);
+  };
+  requestAnimationFrame(keepInView);
 }
 
 /** The next-action cell: the projection's task for this Build, or why there is none. */

@@ -55,9 +55,17 @@ const BODIES = {
     ],
   },
 };
-const base = fakeCore(3);
-const core = (pathname, request) =>
-  BODIES[pathname] ? { status: 200, body: BODIES[pathname] } : base(pathname, request);
+const BUILDS = 100;
+const base = fakeCore(BUILDS);
+// Every second Build's name takes some lines more than a card's usual height allows for.
+const profiles = base("/api/v2/plans").body.profiles.map((build, index) =>
+  index % 2 ? { ...build, name: `${build.name} ${"with a long name ".repeat(8)}` } : build,
+);
+const core = (pathname, request) => {
+  if (BODIES[pathname]) return { status: 200, body: BODIES[pathname] };
+  if (pathname === "/api/v2/plans") return { status: 200, body: { profiles } };
+  return base(pathname, request);
+};
 
 /** Words that go on over a line although they fit on one, and cells without their name. */
 const cellProblems = (table) =>
@@ -90,6 +98,30 @@ const cellProblems = (table) =>
     return problems;
   });
 
+/** Whether this is laid out as a table whose headings show. */
+const isTable = (table) =>
+  table.evaluate((element) => {
+    const { display } = globalThis.getComputedStyle(element);
+    const heading = element.tHead.getBoundingClientRect();
+    return display === "table" && heading.width > 100 && heading.height > 10;
+  });
+
+/** The keys that move between Builds, after which the focused one is not on the screen. */
+async function lostFocus(page, table) {
+  const lost = [];
+  await table.getByRole("link").first().focus();
+  for (const key of ["End", "Home", "End", "ArrowUp"]) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(200);
+    const isSeen = await page.evaluate(() => {
+      const { top, bottom } = globalThis.document.activeElement.getBoundingClientRect();
+      return top >= 0 && bottom <= globalThis.innerHeight;
+    });
+    if (!isSeen) lost.push(`${key} leaves the focused Build off the screen`);
+  }
+  return lost;
+}
+
 const executablePath = chromiumExecutable();
 if (!executablePath) {
   log("phone-tables: SKIP, no Chromium found.");
@@ -117,13 +149,19 @@ try {
       const table =
         name === "Parts" ? page.getByRole("table") : page.getByRole("table", { name, exact: true });
       await table.locator("tbody tr").first().waitFor({ timeout: 20_000 });
-      await page.waitForTimeout(300);
+      // Such as the revision in a Build's Sources, which a second read brings.
+      await page.waitForFunction(
+        (element) => !/\bLoading\b/.test(element.textContent),
+        await table.elementHandle(),
+      );
+      await page.evaluate(() => globalThis.document.fonts.ready);
       const problems = [];
       const over = await pageOverflow(page);
       if (over > 0) problems.push(`scrolls sideways by ${over}px`);
       if (width < 1000) problems.push(...(await cellProblems(table)));
-      else if (!(await table.locator("thead th").first().isVisible())) problems.push("no heading");
+      else if (!(await isTable(table))) problems.push("is not a table with headings");
       problems.push(...(await axeViolations(page)));
+      if (name === "Builds") problems.push(...(await lostFocus(page, table)));
       if (SHOTS)
         await page.screenshot({
           path: path.join(SHOTS, `${name.replace(" ", "-").toLowerCase()}-${width}.png`),

@@ -205,8 +205,9 @@
     height: auto;
   }
 
-  .pp-builds-table tbody tr {
-    contain-intrinsic-size: auto 10rem;
+  /* A card's usual height without its padding. `table` makes it win over the rule in index.css. */
+  table.pp-builds-table tbody tr {
+    contain-intrinsic-size: auto 9.25rem;
   }
 
   .pp-filter-menu {

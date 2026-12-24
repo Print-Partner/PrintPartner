@@ -11,7 +11,6 @@ import {
   useMutationState,
   useQuery,
   useQueryClient,
-  type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import {
@@ -26,16 +25,14 @@ import {
   type RefObject,
 } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { buildsQuery } from "../core/builds";
 import { CoreError, RedirectedRead, RedirectedWrite, signedOut } from "../core/client";
 import { KEEP_EDITS, keepEdits } from "../core/keepEdits";
 import { useModule } from "../core/modules";
 import { PLAN_NETWORK, planScope } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
-import { reread } from "../core/reread";
+import { rereadBuild } from "../core/reread";
 import { readCore, writeCore } from "../core/rust";
 import { useHere, whileHere } from "../core/whileHere";
-import { tasksQuery } from "../core/workflow";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
@@ -1159,7 +1156,7 @@ function useAccept(
     onSuccess: onAccepted,
     onError: (error) => {
       // The gate is gone and cannot say what happened, so the Plan tab must show it.
-      if (!here.current) return void refreshAfterAccept(client, id);
+      if (!here.current) return void rereadBuild(client, id);
       if (resendable(error)) return;
       open.current = null;
       onRefused();
@@ -1334,18 +1331,6 @@ function AcceptGate({
     </Dialog>
   );
 }
-
-const refreshAfterAccept = (client: QueryClient, id: number) =>
-  Promise.all(
-    [
-      planKey(id),
-      ["core", "build", id],
-      ["core", "workflow", id],
-      ["core", "history", id],
-      buildsQuery.queryKey,
-      tasksQuery.queryKey,
-    ].map((queryKey) => reread(client, queryKey)),
-  );
 
 const typing = () => document.activeElement?.matches(".pp-field input, .pp-quantity") ?? false;
 
@@ -1525,7 +1510,7 @@ function PlanBody({
             }
             setAccepted(receipt);
             setRefreshed(null);
-            void refreshAfterAccept(client, id);
+            void rereadBuild(client, id);
           }}
         />
       )}

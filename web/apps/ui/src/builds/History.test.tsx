@@ -9,6 +9,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { overviewOf } from "../core/overview.test-utils";
 import { routes } from "../routes";
 import { HISTORY_EMPTY } from "./planCopy";
 
@@ -994,6 +995,26 @@ describe("GRE-2505 what was pressed stays with the Build, and the user is not pu
     old!();
     expect(await screen.findByText(/A draft is open/)).toBeTruthy();
   });
+
+  it.each([
+    ["lands", (first: { land: (r: Response) => void }) => first.land(restored())],
+    ["loses its answer", (first: { lose: () => void }) => first.lose()],
+  ])(
+    "shows the new next action on an Overview still loading when the restore %s",
+    async (_, finish) => {
+      const { fetchMock, router, first } = await restoring();
+      const overview = overviewOf(fetchMock.getMockImplementation()!);
+      fetchMock.mockImplementation(overview.fetchMock);
+      await act(() => router.navigate("/builds/2"));
+      await waitFor(() => expect(overview.asked()).toBe(true));
+      overview.write();
+      finish(first);
+      await settled();
+      overview.answerOld();
+      expect(await screen.findByText("New step")).toBeTruthy();
+      expect(screen.queryByText("Old step")).toBeNull();
+    },
+  );
 
   it.each([
     ["answers", (old: () => Response) => old()],

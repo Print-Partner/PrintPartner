@@ -14,6 +14,7 @@ const checks = [
   "beds-expand.browser.mjs",
   "schedule.browser.mjs",
   "queue-move.browser.mjs",
+  "send-now.browser.mjs",
   "fleet-spools.browser.mjs",
 ];
 const statuses = checks.map((check) => {

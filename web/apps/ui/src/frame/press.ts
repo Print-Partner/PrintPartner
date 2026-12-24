@@ -1,6 +1,9 @@
 import { useLayoutEffect } from "react";
 
-/** How long after a press ends, and how near it, another press is still its double click. */
+/**
+ * How long after a press ends, and how near it, another press is still its double click. So is
+ * one anywhere on the control it was on: two taps of a finger can be further apart than this.
+ */
 const DOUBLE_CLICK_MS = 800;
 const DOUBLE_CLICK_PX = 24;
 
@@ -8,6 +11,9 @@ interface Press {
   id: number;
   x: number;
   y: number;
+  /** The control that it was on, if any, and the part of the window that this took up. */
+  on: Element | null;
+  area: DOMRect | null;
   /** The control in a dialog that it was on, if any, and where that was laid out. */
   control: Element | null;
   place: string | null;
@@ -38,7 +44,11 @@ const isOff = (target: EventTarget | null) =>
   target instanceof Element && target.closest("[aria-disabled=true]") !== null;
 
 type Point = Pick<Press, "x" | "y">;
-const near = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y) <= DOUBLE_CLICK_PX;
+const isInside = ({ left, right, top, bottom }: DOMRect, { x, y }: Point) =>
+  x > left && x < right && y > top && y < bottom;
+const near = (press: Press, at: Point) =>
+  Math.hypot(press.x - at.x, press.y - at.y) <= DOUBLE_CLICK_PX ||
+  (press.area !== null && isInside(press.area, at));
 
 /** Its click has come, or never will, so there is nothing left to refuse. */
 function settle(press: Press) {
@@ -132,9 +142,19 @@ function onKeyUp(event: KeyboardEvent) {
 
 const CONTROL = "button, a, input, select, textarea, label, summary, [role=option]";
 
-function dialogControl(target: EventTarget | null) {
-  const control = target instanceof Element ? target.closest(CONTROL) : null;
-  return control?.closest("[role=dialog], [role=alertdialog]") ? control : null;
+const controlAt = (target: EventTarget | null) =>
+  target instanceof Element ? target.closest(CONTROL) : null;
+const inDialog = (control: Element | null) =>
+  control?.closest("[role=dialog], [role=alertdialog]") ? control : null;
+
+/**
+ * Whether a finger went down on one control and its click comes to another, which took its place
+ * in between, as when a list is read again. A mouse makes no such click. A label hands its click
+ * to its own field, which is neither a button nor a link.
+ */
+function isRetargeted({ on }: Press, target: EventTarget | null) {
+  const clicked = controlAt(target);
+  return on !== null && clicked !== null && clicked !== on && clicked.matches("button, a");
 }
 
 /** Where an element is laid out, which scrolling does not change. */
@@ -161,13 +181,16 @@ function onPointerDown(event: PointerEvent) {
   if (event.button > 0) return;
   const { clientX: x, clientY: y, pointerId: id } = event;
   const now = performance.now();
-  const control = dialogControl(event.target);
+  const on = controlAt(event.target);
+  const area = on?.getBoundingClientRect() ?? null;
+  const control = inDialog(on);
   const refused = presses.some(
     (press) => near(press, { x, y }) && (now <= press.guarded || movedAway(press, now, control)),
   );
   const place = control && placeOf(control);
   const off = isOff(event.target);
-  last = { id, x, y, control, place, at: now, up: false, pending: true, refused, off, guarded: 0 };
+  const starts = { at: now, up: false, pending: true, guarded: 0 };
+  last = { id, x, y, on, area, control, place, refused, off, ...starts };
   keyed = false;
   presses = presses.filter((press) => {
     // It ended without a click, as a drag does, and gets none after this.
@@ -214,7 +237,8 @@ function onClick(event: MouseEvent) {
   // Not every browser says which press a click belongs to.
   const { pointerId } = event as Partial<PointerEvent>;
   const press = pointerId === undefined ? last : pressOf(pointerId);
-  if (press?.refused || (press?.off && !isOff(event.target))) swallow(event);
+  if (press && (press.refused || (press.off && !isOff(event.target)))) swallow(event);
+  else if (press && isRetargeted(press, event.target)) swallow(event);
   for (const press of presses) if (press.up) settle(press);
   // Nobody clicks elsewhere within a double click, so this ends that of every other place. A
   // second finger or a key makes no such click.

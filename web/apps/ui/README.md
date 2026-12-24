@@ -44,7 +44,10 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   asks. Import Radix Dialog from `src/frame/radixDialog.tsx`, which keeps the press
   that opens or closes a dialog from acting on the other side of it; ESLint refuses
   the package itself. A dialog that puts another button in a button's place while
-  it is open calls `endPress` from `src/frame/press.ts`. A browser presses a button
+  it is open calls `endPress` from `src/frame/press.ts`. So does a list row whose
+  buttons an answer moves. The second press of a double click then does nothing
+  anywhere on the control that the first one was on, and a tap that began on one
+  button never presses another that took its place. A browser presses a button
   when Space is let go, so that file also refuses a Space that went down before
   `endPress`. A press by Space, mouse or touch that went down on a button that was
   off (`aria-disabled`) does nothing if the button is on by the time it is let go;

@@ -1,0 +1,148 @@
+// Verifies GRE-2551 in real Chromium with a touch screen. A queued file is moved to another
+// printer elsewhere while Production still shows the old one. Two quick taps on Send now, at
+// either end of the button, make the one request that the core refuses: the second tap neither
+// sends the file to its new printer nor removes it, whatever lies under the finger by then. A
+// finger that is down while the queue is read again, and the row changes, does nothing when it is
+// lifted. A tap after that works. Synthetic data only. Run `npm run build` first. Standalone:
+// `node test/browser/send-now.browser.mjs`. Exits 77 without Chromium.
+import { log } from "node:console";
+import process from "node:process";
+import { chromium } from "playwright-core";
+import { fakeCore } from "./coreFixture.mjs";
+import { chromiumExecutable, serveDist } from "./harness.mjs";
+
+const QUEUE = "/api/v2/printer-send-queue";
+const send = (id, state) => ({
+  id,
+  filename: `plate-${id}.gcode`,
+  printer_id: "micron",
+  profile_id: 3,
+  state,
+  start: false,
+  wait_for_idle: false,
+  unit_count: 0,
+  created_at: "2026-11-05T19:00:00.000Z",
+  updated_at: "2026-11-05T19:05:00.000Z",
+  error: null,
+  upload_job_id: null,
+  outcome_unknown: false,
+});
+const refusal = (code, detail) => ({
+  status: 409,
+  body: { type: "about:blank", title: "Conflict", status: 409, code, detail },
+});
+
+let items;
+let writes;
+const base = fakeCore(3);
+function core(pathname, request) {
+  const dispatch = pathname.endsWith("/dispatch");
+  if (request.method === "GET" || !pathname.startsWith(QUEUE)) {
+    return pathname === QUEUE ? { status: 200, body: { items } } : base(pathname, request);
+  }
+  writes.push(`${request.method} ${pathname}`);
+  // The page sends the printer it shows. Only the first request can name the old one.
+  return dispatch && writes.length === 1
+    ? refusal("send_moved", "This file moved to another printer, so nothing was sent.")
+    : refusal("invalid_state", "The check takes no second request.");
+}
+
+/** Production with one file to send and, so that it reads the queue again, one on its way. */
+async function open(browser, origin, width) {
+  items = [send("going", "sending"), send("moving", "queued")];
+  writes = [];
+  const viewport = { width, height: 940 };
+  const context = await browser.newContext({ viewport, hasTouch: true, reducedMotion: "reduce" });
+  const page = await context.newPage();
+  await page.goto(`${origin}/builds/3/production`, { waitUntil: "load" });
+  const row = page.getByRole("group", { name: "Actions for plate-moving.gcode" });
+  const button = (name) => row.getByRole("button", { name });
+  await button("Send now").waitFor({ timeout: 20_000 });
+  await page.evaluate(() => globalThis.document.fonts.ready);
+  await button("Send now").scrollIntoViewIfNeeded();
+  const cdp = await context.newCDPSession(page);
+  const finger = (type, x, y) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
+  const down = (x, y) => finger("touchStart", x, y);
+  const up = () => finger("touchEnd");
+  const move = () => (items = [items[0], { ...items[1], printer_id: "h2d-spare" }]);
+  return { page, context, button, down, up, move };
+}
+
+/** Two points inside the button, near its ends, as a finger's two taps can be. */
+async function ends(button) {
+  const { x, y, width, height } = await button.boundingBox();
+  const middle = y + height / 2;
+  return [
+    [x + 6, middle],
+    [x + width - 6, middle],
+  ];
+}
+
+async function doubleTap(browser, origin, width, reversed) {
+  const { page, context, button, down, up, move } = await open(browser, origin, width);
+  const points = await ends(button("Send now"));
+  const [first, second] = reversed ? points.reverse() : points;
+  move();
+  await down(...first);
+  await up();
+  await page.getByText("so nothing was sent.").waitFor({ timeout: 5_000 });
+  await page.waitForTimeout(100);
+  await down(...second);
+  await up();
+  await page.waitForTimeout(400);
+  const problems = writes.length === 1 ? [] : [`two taps made ${writes.length}: ${writes}`];
+  // A tap that is not part of that one works.
+  await page.waitForTimeout(800);
+  const [again] = await ends(button("Send now"));
+  await down(...again);
+  await up();
+  await page.waitForTimeout(300);
+  if (writes.length !== 2) problems.push("a tap a second later did nothing");
+  await context.close();
+  return problems;
+}
+
+async function tapAcrossRead(browser, origin, width, name) {
+  const { page, context, button, down, up, move } = await open(browser, origin, width);
+  const [, point] = await ends(button(name));
+  const old = await button(name).elementHandle();
+  move();
+  await down(...point);
+  await old.waitForElementState("hidden", { timeout: 5_000 });
+  await up();
+  await page.waitForTimeout(400);
+  const problems = writes.length ? [`${name} held across a read made ${writes}`] : [];
+  await context.close();
+  return problems;
+}
+
+const executablePath = chromiumExecutable();
+if (!executablePath) {
+  log("send-now: SKIP, no Chromium found.");
+  process.exit(77);
+}
+const server = await serveDist({ core });
+const origin = `http://127.0.0.1:${server.address().port}`;
+const browser = await chromium.launch({ executablePath });
+try {
+  const checks = [];
+  for (const width of [900, 960, 1380]) {
+    checks.push([`double tap at ${width}`, () => doubleTap(browser, origin, width, false)]);
+    checks.push([`double tap back at ${width}`, () => doubleTap(browser, origin, width, true)]);
+  }
+  for (const width of [960, 1380])
+    for (const name of ["Send now", "Remove"])
+      checks.push([
+        `${name} across a read at ${width}`,
+        () => tapAcrossRead(browser, origin, width, name),
+      ]);
+  for (const [name, run] of checks) {
+    const problems = await run();
+    log(`send-now: ${problems.length ? "FAIL" : "ok"} ${name}${problems.map((p) => `; ${p}`)}`);
+    if (problems.length) process.exitCode = 1;
+  }
+} finally {
+  await browser.close();
+  server.close();
+}

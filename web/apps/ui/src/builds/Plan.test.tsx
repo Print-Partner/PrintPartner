@@ -2203,9 +2203,7 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
       ...rest,
       write: (sent) =>
         sent === path
-          ? new Promise<Response>((land, reject) =>
-              held.push({ land, lose: () => reject(lost()) }),
-            )
+          ? new Promise<Response>((land, reject) => held.push({ land, lose: () => reject(lost()) }))
           : undefined,
     });
     return { fetchMock, held };
@@ -2289,9 +2287,7 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
   };
 
   it("keeps to its draft when another one replaces it", async () => {
-    const { fetchMock, held, replace } = replaceable(() =>
-      problem(409, "reconciliation_required"),
-    );
+    const { fetchMock, held, replace } = replaceable(() => problem(409, "reconciliation_required"));
     const gate = await openGate();
     await pressAccept(gate);
     await waitFor(() => expect(held).toHaveLength(1));
@@ -2488,19 +2484,21 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
   };
 
   it("History shows the new revision when its first read started before the Accept landed", async () => {
-    const page = (...summaries: string[]) => () =>
-      json({
-        plan_id: 2,
-        entries: summaries.map((summary) => ({
-          id: `revision:${summary}`,
-          type: "revision",
-          at: "2026-11-05T10:10:00.000Z",
-          actor: "user",
-          summary,
-          link: { kind: "revision", id: summary },
-        })),
-        next_cursor: null,
-      });
+    const page =
+      (...summaries: string[]) =>
+      () =>
+        json({
+          plan_id: 2,
+          entries: summaries.map((summary) => ({
+            id: `revision:${summary}`,
+            type: "revision",
+            at: "2026-11-05T10:10:00.000Z",
+            actor: "user",
+            summary,
+            link: { kind: "revision", id: summary },
+          })),
+          next_cursor: null,
+        });
     const { fetchMock, held, old, land, hold } = landing(
       "/api/v2/plans/2/history",
       page("Accepted revision 4"),
@@ -2522,7 +2520,6 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
 
   it.each([
     ["Build", "/api/v2/plans/2"],
-    ["workflow", "/api/v2/plans/2/workflow"],
     ["Plan", "/api/v2/plans/2/drafts"],
     ["Builds", "/api/v2/plans"],
     ["next actions", "/api/v2/tasks"],
@@ -2538,9 +2535,10 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     await waitFor(() => expect(held).toHaveLength(1));
     leaving[0]![1](gate);
     hold();
-    // Overview reads the Build and its workflow. The Plan's own first read is behind the gate,
+    // Overview reads the Build. The Plan's own first read is behind the gate,
     // so only a dropped cache starts it again.
-    if (name === "Plan") act(() => void queryClient.resetQueries({ queryKey: ["core", "plan", 2] }));
+    if (name === "Plan")
+      act(() => void queryClient.resetQueries({ queryKey: ["core", "plan", 2] }));
     else fireEvent.click(screen.getByRole("link", { name: onBuilds ? "Builds" : "Overview" }));
     await waitFor(() => expect(old).toHaveLength(1));
     const asked = () => fetchMock.mock.calls.filter(([url]) => url === path).length;
@@ -2550,7 +2548,61 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     expect(old[0]!.signal!.aborted).toBe(true);
   });
 
-  it("keeps the save queued behind a Plan refresh waiting when a lost Accept reads it again", async () => {
+  it("shows the next action of a workflow whose first read crossed the Accept", async () => {
+    const workflow = (label: string) => () =>
+      json({
+        build: { id: 2, name: "Bracket kit" },
+        sources: { kind: "ready", attached_count: 1 },
+        accepted_plan: { kind: "none" },
+        working_plan: { kind: "none" },
+        stock: { kind: "not_ready" },
+        stages: [],
+        next_action: {
+          kind: "verify_prints",
+          label,
+          reason: "",
+          stage_id: "checkoff",
+          target: { plan_id: 2, tab: "checkoff", draft_id: null },
+          draft_id: null,
+          issue_count: null,
+          item_count: null,
+          unit_count: null,
+        },
+        active_work: {
+          awaiting_verification: 0,
+          failed_jobs: 0,
+          failed_verifications: 0,
+          printing_jobs: 0,
+          queued_jobs: 0,
+          remaining_units: 0,
+          sending_jobs: 0,
+          total_units: 0,
+        },
+      });
+    const { fetchMock, held, old, land, hold } = landing(
+      "/api/v2/plans/2/workflow",
+      workflow("Accept the draft"),
+      workflow("Print the Parts"),
+    );
+    renderAt(fetchMock);
+    const gate = await openGate();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leaving[0]![1](gate);
+    hold();
+    fireEvent.click(screen.getByRole("link", { name: "Overview" }));
+    await waitFor(() => expect(old).toHaveLength(1));
+    land();
+    await settled();
+    old[0]!.answer();
+    expect(await screen.findByText("Print the Parts")).toBeTruthy();
+    expect(screen.queryByText("Accept the draft")).toBeNull();
+  });
+
+  it.each([
+    ["on", true],
+    ["off", false],
+  ])("sends a save queued behind a Plan refresh after that one, network %s", async (_, online) => {
     const { fetchMock: inner, held } = holding(APPLY);
     let saved = draftHeader(1);
     const reads: ((read: Response) => void)[] = [];
@@ -2587,12 +2639,16 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     type("Customer", "Beta");
     fireEvent.click(screen.getByRole("link", { name: "History" }));
     await settled();
+    onlineManager.setOnline(online);
     held[0]!.land(problem(500, "internal"));
-    // The read from before the Accept is replaced, and the save waits for the new one.
-    await waitFor(() => expect(reads).toHaveLength(2));
+    // The save waits for the read that is on its way, which is not started again.
     await settled();
+    expect(reads).toHaveLength(1);
+    expect(saved.draft!.header.customer).not.toBe("Beta");
     slow = false;
-    reads.forEach((read) => read(json({ profile_id: 2, drafts: [DRAFT] })));
+    reads[0]!(json({ profile_id: 2, drafts: [DRAFT] }));
+    await settled();
+    onlineManager.setOnline(true);
     await waitFor(() => expect(saved.draft!.header.customer).toBe("Beta"));
     expect(saved.draft!.header.name).toBe("Bracket kit v3");
   });
@@ -3387,9 +3443,11 @@ describe("Plan writes and preview with real loopback redirect servers", () => {
     const gate = await screen.findByRole("dialog", { name: "Accept this draft" });
     const alert = await within(gate).findByRole("alert");
     expect(alert.textContent).toContain("was answered with a redirect");
-    expect(within(gate).getByRole("button", { name: /^Accept$/ }).getAttribute("aria-disabled")).toBe(
-      "true",
-    );
+    expect(
+      within(gate)
+        .getByRole("button", { name: /^Accept$/ })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
     expect(servers.first).toEqual(["GET /api/v2/plans/2/drafts/9/accept-preview"]);
     expect(servers.destination).toEqual([]);
   });

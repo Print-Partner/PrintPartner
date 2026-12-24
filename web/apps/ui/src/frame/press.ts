@@ -24,8 +24,8 @@ interface Press {
   x: number;
   y: number;
   /**
-   * The control that it was on, if any, and the part of the window that this took up. One beside
-   * a finger counts from its click on.
+   * The control that it was on, if any, and the part of the window that this took up, or the text
+   * that it was on. A control beside a finger counts from its click on.
    */
   on: Element | null;
   area: DOMRect | null;
@@ -80,7 +80,7 @@ const isInside = (box: DOMRect, at: Point) => distance(box, at) <= 1;
 const near = (press: Press, at: Pick<Press, "x" | "y" | "on">) =>
   Math.hypot(press.x - at.x, press.y - at.y) <= DOUBLE_CLICK_PX ||
   (press.area !== null &&
-    (isInside(press.area, at) ||
+    ((press.on !== null && isInside(press.area, at)) ||
       (distance(press.area, at) <= DOUBLE_CLICK_PX && !(at.on && isInPlace(press, at.on)))));
 
 function placeOf(element: Element): Place {
@@ -232,11 +232,10 @@ function isRetargeted(press: Press, clicked: Element | null) {
   return press.on !== null || !isInPlace(press, clicked);
 }
 
-/** The controls that a finger at `at`, or a double click of the one that is there, can reach. */
-function placesAround(at: Pick<Press, "x" | "y" | "on">): ReadonlyMap<Element, Place> {
-  const area = at.on?.getBoundingClientRect();
+/** The controls that a finger at `at`, or a double click of what is in `area`, can reach. */
+function placesAround(at: Point, area: Box | null): ReadonlyMap<Element, Place> {
   const isAround = (box: Box) =>
-    distance(box, at) <= FINGER_PX || (area !== undefined && gap(box, area) <= DOUBLE_CLICK_PX);
+    distance(box, at) <= FINGER_PX || (area !== null && gap(box, area) <= DOUBLE_CLICK_PX);
   return new Map(
     [...document.querySelectorAll(CONTROL)]
       .filter((control) => isAround(control.getBoundingClientRect()))
@@ -244,11 +243,18 @@ function placesAround(at: Pick<Press, "x" | "y" | "on">): ReadonlyMap<Element, P
   );
 }
 
+/** The element if it holds text itself, as a file's name does and the page around it does not. */
+const textAt = (target: EventTarget | null) =>
+  target instanceof Element &&
+  [...target.childNodes].some((node) => node instanceof Text && node.data.trim() !== "")
+    ? target
+    : null;
+
 /** The control of a press, with what is known of it. */
 function pressed(on: Element | null, event: Event) {
   return {
     on,
-    area: on?.getBoundingClientRect() ?? null,
+    area: (on ?? textAt(event.target))?.getBoundingClientRect() ?? null,
     place: on && placeOf(on),
     path: event.composedPath(),
     isInDialog: on?.closest("[role=dialog], [role=alertdialog]") != null,
@@ -284,10 +290,11 @@ function onPointerDown(event: PointerEvent) {
   const refused = presses.some(
     (press) => near(press, at) && (now <= press.guarded || movedAway(press, now, at)),
   );
-  const around = placesAround(at);
+  const what = pressed(on, event);
+  const around = placesAround(at, what.area);
   const off = isOff(event.target);
   const starts = { at: now, up: false, pending: true, scrolled: false, guarded: 0 };
-  last = { id, x, y, ...pressed(on, event), around, refused, off, ...starts };
+  last = { id, x, y, ...what, around, refused, off, ...starts };
   keyed = false;
   presses = presses.filter((press) => {
     // It ended without a click, as a drag does, and gets none after this.
@@ -316,8 +323,13 @@ function onPointerUp({ pointerId }: PointerEvent) {
   keyed = false;
 }
 
-/** The user scrolls, with a wheel or a finger. */
+/**
+ * The user scrolls, with a wheel or a finger. What comes under it then is what they looked for, so
+ * a tap on no control has no double click any more.
+ */
 function onScrolling() {
+  const now = performance.now();
+  presses = presses.filter((press) => press.on || press.pending || now <= press.guarded);
   for (const press of presses) press.scrolled = true;
 }
 
@@ -348,8 +360,9 @@ function onClick(event: MouseEvent) {
   if (press && (press.refused || (press.off && !isOff(event.target)))) swallow(event);
   else if (press && isRetargeted(press, clicked)) swallow(event);
   else if (press && clicked && !press.on) {
-    const around = new Map([...placesAround({ ...press, on: clicked }), ...press.around]);
-    Object.assign(press, pressed(clicked, event), { around });
+    const what = pressed(clicked, event);
+    const around = new Map([...placesAround(press, what.area), ...press.around]);
+    Object.assign(press, what, { around });
   }
   for (const press of presses) if (press.up) settle(press);
   // Nobody clicks elsewhere within a double click, so this ends that of every other place. A

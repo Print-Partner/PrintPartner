@@ -441,6 +441,25 @@ describe("in a dialog whose buttons stay", () => {
     expect(clickAt(button("More"), 74)).toBe(true);
   });
 
+  it("refuses the button that came anywhere on a tapped text, but not one that was there", () => {
+    const text = screen.getByRole("heading", { name: "Box" });
+    places.set("Box", 100);
+    layOut(200);
+    clickAt(text, 102);
+    layOut(80);
+    expect(clickAt(button("More"), 132)).toBe(false);
+    vi.advanceTimersByTime(1000);
+    clickAt(text, 102);
+    expect(clickAt(button("More"), 132)).toBe(true);
+  });
+
+  it("does not refuse the button that the user scrolled to after a tap on none", () => {
+    clickAt(backdrop(), 75);
+    fireEvent.wheel(backdrop());
+    layOut(35);
+    expect(clickAt(button("More"), 76)).toBe(true);
+  });
+
   it("guards a button that a phone gave a tap beside it", () => {
     fireEvent.pointerDown(document.body, { ...at, clientX: 75 });
     fireEvent.pointerUp(document.body, { ...at, clientX: 75 });

@@ -6,7 +6,9 @@
 // changes, does nothing when it is lifted, nor does a second press right after it. Neither does
 // the second of two taps when the row moved in between, or a finger that went down on an empty
 // place which a button has taken when it is lifted, also because the browser scrolled the page. Two
-// taps on a file's name do nothing to the button that comes there in between. A tap just beside a button counts as one on it, as a phone does. A tap after that works.
+// taps anywhere on a file's name do nothing to the button that comes there in between, unless the
+// user scrolled to it. A tap just beside a button counts as one on it, as a phone does. A tap after
+// that works.
 // Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/send-now.browser.mjs`, with part of a name to run only those. Exits 77
 // without Chromium.
@@ -331,8 +333,8 @@ const TAPPED_NAMES = {
   },
 };
 
-/** Two taps on a name, and the buttons of another file come there in between. */
-async function tapOnName(browser, origin, name, what) {
+/** Two taps on a name, `apart` from each other, and another file's buttons come there in between. */
+async function tapOnName(browser, origin, name, what, apart) {
   const { list, change, settled, rehearse } = TAPPED_NAMES[what];
   const problems = [];
   let point;
@@ -354,17 +356,24 @@ async function tapOnName(browser, origin, name, what) {
       const { x, y, height } = await button(name).boundingBox();
       point = [x + 20, y + height / 2];
     } else {
-      const isControl = await page.evaluate(
-        ([x, y]) => !!globalThis.document.elementFromPoint(x, y)?.closest("button, a"),
-        point,
+      const second = [point[0] + apart, point[1]];
+      const isOnName = await page.evaluate(
+        ([one, other]) => {
+          const [on, too] = [one, other].map((at) => globalThis.document.elementFromPoint(...at));
+          return on === too && !on?.closest("button, a");
+        },
+        [point, second],
       );
-      if (isControl) problems.push("the first tap was not on a name");
+      if (!isOnName) problems.push("the taps were not both on one name");
+      const scrolled = () => page.evaluate(() => globalThis.scrollY);
+      const before = await scrolled();
       await down(...point);
       change();
       await settled(page);
       await up();
       await page.waitForTimeout(100);
-      await down(...point);
+      if (rehearse && (await scrolled()) !== before) problems.push("the page scrolled by itself");
+      await down(...second);
       await up();
       await page.waitForTimeout(400);
       if (writes.length) problems.push(`the second tap made ${writes}`);
@@ -372,6 +381,34 @@ async function tapOnName(browser, origin, name, what) {
     await context.close();
   }
   return problems;
+}
+
+/** A tap on a file's name, a wheel that brings Send now under it, and at once a tap on that. */
+async function tapAfterWheel(browser, origin) {
+  const { page, context, button, down, up } = await open(browser, origin, 390);
+  items = TAPPED_NAMES["the last file is removed"].list();
+  await page.reload({ waitUntil: "load" });
+  await button("Send now").waitFor({ timeout: 20_000 });
+  const name = page.getByText("plate-older.gcode").first();
+  await name.evaluate((text) => text.scrollIntoView({ block: "center" }));
+  const from = await name.boundingBox();
+  const to = await button("Send now").boundingBox();
+  const point = [to.x + 20, from.y + from.height / 2];
+  await page.mouse.move(...point);
+  await down(...point);
+  await up();
+  await page.mouse.wheel(0, to.y + to.height / 2 - point[1]);
+  await page.waitForFunction(
+    (at) =>
+      globalThis.document.elementFromPoint(...at)?.closest("button")?.textContent === "Send now",
+    point,
+    { timeout: 600 },
+  );
+  await down(...point);
+  await up();
+  await page.waitForTimeout(400);
+  await context.close();
+  return writes.length === 1 ? [] : [`the tap after the wheel made ${writes.length} requests`];
 }
 
 const executablePath = chromiumExecutable();
@@ -425,10 +462,12 @@ try {
       ]);
   for (const what of Object.keys(TAPPED_NAMES))
     for (const name of ["Send now", "Remove"])
-      checks.push([
-        `${name} under a tapped name as ${what}`,
-        () => tapOnName(browser, origin, name, what),
-      ]);
+      for (const apart of [0, 26])
+        checks.push([
+          `${name} under a tapped name as ${what}, ${apart} px apart`,
+          () => tapOnName(browser, origin, name, what, apart),
+        ]);
+  checks.push(["Send now that a wheel brought to a tap", () => tapAfterWheel(browser, origin)]);
   const wanted = process.argv[2] ?? "";
   for (const [name, run] of checks.filter(([name]) => name.includes(wanted))) {
     const problems = await run();

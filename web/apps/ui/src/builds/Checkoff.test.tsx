@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { endRequests } from "../core/client";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
@@ -110,13 +111,13 @@ const reads =
     );
   };
 
-function renderAt(fetchImpl: ReturnType<typeof core>) {
+function renderAt(fetchImpl: ReturnType<typeof core>, retryDelay = 0) {
   vi.stubGlobal("fetch", fetchImpl);
   const router = createMemoryRouter(routes, { initialEntries: ["/builds/2/checkoff"] });
   const queryClient = createQueryClient();
   queryClient.setDefaultOptions({
     queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
-    mutations: { ...queryClient.getDefaultOptions().mutations, retryDelay: 0 },
+    mutations: { ...queryClient.getDefaultOptions().mutations, retryDelay },
   });
   render(<App router={router} queryClient={queryClient} />);
   return router;
@@ -421,6 +422,35 @@ describe("CHK-03 in-flight and stale writes", () => {
     expect(sent).toHaveLength(4);
     for (const body of sent) expect(body).toEqual(sent[0]);
     expect(screen.queryByText(/may have landed/)).toBeNull();
+  });
+
+  it.each([
+    ["before its answer is lost", true],
+    ["before it is sent again", false],
+  ])("a burst that may have landed still says so when the session ends %s", async (_, at) => {
+    const fetchMock = core(
+      reads(units, () => {
+        if (at) endRequests(true);
+        return Promise.reject(new TypeError("Failed to fetch"));
+      }),
+    );
+    renderAt(fetchMock, 50);
+    await screen.findByRole("group", { name: /^bracket\.stl/ });
+    fireEvent.click(box("bracket.stl", 2));
+    fireEvent.click(screen.getByRole("button", { name: "Record 1 picked unit" }));
+    await waitFor(() => expect(posts(fetchMock)).toHaveLength(1));
+    endRequests(true);
+    const failed = async () =>
+      (await screen.findByText("Could not record the burst.")).closest<HTMLElement>(
+        "[role=alert]",
+      )!;
+    const alert = await failed();
+    expect(alert.textContent).toContain("Failed to fetch");
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await act(() => new Promise((settled) => setTimeout(settled, 80)));
+    expect(screen.getByText(/may have landed/)).toBeTruthy();
+    expect((await failed()).textContent).toContain("Failed to fetch");
+    expect(posts(fetchMock)).toHaveLength(1);
   });
 
   it("a Retry that lands keeps a pick of the same unit in the other field", async () => {

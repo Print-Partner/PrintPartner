@@ -509,7 +509,9 @@ core at 1440x900 and 390x844: `mobile-sheet` (Farm and Today details),
 on sideways overflow at both sizes, and all of those but `beds-expand` on an axe
 violation. `mobile-sheet` checks overflow, stacked rows, the focus trap and axe
 (with a printer's sheet open) on the phone only; at 1440x900 it checks the side
-panel's position and size. `all.mjs`
+panel's position and size. `signed-out` also runs in Chromium: a Plan the user
+typed on stays open when the session ends, and leaving it loads sign-in as a new
+document, so a save that still waited is never sent. `all.mjs`
 lists its checks by name, so add a new `*.browser.mjs` file there. Under `xvfb-run` the harness reads the
 script's stderr on its own descriptor, because `xvfb-run` merges stderr into
 stdout. A missing engine prints `SKIP <engine>`. `test/browser/all.mjs` runs

@@ -9,7 +9,7 @@ import { CommandPalette, type Command } from "./CommandPalette";
 import { ConnectionProvider, useConnection } from "./connection";
 import { DESTINATIONS, shortcutLabel } from "./destinations";
 import { HelpDialog } from "./HelpDialog";
-import { SignedOutBanner } from "./SignedOutBanner";
+import { SignedOutBanner, useKeptPage } from "./SignedOutBanner";
 import { useNativeMenu } from "./useNativeMenu";
 import { useCharacterShortcuts, useShortcuts } from "./useShortcuts";
 
@@ -34,6 +34,7 @@ function SignOutButton() {
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const signedOut = useKeptPage() !== null;
   const signOut = () => {
     if (busy) return;
     setBusy(true);
@@ -48,6 +49,7 @@ function SignOutButton() {
         setBusy(false);
       });
   };
+  if (signedOut) return null;
   return (
     <>
       <button

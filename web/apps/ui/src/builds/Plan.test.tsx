@@ -10,6 +10,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { endRequests } from "../core/client";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
@@ -433,7 +434,7 @@ describe("Plan refresh after Source changes", () => {
     let reads = 0;
     const { fetchMock } = setup(
       () => (sends++ === 0 ? problem(503, "outcome_unknown") : undefined),
-      () => (reads++ === 0 ? problem(401, "not_authenticated") : json(refreshed)),
+      () => (reads++ === 0 ? problem(503, "unavailable") : json(refreshed)),
     );
     await staleSave();
     click("Refresh from Sources");
@@ -445,7 +446,6 @@ describe("Plan refresh after Source changes", () => {
     await tab("Plan");
     click("Check refresh");
     await screen.findByRole("button", { name: "Load refreshed draft" });
-    expect(screen.getByRole("link", { name: "sign in" })).toBeTruthy();
     expect(writes(fetchMock)).toHaveLength(3);
     expect(writes(fetchMock)[2]).toEqual(writes(fetchMock)[1]);
     expect(quantity("bracket").value).toBe("7");
@@ -884,19 +884,22 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     const name = await screen.findByRole<HTMLInputElement>("textbox", { name: "Name" });
     fireEvent.change(name, { target: { value: "Bracket kit v3" } });
     fireEvent.keyDown(name, { key: "Enter" });
-    const link = await screen.findByRole("link", { name: "sign in" });
-    expect(link.closest("p")?.textContent).toBe(
+    await screen.findByText(/this change is not saved/);
+    const links = screen.getAllByRole("link", { name: "sign in" });
+    expect(links.map((link) => link.closest("p")?.textContent)).toEqual([
+      "You were signed out. Copy any text you have not saved before you sign in.",
       "You were signed out, and this change is not saved. Copy it before you sign in.",
-    );
-    expect(link.getAttribute("href")).toBe("/login?next=%2Fbuilds%2F2%2Fplan");
-    // The refetch's 401s arrived too; the Plan and the typed value stay.
-    await waitFor(() =>
-      expect(
-        fetchMock.mock.calls.filter(([path, init]) => !init?.method && path !== "/health").length,
-      ).toBeGreaterThan(4),
-    );
+    ]);
+    for (const link of links) {
+      expect(link.getAttribute("href")).toBe("/login?next=%2Fbuilds%2F2%2Fplan");
+    }
+    // The next session can be on other data, so an edit made here after it is not sent.
+    signedOut = false;
+    fireEvent.change(name, { target: { value: "Bracket kit v4" } });
+    fireEvent.blur(name);
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
     expect(screen.queryByRole("heading", { name: "Sign in" })).toBeNull();
-    expect(field("Name").value).toBe("Bracket kit v3");
+    expect(field("Name").value).toBe("Bracket kit v4");
     expect(writes(fetchMock)).toHaveLength(1);
   });
 
@@ -2195,7 +2198,7 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
   /** The Plan on a core that can end the session, after which a read finds out. */
   const openPlan = async (write?: Handler) => {
     let ended = false;
-    const signedIn = core({ write });
+    let signedIn = core({ write });
     const fetchMock = vi.fn((path: string, init?: RequestInit) =>
       ended && path !== "/health"
         ? Promise.resolve(problem(401, "unauthenticated"))
@@ -2207,7 +2210,13 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
       ended = true;
       await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
     };
-    return { fetchMock, endSession };
+    /** Another tab signs in and turns Orders off; this page then asks for the Modules again. */
+    const ordersOffElsewhere = () => {
+      ended = false;
+      signedIn = core({ orders: "off" });
+      return act(() => queryClient.invalidateQueries({ queryKey: ["core", "modules"] }));
+    };
+    return { fetchMock, endSession, ordersOffElsewhere };
   };
   const quantity = (part: string) =>
     screen.getByRole<HTMLInputElement>("textbox", { name: new RegExp(`^Quantity of ${part}`) });
@@ -2248,6 +2257,30 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     await endSession();
     expect(field("Customer").value).toBe("Acme Tools");
     expect(writes(fetchMock)).toEqual([]);
+  });
+
+  it("keeps the Customer on screen when Orders is turned off in the next session", async () => {
+    const { endSession, ordersOffElsewhere } = await openPlan();
+    enter(field("Customer"), "Acme Tools");
+    await endSession();
+    await ordersOffElsewhere();
+    expect(field("Customer").value).toBe("Acme Tools");
+  });
+
+  it("still says that an Accept may have gone through when the session ends after it", async () => {
+    const { fetchMock } = await openPlan(() => {
+      endRequests(true);
+      return Promise.reject(new TypeError("Failed to fetch"));
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    const gate = within(await screen.findByRole("dialog", { name: "Accept this draft" }));
+    await gate.findByText(/saves a snapshot/);
+    fireEvent.click(gate.getByRole("button", { name: "Accept" }));
+    await gate.findByText(/could not confirm whether Accept went through/);
+    fireEvent.click(gate.getByRole("button", { name: "Accept" }));
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    expect(gate.getByText(/could not confirm whether Accept went through/)).toBeTruthy();
+    expect(writes(fetchMock)).toHaveLength(1);
   });
 
   it("stays on another tab of the Build, which keeps the Plan's fields", async () => {

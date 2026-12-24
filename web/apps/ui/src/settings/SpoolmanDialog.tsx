@@ -147,7 +147,9 @@ export function SpoolmanDialog({ action, offline, onClose, onSaved, refresh, onR
           return;
         }
         let outcome: Recovery = "uncertain";
-        if (failure instanceof CoreError && failure.problem && failure.status < 500) {
+        // The gateway refuses an ended session in its own words, not with the core's problem.
+        const refused = failure instanceof CoreError && (failure.problem || failure.status === 401);
+        if (refused && failure.status < 500) {
           if (failure.code === "integration_changed") {
             outcome = "changed";
           } else if (failure.code === "integration_not_found") {

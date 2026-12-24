@@ -171,17 +171,18 @@ export const endRequests = (now: boolean) => {
 };
 export const requestsEnded = () => ended;
 
-/** What a request gets that is not sent: a definite refusal, unlike an answer that was lost. */
-function notSent(path: string) {
+/** Refuses a request once the page's session ended: a definite refusal, unlike a lost answer. */
+function refuseEnded(path: string) {
+  if (!ended) return;
   const error = new CoreError(401, path, "You were signed out, so nothing was sent.");
   error.problem = true;
-  return error;
+  throw error;
 }
 
 export async function fetchCore(
   path: string,
   init?: RequestInit,
-  options?: { notifyUnauthorized?: boolean; rejectRedirect?: boolean },
+  options?: { notifyUnauthorized?: boolean; rejectRedirect?: boolean; afterEnd?: boolean },
 ): Promise<Response> {
   if (!SAME_ORIGIN_PATH.test(path)) {
     throw new TypeError(
@@ -191,8 +192,7 @@ export async function fetchCore(
   const method = (init?.method ?? "GET").toUpperCase();
   const write = method !== "GET" && method !== "HEAD";
   const manual = write || options?.rejectRedirect === true;
-  // Whether the core answers at all is asked without a session.
-  if (ended && path !== "/health") throw notSent(path);
+  if (!options?.afterEnd) refuseEnded(path);
   // A followed 307 or 308 sends the write again to the Location.
   const response = await fetch(path, {
     ...init,
@@ -223,7 +223,9 @@ export async function fetchCore(
  * SPA fallback answers that path with index.html, which must not count.
  */
 export async function checkCoreHealth(signal?: AbortSignal): Promise<void> {
-  const response = await fetchCore("/health", { headers: { accept: "application/json" }, signal });
+  const init = { headers: { accept: "application/json" }, signal };
+  // Whether the core answers at all does not depend on the session, and nothing else is read.
+  const response = await fetchCore("/health", init, { afterEnd: true });
   if (!response.headers.get("content-type")?.includes("application/json")) {
     throw new CoreError(response.status, "/health");
   }

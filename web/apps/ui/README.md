@@ -123,18 +123,18 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   reset link replaces the URL to remove the token. A successful reset uses the
   new session and opens Today; an invalid or expired link offers a fresh request.
 - **Signed out.** A 401 opens `/login?next=<this page>` (`App.tsx`), from a read
-  or a write. Writes that hold an edit only on screen opt out with
-  `meta: KEEP_EDITS` (the Plan's header save and autosave): their 401 never
-  navigates, the save status says "You were signed out, and this change is not
-  saved. Copy it before you sign in.", with a sign-in link
-  (`src/auth/SignedOutNote.tsx`), and while one is pending or refused, read 401s
-  (such as the refetch after the failed save) do not navigate either. A page
-  the user has typed on also stays open, and says "You were signed out. Copy any
-  text you have not saved before you sign in." (`src/frame/SignedOutBanner.tsx`).
+  or a write. A page the user has typed on stays open instead, and says "You were
+  signed out. Copy any text you have not saved before you sign in."
+  (`src/frame/SignedOutBanner.tsx`). So does one with a write that holds an edit
+  only on screen, marked `meta: KEEP_EDITS` (the Plan's header save and
+  autosave), pending or refused; its save status then says "You were signed out,
+  and this change is not saved. Copy it before you sign in."
+  (`src/auth/SignedOutNote.tsx`).
   From then on it is only to copy from: `fetchCore` sends nothing more for it, also
   after signing in from another tab, because the new session can be on other data,
-  such as a restored backup. Printer status stops at the last reading; a file's
-  preview image can still load. Going to another section, such as from Library to
+  such as a restored backup. Only `/health` is still asked, for whether the core
+  answers. A write whose answer was lost before that still says so. Printer status
+  stops at the last reading; a file's preview image can still load. Going to another section, such as from Library to
   Farm, loads sign-in afresh, so a save that still waits is never sent. The page stays open even when that text is saved by now: a
   wrong guess would lose text
   (`src/frame/typedText.ts`). Search boxes and passwords do not count.

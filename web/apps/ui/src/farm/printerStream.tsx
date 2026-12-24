@@ -119,6 +119,7 @@ export function PrinterStreamProvider({ children }: { children: ReactNode }) {
       watchQuiet(current);
       current.onopen = () => {
         if (socket !== current) return;
+        if (requestsEnded()) return drop(current);
         watchQuiet(current);
         // A resume that missed nothing gets no frame until the next heartbeat; the open
         // socket is already current.
@@ -126,6 +127,8 @@ export function PrinterStreamProvider({ children }: { children: ReactNode }) {
       };
       current.onmessage = (message) => {
         if (socket !== current) return;
+        // It can have connected with the next session just before this page knew.
+        if (requestsEnded()) return drop(current);
         let raw: unknown;
         try {
           raw = JSON.parse(String(message.data));

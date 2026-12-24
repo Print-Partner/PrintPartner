@@ -336,6 +336,26 @@ describe("UI3-04 with the stream down the last-known state shows its time", () =
     expect(pulse().textContent).toContain("Live updates down. Last known");
   });
 
+  it("shows nothing from a socket that connects once the session has ended", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    renderAt("/farm");
+    snapshot();
+    await screen.findByRole("table", { name: "Printers" });
+    act(() => socket().close());
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(sockets).toHaveLength(2);
+    endRequests(true);
+    const [first] = FLEET;
+    snapshot([{ ...first!, name: "Another installation's printer" }], 1, "s2");
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    endRequests(false);
+    expect(sockets).toHaveLength(2);
+    expect(socket().readyState).toBe(WebSocket.CLOSED);
+    expect(pulse().textContent).toContain("Live updates down. Last known");
+    expect(screen.queryByText("Another installation's printer")).toBeNull();
+    expect(row("Trident")).toBeTruthy();
+  });
+
   it("announces that the pulse went stale", async () => {
     renderAt("/builds");
     snapshot();

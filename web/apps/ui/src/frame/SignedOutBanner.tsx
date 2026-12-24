@@ -16,9 +16,12 @@ export const keptPage = {
   },
 };
 
+/** The sign-in link of a kept page, or null. */
+export const useKeptPage = () => useSyncExternalStore(keptPage.subscribe, keptPage.get);
+
 /** Says so on a page that stayed open, and in its dialog, where the page behind is hidden. */
 export function SignedOutBanner() {
-  const link = useSyncExternalStore(keptPage.subscribe, keptPage.get);
+  const link = useKeptPage();
   if (link === null) return null;
   return (
     <p role="alert" className="pp-banner" data-kind="error">

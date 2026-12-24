@@ -55,7 +55,7 @@ afterEach(() => {
 /** The app at `path` on a core whose session can end, after which it refuses everything. */
 function openApp(path: string) {
   let signedIn = true;
-  let held: { path: string; land?: (answer: Response) => void } | null = null;
+  let refuseWrite = false;
   const sent: string[] = [];
   const answers: Record<string, unknown> = {
     "/api/v2/board/builds": { builds: [BUILD] },
@@ -78,11 +78,9 @@ function openApp(path: string) {
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/health") return json(HEALTH);
       sent.push(`${init?.method ?? "GET"} ${url}`);
-      if (held && !held.land && !init?.method && url.startsWith(held.path)) {
-        const hold = held;
-        return new Promise<Response>((land) => (hold.land = land));
-      }
-      if (!signedIn) return json({ detail: "refused" }, 401);
+      const refused = refuseWrite && init?.method === "POST";
+      if (refused) refuseWrite = false;
+      if (!signedIn || refused) return json({ detail: "refused" }, 401);
       if (init?.method === "POST") return json(NOTE);
       return url in answers ? json(answers[url]) : json({}, 503);
     }),
@@ -111,12 +109,9 @@ function openApp(path: string) {
         await new Promise((settled) => setTimeout(settled, 30));
       });
     },
-    /** Holds the next read of `path` until the test gives its answer. */
-    holdNext: (path: string) => {
-      const hold: NonNullable<typeof held> = (held = { path });
-      return Object.assign((answer: Response) => hold.land!(answer), {
-        waiting: () => hold.land !== undefined,
-      });
+    /** Refuses the next write only, as when the user signs in elsewhere right after it. */
+    refuseNextWrite: () => {
+      refuseWrite = true;
     },
     signInElsewhere: () => {
       signedIn = true;
@@ -145,6 +140,7 @@ describe("typed text when the session ends", () => {
     expect(app.path()).toBe("/board");
     expect(box.isConnected && box.value).toBe("Check the fi");
     expect(screen.getByText(NOT_SAVED).textContent).toBe(SIGNED_OUT);
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
     fireEvent.click(screen.getByRole("link", { name: "sign in" }));
     await waitFor(() => expect(loaded).toHaveBeenCalledWith("/login?next=%2Fboard"));
   });
@@ -248,18 +244,15 @@ describe("typed text when the session ends", () => {
     expect(box.isConnected && box.value).toBe(NOTE.body);
   });
 
-  it("sends nothing more after a save that settles once the user signed in elsewhere", async () => {
+  it("sends nothing more after a refused save, also when the user signs in elsewhere at once", async () => {
     const app = openApp("/board");
     const box = await note();
     type(box, NOTE.body);
-    app.endSessionUnseen();
-    // Save waits for the notes to be read again, which the user's new session answers.
-    const land = app.holdNext("/api/v2/board/notes");
+    app.refuseNextWrite();
+    app.sent.length = 0;
     fireEvent.click(screen.getByRole("button", { name: "Save note" }));
-    await waitFor(() => expect(land.waiting()).toBe(true));
-    app.signInElsewhere();
-    await act(async () => land(json({ notes: [], imported_posts: [] })));
     await screen.findByText(NOT_SAVED);
+    expect(app.sent).toEqual(["POST /api/v2/board/notes"]);
     app.sent.length = 0;
     fireEvent.click(screen.getByRole("button", { name: "Save note" }));
     await act(() => new Promise((settled) => setTimeout(settled, 30)));
@@ -292,17 +285,37 @@ describe("typed text when the session ends", () => {
     expect(app.sent).toEqual([]);
   });
 
-  it("keeps what was typed when a save is pressed on a kept page, and says it was not sent", async () => {
-    const app = openApp("/settings");
+  const spoolman = async () => {
     await screen.findByText("No integrations yet.");
     fireEvent.click(screen.getByRole("button", { name: "Add Spoolman" }));
     const dialog = within(await screen.findByRole("dialog", { name: "Add Spoolman" }));
     const url = dialog.getByLabelText<HTMLInputElement>("Base URL");
     type(dialog.getByLabelText("Name"), "Spools");
     type(url, "http://192.0.2.20:7912");
+    const save = () => fireEvent.click(dialog.getByRole("button", { name: "Save Spoolman" }));
+    return { dialog, url, save };
+  };
+
+  it("keeps what was typed when a save is pressed on a kept page, and says it was not sent", async () => {
+    const app = openApp("/settings");
+    const { dialog, url, save } = await spoolman();
     await app.endSession();
-    fireEvent.click(dialog.getByRole("button", { name: "Save Spoolman" }));
+    save();
     await dialog.findByText("You were signed out, so nothing was sent.");
+    expect(url.isConnected && url.value).toBe("http://192.0.2.20:7912");
+  });
+
+  it("keeps a Spoolman server the gateway refused, and sends it once", async () => {
+    const app = openApp("/settings");
+    const { dialog, url, save } = await spoolman();
+    app.refuseNextWrite();
+    app.sent.length = 0;
+    save();
+    await dialog.findByText(NOT_SAVED);
+    await dialog.findByText("refused");
+    save();
+    await dialog.findByText("You were signed out, so nothing was sent.");
+    expect(app.sent).toEqual(["POST /api/v2/integrations"]);
     expect(url.isConnected && url.value).toBe("http://192.0.2.20:7912");
   });
 });

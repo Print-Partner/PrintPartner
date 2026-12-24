@@ -14,9 +14,10 @@ export const sendQueueQuery = {
   retry: (failures: number, error: Error) => !(error instanceof RedirectedRead) && failures < 3,
 } as const;
 
-type SendStatus = "Not sent" | "Sending" | "Sent" | "Failed" | "Outcome unknown";
+type SendStatus = "Not sent" | "Sending" | "Sent" | "Failed" | "Outcome unknown" | "Removed";
 
 export function sendStatus(item: QueuedSend): SendStatus {
+  if (item.state === "cancelled") return "Removed";
   if (item.outcome_unknown) return "Outcome unknown";
   switch (item.state) {
     case "queued":

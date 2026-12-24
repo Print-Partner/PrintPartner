@@ -85,6 +85,7 @@ import {
   useUnsavedEdits,
   type SentEdits,
   type SomeEdits,
+  type Taken,
   type UnsavedEdits,
 } from "./unsavedEdits";
 import "./job-parts.css";
@@ -386,13 +387,12 @@ function SaveStatus({
   const lists = [refused && `Not saved: ${refused}.`, unsure && `Save not confirmed: ${unsure}.`]
     .filter(Boolean)
     .join(" ");
-  // The refusal is of the last save. Once an earlier one left something too, all are named.
-  const isMore = left.some(({ field }) => !sent || !(field in sent.values));
   const text =
     writes.header.isPending || writes.parts.isPending
-      ? "Saving to the draft"
+      ? // Named at once, as the next edit of such a field replaces what is saved there by then.
+        `Saving to the draft${lists && `. ${lists}`}`
       : failed
-        ? `${failureText(failed)}${isMore ? ` ${lists}` : ""}`
+        ? `${failureText(failed)}${lists && ` ${lists}`}`
         : left.length > 0
           ? `${lists} Enter again what you still need.`
           : last.isSuccess
@@ -429,9 +429,16 @@ const sentAs = (header: BuildHeader, field: keyof HeaderFields, text: string) =>
   headerOf({ ...fieldsOf(header), [field]: text })[field];
 
 const headerEdit = (field: keyof HeaderFields) => `header.${field}`;
-const headerValue = (saved: BuildHeader, field: keyof HeaderFields, text: string) => ({
+/** `seen` is the header that the user has seen, and when the fields took it. */
+const headerValue = (
+  saved: BuildHeader,
+  seen: { header: BuildHeader; at: number },
+  field: keyof HeaderFields,
+  text: string,
+) => ({
   name: `${HEADER_FIELDS.find((known) => known.field === field)!.label}: ${text || "(blank)"}`,
   value: sentAs(saved, field, text),
+  was: { value: seen.header[field], at: seen.at },
   read: (plan: PlanData) => savedHeader(plan)[field],
   version: headerVersion,
 });
@@ -462,6 +469,7 @@ function HeaderForm({
   const [fields, setFields] = useState(() => fieldsOf(saved));
   // The Plan whose header the fields show, and whether they are to take a newer one.
   const [taken, setTaken] = useState(data);
+  const [takenAt, setTakenAt] = useState(edits.now);
   const [isBehind, setIsBehind] = useState(false);
   const [typed, setTyped] = useState<ReadonlySet<keyof HeaderFields>>(new Set());
   // Header writes not yet settled, oldest first.
@@ -496,6 +504,7 @@ function HeaderForm({
       setTyped(kept);
       setIsBehind(false);
       setTaken(data);
+      setTakenAt(edits.now());
       setFields(
         Object.fromEntries(
           Object.entries(fields).map(([field, v]) => [
@@ -508,6 +517,7 @@ function HeaderForm({
   } else if (taken !== data) setTaken(data);
   /** The Plan as far as the user has seen it. */
   const seen = isBehind ? taken : data;
+  const seenHeader = { header: savedHeader(seen), at: takenAt };
   const [invalid, setInvalid] = useState(false);
   const offline = useConnection() === "offline";
   const orders = useModule("orders");
@@ -542,7 +552,7 @@ function HeaderForm({
     const key = newKey();
     const changes: Partial<HeaderFields> = Object.fromEntries(changed.map((f) => [f, fields[f]]));
     const values = Object.fromEntries(
-      changed.map((f) => [headerEdit(f), headerValue(saved, f, fields[f])]),
+      changed.map((f) => [headerEdit(f), headerValue(saved, seenHeader, f, fields[f])]),
     );
     const sent = edits.send(owner, seen, values);
     setHeld([...held, { key, changes, sent }]);
@@ -568,7 +578,7 @@ function HeaderForm({
               onChange={(event) => {
                 setFields({ ...fields, [f.field]: event.target.value });
                 setTyped(new Set(typed).add(f.field));
-                const value = headerValue(saved, f.field, event.target.value);
+                const value = headerValue(saved, seenHeader, f.field, event.target.value);
                 edits.type(owner, headerEdit(f.field), value, seen);
               }}
               onBlur={() => commit(f.field, false)}
@@ -611,8 +621,11 @@ function useQuantityField(
   queued: PlanChoice | undefined,
   locked: boolean,
   on: {
-    save: (choice: PlanChoice) => string;
-    type: (text: string) => void;
+    /** `was` is the saved quantity as far as the user has seen it. */
+    save: (choice: PlanChoice, was: Taken<number | null>) => string;
+    type: (text: string, was: Taken<number | null>) => void;
+    /** The moment, for `was`. */
+    now: () => number;
     /** Nothing typed is left to save. */
     clear: () => void;
     /** Whether the core has already refused `queued`, or never confirmed it. */
@@ -624,8 +637,9 @@ function useQuantityField(
   },
 ) {
   const [text, setText] = useState(() => quantityText(part));
-  // The quantity the text last took, or undefined after a write settles, so it takes it again.
-  const [shown, setShown] = useState<number | null | undefined>(part.quantity_override);
+  // The saved quantity the field last took, and whether it is to take a newer one.
+  const [taken, setTaken] = useState(() => ({ value: part.quantity_override, at: on.now() }));
+  const [isBehind, setIsBehind] = useState(false);
   const [edited, setEdited] = useState(false);
   const [sentKey, setSentKey] = useState<string | null>(null);
   const [settled] = useSettledWrites(writes, sentKey === null ? [] : [sentKey]);
@@ -633,11 +647,12 @@ function useQuantityField(
     setSentKey(null);
     if (settled.failed) setEdited(true);
   }
-  if (settled || shown === undefined || part.quantity_override !== shown) {
+  if (settled || isBehind || part.quantity_override !== taken.value) {
     if (queued) {
-      if (shown !== undefined) setShown(undefined);
+      if (!isBehind) setIsBehind(true);
     } else {
-      setShown(part.quantity_override);
+      setIsBehind(false);
+      setTaken({ value: part.quantity_override, at: on.now() });
       // A value that turns out to be saved is not kept over what is saved later.
       const unsaved = on.isUnsaved();
       if (!unsaved) setEdited(false);
@@ -653,7 +668,7 @@ function useQuantityField(
     type: (value: string) => {
       setText(value);
       setEdited(true);
-      on.type(value);
+      on.type(value, taken);
     },
     commit: (pressed: boolean) => {
       const value = quantityValue(text);
@@ -667,7 +682,7 @@ function useQuantityField(
         return setEdited(on.isUnsaved());
       }
       setEdited(false);
-      setSentKey(on.save(quantityChoice(part, value)));
+      setSentKey(on.save(quantityChoice(part, value), taken));
     },
   };
 }
@@ -704,21 +719,23 @@ const partIn = ({ draft }: PlanData, { target }: PlanChoice) => {
     (part) => JSON.stringify(includeChoice(part, true).target) === wanted,
   );
 };
-const quantityEdit = (part: PartView, text: string) => ({
+const quantityEdit = (part: PartView, text: string, was: Taken) => ({
   name: `${part.relative_path} quantity: ${text || "(from Source)"}`,
   value: quantityValue(text),
+  was,
   read: (plan: PlanData) => partIn(plan, quantityChoice(part, null))?.quantity_override,
   version: partsVersion,
 });
-const choiceValue = (part: PartView, choice: PlanChoice) =>
+const choiceValue = (part: PartView, choice: PlanChoice, was: Taken) =>
   choice.kind === "set_included"
     ? {
         name: `${part.relative_path}: ${choice.value ? "Include" : "Exclude"}`,
         value: choice.value,
+        was,
         read: (plan: PlanData) => partIn(plan, choice)?.included,
         version: partsVersion,
       }
-    : quantityEdit(part, choice.value?.toString() ?? "");
+    : quantityEdit(part, choice.value?.toString() ?? "", was);
 
 function PartRow({
   part,
@@ -746,10 +763,10 @@ function PartRow({
     pending.findLast((save) => save?.choice?.kind === kind);
   const errorId = useId();
   const owner = useOwner(edits);
-  const save = (choice: PlanChoice) => {
+  const save = (choice: PlanChoice, was: Taken = { value: part.included, at: edits.now() }) => {
     const key = newKey();
     const sent = edits.send(owner, seen.current, {
-      [choiceEdit(choice)]: choiceValue(part, choice),
+      [choiceEdit(choice)]: choiceValue(part, choice, was),
     });
     writes.parts.mutate({ choice, key, sent });
     return key;
@@ -758,7 +775,9 @@ function PartRow({
   const quantityField = choiceEdit(quantityChoice(part, null));
   const quantity = useQuantityField(part, writes, queuedQuantity?.choice, locked || offline, {
     save,
-    type: (text) => edits.type(owner, quantityField, quantityEdit(part, text), seen.current),
+    now: edits.now,
+    type: (text, was) =>
+      edits.type(owner, quantityField, quantityEdit(part, text, was), seen.current),
     clear: () => edits.clear(quantityField, writes.isPlanRead()),
     hasFailed: () => Boolean(queuedQuantity?.sent && edits.hasFailed(queuedQuantity.sent)),
     isUnsaved: () => edits.has(quantityField),

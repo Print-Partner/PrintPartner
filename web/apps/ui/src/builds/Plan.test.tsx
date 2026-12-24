@@ -2523,6 +2523,68 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     expect(last.key).not.toBe(sent[0]!.key);
   });
 
+  /** Presses Accept, closes the gate by `leave` and opens it again. */
+  const reopened = async (leave: (typeof leaving)[number][1]) => {
+    const { fetchMock, held } = holding(APPLY);
+    const { router } = renderRouted(fetchMock);
+    const first = await openGate();
+    await pressAccept(first);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leave(first);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await act(() => router.navigate("/builds/2/plan"));
+    const gate = await openGate();
+    await within(gate).findByText(/saves a snapshot/);
+    return { fetchMock, held, gate };
+  };
+  const whyNoAccept = (gate: HTMLElement) => {
+    const accept = within(gate).getByRole("button", { name: "Accept" });
+    fireEvent.click(accept);
+    return document.getElementById(accept.getAttribute("aria-describedby")!)?.textContent;
+  };
+
+  describe.each(leaving)("a gate opened again after %s (GRE-2562)", (_, leave) => {
+    it("waits for the earlier Accept, and takes its receipt", async () => {
+      const { fetchMock, held, gate } = await reopened(leave);
+      expect(whyNoAccept(gate)).toBe("The Accept you pressed before has no answer yet.");
+      await settled();
+      expect(writes(fetchMock)).toHaveLength(1);
+      held[0]!.land(json(RECEIPT));
+      await settled();
+      if (gate.isConnected) expect(whyNoAccept(gate)).toBe("This draft is no longer open.");
+      else expect(screen.getByText(/Accepted\. The Plan is now version/)).toBeTruthy();
+      expect(writes(fetchMock)).toHaveLength(1);
+    });
+
+    it("sends the same request when the earlier answer was lost", async () => {
+      const { fetchMock, held, gate } = await reopened(leave);
+      held[0]!.lose();
+      await within(gate).findByText(/could not confirm whether Accept went through/);
+      expect(writes(fetchMock)).toHaveLength(1);
+      await pressAccept(gate);
+      await waitFor(() => expect(held).toHaveLength(2));
+      const [first, again] = writes(fetchMock);
+      expect(again).toEqual(first);
+      held[1]!.land(json(RECEIPT));
+      expect(await screen.findByText(/Accepted\. The Plan is now version/)).toBeTruthy();
+    });
+
+    it("says why the earlier Accept was refused, and sends the next one as a new request", async () => {
+      const { fetchMock, held, gate } = await reopened(leave);
+      held[0]!.land(problem(409, "draft_changed"));
+      await within(gate).findByText(/draft changed/i);
+      // That refusal is not about a gate that opens later.
+      leaving[0]![1](gate);
+      const next = await openGate();
+      await within(next).findByText(/saves a snapshot/);
+      expect(within(next).queryByRole("alert")).toBeNull();
+      await pressAccept(next);
+      await waitFor(() => expect(held).toHaveLength(2));
+      const [first, second] = writes(fetchMock);
+      expect(second!.key).not.toBe(first!.key);
+    });
+  });
+
   it("sends one Accept for two clicks that come before the first is on screen", async () => {
     const { fetchMock, held } = holding(APPLY);
     renderAt(fetchMock);

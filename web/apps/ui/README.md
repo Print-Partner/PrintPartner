@@ -172,7 +172,8 @@ match of printed units are not sent again once the user has left or cancelled
 (`src/core/whileHere.ts`). An Accept with no answer after a minute says that the
 outcome is unknown, and still waits for the answer. After an Accept whose answer
 was lost, the next Accept sends that same request again, so it cannot publish
-changes made since.
+changes made since. A gate that is closed and opened again keeps to this: while
+the earlier Accept has no answer, it sends nothing and says so.
 
 A Plan edit that is not saved is named until the user saves it or lets it go
 (`src/builds/unsavedEdits.tsx`). The Accept gate lists such edits, and Accept and

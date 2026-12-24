@@ -145,6 +145,8 @@ interface SentAccept {
   holds: SomeEdits;
 }
 
+const previewKey = (id: number, draftId: number) => ["core", "accept-preview", id, draftId];
+
 const sendAccept = ({ id, draftId, body, key }: SentAccept) =>
   writeCore("acceptDraft", { id, draft_id: draftId }, body, key);
 
@@ -1002,6 +1004,7 @@ function gateBlocked({
   needsMatch,
   offline,
   accepting,
+  isEarlier,
 }: {
   replaced: boolean;
   /** Edits are not saved, and the user has not chosen to go on without them. */
@@ -1013,12 +1016,15 @@ function gateBlocked({
   needsMatch: boolean;
   offline: boolean;
   accepting: boolean;
+  /** The Accept that runs was pressed in a gate that has been closed since. */
+  isEarlier: boolean;
 }): string | null {
   if (replaced) return accepting ? "Accepting." : "This draft is no longer open.";
   if (!offline && needsMatch) return "Match the printed units first.";
   if (!offline && preview.isError) return "The preview failed. Check again before you accept.";
   const reason = acceptBlocked(data, offline);
   if (reason) return reason;
+  if (isEarlier) return "The Accept you pressed before has no answer yet.";
   if (accepting) return "Accepting.";
   if (unread) return "The Plan could not be read. Check again before you accept.";
   if (preview.isFetching) return "Checking what Accept would change.";
@@ -1121,48 +1127,65 @@ function GateOutcome({
 }
 
 /**
- * One Accept at a time. `send` is for a press: it sends the preview on screen, unless an earlier
- * Accept has no definite answer yet. That one is then sent again as it was: the core replays its
- * receipt, or accepts or refuses what the user saw then. Only a refusal ends it. `forgetRefusal`
- * leaves an Accept that is not settled, and what the gate says about it, as they are.
+ * One Accept of a draft at a time, also when the gate is closed and opened again. `send` is for a
+ * press: it sends the preview on screen, unless an earlier Accept has no definite answer yet. That
+ * one is then sent again as it was: the core replays its receipt, or accepts or refuses what the
+ * user saw then. Only a refusal ends it. `forgetRefusal` leaves an Accept that is not settled, and
+ * what the gate says about it, as they are.
  */
 function useAccept(
   id: number,
   draftId: number,
   onAccepted: (receipt: AcceptDraftReceipt, sent: SentAccept) => void,
-  onRefused: () => void,
 ) {
   const client = useQueryClient();
   const here = useHere();
-  // Kept in refs, because a second press can come before the first one is on screen.
-  const open = useRef<SentAccept | null>(null);
-  const waiting = useRef(false);
+  const mutationKey = ["core", "accept-draft", id, draftId];
   const accept = useMutation({
     ...PLAN_NETWORK,
+    mutationKey,
+    // The next gate of this draft needs the last request, however late it opens.
+    gcTime: Infinity,
     // Every try sends what was on screen when the user pressed Accept.
     ...whileHere(here, sendAccept, shouldRetryAcceptDraft),
     onSuccess: onAccepted,
     onError: (error) => {
-      // The gate is gone and cannot say what happened, so the Plan tab must show it.
-      if (!here.current) return void refreshAfterAccept(client, id);
-      if (resendable(error)) return;
-      open.current = null;
-      onRefused();
-    },
-    onSettled: () => {
-      waiting.current = false;
+      // This gate is gone and cannot say what happened, so the Plan tab must show it.
+      if (!here.current) void refreshAfterAccept(client, id);
+      // The next Accept is a new request, for a new preview.
+      if (!resendable(error)) void client.invalidateQueries({ queryKey: previewKey(id, draftId) });
     },
   });
+  // From the cache and not from `accept`, which knows only what this gate sent.
+  const last = useMutationState({
+    filters: { mutationKey },
+    select: ({ mutationId, state: { status, error } }) => ({ mutationId, status, error }),
+  }).at(-1);
+  const refusal = last?.error && !resendable(last.error) ? last.mutationId : null;
+  // A refusal from before this gate opened is not about what it shows.
+  const [forgotten, setForgotten] = useState(refusal);
   const send = (previewed: DraftAcceptPreview, holds: SomeEdits) => {
-    if (waiting.current) return;
-    waiting.current = true;
-    open.current ??= { id, draftId, body: acceptBody(previewed), key: newKey(), holds };
-    accept.mutate(open.current);
+    // The cache knows of a first press before it is on screen.
+    const before = client.getMutationCache().findAll({ mutationKey }).at(-1)?.state;
+    if (before?.status === "pending") return;
+    const isOpen = before?.error && resendable(before.error);
+    accept.mutate(
+      isOpen
+        ? (before.variables as SentAccept)
+        : { id, draftId, body: acceptBody(previewed), key: newKey(), holds },
+    );
   };
-  const forgetRefusal = () => {
-    if (!open.current) accept.reset();
+  const isPending = last?.status === "pending";
+  return {
+    isPending,
+    /** The Accept that is waiting was sent before this gate opened. */
+    isEarlier: isPending && !accept.isPending,
+    /** It is so before the Plan has been read again, too. */
+    isAccepted: last?.status === "success",
+    error: last?.mutationId === forgotten ? null : (last?.error ?? null),
+    send,
+    forgetRefusal: () => setForgotten(refusal),
   };
-  return { accept, send, forgetRefusal };
 }
 
 /**
@@ -1173,7 +1196,7 @@ function useAccept(
 function AcceptGate({
   id,
   workspace,
-  replaced,
+  replaced: isReplaced,
   edits,
   plan,
   planError,
@@ -1199,7 +1222,7 @@ function AcceptGate({
   const reasonId = useId();
   const preview = useQuery({
     ...PLAN_NETWORK,
-    queryKey: ["core", "accept-preview", id, draftId],
+    queryKey: previewKey(id, draftId),
     queryFn: ({ signal }) =>
       readCore("previewDraftAccept", { id, draft_id: draftId }, signal, undefined, {
         rejectRedirect: true,
@@ -1208,17 +1231,12 @@ function AcceptGate({
     gcTime: 0,
     retry: false,
   });
-  // After a refusal the next Accept is a new request, for a new preview.
-  const { accept, send, forgetRefusal } = useAccept(
-    id,
-    draftId,
-    (receipt, { holds }) => {
-      // This looks at every edit, those that the draft held too.
-      onAccepted(receipt);
-      edits.published(holds);
-    },
-    () => void preview.refetch(),
-  );
+  const accept = useAccept(id, draftId, (receipt, { holds }) => {
+    // This looks at every edit, those that the draft held too.
+    onAccepted(receipt);
+    edits.published(holds);
+  });
+  const replaced = isReplaced || accept.isAccepted;
   const stage = useMutation({
     ...PLAN_NETWORK,
     mutationFn: (previewed: DraftAcceptPreview) =>
@@ -1229,7 +1247,7 @@ function AcceptGate({
   // A failed re-preview keeps the old data; that preview is no longer what Accept checks.
   const data = preview.isError ? undefined : preview.data;
   // A match clears the last Accept refusal; the next Accept answers against a new preview.
-  const match = useMatchStep(id, workspace, preview, forgetRefusal, replaced);
+  const match = useMatchStep(id, workspace, preview, accept.forgetRefusal, replaced);
   // An answer can put Accept, or a link, where the button that asked for it was. A new preview
   // is not what a press that began before it, such as Space held on Accept, was for.
   useLayoutEffect(endPress, [match.needed, data, stage.isSuccess]);
@@ -1256,6 +1274,7 @@ function AcceptGate({
     needsMatch: match.needed,
     offline,
     accepting: accept.isPending || stage.isPending,
+    isEarlier: accept.isEarlier,
   });
   return (
     <Dialog title="Accept this draft" onClose={onClose} className="pp-gate">
@@ -1305,7 +1324,7 @@ function AcceptGate({
           className="pp-button pp-button-primary"
           aria-disabled={blocked ? true : undefined}
           aria-describedby={blocked ? reasonId : undefined}
-          onClick={() => !blocked && data && send(data, edits.savedIn(plan))}
+          onClick={() => !blocked && data && accept.send(data, edits.savedIn(plan))}
         >
           Accept
         </button>

@@ -227,6 +227,7 @@ function serve({
   return { posts, router, reflows };
 }
 
+const STRIP = "Target printers after Reflow";
 const trigger = () => screen.findByRole("button", { name: "Reflow the queue…" });
 const dialog = () => screen.findByRole("dialog", { name: "Reflow the queue" });
 const openWithF = async () => {
@@ -273,6 +274,40 @@ describe("Reflow", () => {
       "c.gcode (Voron 2.4, 1 min, 5 g): Spool too lightNo printer can take this file: 1 spool_too_light",
       "d.gcode (Voron 2.4, 1 min, 5 g): Nozzle mismatchNo printer can take this file: 1 nozzle_mismatch",
     ]);
+  });
+
+  it("draws each target's plates on one time scale, new ones last and marked", async () => {
+    const timeless = structuredClone(SCHEDULE);
+    timeless.printers[1]!.blocks.push(block("old", null, 10));
+    serve({ schedule: () => json(timeless) });
+    const strip = within(await openWithF()).getByRole("region", { name: STRIP });
+    const bars = within(strip)
+      .getAllByRole("listitem")
+      .map((li) => [
+        li.textContent,
+        li.dataset.new,
+        Math.round(parseFloat(li.style.getPropertyValue("--pp-bar"))),
+      ]);
+    expect(bars).toEqual([
+      ["Bed to clear · held.gcode30 min", undefined, 25],
+      ["Queued · old.gcodeTime not recorded", undefined, NaN],
+      [`New · ${HOSTILE}1 h`, "true", 50],
+      ["New · b.gcode2 h", "true", 100],
+    ]);
+    expect(within(strip).getAllByRole("term")).toHaveLength(2);
+  });
+
+  it("draws a plate once when the schedule already has it on its new printer", async () => {
+    const later = structuredClone(SCHEDULE);
+    const [from, to] = later.printers;
+    to!.blocks.push(...from!.blocks.splice(0, 1));
+    serve({ schedule: () => json(later) });
+    const strip = within(await openWithF()).getByRole("region", { name: STRIP });
+    expect(
+      within(strip)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["Bed to clear · held.gcode30 min", `New · ${HOSTILE}1 h`, "New · b.gcode2 h"]);
   });
 
   it("applies once after one confirm, sends nothing, and is undone in one step", async () => {

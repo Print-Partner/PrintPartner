@@ -1,11 +1,12 @@
-// Verifies GRE-1024 in real Chromium. At 1440x900 and 390x844, F on Farm opens the Reflow
-// preview with focus on Keep the plan, a hostile file name stays text, nothing overflows
-// sideways, both choices stay on screen, axe finds no WCAG 2.2 AA violation, one Apply moves the
-// plates and one Ctrl+Z puts them back. Enter held on Apply never acts on the page behind, and
-// Space held since before a new plan never applies it. On a phone a refusal under a long plan is
-// in view, and Preview again never applies a new plan. Synthetic data only. Run `npm run build`
-// first. Standalone: `node test/browser/reflow.browser.mjs [screenshot-dir]`. Exits 77 without
-// Chromium.
+// Verifies GRE-1024 and GRE-2546 in real Chromium. At 1440x900 and 390x844, F on Farm opens the
+// Reflow preview with focus on Keep the plan, a hostile file name stays text, nothing overflows
+// sideways, the strip's bars are as long as their print time, both choices stay on screen, axe
+// finds no WCAG 2.2 AA violation, one Apply moves the plates and one Ctrl+Z puts them back. A
+// target with a long queue never widens the dialog. Enter held on Apply never acts on the page
+// behind, and Space held since before a new plan never applies it. On a phone a refusal under a
+// long plan is in view, and Preview again never applies a new plan. Synthetic data only. Run
+// `npm run build` first. Standalone: `node test/browser/reflow.browser.mjs [screenshot-dir]`.
+// Exits 77 without Chromium.
 import { log } from "node:console";
 import path from "node:path";
 import process from "node:process";
@@ -85,7 +86,7 @@ const skipped = [
 ];
 
 /** `kept` more plates that stay make the plan too long for a phone. */
-function core({ kept = 0, refuse = false, replacement = null } = {}) {
+function core({ held = 1, kept = 0, refuse = false, replacement = null } = {}) {
   const more = Array.from({ length: kept }, (_, n) => ({ ...skipped[0], item_id: `kept${n}` }));
   const base = fakeCore(3);
   const before = PLATES.map(item);
@@ -129,11 +130,14 @@ function core({ kept = 0, refuse = false, replacement = null } = {}) {
         blocks,
       });
       const queued = PLATES.map(block);
+      const waiting = Array.from({ length: held }, (_, n) =>
+        block({ id: `held${n}`, filename: "brackets.gcode", hours: 1.5, grams: 45 }, n),
+      );
       return answer({
         generated_at: "2026-12-11T13:00:00Z",
         printers: [
           row("voron", "Voron 2.4", queued, "printing", "printing"),
-          row("micron", "Micron", [], "idle", "ready"),
+          row("micron", "Micron", waiting, "idle", "ready"),
           row("trident", "Trident", [], "idle", "ready"),
         ],
       });
@@ -159,6 +163,20 @@ async function openReflow(page, origin, opener) {
   await dialog.getByText("Moves 3 plates to 2 printers: 364 g, 11 h.").waitFor({ timeout: 10_000 });
   return { dialog, posts };
 }
+
+/** How long the strip's bars are: the plates themselves, or on a phone the line below each. */
+const barWidths = (dialog, isPhone) =>
+  dialog
+    .locator(".pp-reflow-strip li")
+    .evaluateAll(
+      (plates, part) =>
+        plates.map((plate) =>
+          part
+            ? parseFloat(globalThis.getComputedStyle(plate, part).width)
+            : plate.getBoundingClientRect().width,
+        ),
+      isPhone ? "::after" : null,
+    );
 
 const APPLIED = [
   '/reflow {"mode":"preview"}',
@@ -291,9 +309,9 @@ async function checkShorterPlanOnNarrowPhone(browser, origin, touch) {
   log(`PASS chromium reflow: at 310px a second ${by} press never applies a shorter new plan`);
 }
 
-/** Enter held from "Move up" through Apply, with the dialog at four widths. */
+/** Enter held from "Move up" through Apply, with a target of eleven plates at four widths. */
 async function checkHeldEnter(browser, origin) {
-  current = core();
+  current = core({ held: 9 });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const problems = [];
@@ -304,6 +322,12 @@ async function checkHeldEnter(browser, origin) {
       await page.setViewportSize({ width, height: 900 });
       const wide = await dialog.evaluate((el) => el.scrollWidth - el.clientWidth);
       if (wide > 0) problems.push(`the plan overflows the ${width}px dialog by ${wide}px`);
+      if (width === 390) {
+        // Nine plates of 1.5 h, then the new ones of 3.5 and 4.5 h.
+        const [last, first, second] = (await barWidths(dialog, true)).slice(8);
+        if (!(last < first && first < second))
+          problems.push(`bars at 390px are ${[last, first, second]}px long`);
+      }
     }
     await page.keyboard.press("Tab");
     await page.keyboard.down("Shift");
@@ -326,7 +350,7 @@ async function checkHeldEnter(browser, origin) {
   }
   if (problems.length) throw new Error(`chromium reflow: ${problems.join("; ")}`);
   log(
-    "PASS chromium reflow: the plan fits at four widths, held Enter applies once and moves nothing else",
+    "PASS chromium reflow: 11 plates on a target fit at four widths, held Enter applies once and moves nothing else",
   );
 }
 
@@ -353,7 +377,16 @@ async function check(browser, origin, viewport) {
       if (!box || box.y < 0 || box.y + box.height > viewport.height)
         problems.push(`${name} is off screen`);
     }
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `reflow-preview-${size}.png`) });
+    // The first target has a plate of 1.5 h, then the new ones of 3.5 and 4.5 h.
+    const [last, first, second] = await barWidths(dialog, viewport.width < 640);
+    if (!(last < first && first < second))
+      problems.push(`bars are ${[last, first, second]}px long`);
+    if (SHOTS) {
+      await page.screenshot({ path: path.join(SHOTS, `reflow-preview-${size}.png`) });
+      await dialog
+        .getByRole("region", { name: "Target printers after Reflow" })
+        .screenshot({ path: path.join(SHOTS, `reflow-strip-${size}.png`) });
+    }
 
     await dialog.getByRole("button", { name: "Apply reflow" }).dblclick({ delay: 50 });
     await dialog.waitFor({ state: "detached", timeout: 10_000 });

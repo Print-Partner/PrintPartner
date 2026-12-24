@@ -9,7 +9,7 @@ import { queryScreenState } from "../screen/queryState";
 import { LoadedAt, ScreenTemplate, type ScreenState } from "../screen/ScreenTemplate";
 import { PrinterStatus } from "../status/PrinterStatus";
 import { useReducedMotion } from "../theme/useReducedMotion";
-import { durationText, NOT_RECORDED } from "../screen/plate";
+import { durationText, kindWords, NOT_RECORDED } from "../screen/plate";
 import "../screen/plate.css";
 import {
   barWeight,
@@ -18,7 +18,6 @@ import {
   gramsText,
   filamentText,
   hasBlock,
-  kindWords,
   partLines,
   partsText,
   scheduleQuery,

@@ -502,12 +502,17 @@ with focus on **Keep the plan** and asks for a preview, which it lists:
 - each move with its Build, time and grams from `GET /schedule`, the printer
   it leaves, the printer it joins and the core's reason, under a total. A
   plate with no recorded weight or time is counted as such, never as zero;
-- each plate that stays, with its `reason_code` in words and the reason.
+- each plate that stays, with its `reason_code` in words and the reason;
+- a strip for each target printer with the plates it will hold in queue order. The new
+  ones are last and have a dashed edge. All bars share one time scale; on a phone it is
+  a line under each plate. A plate with no recorded time says so. A long queue continues
+  on the next line.
 
 Printer names, times and grams come from a `GET /schedule` made after the preview,
 and the dialog shows the plan once both are read. When the schedule cannot be read
 it says so, leaves times and grams out, and names each printer by its ID: the name
-the page has can be an old one. Two printers of one name have their ID beside it. GRE-2546 adds what each target printer then holds.
+the page has can be an old one. The strip is left out then too. Two printers of one
+name have their ID beside it.
 
 **Apply reflow** is the one confirm. It becomes the queue's last change, so
 the Undo button and Ctrl+Z take it back in one step. On `queue_changed` nothing

@@ -78,7 +78,7 @@ function renderPrinters(answers: Record<string, Answer>) {
 
 const section = () => screen.findByRole("region", { name: "Printers" });
 const type = (label: string | RegExp, value: string) =>
-  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fireEvent.input(screen.getByLabelText(label), { target: { value } });
 
 /** Opens the add form and fills it for a Moonraker printer at `address`. */
 async function fillAdd(address: string) {
@@ -713,6 +713,21 @@ describe("Redirected writes and reconciliation reads in Printer Settings", () =>
     });
     press("Delete connection");
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("The printer was deleted, but whether its connection was deleted is not confirmed: Integration not found."));
+  });
+
+  it("says to look at Integrations after signing in when the session ended with the connection", async () => {
+    await runCreate({ "POST /api/v2/integrations": () => problem(401, "Authentication required") });
+    const dialog = screen.getByRole("dialog", { name: "Add a printer" });
+    expect(dialog.textContent).toMatch(/The connection may have been saved: .*After you sign in, check Integrations before you add it again\./);
+    expect(dialog.textContent).not.toContain("Save again");
+    press("Discard");
+    await waitFor(() => expect(dialog.textContent).toContain("After you sign in, look in Settings for what was saved."));
+  });
+
+  it("says to look at the printers after signing in when the session ended with the save", async () => {
+    const { alert } = await runCreate({ "POST /api/v2/printers": () => problem(401, "Authentication required") });
+    expect(screen.getByRole("dialog", { name: "Add a printer" }).textContent).toContain("After you sign in, check the list of printers before you add it again.");
+    expect(alert).not.toContain("Save the printer again to check");
   });
 
   it.each([403, 404, 409, 422] as const)("treats plain %i as unknown and core problem as refused across create, rename, and delete-connection", async (status) => {

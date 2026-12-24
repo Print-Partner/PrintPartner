@@ -1,7 +1,7 @@
 import type { CreateBuildRequest, ProfileList, ProfileSummary } from "@print-partner/rust-client";
 import { MutationObserver, type QueryClient } from "@tanstack/react-query";
 import { buildsQuery } from "../core/builds";
-import { CoreError, notifyUnauthorized } from "../core/client";
+import { CoreError, signedOut } from "../core/client";
 import { readCore, RequestContractError, writeCoreAnswer } from "../core/rust";
 import { refusalText } from "../screen/SourceSelect";
 
@@ -26,6 +26,8 @@ export type CreateState =
   | { kind: "unread"; name: string };
 
 const IDLE: CreateState = { kind: "idle" };
+/** By name, what the page says of a Create that may have made a Build which no list showed yet. */
+const doubted = new Map<string, CreateState>();
 const TAKEN = "A Build with this name already exists. Choose another name.";
 
 let state: CreateState = IDLE;
@@ -63,6 +65,7 @@ export const createStore = {
 /** Forgets everything; tests only. */
 export function resetCreateBuild() {
   state = IDLE;
+  doubted.clear();
   dialogs = 0;
   listRead += 1;
   listAbort.abort();
@@ -76,11 +79,13 @@ export function busy(current: CreateState): boolean {
  * Statuses the create handler refuses with before or inside its one write transaction, so
  * nothing of that request commits later. Any other answer may hide a created Build.
  */
-const REFUSALS = new Set([400, 401, 403, 409, 413]);
+const REFUSALS = new Set([400, 403, 409, 413]);
 
 function refusal(error: unknown): string | null {
   if (error instanceof RequestContractError) return error.message;
-  if (!(error instanceof CoreError) || !error.problem || !REFUSALS.has(error.status)) return null;
+  if (!(error instanceof CoreError)) return null;
+  if (!error.sent) return "You were signed out, so the Build was not created.";
+  if (!error.problem || !REFUSALS.has(error.status)) return null;
   return error.detail || error.message;
 }
 
@@ -119,6 +124,9 @@ export async function startCreate(client: QueryClient, body: CreateBuildRequest)
   try {
     answer = await post(client, body);
   } catch (error: unknown) {
+    const doubt = doubted.get(name);
+    // The refusal of this Create says nothing about the earlier one.
+    if (doubt && signedOut(error)) return set(doubt);
     const detail = refusal(error);
     if (detail === null) return check(client, name, before);
     if (detail.startsWith("Profile already exists")) return check(client, name, "taken");
@@ -127,6 +135,7 @@ export async function startCreate(client: QueryClient, body: CreateBuildRequest)
     void client.invalidateQueries({ queryKey: ["core", "tasks"] });
   }
   if (answer.status !== 200) return check(client, name, before);
+  doubted.delete(name);
   set(dialogs > 0 ? { kind: "opened", name, build: answer.data } : IDLE);
   // The list must show the Build even when no dialog opens it. A later Create cancels this read.
   await freshList(client).catch(() => client.invalidateQueries({ queryKey: buildsQuery.queryKey }));
@@ -152,22 +161,18 @@ async function freshList(client: QueryClient): Promise<ProfileList | null> {
   let list: ProfileList | undefined;
   let failure: unknown;
   try {
-    const quiet = { notifyUnauthorized: false, rejectRedirect: true };
-    list = await readCore("listBuilds", {}, abort.signal, undefined, quiet);
+    list = await readCore("listBuilds", {}, abort.signal, undefined, { rejectRedirect: true });
   } catch (error: unknown) {
     failure = error;
   }
   if (read !== listRead) return null;
-  // A moved cache answers even when this read failed: its 401 is not this session's.
+  // A moved cache answers even when this read failed.
   const after = cache.find({ queryKey: buildsQuery.queryKey, exact: true });
   const afterWrites = after?.state.dataUpdateCount ?? 0;
   if (after === before ? afterWrites > writes : afterWrites > 0 || before !== undefined) {
     return after?.state.status === "success" ? profileList(after.state.data) : null;
   }
-  if (!list) {
-    if (failure instanceof CoreError && failure.status === 401) notifyUnauthorized(false);
-    throw failure;
-  }
+  if (!list) throw failure;
   client.setQueryData(buildsQuery.queryKey, list);
   return list;
 }
@@ -190,8 +195,11 @@ async function check(
   const build = list?.profiles.find((listedBuild) => listedBuild.name === name);
   if (!build) {
     if (before === "taken") return set({ kind: "refused", name, text: TAKEN });
-    return set({ kind: list ? "absent" : "unread", name });
+    const doubt: CreateState = { kind: list ? "absent" : "unread", name };
+    doubted.set(name, doubt);
+    return set(doubt);
   }
+  doubted.delete(name);
   const why =
     before === "taken"
       ? "taken"

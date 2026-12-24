@@ -5,17 +5,21 @@ import type {
   DraftWorkspace,
   Health,
 } from "@print-partner/rust-client";
-import { focusManager, onlineManager } from "@tanstack/react-query";
+import { focusManager, onlineManager, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { endRequests } from "../core/client";
+import { build } from "../core/overview.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
+import { typeOnPage } from "../frame/typedText.test-utils";
 import { routes } from "../routes";
 import { ACCEPT_ANSWER_MS, planQuery, REFRESH_ANSWER_MS } from "./BuildPlan";
 import { DRAFT_OPEN, NO_DRAFT, PLATES_CLEARED } from "./planCopy";
+import { renameBuild } from "./renameBuild";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -258,7 +262,9 @@ describe("Plan refresh after Source changes", () => {
     let madeSuccessor = false;
     let successorOpen = true;
     let originalHeaderVersion = 1;
+    let ended = false;
     const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+      if (ended && path !== "/health") return problem(401, "unauthenticated");
       if (path === savePath) {
         if (!madeSuccessor) return problem(409, "inputs_changed");
         const { decisions } = JSON.parse(String(init?.body));
@@ -297,6 +303,9 @@ describe("Plan refresh after Source changes", () => {
       fetchMock,
       changeHeader: () => {
         originalHeaderVersion = 8;
+      },
+      endSession: () => {
+        ended = true;
       },
       closeSuccessor: () => {
         successorOpen = false;
@@ -430,12 +439,44 @@ describe("Plan refresh after Source changes", () => {
     expect(second!.body).toEqual({ expected_draft: DRAFT, expected_header_version: 8 });
   });
 
+  it("does not say that a refresh was refused when the session had ended: it can be done", async () => {
+    const { fetchMock } = setup(() =>
+      Response.json({ detail: "Authentication required" }, { status: 401 }),
+    );
+    await staleSave();
+    click("Refresh from Sources");
+    await screen.findByText(/^The core could not confirm refresh\./);
+    // Signing in loads the app afresh, without the request that could be checked.
+    expect(screen.getByText(/After you sign in, the Plan tab shows the refreshed draft/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check refresh" })).toBeNull();
+    expect(screen.queryByText(/^Refresh refused/)).toBeNull();
+    expect(screen.getByText(/this change may not be saved/)).toBeTruthy();
+    expect(quantity("bracket").value).toBe("7");
+    expect(writes(fetchMock)).toHaveLength(2);
+  });
+
+  it("keeps the page and sends nothing more when the session ends before that read", async () => {
+    const { fetchMock, endSession } = setup(() => problem(409, "header_changed"));
+    await staleSave();
+    click("Refresh from Sources");
+    await screen.findByRole("button", { name: "Check current draft" });
+    endSession();
+    click("Check current draft");
+    await screen.findByText(/Copy any text you have not saved/);
+    expect(quantity("bracket").value).toBe("7");
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+    const sent = fetchMock.mock.calls.filter(([path]) => path !== "/health").length;
+    expect(screen.queryByRole("button", { name: "Check current draft" })).toBeNull();
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    expect(fetchMock.mock.calls.filter(([path]) => path !== "/health")).toHaveLength(sent);
+  });
+
   it("replays an unconfirmed write only on request, then retries only the successor reads", async () => {
     let sends = 0;
     let reads = 0;
     const { fetchMock } = setup(
       () => (sends++ === 0 ? problem(503, "outcome_unknown") : undefined),
-      () => (reads++ === 0 ? problem(401, "not_authenticated") : json(refreshed)),
+      () => (reads++ === 0 ? problem(503, "unavailable") : json(refreshed)),
     );
     await staleSave();
     click("Refresh from Sources");
@@ -447,7 +488,6 @@ describe("Plan refresh after Source changes", () => {
     await tab("Plan");
     click("Check refresh");
     await screen.findByRole("button", { name: "Load refreshed draft" });
-    expect(screen.getByRole("link", { name: "sign in" })).toBeTruthy();
     expect(writes(fetchMock)).toHaveLength(3);
     expect(writes(fetchMock)[2]).toEqual(writes(fetchMock)[1]);
     expect(quantity("bracket").value).toBe("7");
@@ -903,6 +943,22 @@ describe("UI7-02 duplicate order experiment option", () => {
     ]);
   });
 
+  it("says to look for the experiment after signing in when the session ended with it", async () => {
+    const fetchMock = core({
+      write: (path) => (path.endsWith("/duplicate") ? problem(401, "unauthenticated") : undefined),
+    });
+    renderAt(fetchMock);
+    const gate = await openGate();
+    typeOnPage();
+    fireEvent.click(
+      await within(gate).findByRole("button", { name: "Start an experiment from Other kit" }),
+    );
+    await within(gate).findByText(
+      "The core could not confirm the experiment Other kit experiment. After you sign in, look for it in the Builds list before you start it again.",
+    );
+    expect(duplicates(fetchMock)).toHaveLength(1);
+  });
+
   it("names the experiment after an unknown outcome, and sends it again only on a press", async () => {
     let sends = 0;
     const fetchMock = core({
@@ -1045,19 +1101,22 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     const name = await screen.findByRole<HTMLInputElement>("textbox", { name: "Name" });
     fireEvent.change(name, { target: { value: "Bracket kit v3" } });
     fireEvent.keyDown(name, { key: "Enter" });
-    const link = await screen.findByRole("link", { name: "sign in" });
-    expect(link.closest("p")?.textContent).toBe(
-      "You were signed out, and this change is not saved. Copy it before you sign in.",
-    );
-    expect(link.getAttribute("href")).toBe("/login?next=%2Fbuilds%2F2%2Fplan");
-    // The refetch's 401s arrived too; the Plan and the typed value stay.
-    await waitFor(() =>
-      expect(
-        fetchMock.mock.calls.filter(([path, init]) => !init?.method && path !== "/health").length,
-      ).toBeGreaterThan(4),
-    );
+    await screen.findByText(/this change may not be saved/);
+    const links = screen.getAllByRole("link", { name: "sign in" });
+    expect(links.map((link) => link.closest("p")?.textContent)).toEqual([
+      "You were signed out. Copy any text you have not saved before you sign in. What this page shows may be out of date, so after you sign in, check your last change before you repeat it.",
+      "You were signed out, and this change may not be saved. Copy it before you sign in.",
+    ]);
+    for (const link of links) {
+      expect(link.getAttribute("href")).toBe("/login?next=%2Fbuilds%2F2%2Fplan");
+    }
+    // The next session can be on other data, so an edit made here after it is not sent.
+    signedOut = false;
+    fireEvent.change(name, { target: { value: "Bracket kit v4" } });
+    fireEvent.blur(name);
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
     expect(screen.queryByRole("heading", { name: "Sign in" })).toBeNull();
-    expect(field("Name").value).toBe("Bracket kit v3");
+    expect(field("Name").value).toBe("Bracket kit v4");
     expect(writes(fetchMock)).toHaveLength(1);
   });
 
@@ -2357,6 +2416,405 @@ describe("GRE-1276 the Accept gate matches printed units first", () => {
     const applies = writes(fetchMock).filter((sent) => sent.path.endsWith("/apply"));
     expect(applies).toHaveLength(2);
     expect(applies[1]!.key).not.toBe(applies[0]!.key);
+  });
+});
+
+describe("GRE-2549 a Plan field that is not saved when the session ends", () => {
+  /** The Plan on a core that can end the session, after which a read finds out. */
+  const openPlan = async (write?: Handler, rest: Core = {}) => {
+    let ended = false;
+    let signedIn = core({ ...rest, write });
+    const fetchMock = vi.fn((path: string, init?: RequestInit) =>
+      ended && path !== "/health"
+        ? Promise.resolve(problem(401, "unauthenticated"))
+        : signedIn(path, init),
+    );
+    const queryClient = renderAt(fetchMock);
+    await screen.findByRole("textbox", { name: /^Quantity of bracket\.stl/ });
+    const endSession = async () => {
+      ended = true;
+      await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+    };
+    /** Another tab signs in and turns Orders off; this page then asks for the Modules again. */
+    const ordersOffElsewhere = () => {
+      ended = false;
+      signedIn = core({ orders: "off" });
+      return act(() => queryClient.invalidateQueries({ queryKey: ["core", "modules"] }));
+    };
+    return { fetchMock, queryClient, endSession, ordersOffElsewhere };
+  };
+  const quantity = (part: string) =>
+    screen.getByRole<HTMLInputElement>("textbox", { name: new RegExp(`^Quantity of ${part}`) });
+  const enter = (box: HTMLElement, value: string) => {
+    act(() => box.focus());
+    fireEvent.change(box, { target: { value } });
+    fireEvent.input(box, { target: { value } });
+  };
+
+  it("stays while a field is being typed in, also when another with the same text was saved", async () => {
+    const { fetchMock, endSession } = await openPlan((path) =>
+      path === "/api/v2/plans/2/drafts/save"
+        ? json({
+            receipt: {
+              profile_id: 2,
+              draft_id: 9,
+              reconciliation_id: 1,
+              snapshot_digest: DIGEST,
+              saved_at: "2026-11-07T00:00:00.000Z",
+            },
+            workspace: overridden(5),
+          })
+        : undefined,
+    );
+    enter(quantity("bracket"), "5");
+    enter(quantity("gear"), "5");
+    await screen.findByText(/^Saved to the draft/);
+    await endSession();
+    expect(quantity("gear").value).toBe("5");
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  it("stays when a blank name holds back what was typed in another field", async () => {
+    const { fetchMock, endSession } = await openPlan();
+    enter(field("Name"), "");
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.blur(field("Customer"));
+    await endSession();
+    expect(field("Customer").value).toBe("Acme Tools");
+    expect(writes(fetchMock)).toEqual([]);
+  });
+
+  it("keeps the Customer on screen when Orders is turned off in the next session", async () => {
+    const { endSession, ordersOffElsewhere } = await openPlan();
+    enter(field("Customer"), "Acme Tools");
+    await endSession();
+    await ordersOffElsewhere();
+    expect(field("Customer").value).toBe("Acme Tools");
+  });
+
+  it("still says that a save may have landed when the user leaves its field after it", async () => {
+    const header = "/api/v2/plans/2/drafts/header";
+    const { fetchMock } = await openPlan(lostThenRefused(header));
+    enter(field("Name"), "Bracket kit v9");
+    fireEvent.keyDown(field("Name"), { key: "Enter" });
+    await screen.findByText(/^Save not confirmed: /);
+    fireEvent.blur(field("Name"));
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    expect(screen.getByText(/^Save not confirmed: /)).toBeTruthy();
+    expect(sentTo(fetchMock, header)).toHaveLength(2);
+  });
+
+  it("does not say so of another field, whose own save was refused", async () => {
+    const { fetchMock } = await openPlan((path) =>
+      path === "/api/v2/plans/2/drafts/header"
+        ? Promise.reject(new TypeError("Failed to fetch"))
+        : problem(401, "unauthenticated"),
+    );
+    enter(field("Name"), "Bracket kit v9");
+    fireEvent.keyDown(field("Name"), { key: "Enter" });
+    await screen.findByText(/^Save not confirmed: /, {}, { timeout: 4000 });
+    enter(quantity("bracket"), "5");
+    fireEvent.keyDown(quantity("bracket"), { key: "Enter" });
+    expect(await screen.findByText(/and this change may not be saved/)).toBeTruthy();
+    expect(screen.queryByText(/^Save not confirmed: /)).toBeNull();
+    expect(sentTo(fetchMock, "/api/v2/plans/2/drafts/save")).toHaveLength(1);
+  });
+
+  it("still says that an Accept may have gone through when the session ends after it", async () => {
+    const { fetchMock } = await openPlan(() => {
+      endRequests(true);
+      return Promise.reject(new TypeError("Failed to fetch"));
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    const gate = within(await screen.findByRole("dialog", { name: "Accept this draft" }));
+    await gate.findByText(/saves a snapshot/);
+    fireEvent.click(gate.getByRole("button", { name: "Accept" }));
+    await gate.findByText(/could not confirm whether Accept went through/);
+    fireEvent.click(gate.getByRole("button", { name: "Accept" }));
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    expect(gate.getByText(/could not confirm whether Accept went through/)).toBeTruthy();
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  const APPLY = "/api/v2/plans/2/drafts/9/apply";
+  const sentTo = (fetchMock: ReturnType<typeof core>, path: string) =>
+    writes(fetchMock).filter((sent) => sent.path === path);
+  /** Loses the answer to the first try of `path`, and refuses the next ones. */
+  const lostThenRefused = (path: string) => {
+    let sends = 0;
+    return (sent: string) => {
+      if (sent !== path) return undefined;
+      sends += 1;
+      if (sends === 1) return Promise.reject(new TypeError("Failed to fetch"));
+      return problem(401, "unauthenticated");
+    };
+  };
+
+  it("still says that an Accept may have gone through when its own resend is refused", async () => {
+    const { fetchMock } = await openPlan(lostThenRefused(APPLY));
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    const gate = within(await screen.findByRole("dialog", { name: "Accept this draft" }));
+    await gate.findByText(/saves a snapshot/);
+    fireEvent.click(gate.getByRole("checkbox", { name: "Go on without them" }));
+    fireEvent.click(gate.getByRole("button", { name: "Accept" }));
+    const { textContent } = await gate.findByText(/could not confirm whether Accept went through/);
+    expect(textContent).toContain("After you sign in, look in History before you accept again");
+    expect(textContent).not.toContain("will not accept twice");
+    expect(sentTo(fetchMock, APPLY)).toHaveLength(2);
+  });
+
+  it("still says that a match may have been saved when its resends are refused", async () => {
+    const reconcile = "/api/v2/plans/2/drafts/9/reconciliation";
+    const { fetchMock } = await openPlan(lostThenRefused(reconcile), {
+      draft: () => ({ ...workspace(), reconciliation: { kind: "unresolved", conflicts: [] } }),
+      preview: () => problem(409, "reconciliation_required"),
+    });
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    const gate = within(await screen.findByRole("dialog", { name: "Accept this draft" }));
+    await gate.findByText(/^Match not confirmed: /);
+    fireEvent.click(gate.getByRole("button", { name: /^Match printed units/ }));
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    expect(gate.getByText(/^Match not confirmed: /)).toBeTruthy();
+    expect(sentTo(fetchMock, reconcile)).toHaveLength(2);
+  });
+
+  it("does not say that a match was not saved when the session had ended: it can be", async () => {
+    const reconcile = "/api/v2/plans/2/drafts/9/reconciliation";
+    const { fetchMock } = await openPlan(
+      (path) => (path === reconcile ? problem(401, "unauthenticated") : undefined),
+      {
+        draft: () => ({ ...workspace(), reconciliation: { kind: "unresolved", conflicts: [] } }),
+        preview: () => problem(409, "reconciliation_required"),
+      },
+    );
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    const gate = within(await screen.findByRole("dialog", { name: "Accept this draft" }));
+    const { textContent } = await gate.findByText(/^Match not confirmed: /);
+    expect(textContent).toContain("After you sign in, open Accept again");
+    expect(textContent).not.toContain("will not match twice");
+    expect(sentTo(fetchMock, reconcile)).toHaveLength(1);
+  });
+
+  it("stays on another page, and names an edit that only this page still has", async () => {
+    const { fetchMock, endSession } = await openPlan();
+    enter(field("Name"), "");
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.blur(field("Customer"));
+    fireEvent.click(screen.getByRole("link", { name: "Library" }));
+    await screen.findByRole("heading", { name: "Library" });
+    await endSession();
+    const said = (await screen.findByText(/^You were signed out\./)).closest("[role=alert]")!;
+    expect(within(said as HTMLElement).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "Name: (blank)",
+      "Customer: Acme Tools",
+    ]);
+    expect(writes(fetchMock)).toEqual([]);
+  });
+
+  /** The lists of unsaved edits, each with the Build it names. */
+  const kept = async () => {
+    const said = (await screen.findByText(/^You were signed out\./)).closest("[role=alert]")!;
+    return [...said.querySelectorAll("ul")].map((list) => ({
+      build: /^These edits to the Plan of (.+) were not saved/.exec(
+        list.previousElementSibling!.textContent!,
+      )?.[1],
+      edits: [...list.children].map((li) => li.textContent),
+    }));
+  };
+  const openLibrary = async () => {
+    fireEvent.click(screen.getByRole("link", { name: "Library" }));
+    await screen.findByRole("heading", { name: "Library" });
+  };
+
+  it("names the Build of each unsaved edit, also when two Builds have the same one", async () => {
+    let ended = false;
+    const two = core();
+    const other = core();
+    const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+      if (ended) return problem(401, "unauthenticated");
+      if (!path.includes("/plans/3")) return two(path, init);
+      const answer = await other(path.replace("/plans/3", "/plans/2"), init);
+      const text = (await answer.text())
+        .replaceAll('"profile_id":2', '"profile_id":3')
+        .replaceAll('"name":"Bracket kit"', '"name":"Spool rack"');
+      return new Response(text, { status: answer.status, headers: answer.headers });
+    });
+    const { router, queryClient } = renderRouted(fetchMock as unknown as typeof two);
+    for (const id of [2, 3]) {
+      await act(() => router.navigate(`/builds/${id}/plan`));
+      await screen.findByRole("textbox", { name: /^Quantity of bracket\.stl/ });
+      enter(field("Name"), "");
+      enter(field("Customer"), "Acme Tools");
+      fireEvent.blur(field("Customer"));
+      await openLibrary();
+    }
+    ended = true;
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+    const edits = ["Name: (blank)", "Customer: Acme Tools"];
+    expect(await kept()).toEqual([
+      { build: "Bracket kit", edits },
+      { build: "Spool rack", edits },
+    ]);
+  });
+
+  it.each([
+    ["", () => {}],
+    // As after five minutes.
+    [
+      ", also once no read of it is kept",
+      (client: QueryClient) => client.removeQueries({ type: "inactive" }),
+    ],
+  ])("names a Build as it was last renamed%s", async (_, later) => {
+    const { endSession, queryClient } = await openPlan((path) =>
+      path === "/api/v2/plans/2" ? json({ ...build, name: "Spool rack" }) : undefined,
+    );
+    enter(field("Name"), "");
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.blur(field("Customer"));
+    await openLibrary();
+    // Builds, where the rename is made, has its list.
+    queryClient.setQueryData(["core", "builds"], { profiles: [build] });
+    await act(async () => void (await renameBuild(queryClient, 2, "Spool rack")));
+    later(queryClient);
+    await endSession();
+    expect((await kept()).map(({ build }) => build)).toEqual(["Spool rack"]);
+  });
+
+  it("does not list a value set back to the saved one, though a blank name held it back", async () => {
+    const { endSession } = await openPlan();
+    const saved = field("Customer").value;
+    enter(field("Name"), "");
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.blur(field("Customer"));
+    enter(field("Customer"), saved);
+    fireEvent.blur(field("Customer"));
+    await openLibrary();
+    await endSession();
+    expect(await kept()).toEqual([{ build: "Bracket kit", edits: ["Name: (blank)"] }]);
+  });
+
+  it.each([
+    ["the value from before, which the Plan no longer holds", "Acme", ["Customer: Acme"]],
+    ["the value that another window saved", "Beta", []],
+  ])("compares %s with the Plan as last read", async (_, last, listed) => {
+    let customer = "Acme";
+    let ended = false;
+    const rest = core();
+    const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      if (ended) return Promise.resolve(problem(401, "unauthenticated"));
+      if (path !== "/api/v2/plans/2/drafts/9/header") return rest(path, init);
+      const view = draftHeader(customer === "Acme" ? 1 : 2);
+      return Promise.resolve(
+        json({ ...view, draft: { ...view.draft!, header: { ...view.draft!.header, customer } } }),
+      );
+    });
+    const queryClient = renderAt(fetchMock);
+    await screen.findByRole("textbox", { name: /^Quantity of bracket\.stl/ });
+    enter(field("Name"), "");
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.blur(field("Customer"));
+    customer = "Beta";
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+    enter(field("Customer"), last);
+    fireEvent.blur(field("Customer"));
+    await openLibrary();
+    ended = true;
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+    expect(await kept()).toEqual([{ build: "Bracket kit", edits: ["Name: (blank)", ...listed] }]);
+  });
+
+  const HEADER = "/api/v2/plans/2/drafts/header";
+  /** A Plan whose next header save waits for `land`, sent with a new Customer. */
+  const openWithSave = async () => {
+    let land = () => {};
+    const app = await openPlan((path, init) => {
+      if (path !== HEADER) return undefined;
+      const { header } = JSON.parse(String(init!.body));
+      const draft = { header, header_version: 2, updated_at: "2026-11-07T00:00:00.000Z" };
+      return new Promise<Response>((done) => {
+        land = () =>
+          done(
+            json({
+              receipt: { profile_id: 2, draft_id: 9, header: draft },
+              header: { ...draftHeader(2), draft },
+            }),
+          );
+      });
+    });
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.blur(field("Customer"));
+    await waitFor(() => expect(sentTo(app.fetchMock, HEADER)).toHaveLength(1));
+    return { ...app, land: () => act(async () => land()) };
+  };
+
+  it("no longer lists an edit once its save lands after all", async () => {
+    const { endSession, land } = await openWithSave();
+    await openLibrary();
+    await endSession();
+    expect(await kept()).toEqual([{ build: "Bracket kit", edits: ["Customer: Acme Tools"] }]);
+    await land();
+    await waitFor(async () => expect(await kept()).toEqual([]));
+  });
+
+  it("lists a value set back to the saved one while a save of another can still land", async () => {
+    const { endSession } = await openWithSave();
+    enter(field("Customer"), "Acme");
+    await openLibrary();
+    await endSession();
+    expect(await kept()).toEqual([{ build: "Bracket kit", edits: ["Customer: Acme"] }]);
+  });
+
+  it("does not list what a field on screen holds", async () => {
+    const { endSession } = await openPlan();
+    enter(field("Customer"), "Acme Tools");
+    await endSession();
+    const said = screen.getByText(/^You were signed out\./).closest("[role=alert]")!;
+    expect(within(said as HTMLElement).queryByRole("listitem")).toBeNull();
+  });
+
+  it("opens sign-in from another page when no edit is left", async () => {
+    const { endSession } = await openPlan();
+    const saved = field("Customer").value;
+    enter(field("Customer"), "Acme Tools");
+    enter(field("Customer"), saved);
+    fireEvent.blur(field("Customer"));
+    fireEvent.click(screen.getByRole("link", { name: "Library" }));
+    await screen.findByRole("heading", { name: "Library" });
+    await endSession();
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Library" })).toBeNull());
+    expect(screen.queryByText(/^You were signed out\./)).toBeNull();
+  });
+
+  it("does not ask to check again in an Accept gate that can no longer read", async () => {
+    const { endSession } = await openPlan();
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    const gate = within(await screen.findByRole("dialog", { name: "Accept this draft" }));
+    await gate.findByText(/saves a snapshot/);
+    await endSession();
+    const accept = gate.getByRole("button", { name: "Accept" });
+    const why = document.getElementById(accept.getAttribute("aria-describedby")!);
+    expect(why!.textContent).toBe("You were signed out.");
+  });
+
+  it("stays on another tab of the Build, which keeps the Plan's fields", async () => {
+    const { endSession } = await openPlan(() => problem(409, "header_changed"));
+    enter(field("Name"), "Bracket kit v9");
+    fireEvent.blur(field("Name"));
+    await screen.findByText(/^Not saved: /);
+    fireEvent.click(screen.getByRole("link", { name: "History" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull());
+    await endSession();
+    expect(await kept()).toEqual([{ build: "Bracket kit", edits: ["Name: Bracket kit v9"] }]);
+    fireEvent.click(screen.getByRole("link", { name: "Plan" }));
+    expect((await screen.findByRole<HTMLInputElement>("textbox", { name: "Name" })).value).toBe(
+      "Bracket kit v9",
+    );
+    // The field shows it now.
+    expect(await kept()).toEqual([]);
   });
 });
 

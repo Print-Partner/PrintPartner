@@ -56,6 +56,13 @@ function renderAt(path: string, fetchImpl: ReturnType<typeof core>) {
   return { router, queryClient };
 }
 
+/** Typed text keeps the page open when the session ends. */
+const typeSomewhere = () => {
+  const box = document.body.appendChild(document.createElement("textarea"));
+  fireEvent.input(box, { target: { value: "note" } });
+  box.remove();
+};
+
 const requested = (fetchMock: ReturnType<typeof core>) => fetchMock.mock.calls.map(([p]) => p);
 
 afterEach(() => {
@@ -478,6 +485,31 @@ describe("UI8-03 Undo of a checkoff burst works from History", () => {
     },
   );
 
+  it("does not say that History was reloaded when the session ended before it was", async () => {
+    let ended = false;
+    let tries = 0;
+    const inner = undoable();
+    const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+      if (ended) return json({ title: "Unauthorized", status: 401 }, 401);
+      if (path === UNDO_PATH) {
+        tries += 1;
+        // The last try is lost too, and the session ends before anything can be read again.
+        ended = tries === 3;
+        throw new TypeError("Failed to fetch");
+      }
+      return inner(path, init);
+    });
+    renderAt("/builds/2/history", fetchMock as unknown as typeof inner);
+    await screen.findByText("Checked off 2 units");
+    typeSomewhere();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    const said = await screen.findByText(/^The undo of the checkoff burst may not have reached/);
+    await screen.findByText(/^You were signed out\./);
+    expect(said.textContent).toBe(
+      "The undo of the checkoff burst may not have reached the core. After you sign in, check whether it was undone.",
+    );
+  });
+
   it("says an undo may not have reached the core when every send is lost", async () => {
     renderAt(
       "/builds/2/history",
@@ -841,6 +873,29 @@ describe("UI8-02 R on a snapshot opens Restore as draft into the Accept gate", (
     expect(sent.length).toBeGreaterThan(2);
     expect(new Set(sent.map((w) => w.key)).size).toBe(1);
     expect(new Set(sent.map((w) => JSON.stringify(w.body))).size).toBe(1);
+  });
+
+  it.each([
+    ["the first answer", 1],
+    ["the answer after a lost one", 2],
+  ])("does not call a second restore safe once the session ended with %s", async (_, refused) => {
+    let sends = 0;
+    const fetchMock = restoreCore((_, commit) => {
+      sends += 1;
+      commit();
+      if (sends === refused) return json({ detail: "refused" }, 401);
+      throw new TypeError("Failed to fetch");
+    });
+    renderAt("/builds/2/history", fetchMock);
+    await screen.findByText("Snapshot before apply");
+    typeSomewhere();
+    fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
+    await screen.findByText(/You were signed out\. Copy any text/);
+    const lost = await screen.findByText(/may not have reached the core/);
+    // Signing in loads the app afresh, and a restore with a new key makes another draft.
+    expect(lost.textContent).toContain("look for its draft on the Plan tab");
+    expect(lost.textContent).not.toContain("will not make a second draft");
+    expect(writes(fetchMock)).toHaveLength(refused);
   });
 
   it("opens nothing when a replayed restore's draft is no longer open", async () => {

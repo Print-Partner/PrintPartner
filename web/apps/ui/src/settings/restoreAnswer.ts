@@ -24,11 +24,13 @@ export type RestoreVerdict = "unchanged" | "choose-again" | "unknown";
 
 /**
  * Code-less statuses the restore route and its gate decide before the restore is queued:
- * 400 an unreadable or invalid body or a wrong confirmation, 401 no or a bad credential,
- * 403 Host, Origin or owner mapping, 409 an installation without the Rust marker, 422 a staged
- * database this release cannot open. No answer after the queue push is one of these.
+ * 400 an unreadable or invalid body or a wrong confirmation, 403 Host, Origin or owner mapping,
+ * 409 an installation without the Rust marker, 422 a staged database this release cannot open. No
+ * answer after the queue push is one of these. A 401 is not listed: a restore ends every session,
+ * and a browser sends a request again when a kept connection drops, so it can be the answer to the
+ * second try of a restore that is done.
  */
-const UNCHANGED_STATUSES: ReadonlySet<number> = new Set([400, 401, 403, 409, 422]);
+const UNCHANGED_STATUSES: ReadonlySet<number> = new Set([400, 403, 409, 422]);
 
 /** Coded answers that prove nothing changed, each only with the status the core sends it with. */
 const CODED: ReadonlyMap<string, { status: number; verdict: Exclude<RestoreVerdict, "unknown"> }> = new Map([
@@ -60,6 +62,7 @@ export function restoreVerdict(answer: RestoreAnswer): RestoreVerdict {
 export function restoreAnswer(failure: unknown): RestoreAnswer {
   if (failure instanceof RequestContractError) return { kind: "not-sent" };
   if (failure instanceof CoreError) {
+    if (!failure.sent) return { kind: "not-sent" };
     return { kind: "answered", status: failure.status, problem: failure.problem, code: failure.code };
   }
   // A network error, an abort, a refused redirect, or a 2xx body that fails the contract.

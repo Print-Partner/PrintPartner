@@ -1,12 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchCore } from "../core/client";
+import { endRequests, fetchCore } from "../core/client";
 import { RequestContractError } from "../core/rust";
 import { restoreAnswer, restoreVerdict, type RestoreVerdict } from "./restoreAnswer";
 
 /** The only answers that allow a retry: [status, code or undefined, verdict]. */
 const ALLOWED: readonly [number, string | undefined, RestoreVerdict][] = [
   [400, undefined, "unchanged"],
-  [401, undefined, "unchanged"],
   [403, undefined, "unchanged"],
   [409, undefined, "unchanged"],
   [422, undefined, "unchanged"],
@@ -88,6 +87,13 @@ describe("restoreAnswer over the wire", () => {
     for (const status of [400, 401, 403, 404, 409, 422, 500, 503]) {
       expect(await verdict(status, problem(status, { code })), `${status}`).toBe("unknown");
     }
+  });
+
+  it("a request that this page refused was never sent, unlike a 401 from the core", async () => {
+    expect(await verdict(401, problem(401))).toBe("unknown");
+    endRequests(true);
+    expect(await verdict(200, {})).toBe("unchanged");
+    endRequests(false);
   });
 
   it("a status member that disagrees, a non-problem body or a body that is not JSON is unknown", async () => {

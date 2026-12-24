@@ -7,6 +7,7 @@ import { writeCore } from "../core/rust";
 import { useHere, whileHere } from "../core/whileHere";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { useConnection } from "../frame/connection";
+import { useKeptPage } from "../frame/SignedOutBanner";
 import { plural } from "../today/beds";
 import {
   conflictOptions,
@@ -23,6 +24,11 @@ export const planKey = (id: number) => ["core", "plan", id] as const;
 export const shouldRetryReconcile = (failures: number, error: Error) =>
   !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);
 
+interface ReconcileSend {
+  decisions: UnitDecision[];
+  key: string;
+}
+
 /**
  * Saves and selects the draft's Required-unit reconciliation: the core's automatic one
  * (no decisions), or the user's decisions. It shares the draft writes' scope, so it runs
@@ -33,8 +39,8 @@ export const shouldRetryReconcile = (failures: number, error: Error) =>
  */
 function useReconcile(id: number, draftId: number) {
   const client = useQueryClient();
-  // The key of a send whose outcome is not known yet, and the decisions it carried.
-  const unsure = useRef<{ key: string; decisions: string } | null>(null);
+  // A send whose outcome is not known yet. Sending the same object again keeps its lost answer.
+  const unsure = useRef<ReconcileSend | null>(null);
   // Each key's expected snapshot, read when it first runs, so a resend repeats its body.
   const digests = useRef(new Map<string, string>());
   const forget = (key: string) => {
@@ -42,7 +48,7 @@ function useReconcile(id: number, draftId: number) {
     digests.current.delete(key);
   };
   const here = useHere();
-  const post = async ({ decisions, key }: { decisions: UnitDecision[]; key: string }) => {
+  const post = async ({ decisions, key }: ReconcileSend) => {
     let digest = digests.current.get(key);
     if (!digest) {
       const draft = client.getQueryData<PlanData>(planKey(id))?.draft?.workspace.draft;
@@ -80,10 +86,9 @@ function useReconcile(id: number, draftId: number) {
     },
   });
   const send = (decisions: UnitDecision[], onSaved: (workspace: DraftWorkspace) => void) => {
-    const text = JSON.stringify(decisions);
-    const key = unsure.current?.decisions === text ? unsure.current.key : newKey();
-    unsure.current = { key, decisions: text };
-    mutation.mutate({ decisions, key }, { onSuccess: onSaved });
+    const again = JSON.stringify(unsure.current?.decisions) === JSON.stringify(decisions);
+    if (!again) unsure.current = { decisions, key: newKey() };
+    mutation.mutate(unsure.current!, { onSuccess: onSaved });
   };
   return { mutation, send };
 }
@@ -163,6 +168,20 @@ function ConflictChoice({
 }
 
 type Reconcile = ReturnType<typeof useReconcile>;
+
+function MatchProblem({ error }: { error: Error }) {
+  const signedOut = useKeptPage() !== null;
+  const isUnsure = resendable(error);
+  return (
+    <p role="alert" className="pp-field-error">
+      {isUnsure ? "Match not confirmed: " : "Not matched: "}
+      {/* A signed-out page sends no more, so it cannot check a match that got no answer. */}
+      {isUnsure && signedOut
+        ? "The core could not confirm the match. After you sign in, open Accept again: it asks only for a match that is still needed."
+        : refusalText(error, "match")}
+    </p>
+  );
+}
 
 /**
  * The step the Accept gate shows when its preview answers `reconciliation_required`: the
@@ -254,12 +273,7 @@ function ReconcileStep({
           />
         ))
       )}
-      {reconcile.isError && (
-        <p role="alert" className="pp-field-error">
-          {resendable(reconcile.error) ? "Match not confirmed: " : "Not matched: "}
-          {refusalText(reconcile.error, "match")}
-        </p>
-      )}
+      {reconcile.error && <MatchProblem error={reconcile.error} />}
       {/* The automatic match offers its button only once its own send has settled. */}
       {(!automatic || reconcile.isError || (sent && !reconcile.isPending && !checking)) && (
         <div className="pp-dialog-actions">

@@ -1,4 +1,5 @@
 import { fetchCore } from "../core/client";
+import { startDownload } from "../core/download";
 
 /**
  * Downloads one export in two steps, so the page never holds the file:
@@ -12,13 +13,7 @@ export async function downloadCoreFile(path: string): Promise<void> {
   const controller = new AbortController();
   await fetchCore(path, { headers: { accept: "*/*" }, signal: controller.signal });
   controller.abort();
-  const anchor = document.createElement("a");
-  anchor.href = path;
-  anchor.download = "";
-  anchor.hidden = true;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
+  startDownload(path);
 }
 
 /** Why the core cannot read a Source file of the accepted Plan, by its reason code. */

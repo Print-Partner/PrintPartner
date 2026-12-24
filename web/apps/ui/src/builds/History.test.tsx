@@ -264,7 +264,9 @@ describe("UI8-01 History lists the Build's records from one read", () => {
       core(() => json({ plan_id: 2, entries: [], next_cursor: null })),
     );
     expect(await screen.findByText(HISTORY_EMPTY)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Open Plan" }).getAttribute("href")).toBe("/builds/2/plan");
+    expect(screen.getByRole("link", { name: "Open Plan" }).getAttribute("href")).toBe(
+      "/builds/2/plan",
+    );
     expect(HISTORY_EMPTY).toMatch(/^Nothing has happened to this Build yet\./);
     expect(HISTORY_EMPTY).toMatch(/snapshots Accept saves/);
   });
@@ -912,6 +914,72 @@ describe("GRE-2505 what was pressed stays with the Build, and the user is not pu
     old!();
     expect(await screen.findByText(/A draft is open/)).toBeTruthy();
   });
+
+  it.each([
+    ["answers", (old: () => Response) => old()],
+    ["fails", () => json({}, 404)],
+  ])(
+    "sends no edit that waits behind another to the restored draft, when the old refresh %s",
+    async (_, finish) => {
+      let land!: () => void;
+      const inner = restoreCore(
+        () => new Promise<Response>((done) => (land = () => done(restored()))),
+        { open: true },
+      );
+      const drafts: number[] = [];
+      let refuse: (() => void) | undefined;
+      let refresh: (() => void) | undefined;
+      let slow = false;
+      const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+        if (init?.method === "PUT") {
+          drafts.push(JSON.parse(String(init.body)).expected_draft.draft_id);
+          if (!refuse) await new Promise<void>((done) => (refuse = done));
+          return refused(409, "draft_changed");
+        }
+        const answer = await inner(path, init);
+        if (!slow || path !== "/api/v2/plans/2/drafts") return answer;
+        slow = false;
+        await new Promise<void>((done) => (refresh = done));
+        return finish(() => answer);
+      });
+      const { router } = renderAt("/builds/2/plan", fetchMock);
+      const go = (tab: string) => act(() => router.navigate(`/builds/2/${tab}`));
+      await screen.findByText(/A draft is open/);
+      await go("history");
+      await screen.findByText("Snapshot before apply");
+      fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
+      await waitFor(() => expect(land).toBeTruthy());
+      slow = true;
+      await go("plan");
+      await waitFor(() => expect(refresh).toBeTruthy());
+      for (const [name, value] of [
+        ["Name", "Bracket kit v3"],
+        ["Customer", "Beta"],
+      ]) {
+        const field = screen.getByRole("textbox", { name });
+        fireEvent.change(field, { target: { value } });
+        fireEvent.blur(field);
+      }
+      await waitFor(() => expect(refuse).toBeTruthy());
+      await go("history");
+      land();
+      await settled();
+      await go("plan");
+      refresh!();
+      await settled();
+      await go("history");
+      refuse!();
+      await settled();
+      await settled();
+      expect(drafts.filter((id) => id !== 9)).toEqual([]);
+      // What was typed is not lost: the fields keep it, and the Plan says that it is not saved.
+      await go("plan");
+      await screen.findByText(/^Not saved: .+ Not saved: Name: Bracket kit v3; Customer: Beta\.$/);
+      expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Customer" }).value).toBe(
+        "Beta",
+      );
+    },
+  );
 
   it("shows the draft on a Plan loading since before the restore, when its answers are lost", async () => {
     let old: (() => void) | undefined;

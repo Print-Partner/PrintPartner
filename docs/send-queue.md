@@ -493,6 +493,56 @@ every moved item's printer, position, host name and `updated_at`.
 An Apply that moves something and an undo each write one [farm
 log](farm-log.md) entry; a preview and an Apply with no moves write none.
 
+### Reflow in the UI (GRE-1024)
+
+Farm and Today have a **Reflow the queue…** button beside the queue's Undo,
+and `F` opens the same dialog there when single-key shortcuts are on. It opens
+with focus on **Keep the plan** and asks for a preview, which it lists:
+
+- each move with its Build, time and grams from `GET /schedule`, the printer
+  it leaves, the printer it joins and the core's reason, under a total. A
+  plate with no recorded weight or time is counted as such, never as zero;
+- each plate that stays, with its `reason_code` in words and the reason;
+- a strip for each target printer with the plates it will hold in queue order. The new
+  ones are last and say **New**. Beside each plate, or under it on a phone, is a line as
+  long as its print time, on one scale for every printer. A plate with no recorded time
+  says so and has no line.
+
+Printer names, times and grams come from a `GET /schedule` made after the preview,
+and the dialog shows the plan once both are read. When the schedule cannot be read
+it says so, leaves times and grams out, and names each printer by its ID: the name
+the page has can be an old one. The strip is left out then too. Two printers of one
+name have their ID beside it.
+
+**Apply reflow** is the one confirm. It becomes the queue's last change, so
+the Undo button and Ctrl+Z take it back in one step. On `queue_changed` nothing
+moves, the dialog says so and offers **Preview again**. When the answer is lost, or
+is any other 5xx or any 404, it says the plates may have moved: a browser sends a
+request again by itself when a kept connection drops, and the core applies a preview
+only once. When the core is too busy to take the request, the dialog says so and to
+check the queue, because an earlier try may have gone through. After that answer or a
+404, the change before it can be undone again once the queue has been read and is
+still at the version which that change left. While the queue cannot be read, the page
+tries again every 5 seconds until it can. The outcome shows
+at once, without waiting for that read, and the dialog stays open if the queue has
+emptied. It sits beside the buttons, which stay in view under a long plan. When the
+plate that has focus leaves the page, focus goes to the Reflow button. An Apply or an Undo pressed offline fails and is
+never kept to send later. Farm shows the Undo step even while the queue is still
+loading. You can close the dialog or leave the screen while an Apply is running.
+Farm and Today then say that it is still being applied, start no other Reflow
+and undo nothing before its answer. When it failed or its answer was lost, they
+say so, with the time you pressed Apply, until you dismiss that or apply a Reflow
+again. After any other lost answer the change before it can no longer be undone here,
+because the Reflow may have followed it. The dialog never sends a file to a
+printer.
+
+A press never carries over into another action (`frame/press.ts`): Enter held on
+Apply, or a double click on it, does nothing to the queue behind the dialog, where
+a reorder would replace Reflow's Undo. When a new plan appears,
+the buttons can move, so for 800 ms a press where the last one was does nothing:
+a second press on **Preview again** cannot apply a plan nobody has read. Neither
+can Space held on Apply since before the plan came.
+
 ## Checkoff units a send links (GRE-1896)
 
 A send links the Required units it prints, so its Printer Checkoff link

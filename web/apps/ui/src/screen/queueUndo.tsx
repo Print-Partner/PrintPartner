@@ -26,22 +26,24 @@ import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { TravelChip } from "../theme/TravelChip";
 import "./queue-undo.css";
 
-type UndoableWrite = "move" | "reorder" | "re-queue";
+type UndoableWrite = "move" | "reorder" | "re-queue" | "reflow";
 type UndoStep = { token: string; summary: string; write: UndoableWrite };
 /** What the core answers a queue write: the queue's new version, and the token that undoes it. */
 export type UndoReceipt = { undo_token?: string | null; version: number };
 /**
  * The last queue write and its Undo step. `id` changes with every write and every Undo.
  * `version` is that write's, and `spent` lists the tokens the farm log says are used up.
+ * `doubtedAt` is when another change may have followed it that this app has no answer about.
  */
 type LastWrite = {
   id: number;
   step: UndoStep | null;
   version: number;
   spent: readonly string[];
+  doubtedAt: number | null;
 };
 const UNDO_KEY = ["ui", "queue-undo"] as const;
-const NO_WRITE: LastWrite = { id: 0, step: null, version: 0, spent: [] };
+const NO_WRITE: LastWrite = { id: 0, step: null, version: 0, spent: [], doubtedAt: null };
 
 const undoQuery = {
   queryKey: UNDO_KEY,
@@ -51,7 +53,8 @@ const undoQuery = {
   gcTime: Infinity,
 };
 
-async function rereadQueue(queryClient: QueryClient) {
+/** Reads the queue again for the screens that show it. */
+export async function rereadQueue(queryClient: QueryClient) {
   void reread(queryClient, ["core", "schedule"]);
   await reread(queryClient, sendQueueQuery.queryKey);
 }
@@ -61,7 +64,7 @@ const lastWrite = (queryClient: QueryClient) =>
 
 function setLastWrite(queryClient: QueryClient, change: Partial<LastWrite>) {
   const last = lastWrite(queryClient);
-  const next: LastWrite = { ...last, step: null, ...change, id: last.id + 1 };
+  const next: LastWrite = { ...last, step: null, doubtedAt: null, ...change, id: last.id + 1 };
   return queryClient.setQueryData<LastWrite>(UNDO_KEY, next)!;
 }
 
@@ -77,6 +80,46 @@ export function spendUndo(queryClient: QueryClient, tokens: readonly string[]) {
   if (last.step && fresh.includes(last.step.token)) setLastWrite(queryClient, { spent });
   else queryClient.setQueryData<LastWrite>(UNDO_KEY, { ...last, spent });
 }
+
+/** Which queue write was the last. It changes with every write and every Undo. */
+export const useLastWriteId = () => useQuery(undoQuery).data.id;
+export const lastWriteId = (queryClient: QueryClient) => lastWrite(queryClient).id;
+
+/**
+ * The step that Undo may offer. After a doubt that takes a queue read since then, on any screen:
+ * at the version the write left, it is still the last change. A newer queue means the core
+ * refuses its token.
+ */
+function offeredStep(
+  { step, version, doubtedAt }: LastWrite,
+  queue: { data: SendQueue | undefined; dataUpdatedAt: number } | undefined,
+) {
+  if (doubtedAt === null) return step;
+  if (!queue || queue.dataUpdatedAt < doubtedAt) return null;
+  return (queue.data?.version ?? Infinity) <= version ? step : null;
+}
+
+/**
+ * Holds back the Undo of write `id`, if it is still the last, until a queue read shows whether
+ * another change followed it. Reads the queue even when no screen on the page does.
+ */
+export async function doubtUndo(queryClient: QueryClient, id: number) {
+  const { id: last, step } = lastWrite(queryClient);
+  if (last !== id || step === null) return;
+  setLastWrite(queryClient, { step, doubtedAt: Date.now() });
+  const queue = queryClient.getQueryCache().find({ queryKey: sendQueueQuery.queryKey });
+  if (queue?.isActive()) return;
+  await queryClient.cancelQueries({ queryKey: sendQueueQuery.queryKey });
+  await queryClient.prefetchQuery({ ...sendQueueQuery, staleTime: 0 });
+}
+
+/** Offers no Undo for write `id`, if it is still the last: one whose answer was lost may have followed. */
+export function forgetUndo(queryClient: QueryClient, id: number) {
+  if (lastWriteId(queryClient) === id) setLastWrite(queryClient, {});
+}
+
+/** Starts the mutation key of a queue change that Undo waits for: it may be the next last one. */
+export const QUEUE_CHANGE = ["queue-change"] as const;
 
 /**
  * Records a queue write and its Undo step, and returns what is now held; a null token (nothing
@@ -215,7 +258,10 @@ const nextControl = (bar: HTMLElement | null) =>
   bar?.parentElement?.querySelector<HTMLElement>('[aria-keyshortcuts="Q"], a[href]') ??
   bar;
 
-const UNDO_MUTATION = ["queue-undo"] as const;
+/** How often to read the queue again while no read has told whether Undo still holds. */
+export const DOUBT_POLL_MS = 5_000;
+
+const UNDO_MUTATION = [...QUEUE_CHANGE, "undo"] as const;
 
 /**
  * The live feedback banner for queue writes: the last change with a visible Undo button, and
@@ -226,7 +272,17 @@ export function QueueUndoBar() {
   const queryClient = useQueryClient();
   const offline = useConnection() === "offline";
   const reasonId = useId();
-  const { step } = useQuery(undoQuery).data;
+  const write = useQuery(undoQuery).data;
+  const { step: held, doubtedAt } = write;
+  const queue = useQuery({
+    ...sendQueueQuery,
+    staleTime: 0,
+    // Leaving a screen ends the read that `doubtUndo` began, so the next bar reads the queue.
+    enabled: ({ state }) => held !== null && doubtedAt !== null && state.dataUpdatedAt < doubtedAt,
+    // The core can be out of reach for longer than a read tries. This ends with `enabled`.
+    refetchInterval: DOUBT_POLL_MS,
+  });
+  const step = offeredStep(write, queue);
   const [said, say] = useAnnouncer();
   const [problem, setProblem] = useState<string | null>(null);
   const token = step?.token;
@@ -250,7 +306,7 @@ export function QueueUndoBar() {
     return true;
   };
   // Farm and Today each mount a bar, so an Undo sent from one counts for the other.
-  const pending = useIsMutating({ mutationKey: UNDO_MUTATION }) > 0;
+  const pending = useIsMutating({ mutationKey: QUEUE_CHANGE }) > 0;
   const undo = useMutation({
     mutationKey: UNDO_MUTATION,
     mutationFn: ({ token }: UndoStep) => writeCore("undoQueueAction", {}, { undo_token: token }),
@@ -277,7 +333,10 @@ export function QueueUndoBar() {
   }, [token]);
   const run = useRef(() => {});
   run.current = () => {
-    if (!step || queryClient.isMutating({ mutationKey: UNDO_MUTATION }) > 0) return;
+    if (!step || queryClient.isMutating({ mutationKey: QUEUE_CHANGE }) > 0) return;
+    // A lost answer drops the step a moment before the page shows that.
+    const read = queryClient.getQueryState<SendQueue>(sendQueueQuery.queryKey);
+    if (offeredStep(lastWrite(queryClient), read)?.token !== step.token) return;
     if (offline) return setProblem(OFFLINE_REASON);
     undo.mutate(step);
   };

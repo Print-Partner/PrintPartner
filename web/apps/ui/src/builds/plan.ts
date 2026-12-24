@@ -110,6 +110,13 @@ export function acceptBody(preview: DraftAcceptPreview): AcceptDraftRequest {
   };
 }
 
+/** Whether a preview is of the draft exactly as `plan` holds it, so that the two can be compared. */
+export const previewsPlan = ({ revision }: DraftAcceptPreview, { draft }: PlanData): boolean =>
+  draft?.workspace.draft.draft_id === revision.draft_id &&
+  draft.workspace.draft.lifecycle_version === revision.expected_lifecycle_version &&
+  draft.workspace.draft.snapshot_digest === revision.expected_snapshot_digest &&
+  (draft.header?.header_version ?? null) === revision.expected_header_version;
+
 /**
  * The Required-unit conflicts the user must decide. A draft with no selected reconciliation
  * reports `unresolved` with no conflicts, and so does an empty list: both settle with the

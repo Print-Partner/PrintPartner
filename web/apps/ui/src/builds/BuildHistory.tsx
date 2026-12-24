@@ -396,7 +396,7 @@ export function BuildHistory() {
             restoreOff={restoreOff}
             table={table}
           />
-          <OlderEntries query={query} table={table} />
+          <OlderEntries query={query} queryKey={historyQuery(id).queryKey} table={table} />
         </>
       )}
       empty={{

@@ -197,6 +197,29 @@ describe("UI8-01 History lists the Build's records from one read", () => {
     expect(requested(fetchMock).filter((path) => path.includes("cursor="))).toHaveLength(1);
   });
 
+  it("lets a refresh finish that began too late for the screen to show it", async () => {
+    let refresh: (() => void) | undefined;
+    const fetchMock = core(history);
+    const { queryClient } = renderAt("/builds/2/history", fetchMock);
+    const button = await screen.findByRole("button", { name: "Show older entries" });
+    fetchMock.mockImplementation((path) => {
+      if (path !== "/api/v2/plans/2/history") return core(history)(path);
+      const accepted = entry("revision", "3", 9, "Accepted revision 3");
+      const page = { ...FIRST, entries: [accepted, ...FIRST.entries] };
+      return new Promise((done) => (refresh = () => done(json(page))));
+    });
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ["core", "history", 2] });
+      button.click();
+    });
+    await waitFor(() => expect(refresh).toBeTruthy());
+    expect(requested(fetchMock).some((path) => path.includes("cursor="))).toBe(false);
+    refresh!();
+    await screen.findByText("Accepted revision 1");
+    expect(screen.getByText("Accepted revision 3")).toBeTruthy();
+    expect(rows()).toHaveLength(7);
+  });
+
   /** History with a refresh under way that never answers, or whose every try fails until `heal`. */
   const refreshing = async (first: () => Promise<Response>) => {
     let healed = false;

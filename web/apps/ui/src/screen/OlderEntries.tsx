@@ -1,4 +1,9 @@
-import type { InfiniteData, UseInfiniteQueryResult } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  type InfiniteData,
+  type QueryKey,
+  type UseInfiniteQueryResult,
+} from "@tanstack/react-query";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ConnectionStatus } from "../frame/connection";
 import { queryScreenState } from "./queryState";
@@ -35,15 +40,20 @@ const REFRESH_WAIT_MS = 5_000;
  * page's first row, so focus never falls to the page when the button goes away after the
  * last page. A failed load is reported here, with a Retry that loads the same page again.
  * Loading a page ends a refresh of the loaded ones, and clears the error of one that failed. So
- * it waits for the refresh, and one that hung or failed runs again after the page.
+ * it waits for the refresh, and one that hung or failed runs again after the page. `queryKey` is
+ * that of `query`, which can say that nothing is being read for a moment after a refresh began.
  */
 export function OlderEntries<P>({
   query,
+  queryKey,
   table,
 }: {
   query: Paged<P>;
+  queryKey: QueryKey;
   table: RefObject<HTMLTableElement | null>;
 }) {
+  const client = useQueryClient();
+  const isReading = () => client.isFetching({ queryKey, exact: true }) > 0;
   /** The pages and rows there were when the user asked for more. */
   const before = useRef<{ pages: number; rows: number } | null>(null);
   const retry = useRef<HTMLButtonElement>(null);
@@ -69,13 +79,13 @@ export function OlderEntries<P>({
   const loadNow = () => {
     setWaiting("no");
     if (!query.hasNextPage) return;
-    refreshAgain.current ||= isFetching || isRefetchError;
+    refreshAgain.current ||= isReading() || isRefetchError;
     before.current = { pages: loaded, rows: table.current?.tBodies[0]?.rows.length ?? 0 };
     void fetchNextPage();
   };
-  const load = () => (isFetching ? setWaiting("yes") : loadNow());
+  const load = () => (isReading() ? setWaiting("yes") : loadNow());
   useEffect(() => {
-    if (waiting === "too-long" || (waiting === "yes" && !isFetching)) loadNow();
+    if (waiting === "too-long" || (waiting === "yes" && !isFetching && !isReading())) loadNow();
   });
   useEffect(() => {
     if (waiting !== "yes") return;

@@ -137,7 +137,7 @@ export const shouldRetryDraftWrite = (failures: number, error: Error) =>
 export const shouldRetryAcceptDraft = (failures: number, error: Error) =>
   !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);
 
-/** Longer than any Accept takes. After this the gate says that it cannot tell, and waits on. */
+/** Longer than any Accept takes. Then the gate says that it cannot tell, and can send it again. */
 export const ACCEPT_ANSWER_MS = 60_000;
 
 interface SentAccept {
@@ -154,18 +154,17 @@ const previewKey = (id: number, draftId: number) => ["core", "accept-preview", i
 const sendAccept = ({ id, draftId, body, key }: SentAccept) =>
   writeCore("acceptDraft", { id, draft_id: draftId }, body, key);
 
-/** Whether `pending` has lasted `ms`, over every try and the time between them. */
-function useOverdue(pending: boolean, ms: number) {
-  const [overdue, setOverdue] = useState(false);
+/** The request that has had no answer for `ms`, over every try, however late this came on screen. */
+function useHung(pending: { mutationId: number; submittedAt: number } | null, ms: number) {
+  const [hung, setHung] = useState<number | null>(null);
+  const { mutationId, submittedAt } = pending ?? {};
   useEffect(() => {
-    if (!pending) return;
-    const timer = setTimeout(() => setOverdue(true), ms);
-    return () => {
-      clearTimeout(timer);
-      setOverdue(false);
-    };
-  }, [pending, ms]);
-  return overdue;
+    if (mutationId === undefined || submittedAt === undefined) return;
+    const left = Math.min(ms, submittedAt + ms - Date.now());
+    const timer = setTimeout(() => setHung(mutationId), Math.max(0, left));
+    return () => clearTimeout(timer);
+  }, [mutationId, submittedAt, ms]);
+  return mutationId !== undefined && hung === mutationId ? hung : null;
 }
 
 /** Draft writes run one at a time, each against the draft the last one left. */
@@ -1101,8 +1100,11 @@ function GateOutcome({
     <>
       {overdue && (
         <p role="alert" className="pp-field-error">
-          The core has not answered yet, so it is not known whether Accept went through. This still
-          waits for the answer. History lists every accepted revision.
+          The core has not answered yet, so it is not known whether Accept went through.{" "}
+          {replaced
+            ? "This still waits for the answer. "
+            : "Press Accept again to check, or wait for the answer; it will not accept twice. "}
+          History lists every accepted revision.
         </p>
       )}
       {accept && (
@@ -1169,31 +1171,42 @@ function useAccept(
     },
   });
   // From the cache and not from `accept`, which knows only what this gate sent.
-  const last = useMutationState({
+  const every = useMutationState({
     filters: sent,
-    select: ({ mutationId, state: { status, error } }) => ({ mutationId, status, error }),
-  }).at(-1);
+    select: ({ mutationId, state: { status, error, submittedAt } }) => ({
+      mutationId,
+      status,
+      error,
+      submittedAt,
+    }),
+  });
+  const last = every.at(-1);
+  const pending = last?.status === "pending" ? last : null;
+  const hung = useHung(pending, ACCEPT_ANSWER_MS);
   const refusal = last?.error && !resendable(last.error) ? last.mutationId : null;
   // A refusal from before this gate opened is not about what it shows.
   const [forgotten, setForgotten] = useState(refusal);
   const send = (previewed: DraftAcceptPreview, holds: SomeEdits) => {
     // The cache knows of a first press before it is on screen.
-    const before = client.getMutationCache().findAll(sent).at(-1)?.state;
-    if (before?.status === "pending") return;
-    const isOpen = before?.error && resendable(before.error);
+    const before = client.getMutationCache().findAll(sent).at(-1);
+    const isHung = before !== undefined && before.mutationId === hung;
+    if (before?.state.status === "pending" && !isHung) return;
+    const isOpen = isHung || (before?.state.error && resendable(before.state.error));
     accept.mutate(
       isOpen
-        ? (before.variables as SentAccept)
+        ? (before.state.variables as SentAccept)
         : { id, draftId, body: acceptBody(previewed), key: newKey(), holds },
     );
   };
-  const isPending = last?.status === "pending";
+  const isPending = pending !== null && hung === null;
   return {
+    /** A press waits for the one before. That one can hang, and then the same can be sent again. */
     isPending,
+    overdue: hung !== null,
     /** The Accept that is waiting was sent before this gate opened. */
     isEarlier: isPending && !accept.isPending,
     /** It is so before the Plan has been read again, too. */
-    isAccepted: last?.status === "success",
+    isAccepted: every.some(({ status }) => status === "success"),
     error: last?.mutationId === forgotten ? null : (last?.error ?? null),
     send,
     forgetRefusal: () => setForgotten(refusal),
@@ -1248,7 +1261,12 @@ function AcceptGate({
     onAccepted(receipt);
     edits.published(holds);
   });
-  const replaced = isReplaced || accept.isAccepted;
+  // The core knows that it was accepted, though the answer to that Accept was lost.
+  const isUsed = preview.error instanceof CoreError && preview.error.code === "already_applied";
+  useEffect(() => {
+    if (isUsed) void refreshAfterAccept(client, id);
+  }, [isUsed, client, id]);
+  const replaced = isReplaced || accept.isAccepted || isUsed;
   const stage = useMutation({
     ...PLAN_NETWORK,
     mutationFn: (previewed: DraftAcceptPreview) =>
@@ -1263,7 +1281,6 @@ function AcceptGate({
   // An answer can put Accept, or a link, where the button that asked for it was. A new preview
   // is not what a press that began before it, such as Space held on Accept, was for.
   useLayoutEffect(endPress, [match.needed, data, stage.isSuccess]);
-  const overdue = useOverdue(accept.isPending, ACCEPT_ANSWER_MS);
   const leftOut = useLeftOut(edits, plan);
   // The list says what `plan` lacks, so it holds for Accept only when that is what was previewed.
   // Another window can have saved, or saved over, an edit between the two reads.
@@ -1318,7 +1335,12 @@ function AcceptGate({
           <GatePreview preview={preview} data={data} match={match} />
         </>
       )}
-      <GateOutcome replaced={replaced} accept={accept.error} overdue={overdue} stage={stage} />
+      <GateOutcome
+        replaced={replaced}
+        accept={accept.error}
+        overdue={accept.overdue}
+        stage={stage}
+      />
       <div className="pp-dialog-actions">
         <button type="button" className="pp-button" onClick={onClose}>
           Cancel

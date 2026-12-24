@@ -127,6 +127,9 @@ const addRoute =
     return json({ item: added });
   };
 
+/** The core's refusal of a Send now that names another printer than the item's. */
+const MOVED = "The core says that this file moved.";
+
 /** Send now: the item becomes `sending`, then `done` at the next queue read. */
 const sendNowRoute =
   (queue: Item[], dispatch?: (id: string) => Answer): Route =>
@@ -135,6 +138,8 @@ const sendNowRoute =
     if (!id || init?.method !== "POST") return undefined;
     if (dispatch) return dispatch(id);
     const found = queue.find((i) => i.id === id)!;
+    const body = JSON.parse(String(init.body)) as { printer_id: string };
+    if (body.printer_id !== found.printer_id) return problem(409, "send_moved", MOVED);
     found.state = "sending";
     found.upload_job_id = "job-1";
     return json({ item: found, job_id: "job-1" });
@@ -230,6 +235,7 @@ export function renderAt(fetchMock: ReturnType<typeof fakeCore>["fetchMock"]) {
     queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
   });
   render(<App router={router} queryClient={queryClient} />);
+  return { queryClient };
 }
 
 /** Requests that write: the preview is a POST but writes nothing. */

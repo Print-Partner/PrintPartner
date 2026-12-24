@@ -1113,12 +1113,14 @@ step(8, null, async ({ page }) => {
   const origin = new URL(page.url()).origin;
   const queue = await page.request.get(`${origin}/api/v2/printer-send-queue`);
   expect(queue.ok(), `GET printer-send-queue: ${queue.status()}`).toBe(true);
-  const { items } = (await queue.json()) as { items: { id: string; filename: string }[] };
+  const { items } = (await queue.json()) as {
+    items: { id: string; printer_id: string; filename: string }[];
+  };
   const item = items.find(({ filename }) => filename === LOST);
   expect(item, `${LOST} in the send queue`).toBeDefined();
   const again = await page.request.post(
     `${origin}/api/v2/printer-send-queue/${item?.id}/dispatch`,
-    { headers: { Origin: origin } },
+    { headers: { Origin: origin }, data: { printer_id: item?.printer_id } },
   );
   expect(again.status(), `Send now on an unknown outcome: ${await again.text()}`).toBe(409);
   // Only the send counters: Farm's status polls keep adding to `requests` meanwhile.

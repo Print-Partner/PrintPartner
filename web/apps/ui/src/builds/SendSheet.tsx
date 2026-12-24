@@ -46,7 +46,7 @@ async function send(
     throw error;
   }
   try {
-    await writeCore("sendQueuedNow", { id });
+    await writeCore("sendQueuedNow", { id }, { printer_id: printer });
     return { kind: "sent" };
   } catch (error) {
     if (uncertain(error)) return { kind: "lost" };

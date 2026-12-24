@@ -1,16 +1,42 @@
 import { useLayoutEffect } from "react";
 
-/** How long after a press ends, and how near it, another press is still its double click. */
+/**
+ * How long after a press ends, and how near it, another press is still its double click. So is
+ * one anywhere on the control it was on, or as near to that, where a phone still hands it a tap:
+ * two taps of a finger can be further apart than this.
+ */
 const DOUBLE_CLICK_MS = 800;
 const DOUBLE_CLICK_PX = 24;
+/** How far from a finger a phone still looks for a button when there is none under it. */
+const FINGER_PX = 48;
+
+interface Offset {
+  left: number;
+  top: number;
+}
+/** Where an element was in the window, and how far each element around it was scrolled. */
+interface Place extends Offset {
+  scrolls: ReadonlyMap<Element, Offset>;
+}
 
 interface Press {
   id: number;
   x: number;
   y: number;
-  /** The control in a dialog that it was on, if any, and where that was laid out. */
-  control: Element | null;
-  place: string | null;
+  /**
+   * The control that it was on, if any, and the part of the window that this took up, or the text
+   * that it was on. A control beside a finger counts from its click on.
+   */
+  on: Element | null;
+  area: DOMRect | null;
+  place: Place | null;
+  /** The controls around it, and where each was. */
+  around: ReadonlyMap<Element, Place>;
+  /** The user has scrolled while it was down, so what moved with the page is where they put it. */
+  scrolled: boolean;
+  /** What it went down in, from the control outwards. */
+  path: EventTarget[];
+  isInDialog: boolean;
   /** When it went down or, after that, up. */
   at: number;
   up: boolean;
@@ -24,8 +50,8 @@ interface Press {
   guarded: number;
 }
 
-/** Keys that are down, and those of them that may not act again until they are let go. */
-const held = new Set<string>();
+/** Keys that are down with what each went down in, and those that may not act until let go. */
+const held = new Map<string, EventTarget[]>();
 const spentKeys = new Set<string>();
 /** The last press, and those before it whose double click or click may still come. */
 let presses: Press[] = [];
@@ -38,7 +64,62 @@ const isOff = (target: EventTarget | null) =>
   target instanceof Element && target.closest("[aria-disabled=true]") !== null;
 
 type Point = Pick<Press, "x" | "y">;
-const near = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y) <= DOUBLE_CLICK_PX;
+type Box = Pick<DOMRect, "left" | "right" | "top" | "bottom">;
+/** How far `to` is from a box. Boxes that take up no room are far from everything. */
+const gap = ({ left, right, top, bottom }: Box, to: Box) =>
+  right > left
+    ? Math.hypot(
+        Math.max(left - to.right, 0, to.left - right),
+        Math.max(top - to.bottom, 0, to.top - bottom),
+      )
+    : Infinity;
+const distance = (box: Box, { x, y }: Point) => gap(box, { left: x, right: x, top: y, bottom: y });
+/** Its edges count, and so does the pixel that one of them ends in. */
+const isInside = (box: DOMRect, at: Point) => distance(box, at) <= 1;
+/** Whether a press is where `press` was. A control beside that which has not moved is not. */
+const near = (press: Press, at: Pick<Press, "x" | "y" | "on">) =>
+  Math.hypot(press.x - at.x, press.y - at.y) <= DOUBLE_CLICK_PX ||
+  (press.area !== null &&
+    ((press.on !== null && isInside(press.area, at)) ||
+      (distance(press.area, at) <= DOUBLE_CLICK_PX && !(at.on && isInPlace(press, at.on)))));
+
+function placeOf(element: Element): Place {
+  const { left, top } = element.getBoundingClientRect();
+  const scrolls = new Map<Element, Offset>();
+  for (let above = element.parentElement; above; above = above.parentElement) {
+    if (above.scrollLeft || above.scrollTop)
+      scrolls.set(above, { left: above.scrollLeft, top: above.scrollTop });
+  }
+  return { left, top, scrolls };
+}
+
+const isSame = (a: Offset, b: Offset) =>
+  Math.abs(a.left - b.left) < 1 && Math.abs(a.top - b.top) < 1;
+
+/**
+ * Whether an element is not where it was, other than by the user's scrolling. That can be with a
+ * wheel, a key, Tab or the scrollbar, and only a wheel or a finger scrolls during a press. The
+ * browser scrolls by itself when a page gets too short to stay where it was, as when a list does,
+ * and then other things lie under the finger.
+ */
+function hasMoved(element: Element, was: Place | null | undefined, { up, scrolled }: Press) {
+  if (!was) return true;
+  const { left, top } = element.getBoundingClientRect();
+  if (isSame({ left, top }, was)) return false;
+  if (!up && !scrolled) return true;
+  // Where it would be now if nobody had scrolled.
+  const unscrolled = { left, top };
+  for (let above = element.parentElement; above; above = above.parentElement) {
+    const before = was.scrolls.get(above) ?? { left: 0, top: 0 };
+    const { scrollLeft, scrollTop, scrollWidth, scrollHeight, clientWidth, clientHeight } = above;
+    unscrolled.left += scrollLeft - Math.min(before.left, scrollWidth - clientWidth);
+    unscrolled.top += scrollTop - Math.min(before.top, scrollHeight - clientHeight);
+  }
+  return !isSame(unscrolled, was);
+}
+/** Whether an element was around `press`, and still is where it was then. */
+const isInPlace = (press: Press, element: Element) =>
+  !hasMoved(element, press.around.get(element), press);
 
 /** Its click has come, or never will, so there is nothing left to refuse. */
 function settle(press: Press) {
@@ -56,17 +137,22 @@ function endedUnused(press: Press, now: number) {
  * Ends the current press: a key that is down does nothing more until it is let go, and neither
  * does the second press of a double click. A new key press, or a press elsewhere, works at once.
  * Call it when a press changes what lies under the pointer or has focus. A dialog's opening and
- * closing do that by themselves. In a dialog, a double click whose control moved away is refused
- * without it; a control that turns into another one, or that an answer may replace late, needs it.
+ * closing do that by themselves. A double click whose control moved away is refused without it; a
+ * control that turns into another one, or that an answer may replace late, needs it.
  *
  * The press that made the change is guarded from now on, because the change may come long after
  * it. Any other is guarded for as long as a double click of it can last, whichever input made the
  * change. Neither time starts again for a refused press, so a guard always ends by itself.
+ *
+ * An answer can come when the user is at something else. `changed` is what it changes, and then
+ * only a press that began in there ends, also when that is gone by now.
  */
-export function endPress() {
+export function endPress(changed?: Element) {
   const now = performance.now();
-  for (const key of held) spentKeys.add(key);
+  const isElsewhere = (path: EventTarget[]) => changed !== undefined && !path.includes(changed);
+  for (const [key, path] of held) if (!isElsewhere(path)) spentKeys.add(key);
   for (const press of presses) {
+    if (isElsewhere(press.path)) continue;
     // It was let go too long ago for a click to follow, as after a drag.
     if (press.up && now > press.at + DOUBLE_CLICK_MS) settle(press);
     if (press.pending) press.refused = true;
@@ -82,14 +168,14 @@ export function endPress() {
  */
 export function forgetClicks() {
   const now = performance.now();
-  presses = presses.filter((press) => press.pending || press.control || now <= press.guarded);
+  presses = presses.filter((press) => press.pending || press.isInDialog || now <= press.guarded);
 }
 
 /** Keeps the press that opens or closes a dialog on its own side of it. */
 export function useDialogPress() {
   useLayoutEffect(() => {
     endPress();
-    return endPress;
+    return () => endPress();
   }, []);
 }
 
@@ -112,7 +198,7 @@ let spaceOnOff = false;
 
 function onKeyDown(event: KeyboardEvent) {
   const key = keyOf(event);
-  held.add(key);
+  if (!event.repeat || !held.has(key)) held.set(key, event.composedPath());
   if (!event.repeat) {
     spentKeys.delete(key);
     if (event.key === " ") spaceOnOff = isOff(event.target);
@@ -132,28 +218,66 @@ function onKeyUp(event: KeyboardEvent) {
 
 const CONTROL = "button, a, input, select, textarea, label, summary, [role=option]";
 
-function dialogControl(target: EventTarget | null) {
-  const control = target instanceof Element ? target.closest(CONTROL) : null;
-  return control?.closest("[role=dialog], [role=alertdialog]") ? control : null;
+const controlAt = (target: EventTarget | null) =>
+  target instanceof Element ? target.closest(CONTROL) : null;
+
+/**
+ * Whether the click of a finger comes to another control than it went down on, which took that
+ * one's place in between, as when a list is read again. A mouse makes no such click. A label hands
+ * its click to its own field, which is neither a button nor a link. A phone hands a finger that
+ * went down just beside a button to that button, which must then be where it was.
+ */
+function isRetargeted(press: Press, clicked: Element | null) {
+  if (!clicked || clicked === press.on || !clicked.matches("button, a")) return false;
+  return press.on !== null || !isInPlace(press, clicked);
 }
 
-/** Where an element is laid out, which scrolling does not change. */
-function placeOf(element: Element) {
-  let { left, top } = element.getBoundingClientRect();
-  for (let above = element.parentElement; above; above = above.parentElement) {
-    left += above.scrollLeft;
-    top += above.scrollTop;
-  }
-  return `${Math.round(left)} ${Math.round(top)}`;
+/** The controls that a finger at `at`, or a double click of what is in `area`, can reach. */
+function placesAround(at: Point, area: Box | null): ReadonlyMap<Element, Place> {
+  const isAround = (box: Box) =>
+    distance(box, at) <= FINGER_PX || (area !== null && gap(box, area) <= DOUBLE_CLICK_PX);
+  return new Map(
+    [...document.querySelectorAll(CONTROL)]
+      .filter((control) => isAround(control.getBoundingClientRect()))
+      .map((control) => [control, placeOf(control)]),
+  );
 }
 
-/** A press in a dialog put something else where its control was, as when an answer shows a link. */
-function movedAway({ x, y, at, control, place }: Press, now: number, pressed: Element | null) {
-  if (!control || control === pressed || now > at + DOUBLE_CLICK_MS) return false;
-  if (!control.isConnected) return true;
-  if (placeOf(control) === place) return false;
-  const { left, right, top, bottom } = control.getBoundingClientRect();
-  return x < left || x > right || y < top || y > bottom;
+/** The element if it holds text itself, as a file's name does and the page around it does not. */
+const textAt = (target: EventTarget | null) =>
+  target instanceof Element &&
+  [...target.childNodes].some((node) => node instanceof Text && node.data.trim() !== "")
+    ? target
+    : null;
+
+/** The control of a press, with what is known of it. */
+function pressed(on: Element | null, event: Event) {
+  return {
+    on,
+    area: (on ?? textAt(event.target))?.getBoundingClientRect() ?? null,
+    place: on && placeOf(on),
+    path: event.composedPath(),
+    isInDialog: on?.closest("[role=dialog], [role=alertdialog]") != null,
+  };
+}
+
+/**
+ * Whether something else lies where the control of `press` was, as when an answer shows a link or
+ * a list is read again. Outside a dialog a link opens another page, which is there to be pressed.
+ * A press on no control, as on a file's name, has a double click too: a control that came there
+ * since then is not what it was meant for.
+ */
+function movedAway(press: Press, now: number, at: Pick<Press, "x" | "y" | "on">) {
+  const { on, area } = press;
+  if (on === at.on || now > press.at + DOUBLE_CLICK_MS) return false;
+  if (!on) return at.on !== null && !isInPlace(press, at.on);
+  if (!press.isInDialog && on.matches("a")) return false;
+  if (!on.isConnected) return true;
+  if (!hasMoved(on, press.place, press)) return false;
+  return (
+    !isInside(on.getBoundingClientRect(), press) ||
+    (area !== null && distance(area, at) <= DOUBLE_CLICK_PX && !(at.on && isInPlace(press, at.on)))
+  );
 }
 
 function onPointerDown(event: PointerEvent) {
@@ -161,13 +285,16 @@ function onPointerDown(event: PointerEvent) {
   if (event.button > 0) return;
   const { clientX: x, clientY: y, pointerId: id } = event;
   const now = performance.now();
-  const control = dialogControl(event.target);
+  const on = controlAt(event.target);
+  const at = { x, y, on };
   const refused = presses.some(
-    (press) => near(press, { x, y }) && (now <= press.guarded || movedAway(press, now, control)),
+    (press) => near(press, at) && (now <= press.guarded || movedAway(press, now, at)),
   );
-  const place = control && placeOf(control);
+  const what = pressed(on, event);
+  const around = placesAround(at, what.area);
   const off = isOff(event.target);
-  last = { id, x, y, control, place, at: now, up: false, pending: true, refused, off, guarded: 0 };
+  const starts = { at: now, up: false, pending: true, scrolled: false, guarded: 0 };
+  last = { id, x, y, ...what, around, refused, off, ...starts };
   keyed = false;
   presses = presses.filter((press) => {
     // It ended without a click, as a drag does, and gets none after this.
@@ -185,15 +312,30 @@ const pressOf = (id: number) => presses.findLast((press) => press.pending && pre
 function onPointerUp({ pointerId }: PointerEvent) {
   const press = pressOf(pointerId);
   if (!press) return;
+  // What it was on went away under it, as when a list is read again. It does nothing, and
+  // neither may its double click, which would be on what lies there now.
+  const isGone = press.on && (!press.on.isConnected || hasMoved(press.on, press.place, press));
+  press.around = new Map([...press.around].filter(([control]) => isInPlace(press, control)));
   press.up = true;
   press.at = performance.now();
-  if (press.guarded) press.guarded = press.at + DOUBLE_CLICK_MS;
+  if (press.guarded || isGone) press.guarded = press.at + DOUBLE_CLICK_MS;
   last = press;
   keyed = false;
 }
 
+/**
+ * The user scrolls, with a wheel or a finger. What comes under it then is what they looked for, so
+ * a tap on no control has no double click any more.
+ */
+function onScrolling() {
+  const now = performance.now();
+  presses = presses.filter((press) => press.on || press.pending || now <= press.guarded);
+  for (const press of presses) press.scrolled = true;
+}
+
 function onPointerCancel({ pointerId }: PointerEvent) {
   // The browser took it over, most often to scroll.
+  onScrolling();
   const press = pressOf(pointerId);
   if (press && !endedUnused(press, performance.now())) {
     presses = presses.filter((other) => other !== press);
@@ -214,7 +356,14 @@ function onClick(event: MouseEvent) {
   // Not every browser says which press a click belongs to.
   const { pointerId } = event as Partial<PointerEvent>;
   const press = pointerId === undefined ? last : pressOf(pointerId);
-  if (press?.refused || (press?.off && !isOff(event.target))) swallow(event);
+  const clicked = controlAt(event.target);
+  if (press && (press.refused || (press.off && !isOff(event.target)))) swallow(event);
+  else if (press && isRetargeted(press, clicked)) swallow(event);
+  else if (press && clicked && !press.on) {
+    const what = pressed(clicked, event);
+    const around = new Map([...placesAround(press, what.area), ...press.around]);
+    Object.assign(press, what, { around });
+  }
   for (const press of presses) if (press.up) settle(press);
   // Nobody clicks elsewhere within a double click, so this ends that of every other place. A
   // second finger or a key makes no such click.
@@ -229,6 +378,7 @@ document.addEventListener("pointerup", onPointerUp, true);
 document.addEventListener("pointercancel", onPointerCancel, true);
 document.addEventListener("mousedown", onMouseDown, true);
 document.addEventListener("click", onClick, true);
+document.addEventListener("wheel", onScrolling, { capture: true, passive: true });
 window.addEventListener("blur", () => {
   // The window may never see these end. A key it misses needs nothing: only its repeats are
   // refused, and a new press of it comes before those.

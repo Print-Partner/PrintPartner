@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { clickAt } from "./clickAt.test-utils";
+import { clickAt, newPlace } from "./clickAt.test-utils";
 import { DetailSheet } from "./DetailSheet";
 import { Dialog } from "./Dialog";
 import { HoldConfirmButton } from "./HoldConfirmButton";
@@ -372,13 +372,179 @@ describe("in a dialog whose buttons stay", () => {
     expect(clickAt(button("Less"), 80)).toBe(true);
   });
 
-  it("does not refuse the button that the user scrolled there", () => {
+  const backdrop = () => document.querySelector(".pp-backdrop")!;
+
+  it("does not refuse the button that the user scrolled there, with whatever they did", () => {
     clickAt(button("Less"), 100);
-    document.querySelector(".pp-backdrop")!.scrollLeft = 40;
+    backdrop().scrollLeft = 40;
     layOut(40);
     expect(clickAt(button("More"), 100)).toBe(true);
   });
+
+  it("does not refuse the button that a wheel scrolled under a held pointer", () => {
+    fireEvent.pointerDown(backdrop(), { ...at, clientX: 78 });
+    fireEvent.wheel(backdrop());
+    backdrop().scrollLeft = 10;
+    layOut(70);
+    fireEvent.pointerUp(backdrop(), { ...at, clientX: 78 });
+    expect(fireEvent.click(button("Less"), { ...at, clientX: 78, detail: 1 })).toBe(true);
+  });
+
+  it("refuses the button that anything else scrolled under a held pointer", () => {
+    fireEvent.pointerDown(backdrop(), { ...at, clientX: 78 });
+    backdrop().scrollLeft = 10;
+    layOut(70);
+    fireEvent.pointerUp(backdrop(), { ...at, clientX: 78 });
+    expect(fireEvent.click(button("Less"), { ...at, clientX: 78, detail: 1 })).toBe(false);
+  });
+
+  it("refuses the button that moved there as the dialog got too short to stay scrolled", () => {
+    // Nothing has a size here, so a scroll position of 0 is all that is left.
+    backdrop().scrollLeft = 40;
+    clickAt(button("More"), 130);
+    backdrop().scrollLeft = 0;
+    layOut(120);
+    expect(clickAt(button("Less"), 130)).toBe(false);
+  });
+
+  it("refuses a second tap just beside the pressed button, but not a button that stayed", () => {
+    clickAt(button("Less"), 84);
+    places.set("Less", 200);
+    // 26 px away, and 10 px beyond the end of what was pressed.
+    expect(clickAt(document.body, 130)).toBe(false);
+    vi.advanceTimersByTime(1000);
+    layOut(80);
+    clickAt(button("Less"), 84);
+    places.set("Less", 200);
+    expect(clickAt(button("More"), 130)).toBe(true);
+  });
+
+  it("does not refuse a button beside the pressed one, however far from the pointer", () => {
+    layOut(80);
+    places.set("More", 140);
+    clickAt(button("Less"), 82);
+    places.set("Less", 300);
+    expect(clickAt(button("More"), 143)).toBe(true);
+  });
+
+  it("refuses the button that came where a first tap was on none, but not one that was there", () => {
+    clickAt(backdrop(), 75);
+    layOut(35);
+    expect(clickAt(button("More"), 76)).toBe(false);
+    vi.advanceTimersByTime(1000);
+    clickAt(backdrop(), 30);
+    expect(clickAt(button("Less"), 36)).toBe(true);
+    vi.advanceTimersByTime(1000);
+    clickAt(backdrop(), 100);
+    backdrop().scrollLeft = 40;
+    layOut(-5);
+    expect(clickAt(button("More"), 74)).toBe(true);
+  });
+
+  it("refuses the button that came anywhere on a tapped text, but not one that was there", () => {
+    const text = screen.getByRole("heading", { name: "Box" });
+    places.set("Box", 100);
+    layOut(200);
+    clickAt(text, 102);
+    layOut(80);
+    expect(clickAt(button("More"), 132)).toBe(false);
+    vi.advanceTimersByTime(1000);
+    clickAt(text, 102);
+    expect(clickAt(button("More"), 132)).toBe(true);
+  });
+
+  it("does not refuse the button that the user scrolled to after a tap on none", () => {
+    clickAt(backdrop(), 75);
+    fireEvent.wheel(backdrop());
+    layOut(35);
+    expect(clickAt(button("More"), 76)).toBe(true);
+  });
+
+  it("guards a button that a phone gave a tap beside it", () => {
+    fireEvent.pointerDown(document.body, { ...at, clientX: 75 });
+    fireEvent.pointerUp(document.body, { ...at, clientX: 75 });
+    expect(fireEvent.click(button("Less"), { ...at, clientX: 75, detail: 1 })).toBe(true);
+    layOut(35);
+    expect(clickAt(button("More"), 76)).toBe(false);
+  });
 });
+
+it("ends only a press that began in the row that an answer changes, also when that is gone", () => {
+  const { rerender } = render(
+    <>
+      <p key="row">
+        <button>Remove</button>
+      </p>
+      <button key="filter">Printer</button>
+    </>,
+  );
+  const remove = screen.getByRole("button", { name: "Remove" });
+  const filter = screen.getByRole("button", { name: "Printer" });
+  const row = remove.parentElement!;
+  const answered = () => endPress(row);
+  expect(clickAt(filter, newPlace(), answered)).toBe(true);
+  expect(clickAt(remove, newPlace(), answered)).toBe(false);
+  const space = (on: HTMLElement) => {
+    fireEvent.keyDown(on, { key: " " });
+    answered();
+    return fireEvent.keyUp(on, { key: " " });
+  };
+  expect([space(filter), space(remove)]).toEqual([true, false]);
+  const place = newPlace();
+  clickAt(remove, place);
+  rerender(<button key="filter">Printer</button>);
+  vi.advanceTimersByTime(2000);
+  answered();
+  expect(clickAt(filter, place)).toBe(false);
+});
+
+it.each([
+  ["button", false],
+  ["link", true],
+])("after a %s went away under a click, takes its second press: %s", (role, taken) => {
+  const { rerender } = render(role === "link" ? <a href="#x">Micron</a> : <button>Micron</button>);
+  const place = newPlace();
+  clickAt(screen.getByRole(role), place);
+  rerender(<button key="new">Remove</button>);
+  vi.advanceTimersByTime(200);
+  expect(clickAt(screen.getByRole("button"), place)).toBe(taken);
+  vi.advanceTimersByTime(900);
+  expect(clickAt(screen.getByRole("button"), place)).toBe(true);
+});
+
+it("refuses the double click of a press whose control went away before it was let go", () => {
+  const { rerender } = render(<button key="micron">Send now</button>);
+  const place = newPlace();
+  const first = screen.getByRole("button");
+  fireEvent.pointerDown(first, { ...at, clientX: place });
+  rerender(<button key="trident">Send now</button>);
+  fireEvent.pointerUp(document.body, { ...at, clientX: place });
+  vi.advanceTimersByTime(100);
+  expect(clickAt(screen.getByRole("button"), place)).toBe(false);
+  vi.advanceTimersByTime(900);
+  expect(clickAt(screen.getByRole("button"), place)).toBe(true);
+});
+
+it.each([
+  ["was beside the finger all along", true, 330, 330],
+  ["moved under the finger", false, 200, 290],
+  ["moved beside the finger", false, 200, 330],
+])(
+  "after a finger went down on no button, one that %s takes its click: %s",
+  (_, taken, from, to) => {
+    render(<button>Remove</button>);
+    const button = screen.getByRole("button");
+    let top = from;
+    button.getBoundingClientRect = () => new DOMRect(90, top, 80, 44);
+    vi.advanceTimersByTime(2000);
+    fireEvent.pointerDown(document.body, at);
+    // The list is read again while the finger is down.
+    top = to;
+    fireEvent.pointerUp(document.body, at);
+    // A phone hands the click to a button just beside the finger.
+    expect(fireEvent.click(button, { ...at, detail: 1 })).toBe(taken);
+  },
+);
 
 it("acts again 800 ms after the change, however often it is clicked meanwhile", () => {
   render(<button>Done</button>);

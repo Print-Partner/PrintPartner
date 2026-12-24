@@ -13,6 +13,7 @@ import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ConnectionOverride, OFFLINE_REASON, type ConnectionStatus } from "../frame/connection";
 // Every page has these listeners.
+import { newPlace } from "../frame/clickAt.test-utils";
 import "../frame/press";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
 import { QueueUndoBar, spendUndo, useRecordUndo, useRequeue } from "./queueUndo";
@@ -369,7 +370,7 @@ it.each<[string, (undo: HTMLElement) => void]>([
     // The browser clicks what lies under the finger as it is lifted.
     letGo(back);
     expect(await undone()).toEqual([{ undo_token: "tok-8" }]);
-    fireEvent.pointerDown(back, { pointerId: 1 });
+    fireEvent.pointerDown(back, { pointerId: 1, clientX: newPlace() });
     clickBy(back, 1);
     expect(await undone()).toEqual([{ undo_token: "tok-8" }, { undo_token: "tok-12" }]);
   },
@@ -393,7 +394,7 @@ it("does not send a failed Undo again for a pointer that went down while it was 
   clickBy(undo, 1);
   await act(() => new Promise((time) => setTimeout(time, 20)));
   expect(sent).toBe(1);
-  fireEvent.pointerDown(undo, { pointerId: 1 });
+  fireEvent.pointerDown(undo, { pointerId: 1, clientX: newPlace() });
   clickBy(undo, 1);
   await waitFor(() => expect(sent).toBe(2));
 });

@@ -171,7 +171,8 @@ async fn gre_1250_bambu_upload_refusal_in_child() {
         .unwrap();
     }
 
-    for body in [json!({}), json!({"force": true})] {
+    for force in [false, true] {
+        let body = json!({"printer_id": "p-bambu", "force": force});
         let (status, answer) = call_json(
             &origin,
             &cookie,

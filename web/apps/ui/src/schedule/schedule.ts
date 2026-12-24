@@ -11,18 +11,6 @@ export const scheduleQuery = {
   refetchInterval: 30_000,
 } as const;
 
-const KIND_WORDS: Record<ScheduleBlock["kind"], string> = {
-  active: "Printing",
-  bed_to_clear: "Bed to clear",
-  queued: "Queued",
-};
-
-/** The block's kind in words; an active print on a paused printer reads Paused, as its status does. */
-export const kindWords = (printer: SchedulePrinter, block: ScheduleBlock) =>
-  block.kind === "active" && printer.state.execution === "paused"
-    ? "Paused"
-    : KIND_WORDS[block.kind];
-
 const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 
 /** A CSS colour for the swatch: only a well-formed hex colour, otherwise none. */

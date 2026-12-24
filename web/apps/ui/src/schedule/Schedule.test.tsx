@@ -8,12 +8,11 @@ import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { routes } from "../routes";
-import { durationText, NOT_RECORDED } from "../screen/plate";
+import { durationText, kindWords, NOT_RECORDED } from "../screen/plate";
 import {
   barWeight,
   blockSummary,
   filamentText,
-  kindWords,
   swatchColor,
   partLines,
   type ScheduleBlock,

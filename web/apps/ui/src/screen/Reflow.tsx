@@ -9,6 +9,7 @@ import { Dialog } from "../frame/Dialog";
 import { endPress } from "../frame/press";
 import { SingleKeys, useScreenKey } from "../frame/useShortcuts";
 import { durationText, plural } from "./plate";
+import { ReflowStrip } from "./ReflowStrip";
 import {
   doubtUndo,
   forgetUndo,
@@ -214,6 +215,7 @@ function Plan({ preview: { moves, skipped }, schedule }: Proposed) {
           </ul>
         </section>
       )}
+      {moves.length > 0 && view && <ReflowStrip moves={moves} schedule={view} nameOf={nameOf} />}
       {moves.length + skipped.length > 0 && schedule instanceof Error && (
         <p className="pp-muted">Could not read printer names and print times: {reason(schedule)}</p>
       )}

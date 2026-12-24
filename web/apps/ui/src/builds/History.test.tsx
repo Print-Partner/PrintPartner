@@ -9,6 +9,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { overviewOf } from "../core/overview.test-utils";
 import { routes } from "../routes";
 import { HISTORY_EMPTY } from "./planCopy";
 
@@ -189,16 +190,41 @@ describe("UI8-01 History lists the Build's records from one read", () => {
     expect(requested(fetchMock).filter((path) => path.includes("cursor="))).toHaveLength(1);
   });
 
+  it("lets a refresh finish that began too late for the screen to show it", async () => {
+    let refresh: (() => void) | undefined;
+    const fetchMock = core(history);
+    const { queryClient } = renderAt("/builds/2/history", fetchMock);
+    const button = await screen.findByRole("button", { name: "Show older entries" });
+    fetchMock.mockImplementation((path) => {
+      if (path !== "/api/v2/plans/2/history") return core(history)(path);
+      const accepted = entry("revision", "3", 9, "Accepted revision 3");
+      const page = { ...FIRST, entries: [accepted, ...FIRST.entries] };
+      return new Promise((done) => (refresh = () => done(json(page))));
+    });
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ["core", "history", 2] });
+      button.click();
+    });
+    await waitFor(() => expect(refresh).toBeTruthy());
+    expect(requested(fetchMock).some((path) => path.includes("cursor="))).toBe(false);
+    refresh!();
+    await screen.findByText("Accepted revision 1");
+    expect(screen.getByText("Accepted revision 3")).toBeTruthy();
+    expect(rows()).toHaveLength(7);
+  });
+
   /** History with a refresh under way that never answers, or whose every try fails until `heal`. */
   const refreshing = async (first: () => Promise<Response>) => {
     let healed = false;
-    let olderPage: BuildHistoryPage = OLDER;
+    let olderPage: BuildHistoryPage | null = OLDER;
     const accepted = entry("revision", "3", 9, "Accepted revision 3");
     const fetchMock = core(history);
     const { queryClient } = renderAt("/builds/2/history", fetchMock);
     const button = await screen.findByRole("button", { name: "Show older entries" });
     fetchMock.mockImplementation((path) => {
-      if (path.includes("cursor=")) return Promise.resolve(json(olderPage));
+      if (path.includes("cursor=")) {
+        return Promise.resolve(olderPage ? json(olderPage) : json({}, 502));
+      }
       if (path !== "/api/v2/plans/2/history") return core(history)(path);
       if (!healed) return first();
       return Promise.resolve(json({ ...FIRST, entries: [accepted, ...FIRST.entries] }));
@@ -208,7 +234,8 @@ describe("UI8-01 History lists the Build's records from one read", () => {
     await waitFor(() => expect(reads()).toBeGreaterThan(1));
     const older = () => requested(fetchMock).filter((path) => path.includes("cursor="));
     const empty = () => (olderPage = { ...OLDER, entries: [] });
-    return { button, older, empty, heal: () => (healed = true) };
+    const lose = () => (olderPage = null);
+    return { button, older, empty, lose, heal: () => (healed = true) };
   };
 
   it("loads older entries when a refresh hangs, and then refreshes again", async () => {
@@ -246,6 +273,28 @@ describe("UI8-01 History lists the Build's records from one read", () => {
     await waitFor(() => expect(screen.getByText(/Could not refresh/)).toBeTruthy());
     expect(rows()).toHaveLength(6);
     expect(document.activeElement).toBe(row("Accepted revision 1"));
+  });
+
+  it("still says that a refresh failed when older entries fail to load after it", async () => {
+    const { button, lose, heal } = await refreshing(() => Promise.resolve(json({}, 503)));
+    const outOfDate = async () => {
+      const banner = (await screen.findByText(/Could not refresh/)).closest<HTMLElement>(
+        ".pp-banner",
+      );
+      expect(banner!.textContent).toContain("503");
+      return banner!;
+    };
+    await outOfDate();
+    lose();
+    fireEvent.click(button);
+    const failed = await screen.findByText("Could not load older entries.");
+    expect(failed.closest(".pp-banner")!.textContent).toContain("502");
+    expect(rows()).toHaveLength(5);
+    heal();
+    fireEvent.click(within(await outOfDate()).getByRole("button", { name: "Retry" }));
+    await screen.findByText("Accepted revision 3");
+    expect(screen.queryByText(/Could not/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Show older entries" })).toBeTruthy();
   });
 
   it("shows Not found for a missing Build and does not retry it", async () => {
@@ -914,6 +963,26 @@ describe("GRE-2505 what was pressed stays with the Build, and the user is not pu
     old!();
     expect(await screen.findByText(/A draft is open/)).toBeTruthy();
   });
+
+  it.each([
+    ["lands", (first: { land: (r: Response) => void }) => first.land(restored())],
+    ["loses its answer", (first: { lose: () => void }) => first.lose()],
+  ])(
+    "shows the new next action on an Overview still loading when the restore %s",
+    async (_, finish) => {
+      const { fetchMock, router, first } = await restoring();
+      const overview = overviewOf(fetchMock.getMockImplementation()!);
+      fetchMock.mockImplementation(overview.fetchMock);
+      await act(() => router.navigate("/builds/2"));
+      await waitFor(() => expect(overview.asked()).toBe(true));
+      overview.write();
+      finish(first);
+      await settled();
+      overview.answerOld();
+      expect(await screen.findByText("New step")).toBeTruthy();
+      expect(screen.queryByText("Old step")).toBeNull();
+    },
+  );
 
   it.each([
     ["answers", (old: () => Response) => old()],

@@ -11,7 +11,6 @@ import {
   useMutationState,
   useQuery,
   useQueryClient,
-  type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import {
@@ -27,14 +26,12 @@ import {
 } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
-import { buildsQuery } from "../core/builds";
 import { useModule } from "../core/modules";
 import { PLAN_NETWORK, planScope } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
-import { reread } from "../core/reread";
+import { rereadBuild } from "../core/reread";
 import { readCore, writeCore } from "../core/rust";
 import { useHere, whileHere } from "../core/whileHere";
-import { tasksQuery } from "../core/workflow";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
@@ -140,6 +137,9 @@ export const shouldRetryAcceptDraft = (failures: number, error: Error) =>
 
 /** Longer than any Accept takes. After this the gate says that it cannot tell, and waits on. */
 export const ACCEPT_ANSWER_MS = 60_000;
+
+/** How long a refresh of the Plan may take before the tab says that it shows an older one. */
+export const REFRESH_ANSWER_MS = 15_000;
 
 interface SentAccept {
   id: number;
@@ -1167,7 +1167,7 @@ function useAccept(
     onSuccess: onAccepted,
     onError: (error) => {
       // The gate is gone and cannot say what happened, so the Plan tab must show it.
-      if (!here.current) return void refreshAfterAccept(client, id);
+      if (!here.current) return void rereadBuild(client, id);
       if (resendable(error)) return;
       open.current = null;
       onRefused();
@@ -1341,18 +1341,6 @@ function AcceptGate({
     </Dialog>
   );
 }
-
-const refreshAfterAccept = (client: QueryClient, id: number) =>
-  Promise.all(
-    [
-      planKey(id),
-      ["core", "build", id],
-      ["core", "workflow", id],
-      ["core", "history", id],
-      buildsQuery.queryKey,
-      tasksQuery.queryKey,
-    ].map((queryKey) => reread(client, queryKey)),
-  );
 
 const typing = () => document.activeElement?.matches(".pp-field input, .pp-quantity") ?? false;
 
@@ -1532,7 +1520,7 @@ function PlanBody({
             }
             setAccepted(receipt);
             setRefreshed(null);
-            void refreshAfterAccept(client, id);
+            void rereadBuild(client, id);
           }}
         />
       )}
@@ -1578,14 +1566,27 @@ function BuildPlanScreen({ id, active }: { id: number; active: boolean }) {
     },
     enabled: active && !stale,
   });
+  // The old draft stays on screen while a refresh runs, so one that hangs must say so.
+  const hangs = useOverdue(query.isFetching && query.data !== undefined, REFRESH_ANSWER_MS);
   if (query.error instanceof CoreError && query.error.status === 404 && !query.data) {
     return <NotFound />;
   }
+  const state = queryScreenState(query, connection);
   return (
     <ScreenTemplate
       title="Plan"
       subnav={<BuildTabs id={id} />}
-      state={queryScreenState(query, connection)}
+      state={
+        hangs && state.kind === "ready"
+          ? {
+              kind: "error",
+              message: `The core has not answered for ${REFRESH_ANSWER_MS / 1000} seconds.`,
+              lastData: query.data,
+              updatedAt: query.dataUpdatedAt,
+              retry: () => void query.refetch(),
+            }
+          : state
+      }
       renderData={(data) => (
         <PlanBody
           id={id}

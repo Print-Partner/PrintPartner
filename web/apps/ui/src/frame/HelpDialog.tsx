@@ -84,7 +84,7 @@ export function HelpDialog({
             checked={characterKeys}
             onChange={(e) => setCharacterKeys(e.target.checked)}
           />
-          Single-key shortcuts (G sequences and ?)
+          Single-key shortcuts (G sequences, F and ?)
         </label>
         <table className="pp-shortcut-table">
           <thead>

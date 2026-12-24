@@ -503,10 +503,10 @@ audited with data. Set `PP_UI_EVIDENCE_DIR` to save its screenshots.
 the time to the first and last row and from each Down or End key to the next
 frame. It fails when a row is missing, next actions never load, or focus lands
 on the wrong row; the
-timings are recorded, not judged. Five more run in Chromium against the fake
+timings are recorded, not judged. Six more run in Chromium against the fake
 core at 1440x900 and 390x844: `mobile-sheet` (Farm and Today details),
-`beds-expand`, `schedule`, `queue-move` and `fleet-spools`. The last four fail
-on sideways overflow at both sizes, and all of those but `beds-expand` on an axe
+`beds-expand`, `schedule`, `queue-move`, `reflow` and `fleet-spools`. The last five
+fail on sideways overflow at both sizes, and all of those but `beds-expand` on an axe
 violation. `mobile-sheet` checks overflow, stacked rows, the focus trap and axe
 (with a printer's sheet open) on the phone only; at 1440x900 it checks the side
 panel's position and size. `signed-out` also runs in Chromium: a Plan the user

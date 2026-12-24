@@ -8,6 +8,7 @@ import { useConnection } from "../frame/connection";
 import { DetailSheet } from "../frame/DetailSheet";
 import { queryScreenState } from "../screen/queryState";
 import { QueueUndoBar } from "../screen/queueUndo";
+import { ReflowControl } from "../screen/Reflow";
 import { ScreenTemplate } from "../screen/ScreenTemplate";
 import { QueueFilterRow } from "./QueueFilterRow";
 import { QueueGrid, type Row } from "./QueueGrid";
@@ -86,9 +87,14 @@ export function FarmSendQueue({
     <ScreenTemplate
       title="Send queue"
       heading="h2"
-      // In every state: a change can be made, and its Undo must show, while the queue loads or
-      // once it is empty.
-      subnav={<QueueUndoBar />}
+      // In every state: a change can be made, and its answer and Undo must show, while the queue
+      // loads or once it is empty.
+      subnav={
+        <>
+          <ReflowControl />
+          <QueueUndoBar />
+        </>
+      }
       state={queryScreenState(queue, connection, ({ items }) => items.length === 0)}
       empty={{ message: "No sends in the queue." }}
       renderData={({ items, version }) => {

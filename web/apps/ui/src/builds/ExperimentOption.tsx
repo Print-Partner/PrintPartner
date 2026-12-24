@@ -1,4 +1,4 @@
-import type { ExperimentCopy } from "@print-partner/rust-client";
+import type { DraftAcceptPreview, ExperimentCopy } from "@print-partner/rust-client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { Link } from "react-router";
@@ -15,11 +15,29 @@ export interface OrderHolder {
 }
 
 /** The holding Builds a `duplicate_order` refusal names with their IDs, or none. */
-export function holdersOf(error: Error | null): OrderHolder[] {
+function refusedHolders(error: Error | null): OrderHolder[] {
   if (!(error instanceof CoreError) || error.code !== "duplicate_order") return [];
   return error.conflictingBuilds.flatMap(({ name, profileId }) =>
     profileId === null ? [] : [{ profileId, name }],
   );
+}
+
+function previewedHolders(preview: DraftAcceptPreview): OrderHolder[] {
+  if (preview.kind !== "changed") return [];
+  return preview.changes.duplicate_orders.map((d) => ({ profileId: d.profile_id, name: d.name }));
+}
+
+/**
+ * The Builds that hold the draft's order, from the last answer that told. A preview that fails
+ * for another reason does not, so the option stays, with the name typed in it.
+ */
+export function useHolders(preview: DraftAcceptPreview | undefined, error: Error | null) {
+  const answer = preview ?? (refusedHolders(error).length > 0 ? error : null);
+  const [last, setLast] = useState(answer);
+  if (answer && answer !== last) setLast(answer);
+  const told = answer ?? last;
+  if (!told) return [];
+  return told instanceof Error ? refusedHolders(told) : previewedHolders(told);
 }
 
 /** Rust's Build name limit (`BuildName::parse`), in Unicode code points after trimming. */
@@ -79,7 +97,10 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
   const ids = { parent: useId(), name: useId(), reason: useId() };
   const [parentId, setParentId] = useState(holders[0]?.profileId);
   const parent = holders.find((h) => h.profileId === parentId) ?? holders[0];
-  const [name, setName] = useState(() => (parent ? defaultName(parent.name) : ""));
+  // Null while the name follows the Build. A sent name is kept as well: were that Build renamed,
+  // a second press would make a second experiment.
+  const [typed, setTyped] = useState<string | null>(null);
+  const name = typed ?? (parent ? defaultName(parent.name) : "");
   const create = useMutation({
     mutationFn: (body: { parent: OrderHolder; name: string }) =>
       writeCore("duplicateBuild", { id: body.parent.profileId }, { name: body.name }),
@@ -87,6 +108,10 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
     onSuccess: () => client.invalidateQueries({ queryKey: ["core", "builds"] }),
   });
   if (!parent) return null;
+  const start = () => {
+    setTyped(name);
+    create.mutate({ parent, name: nameOf(name) });
+  };
   const copied: ExperimentCopy | undefined = create.data;
   const started = copied && create.variables?.name;
   const blocked = blockedReason(offline, name, create.isPending, started);
@@ -107,7 +132,7 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
               onChange={(event) => {
                 const next = holders.find((h) => h.profileId === Number(event.target.value));
                 if (!next) return;
-                if (name === defaultName(parent.name)) setName(defaultName(next.name));
+                if (name === defaultName(parent.name)) setTyped(null);
                 setParentId(next.profileId);
               }}
             >
@@ -125,17 +150,19 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
             id={ids.name}
             type="text"
             value={name}
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => setTyped(event.target.value)}
           />
         </label>
       </div>
       <div className="pp-dialog-actions">
+        {/* Another Build has another button, so a key press cannot reach it with the old focus. */}
         <button
+          key={parent.profileId}
           type="button"
           className="pp-button"
           aria-disabled={blocked ? true : undefined}
           aria-describedby={blocked ? ids.reason : undefined}
-          onClick={() => !blocked && create.mutate({ parent, name: nameOf(name) })}
+          onClick={() => !blocked && start()}
         >
           Start an experiment from {parent.name}
         </button>

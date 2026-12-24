@@ -146,7 +146,7 @@ it("shows sends from two Builds with matching printer names, states and Producti
   expect(production.getAttribute("href")).toBe("/builds/5/production");
   expect(queue.queryByText("removed.gcode")).toBeNull();
   expect(within(queueSection()).getAllByRole("button").map((b) => b.getAttribute("aria-haspopup")))
-    .toEqual(["menu", "menu", "menu", "menu", "dialog", null, null, null, "dialog", null]);
+    .toEqual(["dialog", "menu", "menu", "menu", "menu", "dialog", null, null, null, "dialog", null]);
   expect(within(printerTable()).getAllByText("Ready")).toHaveLength(2);
   expect(paths().filter((path) => path === QUEUE)).toHaveLength(1);
   expectReadOnly();

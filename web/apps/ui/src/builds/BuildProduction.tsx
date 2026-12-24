@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useOutletContext } from "react-router";
 import { useModule } from "../core/modules";
 import { useSpoolJoin } from "../core/spools";
-import { SENDING_POLL_MS, sendQueueQuery, sendStatus, type QueuedSend } from "../core/sendQueue";
+import { SENDING_POLL_MS, sendQueueQuery } from "../core/sendQueue";
 import { useConnection } from "../frame/connection";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { queryScreenState } from "../screen/queryState";
@@ -15,7 +15,14 @@ import { JobPartsPanel } from "./JobPartsPanel";
 import { ManagedPlatesHandoff } from "./ManagedPlatesHandoff";
 import { SendRowActions } from "./SendRowActions";
 import { SendSheet, type SendOutcome } from "./SendSheet";
-import { buildSends, sendPrintersQuery, type AskedSend, type SendPrinter } from "./sends";
+import {
+  buildSends,
+  buildSendStatus,
+  sendPrintersQuery,
+  type AskedSend,
+  type BuildSend,
+  type SendPrinter,
+} from "./sends";
 
 function When({ iso }: { iso: string | null }) {
   if (!iso) return <>Unknown</>;
@@ -30,7 +37,7 @@ function SendRows({
   printers,
   onAsk,
 }: {
-  sends: QueuedSend[];
+  sends: BuildSend[];
   printers: Map<string, SendPrinter>;
   onAsk: (asked: AskedSend | null) => void;
 }) {
@@ -48,7 +55,7 @@ function SendRows({
       </thead>
       <tbody>
         {sends.map((item, place) => {
-          const status = sendStatus(item);
+          const status = buildSendStatus(item);
           return (
             <tr key={item.id}>
               <td>{item.filename}</td>
@@ -78,9 +85,9 @@ function SendRows({
 }
 
 /** What a Send did, or null once a later change to `item`, its entry in the queue, replaced it. */
-function outcomeText(outcome: SendOutcome, item: QueuedSend | undefined): string | null {
+function outcomeText(outcome: SendOutcome, item: BuildSend | undefined): string | null {
   const { file } = outcome;
-  const waits = item && sendStatus(item) === "Not sent";
+  const waits = item && buildSendStatus(item) === "Not sent";
   switch (outcome.kind) {
     case "sent":
       return null;
@@ -101,7 +108,7 @@ function outcomeText(outcome: SendOutcome, item: QueuedSend | undefined): string
 /** What each Send did, by the number of its sheet. A cancelled one can end after a later one. */
 type Outcomes = ReadonlyMap<number, SendOutcome>;
 
-function OutcomeNotices({ outcomes, sends }: { outcomes: Outcomes; sends: QueuedSend[] }) {
+function OutcomeNotices({ outcomes, sends }: { outcomes: Outcomes; sends: BuildSend[] }) {
   return [...outcomes].map(([sheet, outcome]) => {
     const id = "id" in outcome ? outcome.id : null;
     const text = outcomeText(

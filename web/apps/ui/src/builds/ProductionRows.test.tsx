@@ -242,9 +242,20 @@ describe("Production row actions", () => {
   });
 
   it.each([
-    ["keeps it as removed", false],
-    ["drops it at once, as a full one does", true],
-  ])("keeps the row of a file removed during the question when the queue %s", async (_, isGone) => {
+    [
+      "removed",
+      { state: "cancelled" },
+      "Removed",
+      "This file was removed from the send queue, so this window sent nothing.",
+    ],
+    // A full queue drops a file at once, whether it was removed or sent.
+    [
+      "dropped from the queue",
+      null,
+      "No longer listed",
+      "The send queue no longer lists this file, so it was removed or sent. This window sent nothing.",
+    ],
+  ] as const)("keeps the row of a file %s during the question", async (_, change, state, notice) => {
     const { fetchMock, queue, reread, group } = await askThenChange([
       item("older", { filename: "older.gcode" }),
       START,
@@ -252,13 +263,11 @@ describe("Production row actions", () => {
     ]);
     const files = () => [...group.closest("tbody")!.rows].map((row) => row.cells[0]!.textContent);
     const before = files();
-    if (isGone) queue.splice(1, 1);
-    await reread(isGone ? {} : { state: "cancelled" });
+    if (!change) queue.splice(1, 1);
+    await reread(change ?? {});
     expect(files()).toEqual(before);
-    expect(stateOf("start.gcode")).toBe("Removed");
-    expect(group.textContent).toBe(
-      "This file was removed from the send queue, so this window sent nothing.",
-    );
+    expect(stateOf("start.gcode")).toBe(state);
+    expect(group.textContent).toBe(notice);
     expect(document.activeElement).toBe(group);
     expect(dispatches(fetchMock)).toEqual([]);
   });

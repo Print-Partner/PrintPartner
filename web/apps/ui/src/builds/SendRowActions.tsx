@@ -11,6 +11,7 @@ import {
   actionsFor,
   sendPrintersQuery,
   uncertain,
+  type BuildSend,
   type RowAction,
   type SendPrinter,
 } from "./sends";
@@ -27,6 +28,8 @@ const UNCONFIRMED =
 const MOVED = "This file moved to another printer, so this window sent nothing.";
 const GONE = "This file is no longer waiting to be sent, so this window sent nothing.";
 const REMOVED = "This file was removed from the send queue, so this window sent nothing.";
+const UNLISTED =
+  "The send queue no longer lists this file, so it was removed or sent. This window sent nothing.";
 const WAITING = "Waiting for the core's answer.";
 
 /**
@@ -49,6 +52,9 @@ async function write(item: QueuedSend, action: RowAction): Promise<string | null
     throw error;
   }
 }
+
+const whyGone = (item: BuildSend) =>
+  item.isGone ? UNLISTED : item.state === "cancelled" ? REMOVED : GONE;
 
 /** What the start confirmation needs about the printer, read fresh. */
 type StartTarget = {
@@ -74,7 +80,7 @@ export function SendRowActions({
   item,
   onAsk,
 }: {
-  item: QueuedSend;
+  item: BuildSend;
   onAsk: (isAsked: boolean) => void;
 }) {
   const queryClient = useQueryClient();
@@ -87,7 +93,7 @@ export function SendRowActions({
   const moved = confirm?.item.printer_id !== item.printer_id;
   if (confirm && (moved || !actions.includes("send-now"))) {
     setConfirm(null);
-    setNotice(moved ? MOVED : item.state === "cancelled" ? REMOVED : GONE);
+    setNotice(moved ? MOVED : whyGone(item));
   }
   const group = useRef<HTMLDivElement>(null);
   /** The button here that has focus. A button that is taken away tells nobody. */
@@ -97,7 +103,8 @@ export function SendRowActions({
   useEffect(() => {
     // The question closed by itself, and the button that opened it is gone too.
     if (
-      (notice === MOVED || notice === GONE || notice === REMOVED) &&
+      notice !== null &&
+      [MOVED, GONE, REMOVED, UNLISTED].includes(notice) &&
       document.activeElement === document.body
     )
       focusRow();

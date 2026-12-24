@@ -24,6 +24,12 @@ export const sendPrintersQuery = {
   staleTime: 0,
 } as const;
 
+/** A send in this Build's list. `isGone` when the core no longer lists it, and gives no reason. */
+export type BuildSend = QueuedSend & { isGone?: true };
+
+export const buildSendStatus = (item: BuildSend) =>
+  item.isGone ? "No longer listed" : sendStatus(item);
+
 /** The send whose start question is open or closed by itself, and its place in the list. */
 export interface AskedSend {
   item: QueuedSend;
@@ -32,19 +38,19 @@ export interface AskedSend {
 
 /**
  * This Build's sends, newest first; removed ones are hidden. `asked` stays all the same, as its row
- * says why the question closed. The core can drop a removed one from the queue at once.
+ * says why the question closed. A full queue drops a removed or sent one at once.
  */
 export function buildSends(
   queue: SendQueue,
   build: number,
   asked: AskedSend | null = null,
-): QueuedSend[] {
+): BuildSend[] {
   const isAsked = ({ id }: QueuedSend) => id === asked?.item.id;
-  const sends = queue.items
+  const sends: BuildSend[] = queue.items
     .filter((item) => item.profile_id === build && (item.state !== "cancelled" || isAsked(item)))
     .reverse();
   if (asked && !queue.items.some(isAsked))
-    sends.splice(asked.place, 0, { ...asked.item, state: "cancelled" });
+    sends.splice(asked.place, 0, { ...asked.item, isGone: true });
   return sends;
 }
 
@@ -59,8 +65,8 @@ export const uncertain = (error: unknown) =>
 /** What a row offers: none while a send is in flight or after it is Sent. */
 export type RowAction = "send-now" | "remove" | "printed" | "not-printed";
 
-export function actionsFor(item: QueuedSend): RowAction[] {
-  switch (sendStatus(item)) {
+export function actionsFor(item: BuildSend): RowAction[] {
+  switch (buildSendStatus(item)) {
     case "Not sent":
     case "Failed":
       return ["send-now", "remove"];

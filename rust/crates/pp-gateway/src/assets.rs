@@ -310,6 +310,9 @@ pub(super) fn is_replacement_client_path(path: &str) -> bool {
             path,
             "/" | "/first-run"
                 | "/settings"
+                | "/schedule"
+                | "/board"
+                | "/apply"
                 | "/login"
                 | "/setup"
                 | "/forgot-password"

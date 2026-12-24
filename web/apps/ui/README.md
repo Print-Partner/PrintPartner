@@ -170,8 +170,14 @@ Stage for Apply stay off until the user chooses to go on without them. After an
 Accept, a refresh from Sources or a visit elsewhere, the fields show what the core
 saved, and the Plan tab lists the edits it did not. A value that another window
 has saved is not listed. Accept waits until the Plan and the preview are of the
-same draft revision, so the list is right for what it publishes. The list is kept
-in memory only, so a reload drops it.
+same draft revision, so the list is right for what it publishes. If the Plan
+cannot be read, the gate says so and offers to check again. The list is kept in
+memory only, so a reload drops it.
+
+A save that waits behind another one is for the draft it was made in. If another
+draft takes its place, or another window changes the same field meanwhile, the
+save is not sent and the field keeps the typed value. In a new draft, only typing
+in that field again, or Enter in it, sends that value.
 
 The Sources tab lists each layer's Source and the revision the Accepted Plan
 used, then each Source's files grouped as in Library, with a thumbnail beside

@@ -2670,7 +2670,7 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
 
   /** A core that refuses this window's edits while another window saves what `held` says. */
   const shared = () => {
-    const held = { customer: "Acme", gear: 4, version: 1, open: true };
+    const held = { customer: "Acme", gear: 4, version: 1, open: true, failing: false };
     const reads: (() => void)[] = [];
     let slow = false;
     const inner = refusing((path) => {
@@ -2694,7 +2694,12 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
       });
     };
     const fetchMock = vi.fn((path: string, init?: RequestInit) => {
-      if (init?.method || !/\/drafts(\/9(\/header|\/accept-preview)?)?$/.test(path)) return inner(path, init);
+      if (init?.method || !/\/drafts(\/9(\/header|\/accept-preview)?)?$/.test(path)) {
+        return inner(path, init);
+      }
+      if (held.failing && !path.endsWith("/accept-preview")) {
+        return Promise.resolve(problem(500, "internal"));
+      }
       return slow && !path.endsWith("/accept-preview")
         ? new Promise<Response>((done) => reads.push(() => done(now(path))))
         : Promise.resolve(now(path));
@@ -2772,24 +2777,262 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     expect(within(gate).queryByRole("alert")).toBeNull();
   });
 
-  it("waits to accept until it knows whether another window saved over an edit", async () => {
-    const { fetchMock, held, hold, release } = shared();
-    renderAt(fetchMock);
+  it.each([
+    ["Customer", "Acme2", "Acme", "Customer: Acme"],
+    [GEARS, "7", "4", "stl/gear.stl quantity: 4"],
+  ])(
+    "accepts nothing while the Plan cannot be read, and then names what was set back in %s",
+    async (box, value, old, name) => {
+      const { fetchMock, held } = shared();
+      renderAt(fetchMock);
+      await screen.findByRole("textbox", { name: box });
+      Object.assign(held, { customer: "Beta", gear: 6, version: 2, failing: true });
+      await edit(box, value);
+      await refusal();
+      await waitFor(() => expect(screen.queryByText("Saving to the draft")).toBeNull());
+      // This page still shows the old value, so there seems to be nothing left to save.
+      await edit(box, old);
+      expect(writes(fetchMock)).toHaveLength(1);
+      const gate = await openGate();
+      await within(gate).findByText(/^The Plan could not be read, so/);
+      const accept = within(gate).getByRole("button", { name: "Accept" });
+      expect(accept.getAttribute("aria-disabled")).toBe("true");
+      held.failing = false;
+      fireEvent.click(within(gate).getByRole("button", { name: "Check again" }));
+      await waitFor(() => expect(within(gate).queryByText(/^The Plan could not/)).toBeNull());
+      expect(listed(within(gate).getByRole("alert"))).toEqual([name]);
+      fireEvent.click(within(gate).getByRole("checkbox", { name: "Go on without them" }));
+      await waitFor(() => expect(accept.getAttribute("aria-disabled")).toBeNull());
+    },
+  );
+
+  it("forgets a quantity once it has been read as saved, whatever becomes of it later", async () => {
+    const { fetchMock, held } = shared();
+    const queryClient = renderAt(fetchMock);
+    const input = await screen.findByRole<HTMLInputElement>("textbox", { name: GEARS });
+    const reread = () =>
+      act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
     await edit(GEARS, "7");
-    Object.assign(held, { gear: 7, version: 2 });
     await refusal();
-    await waitFor(() => expect(screen.queryByText("Saving to the draft")).toBeNull());
+    Object.assign(held, { gear: 7, version: 2 });
+    await reread();
     Object.assign(held, { gear: 8, version: 3 });
-    hold();
+    await reread();
+    await waitFor(() => expect(input.value).toBe("8"));
+    expect(notes()).toBeNull();
+    // Another window accepts it: with no draft, nothing on the page shows the quantity.
+    held.open = false;
+    await reread();
+    await screen.findByRole("button", { name: "Start a draft" });
+    expect(notes()).toBeNull();
+  });
+
+  it("asks again when an edit leaves the list and comes back after the user chose", async () => {
+    const { fetchMock, held } = shared();
+    const queryClient = renderAt(fetchMock);
+    // A blank name sends nothing, so the customer stays typed.
+    await edit("Name", "");
+    await edit("Customer", "Beta");
     const gate = await openGate();
-    await within(gate).findByText(/saves a snapshot/);
+    const goOn = () => within(gate).getByRole<HTMLInputElement>("checkbox", { name: /^Go on/ });
+    const both = ["Name: (blank)", "Customer: Beta"];
+    expect(listed(await within(gate).findByRole("alert"))).toEqual(both);
+    fireEvent.click(goOn());
+    const reads = async (customer: string, version: number, names: string[]) => {
+      Object.assign(held, { customer, version });
+      await act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+      await waitFor(() => expect(listed(within(gate).getByRole("alert"))).toEqual(names));
+    };
+    await reads("Beta", 2, both.slice(0, 1));
+    await reads("Gamma", 3, both);
+    expect(goOn().checked).toBe(false);
+  });
+
+  /** A core that checks what a save was made against, as Rust does, in draft 9 and then in 17. */
+  const replacing = () => {
+    const now = { draftId: 9, version: 1, digest: 0, customer: "Acme", gear: 4 as number | null };
+    const saves: { draftId: number; value: unknown }[] = [];
+    let answers: (() => void)[] | null = [];
+    const draft = () => ({
+      ...DRAFT,
+      draft_id: now.draftId,
+      snapshot_digest: String(now.digest).repeat(64),
+    });
+    const header = () => {
+      const { draft: held, ...rest } = draftHeader(now.version);
+      const { customer } = now;
+      const as = { ...held!, header: { ...held!.header, customer } };
+      return { ...rest, draft_id: now.draftId, draft: as };
+    };
+    const parts = () => ({
+      ...workspace(draft()),
+      parts: [part(11, "bracket.stl", true, null), part(12, "gear.stl", false, now.gear)],
+    });
+    const change = (to: Partial<typeof now>) => {
+      Object.assign(now, to, { version: now.version + 1, digest: now.digest + 1 });
+    };
+    const save = (path: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      const { draft_id: draftId, snapshot_digest: digest } = body.expected_draft;
+      const stale = draftId !== now.draftId || digest !== draft().snapshot_digest;
+      const value = path === HEADER ? body.header.customer : body.decisions[0].value;
+      saves.push({ draftId, value });
+      if (stale || (path === HEADER && body.expected_header_version !== now.version)) {
+        return problem(409, path === HEADER ? "header_changed" : "draft_changed");
+      }
+      change(path === HEADER ? { customer: value } : { gear: value });
+      if (path === HEADER) {
+        const receipt = { profile_id: 2, draft_id: now.draftId, header: header().draft };
+        return json({ receipt, header: header() });
+      }
+      const receipt = {
+        profile_id: 2,
+        draft_id: now.draftId,
+        reconciliation_id: 1,
+        snapshot_digest: draft().snapshot_digest,
+        saved_at: "2026-11-07T00:00:00.000Z",
+      };
+      return json({ receipt, workspace: parts() });
+    };
+    const inner = core();
+    const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      if (init?.method && (path === HEADER || path === SAVE)) {
+        if (!answers) return Promise.resolve(save(path, init));
+        return new Promise<Response>((done) => answers!.push(() => done(save(path, init))));
+      }
+      if (init?.method || path === HEADER || !path.startsWith("/api/v2/plans/2/drafts")) {
+        return inner(path, init);
+      }
+      if (path.endsWith("/drafts")) return json({ profile_id: 2, drafts: [draft()] });
+      if (path.endsWith("/header")) return json(header());
+      return path.endsWith("/accept-preview") ? json(preview(now.version)) : json(parts());
+    }) as unknown as ReturnType<typeof core>;
+    const answer = () => {
+      const waiting = answers!;
+      answers = null;
+      waiting.forEach((go) => go());
+    };
+    return { fetchMock, now, saves, change, answer, waiting: () => answers?.length ?? 0 };
+  };
+
+  it.each([
+    ["Customer", "Acme2", "Acme2 ", "another draft", { draftId: 17, customer: "Beta" }],
+    ["Customer", "Acme2", "Acme3", "another draft", { draftId: 17, customer: "Beta" }],
+    ["Customer", "Acme2", "Acme3", "a newer value", { customer: "Beta" }],
+    [GEARS, "7", "07", "another draft", { draftId: 17, gear: 6 }],
+    [GEARS, "7", "8", "another draft with the same value", { draftId: 17 }],
+    [GEARS, "7", "8", "a newer value", { gear: 6 }],
+  ])(
+    "does not send %s %s, then %s, to %s that came while they waited (GRE-2557)",
+    async (box, first, second, _, elsewhere) => {
+      const { fetchMock, now, saves, change, answer, waiting } = replacing();
+      renderAt(fetchMock);
+      await edit(box, first);
+      await waitFor(() => expect(waiting()).toBe(1));
+      await edit(box, second);
+      change(elsewhere);
+      const saved = { ...now };
+      answer();
+      await screen.findByText(/^Not saved: /);
+      await act(() => new Promise((done) => setTimeout(done, 50)));
+      expect(saves).toHaveLength(1);
+      expect(now).toEqual(saved);
+      // What the user typed is still there. In another draft, only Enter or typing sends it.
+      expect(field(box).value).toBe(second);
+      if (now.draftId === 17) {
+        fireEvent.focus(field("Name"));
+        fireEvent.blur(field("Name"));
+        fireEvent.blur(field(box));
+        await act(() => new Promise((done) => setTimeout(done, 50)));
+        expect(saves).toHaveLength(1);
+      }
+      fireEvent.keyDown(field(box), { key: "Enter" });
+      await screen.findByText(/^Saved to the draft/);
+      expect(saves).toHaveLength(2);
+      expect(saves[1]!.draftId).toBe(now.draftId);
+    },
+  );
+
+  it.each([
+    ["Customer", "Acme2", "Acme2 ", { draftId: 17, customer: "Beta" }],
+    ["Customer", "Acme2", "Acme2 ", { customer: "Beta" }],
+    [GEARS, "7", "07", { draftId: 17, gear: 6 }],
+    [GEARS, "7", "07", { gear: 6 }],
+  ])(
+    "does not send %s %s again when typed as %s before the page has read what replaced it",
+    async (box, first, second, elsewhere) => {
+      const { fetchMock, now, saves, change, answer, waiting } = replacing();
+      const reads: (() => void)[] = [];
+      let slow = false;
+      const slowly = vi.fn(async (path: string, init?: RequestInit) => {
+        if (slow && !init?.method && path.endsWith("/drafts")) {
+          await new Promise<void>((done) => reads.push(done));
+        }
+        return fetchMock(path, init);
+      }) as unknown as typeof fetchMock;
+      renderAt(slowly);
+      await edit(box, first);
+      await waitFor(() => expect(waiting()).toBe(1));
+      change(elsewhere);
+      const saved = { ...now };
+      slow = true;
+      answer();
+      await waitFor(() => expect(reads).toHaveLength(1));
+      await edit(box, second);
+      slow = false;
+      reads[0]!();
+      await screen.findByText(/^Not saved: /);
+      await act(() => new Promise((done) => setTimeout(done, 50)));
+      expect(saves).toHaveLength(1);
+      expect(now).toEqual(saved);
+      expect(field(box).value).toBe(second);
+    },
+  );
+
+  it.each([
+    ["Customer", "Acme2", "Acme3"],
+    [GEARS, "7", "8"],
+  ])("still sends %s %s, then %s, when only this window changes it", async (box, first, second) => {
+    const { fetchMock, now, saves, answer, waiting } = replacing();
+    renderAt(fetchMock);
+    await edit(box, first);
+    await waitFor(() => expect(waiting()).toBe(1));
+    await edit(box, second);
+    answer();
+    await waitFor(() => expect(saves).toHaveLength(2));
+    await screen.findByText(/^Saved to the draft/);
+    expect(String(box === GEARS ? now.gear : now.customer)).toBe(second);
+  });
+
+  it("sends no refused edit to the next draft when the user only passes through a field", async () => {
+    let land: (() => void) | undefined;
+    const { fetchMock: inner } = shared();
+    const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path.endsWith("/apply")) await new Promise<void>((done) => (land = done));
+      return inner(path, init);
+    }) as unknown as typeof inner;
+    renderAt(fetchMock);
+    await edit("Customer", "Acme2");
+    await refusal();
+    const gate = await openGate();
+    fireEvent.click(await within(gate).findByRole("checkbox", { name: "Go on without them" }));
     const accept = within(gate).getByRole("button", { name: "Accept" });
-    await act(() => new Promise((done) => setTimeout(done, 50)));
-    expect(accept.getAttribute("aria-disabled")).toBe("true");
-    await release();
-    expect(listed(await within(gate).findByRole("alert"))).toEqual(["stl/gear.stl quantity: 7"]);
-    fireEvent.click(within(gate).getByRole("checkbox", { name: "Go on without them" }));
     await waitFor(() => expect(accept.getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(accept);
+    await waitFor(() => expect(land).toBeTruthy());
+    fireEvent.click(within(gate).getByRole("button", { name: "Cancel" }));
+    act(() => field("Name").focus());
+    await act(async () => land!());
+    await screen.findByText(/^Accepted\./);
+    await screen.findByRole("button", { name: "Start a draft" });
+    const sent = writes(fetchMock).length;
+    act(() => field("Customer").focus());
+    act(() => field("Order number").focus());
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(writes(fetchMock)).toHaveLength(sent);
+    expect(field("Customer").value).toBe("Acme2");
+    // The page still says that it is not saved.
+    await refusal();
   });
 
   it("does not name a quantity after an Accept that published it", async () => {

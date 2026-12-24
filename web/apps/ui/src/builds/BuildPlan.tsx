@@ -16,12 +16,12 @@ import {
 } from "@tanstack/react-query";
 import {
   memo,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
   useRef,
   useState,
-  type KeyboardEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -177,6 +177,13 @@ function useDraftWrites(
     if (!bodies.current.has(key)) bodies.current.set(key, build());
     return bodies.current.get(key) as T;
   };
+  /** The Plan as the last write left it, unless this save was made in another draft or value. */
+  const latestFor = (sent: SentEdits | undefined) => {
+    const data = latest();
+    if (!data) throw new Error("The Plan has not loaded yet");
+    if (sent && !edits.mayStillSend(sent, data)) throw changedElsewhere();
+    return data;
+  };
   const settle = (key: string) => {
     bodies.current.delete(key);
     if (!recovery.current) return client.invalidateQueries({ queryKey: planKey(id) });
@@ -206,11 +213,10 @@ function useDraftWrites(
     meta: KEEP_EDITS,
     // `changes` holds only the fields typed for this write. The rest come from the header
     // saved when the write starts, so a queued write never resends an older field value.
-    mutationFn: ({ changes, key }: PlanSave & { changes: Partial<HeaderFields> }) => {
+    mutationFn: ({ changes, key, sent }: PlanSave & { changes: Partial<HeaderFields> }) => {
       if (recovery.current) throw new Error(SOURCE_CHANGED);
       const { body, data } = once(key, () => {
-        const data = latest();
-        if (!data) throw new Error("The Plan has not loaded yet");
+        const data = latestFor(sent);
         const saved = data.draft?.header?.header ?? data.build;
         return {
           data,
@@ -226,6 +232,7 @@ function useDraftWrites(
     },
     retry,
     onSuccess: ({ header }, { sent }) => {
+      edits.leftDraft(header.draft_id);
       if (sent) edits.saved(sent);
       pinDraft(header.draft_id, true);
     },
@@ -237,11 +244,11 @@ function useDraftWrites(
     scope,
     mutationKey,
     meta: KEEP_EDITS,
-    mutationFn: ({ choice, key }: PartSave) => {
+    mutationFn: ({ choice, key, sent }: PartSave) => {
       if (recovery.current) throw new Error(SOURCE_CHANGED);
       const { body, data } = once(key, () => {
-        const data = latest();
-        const draft = data?.draft;
+        const data = latestFor(sent);
+        const { draft } = data;
         if (!draft) throw new Error("No draft is open");
         return {
           data,
@@ -276,7 +283,15 @@ function useDraftWrites(
       .findLast((mutation) => sentChoice(mutation) !== undefined);
     if (last && sameField(sentChoice(last)!, choice)) clearRefusal(last.state.error, parts.reset);
   };
-  return { header, parts, mutationKey, quantityBack };
+  const isPlanRead = () => client.getQueryState(planKey(id))?.status !== "error";
+  return { header, parts, mutationKey, quantityBack, isPlanRead };
+}
+
+/** The refusal of a save that is not sent, in the words of the core's own. */
+function changedElsewhere() {
+  const error = new CoreError(409, "drafts", undefined, "draft_changed");
+  error.problem = true;
+  return error;
 }
 
 /** One save of the Plan tab. Starting a draft carries no edit. */
@@ -361,14 +376,15 @@ interface HeldWrite {
 }
 
 const savedHeader = ({ draft, build }: PlanData) => draft?.header?.header ?? build;
-/** Whether a save of `text` in `field` would leave `header` as it is. */
-const holds = (header: BuildHeader, field: keyof HeaderFields, text: string) =>
-  headerOf({ ...fieldsOf(header), [field]: text })[field] === header[field];
+/** `text` in `field`, as a save sends it. */
+const sentAs = (header: BuildHeader, field: keyof HeaderFields, text: string) =>
+  headerOf({ ...fieldsOf(header), [field]: text })[field];
 
 const headerEdit = (field: keyof HeaderFields) => `header.${field}`;
-const headerValue = (field: keyof HeaderFields, text: string) => ({
+const headerValue = (saved: BuildHeader, field: keyof HeaderFields, text: string) => ({
   name: `${HEADER_FIELDS.find((known) => known.field === field)!.label}: ${text || "(blank)"}`,
-  isSavedIn: (plan: PlanData) => holds(savedHeader(plan), field, text),
+  value: sentAs(saved, field, text),
+  read: (plan: PlanData) => savedHeader(plan)[field],
 });
 
 const carries = (write: HeldWrite, field: keyof HeaderFields) => field in write.changes;
@@ -378,7 +394,8 @@ const carries = (write: HeldWrite, field: keyof HeaderFields) => field in write.
  * write carries only the fields typed since the last one. Once the draft writes settle, the
  * saved header replaces every field not typed since. A field whose write fails, even because
  * another window saved the same field, counts as typed again: it keeps its value and the
- * next blur sends it. A blur with nothing typed sends nothing.
+ * next blur sends it. Once another draft is on screen, only typing in that field again, or
+ * Enter in it, sends it. A blur with nothing typed sends nothing.
  */
 function HeaderForm({
   data,
@@ -425,6 +442,9 @@ function HeaderForm({
       if (shown !== null) setShown(null);
     } else {
       const after = fieldsOf(saved);
+      // A value that turns out to be saved is not kept over what is saved later.
+      kept = new Set([...kept].filter((f) => edits.has(headerEdit(f))));
+      setTyped(kept);
       setShown(saved);
       setFields(
         Object.fromEntries(
@@ -444,35 +464,43 @@ function HeaderForm({
   /** Whether the text differs from what the field will hold without a write of it. */
   const differs = (field: keyof HeaderFields, text: string) => {
     const base = fieldsOf(saved);
-    const value = (text: string) => headerOf({ ...base, [field]: text })[field];
+    const value = (text: string) => sentAs(saved, field, text);
     // The latest unsettled write's value for it, or else the saved value.
     const last = held.findLast((write) => carries(write, field));
     // What is saved is not known until the Plan has been read again.
     if (last && edits.hasFailed(last.sent)) return true;
     return value(text) !== value(last?.changes[field] ?? base[field]);
   };
-  const commit = () => {
+  /** `field` is the one the user left, or pressed Enter in. */
+  const commit = (field: keyof HeaderFields, pressed: boolean) => {
     const header = headerOf(fields);
     setInvalid(header.name === "");
-    if (header.name === "" || offline || locked || typed.size === 0) return;
-    const changed = [...typed].filter((field) => differs(field, fields[field]));
-    for (const field of typed) if (!changed.includes(field)) edits.clear(headerEdit(field));
-    setTyped(new Set());
-    // Every field now holds its saved value, or the one a save on its way carries.
-    if (changed.length === 0) return clearRefusal(writes.header.error, writes.header.reset);
+    if (header.name === "" || offline || locked) return;
+    const going = [...typed].filter(
+      (f) =>
+        edits.isFor(headerEdit(f), data) ||
+        (f === field && (pressed || edits.isTyped(headerEdit(f)))),
+    );
+    if (going.length === 0) return;
+    const changed = going.filter((f) => differs(f, fields[f]));
+    for (const f of going) {
+      if (!changed.includes(f)) edits.clear(headerEdit(f), writes.isPlanRead());
+    }
+    const staying = [...typed].filter((f) => !going.includes(f));
+    setTyped(new Set(staying));
+    if (changed.length === 0) {
+      // Every field now holds its saved value, or the one a save on its way carries.
+      if (staying.length === 0) clearRefusal(writes.header.error, writes.header.reset);
+      return;
+    }
     const key = newKey();
-    const changes: Partial<HeaderFields> = Object.fromEntries(
-      changed.map((field) => [field, fields[field]]),
-    );
+    const changes: Partial<HeaderFields> = Object.fromEntries(changed.map((f) => [f, fields[f]]));
     const values = Object.fromEntries(
-      changed.map((field) => [headerEdit(field), headerValue(field, fields[field])]),
+      changed.map((f) => [headerEdit(f), headerValue(saved, f, fields[f])]),
     );
-    const sent = edits.send(owner, values);
+    const sent = edits.send(owner, data, values);
     setHeld([...held, { key, changes, sent }]);
     writes.header.mutate({ changes, key, sent });
-  };
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter") commit();
   };
   return (
     <section aria-labelledby={ids.form} className="pp-plan-header">
@@ -494,10 +522,11 @@ function HeaderForm({
               onChange={(event) => {
                 setFields({ ...fields, [f.field]: event.target.value });
                 setTyped(new Set(typed).add(f.field));
-                edits.type(owner, headerEdit(f.field), headerValue(f.field, event.target.value));
+                const value = headerValue(saved, f.field, event.target.value);
+                edits.type(owner, headerEdit(f.field), value, data);
               }}
-              onBlur={commit}
-              onKeyDown={onKeyDown}
+              onBlur={() => commit(f.field, false)}
+              onKeyDown={(event) => event.key === "Enter" && commit(f.field, true)}
             />
           </label>
         ))}
@@ -523,10 +552,13 @@ function HeaderForm({
   );
 }
 
+const quantityText = (part: PartView) => part.quantity_override?.toString() ?? "";
+
 /**
  * A Part's quantity field. It shows the saved quantity, except text typed since the last
  * save was sent, or sent by a save that failed, even because another window saved this
- * Part: the field keeps that text, and the next blur or Enter sends it.
+ * Part: the field keeps that text, and the next blur or Enter sends it. Once another draft is
+ * on screen, only typing in it again, or Enter, does.
  */
 function useQuantityField(
   part: PartView,
@@ -540,9 +572,13 @@ function useQuantityField(
     clear: () => void;
     /** Whether the core has already refused `queued`, or never confirmed it. */
     hasFailed: () => boolean;
+    /** Whether the user typed since the last save, or made the last one in the draft on screen. */
+    isCurrent: () => boolean;
+    /** Whether what the field keeps is not known to be saved. */
+    isUnsaved: () => boolean;
   },
 ) {
-  const [text, setText] = useState(part.quantity_override?.toString() ?? "");
+  const [text, setText] = useState(() => quantityText(part));
   // The quantity the text last took, or undefined after a write settles, so it takes it again.
   const [shown, setShown] = useState<number | null | undefined>(part.quantity_override);
   const [edited, setEdited] = useState(false);
@@ -557,7 +593,10 @@ function useQuantityField(
       if (shown !== undefined) setShown(undefined);
     } else {
       setShown(part.quantity_override);
-      if (!edited && !settled?.failed) setText(part.quantity_override?.toString() ?? "");
+      // A value that turns out to be saved is not kept over what is saved later.
+      const unsaved = on.isUnsaved();
+      if (!unsaved) setEdited(false);
+      if (!unsaved || (!edited && !settled?.failed)) setText(quantityText(part));
     }
   }
   const [invalid, setInvalid] = useState(false);
@@ -571,11 +610,13 @@ function useQuantityField(
       setEdited(true);
       on.type(value);
     },
-    commit: () => {
+    commit: (pressed: boolean) => {
       const value = quantityValue(text);
       setInvalid(value === "invalid");
       // A blur with nothing typed since the last write sends nothing.
       if (value === "invalid" || locked || !edited) return;
+      // Nor does it send to this draft what another one refused.
+      if (!pressed && !on.isCurrent()) return;
       setEdited(false);
       // After a failed save, what is saved is not known until the Plan has been read again.
       if (value === expected && !on.hasFailed()) {
@@ -621,25 +662,29 @@ const partIn = ({ draft }: PlanData, { target }: PlanChoice) => {
 };
 const quantityEdit = (part: PartView, text: string) => ({
   name: `${part.relative_path} quantity: ${text || "(from Source)"}`,
-  isSavedIn: (plan: PlanData) =>
-    partIn(plan, quantityChoice(part, null))?.quantity_override === quantityValue(text),
+  value: quantityValue(text),
+  read: (plan: PlanData) => partIn(plan, quantityChoice(part, null))?.quantity_override,
 });
 const choiceValue = (part: PartView, choice: PlanChoice) =>
   choice.kind === "set_included"
     ? {
         name: `${part.relative_path}: ${choice.value ? "Include" : "Exclude"}`,
-        isSavedIn: (plan: PlanData) => partIn(plan, choice)?.included === choice.value,
+        value: choice.value,
+        read: (plan: PlanData) => partIn(plan, choice)?.included,
       }
     : quantityEdit(part, choice.value?.toString() ?? "");
 
 function PartRow({
   part,
+  seen,
   writes,
   reasonId,
   locked,
   edits,
 }: {
   part: PartView;
+  /** The Plan on screen. A ref, so that a new one does not render every row again. */
+  seen: RefObject<PlanData>;
   writes: Writes;
   reasonId: string;
   locked: boolean;
@@ -657,7 +702,9 @@ function PartRow({
   const owner = useOwner(edits);
   const save = (choice: PlanChoice) => {
     const key = newKey();
-    const sent = edits.send(owner, { [choiceEdit(choice)]: choiceValue(part, choice) });
+    const sent = edits.send(owner, seen.current, {
+      [choiceEdit(choice)]: choiceValue(part, choice),
+    });
     writes.parts.mutate({ choice, key, sent });
     return key;
   };
@@ -665,9 +712,11 @@ function PartRow({
   const quantityField = choiceEdit(quantityChoice(part, null));
   const quantity = useQuantityField(part, writes, queuedQuantity?.choice, locked || offline, {
     save,
-    type: (text) => edits.type(owner, quantityField, quantityEdit(part, text)),
-    clear: () => edits.clear(quantityField),
+    type: (text) => edits.type(owner, quantityField, quantityEdit(part, text), seen.current),
+    clear: () => edits.clear(quantityField, writes.isPlanRead()),
     hasFailed: () => Boolean(queuedQuantity?.sent && edits.hasFailed(queuedQuantity.sent)),
+    isUnsaved: () => edits.has(quantityField),
+    isCurrent: () => edits.isTyped(quantityField) || edits.isFor(quantityField, seen.current),
   });
   const included = useIncludedField(part, writes, queued("set_included")?.choice, save);
   return (
@@ -707,8 +756,8 @@ function PartRow({
             undefined
           }
           onChange={(event) => quantity.type(event.target.value)}
-          onBlur={quantity.commit}
-          onKeyDown={(event) => event.key === "Enter" && quantity.commit()}
+          onBlur={() => quantity.commit(false)}
+          onKeyDown={(event) => event.key === "Enter" && quantity.commit(true)}
         />
         {quantity.invalid && (
           <span id={errorId} className="pp-field-error">
@@ -735,17 +784,23 @@ const MemoPartRow = memo(
 
 function PartsTable({
   parts,
+  data,
   writes,
   locked,
   edits,
 }: {
   parts: PartView[];
+  data: PlanData;
   writes: Writes;
   locked: boolean;
   edits: UnsavedEdits;
 }) {
   const headingId = useId();
   const reasonId = useId();
+  const seen = useRef(data);
+  useLayoutEffect(() => {
+    seen.current = data;
+  }, [data]);
   const offline = useConnection() === "offline";
   if (parts.length === 0) return <p>This draft has no Parts.</p>;
   return (
@@ -773,6 +828,7 @@ function PartsTable({
           renderItem={(part) => (
             <MemoPartRow
               part={part}
+              seen={seen}
               writes={writes}
               reasonId={reasonId}
               locked={locked}
@@ -934,6 +990,7 @@ function gateBlocked({
   leftOut,
   preview,
   data,
+  unread,
   needsMatch,
   offline,
   accepting,
@@ -942,6 +999,8 @@ function gateBlocked({
   /** Edits are not saved, and the user has not chosen to go on without them. */
   leftOut: boolean;
   preview: { isError: boolean; isFetching: boolean };
+  /** The Plan that the list of edits is about could not be read. */
+  unread: boolean;
   data: DraftAcceptPreview | undefined;
   needsMatch: boolean;
   offline: boolean;
@@ -953,6 +1012,7 @@ function gateBlocked({
   const reason = acceptBlocked(data, offline);
   if (reason) return reason;
   if (accepting) return "Accepting.";
+  if (unread) return "The Plan could not be read. Check again before you accept.";
   if (preview.isFetching) return "Checking what Accept would change.";
   return leftOut ? "Save the edits named above, or go on without them." : null;
 }
@@ -1099,6 +1159,7 @@ function AcceptGate({
   replaced,
   edits,
   plan,
+  planError,
   restoredFrom,
   onClose,
   onAccepted,
@@ -1108,6 +1169,8 @@ function AcceptGate({
   replaced: boolean;
   edits: UnsavedEdits;
   plan: PlanData;
+  /** Why the last read of the Plan failed, until one works. */
+  planError: Error | null;
   /** The snapshot this draft restores, when History opened the gate. */
   restoredFrom: string | null;
   onClose: () => void;
@@ -1158,16 +1221,20 @@ function AcceptGate({
   // The list says what `plan` lacks, so it holds for Accept only when that is what was previewed.
   // Another window can have saved, or saved over, an edit between the two reads.
   const apart = edits.all().size > 0 && data !== undefined && !previewsPlan(data, plan);
+  const unread = apart && planError !== null;
   const { refetch } = preview;
-  useEffect(() => {
-    if (!apart || replaced) return;
+  const readBoth = useCallback(() => {
     void client.invalidateQueries({ queryKey: planKey(id) });
     void refetch();
-  }, [apart, replaced, data, plan, client, id, refetch]);
+  }, [client, id, refetch]);
+  useEffect(() => {
+    if (apart && !replaced) readBoth();
+  }, [apart, replaced, data, plan, readBoth]);
   const blocked = gateBlocked({
     replaced,
     leftOut: leftOut.waiting,
     preview: { isError: preview.isError, isFetching: preview.isFetching || apart },
+    unread,
     data,
     needsMatch: match.needed,
     offline,
@@ -1189,6 +1256,17 @@ function AcceptGate({
       ) : (
         <>
           {leftOut.warning}
+          {unread && (
+            <div role="alert" className="pp-banner" data-kind="error">
+              <p>
+                The Plan could not be read, so it is not known which of your edits this Accept
+                holds. {refusalText(planError)}
+              </p>
+              <button type="button" className="pp-button" onClick={readBoth}>
+                Check again
+              </button>
+            </div>
+          )}
           <GatePreview preview={preview} data={data} match={match} />
         </>
       )}
@@ -1259,6 +1337,7 @@ function useGate(active: boolean, open: DraftWorkspace | undefined, restored: bo
 function PlanBody({
   id,
   queryData,
+  readError,
   pinDraft,
   active,
   stale,
@@ -1266,6 +1345,7 @@ function PlanBody({
 }: {
   id: number;
   queryData: PlanData;
+  readError: Error | null;
   pinDraft: PinDraft;
   active: boolean;
   stale: OpenPlan | null;
@@ -1376,6 +1456,7 @@ function PlanBody({
         <PartsTable
           key={`parts-${editor}`}
           parts={draft.workspace.parts}
+          data={data}
           writes={writes}
           locked={stale !== null}
           edits={edits}
@@ -1387,6 +1468,7 @@ function PlanBody({
           {...gate}
           edits={edits}
           plan={data}
+          planError={readError}
           restoredFrom={
             restored?.draftId === gate.workspace.draft.draft_id ? restored.summary : null
           }
@@ -1396,9 +1478,13 @@ function PlanBody({
             setGate((open) => (open?.draft.draft_id === receipt.draft_id ? null : open));
             // Nothing typed before it goes to the next draft by itself, unless the user closed
             // the gate and is typing now.
-            if (edits.all().size > 0 && !typing()) newEditor();
-            writes.header.reset();
-            writes.parts.reset();
+            const keeps = typing();
+            if (edits.all().size > 0 && !keeps) newEditor();
+            // A field that keeps a refused edit keeps the word on it too.
+            if (!keeps || !edits.hasFailures()) {
+              writes.header.reset();
+              writes.parts.reset();
+            }
             setAccepted(receipt);
             setRefreshed(null);
             void refreshAfterAccept(client, id);
@@ -1435,8 +1521,15 @@ function BuildPlanScreen({ id, active }: { id: number; active: boolean }) {
   const pinDraft: PinDraft = (draftId, onlyIfPinned) => {
     if (!onlyIfPinned || selected.current !== null) selected.current = draftId;
   };
+  const edits = useUnsavedEdits(id);
+  const planRead = planQuery(id, selected);
   const query = useQuery({
-    ...planQuery(id, selected),
+    ...planRead,
+    queryFn: async (context: { signal: AbortSignal }) => {
+      const plan = await planRead.queryFn(context);
+      if (!context.signal.aborted) edits.readFrom(plan);
+      return plan;
+    },
     enabled: active && !stale,
   });
   if (query.error instanceof CoreError && query.error.status === 404 && !query.data) {
@@ -1451,6 +1544,7 @@ function BuildPlanScreen({ id, active }: { id: number; active: boolean }) {
         <PlanBody
           id={id}
           queryData={data}
+          readError={query.error}
           pinDraft={pinDraft}
           active={active}
           stale={stale}

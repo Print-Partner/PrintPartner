@@ -725,6 +725,39 @@ describe("UI7-02 duplicate order experiment option", () => {
     expect(duplicates(fetchMock)).toHaveLength(0);
   });
 
+  it("keeps the experiment's name and its result when the preview cannot be read again", async () => {
+    let down = false;
+    const fetchMock = core({
+      preview: () => (down ? problem(503, "unavailable") : json(preview(1))),
+      write: (path) => (path.endsWith("/duplicate") ? json(COPY, 201) : undefined),
+    });
+    const queryClient = renderAt(fetchMock);
+    const readAgain = () =>
+      act(() => queryClient.invalidateQueries({ queryKey: ["core", "accept-preview"] }));
+    const gate = await openGate();
+    const name = await within(gate).findByRole<HTMLInputElement>("textbox", {
+      name: "Experiment name",
+    });
+    fireEvent.change(name, { target: { value: "Lighter infill" } });
+    down = true;
+    await readAgain();
+    await within(gate).findByRole("button", { name: "Check again" });
+    expect(name.isConnected).toBe(true);
+    expect(name.value).toBe("Lighter infill");
+    const accept = within(gate).getByRole("button", { name: "Accept" });
+    expect(accept.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(
+      within(gate).getByRole("button", { name: "Start an experiment from Other kit" }),
+    );
+    await within(gate).findByText(/^Started Lighter infill/);
+    down = false;
+    await readAgain();
+    await within(gate).findByText(/saves a snapshot/);
+    expect(accept.getAttribute("aria-disabled")).toBeNull();
+    expect(name.isConnected).toBe(true);
+    expect(within(gate).getByRole("link", { name: "Open Lighter infill" })).toBeTruthy();
+  });
+
   it("says when the name is taken", async () => {
     const fetchMock = core({
       write: (path) =>

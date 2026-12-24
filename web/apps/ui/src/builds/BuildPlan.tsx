@@ -42,7 +42,7 @@ import { NotFound } from "../screen/screens";
 import { ModuleOff, MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import { plural } from "../today/beds";
 import { BuildTabs } from "./BuildWorkspace";
-import { ExperimentOption, holdersOf } from "./ExperimentOption";
+import { ExperimentOption, useHolders } from "./ExperimentOption";
 import { planKey, useMatchStep } from "./PlanReconcile";
 import {
   readPlanDraft,
@@ -805,14 +805,6 @@ function Changes({ changes }: { changes: PreviewChanges }) {
             (d) => `Order ${d.order_number} is also on ${d.name}`,
           )}
         />
-        {changes.duplicate_orders.length > 0 && (
-          <ExperimentOption
-            holders={changes.duplicate_orders.map((d) => ({
-              profileId: d.profile_id,
-              name: d.name,
-            }))}
-          />
-        )}
       </Section>
     </>
   );
@@ -872,6 +864,7 @@ function GatePreview({
   match: ReturnType<typeof useMatchStep>;
 }) {
   const refused = match.needed ? null : preview.error;
+  const holders = useHolders(data, preview.error);
   return (
     <>
       {preview.isPending && <p role="status">Checking what Accept would change.</p>}
@@ -884,9 +877,6 @@ function GatePreview({
           </button>
         </div>
       )}
-      {refused && holdersOf(refused).length > 0 && (
-        <ExperimentOption holders={holdersOf(refused)} />
-      )}
       {data && (
         <>
           {match.done}
@@ -898,6 +888,7 @@ function GatePreview({
           )}
         </>
       )}
+      {holders.length > 0 && <ExperimentOption holders={holders} />}
     </>
   );
 }

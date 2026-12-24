@@ -1,4 +1,4 @@
-import type { ExperimentCopy } from "@print-partner/rust-client";
+import type { DraftAcceptPreview, ExperimentCopy } from "@print-partner/rust-client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { Link } from "react-router";
@@ -15,11 +15,29 @@ export interface OrderHolder {
 }
 
 /** The holding Builds a `duplicate_order` refusal names with their IDs, or none. */
-export function holdersOf(error: Error | null): OrderHolder[] {
+function refusedHolders(error: Error | null): OrderHolder[] {
   if (!(error instanceof CoreError) || error.code !== "duplicate_order") return [];
   return error.conflictingBuilds.flatMap(({ name, profileId }) =>
     profileId === null ? [] : [{ profileId, name }],
   );
+}
+
+function previewedHolders(preview: DraftAcceptPreview): OrderHolder[] {
+  if (preview.kind !== "changed") return [];
+  return preview.changes.duplicate_orders.map((d) => ({ profileId: d.profile_id, name: d.name }));
+}
+
+/**
+ * The Builds that hold the draft's order, from the last answer that told. A preview that fails
+ * for another reason does not, so the option stays, with the name typed in it.
+ */
+export function useHolders(preview: DraftAcceptPreview | undefined, error: Error | null) {
+  const answer = preview ?? (refusedHolders(error).length > 0 ? error : null);
+  const [last, setLast] = useState(answer);
+  if (answer && answer !== last) setLast(answer);
+  const told = answer ?? last;
+  if (!told) return [];
+  return told instanceof Error ? refusedHolders(told) : previewedHolders(told);
 }
 
 /** Rust's Build name limit (`BuildName::parse`), in Unicode code points after trimming. */

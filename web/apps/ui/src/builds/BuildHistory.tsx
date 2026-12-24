@@ -282,8 +282,8 @@ function useRestore(id: number) {
       void navigate(`/builds/${id}/plan`, { state });
     },
     onError: (error, entry) => {
-      // The draft may be there all the same, and the user may be looking at the Plan by now.
-      if (!here.current) void reread(client, planKey(id));
+      // The draft may be there all the same, and a read of the Plan can have begun before it was.
+      void reread(client, planKey(id));
       // A refusal ends the key and may mean the snapshot changed, so History reloads. A lost
       // answer keeps the key, so Restore again replays it.
       if (restoreLost(error)) return;

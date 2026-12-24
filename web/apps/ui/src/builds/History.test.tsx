@@ -166,6 +166,28 @@ describe("UI8-01 History lists the Build's records from one read", () => {
     expect(requested(fetchMock).filter((p) => p === "/api/v2/plans/2/history")).toHaveLength(1);
   });
 
+  it("loads older entries after a refresh that is still running, not instead of it", async () => {
+    let refresh: (() => void) | undefined;
+    const fetchMock = core(history);
+    const { queryClient } = renderAt("/builds/2/history", fetchMock);
+    const button = await screen.findByRole("button", { name: "Show older entries" });
+    fetchMock.mockImplementation((path) => {
+      if (path !== "/api/v2/plans/2/history") return core(history)(path);
+      const accepted = entry("revision", "3", 9, "Accepted revision 3");
+      const page = { ...FIRST, entries: [accepted, ...FIRST.entries] };
+      return new Promise((done) => (refresh = () => done(json(page))));
+    });
+    act(() => void queryClient.invalidateQueries({ queryKey: ["core", "history", 2] }));
+    await waitFor(() => expect(refresh).toBeTruthy());
+    fireEvent.click(button);
+    refresh!();
+    await screen.findByText("Accepted revision 1");
+    expect(rows()).toHaveLength(7);
+    expect(screen.getByText("Accepted revision 3")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(row("Accepted revision 1")));
+    expect(requested(fetchMock).filter((path) => path.includes("cursor="))).toHaveLength(1);
+  });
+
   it("shows Not found for a missing Build and does not retry it", async () => {
     const fetchMock = core(() =>
       json({ title: "Not Found", status: 404, detail: "Profile not found" }, 404),
@@ -827,6 +849,28 @@ describe("GRE-2505 what was pressed stays with the Build, and the user is not pu
     await waitFor(() => expect(old).toBeTruthy());
     finish(first);
     await settled();
+    old!();
+    expect(await screen.findByText(/A draft is open/)).toBeTruthy();
+  });
+
+  it("shows the draft on a Plan loading since before the restore, when its answers are lost", async () => {
+    let old: (() => void) | undefined;
+    const inner = restoreCore((_, commit) => {
+      commit();
+      throw new TypeError("Failed to fetch");
+    });
+    const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      const answer = inner(path, init);
+      if (old || path !== "/api/v2/plans/2/drafts") return answer;
+      return new Promise<Response>((done) => (old = () => done(answer)));
+    });
+    const { router } = renderAt("/builds/2/plan", fetchMock);
+    await waitFor(() => expect(old).toBeTruthy());
+    await act(() => router.navigate("/builds/2/history"));
+    await screen.findByText("Snapshot before apply");
+    fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
+    await screen.findByText(/may not have reached the core/);
+    await act(() => router.navigate("/builds/2/plan"));
     old!();
     expect(await screen.findByText(/A draft is open/)).toBeTruthy();
   });

@@ -25,6 +25,7 @@ export function pagedScreenState<P>(
  * Show older entries under a paged table. It loads the next page and moves focus to that
  * page's first row, so focus never falls to the page when the button goes away after the
  * last page. A failed load is reported here, with a Retry that loads the same page again.
+ * Loading a page ends a refresh of the loaded ones, so it waits until that is done.
  */
 export function OlderEntries<P>({
   query,
@@ -35,6 +36,7 @@ export function OlderEntries<P>({
 }) {
   const focusRow = useRef<number | null>(null);
   const retry = useRef<HTMLButtonElement>(null);
+  const asked = useRef(false);
   const loaded = query.data?.pages.length ?? 0;
   useEffect(() => {
     if (focusRow.current === null) return;
@@ -48,11 +50,17 @@ export function OlderEntries<P>({
   useEffect(() => {
     if (failed) retry.current?.focus();
   }, [failed]);
-  if (!query.hasNextPage) return null;
+  const { fetchNextPage, isFetching } = query;
   const load = () => {
+    asked.current = isFetching;
+    if (isFetching) return;
     focusRow.current = table.current?.tBodies[0]?.rows.length ?? null;
-    void query.fetchNextPage();
+    void fetchNextPage();
   };
+  useEffect(() => {
+    if (asked.current && !isFetching) load();
+  });
+  if (!query.hasNextPage) return null;
   if (failed) {
     return (
       <div role="alert" className="pp-banner" data-kind="error">

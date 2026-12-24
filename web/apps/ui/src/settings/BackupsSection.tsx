@@ -1,6 +1,6 @@
 import { routePath, routes, type RouteResponse } from "@print-partner/rust-client";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { CoreError, fetchCore, reportUnauthorized, signedOut } from "../core/client";
+import { CoreError, fetchCore, reportUnauthorized, sentSignedOut, signedOut } from "../core/client";
 import { startDownload } from "../core/download";
 import { ContractError, RequestContractError, writeCore } from "../core/rust";
 import { reason } from "../core/writes";
@@ -128,7 +128,7 @@ export function BackupsSection() {
       setStatus("Backup made");
     } catch (failure) {
       setStatus("");
-      if (failure instanceof CoreError && failure.problem) {
+      if (failure instanceof CoreError && failure.problem && !sentSignedOut(failure)) {
         // The core keeps a new archive only when it answers 200, so its own refusal leaves the
         // kept backup as it was.
         setNote(`The backup was not made: ${why(failure)}.`);

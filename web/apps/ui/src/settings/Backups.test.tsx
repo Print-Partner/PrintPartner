@@ -829,6 +829,11 @@ describe("Backups: restore", () => {
     await act(async () => answer.resolve(json(RESTORED)));
     expect(await page().findByText(/^Restore complete: /)).toBeTruthy();
     expect(router.state.location.search).toBe(search);
+    // It is no part of the address, so Back cannot bring it to a later sign-in.
+    expect(router.state.location.state).toBeNull();
+    await act(() => router.navigate("/forgot-password"));
+    await page().findByRole("heading", { name: "Reset your password" });
+    expect(page().getByText(/^Restore complete: /)).toBeTruthy();
   });
 });
 
@@ -844,7 +849,7 @@ describe("Backups: after a restore", () => {
     expect(await within(dialog).findByText(said)).toBeTruthy();
     expect(within(dialog).getByText(/^You were signed out/)).toBeTruthy();
     const orders = "/api/v2/modules/orders";
-    await expect(fetchCore(orders, { method: "PUT" })).rejects.toThrow("nothing was sent");
+    await expect(fetchCore(orders, { method: "PUT" })).rejects.toThrow("this try was not sent");
     expect(fake.fetchMock.mock.calls.filter(([path]) => path === orders)).toEqual([]);
   });
 });

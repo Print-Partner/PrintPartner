@@ -1,7 +1,7 @@
 import type { CreateSourceRequest, GithubBranchList } from "@print-partner/rust-client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState, type FormEvent } from "react";
-import { CoreError } from "../core/client";
+import { CoreError, sentSignedOut } from "../core/client";
 import { readCore, writeCore } from "../core/rust";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { Dialog } from "../frame/Dialog";
@@ -100,7 +100,7 @@ function AddSourceDialog({ onClose, start }: { onClose: () => void; start: Start
       onSuccess: onClose,
       onError: (error: Error) => {
         // A 4xx is the core's refusal; anything else may have added the Source.
-        const refused = error instanceof CoreError && error.status < 500;
+        const refused = error instanceof CoreError && error.status < 500 && !sentSignedOut(error);
         setFailure(
           refused
             ? (error.detail ?? error.message)

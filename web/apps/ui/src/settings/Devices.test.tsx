@@ -163,7 +163,7 @@ describe("Settings devices", () => {
       .getByRole("button", { name: "Revoke and sign out" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
     // A write that still waits must not reach the next session.
-    await expect(fetchCore("/api/v2/plans", { method: "POST" })).rejects.toThrow("nothing was sent");
+    await expect(fetchCore("/api/v2/plans", { method: "POST" })).rejects.toThrow("this try was not sent");
     expect(writes()).toEqual([{ path: `/settings/devices/${LAPTOP.id}`, method: "DELETE" }]);
   });
 
@@ -197,6 +197,22 @@ describe("Settings devices", () => {
   });
 
   describe("redirected revoke", () => {
+    it("does not claim it either when the session had ended", async () => {
+      const { writes } = renderSettings(
+        () => json({ total: 2, devices: [LAPTOP, TABLET] }),
+        (_, method) => (method === "DELETE" ? json({ detail: "refused" }, 401) : undefined),
+      );
+      await section();
+      await screen.findByText("Shop tablet", { selector: "dt" });
+      // Typed text keeps the page open.
+      const box = screen.getByRole("region", { name: "Sharing and devices" }).appendChild(document.createElement("input"));
+      fireEvent.input(box, { target: { value: "x" } });
+      fireEvent.click(within(row("Shop tablet")).getByRole("button", { name: "Revoke Shop tablet" }));
+      const alert = await screen.findByText(/device was/);
+      expect(alert.textContent).toBe("Whether the device was revoked is not confirmed: refused.");
+      expect(writes()).toHaveLength(1);
+    });
+
     let servers: Awaited<ReturnType<typeof redirectServers>>;
     beforeAll(async () => {
       servers = await redirectServers({ success: true });

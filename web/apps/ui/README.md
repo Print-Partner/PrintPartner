@@ -143,7 +143,11 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   `/health` and what the sign-in screens use still go out. Signing in, Back, or leaving a kept
   page loads the app afresh (`src/frame/leave.ts`), so a save, a retry or a timer from before is
   never sent. A restore that settles after the user left Settings is named on the page they are on,
-  sign-in included. A 401 to a write that was sent is never taken for proof that it did not land.
+  on every sign-in screen too, until the app is loaded afresh. An accepted password or code ends
+  this load as well (`src/auth/openApp.ts`), since a retry from before can wait without any 401.
+  A 401 to a write that was sent is a lost answer, never proof that it did not land
+  (`lostSend` in `src/core/writes.ts`), and it is not sent again. What this page held back says
+  "You were signed out, so this try was not sent."
   Provisional.
   If `/auth/status` itself answers
   401, the browser's link to the core has ended, and the screen asks for a new

@@ -2386,6 +2386,22 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     expect(sentTo(fetchMock, reconcile)).toHaveLength(2);
   });
 
+  it("does not say that a match was not saved when the session had ended: it can be", async () => {
+    const reconcile = "/api/v2/plans/2/drafts/9/reconciliation";
+    const { fetchMock } = await openPlan(
+      (path) => (path === reconcile ? problem(401, "unauthenticated") : undefined),
+      {
+        draft: () => ({ ...workspace(), reconciliation: { kind: "unresolved", conflicts: [] } }),
+        preview: () => problem(409, "reconciliation_required"),
+      },
+    );
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    const gate = within(await screen.findByRole("dialog", { name: "Accept this draft" }));
+    await gate.findByText(/^Match not confirmed: /);
+    expect(sentTo(fetchMock, reconcile)).toHaveLength(1);
+  });
+
   it("stays on another tab of the Build, which keeps the Plan's fields", async () => {
     const { endSession } = await openPlan(() => problem(409, "header_changed"));
     enter(field("Name"), "Bracket kit v9");

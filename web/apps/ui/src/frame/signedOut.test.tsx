@@ -283,6 +283,43 @@ describe("typed text when the session ends", () => {
     expect(app.sent.filter((sent) => sent.startsWith("POST"))).toHaveLength(1);
   });
 
+  const REFUSED = "refused";
+  const LOST = "Failed to fetch";
+  it.each<[string, string, string, (box: HTMLElement, save: () => Promise<void>) => unknown]>([
+    ["a space was added to it", "lose", LOST, (box) => type(box, `${NOTE.body} `)],
+    [
+      "another note was tried between",
+      "lose",
+      LOST,
+      async (box, save) => {
+        type(box, "Something else.");
+        await save();
+        type(box, NOTE.body);
+      },
+    ],
+    ["the core refused it", "refuse", REFUSED, () => undefined],
+  ])("does not say that nothing was sent of a note when %s", async (_, first, said, between) => {
+    const app = openApp("/board");
+    const box = await note();
+    type(box, NOTE.body);
+    app.sent.length = 0;
+    if (first === "lose") app.loseNextWrite();
+    else app.endSessionUnseen();
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: "Save note" });
+    const save = async () => {
+      await waitFor(() => expect(button.disabled).toBe(false));
+      fireEvent.click(button);
+      await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    };
+    await save();
+    await screen.findByText(NOT_SAVED);
+    await between(box, save);
+    await save();
+    const form = within(screen.getByRole("form", { name: "New Build note" }));
+    expect(form.getByRole("alert").textContent).toBe(said);
+    expect(app.sent.filter((sent) => sent.startsWith("POST"))).toHaveLength(1);
+  });
+
   it("stays signed in when an old pairing code is refused after a password was accepted", async () => {
     const app = openApp("/builds");
     await screen.findByRole("heading", { name: "Builds" });
@@ -364,7 +401,7 @@ describe("typed text when the session ends", () => {
     await expect(fetchCore("/auth/login", { method: "POST" })).rejects.toThrow("401");
     await expect(retry()).rejects.toThrow("401");
     app.signInElsewhere();
-    await expect(retry()).rejects.toThrow("nothing was sent");
+    await expect(retry()).rejects.toThrow("this try was not sent");
     expect(app.sent).toEqual(["POST /auth/login", "PUT /api/v2/checkoff"]);
     await app.go("/builds");
     expect(loaded.mock.calls).toEqual([["/builds"]]);
@@ -411,7 +448,7 @@ describe("typed text when the session ends", () => {
     const { dialog, url, save } = await spoolman();
     await app.endSession();
     save();
-    await dialog.findByText("You were signed out, so nothing was sent.");
+    await dialog.findByText("You were signed out, so this try was not sent.");
     expect(url.isConnected && url.value).toBe("http://192.0.2.20:7912");
   });
 
@@ -424,7 +461,7 @@ describe("typed text when the session ends", () => {
     await dialog.findByText(NOT_SAVED);
     await dialog.findByText("refused");
     save();
-    await dialog.findByText("You were signed out, so nothing was sent.");
+    await dialog.findByText("You were signed out, so this try was not sent.");
     expect(app.sent).toEqual(["POST /api/v2/integrations"]);
     expect(url.isConnected && url.value).toBe("http://192.0.2.20:7912");
   });

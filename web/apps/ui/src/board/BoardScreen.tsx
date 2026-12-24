@@ -47,7 +47,7 @@ function NoteForm({ close }: { close: () => void }) {
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (enabled) save.mutate({ build_id: Number(build), body: note });
+    if (enabled) save.mutate({ build_id: Number(build), body: trimmedNote });
   }
 
   return (

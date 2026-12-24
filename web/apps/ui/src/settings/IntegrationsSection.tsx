@@ -2,7 +2,7 @@ import type { RouteResponse } from "@print-partner/rust-client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { dateText } from "../builds/format";
-import { CoreError } from "../core/client";
+import { CoreError, sentSignedOut } from "../core/client";
 import { readCore, RequestContractError, writeCore } from "../core/rust";
 import { reason } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
@@ -53,7 +53,10 @@ function credentialText(integration: Integration): string | null {
 /** A reset the core refused, or never sent: the pin is unchanged. */
 const refused = (failure: unknown) =>
   failure instanceof RequestContractError ||
-  (failure instanceof CoreError && failure.status >= 400 && failure.status < 500);
+  (failure instanceof CoreError &&
+    failure.status >= 400 &&
+    failure.status < 500 &&
+    !sentSignedOut(failure));
 
 /**
  * What became of the last reset. `unconfirmed` is a lost or unreadable answer, or a 5xx: the

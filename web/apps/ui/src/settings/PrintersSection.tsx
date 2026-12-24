@@ -1,7 +1,7 @@
 import type { RouteRequest, RouteResponse } from "@print-partner/rust-client";
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useId, useLayoutEffect, useState, type ComponentProps, type FormEvent } from "react";
-import { CoreError } from "../core/client";
+import { CoreError, sentSignedOut } from "../core/client";
 import { readCore, RequestContractError, writeCore } from "../core/rust";
 import { reason, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
@@ -38,7 +38,7 @@ const freshIntegrations = () =>
 
 const refused = (failure: unknown) =>
   failure instanceof RequestContractError ||
-  (failure instanceof CoreError && failure.problem && failure.status >= 400 && failure.status < 500);
+  (failure instanceof CoreError && failure.problem && failure.status >= 400 && failure.status < 500 && !sentSignedOut(failure));
 
 /** The forms' names for request fields, by the JSON Pointer the core answers. */
 const FIELD_NAMES: Record<string, string> = {

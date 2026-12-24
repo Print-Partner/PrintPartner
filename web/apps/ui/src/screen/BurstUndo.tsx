@@ -1,6 +1,6 @@
 import { useMutation, type UseMutationResult } from "@tanstack/react-query";
 import { useEffect, useRef, type RefObject } from "react";
-import { CoreError, RedirectedWrite } from "../core/client";
+import { CoreError, RedirectedWrite, signedOut } from "../core/client";
 import { isAutoRetryableLostSend, lostSend } from "../core/writes";
 
 // A resent undo whose first answer was lost finds the burst already undone.
@@ -83,8 +83,8 @@ export function UndoOutcome<E, R>({
         (lostSend(undo.error) ? (
           <div role="alert" className="pp-banner" data-kind="stale">
             <p>
-              The undo of the {what} may not have reached the core. {reloaded} was reloaded and
-              shows what happened.
+              The undo of the {what} may not have reached the core.
+              {!signedOut(undo.error) && ` ${reloaded} was reloaded and shows what happened.`}
             </p>
             <p className="pp-banner-detail">{undo.error.message}</p>
           </div>

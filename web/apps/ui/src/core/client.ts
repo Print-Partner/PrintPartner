@@ -161,6 +161,8 @@ type UnauthorizedAnswer = Unauthorized & { account: boolean; isPublic: boolean }
  */
 export const signedOut = (error: unknown): error is CoreError =>
   error instanceof CoreError && error.status === 401;
+/** A sent request that got such a refusal, so a write may have landed. */
+export const sentSignedOut = (error: unknown) => signedOut(error) && error.sent;
 
 const unauthorized = new Set<(answer: UnauthorizedAnswer) => void>();
 
@@ -196,10 +198,13 @@ const ACCOUNT: ReadonlySet<string> = new Set([
 /** What the sign-in screens use, and whether the core answers at all: none of it takes a session. */
 const PUBLIC: ReadonlySet<string> = new Set([...ACCOUNT, "/health", "/auth/status"]);
 
-/** Refuses a request once the page's session ended: a definite refusal, unlike a lost answer. */
+/**
+ * Refuses a request once the page's session ended: a definite refusal, unlike a lost answer. It
+ * speaks of this try only, since one before it can have landed.
+ */
 export function refuseEnded(path: string) {
   if (!ended || PUBLIC.has(path)) return;
-  const error = new CoreError(401, path, "You were signed out, so nothing was sent.");
+  const error = new CoreError(401, path, "You were signed out, so this try was not sent.");
   error.problem = true;
   error.sent = false;
   throw error;

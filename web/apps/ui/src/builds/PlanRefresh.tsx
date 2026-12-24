@@ -1,7 +1,7 @@
 import type { RefreshDraftRequest } from "@print-partner/rust-client";
 import { useMutation } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { CoreError } from "../core/client";
+import { CoreError, sentSignedOut } from "../core/client";
 import { readCore, RequestContractError, writeCoreAnswer } from "../core/rust";
 import { newKey } from "../core/writes";
 import { MutationButton } from "../screen/ScreenTemplate";
@@ -111,7 +111,7 @@ export function usePlanRefresh(
               error.status < 500 &&
               error.code !== "outcome_unknown" &&
               // A 401 can answer the browser's own second try of a refresh that is done.
-              !(error.status === 401 && error.sent) &&
+              !sentSignedOut(error) &&
               // Authorization can fail before replaying a committed attempt.
               !(checking && (error.status === 401 || error.status === 403)))
           ) {

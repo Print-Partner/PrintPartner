@@ -23,7 +23,7 @@ import {
 import { editsOf, keepsEdits } from "./core/keepEdits";
 import { resendable } from "./core/writes";
 import { leaveTo } from "./frame/leave";
-import { keptPage } from "./frame/SignedOutBanner";
+import { keptPage, signInNote } from "./frame/SignedOutBanner";
 import { forgetTyped, typedHere } from "./frame/typedText";
 
 type AppRouter = ReturnType<typeof createBrowserRouter>;
@@ -31,13 +31,14 @@ type MutationOptionsAny = NonNullable<Parameters<QueryClient["defaultMutationOpt
 
 /** The lost answer to each write that may have landed, by what is sent again: its variables. */
 const lostAnswers = new WeakMap<object, Error>();
-/** The lost answer to each edit that may have landed, by Build and field, and the value sent. */
-type LostEdits = Map<string, { value: unknown; error: Error }>;
+/** The lost answers to edits that may have landed, by Build and field, then by the value sent. */
+type LostEdits = Map<string, Map<unknown, Error>>;
 
 /**
  * A 401 to a write says nothing about an earlier try of it whose answer was lost, so that one's
  * error stands. Once the session has ended the write is not even sent. A Plan field whose save
- * failed can send the same value again as a new write (`keepEdits`), so `lostEdits` finds that one.
+ * failed can send the same value again as a new write (`keepEdits`), so `lostEdits` finds that
+ * one. Other values tried in between change nothing about it; only a save that worked does.
  */
 function keepLostAnswer<T extends MutationOptionsAny>(options: T, lostEdits: LostEdits) {
   const { mutationFn: send, mutationKey, meta } = options;
@@ -47,18 +48,12 @@ function keepLostAnswer<T extends MutationOptionsAny>(options: T, lostEdits: Los
   const lostOf = (write: object) =>
     lostAnswers.get(write) ??
     edits(write)
-      .map(([edit, value]) => {
-        const lost = lostEdits.get(edit);
-        return lost?.value === value ? lost?.error : undefined;
-      })
+      .map(([edit, value]) => lostEdits.get(edit)?.get(value))
       .find(Boolean);
-  const keep = (write: object, error?: Error) => {
-    if (error) lostAnswers.set(write, error);
-    else lostAnswers.delete(write);
-    for (const [edit, value] of edits(write)) {
-      if (error) lostEdits.set(edit, { value, error });
-      else lostEdits.delete(edit);
-    }
+  const keep = (write: object, error: Error) => {
+    lostAnswers.set(write, error);
+    for (const [edit, value] of edits(write))
+      lostEdits.set(edit, new Map(lostEdits.get(edit)).set(value, error));
   };
   const mutationFn: typeof send = async (variables: unknown, context) => {
     const write = typeof variables === "object" && variables !== null ? variables : context;
@@ -66,11 +61,13 @@ function keepLostAnswer<T extends MutationOptionsAny>(options: T, lostEdits: Los
     if (lost && requestsEnded()) throw lost;
     try {
       const answer = await send(variables as never, context);
-      keep(write);
+      lostAnswers.delete(write);
+      for (const [edit] of edits(write)) lostEdits.delete(edit);
       return answer;
     } catch (error) {
       if (lost && signedOut(error)) throw lost;
-      keep(write, error instanceof Error && resendable(error) ? error : undefined);
+      if (error instanceof Error && resendable(error)) keep(write, error);
+      else lostAnswers.delete(write);
       throw error;
     }
   };
@@ -198,8 +195,7 @@ function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
       // A write from before can still wait for its retry behind the sign-in screens.
       endRequests(true);
       if (signingIn) {
-        const state = { ...(location.state as object | null), note };
-        return note && void router.navigate(location, { replace: true, state });
+        return note && signInNote.set(note);
       }
       const kept = keptPage.get();
       if (kept) return note && keptPage.set({ ...kept, note });
@@ -225,6 +221,7 @@ function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
       forgetTyped();
       endRequests(false);
       keptPage.set(null);
+      signInNote.set(null);
     };
   }, [router, queryClient]);
 }

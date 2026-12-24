@@ -193,6 +193,28 @@ describe("HoldConfirmButton", () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
+  it("cancels a hold for a second finger whose own press is refused as a double tap", () => {
+    const onConfirm = vi.fn();
+    render(<Harness onConfirm={onConfirm} />);
+    const opener = screen.getByRole("button", { name: "Open details" });
+    const tap = { pointerId: 1, clientX: 100 };
+    fireEvent.pointerDown(opener, tap);
+    fireEvent.pointerUp(opener, tap);
+    fireEvent.click(opener, { clientX: 100, detail: 1 });
+    act(() => vi.advanceTimersByTime(170));
+    fireEvent.pointerDown(holdButton(), { button: 0, pointerId: 2, clientX: 500 });
+    act(() => vi.advanceTimersByTime(350));
+    const close = screen.getByRole("button", { name: "Close" });
+    const second = { pointerId: 3, clientX: 100 };
+    fireEvent.pointerDown(close, second);
+    fireEvent.pointerUp(close, second);
+    fireEvent.click(close, { clientX: 100, detail: 1 });
+    act(() => vi.advanceTimersByTime(2000));
+    expect(onConfirm).not.toHaveBeenCalled();
+    // That press still does nothing else.
+    expect(close.isConnected).toBe(true);
+  });
+
   it("cancels a hold when Print Partner goes offline mid-hold", () => {
     const onConfirm = vi.fn();
     const { rerender } = openSheet({ onConfirm });

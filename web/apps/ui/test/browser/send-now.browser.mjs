@@ -11,7 +11,7 @@
 // that works.
 // Also GRE-2556: while the finger that held Start print is still down and the file is being added,
 // a second finger on Cancel, on Close or beside the sheet stops the Send. Chromium makes no click
-// of that.
+// of that. And GRE-2575: a finger or mouse that slides off Start print ends the hold.
 // Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/send-now.browser.mjs`, with part of a name to run only those. Exits 77
 // without Chromium.
@@ -78,8 +78,9 @@ async function open(browser, origin, width, change) {
     cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
   const down = (x, y) => finger("touchStart", x, y);
   const up = () => finger("touchEnd");
+  const slide = (x, y) => finger("touchMove", x, y);
   const move = () => (items = [items[0], { ...items[1], printer_id: "h2d-spare" }]);
-  return { page, context, button, down, up, move };
+  return { page, context, button, down, slide, up, move };
 }
 
 /** Two points inside the button, near its ends, as a finger's two taps can be. */
@@ -440,6 +441,7 @@ const SECOND_FINGERS = [
   "beside the sheet",
   "from beside the sheet onto it",
   "Cancel during the hold",
+  "Cancel during a hold right after Send",
 ];
 
 /**
@@ -448,7 +450,8 @@ const SECOND_FINGERS = [
  */
 async function stopWithSecondFinger(browser, origin, width, what, isFirstUpFirst) {
   const isSlide = what === "from beside the sheet onto it";
-  const isDuringHold = what === "Cancel during the hold";
+  const isAtOnce = what === "Cancel during a hold right after Send";
+  const isDuringHold = isAtOnce || what === "Cancel during the hold";
   const { page, context } = await open(browser, origin, width);
   const answers = (path, body) =>
     page.route(`**${path}`, (route) => route.fulfill({ status: 200, json: body }));
@@ -478,10 +481,12 @@ async function stopWithSecondFinger(browser, origin, width, what, isFirstUpFirst
   await page.getByLabel("Printer", { exact: true }).selectOption("micron");
   await page.getByRole("radio", { name: "Upload and start print" }).check();
   await page.waitForTimeout(900);
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-  await page.waitForTimeout(900);
-
   const cdp = await context.newCDPSession(page);
+  const sendButton = page.getByRole("button", { name: "Send", exact: true });
+  const sendBox = await sendButton.boundingBox();
+  await sendButton.click();
+  await page.waitForTimeout(isAtOnce ? 100 : 900);
+
   const touch = (type, ...touchPoints) =>
     cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
   const middleOf = async (name) => {
@@ -496,6 +501,13 @@ async function stopWithSecondFinger(browser, origin, width, what, isFirstUpFirst
   const isBeside = what.includes("beside the sheet");
   const button = isDuringHold ? "Cancel" : what;
   const second = { id: 2, ...(isBeside ? { x: 5, y: 5 } : await middleOf(button)) };
+  if (isAtOnce) {
+    // The part of Cancel nearest to where Send was, so that it counts as a double tap of that.
+    const box = await page.getByRole("button", { name: button }).boundingBox();
+    const near = (at, from, size) => Math.min(Math.max(at, from + 3), from + size - 3);
+    second.x = near(sendBox.x + sendBox.width / 2, box.x, box.width);
+    second.y = near(sendBox.y + sendBox.height / 2, box.y, box.height);
+  }
   await touch("touchStart", first, second);
   if (isSlide) {
     const sheet = await page.getByRole("dialog").boundingBox();
@@ -528,6 +540,45 @@ async function stopWithSecondFinger(browser, origin, width, what, isFirstUpFirst
   await page.waitForTimeout(300);
   if (dispatched) problems.push(`${which}: it went to the printer`);
   await context.close();
+  return problems;
+}
+
+/** A press that slides from Start print to Cancel starts nothing. One that stays starts it once. */
+async function slideOffHold(browser, origin, width, isMouse) {
+  const problems = [];
+  for (const isOff of [true, false]) {
+    const opened = await open(browser, origin, width, "stale question");
+    const { page, context, button } = opened;
+    await button("Send now").click();
+    const start = page.getByRole("button", { name: "Start print" });
+    await start.waitFor({ timeout: 5_000 });
+    await page.waitForTimeout(900);
+    const middleOf = async (at) => {
+      const { x, y, width, height } = await at.boundingBox();
+      return [x + width / 2, y + height / 2];
+    };
+    const from = await middleOf(start);
+    const [x, y] = isOff
+      ? await middleOf(page.getByRole("button", { name: "Cancel" }))
+      : [from[0] + 6, from[1] + 4];
+    if (isMouse) {
+      await page.mouse.move(...from);
+      await page.mouse.down();
+    } else await opened.down(...from);
+    await page.waitForTimeout(200);
+    const holding = page.locator("[data-holding]");
+    if ((await holding.count()) !== 1) problems.push("the hold did not start");
+    if (isMouse) await page.mouse.move(x, y, { steps: 5 });
+    else await opened.slide(x, y);
+    await page.waitForTimeout(1000);
+    if (isMouse) await page.mouse.up();
+    else await opened.up();
+    await page.waitForTimeout(200);
+    const wanted = isOff ? 0 : 1;
+    if (writes.length !== wanted)
+      problems.push(`a hold that ${isOff ? "left the button" : "stayed"} made ${writes.length}`);
+    await context.close();
+  }
   return problems;
 }
 
@@ -600,6 +651,12 @@ try {
         return (await Promise.all(runs)).flat();
       },
     ]);
+  for (const width of [390, 1280])
+    for (const isMouse of [false, true])
+      checks.push([
+        `hold that slides off at ${width}${isMouse ? ", mouse" : ""}`,
+        () => slideOffHold(browser, origin, width, isMouse),
+      ]);
   const wanted = process.argv[2] ?? "";
   for (const [name, run] of checks.filter(([name]) => name.includes(wanted))) {
     const problems = await run();

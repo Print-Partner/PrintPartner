@@ -4,7 +4,9 @@
 // tap neither sends the file to its new printer nor removes it, whatever lies under the finger by
 // then. A finger or a mouse button that is down while the queue is read again, and the row
 // changes, does nothing when it is lifted, nor does a second press right after it. Neither does
-// the second of two taps when the row moved in between. A tap after that works. Synthetic data only. Run `npm run build` first. Standalone:
+// the second of two taps when the row moved in between, or a finger that went down on an empty
+// place which a button has taken when it is lifted. A tap after that works. Synthetic data only.
+// Run `npm run build` first. Standalone:
 // `node test/browser/send-now.browser.mjs`. Exits 77 without Chromium.
 import { log } from "node:console";
 import process from "node:process";
@@ -190,6 +192,44 @@ async function tapAcrossChange(browser, origin, width, change) {
   return extra.length ? [`the second tap made ${extra}`] : [];
 }
 
+/** A finger goes down below a button, where there is none. A file added above moves it there. */
+async function touchOnEmptyPlace(browser, origin, width, name) {
+  const { page, context, button, down, up } = await open(browser, origin, width);
+  // High enough for the whole page, so that nothing scrolls.
+  await page.setViewportSize({ width, height: 2000 });
+  let release;
+  let arrived;
+  const released = new Promise((done) => (release = done));
+  const first = new Promise((done) => (arrived = done));
+  await page.route(`**${QUEUE}`, async (route) => {
+    arrived();
+    await released;
+    await route.continue().catch(() => {});
+  });
+  await first;
+  const row = page.getByRole("row").filter({ has: button(name) });
+  const { height } = await row.boundingBox();
+  const [[x, y]] = await ends(button(name));
+  const point = [x, y + height];
+  const under = ([left, top]) =>
+    globalThis.document.elementFromPoint(left, top)?.closest("button, a")?.textContent ?? null;
+  const problems = [];
+  const before = await page.evaluate(under, point);
+  if (before !== null) problems.push(`${before} was there from the start`);
+  await down(...point);
+  // As long a name as the other row's, so that both rows are as high.
+  items = [...items, send("extra1", "queued")];
+  release();
+  await page.getByRole("group", { name: "Actions for plate-extra1.gcode" }).waitFor();
+  const after = await page.evaluate(under, point);
+  if (after !== name) problems.push(`${after} is there now`);
+  await up();
+  await page.waitForTimeout(400);
+  if (writes.length) problems.push(`${name} got a touch that began beside it: ${writes}`);
+  await context.close();
+  return problems;
+}
+
 const executablePath = chromiumExecutable();
 if (!executablePath) {
   log("send-now: SKIP, no Chromium found.");
@@ -221,6 +261,12 @@ try {
       checks.push([
         `double tap across a ${change} at ${width}`,
         () => tapAcrossChange(browser, origin, width, change),
+      ]);
+  for (const width of [960, 1380])
+    for (const name of ["Send now", "Remove"])
+      checks.push([
+        `${name} under a finger from an empty place at ${width}`,
+        () => touchOnEmptyPlace(browser, origin, width, name),
       ]);
   for (const [name, run] of checks) {
     const problems = await run();

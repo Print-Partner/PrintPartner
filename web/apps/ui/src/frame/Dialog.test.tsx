@@ -436,6 +436,27 @@ it("refuses the double click of a press whose control went away before it was le
   expect(clickAt(screen.getByRole("button"), place)).toBe(true);
 });
 
+it.each([
+  ["was beside the finger all along", true, 330, 330],
+  ["moved under the finger", false, 200, 290],
+  ["moved beside the finger", false, 200, 330],
+])(
+  "after a finger went down on no button, one that %s takes its click: %s",
+  (_, taken, from, to) => {
+    render(<button>Remove</button>);
+    const button = screen.getByRole("button");
+    let top = from;
+    button.getBoundingClientRect = () => new DOMRect(90, top, 80, 44);
+    vi.advanceTimersByTime(2000);
+    fireEvent.pointerDown(document.body, at);
+    // The list is read again while the finger is down.
+    top = to;
+    fireEvent.pointerUp(document.body, at);
+    // A phone hands the click to a button just beside the finger.
+    expect(fireEvent.click(button, { ...at, detail: 1 })).toBe(taken);
+  },
+);
+
 it("acts again 800 ms after the change, however often it is clicked meanwhile", () => {
   render(<button>Done</button>);
   const button = screen.getByRole("button");

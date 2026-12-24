@@ -6,6 +6,8 @@ import { useLayoutEffect } from "react";
  */
 const DOUBLE_CLICK_MS = 800;
 const DOUBLE_CLICK_PX = 24;
+/** How far from a finger a phone still looks for a button when there is none under it. */
+const FINGER_PX = 48;
 
 interface Press {
   id: number;
@@ -16,6 +18,8 @@ interface Press {
   area: DOMRect | null;
   /** Where that control was laid out. */
   place: string | null;
+  /** When it was on no control: the buttons and links beside it, and where each was laid out. */
+  beside: ReadonlyMap<Element, string> | null;
   /** What it went down in, from the control outwards. */
   path: EventTarget[];
   isInDialog: boolean;
@@ -154,13 +158,15 @@ const controlAt = (target: EventTarget | null) =>
   target instanceof Element ? target.closest(CONTROL) : null;
 
 /**
- * Whether a finger went down on one control and its click comes to another, which took its place
- * in between, as when a list is read again. A mouse makes no such click. A label hands its click
- * to its own field, which is neither a button nor a link.
+ * Whether the click of a finger comes to another control than it went down on, which took that
+ * one's place in between, as when a list is read again. A mouse makes no such click. A label hands
+ * its click to its own field, which is neither a button nor a link. A phone hands a finger that
+ * went down just beside a button to that button, which must then be where it was.
  */
-function isRetargeted({ on }: Press, target: EventTarget | null) {
+function isRetargeted({ on, beside }: Press, target: EventTarget | null) {
   const clicked = controlAt(target);
-  return on !== null && clicked !== null && clicked !== on && clicked.matches("button, a");
+  if (!clicked || clicked === on || !clicked.matches("button, a")) return false;
+  return beside?.get(clicked) !== placeOf(clicked);
 }
 
 /** Where an element is laid out, which scrolling does not change. */
@@ -171,6 +177,16 @@ function placeOf(element: Element) {
     top += above.scrollTop;
   }
   return `${Math.round(left)} ${Math.round(top)}`;
+}
+
+function besideOf({ x, y }: Point): ReadonlyMap<Element, string> {
+  const isBeside = (button: Element) => {
+    const { left, right, top, bottom } = button.getBoundingClientRect();
+    const across = Math.max(left - x, 0, x - right);
+    return Math.hypot(across, Math.max(top - y, 0, y - bottom)) <= FINGER_PX;
+  };
+  const buttons = [...document.querySelectorAll("button, a")].filter(isBeside);
+  return new Map(buttons.map((button) => [button, placeOf(button)]));
 }
 
 /**
@@ -203,9 +219,10 @@ function onPointerDown(event: PointerEvent) {
       near(press, { x, y }) && (now <= press.guarded || movedAway(press, now, { x, y }, on)),
   );
   const place = on && placeOf(on);
+  const beside = on ? null : besideOf({ x, y });
   const off = isOff(event.target);
   const starts = { at: now, up: false, pending: true, guarded: 0 };
-  last = { id, x, y, on, area, place, path, isInDialog, refused, off, ...starts };
+  last = { id, x, y, on, area, place, beside, path, isInDialog, refused, off, ...starts };
   keyed = false;
   presses = presses.filter((press) => {
     // It ended without a click, as a drag does, and gets none after this.

@@ -11,6 +11,7 @@ import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { endRequests } from "../core/client";
+import { build } from "../core/overview.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
@@ -18,6 +19,7 @@ import { typeOnPage } from "../frame/typedText.test-utils";
 import { routes } from "../routes";
 import { ACCEPT_ANSWER_MS, planQuery, REFRESH_ANSWER_MS } from "./BuildPlan";
 import { DRAFT_OPEN, NO_DRAFT, PLATES_CLEARED } from "./planCopy";
+import { renameBuild } from "./renameBuild";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -2432,7 +2434,7 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
       signedIn = core({ orders: "off" });
       return act(() => queryClient.invalidateQueries({ queryKey: ["core", "modules"] }));
     };
-    return { fetchMock, endSession, ordersOffElsewhere };
+    return { fetchMock, queryClient, endSession, ordersOffElsewhere };
   };
   const quantity = (part: string) =>
     screen.getByRole<HTMLInputElement>("textbox", { name: new RegExp(`^Quantity of ${part}`) });
@@ -2651,6 +2653,21 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     ]);
   });
 
+  it("names a Build as it was last renamed", async () => {
+    const { endSession, queryClient } = await openPlan((path) =>
+      path === "/api/v2/plans/2" ? json({ ...build, name: "Spool rack" }) : undefined,
+    );
+    enter(field("Name"), "");
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.blur(field("Customer"));
+    await openLibrary();
+    // Builds, where the rename is made, has its list.
+    queryClient.setQueryData(["core", "builds"], { profiles: [build] });
+    await act(async () => void (await renameBuild(queryClient, 2, "Spool rack")));
+    await endSession();
+    expect((await kept()).map(({ build }) => build)).toEqual(["Spool rack"]);
+  });
+
   it("does not list a value set back to the saved one, though a blank name held it back", async () => {
     const { endSession } = await openPlan();
     const saved = field("Customer").value;
@@ -2746,10 +2763,13 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     fireEvent.click(screen.getByRole("link", { name: "History" }));
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull());
     await endSession();
+    expect(await kept()).toEqual([{ build: "Bracket kit", edits: ["Name: Bracket kit v9"] }]);
     fireEvent.click(screen.getByRole("link", { name: "Plan" }));
     expect((await screen.findByRole<HTMLInputElement>("textbox", { name: "Name" })).value).toBe(
       "Bracket kit v9",
     );
+    // The field shows it now.
+    expect(await kept()).toEqual([]);
   });
 });
 

@@ -1,5 +1,7 @@
+import type { ProfileList } from "@print-partner/rust-client";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useId, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { buildsQuery } from "../core/builds";
 import type { PlanData } from "./plan";
 
 /** One value typed in one field. */
@@ -63,6 +65,8 @@ function createUnsavedEdits() {
   let edits: ReadonlyMap<string, Edit> = new Map();
   let clock = 0;
   const onScreen = new Set<string>();
+  /** The Plan tab keeps its fields while another tab of the Build is open. */
+  let isTabOpen = false;
   /** When each save that failed was sent. */
   const failures = new Set<number>();
   /** By field, the values that the Plan can hold because this page sent them. */
@@ -125,7 +129,7 @@ function createUnsavedEdits() {
     all: () => edits,
     isNote,
     /**
-     * The edits that no field on screen shows, also one whose save has no answer yet. A value set
+     * The edits that the user cannot see in a field, also one whose save has no answer yet. A value set
      * back to the saved one is none, unless a save that this page sent can have put another there.
      */
     offScreen: () =>
@@ -133,7 +137,8 @@ function createUnsavedEdits() {
         const isSetBack = edit.state === "typed" && edit.seen && isSavedIn(edit, edit.seen);
         const isSame = ({ value }: SentValue) => value === edit.value;
         return (
-          !onScreen.has(edit.owner) && !(isSetBack && (sentValues.get(field) ?? []).every(isSame))
+          !(isTabOpen && onScreen.has(edit.owner)) &&
+          !(isSetBack && (sentValues.get(field) ?? []).every(isSame))
         );
       }),
     /** What the Build was called when its Plan was last read. */
@@ -262,6 +267,10 @@ function createUnsavedEdits() {
           if (edit.state === "typed") next.set(field, { ...edit, seen: null });
         });
       }),
+    openTab: (isOpen: boolean) => {
+      isTabOpen = isOpen;
+      change(() => {});
+    },
     enter: (owner: string) => void onScreen.add(owner),
     leave: (owner: string) => {
       onScreen.delete(owner);
@@ -301,18 +310,36 @@ export const hasUnsaved = (client: QueryClient) =>
 /** The edits, by Build, that no field on screen shows. It follows them, as a save can still land. */
 export function OffScreenEdits({ client }: { client: QueryClient }) {
   const plans = byClient.get(client) ?? new Map<number, UnsavedEdits>();
-  return [...plans].map(([id, edits]) => <OffScreenOf key={id} id={id} edits={edits} />);
+  return [...plans].map(([id, edits]) => (
+    <OffScreenOf key={id} id={id} edits={edits} client={client} />
+  ));
 }
 
-function OffScreenOf({ id, edits }: { id: number; edits: UnsavedEdits }) {
+/** What the core last called the Build. A rename does not wait for the Plan to be read again. */
+function nameOf(client: QueryClient, id: number, edits: UnsavedEdits) {
+  const listed = client.getQueryState<ProfileList>(buildsQuery.queryKey);
+  const own = client.getQueryState<{ build: { name: string } }>(["core", "build", id]);
+  const plan = client.getQueryState<PlanData>(["core", "plan", id]);
+  const [latest] = [
+    { name: listed?.data?.profiles.find((build) => build.id === id)?.name, at: listed },
+    { name: own?.data?.build.name, at: own },
+    { name: plan?.data?.build.name, at: plan },
+  ]
+    .filter(({ name }) => name !== undefined)
+    .sort((a, b) => b.at!.dataUpdatedAt - a.at!.dataUpdatedAt);
+  return latest?.name ?? edits.buildName() ?? `Build ${id}`;
+}
+
+function OffScreenOf(props: { id: number; edits: UnsavedEdits; client: QueryClient }) {
+  const { id, edits, client } = props;
   useSyncExternalStore(edits.subscribe, edits.all);
   const left = edits.offScreen();
   if (!left.length) return null;
   return (
     <>
       <p>
-        These edits to the Plan of {edits.buildName() ?? `Build ${id}`} were not saved, or the core
-        did not confirm them:
+        These edits to the Plan of {nameOf(client, id, edits)} were not saved, or the core did not
+        confirm them:
       </p>
       <ul className="pp-unsaved-edits">
         {left.map(([field, { name }]) => (

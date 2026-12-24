@@ -1532,6 +1532,12 @@ export function BuildPlan({ id, active }: { id: number; active: boolean }) {
   // Keep local edits and refresh receipts across tabs. History's explicit Restore starts a new view.
   const key = active && restoredOf(location.state) ? location.key : view.key;
   if (active && (!view.visited || key !== view.key)) setView({ key, visited: true });
+  const edits = useUnsavedEdits(id);
+  useLayoutEffect(() => {
+    if (!active) return;
+    edits.openTab(true);
+    return () => edits.openTab(false);
+  }, [edits, active]);
   if (!active && !view.visited) return null;
   return (
     <div hidden={!active}>

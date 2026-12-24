@@ -146,7 +146,8 @@ async fn tool_names(server: &McpServer, headers: &[(String, String)]) -> Vec<Str
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_farm_status_reports_what_the_watchers_saw() {
-    let idle_entered = SystemTime::now() - Duration::from_secs(2 * 3600 + 5 * 60);
+    // Past a day the label counts whole hours, so a slow run still reads `2d 5h` for 50 minutes.
+    let idle_entered = SystemTime::now() - Duration::from_secs(2 * 86_400 + 5 * 3600 + 10 * 60);
     let watched = watchers(idle_entered);
     let (server, headers, host) = keyed(true, watched.clone()).await;
     let database = server._directory.join("print-partner.db");
@@ -190,7 +191,7 @@ async fn mcp_farm_status_reports_what_the_watchers_saw() {
         b["idle_since"],
         pp_storage::read_model::farm::iso_time(idle_entered)
     );
-    assert_eq!(b["idle_for"], "2h 5m");
+    assert_eq!(b["idle_for"], "2d 5h");
     assert_eq!(b["empty_slots"], json!([2]));
     assert_eq!(
         (

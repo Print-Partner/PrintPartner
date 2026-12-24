@@ -2575,6 +2575,220 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     expect(accepts[3]).toEqual(accepts[0]);
   });
 
+  /** What Overview reads before it shows the Build and its workflow. */
+  const overview: Record<string, () => Response> = {
+    "/api/v2/plans/2": () =>
+      json({
+        id: 2,
+        name: "Bracket kit",
+        order_number: null,
+        special_request: null,
+        part_count: 2,
+        accepted_progress: { kind: "empty" },
+        build_stale: false,
+        freshness: {
+          status: "current",
+          accepted_input_set_id: 1,
+          accepted_at: "2026-10-02T00:05:00Z",
+        },
+        archived_at: null,
+        last_used_at: null,
+        customer: null,
+        due_date: null,
+      }),
+    "/api/v2/plans/2/layers": () => json({ profile_id: 2, layers: [] }),
+  };
+  /** Holds the reads of `path` made before `land` is called. */
+  const landing = (path: string, before: () => Response, after: () => Response) => {
+    const { fetchMock, held } = holding(APPLY);
+    const old: { answer: () => void; signal: AbortSignal | null | undefined }[] = [];
+    let landed = false;
+    let holdReads = false;
+    const both = vi.fn((asked: string, init?: RequestInit) => {
+      if (asked !== path) return Promise.resolve(overview[asked]?.() ?? fetchMock(asked, init));
+      if (landed) return Promise.resolve(after());
+      if (!holdReads) return Promise.resolve(before());
+      return new Promise<Response>((done) =>
+        old.push({ answer: () => done(before()), signal: init?.signal }),
+      );
+    });
+    const land = () => {
+      landed = true;
+      held[0]!.land(json(RECEIPT));
+    };
+    return { fetchMock: both, held, old, land, hold: () => void (holdReads = true) };
+  };
+
+  it("History shows the new revision when its first read started before the Accept landed", async () => {
+    const page =
+      (...summaries: string[]) =>
+      () =>
+        json({
+          plan_id: 2,
+          entries: summaries.map((summary) => ({
+            id: `revision:${summary}`,
+            type: "revision",
+            at: "2026-11-05T10:10:00.000Z",
+            actor: "user",
+            summary,
+            link: { kind: "revision", id: summary },
+          })),
+          next_cursor: null,
+        });
+    const { fetchMock, held, old, land, hold } = landing(
+      "/api/v2/plans/2/history",
+      page("Accepted revision 4"),
+      page("Accepted revision 5", "Accepted revision 4"),
+    );
+    renderAt(fetchMock);
+    hold();
+    const gate = await openGate();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leaving[0]![1](gate);
+    fireEvent.click(screen.getByRole("link", { name: "History" }));
+    await waitFor(() => expect(old).toHaveLength(1));
+    land();
+    await settled();
+    old[0]!.answer();
+    expect(await screen.findByText("Accepted revision 5")).toBeTruthy();
+  });
+
+  it.each([
+    ["Build", "/api/v2/plans/2"],
+    ["Plan", "/api/v2/plans/2/drafts"],
+    ["Builds", "/api/v2/plans"],
+    ["next actions", "/api/v2/tasks"],
+  ])("reads the %s again when its first read crossed the Accept", async (name, path) => {
+    const drafts = () => json({ profile_id: 2, drafts: [DRAFT] });
+    const empty = () => json({ profiles: [], tasks: [], unavailable: [] });
+    const onBuilds = name === "Builds" || name === "next actions";
+    const answer = overview[path] ?? (onBuilds ? empty : drafts);
+    const { fetchMock, held, old, land, hold } = landing(path, answer, answer);
+    const queryClient = renderAt(fetchMock);
+    const gate = await openGate();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leaving[0]![1](gate);
+    hold();
+    // Overview reads the Build. The Plan's own first read is behind the gate,
+    // so only a dropped cache starts it again.
+    if (name === "Plan")
+      act(() => void queryClient.resetQueries({ queryKey: ["core", "plan", 2] }));
+    else fireEvent.click(screen.getByRole("link", { name: onBuilds ? "Builds" : "Overview" }));
+    await waitFor(() => expect(old).toHaveLength(1));
+    const asked = () => fetchMock.mock.calls.filter(([url]) => url === path).length;
+    const first = asked();
+    land();
+    await waitFor(() => expect(asked()).toBeGreaterThan(first));
+    expect(old[0]!.signal!.aborted).toBe(true);
+  });
+
+  it("shows the next action of a workflow whose first read crossed the Accept", async () => {
+    const workflow = (label: string) => () =>
+      json({
+        build: { id: 2, name: "Bracket kit" },
+        sources: { kind: "ready", attached_count: 1 },
+        accepted_plan: { kind: "none" },
+        working_plan: { kind: "none" },
+        stock: { kind: "not_ready" },
+        stages: [],
+        next_action: {
+          kind: "verify_prints",
+          label,
+          reason: "",
+          stage_id: "checkoff",
+          target: { plan_id: 2, tab: "checkoff", draft_id: null },
+          draft_id: null,
+          issue_count: null,
+          item_count: null,
+          unit_count: null,
+        },
+        active_work: {
+          awaiting_verification: 0,
+          failed_jobs: 0,
+          failed_verifications: 0,
+          printing_jobs: 0,
+          queued_jobs: 0,
+          remaining_units: 0,
+          sending_jobs: 0,
+          total_units: 0,
+        },
+      });
+    const { fetchMock, held, old, land, hold } = landing(
+      "/api/v2/plans/2/workflow",
+      workflow("Accept the draft"),
+      workflow("Print the Parts"),
+    );
+    renderAt(fetchMock);
+    const gate = await openGate();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leaving[0]![1](gate);
+    hold();
+    fireEvent.click(screen.getByRole("link", { name: "Overview" }));
+    await waitFor(() => expect(old).toHaveLength(1));
+    land();
+    await settled();
+    old[0]!.answer();
+    expect(await screen.findByText("Print the Parts")).toBeTruthy();
+    expect(screen.queryByText("Accept the draft")).toBeNull();
+  });
+
+  it.each([
+    ["on", true],
+    ["off", false],
+  ])("sends a save queued behind a Plan refresh after that one, network %s", async (_, online) => {
+    const { fetchMock: inner, held } = holding(APPLY);
+    let saved = draftHeader(1);
+    const reads: ((read: Response) => void)[] = [];
+    let slow = false;
+    const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      if (path === "/api/v2/plans/2/drafts/9/header") return Promise.resolve(json(saved));
+      if (path === "/api/v2/plans/2/drafts" && slow) {
+        return new Promise<Response>((done) => reads.push(done));
+      }
+      if (path !== "/api/v2/plans/2/drafts/header" || init?.method !== "PUT") {
+        return Promise.resolve(overview[path]?.() ?? inner(path, init));
+      }
+      slow = true;
+      const { header, expected_header_version: expected } = JSON.parse(String(init.body));
+      const { draft } = saved;
+      if (expected !== draft!.header_version) {
+        return Promise.resolve(problem(409, "header_changed"));
+      }
+      saved = { ...saved, draft: { ...draft!, header, header_version: expected + 1 } };
+      const receipt = { profile_id: 2, draft_id: 9, header: saved.draft };
+      return Promise.resolve(json({ receipt, header: saved }));
+    }) as unknown as typeof inner;
+    renderAt(fetchMock);
+    const gate = await openGate();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leaving[0]![1](gate);
+    const type = (name: string, value: string) => {
+      fireEvent.change(field(name), { target: { value } });
+      fireEvent.blur(field(name));
+    };
+    type("Name", "Bracket kit v3");
+    await waitFor(() => expect(reads).toHaveLength(1));
+    type("Customer", "Beta");
+    fireEvent.click(screen.getByRole("link", { name: "History" }));
+    await settled();
+    onlineManager.setOnline(online);
+    held[0]!.land(problem(500, "internal"));
+    // The save waits for the read that is on its way, which is not started again.
+    await settled();
+    expect(reads).toHaveLength(1);
+    expect(saved.draft!.header.customer).not.toBe("Beta");
+    slow = false;
+    reads[0]!(json({ profile_id: 2, drafts: [DRAFT] }));
+    await settled();
+    onlineManager.setOnline(true);
+    await waitFor(() => expect(saved.draft!.header.customer).toBe("Beta"));
+    expect(saved.draft!.header.name).toBe("Bracket kit v3");
+  });
+
   it("does not accept a new preview with Space held since before it", async () => {
     let version = 1;
     const asked = (version: number) => {

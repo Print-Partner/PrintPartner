@@ -15,7 +15,7 @@ import { JobPartsPanel } from "./JobPartsPanel";
 import { ManagedPlatesHandoff } from "./ManagedPlatesHandoff";
 import { SendRowActions } from "./SendRowActions";
 import { SendSheet, type SendOutcome } from "./SendSheet";
-import { buildSends, sendPrintersQuery, type SendPrinter } from "./sends";
+import { buildSends, sendPrintersQuery, type AskedSend, type SendPrinter } from "./sends";
 
 function When({ iso }: { iso: string | null }) {
   if (!iso) return <>Unknown</>;
@@ -32,7 +32,7 @@ function SendRows({
 }: {
   sends: QueuedSend[];
   printers: Map<string, SendPrinter>;
-  onAsk: (id: string | null) => void;
+  onAsk: (asked: AskedSend | null) => void;
 }) {
   return (
     <table className="pp-farm-table" aria-label="Sends">
@@ -47,7 +47,7 @@ function SendRows({
         </tr>
       </thead>
       <tbody>
-        {sends.map((item) => {
+        {sends.map((item, place) => {
           const status = sendStatus(item);
           return (
             <tr key={item.id}>
@@ -64,7 +64,10 @@ function SendRows({
                 )}
               </td>
               <td>
-                <SendRowActions item={item} onAsk={(isAsked) => onAsk(isAsked ? item.id : null)} />
+                <SendRowActions
+                  item={item}
+                  onAsk={(isAsked) => onAsk(isAsked ? { item, place } : null)}
+                />
               </td>
             </tr>
           );
@@ -133,7 +136,7 @@ export function BuildProduction() {
   const [sheet, setSheet] = useState({ number: 0, open: false });
   const [outcomes, setOutcomes] = useState<Outcomes>(new Map());
   /** The send whose start question opened last, until the user answers it. */
-  const [asked, setAsked] = useState<string | null>(null);
+  const [asked, setAsked] = useState<AskedSend | null>(null);
   const queue = useQuery({
     ...sendQueueQuery,
     enabled: farm?.state === "on",

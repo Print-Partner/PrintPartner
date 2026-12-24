@@ -24,20 +24,28 @@ export const sendPrintersQuery = {
   staleTime: 0,
 } as const;
 
+/** The send whose start question is open or closed by itself, and its place in the list. */
+export interface AskedSend {
+  item: QueuedSend;
+  place: number;
+}
+
 /**
- * This Build's sends, newest first; removed ones are hidden. `asked` stays all the same: it is the
- * id of the send whose start question is open, or closed by itself, and its row says why.
+ * This Build's sends, newest first; removed ones are hidden. `asked` stays all the same, as its row
+ * says why the question closed. The core can drop a removed one from the queue at once.
  */
 export function buildSends(
   queue: SendQueue,
   build: number,
-  asked: string | null = null,
+  asked: AskedSend | null = null,
 ): QueuedSend[] {
-  return queue.items
-    .filter(
-      (item) => item.profile_id === build && (item.state !== "cancelled" || item.id === asked),
-    )
+  const isAsked = ({ id }: QueuedSend) => id === asked?.item.id;
+  const sends = queue.items
+    .filter((item) => item.profile_id === build && (item.state !== "cancelled" || isAsked(item)))
     .reverse();
+  if (asked && !queue.items.some(isAsked))
+    sends.splice(asked.place, 0, { ...asked.item, state: "cancelled" });
+  return sends;
 }
 
 /**

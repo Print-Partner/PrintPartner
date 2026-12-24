@@ -203,8 +203,8 @@ describe("Production row actions", () => {
   });
 
   /** Opens the start question from the keyboard; `reread` applies a change from another window. */
-  async function askThenChange() {
-    const { fetchMock, queue } = fakeCore({ items: [START], printers: TWO_PRINTERS });
+  async function askThenChange(items = [START]) {
+    const { fetchMock, queue } = fakeCore({ items, printers: TWO_PRINTERS });
     const { queryClient } = renderAt(fetchMock);
     const group = await screen.findByRole("group", { name: "Actions for start.gcode" });
     const send = within(group).getByRole("button", { name: "Send now" });
@@ -212,13 +212,13 @@ describe("Production row actions", () => {
     fireEvent.click(send);
     await screen.findByRole("dialog", { name: "Start this print?" });
     const reread = async (change: Partial<QueuedSend>) => {
-      Object.assign(queue[0]!, change);
+      Object.assign(queue.find(({ id }) => id === START.id) ?? {}, change);
       await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       // The sheet returns focus a moment after it closes.
       await act(() => new Promise((settled) => setTimeout(settled, 20)));
     };
-    return { fetchMock, reread, group };
+    return { fetchMock, queue, reread, group };
   }
 
   it("keeps focus in the row when the file moved and was sent from its new printer", async () => {
@@ -241,9 +241,20 @@ describe("Production row actions", () => {
     expect(document.activeElement).toBe(group);
   });
 
-  it("keeps the row of a file that is removed during the question, and says why it closed", async () => {
-    const { fetchMock, reread, group } = await askThenChange();
-    await reread({ state: "cancelled" });
+  it.each([
+    ["keeps it as removed", false],
+    ["drops it at once, as a full one does", true],
+  ])("keeps the row of a file removed during the question when the queue %s", async (_, isGone) => {
+    const { fetchMock, queue, reread, group } = await askThenChange([
+      item("older", { filename: "older.gcode" }),
+      START,
+      item("newer", { filename: "newer.gcode" }),
+    ]);
+    const files = () => [...group.closest("tbody")!.rows].map((row) => row.cells[0]!.textContent);
+    const before = files();
+    if (isGone) queue.splice(1, 1);
+    await reread(isGone ? {} : { state: "cancelled" });
+    expect(files()).toEqual(before);
     expect(stateOf("start.gcode")).toBe("Removed");
     expect(group.textContent).toBe(
       "This file was removed from the send queue, so this window sent nothing.",

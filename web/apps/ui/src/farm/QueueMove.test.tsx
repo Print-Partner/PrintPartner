@@ -5,6 +5,7 @@ import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
+import { overviewOf } from "../core/overview.test-utils";
 import { routes } from "../routes";
 
 const QUEUE = "/api/v2/printer-send-queue";
@@ -183,6 +184,8 @@ function serve({
     reads: () => fetchMock.mock.calls.filter(([p, i]) => p === QUEUE && !i?.method).length,
     setQueue: (next: Item[], v: number) => ((queue = next), (at = v)),
     queryClient,
+    fetchMock,
+    router,
   };
 }
 
@@ -201,7 +204,10 @@ const queueAxe = async () =>
   ).violations;
 const moveToCoreOne2 = async (name: string) => {
   fireEvent.click(await screen.findByRole("checkbox", { name: `Select ${name}.gcode` }));
-  fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
+  const open = screen.getByRole("button", { name: "Move to printer…" });
+  // As a real click does.
+  open.focus();
+  fireEvent.click(open);
   fireEvent.click(await screen.findByRole("button", { name: "Core One 2" }));
 };
 const announced = () =>
@@ -639,7 +645,7 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
     });
     fireEvent.click(await screen.findByRole("button", { name: "Re-queue: d.gcode" }));
     await within(bar()).findByText("Last change: Re-queued d.gcode on Core One 1");
-    setQueue([], 9);
+    setQueue([], 8);
     act(() => letGo());
     await screen.findByText("No sends in the queue.");
     expect(within(bar()).getByRole("button", { name: "Undo" })).toBeTruthy();
@@ -649,6 +655,33 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
     fireEvent.click(within(bar()).getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(posts.at(-1)?.path).toBe(`${QUEUE}/undo`));
     expect(posts.at(-1)?.body).toEqual({ undo_token: "tok-1" });
+  });
+
+  it("shows a Build's new next action when its first read started before the Undo landed", async () => {
+    let land: (() => void) | undefined;
+    const { fetchMock, posts, queryClient, router } = serve({
+      answer: ({ path }) =>
+        path === `${QUEUE}/undo`
+          ? new Promise((done) => (land = () => done(json({ items: [], version: 9 }))))
+          : undefined,
+    });
+    const overview = overviewOf(fetchMock.getMockImplementation()!);
+    fetchMock.mockImplementation(overview.fetchMock);
+    await grid();
+    fireEvent.click(await requeueD());
+    await within(bar()).findByText("Last change: Re-queued d.gcode on Core One 1");
+    fireEvent.click(within(bar()).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(land).toBeTruthy());
+    await act(() => router.navigate("/builds/2"));
+    await waitFor(() => expect(overview.asked()).toBe(true));
+    overview.write();
+    await act(async () => land!());
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    overview.answerOld();
+    expect(await screen.findByText("New step")).toBeTruthy();
+    expect(screen.queryByText("Old step")).toBeNull();
+    expect(posts).toHaveLength(2);
   });
 
   it("offers no Undo for a re-queue answered after a Move that moved nothing", async () => {
@@ -671,6 +704,216 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     expect(document.querySelector(".pp-travel-chip")).toBeNull();
     expect(within(bar()).queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  const WRITES: [string, () => Promise<void>][] = [
+    [
+      "Move",
+      async () => {
+        await moveToCoreOne2("b");
+      },
+    ],
+    ["Reorder", async () => void fireEvent.keyDown(rowOf("b"), { key: "ArrowUp", altKey: true })],
+    ["Re-queue", async () => void fireEvent.click(await requeueD())],
+  ];
+  const requeueD = () => screen.findByRole("button", { name: "Re-queue: d.gcode" });
+  const pressUndo = async () => {
+    const button = within(bar()).queryByRole("button", { name: "Undo" });
+    if (button) fireEvent.click(button, { detail: 0 });
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await act(() => new Promise((settled) => setTimeout(settled, 20)));
+  };
+  /** Moves c up, then holds the answer to the next change. */
+  const secondChange = async (write: () => Promise<void>) => {
+    let answer = (_: Response | Promise<Response>) => {};
+    const core = serve({
+      answer: ({ path }) =>
+        core.posts.length === 2 && path !== `${QUEUE}/undo`
+          ? new Promise((done) => (answer = done))
+          : undefined,
+    });
+    await grid();
+    fireEvent.keyDown(rowOf("c"), { key: "ArrowUp", altKey: true });
+    await within(bar()).findByText(/^Last change: Moved c\.gcode up/);
+    // The next change names the version that the queue was read at.
+    await waitFor(() => expect(order().slice(0, 3)).toEqual(["a.gcode", "c.gcode", "b.gcode"]));
+    await write();
+    await waitFor(() => expect(core.posts).toHaveLength(2));
+    return {
+      ...core,
+      answer: (end: Response | Promise<Response>) => act(async () => answer(end)),
+      undos: () => core.posts.filter((post) => post.path === `${QUEUE}/undo`),
+      closePicker: async () => {
+        const picker = screen.queryByRole("dialog");
+        if (picker) fireEvent.keyDown(picker, { key: "Escape" });
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      },
+    };
+  };
+
+  describe.each(WRITES)("a %s after another change", (_name, write) => {
+    it("lets nothing be undone while it has no answer", async () => {
+      const { undos, closePicker } = await secondChange(write);
+      await closePicker();
+      await pressUndo();
+      expect(undos()).toEqual([]);
+    });
+
+    it.each([
+      [
+        "is lost",
+        () => Promise.reject(new TypeError("network")),
+        "The core's answer did not arrive",
+      ],
+      ["is a 503", () => problem(503, "unavailable"), "The core could not confirm the change"],
+    ])("undoes no earlier change when its answer %s, and reads the queue", async (_, end, why) => {
+      const { undos, closePicker, reads, answer } = await secondChange(write);
+      const before = reads();
+      await answer(end());
+      const { textContent } = await screen.findByText(/may have (been re-queued|moved)/);
+      expect(textContent).toMatch(
+        new RegExp(`^${why}, so .*Check the queue before you try again\\.`),
+      );
+      await waitFor(() => expect(reads()).toBeGreaterThan(before));
+      await closePicker();
+      expect(within(bar()).queryByText(/^Last change:/)).toBeNull();
+      await pressUndo();
+      expect(undos()).toEqual([]);
+    });
+
+    it("still undoes the earlier change when the core refuses it", async () => {
+      const { undos, closePicker, answer, queryClient } = await secondChange(write);
+      await answer(problem(409, "not_queued"));
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      await closePicker();
+      await pressUndo();
+      expect(undos().map((post) => post.body)).toEqual([{ undo_token: "tok-1" }]);
+    });
+  });
+
+  it.each([
+    ["it stays unanswered", undefined],
+    ["its answer is lost then", () => Promise.reject(new TypeError("network"))],
+  ])(
+    "undoes a reorder made at a later version than an unanswered Re-queue, when %s",
+    async (_, end) => {
+      let answer = (_: Response | Promise<Response>) => {};
+      const { posts } = serve({
+        answer: ({ path }) =>
+          path.endsWith("/requeue") ? new Promise((done) => (answer = done)) : undefined,
+      });
+      fireEvent.click(await requeueD());
+      await waitFor(() => expect(posts).toHaveLength(1));
+      fireEvent.keyDown(rowOf("b"), { key: "ArrowUp", altKey: true });
+      await within(bar()).findByText(/^Last change: Moved b\.gcode up/);
+      if (end) {
+        await act(async () => answer(end()));
+        await screen.findByText(/may have been re-queued/);
+      }
+      await pressUndo();
+      expect(posts.slice(2).map((post) => post.body)).toEqual([{ undo_token: "tok-2" }]);
+    },
+  );
+
+  it.each([
+    ["its queue is emptied", [plate("a", "p1")], [plate("a", "p2")]],
+    [
+      "other plates stay",
+      [plate("a", "p1"), plate("b", "p1")],
+      [plate("a", "p2"), plate("b", "p1")],
+    ],
+  ])(
+    "says a lost Move may have landed with one printer in view, when %s",
+    async (_, items, after) => {
+      const { setQueue } = serve({
+        items: [...items, plate("z", "p2")],
+        answer: () => {
+          setQueue([...after, plate("z", "p2")], 8);
+          return Promise.reject(new TypeError("network"));
+        },
+      });
+      await grid();
+      const filters = within(screen.getByRole("group", { name: "Queue filters" }));
+      fireEvent.click(filters.getByRole("button", { name: /^Printer/ }));
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: /Core One 1/ }));
+      await waitFor(() => expect(screen.queryByText("z.gcode")).toBeNull());
+      await moveToCoreOne2("a");
+      await waitFor(() => expect(screen.queryByText("a.gcode")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(screen.getByRole("alert").textContent).toMatch(/so the plates may have moved\./);
+      await waitFor(() =>
+        expect(document.activeElement).toBe(screen.getByRole("button", { name: "Reload queue" })),
+      );
+    },
+  );
+
+  it("offers the Undo of each change before the queue has been read again", async () => {
+    const { posts } = serve({
+      hold: () => new Promise(() => {}),
+      answer: ({ path }) =>
+        path === `${QUEUE}/move`
+          ? json({ moved: [plate("a", "p2")], skipped: [], version: 8, undo_token: "tok-move" })
+          : undefined,
+    });
+    await moveToCoreOne2("a");
+    await within(bar()).findByText("Last change: Moved 1 plate to Core One 2");
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await waitFor(() => expect(posts.at(-1)?.body).toEqual({ undo_token: "tok-move" }));
+  });
+
+  it.each([true, false])(
+    "leaves the next selection alone when a closed Move's queue read ends, undone: %s",
+    async (undone) => {
+      let read = () => {};
+      const { posts } = serve({
+        hold: () => new Promise<void>((done) => (read = done)),
+        answer: ({ path }) =>
+          path === `${QUEUE}/move`
+            ? json({ moved: [plate("a", "p2")], skipped: [], version: 8, undo_token: "tok-move" })
+            : path === `${QUEUE}/undo`
+              ? json({ items: [plate("a", "p1"), plate("b", "p1")], version: 9 })
+              : undefined,
+      });
+      await moveToCoreOne2("a");
+      await within(bar()).findByText("Last change: Moved 1 plate to Core One 2");
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      if (undone) {
+        fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+        await within(bar()).findByText("Undone: Moved 1 plate to Core One 2");
+      }
+      expect(posts).toHaveLength(undone ? 2 : 1);
+      const next = screen.getByRole<HTMLInputElement>("checkbox", { name: "Select b.gcode" });
+      next.focus();
+      fireEvent.click(next);
+      await act(async () => {
+        read();
+        await new Promise((done) => setTimeout(done, 50));
+      });
+      expect(next.checked).toBe(true);
+      expect(document.activeElement).toBe(next);
+      const words = "Moved 1 plate to Core One 2.";
+      if (undone) expect(announced()).not.toContain(words);
+      else expect(announced()).toContain(words);
+    },
+  );
+
+  it("offers no Undo once the queue shown is newer, and moves its focus to the grid", async () => {
+    const { posts, setQueue, queryClient } = serve();
+    await grid();
+    fireEvent.keyDown(rowOf("b"), { key: "ArrowUp", altKey: true });
+    await within(bar()).findByText(/^Last change:/);
+    await waitFor(() => expect(document.activeElement).toBe(rowOf("b")));
+    act(() => within(bar()).getByRole("button", { name: "Undo" }).focus());
+    // Another window changed the queue.
+    setQueue([plate("c", "p1"), plate("a", "p1")], 9);
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "send-queue"] }));
+    await waitFor(() => expect(within(bar()).queryByText(/^Last change:/)).toBeNull());
+    await waitFor(() => expect(document.activeElement?.tagName).toBe("TR"));
+    await pressUndo();
+    expect(posts).toHaveLength(1);
   });
 
   it("says why an undo or a re-queue was refused, and rereads the queue", async () => {

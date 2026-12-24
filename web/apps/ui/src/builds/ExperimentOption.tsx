@@ -2,7 +2,9 @@ import type { DraftAcceptPreview, ExperimentCopy } from "@print-partner/rust-cli
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { Link } from "react-router";
+import { buildsQuery } from "../core/builds";
 import { CoreError } from "../core/client";
+import { reread } from "../core/reread";
 import { writeCore } from "../core/rust";
 import { resendable } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
@@ -105,7 +107,7 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
     mutationFn: (body: { parent: OrderHolder; name: string }) =>
       writeCore("duplicateBuild", { id: body.parent.profileId }, { name: body.name }),
     retry: false,
-    onSuccess: () => client.invalidateQueries({ queryKey: ["core", "builds"] }),
+    onSuccess: () => reread(client, buildsQuery.queryKey),
   });
   if (!parent) return null;
   const start = () => {

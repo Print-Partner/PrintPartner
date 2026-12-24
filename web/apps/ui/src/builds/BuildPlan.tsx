@@ -11,7 +11,6 @@ import {
   useMutationState,
   useQuery,
   useQueryClient,
-  type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import {
@@ -30,6 +29,7 @@ import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
 import { useModule } from "../core/modules";
 import { PLAN_NETWORK, planScope } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
+import { rereadBuild } from "../core/reread";
 import { readCore, writeCore } from "../core/rust";
 import { useHere, whileHere } from "../core/whileHere";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
@@ -1144,7 +1144,7 @@ function useAccept(
     onSuccess: onAccepted,
     onError: (error) => {
       // The gate is gone and cannot say what happened, so the Plan tab must show it.
-      if (!here.current) return void refreshAfterAccept(client, id);
+      if (!here.current) return void rereadBuild(client, id);
       if (resendable(error)) return;
       open.current = null;
       onRefused();
@@ -1318,13 +1318,6 @@ function AcceptGate({
     </Dialog>
   );
 }
-
-const refreshAfterAccept = (client: QueryClient, id: number) =>
-  Promise.all(
-    [planKey(id), ["core", "build", id], ["core", "workflow", id], ["core", "history", id]].map(
-      (queryKey) => client.invalidateQueries({ queryKey }),
-    ),
-  );
 
 const typing = () => document.activeElement?.matches(".pp-field input, .pp-quantity") ?? false;
 
@@ -1504,7 +1497,7 @@ function PlanBody({
             }
             setAccepted(receipt);
             setRefreshed(null);
-            void refreshAfterAccept(client, id);
+            void rereadBuild(client, id);
           }}
         />
       )}

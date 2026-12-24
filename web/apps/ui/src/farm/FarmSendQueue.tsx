@@ -110,18 +110,14 @@ export function FarmSendQueue({
               kitsLoading={kitsLoading}
               onKitsWanted={() => setKitsWanted(true)}
             />
-            {shown.length === 0 ? (
-              <p>No sends match these filters.</p>
-            ) : (
-              <QueueGrid
-                rows={shown}
-                all={items}
-                version={version}
-                busy={builds.isLoading}
-                onReload={() => void queue.refetch()}
-                renderDetails={(row, onClose) => <JobDetails row={row} onClose={onClose} />}
-              />
-            )}
+            <QueueGrid
+              rows={shown}
+              all={items}
+              version={version}
+              busy={builds.isLoading}
+              onReload={() => void queue.refetch()}
+              renderDetails={(row, onClose) => <JobDetails row={row} onClose={onClose} />}
+            />
           </>
         );
       }}

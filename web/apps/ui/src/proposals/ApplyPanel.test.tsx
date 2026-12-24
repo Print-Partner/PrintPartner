@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { overviewOf } from "../core/overview.test-utils";
 import { routes } from "../routes";
 
 const proposal: Proposal = {
@@ -106,4 +107,28 @@ it("refuses Apply without a network, with the reason, and sends nothing on recon
   } finally {
     onlineManager.setOnline(true);
   }
+});
+
+it("shows the Build's new next action when its first read started before the Apply landed", async () => {
+  let land: (() => void) | undefined;
+  const overview = overviewOf(async (path) => {
+    if (path === "/api/v2/proposals") return Response.json({ actions: [proposal], omitted: 0 });
+    if (!path.endsWith("/apply")) return Response.json({});
+    return new Promise((done) => (land = () => done(Response.json("applied"))));
+  });
+  vi.stubGlobal("fetch", overview.fetchMock);
+  const router = createMemoryRouter(routes, { initialEntries: ["/apply"] });
+  render(<App router={router} queryClient={createQueryClient()} />);
+  const apply = await screen.findByRole<HTMLButtonElement>("button", { name: "Apply" });
+  await waitFor(() => expect(apply.disabled).toBe(false));
+  fireEvent.click(apply);
+  await waitFor(() => expect(land).toBeTruthy());
+  await act(() => router.navigate("/builds/2"));
+  await waitFor(() => expect(overview.asked()).toBe(true));
+  overview.write();
+  await act(async () => land!());
+  await act(() => new Promise((done) => setTimeout(done, 50)));
+  overview.answerOld();
+  expect(await screen.findByText("New step")).toBeTruthy();
+  expect(screen.queryByText("Old step")).toBeNull();
 });

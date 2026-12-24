@@ -177,7 +177,11 @@ fn seed_printer(data: &Path, printer: &FaultPrinter) {
 async fn assert_blocked(queue: &Queue, item: &str, waiting: &str) {
     for id in [item, waiting] {
         let (status, problem) = queue
-            .call("POST", &format!("{QUEUE}/{id}/dispatch"), None)
+            .call(
+                "POST",
+                &format!("{QUEUE}/{id}/dispatch"),
+                Some(json!({"printer_id": PRINTER})),
+            )
             .await;
         assert_eq!(status, StatusCode::CONFLICT, "{problem}");
     }

@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import type { QueuedSend } from "../core/sendQueue";
 import { typeOnPage } from "../frame/typedText.test-utils";
 import {
   BED,
@@ -19,8 +20,13 @@ import {
 const dispatches = (fetchMock: ReturnType<typeof fakeCore>["fetchMock"]) =>
   writes(fetchMock).filter(([path]) => String(path).endsWith("/dispatch"));
 
+const sentTo = (fetchMock: ReturnType<typeof fakeCore>["fetchMock"]) =>
+  dispatches(fetchMock).map(([, init]) => JSON.parse(String(init!.body)) as unknown);
+
 const row = async (filename: string) =>
   within(await screen.findByRole("group", { name: `Actions for ${filename}` }));
+
+const MOVED = "This file moved to another printer, so this window sent nothing.";
 
 /** The row's State cell, so a test cannot pass on another row's text. */
 const stateOf = (filename: string) =>
@@ -65,7 +71,7 @@ describe("Production row actions", () => {
     expect(dispatches(fetchMock)).toEqual([]);
     fireEvent.click(actions.getByRole("button", { name: "Send now" }));
     await waitFor(() => expect(dispatches(fetchMock)).toHaveLength(1));
-    expect(dispatches(fetchMock)[0]![1]!.body).toBeUndefined();
+    expect(sentTo(fetchMock)).toEqual([{ printer_id: "p1" }]);
   });
 
   it("an Outcome unknown row offers the two answers and Remove, and no Send now", async () => {
@@ -173,6 +179,158 @@ describe("Production row actions", () => {
     fireEvent.click((await row("start.gcode")).getByRole("button", { name: "Send now" }));
     const confirm = await screen.findByRole("dialog", { name: "Start this print?" });
     expect(confirm.textContent).toMatch(/could not read this printer's current state/);
+  });
+
+  const TWO_PRINTERS = [printer("p1", "Voron 2.4", READY), printer("p2", "Micron", READY)];
+  const START = item("s", { filename: "start.gcode", start: true, wait_for_idle: true });
+
+  it("closes the start question when the item moves to another printer, and starts nothing", async () => {
+    const { fetchMock, queue } = fakeCore({ items: [START], printers: TWO_PRINTERS });
+    const { queryClient } = renderAt(fetchMock);
+    fireEvent.click((await row("start.gcode")).getByRole("button", { name: "Send now" }));
+    const confirm = await screen.findByRole("dialog", { name: "Start this print?" });
+    expect(confirm.textContent).toContain("Voron 2.4");
+    // Moved in another window; this one reads the queue again.
+    queue[0]!.printer_id = "p2";
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByText(MOVED)).toBeTruthy();
+    expect(dispatches(fetchMock)).toEqual([]);
+    fireEvent.click((await row("start.gcode")).getByRole("button", { name: "Send now" }));
+    const again = await screen.findByRole("dialog", { name: "Start this print?" });
+    expect(again.textContent).toContain("Micron");
+    fireEvent.click(within(again).getByRole("button", { name: "Start print" }));
+    await waitFor(() => expect(sentTo(fetchMock)).toEqual([{ printer_id: "p2" }]));
+  });
+
+  /** Opens the start question from the keyboard; `reread` applies a change from another window. */
+  async function askThenChange() {
+    const { fetchMock, queue } = fakeCore({ items: [START], printers: TWO_PRINTERS });
+    const { queryClient } = renderAt(fetchMock);
+    const group = await screen.findByRole("group", { name: "Actions for start.gcode" });
+    const send = within(group).getByRole("button", { name: "Send now" });
+    send.focus();
+    fireEvent.click(send);
+    await screen.findByRole("dialog", { name: "Start this print?" });
+    const reread = async (change: Partial<QueuedSend>) => {
+      Object.assign(queue[0]!, change);
+      await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      // The sheet returns focus a moment after it closes.
+      await act(() => new Promise((settled) => setTimeout(settled, 20)));
+    };
+    return { fetchMock, reread, group };
+  }
+
+  it("keeps focus in the row when the file moved and was sent from its new printer", async () => {
+    const { reread, group } = await askThenChange();
+    await reread({ printer_id: "p2", state: "done" });
+    expect(stateOf("start.gcode")).toBe("Sent");
+    expect(group.textContent).toBe(MOVED);
+    expect(document.activeElement).toBe(group);
+  });
+
+  it("does so too when it reads the move first and the send later", async () => {
+    const { reread, group } = await askThenChange();
+    await reread({ printer_id: "p2" });
+    // Not on Send now, which is for the other printer.
+    expect(document.activeElement).toBe(group);
+    await reread({ state: "done" });
+    expect(stateOf("start.gcode")).toBe("Sent");
+    // It says nothing about sending the file again.
+    expect(group.textContent).toBe(MOVED);
+    expect(document.activeElement).toBe(group);
+  });
+
+  it("takes no focus that the user had moved away before the button went", async () => {
+    const { reread, group } = await askThenChange();
+    await reread({ printer_id: "p2" });
+    act(() => group.blur());
+    await reread({ state: "done" });
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it.each([
+    ["is sent elsewhere", { state: "done" }, "This file is no longer waiting to be sent"],
+    ["moves back", { printer_id: "p1" }, "This file moved to another printer"],
+    ["moves back and is sent", { printer_id: "p1", state: "done" }, "This file moved"],
+  ] as const)("closes a second question too, when the file %s", async (_, change, said) => {
+    const { fetchMock, reread, group } = await askThenChange();
+    await reread({ printer_id: "p2" });
+    fireEvent.click(within(group).getByRole("button", { name: "Send now" }));
+    await screen.findByRole("dialog", { name: "Start this print?" });
+    expect(group.textContent).not.toContain("This file");
+    await reread(change);
+    expect(group.textContent).toContain(said);
+    expect(document.activeElement).toBe(group);
+    expect(dispatches(fetchMock)).toEqual([]);
+  });
+
+  it("sends nothing with the second click of a double click that the answer comes between", async () => {
+    const upload = item("u", { filename: "upload.gcode" });
+    const { fetchMock, queue } = fakeCore({ items: [upload], printers: TWO_PRINTERS });
+    renderAt(fetchMock);
+    const actions = await row("upload.gcode");
+    const click = (name: string) => {
+      const button = actions.getByRole("button", { name });
+      const at = { pointerId: 1, clientX: 40, clientY: 40 };
+      fireEvent.pointerDown(button, at);
+      fireEvent.pointerUp(button, at);
+      fireEvent.click(button, { detail: 1, ...at });
+    };
+    queue[0]!.printer_id = "p2";
+    click("Send now");
+    await screen.findByText("The core says that this file moved.");
+    await waitFor(() => expect(actions.queryByText("Waiting for the core's answer.")).toBeNull());
+    click("Send now");
+    // The text of the answer can put Remove there instead.
+    click("Remove");
+    await act(() => new Promise((settled) => setTimeout(settled, 20)));
+    expect(writes(fetchMock)).toHaveLength(1);
+    // A click after that is a new one.
+    vi.spyOn(performance, "now").mockReturnValue(performance.now() + 1000);
+    click("Send now");
+    await waitFor(() =>
+      expect(sentTo(fetchMock)).toEqual([{ printer_id: "p1" }, { printer_id: "p2" }]),
+    );
+  });
+
+  it("sends nothing for a press or focus from before the item moved, also when it moves back", async () => {
+    const upload = item("u", { filename: "upload.gcode" });
+    const { fetchMock, queue } = fakeCore({ items: [upload], printers: TWO_PRINTERS });
+    const { queryClient } = renderAt(fetchMock);
+    const group = await screen.findByRole("group", { name: "Actions for upload.gcode" });
+    const sendNow = () => within(group).getByRole("button", { name: "Send now" });
+    const pressed = sendNow();
+    pressed.focus();
+    const move = async (to: string, name: string) => {
+      queue[0]!.printer_id = to;
+      await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+      await waitFor(() => expect(group.closest("tr")!.textContent).toContain(name));
+    };
+    await move("p2", "Micron");
+    // The browser presses the button that has focus or that the press began on. Neither is here.
+    expect(pressed.isConnected).toBe(false);
+    expect(document.activeElement).toBe(group);
+    await move("p1", "Voron 2.4");
+    expect(pressed.isConnected).toBe(false);
+    fireEvent.click(sendNow());
+    await waitFor(() => expect(sentTo(fetchMock)).toEqual([{ printer_id: "p1" }]));
+  });
+
+  it("starts nothing when the item moved before this window read the queue again", async () => {
+    const { fetchMock, queue } = fakeCore({ items: [START], printers: TWO_PRINTERS });
+    renderAt(fetchMock);
+    fireEvent.click((await row("start.gcode")).getByRole("button", { name: "Send now" }));
+    const confirm = await screen.findByRole("dialog", { name: "Start this print?" });
+    queue[0]!.printer_id = "p2";
+    fireEvent.click(within(confirm).getByRole("button", { name: "Start print" }));
+    await screen.findByText("The core says that this file moved.");
+    expect(sentTo(fetchMock)).toEqual([{ printer_id: "p1" }]);
+    expect(queue[0]!.state).toBe("queued");
+    await waitFor(() =>
+      expect(screen.getByText("start.gcode").closest("tr")!.textContent).toContain("Micron"),
+    );
   });
 
   it("Upload only Send now needs no confirmation", async () => {

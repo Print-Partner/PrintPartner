@@ -163,9 +163,21 @@ async fn post_file(
         .unwrap()
 }
 
+/// Send now, naming the printer the item is on.
+async fn dispatch(origin: &str, cookie: &str, id: &str) -> (StatusCode, Value) {
+    let (_, queue) = call(origin, cookie, "GET", QUEUE).await;
+    let mut items = queue["items"].as_array().unwrap().iter();
+    let item = items.find(|item| item["id"] == id).unwrap();
+    let path = format!("{QUEUE}/{id}/dispatch");
+    let body = json!({"printer_id": item["printer_id"]});
+    let (status, _, body) =
+        super::request(origin, &path, "POST", Some(cookie), None, None, Some(body)).await;
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
 /// Send now; the answer's `job_id`.
 async fn send_now(origin: &str, cookie: &str, id: &str) -> String {
-    let (status, body) = call(origin, cookie, "POST", &format!("{QUEUE}/{id}/dispatch")).await;
+    let (status, body) = dispatch(origin, cookie, id).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["item"]["state"], "sending", "{body}");
     assert_eq!(body["item"]["upload_job_id"], body["job_id"], "{body}");
@@ -197,7 +209,7 @@ async fn settled(origin: &str, cookie: &str, id: &str) -> Value {
 
 /// Send now on an item whose outcome is unknown is refused.
 async fn refused_as_unknown(origin: &str, cookie: &str, id: &str) {
-    let (status, body) = call(origin, cookie, "POST", &format!("{QUEUE}/{id}/dispatch")).await;
+    let (status, body) = dispatch(origin, cookie, id).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "send_outcome_unknown", "{body}");
 }

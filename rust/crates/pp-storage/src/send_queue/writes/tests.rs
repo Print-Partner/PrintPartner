@@ -272,10 +272,7 @@ fn gre_2491_a_claim_for_another_printer_is_refused_and_writes_nothing() {
         .database()
         .execute("UPDATE printer_send_queue SET printer_id='p-prusa'", [])
         .unwrap();
-    assert_eq!(
-        queue.apply(claim),
-        refused(409, "Item changed concurrently")
-    );
+    assert_eq!(queue.apply(claim), super::MOVED);
     assert_eq!(queue.item("q1"), ("queued".into(), None, None));
     let jobs: i64 = queue
         .database()

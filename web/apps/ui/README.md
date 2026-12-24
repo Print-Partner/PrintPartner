@@ -168,8 +168,8 @@ A Plan edit that is not saved is named until the user saves it or lets it go
 (`src/builds/unsavedEdits.tsx`). The Accept gate lists such edits, and Accept and
 Stage for Apply stay off until the user chooses to go on without them. After an
 Accept, a refresh from Sources or a visit elsewhere, the fields show what the core
-saved, and the Plan tab lists the edits it did not. The list is kept in memory
-only, so a reload drops it.
+saved, and the Plan tab lists the edits it did not. A value that another window
+has saved is not listed. The list is kept in memory only, so a reload drops it.
 
 The Sources tab lists each layer's Source and the revision the Accepted Plan
 used, then each Source's files grouped as in Library, with a thumbnail beside

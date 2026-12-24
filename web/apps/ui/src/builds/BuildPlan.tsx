@@ -233,7 +233,7 @@ function useDraftWrites(
     scope,
     mutationKey,
     meta: KEEP_EDITS,
-    mutationFn: ({ choice, key }: PlanSave & { choice: PlanChoice }) => {
+    mutationFn: ({ choice, key }: PartSave) => {
       if (recovery.current) throw new Error(SOURCE_CHANGED);
       const { body, data } = once(key, () => {
         const data = latest();
@@ -279,6 +279,10 @@ function useDraftWrites(
 interface PlanSave {
   key: string;
   sent?: SentEdits;
+}
+
+interface PartSave extends PlanSave {
+  choice: PlanChoice;
 }
 
 const sentChoice = (mutation: { state: { variables: unknown } }) =>
@@ -349,11 +353,19 @@ const HEADER_FIELDS = [
 interface HeldWrite {
   key: string;
   changes: Partial<HeaderFields>;
+  sent: SentEdits;
 }
 
+const savedHeader = ({ draft, build }: PlanData) => draft?.header?.header ?? build;
+/** Whether a save of `text` in `field` would leave `header` as it is. */
+const holds = (header: BuildHeader, field: keyof HeaderFields, text: string) =>
+  headerOf({ ...fieldsOf(header), [field]: text })[field] === header[field];
+
 const headerEdit = (field: keyof HeaderFields) => `header.${field}`;
-const headerName = (field: keyof HeaderFields, value: string) =>
-  `${HEADER_FIELDS.find((known) => known.field === field)!.label}: ${value || "(blank)"}`;
+const headerValue = (field: keyof HeaderFields, text: string) => ({
+  name: `${HEADER_FIELDS.find((known) => known.field === field)!.label}: ${text || "(blank)"}`,
+  isSavedIn: (plan: PlanData) => holds(savedHeader(plan), field, text),
+});
 
 const carries = (write: HeldWrite, field: keyof HeaderFields) => field in write.changes;
 
@@ -377,7 +389,7 @@ function HeaderForm({
   locked: boolean;
   edits: UnsavedEdits;
 }) {
-  const saved = data.draft?.header?.header ?? data.build;
+  const saved = savedHeader(data);
   const [fields, setFields] = useState(() => fieldsOf(saved));
   // The header the fields last took, or null after a write settles, so they take it again.
   const [shown, setShown] = useState<BuildHeader | null>(saved);
@@ -430,7 +442,8 @@ function HeaderForm({
     const base = fieldsOf(saved);
     const value = (text: string) => headerOf({ ...base, [field]: text })[field];
     // The latest unsettled write's value for it, or else the saved value.
-    const sent = held.findLast((write) => carries(write, field))?.changes[field];
+    const sent = held.findLast((write) => carries(write, field) && !edits.hasFailed(write.sent))
+      ?.changes[field];
     return value(text) !== value(sent ?? base[field]);
   };
   const commit = () => {
@@ -445,11 +458,12 @@ function HeaderForm({
     const changes: Partial<HeaderFields> = Object.fromEntries(
       changed.map((field) => [field, fields[field]]),
     );
-    setHeld([...held, { key, changes }]);
-    const names = Object.fromEntries(
-      changed.map((field) => [headerEdit(field), headerName(field, fields[field])]),
+    const values = Object.fromEntries(
+      changed.map((field) => [headerEdit(field), headerValue(field, fields[field])]),
     );
-    writes.header.mutate({ changes, key, sent: edits.send(owner, names) });
+    const sent = edits.send(owner, values);
+    setHeld([...held, { key, changes, sent }]);
+    writes.header.mutate({ changes, key, sent });
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter") commit();
@@ -475,7 +489,7 @@ function HeaderForm({
                 setFields({ ...fields, [f.field]: event.target.value });
                 setTyped(new Set(typed).add(f.field));
                 if (differs(f.field, event.target.value))
-                  edits.type(owner, headerEdit(f.field), headerName(f.field, event.target.value));
+                  edits.type(owner, headerEdit(f.field), headerValue(f.field, event.target.value));
                 else edits.clear(headerEdit(f.field));
               }}
               onBlur={commit}
@@ -515,7 +529,12 @@ function useQuantityField(
   writes: Writes,
   queued: PlanChoice | undefined,
   locked: boolean,
-  on: { save: (choice: PlanChoice) => string; type: (text: string, differs: boolean) => void },
+  on: {
+    save: (choice: PlanChoice) => string;
+    type: (text: string, differs: boolean) => void;
+    /** Whether the core has already refused `queued`, or never confirmed it. */
+    hasFailed: () => boolean;
+  },
 ) {
   const [text, setText] = useState(part.quantity_override?.toString() ?? "");
   // The quantity the text last took, or undefined after a write settles, so it takes it again.
@@ -536,14 +555,18 @@ function useQuantityField(
     }
   }
   const [invalid, setInvalid] = useState(false);
-  const sent = queued?.kind === "set_quantity_override" ? queued.value : part.quantity_override;
+  /** What the field will hold without a write of its text. */
+  const expected = () =>
+    queued?.kind === "set_quantity_override" && !on.hasFailed()
+      ? queued.value
+      : part.quantity_override;
   return {
     text,
     invalid,
     type: (value: string) => {
       setText(value);
       setEdited(true);
-      on.type(value, quantityValue(value) !== sent);
+      on.type(value, quantityValue(value) !== expected());
     },
     commit: () => {
       const value = quantityValue(text);
@@ -551,7 +574,7 @@ function useQuantityField(
       // A blur with nothing typed since the last write sends nothing.
       if (value === "invalid" || locked || !edited) return;
       setEdited(false);
-      if (value === sent) return writes.quantityBack(quantityChoice(part, value));
+      if (value === expected()) return writes.quantityBack(quantityChoice(part, value));
       setSentKey(on.save(quantityChoice(part, value)));
     },
   };
@@ -583,12 +606,24 @@ function useIncludedField(
 }
 
 const choiceEdit = ({ kind, target }: PlanChoice) => JSON.stringify([kind, target]);
-const quantityName = (part: PartView, text: string) =>
-  `${part.relative_path} quantity: ${text || "(from Source)"}`;
-const choiceName = (part: PartView, choice: PlanChoice) =>
+const partIn = ({ draft }: PlanData, { target }: PlanChoice) => {
+  const wanted = JSON.stringify(target);
+  return draft?.workspace.parts.find(
+    (part) => JSON.stringify(includeChoice(part, true).target) === wanted,
+  );
+};
+const quantityEdit = (part: PartView, text: string) => ({
+  name: `${part.relative_path} quantity: ${text || "(from Source)"}`,
+  isSavedIn: (plan: PlanData) =>
+    partIn(plan, quantityChoice(part, null))?.quantity_override === quantityValue(text),
+});
+const choiceValue = (part: PartView, choice: PlanChoice) =>
   choice.kind === "set_included"
-    ? `${part.relative_path}: ${choice.value ? "Include" : "Exclude"}`
-    : quantityName(part, choice.value?.toString() ?? "");
+    ? {
+        name: `${part.relative_path}: ${choice.value ? "Include" : "Exclude"}`,
+        isSavedIn: (plan: PlanData) => partIn(plan, choice)?.included === choice.value,
+      }
+    : quantityEdit(part, choice.value?.toString() ?? "");
 
 function PartRow({
   part,
@@ -607,32 +642,29 @@ function PartRow({
   const target = JSON.stringify(includeChoice(part, true).target);
   const pending = useMutationState({
     filters: { mutationKey: writes.mutationKey, status: "pending" },
-    select: (mutation) => (mutation.state.variables as { choice?: PlanChoice } | undefined)?.choice,
-  }).filter((choice) => choice && JSON.stringify(choice.target) === target);
-  const queued = (kind: PlanChoice["kind"]) => pending.findLast((choice) => choice?.kind === kind);
+    select: (mutation) => mutation.state.variables as Partial<PartSave> | undefined,
+  }).filter((save) => save?.choice && JSON.stringify(save.choice.target) === target);
+  const queued = (kind: PlanChoice["kind"]) =>
+    pending.findLast((save) => save?.choice?.kind === kind);
   const errorId = useId();
   const owner = useOwner(edits);
   const save = (choice: PlanChoice) => {
     const key = newKey();
-    const sent = edits.send(owner, { [choiceEdit(choice)]: choiceName(part, choice) });
+    const sent = edits.send(owner, { [choiceEdit(choice)]: choiceValue(part, choice) });
     writes.parts.mutate({ choice, key, sent });
     return key;
   };
-  const quantity = useQuantityField(
-    part,
-    writes,
-    queued("set_quantity_override"),
-    locked || offline,
-    {
-      save,
-      type: (text, differs) => {
-        const field = choiceEdit(quantityChoice(part, null));
-        if (differs) edits.type(owner, field, quantityName(part, text));
-        else edits.clear(field);
-      },
+  const queuedQuantity = queued("set_quantity_override");
+  const quantity = useQuantityField(part, writes, queuedQuantity?.choice, locked || offline, {
+    save,
+    type: (text, differs) => {
+      const field = choiceEdit(quantityChoice(part, null));
+      if (differs) edits.type(owner, field, quantityEdit(part, text));
+      else edits.clear(field);
     },
-  );
-  const included = useIncludedField(part, writes, queued("set_included"), save);
+    hasFailed: () => Boolean(queuedQuantity?.sent && edits.hasFailed(queuedQuantity.sent)),
+  });
+  const included = useIncludedField(part, writes, queued("set_included")?.choice, save);
   return (
     <tr>
       <th scope="row">
@@ -1061,6 +1093,7 @@ function AcceptGate({
   workspace,
   replaced,
   edits,
+  plan,
   restoredFrom,
   onClose,
   onAccepted,
@@ -1069,6 +1102,7 @@ function AcceptGate({
   workspace: DraftWorkspace;
   replaced: boolean;
   edits: UnsavedEdits;
+  plan: PlanData;
   /** The snapshot this draft restores, when History opened the gate. */
   restoredFrom: string | null;
   onClose: () => void;
@@ -1111,7 +1145,7 @@ function AcceptGate({
   // is not what a press that began before it, such as Space held on Accept, was for.
   useLayoutEffect(endPress, [match.needed, data, stage.isSuccess]);
   const overdue = useOverdue(accept.isPending, ACCEPT_ANSWER_MS);
-  const leftOut = useLeftOut(edits);
+  const leftOut = useLeftOut(edits, plan);
   const blocked = gateBlocked({
     replaced,
     leftOut: leftOut.waiting,
@@ -1310,7 +1344,7 @@ function PlanBody({
       ) : refreshed === draftId ? (
         <p role="status">Draft refreshed from current Sources.</p>
       ) : null}
-      <UnsavedNotes edits={edits} />
+      <UnsavedNotes edits={edits} plan={data} />
       <SaveStatus writes={writes} />
       <HeaderForm
         key={`header-${editor}`}
@@ -1334,6 +1368,7 @@ function PlanBody({
           id={id}
           {...gate}
           edits={edits}
+          plan={data}
           restoredFrom={
             restored?.draftId === gate.workspace.draft.draft_id ? restored.summary : null
           }

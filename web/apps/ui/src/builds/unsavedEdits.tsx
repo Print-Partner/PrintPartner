@@ -1,9 +1,17 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useId, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import type { PlanData } from "./plan";
 
-/** The last value typed in one field, as the user would be told of it. */
-interface Edit {
+/** One value typed in one field. */
+interface TypedValue {
+  /** The field and the value, as the user is told of them. */
   name: string;
+  /** Whether `plan` holds this value, for example because another window saved it. */
+  isSavedIn: (plan: PlanData) => boolean;
+}
+
+/** The last value typed in one field. */
+interface Edit extends TypedValue {
   /** When it was typed or sent. An answer to an older save of the same field says nothing of it. */
   at: number;
   state: "typed" | "sent" | "failed";
@@ -15,7 +23,7 @@ interface Edit {
 export interface SentEdits {
   at: number;
   owner: string;
-  names: Readonly<Record<string, string>>;
+  values: Readonly<Record<string, TypedValue>>;
 }
 
 /**
@@ -26,6 +34,8 @@ function createUnsavedEdits() {
   let edits: ReadonlyMap<string, Edit> = new Map();
   let clock = 0;
   const onScreen = new Set<string>();
+  /** When each save that failed was sent. */
+  const failures = new Set<number>();
   const listeners = new Set<() => void>();
   const change = (alter: (next: Map<string, Edit>) => void) => {
     const next = new Map(edits);
@@ -43,30 +53,34 @@ function createUnsavedEdits() {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    type: (owner: string, field: string, name: string) =>
-      change((next) => next.set(field, { name, at: ++clock, state: "typed", owner })),
+    type: (owner: string, field: string, value: TypedValue) =>
+      change((next) => next.set(field, { ...value, at: ++clock, state: "typed", owner })),
     /** The field holds its saved value again, or the one a save on its way carries. */
     clear: (field: string) => edits.has(field) && change((next) => next.delete(field)),
-    send: (owner: string, names: SentEdits["names"]): SentEdits => {
+    send: (owner: string, values: SentEdits["values"]): SentEdits => {
       const at = ++clock;
       change((next) =>
-        Object.entries(names).forEach(([field, name]) =>
-          next.set(field, { name, at, state: "sent", owner }),
+        Object.entries(values).forEach(([field, value]) =>
+          next.set(field, { ...value, at, state: "sent", owner }),
         ),
       );
-      return { at, owner, names };
+      return { at, owner, values };
     },
-    saved: ({ at, names }: SentEdits) =>
+    saved: ({ at, values }: SentEdits) =>
       change((next) =>
-        Object.keys(names).forEach((field) => !isNewer(field, at) && next.delete(field)),
+        Object.keys(values).forEach((field) => !isNewer(field, at) && next.delete(field)),
       ),
-    failed: ({ at, owner, names }: SentEdits) =>
+    failed: ({ at, owner, values }: SentEdits) => {
+      failures.add(at);
       change((next) =>
-        Object.entries(names).forEach(
-          ([field, name]) =>
-            !isNewer(field, at) && next.set(field, { name, at, state: "failed", owner }),
+        Object.entries(values).forEach(
+          ([field, value]) =>
+            !isNewer(field, at) && next.set(field, { ...value, at, state: "failed", owner }),
         ),
-      ),
+      );
+    },
+    /** Known before the save settles, which waits until the Plan has been read again. */
+    hasFailed: ({ at }: SentEdits) => failures.has(at),
     enter: (owner: string) => void onScreen.add(owner),
     leave: (owner: string) => {
       onScreen.delete(owner);
@@ -101,11 +115,13 @@ export function useOwner(edits: UnsavedEdits) {
   return owner;
 }
 
+/** Every edit that `plan` does not hold. */
+const useMissing = (edits: UnsavedEdits, plan: PlanData) =>
+  [...useSyncExternalStore(edits.subscribe, edits.all)].filter(([, edit]) => !edit.isSavedIn(plan));
+
 /** The edits that no field on the Plan tab shows any more. */
-export function UnsavedNotes({ edits }: { edits: UnsavedEdits }) {
-  const notes = [...useSyncExternalStore(edits.subscribe, edits.all)].filter(([, edit]) =>
-    edits.isNote(edit),
-  );
+export function UnsavedNotes({ edits, plan }: { edits: UnsavedEdits; plan: PlanData }) {
+  const notes = useMissing(edits, plan).filter(([, edit]) => edits.isNote(edit));
   if (!notes.length) return null;
   return (
     <section className="pp-plan-refresh" aria-label="Unsaved edits">
@@ -129,8 +145,8 @@ export function UnsavedNotes({ edits }: { edits: UnsavedEdits }) {
  * What Accept would leave out. The user goes on without exactly the edits named here, so the
  * choice ends when the list changes.
  */
-export function useLeftOut(edits: UnsavedEdits) {
-  const unsaved = [...useSyncExternalStore(edits.subscribe, edits.all)];
+export function useLeftOut(edits: UnsavedEdits, plan: PlanData) {
+  const unsaved = useMissing(edits, plan);
   const list = JSON.stringify(unsaved.map(([field, { name }]) => [field, name]));
   const [chosen, setChosen] = useState<string | null>(null);
   const without = chosen === list;

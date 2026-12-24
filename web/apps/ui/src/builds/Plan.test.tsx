@@ -2553,7 +2553,12 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     expect(listed(notes()!)).toEqual([NAME]);
     refuse = false;
     await edit("Name", "Bracket kit v3");
-    await waitFor(() => expect(notes()).toBeNull());
+    await screen.findByText(/^Saved to the draft/);
+    // Typing it again hid the note. Coming back shows that nothing is left of it.
+    await leave();
+    await comeBack(router);
+    expect(notes()).toBeNull();
+    expect(within(await openGate()).queryByRole("alert")).toBeNull();
   });
 
   it("names an edit refused after the user left, until it is dismissed", async () => {
@@ -2581,25 +2586,86 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     expect(within(await openGate()).queryByRole("alert")).toBeNull();
   });
 
-  it("names an edit refused just before the user left, while the Plan is read again", async () => {
-    const inner = refusing();
-    let release: (() => void) | undefined;
-    let hold = false;
+  /** A core whose next read of the Plan after `hold` waits for `release`. */
+  const slowRead = (inner = refusing()) => {
+    let holding = false;
+    const reads: (() => void)[] = [];
     const fetchMock = vi.fn((path: string, init?: RequestInit) => {
       const answer = inner(path, init);
-      if (!hold || init?.method || path !== "/api/v2/plans/2/drafts") return answer;
-      return new Promise<Response>((done) => (release = () => done(answer)));
+      if (!holding || init?.method || path !== "/api/v2/plans/2/drafts") return answer;
+      return new Promise<Response>((done) => reads.push(() => done(answer)));
     }) as typeof inner;
+    const hold = async () => {
+      await screen.findByRole("textbox", { name: "Name" });
+      holding = true;
+    };
+    const release = () => {
+      holding = false;
+      reads.forEach((read) => read());
+    };
+    return { fetchMock, hold, release, reads };
+  };
+
+  it("names an edit refused just before the user left, while the Plan is read again", async () => {
+    const { fetchMock, hold, release, reads } = slowRead();
     const { router } = renderRouted(fetchMock);
-    await screen.findByRole("textbox", { name: "Name" });
-    hold = true;
+    await hold();
     await edit(BRACKETS, "7");
-    await waitFor(() => expect(release).toBeTruthy());
+    await waitFor(() => expect(reads).toHaveLength(1));
     await leave();
-    hold = false;
-    release!();
+    release();
     await comeBack(router);
     expect(listed(notes()!)).toEqual([BRACKET]);
+  });
+
+  it.each([
+    ["quantity", BRACKETS, "7", "07", BRACKET],
+    ["name", "Name", "Bracket kit v3", "Bracket kit v3 ", NAME],
+  ])(
+    "names a refused %s that the user typed another way while the Plan is read again",
+    async (_, box, value, same, name) => {
+      const { fetchMock, hold, release, reads } = slowRead();
+      renderAt(fetchMock);
+      await hold();
+      await edit(box, value);
+      await waitFor(() => expect(reads).toHaveLength(1));
+      await edit(box, same);
+      release();
+      // The user changed the field, so leaving it sends the value again.
+      await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+      await refusal();
+      const warning = await within(await openGate()).findByRole("alert");
+      expect(listed(warning).map((item) => item!.trim())).toEqual([name]);
+    },
+  );
+
+  it("does not name a quantity that another window has saved, and asks again without it", async () => {
+    let saved: number | null = null;
+    const inner = refusing();
+    const fetchMock = vi.fn((path: string, init?: RequestInit) =>
+      saved !== null && !init?.method && path === "/api/v2/plans/2/drafts/9"
+        ? Promise.resolve(json(overridden(saved)))
+        : inner(path, init),
+    ) as typeof inner;
+    const { router, queryClient } = renderRouted(fetchMock);
+    await edit("Name", "Bracket kit v3");
+    await refusal();
+    await edit(BRACKETS, "7");
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+    await refusal();
+    const gate = await openGate();
+    const goOn = () => within(gate).getByRole<HTMLInputElement>("checkbox", { name: /^Go on/ });
+    expect(listed(await within(gate).findByRole("alert"))).toEqual([NAME, BRACKET]);
+    fireEvent.click(goOn());
+    expect(goOn().checked).toBe(true);
+    saved = 7;
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+    await waitFor(() => expect(listed(within(gate).getByRole("alert"))).toEqual([NAME]));
+    expect(goOn().checked).toBe(false);
+    fireEvent.click(within(gate).getByRole("button", { name: "Cancel" }));
+    await leave();
+    await comeBack(router);
+    expect(listed(notes()!)).toEqual([NAME]);
   });
 
   /** A core that saves quantities and answers each save only when told to. */
@@ -2635,7 +2701,10 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     await edit(BRACKETS, "07");
     await waitFor(() => expect(answers).toHaveLength(2));
     answers[1]!(saved(7));
-    await waitFor(() => expect(notes()).toBeNull());
+    await screen.findByText(/^Saved to the draft/);
+    await leave();
+    await comeBack(router);
+    expect(notes()).toBeNull();
     expect(within(await openGate()).queryByRole("alert")).toBeNull();
   });
 
@@ -2678,24 +2747,6 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     answers[1]!(saved(7));
     await act(() => new Promise((done) => setTimeout(done, 50)));
     expect(listed(notes()!)).toEqual([BRACKET]);
-  });
-
-  it("asks again when the list changes after the user chose to go on", async () => {
-    const { fetchMock, answers } = saving();
-    renderAt(fetchMock);
-    await edit("Name", "Bracket kit v3");
-    await refusal();
-    let gate = await openGate();
-    const goOn = () => within(gate).getByRole<HTMLInputElement>("checkbox", { name: /^Go on/ });
-    fireEvent.click(goOn());
-    expect(goOn().checked).toBe(true);
-    fireEvent.click(within(gate).getByRole("button", { name: "Cancel" }));
-    await edit(BRACKETS, "7");
-    await waitFor(() => expect(answers).toHaveLength(1));
-    answers[0]!(problem(409, "draft_changed"));
-    await refusal();
-    gate = await openGate();
-    expect(goOn().checked).toBe(false);
   });
 
   it("sends no edit from before an Accept to the next draft, also when it lands after Cancel", async () => {

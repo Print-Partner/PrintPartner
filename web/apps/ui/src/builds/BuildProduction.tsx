@@ -72,24 +72,35 @@ function SendRows({
   );
 }
 
-function OutcomeNotice({ outcome }: { outcome: SendOutcome | null }) {
-  if (!outcome || outcome.kind === "sent") return null;
-  return (
+function outcomeText(outcome: SendOutcome): string {
+  switch (outcome.kind) {
+    case "sent":
+      return "";
+    case "not-sent":
+      return `Not sent: ${outcome.reason}`;
+    case "lost":
+      return "Print Partner could not confirm what the core did, so the list below shows what the core has. Nothing was sent again.";
+    case "stopping":
+      return `Cancelled. ${outcome.file} is still being added to the send queue. It will not go to the printer.`;
+    case "stopped":
+      return `Cancelled before ${outcome.file} went to the printer. It is in the list below as Not sent.`;
+  }
+}
+
+/** What each Send did, by the number of its sheet. A cancelled one can end after a later one. */
+type Outcomes = ReadonlyMap<number, SendOutcome>;
+
+function OutcomeNotices({ outcomes }: { outcomes: Outcomes }) {
+  return [...outcomes].map(([sheet, outcome]) => (
     <div
+      key={sheet}
       role="status"
       className="pp-banner"
-      data-kind={outcome.kind === "lost" ? "stale" : "error"}
+      data-kind={outcome.kind === "not-sent" ? "error" : "stale"}
     >
-      {outcome.kind === "lost" ? (
-        <p>
-          Print Partner could not confirm what the core did, so the list below shows what the core
-          has. Nothing was sent again.
-        </p>
-      ) : (
-        <p>Not sent: {outcome.reason}</p>
-      )}
+      <p>{outcomeText(outcome)}</p>
     </div>
-  );
+  ));
 }
 
 /**
@@ -99,10 +110,16 @@ function OutcomeNotice({ outcome }: { outcome: SendOutcome | null }) {
  */
 export function BuildProduction() {
   const { id } = useOutletContext<WorkspaceContext>();
+  // Another Build is another screen: it takes the sheet away and does not say what this one sent.
+  return <Production key={id} id={id} />;
+}
+
+function Production({ id }: { id: number }) {
   const connection = useConnection();
   const farm = useModule("farm");
-  const [sheetOpen, setSheetOpen] = useState(false);
-  const [outcome, setOutcome] = useState<SendOutcome | null>(null);
+  /** The number of the sheet that is open, or of the last one. */
+  const [sheet, setSheet] = useState({ number: 0, open: false });
+  const [outcomes, setOutcomes] = useState<Outcomes>(new Map());
   const queue = useQuery({
     ...sendQueueQuery,
     enabled: farm?.state === "on",
@@ -124,8 +141,8 @@ export function BuildProduction() {
     <MutationButton
       primary
       onClick={() => {
-        setOutcome(null);
-        setSheetOpen(true);
+        setOutcomes((all) => new Map([...all].filter(([, { kind }]) => kind === "stopping")));
+        setSheet(({ number }) => ({ number: number + 1, open: true }));
       }}
     >
       Send a file
@@ -160,7 +177,7 @@ export function BuildProduction() {
         state={state}
         renderData={(sends) => (
           <>
-            <OutcomeNotice outcome={outcome} />
+            <OutcomeNotices outcomes={outcomes} />
             {sendButton}
             <SendRows sends={sends} printers={byId} />
           </>
@@ -169,19 +186,24 @@ export function BuildProduction() {
           message: "No sends for this Build yet.",
           action: (
             <>
-              <OutcomeNotice outcome={outcome} />
+              <OutcomeNotices outcomes={outcomes} />
               {sendButton}
             </>
           ),
         }}
       />
-      {sheetOpen && farm?.state === "on" && (
+      {sheet.open && farm?.state === "on" && (
         <SendSheet
+          key={sheet.number}
           build={id}
-          onClose={(result) => {
-            setSheetOpen(false);
-            if (result) setOutcome(result);
-          }}
+          onClose={() => setSheet(({ number }) => ({ number, open: false }))}
+          onOutcome={(outcome) =>
+            setOutcomes((all) => {
+              const next = new Map(all).set(sheet.number, outcome);
+              if (outcome.kind === "sent") next.delete(sheet.number);
+              return next;
+            })
+          }
         />
       )}
     </>

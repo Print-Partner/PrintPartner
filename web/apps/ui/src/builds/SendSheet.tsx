@@ -1,13 +1,15 @@
 import type { SendUnitsPreview } from "@print-partner/rust-client";
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
 import { sendQueueQuery } from "../core/sendQueue";
+import { useHere } from "../core/whileHere";
 import { reason } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { DetailSheet } from "../frame/DetailSheet";
 import { HoldConfirmButton } from "../frame/HoldConfirmButton";
+import { endPress } from "../frame/press";
 import { MutationButton } from "../screen/ScreenTemplate";
 import { PrinterStatus } from "../status/PrinterStatus";
 import {
@@ -21,23 +23,41 @@ import {
   type SendPrinter,
 } from "./sends";
 
-/** What one Send did, for the tab to say once the sheet has closed. */
+/**
+ * What one Send did, for the tab to say once the sheet has closed. `stopping` is for a Send that
+ * the user cancelled while Add had no answer, and `stopped` once the file is in the queue.
+ */
 export type SendOutcome =
-  { kind: "sent" } | { kind: "not-sent"; reason: string } | { kind: "lost" };
+  | { kind: "sent" }
+  | { kind: "not-sent"; reason: string }
+  | { kind: "lost" }
+  | { kind: "stopping" | "stopped"; file: string };
+
+/** How far a Send is: only while Add has no answer can it still be cancelled. */
+type Step = "idle" | "adding" | "sending";
 
 type Mode = "upload" | "start";
 
 /**
- * Add, then Send now, for one file. A refusal or an uncertain answer is reported, never
- * retried: the queue is read again and the user decides.
+ * Add, then Send now, for one file. `goOn` runs between the two: false leaves the file in the
+ * queue as Not sent. A refusal or an uncertain answer is reported, never retried: the queue is
+ * read again and the user decides.
  */
-async function send(
-  build: number,
-  printer: string,
-  file: File,
-  start: boolean,
-  binding: string | null,
-): Promise<SendOutcome> {
+async function send({
+  build,
+  printer,
+  file,
+  start,
+  binding,
+  goOn,
+}: {
+  build: number;
+  printer: string;
+  file: File;
+  start: boolean;
+  binding: string | null;
+  goOn: () => boolean;
+}): Promise<SendOutcome> {
   let id: string;
   try {
     id = (await addSend(build, printer, file, start, binding)).item.id;
@@ -45,6 +65,7 @@ async function send(
     if (uncertain(error)) return { kind: "lost" };
     throw error;
   }
+  if (!goOn()) return { kind: "stopped", file: file.name };
   try {
     await writeCore("sendQueuedNow", { id }, { printer_id: printer });
     return { kind: "sent" };
@@ -53,6 +74,17 @@ async function send(
     if (error instanceof CoreError) return { kind: "not-sent", reason: reason(error) };
     throw error;
   }
+}
+
+/** Says how far a Send is, and whether Cancel still stops it. */
+function SendStep({ step }: { step: Step }) {
+  return (
+    <p role="status">
+      {step === "adding" &&
+        "Adding the file to the send queue. Cancel now, and it stays there as Not sent."}
+      {step === "sending" && "Going to the printer. This can no longer be cancelled here."}
+    </p>
+  );
 }
 
 /**
@@ -66,6 +98,7 @@ export function StartConfirm({
   printerName,
   bedToClear,
   stateUnknown = false,
+  step = "idle",
   onCancel,
   onStart,
 }: {
@@ -74,6 +107,7 @@ export function StartConfirm({
   bedToClear: boolean;
   /** The printer's current state could not be read, so the bed may need clearing. */
   stateUnknown?: boolean;
+  step?: Step;
   onCancel: () => void;
   onStart: () => void;
 }) {
@@ -94,11 +128,20 @@ export function StartConfirm({
         Print Partner uploads <strong>{file}</strong> to <strong>{printerName}</strong> and starts
         the print.
       </p>
+      <SendStep step={step} />
       <div className="pp-dialog-actions">
-        <button type="button" className="pp-button" onClick={onCancel}>
-          Cancel
-        </button>
-        <HoldConfirmButton onConfirm={onStart}>Start print</HoldConfirmButton>
+        {step !== "sending" && (
+          <button type="button" className="pp-button" onClick={onCancel}>
+            Cancel
+          </button>
+        )}
+        {step === "idle" ? (
+          <HoldConfirmButton onConfirm={onStart}>Start print</HoldConfirmButton>
+        ) : (
+          <button type="button" className="pp-button pp-button-primary" aria-disabled="true">
+            Sending
+          </button>
+        )}
       </div>
     </DetailSheet>
   );
@@ -223,7 +266,8 @@ const FILE_NOTICE: Record<Exclude<SendUnitsPreview["file"], "read">, string> = {
   unsupported:
     "Print Partner cannot read the object names in this binary G-code file: it uses a compression or encoding the core does not decode.",
   unreadable: "This binary G-code file is damaged, so Print Partner cannot read its object names.",
-  too_many_objects: "This file names more than 10,000 objects, so Print Partner does not match them.",
+  too_many_objects:
+    "This file names more than 10,000 objects, so Print Partner does not match them.",
   too_many_units:
     "This file prints more units than one send can link (at most 1,000 units, with their names).",
 };
@@ -240,8 +284,7 @@ function UnitsField({
   if (preview.isError) {
     body = (
       <p role="alert">
-        Could not match this file to the Build's Checkoff units: {reason(preview.error)}.{" "}
-        {NO_GRAMS}
+        Could not match this file to the Build's Checkoff units: {reason(preview.error)}. {NO_GRAMS}
       </p>
     );
   } else if (!linked) {
@@ -276,13 +319,19 @@ function UnitsField({
   );
 }
 
-/** "Send a file": choose a sliced file, a printer and upload-only or upload-and-start. */
+/**
+ * "Send a file": choose a sliced file, a printer and upload-only or upload-and-start. Taking the
+ * sheet away before Add answers, by any way to close it or by leaving the screen, cancels the
+ * Send. `onOutcome` can come after that.
+ */
 export function SendSheet({
   build,
   onClose,
+  onOutcome,
 }: {
   build: number;
-  onClose: (outcome?: SendOutcome) => void;
+  onClose: () => void;
+  onOutcome: (outcome: SendOutcome) => void;
 }) {
   const queryClient = useQueryClient();
   const printers = useQuery(sendPrintersQuery);
@@ -291,7 +340,16 @@ export function SendSheet({
   // Upload only is selected every time the sheet opens.
   const [mode, setMode] = useState<Mode>("upload");
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const here = useHere();
+  const [step, setStep] = useState<Step>("idle");
+  /** The same, for a press that comes before the page shows it. */
+  const now = useRef<Step | "cancelled">("idle");
+  const goTo = (next: Step) => {
+    now.current = next;
+    setStep(next);
+  };
+  // Cancel goes away or changes what it does, so a press that began before that does nothing.
+  useLayoutEffect(endPress, [step]);
   const [problem, setProblem] = useState<string | null>(null);
   const ids = { file: useId(), printer: useId() };
   const offline = useConnection() === "offline";
@@ -306,24 +364,42 @@ export function SendSheet({
   const refusal = printer ? startRefusal(printer) : null;
   // A printer that cannot start a print gets Upload only, whatever was chosen before.
   const chosen: Mode = refusal ? "upload" : mode;
-  const ready = Boolean(printer) && settled && !busy;
+  const ready = Boolean(printer) && settled && step === "idle";
 
   const run = async (start: boolean) => {
-    if (!file || !printer || busy) return;
-    setBusy(true);
+    if (!file || !printer || now.current !== "idle") return;
+    goTo("adding");
     setProblem(null);
+    const isWanted = () => here.current && now.current !== "cancelled";
+    const goOn = () => {
+      if (!isWanted()) return false;
+      goTo("sending");
+      return true;
+    };
     try {
-      onClose(await send(build, printer.id, file, start, linked?.binding ?? null));
+      const binding = linked?.binding ?? null;
+      onOutcome(await send({ build, printer: printer.id, file, start, binding, goOn }));
+      if (isWanted()) onClose();
     } catch (error) {
+      const why = error instanceof Error ? reason(error) : String(error);
+      if (!isWanted()) return onOutcome({ kind: "not-sent", reason: why });
       // Add was refused: nothing is queued, so the sheet stays open with the reason.
-      setProblem(error instanceof Error ? reason(error) : String(error));
+      setProblem(why);
       setConfirming(false);
       // The Build's units changed since the preview: read it again before another Send.
       if (error instanceof CoreError && error.code === UNITS_CHANGED) void preview.refetch();
     } finally {
-      setBusy(false);
+      goTo("idle");
       void queryClient.invalidateQueries({ queryKey: sendQueueQuery.queryKey });
     }
+  };
+
+  const close = () => {
+    if (now.current === "adding" && file) {
+      now.current = "cancelled";
+      onOutcome({ kind: "stopping", file: file.name });
+    }
+    onClose();
   };
 
   if (confirming && file && printer) {
@@ -332,13 +408,14 @@ export function SendSheet({
         file={file.name}
         printerName={printer.name}
         bedToClear={printer.state.display === "bed_to_clear"}
-        onCancel={() => setConfirming(false)}
+        step={step}
+        onCancel={() => (now.current === "idle" ? setConfirming(false) : close())}
         onStart={() => void run(true)}
       />
     );
   }
   return (
-    <DetailSheet title="Send a file" onClose={() => onClose()}>
+    <DetailSheet title="Send a file" onClose={close}>
       <div className="pp-field">
         <label htmlFor={ids.file}>Sliced file</label>
         <input
@@ -362,10 +439,13 @@ export function SendSheet({
           Not sent: {problem}
         </p>
       )}
+      <SendStep step={step} />
       <div className="pp-dialog-actions">
-        <button type="button" className="pp-button" onClick={() => onClose()}>
-          Cancel
-        </button>
+        {step !== "sending" && (
+          <button type="button" className="pp-button" onClick={close}>
+            Cancel
+          </button>
+        )}
         {ready || offline ? (
           <MutationButton
             primary
@@ -375,7 +455,7 @@ export function SendSheet({
           </MutationButton>
         ) : (
           <button type="button" className="pp-button pp-button-primary" aria-disabled="true">
-            {busy ? "Sending" : "Send"}
+            {step === "idle" ? "Send" : "Sending"}
           </button>
         )}
       </div>

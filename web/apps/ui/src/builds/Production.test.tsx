@@ -89,7 +89,7 @@ describe("Production tab", () => {
       "2",
     ]);
     expect(dispatch![0]).toBe("/api/v2/printer-send-queue/q1/dispatch");
-    expect(dispatch![1]!.body).toBeUndefined();
+    expect(JSON.parse(String(dispatch![1]!.body))).toEqual({ printer_id: "p1" });
     const table = await screen.findByRole("table", { name: "Sends" });
     await waitFor(() => expect(table.textContent).toContain("Sent"), { timeout: 8_000 });
     expect(writes(fetchMock)).toHaveLength(2);

@@ -78,7 +78,7 @@ Transition for lanes: after merging main, rerun the rust-client generator. Do no
 | `POST /api/v2/printer-checkoff/unattributed/{id}/dismiss` | `DismissUnattributedRequest` | `DismissUnattributedReceipt` |
 | `GET /api/v2/printer-send-queue` | | `SendQueue` |
 | `POST /api/v2/printer-send-queue` (`multipart/form-data`) | | `QueuedSendReceipt` |
-| `POST /api/v2/printer-send-queue/{id}/dispatch` | | `SendNowReceipt` |
+| `POST /api/v2/printer-send-queue/{id}/dispatch` | `SendNowRequest` | `SendNowReceipt` |
 | `POST /api/v2/printer-send-queue/{id}/reconcile` | `ReconcileSendRequest` | `QueuedSendReceipt` |
 | `DELETE /api/v2/printer-send-queue/{id}` | | `QueuedSendReceipt` |
 | `GET /api/v2/farm-log` (query `cursor`, `limit`) | | `FarmLogPage` |

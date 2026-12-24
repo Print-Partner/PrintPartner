@@ -144,7 +144,13 @@ async fn exports_in_child() {
     let missing_after_retry = refused_missing(&queue).await;
     assert_eq!(missing_after_retry["id"], missing["id"]);
     for (fixture, receipt) in [(&LEGACY, &legacy), (&MIGRATED, &migrated)] {
-        let (status, refusal) = queue.call("POST", &dispatch_path(fixture), None).await;
+        let (status, refusal) = queue
+            .call(
+                "POST",
+                &dispatch_path(fixture),
+                Some(json!({"printer_id": PRINTER})),
+            )
+            .await;
         assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
         assert_eq!(queue.settled(fixture.id).await, receipt.item);
     }
@@ -230,7 +236,13 @@ fn dispatch_path(artifact: &Staged) -> String {
 }
 
 async fn refused_missing(queue: &Queue) -> Value {
-    let (status, refused) = queue.call("POST", &dispatch_path(&MISSING), None).await;
+    let (status, refused) = queue
+        .call(
+            "POST",
+            &dispatch_path(&MISSING),
+            Some(json!({"printer_id": PRINTER})),
+        )
+        .await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(refused["detail"], MISSING_ARTIFACT);
     let item = queue.settled(MISSING.id).await;
@@ -248,7 +260,13 @@ struct Receipt {
 }
 
 async fn upload(queue: &Queue, fixture: &Staged) -> Receipt {
-    let dispatched = queue.ok("POST", &dispatch_path(fixture), None).await;
+    let dispatched = queue
+        .ok(
+            "POST",
+            &dispatch_path(fixture),
+            Some(json!({"printer_id": PRINTER})),
+        )
+        .await;
     let id = dispatched["job_id"].as_str().unwrap().to_owned();
     assert_eq!(dispatched["item"]["id"], fixture.id);
     assert_eq!(dispatched["item"]["upload_job_id"], id);

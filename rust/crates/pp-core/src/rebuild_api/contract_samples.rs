@@ -181,6 +181,8 @@ const SAMPLE_BODIES: &[(&str, Sample)] = &[
             "expected_draft": null, "expected_header_version": null,
             "header": {"name": "Client contract", "order_number": null, "customer": null, "due_date": null}})
     }),
+    // No such item: refused, and nothing is sent.
+    ("sendQueuedNow", || json!({"printer_id": "client-contract"})),
     // No Source has id 1, so the handler answers its own not-found.
     (
         "setBuildBase",

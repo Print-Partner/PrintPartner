@@ -120,6 +120,12 @@ function core() {
 // Each viewport starts from the same queue.
 let current = core();
 
+/**
+ * Playwright scrolls each button to the same place on a phone, so the next one lies where the last
+ * was pressed. Nobody scrolls there within a double click, which would do nothing.
+ */
+const outwaitDoubleClick = (page) => page.waitForTimeout(900);
+
 async function doubleClickAndFocus(page, grid, undo, problems) {
   let requeues = 0;
   page.on("request", (request) => {
@@ -130,6 +136,7 @@ async function doubleClickAndFocus(page, grid, undo, problems) {
     return requeues;
   };
   const requeue = grid.getByRole("button", { name: "Re-queue: plate-q5.gcode" });
+  await outwaitDoubleClick(page);
   await requeue.click();
   await undo.waitFor({ timeout: 10_000 });
   await requeue.dblclick({ delay: 100 });
@@ -252,6 +259,7 @@ async function check(browser, origin, viewport) {
         .getByRole("region", { name: "Send queue" })
         .screenshot({ path: path.join(SHOTS, `queue-requeue-undo-${size}.png`) });
     }
+    await outwaitDoubleClick(page);
     await undo.click();
     await page
       .getByText("Undone: Re-queued plate-q5.gcode on Micron")

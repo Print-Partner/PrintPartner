@@ -149,12 +149,14 @@ function Plan({ preview: { moves, skipped }, schedule }: Proposed) {
   useLayoutEffect(endPress, []);
   const view = schedule instanceof Error ? null : schedule;
   const names = new Map(view?.printers.map((p) => [p.printer_id, p.printer_name]));
-  const shared = [...names.values()].filter((name, i, all) => all.indexOf(name) !== i);
+  // The page shows any run of spaces as one.
+  const shown = (name: string) => name.trim().replace(/\s+/g, " ");
+  const shared = [...names.values()].map(shown).filter((name, i, all) => all.indexOf(name) !== i);
   const nameOf = (id: string) => {
     const name = names.get(id);
     if (name === undefined) return `printer ${id}`;
     // The core takes two printers of one name, and the user must know which gets the plate.
-    return shared.includes(name) ? `${name} (printer ${id})` : name;
+    return shared.includes(shown(name)) ? `${name} (printer ${id})` : name;
   };
   const blocks =
     view && new Map(view.printers.flatMap((p) => p.blocks.map((block) => [block.id, block])));

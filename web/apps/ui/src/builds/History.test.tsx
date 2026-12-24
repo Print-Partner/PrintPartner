@@ -59,6 +59,7 @@ const requested = (fetchMock: ReturnType<typeof core>) => fetchMock.mock.calls.m
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -186,6 +187,50 @@ describe("UI8-01 History lists the Build's records from one read", () => {
     expect(screen.getByText("Accepted revision 3")).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(row("Accepted revision 1")));
     expect(requested(fetchMock).filter((path) => path.includes("cursor="))).toHaveLength(1);
+  });
+
+  /** History with a refresh under way that never answers, or whose every try fails until `heal`. */
+  const refreshing = async (first: () => Promise<Response>) => {
+    let healed = false;
+    const accepted = entry("revision", "3", 9, "Accepted revision 3");
+    const fetchMock = core(history);
+    const { queryClient } = renderAt("/builds/2/history", fetchMock);
+    const button = await screen.findByRole("button", { name: "Show older entries" });
+    fetchMock.mockImplementation((path) => {
+      if (path !== "/api/v2/plans/2/history") return core(history)(path);
+      if (!healed) return first();
+      return Promise.resolve(json({ ...FIRST, entries: [accepted, ...FIRST.entries] }));
+    });
+    const reads = () => requested(fetchMock).filter((path) => path.endsWith("/history")).length;
+    act(() => void queryClient.invalidateQueries({ queryKey: ["core", "history", 2] }));
+    await waitFor(() => expect(reads()).toBeGreaterThan(1));
+    const older = () => requested(fetchMock).filter((path) => path.includes("cursor="));
+    return { button, older, heal: () => (healed = true) };
+  };
+
+  it("loads older entries when a refresh hangs, and then refreshes again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { button, older, heal } = await refreshing(() => new Promise(() => {}));
+    fireEvent.click(button);
+    await screen.findByRole("button", { name: "Loading older entries" });
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(older()).toHaveLength(0);
+    heal();
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    expect(await screen.findByText("Accepted revision 1")).toBeTruthy();
+    expect(await screen.findByText("Accepted revision 3")).toBeTruthy();
+    expect(rows()).toHaveLength(7);
+    expect(document.activeElement).toBe(row("Accepted revision 1"));
+  });
+
+  it("still says that a refresh failed after older entries were loaded", async () => {
+    const { button } = await refreshing(() => Promise.resolve(json({}, 503)));
+    await screen.findByText(/Could not refresh/);
+    fireEvent.click(button);
+    await screen.findByText("Accepted revision 1");
+    await waitFor(() => expect(screen.getByText(/Could not refresh/)).toBeTruthy());
+    expect(rows()).toHaveLength(6);
+    expect(document.activeElement).toBe(row("Accepted revision 1"));
   });
 
   it("shows Not found for a missing Build and does not retry it", async () => {

@@ -34,6 +34,7 @@ import { proposalsQuery } from "../core/proposals";
 import { reread } from "../core/reread";
 import { readCore, writeCore } from "../core/rust";
 import { useHere, whileHere } from "../core/whileHere";
+import { tasksQuery } from "../core/workflow";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
@@ -1116,6 +1117,7 @@ const refreshAfterAccept = (client: QueryClient, id: number) =>
       ["core", "workflow", id],
       ["core", "history", id],
       buildsQuery.queryKey,
+      tasksQuery.queryKey,
     ].map((queryKey) => reread(client, queryKey)),
   );
 

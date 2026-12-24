@@ -18,6 +18,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { CoreError } from "../core/client";
+import { reread } from "../core/reread";
 import { writeCore } from "../core/rust";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
 import { reason } from "../core/writes";
@@ -51,14 +52,8 @@ const undoQuery = {
 };
 
 async function rereadQueue(queryClient: QueryClient) {
-  const reread = async (queryKey: readonly string[]) => {
-    // Invalidating joins a first read still in flight, which can answer with the queue as it was
-    // before the write.
-    await queryClient.cancelQueries({ queryKey, predicate: ({ state }) => !state.data });
-    await queryClient.invalidateQueries({ queryKey });
-  };
-  void reread(["core", "schedule"]);
-  await reread(sendQueueQuery.queryKey);
+  void reread(queryClient, ["core", "schedule"]);
+  await reread(queryClient, sendQueueQuery.queryKey);
 }
 
 const lastWrite = (queryClient: QueryClient) =>

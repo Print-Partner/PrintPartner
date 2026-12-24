@@ -2443,6 +2443,109 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     expect(accepts[3]).toEqual(accepts[0]);
   });
 
+  /** What Overview reads before it shows the Build and its workflow. */
+  const overview: Record<string, () => Response> = {
+    "/api/v2/plans/2": () =>
+      json({
+        id: 2,
+        name: "Bracket kit",
+        order_number: null,
+        special_request: null,
+        part_count: 2,
+        accepted_progress: { kind: "empty" },
+        build_stale: false,
+        freshness: {
+          status: "current",
+          accepted_input_set_id: 1,
+          accepted_at: "2026-10-02T00:05:00Z",
+        },
+        archived_at: null,
+        last_used_at: null,
+        customer: null,
+        due_date: null,
+      }),
+    "/api/v2/plans/2/layers": () => json({ profile_id: 2, layers: [] }),
+  };
+  /** Holds the reads of `path` made before `land` is called. */
+  const landing = (path: string, before: () => Response, after: () => Response) => {
+    const { fetchMock, held } = holding(APPLY);
+    const old: { answer: () => void; signal: AbortSignal | null | undefined }[] = [];
+    let landed = false;
+    let holdReads = false;
+    const both = vi.fn((asked: string, init?: RequestInit) => {
+      if (asked !== path) return Promise.resolve(overview[asked]?.() ?? fetchMock(asked, init));
+      if (landed) return Promise.resolve(after());
+      if (!holdReads) return Promise.resolve(before());
+      return new Promise<Response>((done) =>
+        old.push({ answer: () => done(before()), signal: init?.signal }),
+      );
+    });
+    const land = () => {
+      landed = true;
+      held[0]!.land(json(RECEIPT));
+    };
+    return { fetchMock: both, held, old, land, hold: () => void (holdReads = true) };
+  };
+
+  it("History shows the new revision when its first read started before the Accept landed", async () => {
+    const page = (...summaries: string[]) => () =>
+      json({
+        plan_id: 2,
+        entries: summaries.map((summary) => ({
+          id: `revision:${summary}`,
+          type: "revision",
+          at: "2026-11-05T10:10:00.000Z",
+          actor: "user",
+          summary,
+          link: { kind: "revision", id: summary },
+        })),
+        next_cursor: null,
+      });
+    const { fetchMock, held, old, land, hold } = landing(
+      "/api/v2/plans/2/history",
+      page("Accepted revision 4"),
+      page("Accepted revision 5", "Accepted revision 4"),
+    );
+    renderAt(fetchMock);
+    hold();
+    const gate = await openGate();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leaving[0]![1](gate);
+    fireEvent.click(screen.getByRole("link", { name: "History" }));
+    await waitFor(() => expect(old).toHaveLength(1));
+    land();
+    await settled();
+    old[0]!.answer();
+    expect(await screen.findByText("Accepted revision 5")).toBeTruthy();
+  });
+
+  it.each([
+    ["Build", "/api/v2/plans/2"],
+    ["workflow", "/api/v2/plans/2/workflow"],
+    ["Plan", "/api/v2/plans/2/drafts"],
+  ])("reads the %s again when its first read crossed the Accept", async (name, path) => {
+    const drafts = () => json({ profile_id: 2, drafts: [DRAFT] });
+    const answer = overview[path] ?? drafts;
+    const { fetchMock, held, old, land, hold } = landing(path, answer, answer);
+    const queryClient = renderAt(fetchMock);
+    const gate = await openGate();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leaving[0]![1](gate);
+    hold();
+    // Overview reads the Build and its workflow. The Plan's own first read is behind the gate,
+    // so only a dropped cache starts it again.
+    if (name === "Plan") act(() => void queryClient.resetQueries({ queryKey: ["core", "plan", 2] }));
+    else fireEvent.click(screen.getByRole("link", { name: "Overview" }));
+    await waitFor(() => expect(old).toHaveLength(1));
+    const asked = () => fetchMock.mock.calls.filter(([url]) => url === path).length;
+    const first = asked();
+    land();
+    await waitFor(() => expect(asked()).toBeGreaterThan(first));
+    expect(old[0]!.signal!.aborted).toBe(true);
+  });
+
   it("does not accept a new preview with Space held since before it", async () => {
     let version = 1;
     const asked = (version: number) => {

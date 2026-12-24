@@ -781,11 +781,11 @@ describe("GRE-2505 what was pressed stays with the Build, and the user is not pu
           answers.push({ land, lose });
         }),
     );
-    const { router } = renderAt("/builds/2/history", fetchMock);
+    const { router, queryClient } = renderAt("/builds/2/history", fetchMock);
     await screen.findByText("Snapshot before apply");
     fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
     await waitFor(() => expect(answers).toHaveLength(1));
-    return { fetchMock, router, first: answers[0]! };
+    return { fetchMock, router, queryClient, first: answers[0]! };
   };
 
   it("sends no second restore after the user left", async () => {
@@ -805,6 +805,30 @@ describe("GRE-2505 what was pressed stays with the Build, and the user is not pu
     await screen.findByText(/A draft is open/);
     expect(screen.queryByRole("button", { name: "Start a draft" })).toBeNull();
     expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  it.each([
+    ["lands", (first: { land: (r: Response) => void }) => first.land(restored())],
+    ["loses its answer", (first: { lose: () => void }) => first.lose()],
+  ])("shows the draft on a Plan still loading when the restore %s", async (_, finish) => {
+    const { fetchMock, router, queryClient, first } = await restoring();
+    const inner = fetchMock.getMockImplementation()!;
+    let old: (() => void) | undefined;
+    fetchMock.mockImplementation((path, init) => {
+      const answer = inner(path, init);
+      if (old || path !== "/api/v2/plans/2/drafts") return answer;
+      return new Promise((done) => (old = () => done(answer)));
+    });
+    await act(() => router.navigate("/builds/3/history"));
+    await act(() => {
+      queryClient.removeQueries({ queryKey: ["core", "plan", 2] });
+      return router.navigate("/builds/2/plan");
+    });
+    await waitFor(() => expect(old).toBeTruthy());
+    finish(first);
+    await settled();
+    old!();
+    expect(await screen.findByText(/A draft is open/)).toBeTruthy();
   });
 
   it("sends no restore when the user left during the read before it", async () => {

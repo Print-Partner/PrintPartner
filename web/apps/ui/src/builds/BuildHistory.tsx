@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject 
 import { Link, useNavigate, useOutletContext } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
 import { PLAN_NETWORK, usePlanHold } from "../core/planNetwork";
+import { reread } from "../core/reread";
 import { readCore, writeCore } from "../core/rust";
 import { LeftScreen, useHere, whileHere } from "../core/whileHere";
 import { isAutoRetryableLostSend, lostSend, newKey } from "../core/writes";
@@ -270,7 +271,7 @@ function useRestore(id: number) {
         return;
       }
       // The user has gone elsewhere, and must not be pulled back. The Plan tab has the draft.
-      if (!here.current) return void client.invalidateQueries({ queryKey: planKey(id) });
+      if (!here.current) return void reread(client, planKey(id));
       // The Plan tab reads the restored draft fresh rather than the draft it last showed.
       client.removeQueries({ queryKey: planKey(id) });
       const state: RestoredState = {
@@ -280,7 +281,7 @@ function useRestore(id: number) {
     },
     onError: (error, entry) => {
       // The draft may be there all the same, and the user may be looking at the Plan by now.
-      if (!here.current) void client.invalidateQueries({ queryKey: planKey(id) });
+      if (!here.current) void reread(client, planKey(id));
       // A refusal ends the key and may mean the snapshot changed, so History reloads. A lost
       // answer keeps the key, so Restore again replays it.
       if (restoreLost(error)) return;

@@ -30,6 +30,7 @@ import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
 import { useModule } from "../core/modules";
 import { PLAN_NETWORK, planScope } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
+import { reread } from "../core/reread";
 import { readCore, writeCore } from "../core/rust";
 import { useHere, whileHere } from "../core/whileHere";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
@@ -1109,7 +1110,7 @@ function AcceptGate({
 const refreshAfterAccept = (client: QueryClient, id: number) =>
   Promise.all(
     [planKey(id), ["core", "build", id], ["core", "workflow", id], ["core", "history", id]].map(
-      (queryKey) => client.invalidateQueries({ queryKey }),
+      (queryKey) => reread(client, queryKey),
     ),
   );
 

@@ -10,10 +10,13 @@ const DOUBLE_CLICK_PX = 24;
 /** How far from a finger a phone still looks for a button when there is none under it. */
 const FINGER_PX = 48;
 
-/** Where an element was: in the window, and on the page, which scrolling does not change. */
-interface Place {
-  seen: string;
-  laidOut: string;
+interface Offset {
+  left: number;
+  top: number;
+}
+/** Where an element was in the window, and how far each element around it was scrolled. */
+interface Place extends Offset {
+  scrolls: ReadonlyMap<Element, Offset>;
 }
 
 interface Press {
@@ -29,7 +32,7 @@ interface Press {
   place: Place | null;
   /** The controls around it, and where each was. */
   around: ReadonlyMap<Element, Place>;
-  /** The user has scrolled since, so what moved with the page is where they put it. */
+  /** The user has scrolled while it was down, so what moved with the page is where they put it. */
   scrolled: boolean;
   /** What it went down in, from the control outwards. */
   path: EventTarget[];
@@ -76,26 +79,42 @@ const near = (press: Press, at: Pick<Press, "x" | "y" | "on">) =>
       (distance(press.area, at) <= DOUBLE_CLICK_PX && !(at.on && isInPlace(press, at.on)))));
 
 function placeOf(element: Element): Place {
-  let { left, top } = element.getBoundingClientRect();
-  const seen = `${Math.round(left)} ${Math.round(top)}`;
+  const { left, top } = element.getBoundingClientRect();
+  const scrolls = new Map<Element, Offset>();
   for (let above = element.parentElement; above; above = above.parentElement) {
-    left += above.scrollLeft;
-    top += above.scrollTop;
+    if (above.scrollLeft || above.scrollTop)
+      scrolls.set(above, { left: above.scrollLeft, top: above.scrollTop });
   }
-  return { seen, laidOut: `${Math.round(left)} ${Math.round(top)}` };
+  return { left, top, scrolls };
 }
 
+const isSame = (a: Offset, b: Offset) =>
+  Math.abs(a.left - b.left) < 1 && Math.abs(a.top - b.top) < 1;
+
 /**
- * Whether an element is not where it was. The browser scrolls by itself too, as when a list gets
- * shorter, and then other things lie under the finger.
+ * Whether an element is not where it was, other than by the user's scrolling. That can be with a
+ * wheel, a key, Tab or the scrollbar, and only a wheel or a finger scrolls during a press. The
+ * browser scrolls by itself when a page gets too short to stay where it was, as when a list does,
+ * and then other things lie under the finger.
  */
-function hasMoved(element: Element, was: Place | null, { scrolled }: Press) {
-  const now = placeOf(element);
-  return scrolled ? now.laidOut !== was?.laidOut : now.seen !== was?.seen;
+function hasMoved(element: Element, was: Place | null | undefined, { up, scrolled }: Press) {
+  if (!was) return true;
+  const { left, top } = element.getBoundingClientRect();
+  if (isSame({ left, top }, was)) return false;
+  if (!up && !scrolled) return true;
+  // Where it would be now if nobody had scrolled.
+  const unscrolled = { left, top };
+  for (let above = element.parentElement; above; above = above.parentElement) {
+    const before = was.scrolls.get(above) ?? { left: 0, top: 0 };
+    const { scrollLeft, scrollTop, scrollWidth, scrollHeight, clientWidth, clientHeight } = above;
+    unscrolled.left += scrollLeft - Math.min(before.left, scrollWidth - clientWidth);
+    unscrolled.top += scrollTop - Math.min(before.top, scrollHeight - clientHeight);
+  }
+  return !isSame(unscrolled, was);
 }
 /** Whether an element was around `press`, and still is where it was then. */
 const isInPlace = (press: Press, element: Element) =>
-  press.around.has(element) && !hasMoved(element, press.around.get(element)!, press);
+  !hasMoved(element, press.around.get(element), press);
 
 /** Its click has come, or never will, so there is nothing left to refuse. */
 function settle(press: Press) {
@@ -273,11 +292,12 @@ const pressOf = (id: number) => presses.findLast((press) => press.pending && pre
 function onPointerUp({ pointerId }: PointerEvent) {
   const press = pressOf(pointerId);
   if (!press) return;
-  press.up = true;
-  press.at = performance.now();
   // What it was on went away under it, as when a list is read again. It does nothing, and
   // neither may its double click, which would be on what lies there now.
   const isGone = press.on && (!press.on.isConnected || hasMoved(press.on, press.place, press));
+  press.around = new Map([...press.around].filter(([control]) => isInPlace(press, control)));
+  press.up = true;
+  press.at = performance.now();
   if (press.guarded || isGone) press.guarded = press.at + DOUBLE_CLICK_MS;
   last = press;
   keyed = false;

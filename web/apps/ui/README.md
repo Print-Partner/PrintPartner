@@ -50,8 +50,8 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   just beside it, where a phone still hands a tap to that control. On
   every screen, a tap that began on one button never presses another that took its place, and when a
   pressed button has moved or gone, a second press there within 800 ms does nothing. A button also
-  moves when the browser scrolls the page by itself, as when a list gets shorter, but not when the
-  user scrolls. That does not hold for a link outside a dialog, which opens another page. A browser presses a button
+  moves when the page gets too short to stay where it was scrolled, as when a list gets shorter, and
+  when anything but a wheel or a finger scrolls it during a press, but not when the user scrolls. That does not hold for a link outside a dialog, which opens another page. A browser presses a button
   when Space is let go, so that file also refuses a Space that went down before
   `endPress`. A press by Space, mouse or touch that went down on a button that was
   off (`aria-disabled`) does nothing if the button is on by the time it is let go;

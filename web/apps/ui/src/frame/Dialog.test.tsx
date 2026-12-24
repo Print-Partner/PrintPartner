@@ -372,19 +372,39 @@ describe("in a dialog whose buttons stay", () => {
     expect(clickAt(button("Less"), 80)).toBe(true);
   });
 
-  it("does not refuse the button that the user scrolled there", () => {
+  const backdrop = () => document.querySelector(".pp-backdrop")!;
+
+  it("does not refuse the button that the user scrolled there, with whatever they did", () => {
     clickAt(button("Less"), 100);
-    fireEvent.wheel(button("Less"));
-    document.querySelector(".pp-backdrop")!.scrollLeft = 40;
+    backdrop().scrollLeft = 40;
     layOut(40);
     expect(clickAt(button("More"), 100)).toBe(true);
   });
 
-  it("refuses the button that the browser scrolled there by itself", () => {
-    clickAt(button("Less"), 100);
-    document.querySelector(".pp-backdrop")!.scrollLeft = 40;
-    layOut(40);
-    expect(clickAt(button("More"), 100)).toBe(false);
+  it("does not refuse the button that a wheel scrolled under a held pointer", () => {
+    fireEvent.pointerDown(backdrop(), { ...at, clientX: 78 });
+    fireEvent.wheel(backdrop());
+    backdrop().scrollLeft = 10;
+    layOut(70);
+    fireEvent.pointerUp(backdrop(), { ...at, clientX: 78 });
+    expect(fireEvent.click(button("Less"), { ...at, clientX: 78, detail: 1 })).toBe(true);
+  });
+
+  it("refuses the button that anything else scrolled under a held pointer", () => {
+    fireEvent.pointerDown(backdrop(), { ...at, clientX: 78 });
+    backdrop().scrollLeft = 10;
+    layOut(70);
+    fireEvent.pointerUp(backdrop(), { ...at, clientX: 78 });
+    expect(fireEvent.click(button("Less"), { ...at, clientX: 78, detail: 1 })).toBe(false);
+  });
+
+  it("refuses the button that moved there as the dialog got too short to stay scrolled", () => {
+    // Nothing has a size here, so a scroll position of 0 is all that is left.
+    backdrop().scrollLeft = 40;
+    clickAt(button("More"), 130);
+    backdrop().scrollLeft = 0;
+    layOut(120);
+    expect(clickAt(button("Less"), 130)).toBe(false);
   });
 
   it("refuses a second tap just beside the pressed button, but not a button that stayed", () => {

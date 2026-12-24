@@ -3736,6 +3736,51 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     },
   );
 
+  it("does not send a customer over one that came while another save kept it off the screen", async () => {
+    const { fetchMock, now, saves, change, answer, waiting } = replacing();
+    const queryClient = renderAt(fetchMock);
+    await edit(GEARS, "7");
+    await waitFor(() => expect(waiting()).toBe(1));
+    change({ customer: "Beta" });
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+    expect(field("Customer").value).toBe("Acme");
+    await edit("Customer", "Acme2");
+    answer();
+    await refusal();
+    expect(saves).toHaveLength(1);
+    expect(now).toMatchObject({ customer: "Beta", gear: 7 });
+    expect(field("Customer").value).toBe("Acme2");
+  });
+
+  it.each([
+    ["typed again", "Acme3", "Acme3"],
+    ["sent again with Enter", null, "Acme2"],
+  ])("does not send a refused customer %s before the page said so", async (_, text, kept) => {
+    const { fetchMock: inner, now, change, answer, waiting } = replacing();
+    let land: (() => void) | undefined;
+    const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+      if (String(init?.body).includes('"value":8')) await new Promise<void>((go) => (land = go));
+      return inner(path, init);
+    }) as unknown as typeof inner;
+    renderAt(fetchMock);
+    await edit(GEARS, "7");
+    await waitFor(() => expect(waiting()).toBe(1));
+    await edit("Customer", "Acme2");
+    await edit(GEARS, "8");
+    change({ customer: "Beta" });
+    answer();
+    await waitFor(() => expect(land).toBeTruthy());
+    // The page says only that it is saving.
+    if (text) await edit("Customer", text);
+    else fireEvent.keyDown(field("Customer"), { key: "Enter" });
+    land!();
+    await refusal();
+    expect(field("Customer").value).toBe(kept);
+    expect(now).toMatchObject({ customer: "Beta", gear: 8 });
+    fireEvent.keyDown(field("Customer"), { key: "Enter" });
+    await waitFor(() => expect(now.customer).toBe(kept));
+  });
+
   it.each([
     ["Customer", "before", "Acme2", "Acme3"],
     ["Customer", "after", "Acme2", "Acme3"],
@@ -3759,12 +3804,13 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
   );
 
   it.each([
-    ["has the same value", { customer: "Beta" }, 0],
-    ["has no other change", { gear: 6 }, 0],
-    ["is as it was accepted", {}, 1],
+    ["has another value", { customer: "Beta" }],
+    ["has another change", { gear: 6 }],
+    // Its Sources can be newer, which the Plan tab does not show.
+    ["looks as it was accepted", {}],
   ])(
-    "sends what was being typed at an Accept to another window's draft only if that one %s (GRE-2561)",
-    async (_, theirs, sends) => {
+    "does not send what was being typed at an Accept to another window's draft that %s (GRE-2561)",
+    async (_, theirs) => {
       const { fetchMock: inner, now, saves, change, answer } = replacing();
       answer();
       let land: (() => void) | undefined;
@@ -3805,11 +3851,10 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
       await screen.findByText(/^Accepted\./);
       await act(() => new Promise((done) => setTimeout(done, 50)));
       act(() => customer.blur());
-      await (sends ? screen.findByText(/^Saved to the draft/) : refusal());
-      expect(saves).toHaveLength(sends);
-      expect(now.customer).toBe(sends ? "Acme2" : before);
+      await refusal();
+      expect(saves).toEqual([]);
+      expect(now.customer).toBe(before);
       expect(customer.value).toBe("Acme2");
-      if (sends) return;
       // The user has seen that it is not saved, so Enter sends it.
       fireEvent.keyDown(customer, { key: "Enter" });
       await waitFor(() => expect(now.customer).toBe("Acme2"));

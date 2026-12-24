@@ -1,6 +1,6 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useId, useLayoutEffect, useState, useSyncExternalStore } from "react";
-import { identityOf, sameHeader, type PlanData } from "./plan";
+import { identityOf, type PlanData } from "./plan";
 
 /** One value typed in one field. */
 interface TypedValue {
@@ -13,8 +13,6 @@ interface TypedValue {
   /** What the core checks a save of it against: `partsVersion` or `headerVersion`. */
   version: (plan: PlanData) => string;
 }
-
-type Diff = NonNullable<PlanData["draft"]>["workspace"]["diff"];
 
 type FieldValue = string | number | boolean | null;
 
@@ -32,15 +30,6 @@ export const partsVersion = ({ draft }: PlanData) =>
 /** What a header save is checked against. A Part save lands whatever became of the header. */
 export const headerVersion = (plan: PlanData) =>
   JSON.stringify([partsVersion(plan), plan.draft?.header?.header_version]);
-
-const hasNoChanges = ({ base_is_current, added, changed, removed }: Diff) =>
-  base_is_current && added.length + changed.length + removed.length === 0;
-
-/** Whether the open draft holds exactly what the accepted Plan does. */
-const isUnchanged = ({ build, draft }: PlanData) =>
-  draft !== null &&
-  sameHeader(draft.header?.header ?? build, build) &&
-  hasNoChanges(draft.workspace.diff);
 
 /** A value, and what the user saw when they began to type it. */
 interface SeenValue extends TypedValue {
@@ -211,13 +200,11 @@ function createUnsavedEdits() {
     },
     /**
      * The turn of a save has come. Says whether it may go to `plan`. It may not when another draft
-     * took the place of the one it is for, unless that one still holds only the accepted Plan, or
-     * when someone else changed one of its fields.
+     * took the place of the one it is for, or when someone else changed one of its fields.
      */
     start: ({ at, values }: SentEdits, plan: PlanData) => {
       const maySend = Object.entries(values).every(([field, { read, seen, draftId }]) => {
-        const isNext = draftId === null && isUnchanged(plan);
-        if (!isNext && !isSameDraft(draftId, draftIdOf(plan))) return false;
+        if (!isSameDraft(draftId, draftIdOf(plan))) return false;
         const now = read(plan);
         const isOurs = (sent: SentValue) => sent.at < at && sent.value === now;
         return now === read(seen) || sentValues.get(field)?.some(isOurs);

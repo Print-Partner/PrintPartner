@@ -169,6 +169,14 @@ let ended = false;
 export const endRequests = (now: boolean) => {
   ended = now;
 };
+export const requestsEnded = () => ended;
+
+/** What a request gets that is not sent: a definite refusal, unlike an answer that was lost. */
+function notSent(path: string) {
+  const error = new CoreError(401, path, "You were signed out, so nothing was sent.");
+  error.problem = true;
+  return error;
+}
 
 export async function fetchCore(
   path: string,
@@ -184,7 +192,7 @@ export async function fetchCore(
   const write = method !== "GET" && method !== "HEAD";
   const manual = write || options?.rejectRedirect === true;
   // Whether the core answers at all is asked without a session.
-  if (ended && path !== "/health") throw new CoreError(401, path);
+  if (ended && path !== "/health") throw notSent(path);
   // A followed 307 or 308 sends the write again to the Location.
   const response = await fetch(path, {
     ...init,

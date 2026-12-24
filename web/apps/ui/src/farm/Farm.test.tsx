@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { endRequests } from "../core/client";
 import { routes } from "../routes";
 import { sockets, type FakeSocket } from "../testSockets";
 import { PRINTER_DISPLAY_STATES } from "../status/PrinterStatus";
@@ -320,6 +321,19 @@ describe("UI3-04 with the stream down the last-known state shows its time", () =
     expect(pulse().textContent).not.toContain("Live updates down");
     act(() => socket().frame({ type: "heartbeat", stream: "s1", seq: 7, at: HEARD }));
     expect(screen.queryByText(/Live printer updates are down/)).toBeNull();
+  });
+
+  it("stays down on a page kept after its session ended", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    renderAt("/farm");
+    snapshot();
+    await screen.findByRole("table", { name: "Printers" });
+    endRequests(true);
+    act(() => socket().close());
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    endRequests(false);
+    expect(sockets).toHaveLength(1);
+    expect(pulse().textContent).toContain("Live updates down. Last known");
   });
 
   it("announces that the pulse went stale", async () => {

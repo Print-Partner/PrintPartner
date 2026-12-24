@@ -4,6 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { routes } from "../routes";
 
+/** Where the app went by loading a page afresh, which jsdom cannot do. */
+const loaded = vi.hoisted(() => vi.fn<(address: string) => void>());
+vi.mock("./leave", () => ({ leaveTo: loaded }));
+
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 const BUILD = {
   id: 2,
@@ -44,6 +48,7 @@ const NOTE = {
 
 afterEach(() => {
   cleanup();
+  loaded.mockClear();
   vi.unstubAllGlobals();
 });
 
@@ -141,8 +146,7 @@ describe("typed text when the session ends", () => {
     expect(box.isConnected && box.value).toBe("Check the fi");
     expect(screen.getByText(NOT_SAVED).textContent).toBe(SIGNED_OUT);
     fireEvent.click(screen.getByRole("link", { name: "sign in" }));
-    await waitFor(() => expect(app.path()).toBe("/login"));
-    expect(screen.queryByText(NOT_SAVED)).toBeNull();
+    await waitFor(() => expect(loaded).toHaveBeenCalledWith("/login?next=%2Fboard"));
   });
 
   it("keeps the name in Create Build, and says so in the dialog", async () => {
@@ -273,17 +277,32 @@ describe("typed text when the session ends", () => {
     expect(decodeURIComponent(link()!)).toContain("step=plate");
   });
 
-  it("opens sign-in for the next page when the user leaves", async () => {
+  it("loads sign-in afresh when the user leaves, and still sends nothing", async () => {
     const app = openApp("/board");
-    type(await note(), NOTE.body);
+    const box = await note();
+    type(box, NOTE.body);
     await app.endSession();
-    await app.go("/builds?view=board");
-    await waitFor(() => expect(app.path()).toBe("/login"));
-    expect(app.next()).toBe("/builds?view=board");
-    expect(screen.queryByText(NOT_SAVED)).toBeNull();
+    expect(box.isConnected && screen.getByText(NOT_SAVED).textContent).toBe(SIGNED_OUT);
+    expect(loaded).not.toHaveBeenCalled();
     app.signInElsewhere();
-    await app.go("/board");
-    await waitFor(() => expect(app.sent.at(-1)).toMatch(/^GET \/api\/v2\/board/));
-    expect(app.path()).toBe("/board");
+    app.sent.length = 0;
+    await app.go("/builds?view=board");
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    expect(loaded.mock.calls).toEqual([["/login?next=%2Fbuilds%3Fview%3Dboard"]]);
+    expect(app.sent).toEqual([]);
+  });
+
+  it("keeps what was typed when a save is pressed on a kept page, and says it was not sent", async () => {
+    const app = openApp("/settings");
+    await screen.findByText("No integrations yet.");
+    fireEvent.click(screen.getByRole("button", { name: "Add Spoolman" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Add Spoolman" }));
+    const url = dialog.getByLabelText<HTMLInputElement>("Base URL");
+    type(dialog.getByLabelText("Name"), "Spools");
+    type(url, "http://192.0.2.20:7912");
+    await app.endSession();
+    fireEvent.click(dialog.getByRole("button", { name: "Save Spoolman" }));
+    await dialog.findByText("You were signed out, so nothing was sent.");
+    expect(url.isConnected && url.value).toBe("http://192.0.2.20:7912");
   });
 });

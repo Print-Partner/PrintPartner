@@ -1,6 +1,7 @@
 import { dtoSchemas, farmPrinterListSchema } from "@print-partner/rust-client";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { z } from "zod";
+import { requestsEnded } from "../core/client";
 
 /**
  * The frames of `GET /ws/printers` (docs/printer-stream.md). The generated client covers
@@ -110,6 +111,8 @@ export function PrinterStreamProvider({ children }: { children: ReactNode }) {
     };
 
     function connect() {
+      // The next session can be on another installation, with other printers.
+      if (requestsEnded()) return;
       const current = new WebSocket(streamUrl(resume));
       socket = current;
       // A socket that never opens counts as quiet too.

@@ -9,10 +9,11 @@ import {
   type QueryObserverOptions,
 } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { RouterProvider, type createBrowserRouter } from "react-router";
+import { createPath, RouterProvider, type createBrowserRouter } from "react-router";
 import { isAuthPath, signInFor } from "./auth/next";
 import { keepsEdits, signedOut } from "./auth/SignedOutNote";
 import { endRequests, onUnauthorized, RedirectedRead, RedirectedWrite } from "./core/client";
+import { leaveTo } from "./frame/leave";
 import { keptPage } from "./frame/SignedOutBanner";
 import { forgetTyped, typedHere } from "./frame/typedText";
 
@@ -105,7 +106,7 @@ export function createQueryClient(): QueryClient {
  */
 const pageOf = (pathname: string) => pathname.toLowerCase().split("/", 2).join("/");
 
-/** Keeps the page open for its text, with this sign-in link, or no longer. It sends nothing. */
+/** Keeps the page open for its text, with this sign-in link. It sends nothing more. */
 function keep(link: string | null) {
   endRequests(link !== null);
   keptPage.set(link);
@@ -129,7 +130,8 @@ const unsavedWrite = (queryClient: QueryClient) =>
  * its unsaved edit stays on screen with `SignedOutNote`; while one is pending or refused,
  * read 401s (such as the refetch after the failed save) do not navigate either. A page
  * the user typed on stays open too, with `SignedOutBanner`, to copy from: it sends nothing
- * more, and leaving it opens sign-in. Every other 401 opens sign-in.
+ * more, and leaving it loads sign-in afresh, so no save that still waits is sent after all.
+ * Every other 401 opens sign-in.
  * Sign-in clears the cache. Provisional (GRE-1429 review). The public account screens handle
  * their own answers.
  */
@@ -151,17 +153,13 @@ function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
     });
     let page = pageOf(router.state.location.pathname);
     const moved = router.subscribe(({ location }) => {
-      const kept = keptPage.get() !== null;
-      if (pageOf(location.pathname) === page) {
-        if (kept) keep(signInFor(location));
-        return;
-      }
+      const left = pageOf(location.pathname) !== page;
       page = pageOf(location.pathname);
-      forgetTyped();
-      keep(null);
-      if (kept && !isAuthPath(location.pathname)) {
-        void router.navigate(signInFor(location), { replace: true });
-      }
+      if (keptPage.get() === null) {
+        if (left) forgetTyped();
+      } else if (left) {
+        leaveTo(isAuthPath(location.pathname) ? createPath(location) : signInFor(location));
+      } else keptPage.set(signInFor(location));
     });
     return () => {
       reads();

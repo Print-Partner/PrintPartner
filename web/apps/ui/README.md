@@ -117,6 +117,7 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   in `next`. `next` is used only when it is a same-origin path to a screen this UI
   routes (`src/auth/next.ts`); `//host`, full URLs and unknown paths open Today.
   `/Settings/` opens `/settings`, since the core serves only the exact path.
+  The gateway fills `next` in when a signed-out browser on the network asks for a page.
   The email is never filled in from the core.
 - **Password recovery.** The request screen sends an email address to the Rust
   auth routes only when reset mail is configured. It shows the same confirmation

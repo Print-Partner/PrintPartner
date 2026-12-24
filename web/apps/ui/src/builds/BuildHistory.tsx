@@ -241,9 +241,15 @@ function useRestore(id: number) {
     if (!restore) {
       const key = newKey();
       // The base and draft the restore names are read now, not from an older screen. The read is
-      // this press's own, so nothing that reads the Plan again can end it.
+      // this press's own, so nothing that reads the Plan again can end it. A failed one ends the
+      // press: its next try could wait for a hidden window, and restore over a later draft.
       const plan = await client
-        .fetchQuery({ ...planQuery(id), queryKey: ["restore-plan", id, key], gcTime: 0 })
+        .fetchQuery({
+          ...planQuery(id),
+          queryKey: ["restore-plan", id, key],
+          gcTime: 0,
+          retry: false,
+        })
         .catch((error: Error) => {
           // A missing Build still answers 404, so the tab shows Not found.
           throw error instanceof CoreError ? error : new PlanReadError(error);

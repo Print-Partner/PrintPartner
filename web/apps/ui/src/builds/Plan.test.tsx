@@ -447,7 +447,9 @@ describe("Plan refresh after Source changes", () => {
     click("Refresh from Sources");
     await screen.findByText(/^The core could not confirm refresh\./);
     // Signing in loads the app afresh, without the request that could be checked.
-    expect(screen.getByText(/After you sign in, the Plan tab shows the refreshed draft/)).toBeTruthy();
+    expect(
+      screen.getByText(/After you sign in, the Plan tab shows the refreshed draft/),
+    ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Check refresh" })).toBeNull();
     expect(screen.queryByText(/^Refresh refused/)).toBeNull();
     expect(screen.getByText(/this change may not be saved/)).toBeTruthy();
@@ -2607,10 +2609,11 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     await screen.findByRole("heading", { name: "Library" });
     await endSession();
     const said = (await screen.findByText(/^You were signed out\./)).closest("[role=alert]")!;
-    expect(within(said as HTMLElement).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-      "Name: (blank)",
-      "Customer: Acme Tools",
-    ]);
+    expect(
+      within(said as HTMLElement)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["Name: (blank)", "Customer: Acme Tools"]);
     expect(writes(fetchMock)).toEqual([]);
   });
 
@@ -3025,9 +3028,11 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     await act(() => vi.advanceTimersByTimeAsync(ACCEPT_ANSWER_MS));
     vi.useRealTimers();
     expect(held).toHaveLength(3);
-    expect(within(gate).getAllByRole("alert").map((alert) => alert.textContent)).not.toContainEqual(
-      expect.stringMatching(/not known|could not confirm/),
-    );
+    expect(
+      within(gate)
+        .getAllByRole("alert")
+        .map((alert) => alert.textContent),
+    ).not.toContainEqual(expect.stringMatching(/not known|could not confirm/));
     await pressAccept(gate);
     await waitFor(() => expect(held).toHaveLength(4));
     const sent = writes(fetchMock).filter(({ path }) => path === APPLY);
@@ -3238,25 +3243,43 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
 
   it("keeps the request of a lost answer whose own retry waited until it was cancelled", async () => {
     const { fetchMock, held } = holding(APPLY);
-    renderAt(fetchMock);
+    const client = renderAt(fetchMock);
+    const { mutations } = client.getDefaultOptions();
+    client.setDefaultOptions({ mutations: { ...mutations, retryDelay: 100 } });
     const first = await openGate();
     await pressAccept(first);
     await waitFor(() => expect(held).toHaveLength(1));
-    focusManager.setFocused(false);
-    try {
-      held[0]!.lose();
-      await settled();
-      leaving[0]![1](first);
-    } finally {
-      act(() => focusManager.setFocused(undefined));
-    }
+    held[0]!.lose();
     await settled();
+    leaving[0]![1](first);
+    await act(() => new Promise((done) => setTimeout(done, 150)));
+    expect(held).toHaveLength(1);
     const gate = await openGate();
     await within(gate).findByText(/could not confirm whether Accept went through/);
     await pressAccept(gate);
     await waitFor(() => expect(held).toHaveLength(2));
     const [sent, again] = writes(fetchMock);
     expect(again).toEqual(sent);
+  });
+
+  it("sends no Accept once a hidden window is back that the core did not get before (GRE-2544)", async () => {
+    const { fetchMock, held } = holding(APPLY);
+    renderAt(fetchMock);
+    const gate = await openGate();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(1));
+    focusManager.setFocused(false);
+    try {
+      for (const tries of [1, 2, 3]) {
+        await waitFor(() => expect(held).toHaveLength(tries));
+        held[tries - 1]!.lose();
+      }
+      await within(gate).findByText(/could not confirm whether Accept went through/);
+    } finally {
+      act(() => focusManager.setFocused(undefined));
+    }
+    await settled();
+    expect(held).toHaveLength(3);
   });
 
   it("reads the preview again when a refusal comes during the reopened gate's first read", async () => {
@@ -4810,8 +4833,8 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
       try {
         await act(async () => fail!());
         await act(() => new Promise((done) => setTimeout(done, 20)));
-        // The refresh that Customer waits for goes on, and no other one takes its place.
-        expect(waiting()).toBe(1);
+        // The read that Customer waits for goes on. The tab's own refresh runs beside it.
+        expect(waiting()).toBe(2);
         await act(async () => release());
       } finally {
         act(() => onlineManager.setOnline(true));
@@ -5005,7 +5028,9 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
           after,
           fields: ["quantity_override"],
         };
-        return json("gear" in theirs ? { ...read, diff: { ...read.diff, changed: [change] } } : read);
+        return json(
+          "gear" in theirs ? { ...read, diff: { ...read.diff, changed: [change] } } : read,
+        );
       }) as unknown as typeof inner;
       renderAt(fetchMock);
       const gate = await openGate();

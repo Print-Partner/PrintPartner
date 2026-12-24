@@ -1,5 +1,5 @@
 import type { DraftWorkspace } from "@print-partner/rust-client";
-import { hashKey, onlineManager } from "@tanstack/react-query";
+import { focusManager, hashKey, onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -166,6 +166,7 @@ const holdAnswer = ({ now }: ReturnType<typeof planCore>) => {
 afterEach(() => {
   cleanup();
   onlineManager.setOnline(true);
+  focusManager.setFocused(undefined);
   vi.unstubAllGlobals();
 });
 
@@ -216,6 +217,54 @@ describe("GRE-2544 the Plan tab saves only to the Plan it was read from", () => 
     );
   });
 
+  it("sends nothing once a hidden window is back that the core did not get before", async () => {
+    const core = planCore({ draftId: 9 });
+    openPlan(core);
+    await screen.findByRole("textbox", { name: GEAR });
+    core.now.down = true;
+    focusManager.setFocused(false);
+    await edit(GEAR, "7");
+    await screen.findByText(/Save not confirmed: stl\/gear\.stl quantity: 7\./);
+    core.now.down = false;
+    act(() => focusManager.setFocused(true));
+    await waitFor(() => expect(field(GEAR).readOnly).toBe(false));
+    await settled();
+    expect(core.saves).toEqual([]);
+    expect(field(GEAR).value).toBe("7");
+  });
+
+  it("does not let a refresh of the hidden Plan hold a save's own read, nor the edits behind it", async () => {
+    const core = planCore({ draftId: 9 });
+    let lose: (() => void) | null = null;
+    let holds = false;
+    const { fetchMock } = core;
+    core.fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      if (!holds || path !== PLAN) return fetchMock(path, init);
+      holds = false;
+      return new Promise<Response>((_, reject) => (lose = () => reject(new TypeError("lost"))));
+    });
+    const client = openPlan(core);
+    await screen.findByRole("textbox", { name: GEAR });
+    const release = holdAnswer(core);
+    await edit("Name", "Bracket kit v2");
+    await waitFor(() => expect(core.saves).toHaveLength(1));
+    await edit(GEAR, "7");
+    holds = true;
+    act(() => void client.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+    await waitFor(() => expect(lose).toBeTruthy());
+    focusManager.setFocused(false);
+    core.now.unread = true;
+    release();
+    await screen.findByText(/Not saved: stl\/gear\.stl quantity: 7\./);
+    expect(field(GEAR).readOnly).toBe(true);
+    core.now.unread = false;
+    act(() => focusManager.setFocused(true));
+    await waitFor(() => expect(field(GEAR).readOnly).toBe(false), { timeout: 3000 });
+    await settled();
+    expect(core.saves).toHaveLength(1);
+    expect(field(GEAR).value).toBe("7");
+  });
+
   it("says that a save landed whose answer was lost, once the Plan can be read", async () => {
     const core = planCore({ draftId: 9 });
     core.now.answer = lost;
@@ -258,7 +307,7 @@ describe("GRE-2544 the Plan tab saves only to the Plan it was read from", () => 
     const core = planCore();
     openPlan(core);
     await screen.findByText(NO_DRAFT);
-    // The first try never gets there. Another window accepts a Plan before the second.
+    // The answer to the first try is lost. Another window accepts a Plan before the second.
     core.now.answer = async () => {
       core.now.answer = async (saved) => saved;
       Object.assign(core.now, { draft: null, base: { revision_id: 5, plan_version: 4 } });
@@ -330,6 +379,25 @@ describe("GRE-2544 the Plan tab saves only to the Plan it was read from", () => 
     Object.assign(core.now, { draft: null, ...to });
     release();
     await screen.findByText(/^Not saved: .+ Not saved: Order number: PO-8\.$/);
+    expect(core.saves).toHaveLength(1);
+    expect(core.now.draft).toBeNull();
+    expect(field("Order number").value).toBe("PO-8");
+  });
+
+  it("starts no second draft for a value typed before another window discarded the first", async () => {
+    const core = planCore();
+    openPlan(core);
+    await screen.findByText(NO_DRAFT);
+    const release = holdAnswer(core);
+    await edit("Name", "Bracket kit v2");
+    await waitFor(() => expect(core.saves).toHaveLength(1));
+    fireEvent.change(field("Order number"), { target: { value: "PO-8" } });
+    core.now.draft = null;
+    release();
+    await screen.findByText(NO_DRAFT);
+    await waitFor(() => expect(field("Name").value).toBe("Bracket kit"));
+    fireEvent.blur(field("Order number"));
+    await screen.findByText(/Not saved: Order number: PO-8\.$/);
     expect(core.saves).toHaveLength(1);
     expect(core.now.draft).toBeNull();
     expect(field("Order number").value).toBe("PO-8");

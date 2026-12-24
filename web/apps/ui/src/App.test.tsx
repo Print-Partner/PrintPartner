@@ -454,26 +454,55 @@ describe("the app's QueryClient", () => {
     expect(mutationFn).toHaveBeenCalledTimes(1);
   });
 
-  it("goes on with a retry once a hidden window is back, with the network still down", async () => {
+  it("ends the retries of a change while the window is hidden, and sends nothing once it is back", async () => {
     const mutationFn = vi.fn(() => Promise.reject(new TypeError("Failed to fetch")));
     const client = createQueryClient();
     client.mount();
     const observer = new MutationObserver(client, { mutationFn, retry: 1, retryDelay: 0 });
     try {
-      onlineManager.setOnline(false);
       focusManager.setFocused(false);
-      const sent = observer.mutate().catch((error: Error) => error.message);
-      await waitFor(() => expect(observer.getCurrentResult().isPaused).toBe(true));
-      focusManager.setFocused(true);
-      expect(await sent).toBe("Failed to fetch");
+      await expect(observer.mutate()).rejects.toThrow("Failed to fetch");
       expect(mutationFn).toHaveBeenCalledTimes(2);
-      onlineManager.setOnline(true);
+      focusManager.setFocused(true);
       await new Promise((settled) => setTimeout(settled, 20));
       expect(mutationFn).toHaveBeenCalledTimes(2);
     } finally {
       focusManager.setFocused(undefined);
-      onlineManager.setOnline(true);
       client.unmount();
+    }
+  });
+
+  it("waits a second and then two between the tries of a change", async () => {
+    vi.useFakeTimers();
+    try {
+      const mutationFn = vi.fn(() => Promise.reject(new TypeError("Failed to fetch")));
+      const observer = new MutationObserver(createQueryClient(), { mutationFn, retry: 2 });
+      const sent = observer.mutate().catch((error: Error) => error.message);
+      const tries: number[] = [];
+      for (const wait of [900, 200, 1800, 200]) {
+        await vi.advanceTimersByTimeAsync(wait);
+        tries.push(mutationFn.mock.calls.length);
+      }
+      expect(tries).toEqual([1, 2, 2, 3]);
+      expect(await sent).toBe("Failed to fetch");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails a change whose retry comes long after it was due, as when the computer slept", async () => {
+    vi.useFakeTimers();
+    try {
+      const mutationFn = vi.fn(() => Promise.reject(new TypeError("Failed to fetch")));
+      const observer = new MutationObserver(createQueryClient(), { mutationFn, retry: 2 });
+      const sent = observer.mutate().catch((error: Error) => error.message);
+      await vi.advanceTimersByTimeAsync(100);
+      vi.setSystemTime(Date.now() + 60_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await sent).toBe("Failed to fetch");
+      expect(mutationFn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
     }
   });
 

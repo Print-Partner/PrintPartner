@@ -73,8 +73,10 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   4 s. The core alone decides: reads and changes also run while the browser
   reports no network (`createQueryClient` in `src/App.tsx`), since the core can
   be on the same computer. A change that cannot reach the core fails, after its
-  own retries; it is never held for the network. A retry due while the window is
-  hidden runs when the window is back. Reads run again on reconnect, except on
+  own retries; it is never held for the network. Those retries run a second or two
+  after each other, also while the window is hidden, and one that is more than 10 s
+  late, as when the computer slept, is not sent (`retryOnTime`). So nothing goes
+  out because the user came back to the window. Reads run again on reconnect, except on
   Board and account setup, where a refused read would drop typed text. An action that
   could publish, replace or drop the draft (Restore as draft, Apply, revoking this
   device) is off, with the reason, while a Plan save is running (`usePlanSaving` in

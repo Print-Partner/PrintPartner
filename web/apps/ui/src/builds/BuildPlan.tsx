@@ -226,18 +226,26 @@ function useDraftWrites(
     return data;
   };
   /**
-   * Reads the Plan before the next write in the queue goes. One try, so that the queue never waits
-   * for a retry: without an answer nothing more is sent (`edits.doubt`), and the tab reads on.
+   * Reads the Plan before the next write in the queue goes. One try of its own, which no other
+   * refresh joins or ends, so that the queue never waits for a retry: without an answer nothing
+   * more is sent (`edits.doubt`), and the tab reads on.
    */
   const settle = async (key: string, error: Error | null) => {
     bodies.current.delete(key);
     if (recovery.current || isNotSentAfter(error)) return;
     await client.cancelQueries({ queryKey: planKey(id), exact: true });
     const settledAt = edits.now();
-    await client.prefetchQuery({ ...read, retry: false, staleTime: 0 });
-    if (edits.isReadSince(settledAt)) return;
-    edits.doubt();
-    void client.prefetchQuery({ ...read, staleTime: 0 });
+    const refreshes = () => client.getQueryState(planKey(id))?.dataUpdateCount;
+    const before = refreshes();
+    try {
+      const plan = await read.queryFn({ signal: AbortSignal.timeout(REFRESH_ANSWER_MS) });
+      // A refresh that began and ended meanwhile is newer.
+      if (refreshes() === before) client.setQueryData(planKey(id), plan);
+    } catch {
+      if (edits.isReadSince(settledAt)) return;
+      edits.doubt();
+      void client.prefetchQuery({ ...read, staleTime: 0 });
+    }
   };
   const observed = async <T,>(data: PlanData, save: () => Promise<T>) => {
     try {

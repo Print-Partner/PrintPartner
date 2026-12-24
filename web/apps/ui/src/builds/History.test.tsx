@@ -4,7 +4,7 @@ import type {
   DraftWorkspace,
   Health,
 } from "@print-partner/rust-client";
-import { onlineManager } from "@tanstack/react-query";
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -706,29 +706,37 @@ describe("UI8-02 R on a snapshot opens Restore as draft into the Accept gate", (
     expect(writes(fetchMock)).toHaveLength(1);
   });
 
-  it("sends no Restore on reconnect whose first read of the Plan failed, once the user has left", async () => {
-    let isDown = false;
-    const inner = restoreCore(restored, { open: true });
-    const fetchMock = vi.fn((path: string, init?: RequestInit) =>
-      isDown && path.startsWith("/api/v2/plans/2/drafts")
-        ? Promise.reject<Response>(new TypeError("Failed to fetch"))
-        : inner(path, init),
-    ) as unknown as typeof inner;
-    const { router } = renderAt("/builds/2/history", fetchMock);
-    await screen.findByText("Snapshot before apply");
-    isDown = true;
-    onlineManager.setOnline(false);
-    try {
-      fireEvent.click(screen.getByRole("button", { name: "Restore as draft" }));
-      await screen.findByText(/^Restoring/);
-      await act(() => router.navigate("/builds"));
-      isDown = false;
-    } finally {
-      act(() => onlineManager.setOnline(true));
-    }
-    await act(() => new Promise((settled) => setTimeout(settled, 100)));
-    expect(writes(fetchMock)).toEqual([]);
-  });
+  it.each([
+    ["the network", () => onlineManager.setOnline(false)],
+    ["the window", () => focusManager.setFocused(false)],
+  ])(
+    "ends a Restore whose read of the Plan failed, and sends nothing when %s is back (GRE-2544)",
+    async (_, leave) => {
+      let isDown = false;
+      const inner = restoreCore(restored, { open: true });
+      const fetchMock = vi.fn((path: string, init?: RequestInit) =>
+        isDown && path.startsWith("/api/v2/plans/2/drafts")
+          ? Promise.reject<Response>(new TypeError("Failed to fetch"))
+          : inner(path, init),
+      ) as unknown as typeof inner;
+      renderAt("/builds/2/history", fetchMock);
+      await screen.findByText("Snapshot before apply");
+      isDown = true;
+      leave();
+      try {
+        fireEvent.click(screen.getByRole("button", { name: "Restore as draft" }));
+        await screen.findByText(/Could not read the Plan before restoring/);
+        isDown = false;
+      } finally {
+        act(() => {
+          onlineManager.setOnline(true);
+          focusManager.setFocused(undefined);
+        });
+      }
+      await act(() => new Promise((settled) => setTimeout(settled, 100)));
+      expect(writes(fetchMock)).toEqual([]);
+    },
+  );
 
   it("names a refused edit of the Plan that Restore as draft replaces", async () => {
     const plan = restoreCore(restored, { open: true });

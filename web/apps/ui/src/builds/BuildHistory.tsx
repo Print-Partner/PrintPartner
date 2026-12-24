@@ -10,7 +10,7 @@ import { LeftScreen, useHere, whileHere } from "../core/whileHere";
 import { isAutoRetryableLostSend, lostSend, newKey } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { UndoOutcome, useBurstUndo } from "../screen/BurstUndo";
-import { OlderEntries, pagedScreenState } from "../screen/OlderEntries";
+import { OlderEntries, usePagedScreenState } from "../screen/OlderEntries";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import { NotFound } from "../screen/screens";
 import { planKey, planQuery, type RestoredState } from "./BuildPlan";
@@ -336,7 +336,11 @@ export function BuildHistory() {
   useEffect(() => {
     if (restore.isError || closed) restoreMessage.current?.focus();
   }, [restore.isError, closed, restore.submittedAt]);
-  const state = pagedScreenState(query, connection, (data) => data.pages[0]?.entries.length === 0);
+  const state = usePagedScreenState(
+    query,
+    connection,
+    (data) => data.pages[0]?.entries.length === 0,
+  );
   const missing = (error: Error | null) =>
     error instanceof CoreError && error.status === 404 && error.code !== "snapshot_not_found";
   if ((missing(query.error) && !query.data) || missing(restore.error)) {

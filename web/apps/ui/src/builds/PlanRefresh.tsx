@@ -1,6 +1,6 @@
 import type { RefreshDraftRequest } from "@print-partner/rust-client";
 import { useMutation } from "@tanstack/react-query";
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { CoreError, sentSignedOut } from "../core/client";
 import { readCore, RequestContractError, writeCoreAnswer } from "../core/rust";
 import { newKey } from "../core/writes";
@@ -220,15 +220,4 @@ export function RefreshNotice({
       )}
     </section>
   );
-}
-
-/** Unsaved values belong to the old workspace. Keep them as text if Part identities change. */
-export type PendingEdits = Map<string, string[]>;
-export function usePendingEdits(pending: PendingEdits, key: string, values: string[]) {
-  useLayoutEffect(() => {
-    pending.set(key, values);
-    return () => {
-      pending.delete(key);
-    };
-  });
 }

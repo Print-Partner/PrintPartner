@@ -1211,7 +1211,8 @@ p[data-credential-status="missing"] {
 }
 
 .pp-plan-parts :is(th, td),
-.pp-gate-header :is(th, td) {
+.pp-gate-header :is(th, td),
+.pp-unsaved-edits {
   overflow-wrap: anywhere;
 }
 

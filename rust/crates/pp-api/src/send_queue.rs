@@ -99,6 +99,7 @@ pub struct SendNowReceipt {
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SendNowRequest {
+    #[cfg_attr(feature = "codegen", schemars(regex(pattern = r"\S")))]
     pub printer_id: String,
     /// Skips the idle check. The generated client leaves it out.
     #[serde(default)]
@@ -109,7 +110,7 @@ pub struct SendNowRequest {
 /// The item is not on the printer the user or Send ready chose.
 const MOVED: Reply = Reply::Refused {
     status: 409,
-    detail: "This file moved to another printer, so nothing was sent. Check its printer, then send it again.",
+    detail: "This file moved to another printer, so nothing was sent.",
     code: Some("send_moved"),
 };
 
@@ -587,9 +588,7 @@ async fn dispatch(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    // Serde also reads a struct from an array, so only an object gets that far.
-    let request = object(&body).map(|body| serde_json::from_value(Value::Object(body)));
-    let Some(Ok(SendNowRequest { printer_id, force })) = request else {
+    let Some(SendNowRequest { printer_id, force }) = send_now_request(&body) else {
         return failure(
             StatusCode::BAD_REQUEST,
             "Send {\"printer_id\": the item's printer_id}",
@@ -602,6 +601,16 @@ async fn dispatch(
         })
         .await,
     )
+}
+
+/// Send now's body, or `None` for one that does not name one printer. Serde
+/// also reads a struct from an array, so only an object gets that far, and it
+/// refuses a field named twice only when it reads the text itself.
+fn send_now_request(body: &[u8]) -> Option<SendNowRequest> {
+    object(body)?;
+    serde_json::from_slice(body)
+        .ok()
+        .filter(|request: &SendNowRequest| !request.printer_id.trim().is_empty())
 }
 
 async fn reconcile(

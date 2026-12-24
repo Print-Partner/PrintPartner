@@ -25,7 +25,6 @@ const LABELS: Readonly<Record<RowAction, string>> = {
 const UNCONFIRMED =
   "Print Partner could not confirm what the core did, so this row shows what the core has. Nothing was sent again.";
 const MOVED = "This file moved to another printer, so this window sent nothing.";
-const SEND_AGAIN = " Check its printer, then send it again.";
 const WAITING = "Waiting for the core's answer.";
 
 /**
@@ -95,14 +94,21 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
   const actions = actionsFor(item);
   if (confirm && confirm.item.printer_id !== item.printer_id) {
     setConfirm(null);
-    // It may have been sent from there by now.
-    setNotice(actions.includes("send-now") ? MOVED + SEND_AGAIN : MOVED);
+    setNotice(MOVED);
   }
   const group = useRef<HTMLDivElement>(null);
+  /** The button here that has focus. A button that is taken away tells nobody. */
+  const focused = useRef<HTMLElement | null>(null);
   useEffect(() => {
     // The question closed by itself, and the button that opened it is gone too.
     if (notice === MOVED && document.activeElement === document.body) group.current?.focus();
   }, [notice]);
+  useEffect(() => {
+    if (!focused.current || focused.current.isConnected) return;
+    // Another window sent the file or answered for it, and the row dropped the button.
+    focused.current = null;
+    if (document.activeElement === document.body) group.current?.focus();
+  });
 
   const run = async (item: QueuedSend, action: RowAction) => {
     setConfirm(null);
@@ -150,6 +156,11 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
       className="pp-row-actions"
       role="group"
       aria-label={`Actions for ${item.filename}`}
+      onFocus={({ currentTarget, target }) => {
+        // React also reports focus in the question, which takes care of its own.
+        focused.current = currentTarget.contains(target) ? target : null;
+      }}
+      onBlur={() => (focused.current = null)}
     >
       {actions.map((action) => (
         <RowButton

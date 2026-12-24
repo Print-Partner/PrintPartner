@@ -299,7 +299,7 @@ status routes.
 | Route | Answer |
 | --- | --- |
 | `POST /printer-send-queue` (Add to queue) | 200 `QueuedSendReceipt` with `state: "queued"`. A `multipart/form-data` upload; see [Add to queue](#add-to-queue-gre-1227). |
-| `POST /printer-send-queue/{id}/dispatch` (Send now) | 200 `SendNowReceipt`. Body `SendNowRequest`, `{"printer_id": "<the printer the user saw>"}`. When the item is on another printer by now, 409 `send_moved` and nothing is sent (GRE-2551); a body that is not that shape is 400. `"force": true` skips the idle check; the replacement UI never sends it. |
+| `POST /printer-send-queue/{id}/dispatch` (Send now) | 200 `SendNowReceipt`. Body `SendNowRequest`, `{"printer_id": "<the printer the user saw>"}`. When the item is on another printer by now, 409 `send_moved` and nothing is sent (GRE-2551); a body that is not that shape, or names no printer or two, is 400. `"force": true` skips the idle check; the replacement UI never sends it. |
 | `POST /printer-send-queue/drain` (Send ready) | 200 `{results: [{item_id, job_id} or {item_id, error}]}`, or one 403 `FEATURE_DISABLED` / 500 `FEATURE_TOGGLES_INVALID` when Farm refuses a ready item. Optional `printer_id` must be a non-empty string. |
 | `POST /printer-send-queue/{id}/reconcile` | 200 `QueuedSendReceipt`. Body `ReconcileSendRequest`, `{"printed": true|false, "job_id": "<upload_job_id>"}`; `job_id` may be omitted or null only when the item has no `upload_job_id`. A `job_id` for another send is 409 `send_changed`; a body that is not that shape is 400. |
 | `DELETE /printer-send-queue/{id}` (Remove) | 200 `QueuedSendReceipt`, and the item's staged directory is deleted. |

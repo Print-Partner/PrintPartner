@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import type { QueuedSend } from "../core/sendQueue";
 import {
   BED,
   fakeCore,
@@ -23,6 +24,8 @@ const sentTo = (fetchMock: ReturnType<typeof fakeCore>["fetchMock"]) =>
 
 const row = async (filename: string) =>
   within(await screen.findByRole("group", { name: `Actions for ${filename}` }));
+
+const MOVED = "This file moved to another printer, so this window sent nothing.";
 
 /** The row's State cell, so a test cannot pass on another row's text. */
 const stateOf = (filename: string) =>
@@ -190,7 +193,7 @@ describe("Production row actions", () => {
     queue[0]!.printer_id = "p2";
     await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.getByText(/^This file moved to another printer, .* then send it again/)).toBeTruthy();
+    expect(screen.getByText(MOVED)).toBeTruthy();
     expect(dispatches(fetchMock)).toEqual([]);
     fireEvent.click((await row("start.gcode")).getByRole("button", { name: "Send now" }));
     const again = await screen.findByRole("dialog", { name: "Start this print?" });
@@ -199,23 +202,50 @@ describe("Production row actions", () => {
     await waitFor(() => expect(sentTo(fetchMock)).toEqual([{ printer_id: "p2" }]));
   });
 
-  it("does not say to send a file again that was sent from its new printer", async () => {
+  /** Opens the start question from the keyboard; `reread` applies a change from another window. */
+  async function askThenChange() {
     const { fetchMock, queue } = fakeCore({ items: [START], printers: TWO_PRINTERS });
     const { queryClient } = renderAt(fetchMock);
-    const send = (await row("start.gcode")).getByRole("button", { name: "Send now" });
+    const group = await screen.findByRole("group", { name: "Actions for start.gcode" });
+    const send = within(group).getByRole("button", { name: "Send now" });
     send.focus();
     fireEvent.click(send);
     await screen.findByRole("dialog", { name: "Start this print?" });
-    Object.assign(queue[0]!, { printer_id: "p2", state: "done" });
-    await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const reread = async (change: Partial<QueuedSend>) => {
+      Object.assign(queue[0]!, change);
+      await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      // The sheet returns focus a moment after it closes.
+      await act(() => new Promise((settled) => setTimeout(settled, 20)));
+    };
+    return { send, reread, group };
+  }
+
+  it("keeps focus in the row when the file moved and was sent from its new printer", async () => {
+    const { reread, group } = await askThenChange();
+    await reread({ printer_id: "p2", state: "done" });
     expect(stateOf("start.gcode")).toBe("Sent");
-    const actions = screen.getByRole("group", { name: "Actions for start.gcode" });
-    expect(actions.textContent).toBe(
-      "This file moved to another printer, so this window sent nothing.",
-    );
-    await act(() => new Promise((settled) => setTimeout(settled, 20)));
-    expect(document.activeElement).toBe(actions);
+    expect(group.textContent).toBe(MOVED);
+    expect(document.activeElement).toBe(group);
+  });
+
+  it("does so too when it reads the move first and the send later", async () => {
+    const { send, reread, group } = await askThenChange();
+    await reread({ printer_id: "p2" });
+    expect(document.activeElement).toBe(send);
+    await reread({ state: "done" });
+    expect(stateOf("start.gcode")).toBe("Sent");
+    // It says nothing about sending the file again.
+    expect(group.textContent).toBe(MOVED);
+    expect(document.activeElement).toBe(group);
+  });
+
+  it("takes no focus that the user had moved away before the button went", async () => {
+    const { send, reread } = await askThenChange();
+    await reread({ printer_id: "p2" });
+    act(() => send.blur());
+    await reread({ state: "done" });
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("sends nothing for a press that was held while the item moved", async () => {

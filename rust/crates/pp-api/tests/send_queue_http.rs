@@ -1099,6 +1099,13 @@ async fn gre_2551_send_now_refuses_an_item_that_moved_to_another_printer() {
         (r#"{"force":true}"#, StatusCode::BAD_REQUEST, None),
         (r#"["p-b"]"#, StatusCode::BAD_REQUEST, None),
         (r#"["p-b",true]"#, StatusCode::BAD_REQUEST, None),
+        (r#"{"printer_id":""}"#, StatusCode::BAD_REQUEST, None),
+        (r#"{"printer_id":"  "}"#, StatusCode::BAD_REQUEST, None),
+        (
+            r#"{"printer_id":"p-a","printer_id":"p-b"}"#,
+            StatusCode::BAD_REQUEST,
+            None,
+        ),
     ] {
         let (answered, problem) = queue.send("POST", path, body).await;
         assert_eq!(answered, status, "{body}: {problem}");

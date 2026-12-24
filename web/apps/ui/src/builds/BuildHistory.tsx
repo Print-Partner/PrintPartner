@@ -3,6 +3,7 @@ import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-q
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Link, useNavigate, useOutletContext } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
+import { PLAN_NETWORK, usePlanHold } from "../core/planNetwork";
 import { readCore, writeCore } from "../core/rust";
 import { isAutoRetryableLostSend, lostSend, newKey } from "../core/writes";
 import { useConnection } from "../frame/connection";
@@ -110,14 +111,20 @@ function UndoCell({
   entry,
   onUndo,
   onRestore,
+  restoreOff,
 }: {
   entry: Entry;
   onUndo: (entry: Entry) => void;
   onRestore: (entry: Entry) => void;
+  restoreOff: string | null;
 }) {
   const { undo } = entry;
   if (entry.type === "snapshot" && entry.restorable === true) {
-    return <MutationButton onClick={() => onRestore(entry)}>Restore as draft</MutationButton>;
+    return (
+      <MutationButton onClick={() => onRestore(entry)} off={restoreOff}>
+        Restore as draft
+      </MutationButton>
+    );
   }
   if (entry.type === "snapshot" && entry.restorable === false) {
     return (
@@ -151,11 +158,13 @@ function HistoryTable({
   entries,
   onUndo,
   onRestore,
+  restoreOff,
   table,
 }: {
   entries: Entry[];
   onUndo: (entry: Entry) => void;
   onRestore: (entry: Entry) => void;
+  restoreOff: string | null;
   table: RefObject<HTMLTableElement | null>;
 }) {
   const hint = useId();
@@ -164,7 +173,8 @@ function HistoryTable({
     if (event.ctrlKey || event.metaKey || event.altKey || event.key.toLowerCase() !== "r") return;
     if (entry.type !== "snapshot" || entry.restorable !== true) return;
     event.preventDefault();
-    onRestore(entry);
+    // A key held since Restore was off is no new press.
+    if (restoreOff === null && !event.repeat) onRestore(entry);
   };
   return (
     <>
@@ -197,7 +207,12 @@ function HistoryTable({
               </th>
               <td>{ACTOR_WORDS[entry.actor]}</td>
               <td>
-                <UndoCell entry={entry} onUndo={onUndo} onRestore={onRestore} />
+                <UndoCell
+                  entry={entry}
+                  onUndo={onUndo}
+                  onRestore={onRestore}
+                  restoreOff={restoreOff}
+                />
               </td>
             </tr>
           ))}
@@ -218,6 +233,7 @@ function useRestore(id: number) {
   const inFlight = useRef(false);
   const pending = useRef(new Map<string, PendingRestore>());
   const mutation = useMutation({
+    ...PLAN_NETWORK,
     mutationFn: async (entry: Entry) => {
       let restore = pending.current.get(entry.link.id);
       if (!restore) {
@@ -305,6 +321,7 @@ export function BuildHistory() {
   );
   const restoreMessage = useRef<HTMLDivElement>(null);
   const { mutation: restore, start: startRestore, closed } = useRestore(id);
+  const restoreOff = usePlanHold("Restore as draft");
   // A refused restore leaves the button in place, so focus moves to what happened.
   useEffect(() => {
     if (restore.isError || closed) restoreMessage.current?.focus();
@@ -358,6 +375,7 @@ export function BuildHistory() {
             entries={data.pages.flatMap((page) => page.entries)}
             onUndo={start}
             onRestore={(entry) => !offline && startRestore(entry)}
+            restoreOff={restoreOff}
             table={table}
           />
           <OlderEntries query={query} table={table} />

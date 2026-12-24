@@ -26,6 +26,7 @@ import {
 import { Link, useLocation, useNavigate } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
 import { useModule } from "../core/modules";
+import { PLAN_NETWORK, planScope } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
 import { readCore, writeCore } from "../core/rust";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
@@ -92,6 +93,7 @@ const restoredOf = (state: unknown): RestoredState["restored"] | null => {
  * shows comes from the Rust core; nothing here guesses the accepted Plan.
  */
 export const planQuery = (id: number, selected?: RefObject<number | null>) => ({
+  ...PLAN_NETWORK,
   queryKey: planKey(id),
   queryFn: async ({ signal }: { signal: AbortSignal }): Promise<PlanData> => {
     const [drafts, { build, base }] = await Promise.all([
@@ -152,9 +154,10 @@ function useDraftWrites(
     !(error instanceof RedirectedWrite) &&
     !recovery.current &&
     shouldRetryDraftWrite(failures, error);
-  const scope = { id: `plan-draft-${id}` };
+  const scope = planScope(id);
   const mutationKey = draftWriteKey(id);
   const header = useMutation({
+    ...PLAN_NETWORK,
     scope,
     mutationKey,
     // A 401 keeps the page, so the typed edit stays on screen (`SignedOutNote`).
@@ -184,6 +187,7 @@ function useDraftWrites(
     onSettled: (_data, _error, { key }) => settle(key),
   });
   const parts = useMutation({
+    ...PLAN_NETWORK,
     scope,
     mutationKey,
     meta: KEEP_EDITS,
@@ -848,6 +852,7 @@ function AcceptGate({
   const [key, setKey] = useState(newKey);
   const reasonId = useId();
   const preview = useQuery({
+    ...PLAN_NETWORK,
     queryKey: ["core", "accept-preview", id, draftId],
     queryFn: ({ signal }) =>
       readCore("previewDraftAccept", { id, draft_id: draftId }, signal, undefined, {
@@ -858,6 +863,7 @@ function AcceptGate({
     retry: false,
   });
   const accept = useMutation({
+    ...PLAN_NETWORK,
     mutationFn: (previewed: DraftAcceptPreview) =>
       writeCore("acceptDraft", { id, draft_id: draftId }, acceptBody(previewed), key),
     retry: shouldRetryAcceptDraft,
@@ -872,6 +878,7 @@ function AcceptGate({
     },
   });
   const stage = useMutation({
+    ...PLAN_NETWORK,
     mutationFn: (previewed: DraftAcceptPreview) =>
       writeCore("stageDraftProposal", { id, draft_id: draftId }, acceptBody(previewed)),
     retry: false,
@@ -1182,7 +1189,10 @@ function BuildPlanScreen({ id, active }: { id: number; active: boolean }) {
   const pinDraft: PinDraft = (draftId, onlyIfPinned) => {
     if (!onlyIfPinned || selected.current !== null) selected.current = draftId;
   };
-  const query = useQuery({ ...planQuery(id, selected), enabled: active && !stale });
+  const query = useQuery({
+    ...planQuery(id, selected),
+    enabled: active && !stale,
+  });
   if (query.error instanceof CoreError && query.error.status === 404 && !query.data) {
     return <NotFound />;
   }

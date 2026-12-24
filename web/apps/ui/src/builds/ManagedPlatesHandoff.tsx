@@ -346,7 +346,6 @@ function ManagedPlatesReady({
 
   const download = useMutation({
     mutationFn: () => downloadCoreFile(managedArchivePath(build, workspace.plate_revision_id)),
-    networkMode: "always",
     retry: false,
     onError: (error) => refreshOnStaleError(queryClient, build, error),
   });
@@ -358,7 +357,6 @@ function ManagedPlatesReady({
         plate_ordinal: ordinal,
         instance_id: instanceId,
       }),
-    networkMode: "always",
     retry: false,
     onError: (error) => refreshOnStaleError(queryClient, build, error),
   });

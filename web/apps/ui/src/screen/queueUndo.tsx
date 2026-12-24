@@ -158,13 +158,15 @@ function ownsUndo(target: EventTarget | null) {
 
 /**
  * Keeps a press for the `token` that was shown when it began. Letting go of Space presses a button,
- * so that is refused unless Space went down here, on this token. Enter presses as it goes down. Pointers can overlap, so each has its own token, and `isForShown` tells whether
- * a click is for the token shown now. A click with no press, as assistive technology sends, is.
+ * so that is refused unless Space went down here, on this token. Enter presses as it goes down.
+ * Pointers can overlap, so each has its own token, and `isForShown` tells whether a click is for
+ * the token shown now. A click with no press, as assistive technology sends, is. One by a pointer
+ * that never went down here is not: this button took the place of the one it pressed.
  */
 function usePressedOn(token: string) {
   const space = useRef<string>(undefined);
   const pointers = useRef(new Map<number, string>());
-  const lastPointer = useRef(token);
+  const lastPointer = useRef<string>(undefined);
   const handlers = {
     onPointerDown: ({ pointerId }: ReactPointerEvent) => {
       pointers.current.set(pointerId, token);
@@ -183,7 +185,8 @@ function usePressedOn(token: string) {
     // Only a pointer's click counts its clicks in `detail`. Most browsers also say which pointer.
     if (detail === 0) return true;
     const { pointerId } = nativeEvent as Partial<PointerEvent>;
-    return (pointers.current.get(pointerId ?? -1) ?? lastPointer.current) === token;
+    const pressed = pointerId === undefined ? lastPointer.current : pointers.current.get(pointerId);
+    return pressed === token;
   };
   return [handlers, isForShown] as const;
 }

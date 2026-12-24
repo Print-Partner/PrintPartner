@@ -93,7 +93,6 @@ function refusalCopy(detail: string): string {
 async function post(client: QueryClient, body: CreateBuildRequest) {
   const observer = new MutationObserver(client, {
     retry: false,
-    networkMode: "always",
     gcTime: 0,
     mutationFn: (request: CreateBuildRequest) => writeCoreAnswer("createBuild", {}, request),
   });

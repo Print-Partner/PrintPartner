@@ -74,7 +74,6 @@ export function usePlanRefresh(
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<Error | null>(null);
   const refresh = useMutation({
-    networkMode: "always",
     retry: false,
     meta,
     mutationFn: async (source: OpenPlan) => {

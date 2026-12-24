@@ -11,6 +11,7 @@ import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { lastWriteId, noAnswer, useQueueChange, useRecordUndo } from "../screen/queueUndo";
 import {
+  fileNames,
   isConflict,
   moveSummary,
   notMoved,
@@ -22,7 +23,8 @@ import {
   type Verdict,
 } from "./queueMove";
 
-type Pick = { target: { id: string; name: string }; verdict: Verdict };
+/** `files` names the plates sent, as the selection can change while the answer is out. */
+type Pick = { target: { id: string; name: string }; verdict: Verdict; files: string };
 
 /**
  * Picks the printer the selected queued plates move to. Every printer stays listed and
@@ -102,18 +104,18 @@ export function MoveToPrinter({
       });
     },
     // The queue read that follows can take the plates out of view, and this dialog with them.
-    onFail: (error, { target, verdict }, lost) => {
-      const some = plates(verdict.movable.length);
-      if (lost) onStopped(noAnswer(`${some} may have moved to ${target.name}`, error));
+    onFail: (error, { target, files }, lost) => {
+      if (lost) onStopped(noAnswer(`${files} may have moved to ${target.name}`, error));
       else if (isOpen.current && !isConflict(error)) return;
-      else onStopped(notMoved(`${some} did not move to ${target.name}`, error));
+      else onStopped(notMoved(`${files} did not move to ${target.name}`, error));
       if (isOpen.current) onClose();
     },
   });
 
-  const moveTo = (pick: Pick) => {
+  const moveTo = (target: Pick["target"], verdict: Verdict) => {
     onSend();
-    move.change(pick, version);
+    const files = fileNames(items.filter(({ id }) => verdict.movable.includes(id)));
+    move.change({ target, verdict, files }, version);
   };
 
   const title = `Move ${plates(items.length)} to a printer`;
@@ -142,7 +144,7 @@ export function MoveToPrinter({
                   className="pp-button pp-queue-target"
                   aria-disabled={off || undefined}
                   aria-describedby={note ? noteId : undefined}
-                  onClick={off ? undefined : () => moveTo({ target: printer, verdict })}
+                  onClick={off ? undefined : () => moveTo(printer, verdict)}
                 >
                   {printer.name}
                 </button>

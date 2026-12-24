@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { overviewOf } from "../core/overview.test-utils";
 import { routes } from "../routes";
+import { fileNames } from "./queueMove";
 
 const QUEUE = "/api/v2/printer-send-queue";
 const json = (body: unknown, status = 200) => Response.json(body, { status });
@@ -351,7 +352,7 @@ describe("bulk move", () => {
     fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
     fireEvent.click(await screen.findByRole("button", { name: "Core One 2" }));
     await screen.findByText(
-      /The queue changed since it was loaded, so 1 plate did not move to Core One 2\./,
+      /The queue changed since it was loaded, so c\.gcode did not move to Core One 2\./,
     );
     const before = reads();
     fireEvent.click(screen.getByRole("button", { name: "Reload queue" }));
@@ -364,7 +365,7 @@ describe("bulk move", () => {
     [
       "on the page once the picker is closed",
       true,
-      "1 plate did not move to Core One 2: No such printer.",
+      "c.gcode did not move to Core One 2: No such printer.",
     ],
   ])("says a refusal once, %s", async (_, isClosed, text) => {
     let answer = (_: Response) => {};
@@ -387,7 +388,7 @@ describe("bulk move", () => {
     [
       "lost its answer",
       true,
-      [expect.stringMatching(/did not arrive, so 1 plate may have moved to Core One 3\./)],
+      [expect.stringMatching(/did not arrive, so c\.gcode may have moved to Core One 3\./)],
     ],
   ])(
     "names the Move that a late refusal is about when a later one %s",
@@ -418,7 +419,7 @@ describe("bulk move", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await act(async () => refuse());
       const refused = await screen.findByText(
-        "1 plate did not move to Core One 2: No such printer.",
+        "c.gcode did not move to Core One 2: No such printer.",
       );
       const notice = refused.closest("[role=alert]")!;
       expect([...notice.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
@@ -427,6 +428,46 @@ describe("bulk move", () => {
       ]);
     },
   );
+
+  it.each([
+    [
+      "refused",
+      () => json({ title: "Q", code: "version_changed", status: 409, type: "conflict" }, 409),
+      (file: string) =>
+        `The queue changed since it was loaded, so ${file} did not move to Core One 2. Reload the queue and try again.`,
+    ],
+    [
+      "lost",
+      () => Promise.reject(new TypeError("network")),
+      (file: string) => expect.stringContaining(`${file} may have moved to Core One 2.`),
+    ],
+  ])("keeps a notice for each Move to one printer when both are %s", async (_, answer, text) => {
+    const held: (() => void)[] = [];
+    const { posts } = serve({
+      answer: () =>
+        new Promise((done, fail) =>
+          held.push(() => void Promise.resolve().then(answer).then(done, fail)),
+        ),
+    });
+    await moveToCoreOne2("c");
+    await waitFor(() => expect(posts).toHaveLength(1));
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select b.gcode" }));
+    await moveToCoreOne2("a");
+    await waitFor(() => expect(posts).toHaveLength(2));
+    await act(async () => held[1]!());
+    await screen.findByText(/b\.gcode/, { selector: ".pp-queue-notice p" });
+    await act(async () => held[0]!());
+    await waitFor(() => {
+      const said = [...document.querySelectorAll(".pp-queue-notice p")];
+      expect(said.map((p) => p.textContent)).toEqual([
+        text("a.gcode and b.gcode"),
+        text("c.gcode"),
+      ]);
+    });
+  });
 });
 
 describe("reorder", () => {
@@ -456,6 +497,17 @@ describe("reorder", () => {
     expect(posts).toHaveLength(2);
   });
 
+  it("names the plate and its queue when the core refuses a reorder", async () => {
+    serve({
+      answer: () => json({ title: "Q", detail: "Busy.", status: 409, type: "conflict" }, 409),
+    });
+    await within(await grid()).findByText("a.gcode");
+    fireEvent.keyDown(rowOf("a"), { key: "ArrowDown", altKey: true });
+    expect(
+      await screen.findByText("a.gcode did not move in Core One 1's queue: Busy."),
+    ).toBeTruthy();
+  });
+
   it("offers Move up, Move down and Move to top buttons, and skips the highlight for reduced motion", async () => {
     motion(true);
     const { posts } = serve();
@@ -467,6 +519,15 @@ describe("reorder", () => {
     expect(rowOf("b").hasAttribute("data-moved")).toBe(false);
     expect(screen.queryByRole("button", { name: /Move up: d\.gcode/ })).toBeNull();
   });
+});
+
+it.each([
+  [["a"], "a.gcode"],
+  [["a", "b"], "a.gcode and b.gcode"],
+  [["a", "b", "c"], "a.gcode, b.gcode and 1 more plate"],
+  [["a", "b", "c", "d"], "a.gcode, b.gcode and 2 more plates"],
+])("names %j as %s", (ids, words) => {
+  expect(fileNames(ids.map((id) => plate(id, "p1")))).toBe(words);
 });
 
 it("windows a 500-row queue against the page scroll and passes axe with a selection", async () => {
@@ -910,7 +971,7 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
       await waitFor(() => expect(screen.queryByText("a.gcode")).toBeNull());
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(screen.getByRole("alert").textContent).toMatch(
-        /so 1 plate may have moved to Core One 2\./,
+        /so a\.gcode may have moved to Core One 2\./,
       );
       await waitFor(() =>
         expect(document.activeElement).toBe(screen.getByRole("button", { name: "Reload queue" })),

@@ -103,8 +103,8 @@ function Notice(props: {
   return (
     <div className="pp-queue-notice" role="alert">
       <div>
-        {props.texts.map((text) => (
-          <p key={text}>{text}</p>
+        {props.texts.map((text, at) => (
+          <p key={at}>{text}</p>
         ))}
       </div>
       <button ref={props.button} type="button" className="pp-button" onClick={props.onReload}>
@@ -146,8 +146,7 @@ export function QueueGrid({
   const [said, say] = useAnnouncer();
   /** What changes that did not go through, or may not have, say until the next one is sent. */
   const [notices, setNotices] = useState<readonly string[]>([]);
-  const addNotice = (text: string) =>
-    setNotices((before) => (before.includes(text) ? before : [...before, text]));
+  const addNotice = (text: string) => setNotices((before) => [...before, text]);
   const [moved, setMoved] = useState<string | null>(null);
   /** The row that takes focus once it is mounted and the queue read is at least `version`. */
   const [focusNext, setFocusNext] = useState<FocusNext | null>(null);
@@ -212,18 +211,24 @@ export function QueueGrid({
 
   const reorder = useQueueChange({
     name: "reorder",
-    send: ({ item, body }: { item: QueuedSend; body: ReorderSendRequest; said: string }) =>
-      writeCore("reorderQueuedSend", { id: item.id }, body),
+    send: ({
+      item,
+      body,
+    }: {
+      item: QueuedSend;
+      body: ReorderSendRequest;
+      whose: string;
+      said: string;
+    }) => writeCore("reorderQueuedSend", { id: item.id }, body),
     onAnswer: (receipt, { item, said }) => {
       setFocusNext({ id: item.id, after: "reread", version: receipt.version });
       setMoved(reduced ? null : item.id);
       say(said);
       recordUndo("reorder", receipt, said.replace(/\.$/, ""));
     },
-    onFail: (error, { item }, lost) => {
-      const { filename } = item;
-      if (lost) addNotice(noAnswer(`${filename} may have moved`, error));
-      else addNotice(notMoved(`${filename} did not move`, error));
+    onFail: (error, { item: { filename }, whose }, lost) => {
+      if (lost) addNotice(noAnswer(`${filename} may have moved in ${whose}`, error));
+      else addNotice(notMoved(`${filename} did not move in ${whose}`, error));
     },
   });
 
@@ -247,7 +252,7 @@ export function QueueGrid({
       how === "top"
         ? `Moved ${item.filename} to the top of ${whose}.`
         : `Moved ${item.filename} ${how} to ${to + 1} of ${line.length} in ${whose}.`;
-    reorder.change({ item, body, said: words }, version);
+    reorder.change({ item, body, whose, said: words }, version);
   };
 
   const select = (ids: Iterable<string>) => setSelected(new Set(ids));

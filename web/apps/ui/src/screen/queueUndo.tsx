@@ -85,6 +85,13 @@ export function spendUndo(queryClient: QueryClient, tokens: readonly string[]) {
 
 /** Which queue write was the last. It changes with every write and every Undo. */
 export const useLastWriteId = () => useQuery(undoQuery).data.id;
+export const lastWriteId = (queryClient: QueryClient) => lastWrite(queryClient).id;
+
+/** Offers no Undo: a write whose answer was lost may have followed the last change. */
+export const forgetUndo = (queryClient: QueryClient) => void setLastWrite(queryClient, {});
+
+/** Starts the mutation key of a queue change that Undo waits for: it may be the next last one. */
+export const QUEUE_CHANGE = ["queue-change"] as const;
 
 /**
  * Records a queue write and its Undo step, and returns what is now held; a null token (nothing
@@ -223,7 +230,7 @@ const nextControl = (bar: HTMLElement | null) =>
   bar?.parentElement?.querySelector<HTMLElement>('[aria-keyshortcuts="Q"], a[href]') ??
   bar;
 
-const UNDO_MUTATION = ["queue-undo"] as const;
+const UNDO_MUTATION = [...QUEUE_CHANGE, "undo"] as const;
 
 /**
  * The live feedback banner for queue writes: the last change with a visible Undo button, and
@@ -258,7 +265,7 @@ export function QueueUndoBar() {
     return true;
   };
   // Farm and Today each mount a bar, so an Undo sent from one counts for the other.
-  const pending = useIsMutating({ mutationKey: UNDO_MUTATION }) > 0;
+  const pending = useIsMutating({ mutationKey: QUEUE_CHANGE }) > 0;
   const undo = useMutation({
     mutationKey: UNDO_MUTATION,
     mutationFn: ({ token }: UndoStep) => writeCore("undoQueueAction", {}, { undo_token: token }),
@@ -285,7 +292,7 @@ export function QueueUndoBar() {
   }, [token]);
   const run = useRef(() => {});
   run.current = () => {
-    if (!step || queryClient.isMutating({ mutationKey: UNDO_MUTATION }) > 0) return;
+    if (!step || queryClient.isMutating({ mutationKey: QUEUE_CHANGE }) > 0) return;
     if (offline) return setProblem(OFFLINE_REASON);
     undo.mutate(step);
   };

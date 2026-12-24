@@ -517,10 +517,12 @@ stays open if the queue has emptied. The outcome shows beside the buttons, which
 stay in view under a long plan. An Apply or an Undo pressed offline fails and is
 never kept to send later. Farm shows the Undo step even while the queue is still
 loading. You can close the dialog or leave the screen while an Apply is running.
-Farm and Today then say that it is still being applied and start no other Reflow
-before its answer. When it failed or its answer was lost, they say so, with the
-time you pressed Apply, until you dismiss that or apply a Reflow again. The dialog
-never sends a file to a printer.
+Farm and Today then say that it is still being applied, start no other Reflow
+and undo nothing before its answer. When it failed or its answer was lost, they
+say so, with the time you pressed Apply, until you dismiss that or apply a Reflow
+again. After a lost answer the change before it can no longer be undone here,
+because the Reflow may have followed it. The dialog never sends a file to a
+printer.
 
 A press never carries over into another action (`frame/press.ts`): Enter held on
 Apply, or a double click on it, does nothing to the queue behind the dialog, where

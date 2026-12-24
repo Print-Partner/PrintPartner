@@ -343,7 +343,7 @@ describe("Reflow", () => {
     await screen.findByText(refused);
     await act(() => router.navigate("/today"));
     expect(await screen.findByText(refused)).toBeTruthy();
-    // The next one is lost with its dialog open, which says so. Nothing older comes back after it.
+    // The next one is lost with its dialog open. Its outcome replaces the older one.
     const box = await openWithF();
     fireEvent.click(applyButton(box), { detail: 1 });
     await waitFor(() => expect(screen.queryByText(refused)).toBeNull());
@@ -351,12 +351,128 @@ describe("Reflow", () => {
     await within(box).findByText(/may have moved/);
     fireEvent.click(within(box).getByRole("button", { name: "Keep the plan" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.queryByText(/^Reflow, /)).toBeNull();
+    expect(screen.getByText(/^Reflow, /).textContent).toMatch(/may have moved/);
     await applyAndClose(() => problem(409, "queue_changed"));
     await screen.findByText(refused);
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     await waitFor(() => expect(screen.queryByText(refused)).toBeNull());
     expect(document.activeElement).toBe(await trigger());
+  });
+
+  /** Applies one Reflow, then a second whose answer the test holds, and closes its dialog. */
+  const secondReflow = async () => {
+    let answer = (_: Response | Promise<Response>) => {};
+    let applies = 0;
+    const served = serve({
+      apply: () =>
+        (applies += 1) === 1 ? undefined : new Promise<Response>((done) => (answer = done)),
+    });
+    fireEvent.click(applyButton(await openWithF()), { detail: 1 });
+    await screen.findByText("Last change: Reflow moved 2 plates");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    fireEvent.click(await within(box).findByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const undo = () => fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    const undos = () => served.posts.filter((post) => post.path === `${QUEUE}/undo`);
+    return {
+      answer: (end: Response | Promise<Response>) => act(async () => answer(end)),
+      undo,
+      undos,
+    };
+  };
+
+  it("never undoes the Reflow before one that is unanswered or lost", async () => {
+    const { answer, undo, undos } = await secondReflow();
+    undo();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }), { detail: 0 });
+    await answer(Promise.reject(new TypeError("network")));
+    await screen.findByText(/^Reflow, .*may have moved/);
+    expect(screen.queryByText(/^Last change:/)).toBeNull();
+    undo();
+    await act(() => new Promise((settled) => setTimeout(settled, 20)));
+    expect(undos()).toEqual([]);
+  });
+
+  it("still undoes the Reflow before one that the core refused", async () => {
+    const { answer, undo, undos } = await secondReflow();
+    await answer(problem(409, "queue_changed"));
+    await screen.findByText(/^Reflow, .*so nothing moved/);
+    undo();
+    await waitFor(() => expect(undos()).toHaveLength(1));
+  });
+
+  it("keeps the outcome when the dialog closes just as the answer is lost", async () => {
+    let lose = () => {};
+    const { reflows } = serve({
+      apply: () => new Promise((_, reject) => (lose = () => reject(new TypeError("network")))),
+    });
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    const close = await within(box).findByRole("button", { name: "Close" });
+    await act(async () => {
+      lose();
+      // The answer is in, and the dialog has not shown it yet.
+      for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+      expect(within(box).queryByRole("alert")).toBeNull();
+      fireEvent.click(close, { detail: 1 });
+    });
+    expect((await screen.findByText(/^Reflow, .*may have moved/)).getAttribute("role")).toBe(
+      "alert",
+    );
+    expect(reflows()).toHaveLength(2);
+  });
+
+  it("stops saying that a Reflow is being applied once it has its answer", async () => {
+    let refuse = () => {};
+    serve({
+      apply: () => new Promise((done) => (refuse = () => done(problem(409, "queue_changed")))),
+    });
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    fireEvent.click(await within(box).findByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.keyDown(document.body, { key: "f" });
+    // Beside the button, and in the live region.
+    expect(await screen.findAllByText(/^A Reflow is still being applied/)).toHaveLength(2);
+    await act(async () => refuse());
+    await screen.findByText(/^Reflow, .*so nothing moved/);
+    expect(screen.queryByText(/still being applied/)).toBeNull();
+  });
+
+  it("announces on Today that an Apply pressed on Farm moved the plates", async () => {
+    let answer = () => {};
+    const { router } = serve({
+      apply: () => new Promise<undefined>((done) => (answer = () => done(undefined))),
+    });
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    fireEvent.click(await within(box).findByRole("button", { name: "Close" }));
+    await act(() => router.navigate("/today"));
+    await trigger();
+    await act(async () => answer());
+    const said = await screen.findByText("Reflow moved 2 plates. Undo with Ctrl+Z.");
+    expect(said.closest('[role="status"]')).toBeTruthy();
+  });
+
+  it("returns focus to the Reflow button when F was pressed on Dismiss", async () => {
+    let refuse = true;
+    serve({ apply: () => (refuse ? problem(409, "queue_changed") : undefined) });
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    await within(box).findByRole("alert");
+    fireEvent.click(within(box).getByRole("button", { name: "Keep the plan" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    refuse = false;
+    screen.getByRole("button", { name: "Dismiss" }).focus();
+    fireEvent.keyDown(document.activeElement!, { key: "f" });
+    const again = await dialog();
+    await within(again).findByText(/^Moves 2 plates/);
+    fireEvent.click(applyButton(again), { detail: 1 });
+    await screen.findByText("Last change: Reflow moved 2 plates");
+    const button = await trigger();
+    await waitFor(() => expect(document.activeElement).toBe(button));
   });
 
   it("starts no second Reflow, on either screen, before the first has its answer", async () => {

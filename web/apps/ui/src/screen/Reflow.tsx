@@ -11,12 +11,14 @@ import { endPress } from "../frame/press";
 import { SingleKeys, useScreenKey } from "../frame/useShortcuts";
 import { durationText, plural } from "./plate";
 import {
+  forgetUndo,
+  lastWriteId,
   oncePerPress,
+  QUEUE_CHANGE,
   rereadQueue,
   useAnnouncer,
   useLastWriteId,
   useRecordUndo,
-  type UndoReceipt,
 } from "./queueUndo";
 import "./reflow.css";
 
@@ -42,17 +44,20 @@ const APPLY_REFUSED: Record<string, string> = {
     "This preview was already applied or is no longer kept, so this press moved nothing. Preview again to see the queue as it is now.",
 };
 
-const APPLY = ["reflow-apply"] as const;
+const APPLY = [...QUEUE_CHANGE, "reflow"] as const;
 const APPLYING = "A Reflow is still being applied. What came of it will show here.";
 
 /**
- * What came of the last Apply when it did not work and its dialog was closed by then. It says when
- * that was, so it stays true, and shows until the user dismisses it or applies a Reflow again.
+ * What came of the last Apply. It outlives the dialog and the screen, which can go before the
+ * answer. `failed` says when Apply was pressed, so it stays true, and shows until the user
+ * dismisses it or applies again. `moved` is for screen readers, until `write` is no longer the
+ * last queue write: the queue's Undo step shows the rest.
  */
+type Outcome = { failed: string } | { moved: string; write: number } | null;
 const outcomeQuery = {
   queryKey: ["ui", "reflow-outcome"] as const,
-  queryFn: (): string | null => null,
-  initialData: null,
+  queryFn: (): Outcome => null,
+  initialData: null as Outcome,
   staleTime: Infinity,
   gcTime: Infinity,
 };
@@ -217,16 +222,9 @@ function WhyNoApply({
   );
 }
 
-function ReflowDialog({
-  printers,
-  onClose,
-  onApplied,
-}: {
-  printers: Printers;
-  onClose: () => void;
-  onApplied: (summary: string, receipt: UndoReceipt) => void;
-}) {
+function ReflowDialog({ printers, onClose }: { printers: Printers; onClose: () => void }) {
   const queryClient = useQueryClient();
+  const recordUndo = useRecordUndo();
   const offline = useConnection() === "offline";
   const why = useId();
   const keep = useRef<HTMLButtonElement>(null);
@@ -240,30 +238,30 @@ function ReflowDialog({
     asked.current = true;
     ask();
   }, [ask]);
-  const shown = useRef(false);
-  useEffect(() => {
-    shown.current = true;
-    return () => {
-      shown.current = false;
-    };
-  }, []);
-  const tellLater = (outcome: string | null) =>
-    queryClient.setQueryData(outcomeQuery.queryKey, outcome);
+  const setOutcome = (outcome: Outcome) =>
+    queryClient.setQueryData<Outcome>(outcomeQuery.queryKey, outcome);
   // The outcome shows at once; it never waits for the queue to be read again.
   const apply = useMutation({
     mutationKey: APPLY,
     mutationFn: applyPreview,
     onMutate: () => {
-      tellLater(null);
+      setOutcome(null);
       return when.format(new Date());
     },
     onSuccess: (receipt) => {
-      onApplied(`Reflow moved ${plural(receipt.moves.length, "plate")}`, receipt);
+      const summary = `Reflow moved ${plural(receipt.moves.length, "plate")}`;
+      const recorded = recordUndo("reflow", receipt, summary);
+      setOutcome({
+        moved: `${summary}.${recorded?.step ? " Undo with Ctrl+Z." : ""}`,
+        write: recorded?.id ?? lastWriteId(queryClient),
+      });
+      onClose();
       void rereadQueue(queryClient);
     },
     onError: (error, _previewId, pressed) => {
-      // The user closed the dialog, or left its screen, while the core still answered.
-      if (!shown.current) tellLater(`Reflow, ${pressed}: ${applyProblem(error)}`);
+      setOutcome({ failed: `Reflow, ${pressed}: ${applyProblem(error)}` });
+      // The plates may have moved, so the change before this one may no longer be the last.
+      if (resendable(error)) forgetUndo(queryClient);
       void rereadQueue(queryClient);
     },
   });
@@ -325,23 +323,28 @@ export function ReflowControl({ printers }: { printers: Printers }) {
   const reasonId = useId();
   const [open, setOpen] = useState(false);
   const [said, say] = useAnnouncer();
-  // The write the message is about: it offers an Undo that ends with the next write.
-  const [saidOf, setSaidOf] = useState<number>();
   const lastId = useLastWriteId();
-  const recordUndo = useRecordUndo();
   // One Apply at a time, on Farm and Today together: each previews the queue the last one left.
   const applying = useIsMutating({ mutationKey: APPLY }) > 0;
   const off = offline ? OFFLINE_REASON : applying ? APPLYING : null;
+  // Why the last press opened nothing, said for as long as it is so.
+  const [refused, setRefused] = useState<string | null>(null);
+  if (refused && refused !== off) setRefused(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const failure = useRef<HTMLDivElement>(null);
   const start = () => {
-    if (!off) return setOpen(true);
-    setSaidOf(undefined);
-    say(off);
+    if (off) {
+      setRefused(off);
+      return say(off);
+    }
+    // Apply takes the failure away, and with it the button that focus would come back to.
+    if (failure.current?.contains(document.activeElement)) button.current?.focus();
+    setOpen(true);
   };
   useScreenKey("f", start);
   const singleKeys = use(SingleKeys);
   const queryClient = useQueryClient();
   const outcome = useQuery(outcomeQuery).data;
-  const button = useRef<HTMLButtonElement>(null);
   const dismiss = () => {
     queryClient.setQueryData(outcomeQuery.queryKey, null);
     button.current?.focus();
@@ -365,29 +368,21 @@ export function ReflowControl({ printers }: { printers: Printers }) {
           {off}
         </span>
       )}
-      {outcome && (
-        <div className="pp-reflow-outcome">
-          <p role="alert">{outcome}</p>
+      {outcome && "failed" in outcome && (
+        <div ref={failure} className="pp-reflow-outcome">
+          <p role="alert">{outcome.failed}</p>
           <button type="button" className="pp-button" {...oncePerPress(dismiss)}>
             Dismiss
           </button>
         </div>
       )}
       <p role="status" aria-live="polite" className="pp-visually-hidden">
-        {(saidOf === undefined || saidOf === lastId) && said}
+        {refused && said}
+        {outcome && "moved" in outcome && outcome.write === lastId && (
+          <span key={outcome.write}>{outcome.moved}</span>
+        )}
       </p>
-      {open && (
-        <ReflowDialog
-          printers={printers}
-          onClose={() => setOpen(false)}
-          onApplied={(summary, receipt) => {
-            const recorded = recordUndo("reflow", receipt, summary);
-            setSaidOf(recorded?.id);
-            say(`${summary}.${recorded?.step ? " Undo with Ctrl+Z." : ""}`);
-            setOpen(false);
-          }}
-        />
-      )}
+      {open && <ReflowDialog printers={printers} onClose={() => setOpen(false)} />}
     </div>
   );
 }

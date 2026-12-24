@@ -389,10 +389,12 @@ function useSettledWrites(writes: Writes, keys: readonly string[]) {
   });
 }
 
+/** The browser's own words, such as "Failed to fetch", have no full stop. */
+const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
 const failureText = (error: Error) =>
   staleInputs(error) || error.message === SOURCE_CHANGED
     ? "Not saved. Your unsaved values are kept in this workspace."
-    : `${resendable(error) ? "Save not confirmed" : "Not saved"}: ${refusalText(error, "save")}`;
+    : `${resendable(error) ? "Save not confirmed" : "Not saved"}: ${sentence(refusalText(error, "save"))}`;
 
 /**
  * Writes run one at a time, so the last sent is the last settled. A click that leaves a field can

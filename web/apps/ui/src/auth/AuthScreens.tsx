@@ -151,7 +151,7 @@ export function LoginScreen() {
   const status = useAuthStatus();
   const problemId = useId();
   const next = nextPath(params.get("next"), routes);
-  const signedOut = (location.state as { signedOut?: boolean } | null)?.signedOut === true;
+  const state = location.state as { signedOut?: boolean; note?: string } | null;
   const pairingCode = usePairingLink();
   const submit = useSubmit(async (form) => {
     await writeCore("signIn", {}, { email: text(form, "email"), password: text(form, "password") });
@@ -163,7 +163,8 @@ export function LoginScreen() {
   if (status.data?.setup_required) return <Navigate to={`${SETUP}${location.search}`} replace />;
   return (
     <AuthLayout title="Sign in" status={status}>
-      {signedOut && <p role="status">You signed out.</p>}
+      {state?.signedOut === true && <p role="status">You signed out.</p>}
+      {state?.note && <p role="status">{state.note}</p>}
       <StatusProblem status={status} />
       {status.isSuccess && (
         <form className="pp-auth-form" onSubmit={submit.onSubmit}>

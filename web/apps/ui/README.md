@@ -128,7 +128,7 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   (`src/frame/SignedOutBanner.tsx`). So does one with a write that holds an edit
   only on screen, marked `meta: KEEP_EDITS` (the Plan's header save and
   autosave), or a Plan that waits for a refresh from Sources; its save status then says "You were signed out,
-  and this change is not saved. Copy it before you sign in."
+  and this change may not be saved. Copy it before you sign in."
   (`src/auth/SignedOutNote.tsx`).
   From then on it is only to copy from. Printer status stops at the last reading; a file's
   preview image can still load. A write whose answer was lost before that still says so, also when
@@ -142,7 +142,8 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   here or in another tab: the new session can be on other data, such as a restored backup. Only
   `/health` and what the sign-in screens use still go out. Signing in, Back, or leaving a kept
   page loads the app afresh (`src/frame/leave.ts`), so a save, a retry or a timer from before is
-  never sent. A restore that settles after the user left Settings is named on the page they are on.
+  never sent. A restore that settles after the user left Settings is named on the page they are on,
+  sign-in included. A 401 to a write that was sent is never taken for proof that it did not land.
   Provisional.
   If `/auth/status` itself answers
   401, the browser's link to the core has ended, and the screen asks for a new

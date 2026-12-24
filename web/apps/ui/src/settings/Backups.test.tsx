@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-libra
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
-import { endRequests, fetchCore } from "../core/client";
+import { endRequests, fetchCore, reportUnauthorized } from "../core/client";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { routes } from "../routes";
 import { LOST_RESTORE, SIGNED_OUT_RESTORE } from "./BackupsSection";
@@ -814,6 +814,21 @@ describe("Backups: restore", () => {
     await act(async () => answer.resolve(settled()));
     expect((await page().findByText(said)).getAttribute("role")).toBe("alert");
     expect(router.state.location.pathname).toBe("/farm/log");
+  });
+
+  it("says on sign-in that a restore is done, when another request was refused before it", async () => {
+    const answer = deferred();
+    const fake = core(undefined, { stage: () => json(PREVIEW), restore: () => answer.promise });
+    const { router, dialog } = await confirming(fake);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace this installation" }));
+    await waitFor(() => expect(fake.restores()).toHaveLength(1));
+    await act(() => router.navigate("/farm/log"));
+    act(() => reportUnauthorized());
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    const search = router.state.location.search;
+    await act(async () => answer.resolve(json(RESTORED)));
+    expect(await page().findByText(/^Restore complete: /)).toBeTruthy();
+    expect(router.state.location.search).toBe(search);
   });
 });
 

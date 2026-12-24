@@ -12,7 +12,6 @@ import {
 import { useEffect } from "react";
 import { createPath, RouterProvider, type createBrowserRouter } from "react-router";
 import { isAuthPath, signInFor } from "./auth/next";
-import { editsOf, keepsEdits } from "./auth/SignedOutNote";
 import {
   endRequests,
   onUnauthorized,
@@ -21,6 +20,7 @@ import {
   requestsEnded,
   signedOut,
 } from "./core/client";
+import { editsOf, keepsEdits } from "./core/keepEdits";
 import { resendable } from "./core/writes";
 import { leaveTo } from "./frame/leave";
 import { keptPage } from "./frame/SignedOutBanner";
@@ -190,13 +190,17 @@ const savingEdits = (queryClient: QueryClient) =>
  */
 function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
   useEffect(() => {
-    const refused = onUnauthorized(({ keepPage, note, account }) => {
+    const refused = onUnauthorized(({ keepPage, note, account, isPublic }) => {
       const location = router.state.location;
       const signingIn = isAuthPath(location.pathname);
-      if (signingIn && account) return;
+      // The answer to an old code can come when a password has opened another page.
+      if (account || (signingIn && isPublic)) return;
       // A write from before can still wait for its retry behind the sign-in screens.
       endRequests(true);
-      if (signingIn) return;
+      if (signingIn) {
+        const state = { ...(location.state as object | null), note };
+        return note && void router.navigate(location, { replace: true, state });
+      }
       const kept = keptPage.get();
       if (kept) return note && keptPage.set({ ...kept, note });
       const signIn = signInFor(location);

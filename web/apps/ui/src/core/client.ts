@@ -148,10 +148,17 @@ export const isSameOriginPath = (path: string) => SAME_ORIGIN_PATH.test(path);
  * the kept page says first, when no other place on it does.
  */
 export type Unauthorized = { keepPage?: boolean; note?: string };
-/** `account` when only a password or a code was refused (`PUBLIC`), which ends no session. */
-type UnauthorizedAnswer = Unauthorized & { account: boolean };
+/**
+ * `account` when only a password or a code was refused, which ends no session. `isPublic` when the
+ * request needs no session (`PUBLIC`), as those do.
+ */
+type UnauthorizedAnswer = Unauthorized & { account: boolean; isPublic: boolean };
 
-/** A request the core refused because the session has ended. */
+/**
+ * A request the core refused because the session has ended. For a write that was `sent` this says
+ * nothing of what became of it: a browser sends a request again when a kept connection drops, and
+ * this can be the answer to the second try of a write that landed.
+ */
 export const signedOut = (error: unknown): error is CoreError =>
   error instanceof CoreError && error.status === 401;
 
@@ -178,16 +185,16 @@ export const endRequests = (now: boolean) => {
 };
 export const requestsEnded = () => ended;
 
-/** What the sign-in screens use, and whether the core answers at all: none of it takes a session. */
-const PUBLIC: ReadonlySet<string> = new Set([
-  "/health",
-  "/auth/status",
+/** What takes a password or a code. */
+const ACCOUNT: ReadonlySet<string> = new Set([
   "/auth/login",
   "/auth/register",
   "/auth/pairing-codes/redeem",
   "/auth/forgot-password",
   "/auth/reset-password",
 ]);
+/** What the sign-in screens use, and whether the core answers at all: none of it takes a session. */
+const PUBLIC: ReadonlySet<string> = new Set([...ACCOUNT, "/health", "/auth/status"]);
 
 /** Refuses a request once the page's session ended: a definite refusal, unlike a lost answer. */
 export function refuseEnded(path: string) {
@@ -205,8 +212,8 @@ type FetchOptions = Unauthorized & { rejectRedirect?: boolean };
  * that is done or may be, which ends every session.
  */
 export function reportUnauthorized({ keepPage, note }: Unauthorized = {}, path = "") {
-  const account = PUBLIC.has(path);
-  for (const listener of unauthorized) listener({ keepPage, note, account });
+  const answer = { keepPage, note, account: ACCOUNT.has(path), isPublic: PUBLIC.has(path) };
+  for (const listener of unauthorized) listener(answer);
 }
 
 export async function fetchCore(

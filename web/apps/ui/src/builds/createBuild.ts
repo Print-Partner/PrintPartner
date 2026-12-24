@@ -84,8 +84,7 @@ const REFUSALS = new Set([400, 403, 409, 413]);
 function refusal(error: unknown): string | null {
   if (error instanceof RequestContractError) return error.message;
   if (!(error instanceof CoreError)) return null;
-  // The gateway refuses an ended session in its own words, not with the core's problem.
-  if (error.status === 401) return "You were signed out, so the Build was not created.";
+  if (!error.sent) return "You were signed out, so the Build was not created.";
   if (!error.problem || !REFUSALS.has(error.status)) return null;
   return error.detail || error.message;
 }

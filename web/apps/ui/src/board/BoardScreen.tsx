@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router";
+import { keepEdits } from "../core/keepEdits";
 import { readCore, writeCore } from "../core/rust";
 import { reason } from "../core/writes";
 import { useConnection } from "../frame/connection";
@@ -23,7 +24,11 @@ function NoteForm({ close }: { close: () => void }) {
   const [build, setBuild] = useState("");
   const [note, setNote] = useState("");
   const save = useMutation({
-    mutationFn: () => writeCore("createBoardNote", {}, { build_id: Number(build), body: note }),
+    mutationKey: ["core", "board-note"],
+    // Save note pressed again is a new write, and the first one's answer can be lost.
+    meta: keepEdits((sent: { build_id: number; body: string }) => ({ [sent.build_id]: sent.body })),
+    mutationFn: (sent: { build_id: number; body: string }) =>
+      writeCore("createBoardNote", {}, sent),
     retry: false,
     onSuccess: () => {
       close();
@@ -42,7 +47,7 @@ function NoteForm({ close }: { close: () => void }) {
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (enabled) save.mutate();
+    if (enabled) save.mutate({ build_id: Number(build), body: note });
   }
 
   return (

@@ -1,4 +1,4 @@
-import { KEEP_EDITS, keepEdits, SignedOutNote } from "../auth/SignedOutNote";
+import { SignedOutNote } from "../auth/SignedOutNote";
 import type {
   AcceptDraftReceipt,
   AcceptDraftRequest,
@@ -27,6 +27,7 @@ import {
 } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite, signedOut } from "../core/client";
+import { KEEP_EDITS, keepEdits } from "../core/keepEdits";
 import { useModule } from "../core/modules";
 import { PLAN_NETWORK, planScope } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";

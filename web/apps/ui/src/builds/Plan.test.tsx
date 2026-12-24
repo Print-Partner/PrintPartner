@@ -434,14 +434,15 @@ describe("Plan refresh after Source changes", () => {
     expect(second!.body).toEqual({ expected_draft: DRAFT, expected_header_version: 8 });
   });
 
-  it("says that a refresh the gateway refused at sign-out was refused, not unconfirmed", async () => {
+  it("does not say that a refresh was refused when the session had ended: it can be done", async () => {
     const { fetchMock } = setup(() =>
       Response.json({ detail: "Authentication required" }, { status: 401 }),
     );
     await staleSave();
     click("Refresh from Sources");
-    await screen.findByText(/^Refresh refused\./);
-    expect(screen.queryByRole("button", { name: "Check refresh" })).toBeNull();
+    await screen.findByText(/^The core could not confirm refresh\./);
+    expect(screen.queryByText(/^Refresh refused/)).toBeNull();
+    expect(screen.getByText(/this change may not be saved/)).toBeTruthy();
     expect(quantity("bracket").value).toBe("7");
     expect(writes(fetchMock)).toHaveLength(2);
   });
@@ -917,11 +918,11 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     const name = await screen.findByRole<HTMLInputElement>("textbox", { name: "Name" });
     fireEvent.change(name, { target: { value: "Bracket kit v3" } });
     fireEvent.keyDown(name, { key: "Enter" });
-    await screen.findByText(/this change is not saved/);
+    await screen.findByText(/this change may not be saved/);
     const links = screen.getAllByRole("link", { name: "sign in" });
     expect(links.map((link) => link.closest("p")?.textContent)).toEqual([
       "You were signed out. Copy any text you have not saved before you sign in.",
-      "You were signed out, and this change is not saved. Copy it before you sign in.",
+      "You were signed out, and this change may not be saved. Copy it before you sign in.",
     ]);
     for (const link of links) {
       expect(link.getAttribute("href")).toBe("/login?next=%2Fbuilds%2F2%2Fplan");
@@ -2323,7 +2324,7 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     await screen.findByText(/^Save not confirmed: /, {}, { timeout: 4000 });
     enter(quantity("bracket"), "5");
     fireEvent.keyDown(quantity("bracket"), { key: "Enter" });
-    expect(await screen.findByText(/and this change is not saved/)).toBeTruthy();
+    expect(await screen.findByText(/and this change may not be saved/)).toBeTruthy();
     expect(screen.queryByText(/^Save not confirmed: /)).toBeNull();
     expect(sentTo(fetchMock, "/api/v2/plans/2/drafts/save")).toHaveLength(1);
   });

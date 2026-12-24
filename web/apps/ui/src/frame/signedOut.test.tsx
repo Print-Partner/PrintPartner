@@ -179,7 +179,7 @@ describe("typed text when the session ends", () => {
     expect(within(dialog).getByRole("alert").textContent).toBe(SIGNED_OUT);
   });
 
-  it("says that a Build was not created when the session had ended", async () => {
+  it("does not say that a Build was not created when the session had ended: it can be", async () => {
     const app = openApp("/builds");
     fireEvent.click(await screen.findByRole("button", { name: "Create Build" }));
     const dialog = within(await screen.findByRole("dialog"));
@@ -189,7 +189,7 @@ describe("typed text when the session ends", () => {
     });
     app.endSessionUnseen();
     fireEvent.click(dialog.getByRole("button", { name: "Create" }));
-    await dialog.findByText("You were signed out, so the Build was not created.");
+    await dialog.findByText(/^Could not confirm the Build was created/);
     expect(app.path()).toBe("/builds");
   });
 
@@ -264,6 +264,35 @@ describe("typed text when the session ends", () => {
     expect((await screen.findByText(NOT_SAVED)).textContent).toBe(SIGNED_OUT);
     expect(app.path()).toBe("/board");
     expect(box.isConnected && box.value).toBe(NOTE.body);
+  });
+
+  it("still says that a note may be saved when Save note is pressed again", async () => {
+    const app = openApp("/board");
+    type(await note(), NOTE.body);
+    app.sent.length = 0;
+    app.loseNextWrite();
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save note" });
+    fireEvent.click(save);
+    const form = within(screen.getByRole("form", { name: "New Build note" }));
+    await form.findByText("Failed to fetch");
+    await screen.findByText(NOT_SAVED);
+    await waitFor(() => expect(save.disabled).toBe(false));
+    fireEvent.click(save);
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    expect(form.getByRole("alert").textContent).toBe("Failed to fetch");
+    expect(app.sent.filter((sent) => sent.startsWith("POST"))).toHaveLength(1);
+  });
+
+  it("stays signed in when an old pairing code is refused after a password was accepted", async () => {
+    const app = openApp("/builds");
+    await screen.findByRole("heading", { name: "Builds" });
+    app.endSessionUnseen();
+    await expect(fetchCore("/auth/pairing-codes/redeem", { method: "POST" })).rejects.toThrow(
+      "401",
+    );
+    app.signInElsewhere();
+    await fetchCore("/api/v2/plans");
+    expect(app.path()).toBe("/builds");
   });
 
   it("keeps text that is in the dialog but not on screen", async () => {

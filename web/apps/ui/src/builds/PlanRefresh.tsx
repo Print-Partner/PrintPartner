@@ -107,10 +107,11 @@ export function usePlanRefresh(
           if (
             error instanceof RequestContractError ||
             (error instanceof CoreError &&
-              // The gateway refuses an ended session in its own words, not with a problem.
-              (error.problem || error.status === 401) &&
+              error.problem &&
               error.status < 500 &&
               error.code !== "outcome_unknown" &&
+              // A 401 can answer the browser's own second try of a refresh that is done.
+              !(error.status === 401 && error.sent) &&
               // Authorization can fail before replaying a committed attempt.
               !(checking && (error.status === 401 || error.status === 403)))
           ) {

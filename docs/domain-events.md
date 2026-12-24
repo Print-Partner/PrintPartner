@@ -178,5 +178,5 @@ cargo nextest run --locked --manifest-path rust/Cargo.toml -p pp-core --test reb
 | EVT-04 versioned events | `domain_events_unknown_version_requires_resync_instead_of_skipping`, `domain_events_append_refuses_oversized_payload_and_unknown_kind` |
 | EVT-02 over HTTP | `domain_events_reconnect_replays_every_missed_event_in_order`, `domain_events_unreplayable_cursor_gets_resync_required` (other generation, ahead of the log, past the replay window), `domain_events_resume_cursor_prefers_last_event_id_and_refuses_malformed_values` |
 | EVT-03 over HTTP | `domain_events_unauthenticated_connects_get_401`, `domain_events_revoked_session_closes_the_stream` |
-| EVT-05 slow consumer | `domain_events_slow_consumer_is_disconnected_without_stalling_writers`, `domain_events_stream_count_is_bounded` |
+| EVT-05 slow consumer | `domain_events_slow_consumer_is_disconnected_and_frees_its_slot`, `domain_events_stalled_consumer_never_stalls_writers`, `domain_events_stream_count_is_bounded` |
 | Wake-ups | `domain_events_feed_wakes_on_new_events_and_authority_changes_only`, `domain_events_panicking_waker_is_unsubscribed_and_others_still_wake`, `domain_events_subscriber_is_woken_by_commits_not_by_reads` |

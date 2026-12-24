@@ -1,5 +1,4 @@
 import type { ReorderSendRequest } from "@print-partner/rust-client";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { VirtualizedPartsList } from "../screen/VirtualizedPartsList";
@@ -10,9 +9,11 @@ import { reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import {
   isRequeueKey,
+  noAnswer,
   oncePerPress,
   requeueable,
   useAnnouncer,
+  useQueueChange,
   useRecordUndo,
   useRequeue,
 } from "../screen/queueUndo";
@@ -109,7 +110,6 @@ export function QueueGrid({
   onReload: () => void;
   renderDetails: (row: Row, onClose: () => void) => ReactNode;
 }) {
-  const queryClient = useQueryClient();
   const offline = useConnection() === "offline";
   const reduced = useReducedMotion();
   const toolbarReason = useId();
@@ -168,28 +168,26 @@ export function QueueGrid({
     if (picking && chosen.length === 0) setPicking(false);
   }, [picking, chosen.length]);
 
-  const failed = (error: Error) =>
-    setNotice(
-      error instanceof CoreError && error.code === "version_changed" ? CONFLICT : reason(error),
-    );
-
-  const reorder = useMutation({
-    mutationFn: ({ item, body }: { item: QueuedSend; body: ReorderSendRequest; said: string }) =>
+  const reorder = useQueueChange({
+    name: "reorder",
+    send: ({ item, body }: { item: QueuedSend; body: ReorderSendRequest; said: string }) =>
       writeCore("reorderQueuedSend", { id: item.id }, body),
-    onSuccess: async (receipt, { item, said }) => {
+    onAnswer: (receipt, { item, said }) => {
       setFocusNext({ id: item.id, after: "reread", version: receipt.version });
       setMoved(reduced ? null : item.id);
       say(said);
       recordUndo("reorder", receipt, said.replace(/\.$/, ""));
-      await queryClient.invalidateQueries({ queryKey: ["core", "send-queue"] });
-      void queryClient.invalidateQueries({ queryKey: ["core", "schedule"] });
     },
-    onError: failed,
+    onFail: (error, { item }, lost) => {
+      const conflict = error instanceof CoreError && error.code === "version_changed";
+      if (lost) setNotice(noAnswer(`${item.filename} may have moved`, error));
+      else setNotice(conflict ? CONFLICT : reason(error));
+    },
   });
 
   const step = (row: Row, how: Step) => {
     if (blocked) return say(blocked);
-    if (reorder.isPending || version === undefined) return;
+    if (reorder.pending || version === undefined) return;
     const { item } = row;
     const line = all.filter((q) => q.state === "queued" && q.printer_id === item.printer_id);
     const at = line.findIndex((q) => q.id === item.id);
@@ -207,7 +205,7 @@ export function QueueGrid({
       how === "top"
         ? `Moved ${item.filename} to the top of ${whose}.`
         : `Moved ${item.filename} ${how} to ${to + 1} of ${line.length} in ${whose}.`;
-    reorder.mutate({ item, body, said: words });
+    reorder.change({ item, body, said: words });
   };
 
   const select = (ids: Iterable<string>) => setSelected(new Set(ids));
@@ -319,7 +317,7 @@ export function QueueGrid({
         aria-label="Send queue"
         aria-multiselectable="true"
         aria-rowcount={rows.length + 1}
-        aria-busy={busy || reorder.isPending || undefined}
+        aria-busy={busy || reorder.pending || undefined}
       >
         <thead>
           <tr aria-rowindex={1}>
@@ -415,7 +413,7 @@ export function QueueGrid({
                           type="button"
                           className="pp-button pp-queue-step"
                           aria-label={`${STEP_WORDS[how]}: ${item.filename}`}
-                          aria-disabled={blocked || reorder.isPending ? true : undefined}
+                          aria-disabled={blocked || reorder.pending ? true : undefined}
                           onClick={() => step(row, how)}
                         >
                           {STEP_WORDS[how]}
@@ -444,8 +442,7 @@ export function QueueGrid({
             setPicking(false);
             setNotice(CONFLICT);
           }}
-          onMoved={(summary, receipt) => {
-            recordUndo("move", receipt, summary.replace(/\.$/, ""));
+          onMoved={(summary) => {
             setPicking(false);
             clear();
             // The toolbar that opened the picker is gone, so focus returns to the grid's row.

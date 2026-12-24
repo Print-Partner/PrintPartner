@@ -179,6 +179,27 @@ it("shows no refusal for a late Undo once a later write cleared its step", async
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+it("offers a change's Undo before the queue is read again, and not once a newer queue was", async () => {
+  const core = mount(<QueueUndoBar />, () => Response.json({}, { status: 503 }));
+  const read = (version: number) =>
+    act(() => void core.client.setQueryData(sendQueueQuery.queryKey, { items: [], version }));
+  read(7);
+  core.record("reorder", { undo_token: "tok-8", version: 8 }, "Moved a up");
+  const undo = await screen.findByRole("button", { name: "Undo" });
+  read(8);
+  undo.focus();
+  expect(undo.isConnected).toBe(true);
+  read(9);
+  await waitFor(() => expect(screen.queryByText(/^Last change:/)).toBeNull());
+  expect(document.activeElement).toBe(screen.getByRole("group", { name: "Queue changes" }));
+  fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+  await act(() => new Promise((sent) => setTimeout(sent, 20)));
+  expect(core.fetchMock).not.toHaveBeenCalled();
+  // The next change made here has its own.
+  core.record("reorder", { undo_token: "tok-10", version: 10 }, "Moved b up");
+  expect(await screen.findByText("Last change: Moved b up")).toBeTruthy();
+});
+
 it("keeps a newer cached queue when an older Undo answer arrives late", async () => {
   const core = await undoInFlight();
   act(() => void core.client.setQueryData(sendQueueQuery.queryKey, { items: [], version: 10 }));

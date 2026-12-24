@@ -1,5 +1,5 @@
 import type { BulkMoveReceipt, PrinterConfig } from "@print-partner/rust-client";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { useId } from "react";
 import { CoreError } from "../core/client";
 import { filled } from "../core/filament";
@@ -7,9 +7,10 @@ import { writeCore } from "../core/rust";
 import type { QueuedSend } from "../core/sendQueue";
 import { scheduleQuery } from "../core/schedule";
 import { useSpoolJoin } from "../core/spools";
-import { reason } from "../core/writes";
+import { reason, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { noAnswer, useQueueChange, useRecordUndo } from "../screen/queueUndo";
 import {
   moveSummary,
   plates,
@@ -21,6 +22,13 @@ import {
 } from "./queueMove";
 
 type Pick = { target: { id: string; name: string }; verdict: Verdict };
+
+const isConflict = (error: Error) => error instanceof CoreError && error.code === "version_changed";
+
+const moveProblem = (error: Error) =>
+  resendable(error)
+    ? noAnswer("the plates may have moved", error)
+    : `Nothing moved: ${reason(error)}`;
 
 /**
  * Picks the printer the selected queued plates move to. Every printer stays listed and
@@ -38,9 +46,10 @@ export function MoveToPrinter({
   version: number;
   onClose: () => void;
   onConflict: () => void;
-  onMoved: (summary: string, receipt: BulkMoveReceipt) => void;
+  /** Runs once the queue has been read again. */
+  onMoved: (summary: string) => void;
 }) {
-  const queryClient = useQueryClient();
+  const recordUndo = useRecordUndo();
   const offline = useConnection() === "offline";
   const baseId = useId();
   const printers = useQuery({ ...printersQuery, select: useSpoolJoin(true) });
@@ -60,8 +69,9 @@ export function MoveToPrinter({
     }
   }
 
-  const move = useMutation({
-    mutationFn: ({ target, verdict }: Pick): Promise<BulkMoveReceipt> =>
+  const move = useQueueChange({
+    name: "move",
+    send: ({ target, verdict }: Pick): Promise<BulkMoveReceipt> =>
       writeCore(
         "moveQueuedSends",
         {},
@@ -71,13 +81,13 @@ export function MoveToPrinter({
           target_printer_id: target.id,
         },
       ),
-    onSuccess: async (receipt, { target, verdict }) => {
-      await queryClient.invalidateQueries({ queryKey: ["core", "send-queue"] });
-      void queryClient.invalidateQueries({ queryKey: ["core", "schedule"] });
-      onMoved(moveSummary(receipt, verdict.held, target.name), receipt);
+    onAnswer: (receipt, { target, verdict }, reread) => {
+      const summary = moveSummary(receipt, verdict.held, target.name);
+      recordUndo("move", receipt, summary.replace(/\.$/, ""));
+      void reread.then(() => onMoved(summary));
     },
-    onError: (error) => {
-      if (error instanceof CoreError && error.code === "version_changed") onConflict();
+    onFail: (error) => {
+      if (isConflict(error)) onConflict();
     },
   });
 
@@ -99,7 +109,7 @@ export function MoveToPrinter({
                 : null;
             const note = why ?? verdictWords(verdict, items.length);
             const noteId = `${baseId}-${i}`;
-            const off = Boolean(why) || move.isPending;
+            const off = Boolean(why) || move.pending;
             return (
               <li key={printer.id}>
                 <button
@@ -107,7 +117,7 @@ export function MoveToPrinter({
                   className="pp-button pp-queue-target"
                   aria-disabled={off || undefined}
                   aria-describedby={note ? noteId : undefined}
-                  onClick={off ? undefined : () => move.mutate({ target: printer, verdict })}
+                  onClick={off ? undefined : () => move.change({ target: printer, verdict })}
                 >
                   {printer.name}
                 </button>
@@ -125,10 +135,7 @@ export function MoveToPrinter({
           })}
         </ul>
       )}
-      {move.isError &&
-        !(move.error instanceof CoreError && move.error.code === "version_changed") && (
-          <p role="alert">Nothing moved: {reason(move.error)}</p>
-        )}
+      {move.error && !isConflict(move.error) && <p role="alert">{moveProblem(move.error)}</p>}
       <p className="pp-queue-picker-hint">
         A plate moves only to a printer with the same model, bed size and slicer preset. The core
         checks the preset when the plates move.

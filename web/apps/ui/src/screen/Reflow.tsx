@@ -13,6 +13,7 @@ import {
   doubtUndo,
   forgetUndo,
   lastWriteId,
+  noAnswer,
   oncePerPress,
   QUEUE_CHANGE,
   rereadQueue,
@@ -107,7 +108,7 @@ const applyProblem = (error: Error) => {
   if (tooBusy(error)) return TOO_BUSY;
   if (error instanceof CoreError && error.code === "queue_changed") return QUEUE_CHANGED;
   return mayHaveMoved(error)
-    ? `The core's answer did not arrive, so the plates may have moved. Check the queue before you try again. ${reason(error)}`
+    ? noAnswer("the plates may have moved", error)
     : `Nothing moved: ${reason(error)}`;
 };
 

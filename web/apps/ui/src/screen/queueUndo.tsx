@@ -20,7 +20,7 @@ import {
 import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
-import { reason } from "../core/writes";
+import { reason, resendable } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { TravelChip } from "../theme/TravelChip";
 import "./queue-undo.css";
@@ -91,15 +91,15 @@ export const useLastWriteId = () => useQuery(undoQuery).data.id;
 export const lastWriteId = (queryClient: QueryClient) => lastWrite(queryClient).id;
 
 /**
- * The step that Undo may offer. After a doubt that takes a queue read since then, on any screen:
- * at the version the write left, it is still the last change. A newer queue means the core
- * refuses its token.
+ * The step that Undo may offer: none once a queue read, on any screen, is newer than the version
+ * the write left, as the core then refuses its token. A read from before the write says nothing
+ * about it. After a doubt it takes a read since then that shows the write is still the last.
  */
 function offeredStep(
   { step, version, doubtedAt }: LastWrite,
   queue: { data: SendQueue | undefined; dataUpdatedAt: number } | undefined,
 ) {
-  if (doubtedAt === null) return step;
+  if (doubtedAt === null) return (queue?.data?.version ?? 0) <= version ? step : null;
   if (!queue || queue.dataUpdatedAt < doubtedAt) return null;
   return (queue.data?.version ?? Infinity) <= version ? step : null;
 }
@@ -125,6 +125,63 @@ export function forgetUndo(queryClient: QueryClient, id: number) {
 
 /** Starts the mutation key of a queue change that Undo waits for: it may be the next last one. */
 export const QUEUE_CHANGE = ["queue-change"] as const;
+
+/** What to say when nothing tells whether a queue change was made: `may` is what may be so. */
+export const noAnswer = (may: string, error: Error) =>
+  `The core's answer did not arrive, so ${may}. Check the queue before you try again. ${reason(error)}`;
+
+/**
+ * Sends one queue change at a time. Undo waits for its answer, and once that is lost it offers no
+ * earlier change: this one may be the last. `pending` lasts until the queue has been read again,
+ * as the next change names the version it was read at; `onAnswer` gets that read as `reread`.
+ */
+export function useQueueChange<Sent, Receipt>({
+  name,
+  send,
+  onAnswer,
+  onFail,
+  rereadRefused = false,
+}: {
+  name: UndoableWrite;
+  send: (sent: Sent) => Promise<Receipt>;
+  onAnswer: (receipt: Receipt, sent: Sent, reread: Promise<void>) => void;
+  /** `lost` when the change may have been made. */
+  onFail?: (error: Error, sent: Sent, lost: boolean) => void;
+  /** Reads the queue again after a refusal too. */
+  rereadRefused?: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const running = useRef(false);
+  const [rereading, setRereading] = useState(false);
+  const reread = async () => {
+    setRereading(true);
+    await rereadQueue(queryClient);
+    running.current = false;
+    setRereading(false);
+  };
+  const change = useMutation({
+    mutationKey: [...QUEUE_CHANGE, name],
+    mutationFn: send,
+    onMutate: () => lastWriteId(queryClient),
+    onSuccess: (receipt, sent) => onAnswer(receipt, sent, reread()),
+    onError: (error, sent, before) => {
+      const lost = resendable(error);
+      if (lost && before !== undefined) forgetUndo(queryClient, before);
+      onFail?.(error, sent, lost);
+      if (lost || rereadRefused) void reread();
+      else running.current = false;
+    },
+  });
+  return {
+    pending: change.isPending || rereading,
+    error: change.error,
+    change: (sent: Sent) => {
+      if (running.current) return;
+      running.current = true;
+      change.mutate(sent);
+    },
+  };
+}
 
 /**
  * Records a queue write and its Undo step, and returns what is now held; a null token (nothing
@@ -298,16 +355,19 @@ export function QueueUndoBar() {
   }
   if (!offline && problem === OFFLINE_REASON) setProblem(null);
   const bar = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
+  /** Tells, as the Undo button goes, whether it had the focus. */
+  const button = useCallback(
+    (undo: HTMLButtonElement) => () => {
+      refocus.current = document.activeElement === undo;
+    },
+    [],
+  );
   /** Clears `sent` once spent; false when a later write already replaced or cleared it. */
   const consume = (sent: UndoStep, spent: boolean) => {
     const now = queryClient.getQueryData<LastWrite>(UNDO_KEY);
     if (now?.step?.token !== sent.token) return false;
-    if (spent) {
-      refocus.current = document.activeElement === button.current;
-      setLastWrite(queryClient, {});
-    }
+    if (spent) setLastWrite(queryClient, {});
     return true;
   };
   // Farm and Today each mount a bar, so an Undo sent from one counts for the other.
@@ -409,7 +469,6 @@ export const requeueable = (item: QueuedSend) =>
  * with the undo hint. An answer that arrives after a newer write's shows and says nothing.
  */
 export function useRequeue() {
-  const queryClient = useQueryClient();
   const offline = useConnection() === "offline";
   const record = useRecordUndo();
   const last = useQuery(undoQuery).data;
@@ -419,11 +478,11 @@ export function useRequeue() {
   const known = useQuery({ ...sendQueueQuery, enabled: false }).data?.version !== undefined;
   if ((!offline && problem === OFFLINE_REASON) || (known && problem === NO_VERSION))
     setProblem(null);
-  const sending = useRef(false);
-  const write = useMutation({
-    mutationFn: ({ item, version }: { item: QueuedSend; version: number; printer: string }) =>
+  const { change, pending } = useQueueChange({
+    name: "re-queue",
+    send: ({ item, version }: { item: QueuedSend; version: number; printer: string }) =>
       writeCore("requeueQueuedSend", { id: item.id }, { expected_version: version }),
-    onSuccess: async (receipt, { item, printer }) => {
+    onAnswer: (receipt, { item, printer }) => {
       const units = receipt.item.unit_count;
       setProblem(null);
       const recorded = record("re-queue", receipt, `Re-queued ${item.filename} on ${printer}`);
@@ -433,27 +492,25 @@ export function useRequeue() {
           label: item.filename,
           message: `${item.filename} re-queued on ${printer} · ${units} ${units === 1 ? "unit" : "units"}.${recorded.step ? " Undo with Ctrl+Z." : ""}`,
         });
-      await rereadQueue(queryClient);
     },
-    onError: async (error, { item }) => {
+    onFail: (error, { item }, lost) => {
       const code = error instanceof CoreError ? error.code : undefined;
       const why = (code && REQUEUE_REFUSED[code]) || reason(error);
       setChip(null);
-      setProblem(`Could not re-queue ${item.filename}: ${why}`);
-      await rereadQueue(queryClient);
+      setProblem(
+        lost
+          ? noAnswer(`${item.filename} may have been re-queued`, error)
+          : `Could not re-queue ${item.filename}: ${why}`,
+      );
     },
-    onSettled: () => {
-      sending.current = false;
-    },
+    rereadRefused: true,
   });
   const blocked = (version: number | undefined) =>
     offline ? OFFLINE_REASON : version === undefined ? NO_VERSION : null;
   const requeue = (item: QueuedSend, printer: string, version: number | undefined) => {
     const why = blocked(version);
     if (why) return setProblem(why);
-    if (version === undefined || sending.current) return;
-    sending.current = true;
-    write.mutate({ item, version, printer });
+    if (version !== undefined) change({ item, version, printer });
   };
   const shown = chip?.write === last.id ? chip : null;
   const feedback = (shown || problem) && (
@@ -464,5 +521,5 @@ export function useRequeue() {
       {problem && <p role="alert">{problem}</p>}
     </div>
   );
-  return { requeue, blocked, pending: write.isPending, feedback };
+  return { requeue, blocked, pending, feedback };
 }

@@ -74,7 +74,8 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   reports no network (`createQueryClient` in `src/App.tsx`), since the core can
   be on the same computer. A change that cannot reach the core fails, after its
   own retries; it is never held for the network. A retry due while the window is
-  hidden runs when the window is back. Reads run again on reconnect, except on
+  hidden runs when the window is back. A read then goes on beside a held change and
+  does not wait for it: a Plan edit can be held for that very read. Reads run again on reconnect, except on
   Board and account setup, where a refused read would drop typed text. The Plan
   tab is the exception until GRE-2544: its reads and saves wait for the
   browser's network (`PLAN_NETWORK` in `src/core/planNetwork.ts`). An action that
@@ -121,8 +122,13 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   sends, and the answer against the response schema.
 - When a write is answered, or its answer is lost, a read that is still under way
   can tell what the core held before it. So the page reads that again
-  (`src/core/reread.ts`): a screen's first read is started again, and a refresh is
-  followed by one more. A read that no screen shows any more finishes, and counts
+  (`src/core/reread.ts`): a screen's first read is ended and started again, and a
+  refresh goes on and is followed by one more. A first read is started again only once
+  while writes follow each other, as when many matches are applied; after that it counts as
+  a refresh. (A first read that waits for the network starts this count again.) `rereadBuild`, for
+  a write to a Build's Plan, does the same by itself, because a screen can also learn of a write
+  from a read: the Accept gate's preview, or the read before a Restore, can tell that the draft
+  was accepted elsewhere. A read that no screen shows any more finishes, and counts
   as out of date. A write itself needs to name only the finished reads it puts out of
   date. A POST that only asks, such as the Send sheet's preview of units, passes
   `asks` to `fetchCore` and has `ASKS` as its query's `meta`. The check of a

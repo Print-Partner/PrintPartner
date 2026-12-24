@@ -139,6 +139,9 @@ export const shouldRetryAcceptDraft = (failures: number, error: Error) =>
 /** Longer than any Accept takes. After this the gate says that it cannot tell, and waits on. */
 export const ACCEPT_ANSWER_MS = 60_000;
 
+/** How long a refresh of the Plan may take before the tab says that it shows an older one. */
+export const REFRESH_ANSWER_MS = 15_000;
+
 interface SentAccept {
   id: number;
   draftId: number;
@@ -1558,14 +1561,27 @@ function BuildPlanScreen({ id, active }: { id: number; active: boolean }) {
     },
     enabled: active && !stale,
   });
+  // The old draft stays on screen while a refresh runs, so one that hangs must say so.
+  const hangs = useOverdue(query.isFetching && query.data !== undefined, REFRESH_ANSWER_MS);
   if (query.error instanceof CoreError && query.error.status === 404 && !query.data) {
     return <NotFound />;
   }
+  const state = queryScreenState(query, connection);
   return (
     <ScreenTemplate
       title="Plan"
       subnav={<BuildTabs id={id} />}
-      state={queryScreenState(query, connection)}
+      state={
+        hangs && state.kind === "ready"
+          ? {
+              kind: "error",
+              message: `The core has not answered for ${REFRESH_ANSWER_MS / 1000} seconds.`,
+              lastData: query.data,
+              updatedAt: query.dataUpdatedAt,
+              retry: () => void query.refetch(),
+            }
+          : state
+      }
       renderData={(data) => (
         <PlanBody
           id={id}

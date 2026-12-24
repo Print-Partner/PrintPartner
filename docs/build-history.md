@@ -125,6 +125,8 @@ The replacement UI's History tab (`/builds/{id}/history`, GRE-1101) reads the
 first page, loads older pages with `cursor` on Show older entries, and shows
 each `undo` reason in words, with the core's detail for `state_changed`. A
 missing Build (`404`) shows Not found and is not retried.
+When a refresh of the list failed, its warning that the list is out of date stays
+until a read succeeds, also when a load of older entries fails after it.
 
 An undoable burst gets an Undo button (GRE-1259). It works as the farm log's
 does: one bodyless POST at a time (clicks while it is in flight send nothing),

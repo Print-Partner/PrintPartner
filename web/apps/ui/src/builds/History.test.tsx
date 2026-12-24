@@ -192,13 +192,15 @@ describe("UI8-01 History lists the Build's records from one read", () => {
   /** History with a refresh under way that never answers, or whose every try fails until `heal`. */
   const refreshing = async (first: () => Promise<Response>) => {
     let healed = false;
-    let olderPage: BuildHistoryPage = OLDER;
+    let olderPage: BuildHistoryPage | null = OLDER;
     const accepted = entry("revision", "3", 9, "Accepted revision 3");
     const fetchMock = core(history);
     const { queryClient } = renderAt("/builds/2/history", fetchMock);
     const button = await screen.findByRole("button", { name: "Show older entries" });
     fetchMock.mockImplementation((path) => {
-      if (path.includes("cursor=")) return Promise.resolve(json(olderPage));
+      if (path.includes("cursor=")) {
+        return Promise.resolve(olderPage ? json(olderPage) : json({}, 502));
+      }
       if (path !== "/api/v2/plans/2/history") return core(history)(path);
       if (!healed) return first();
       return Promise.resolve(json({ ...FIRST, entries: [accepted, ...FIRST.entries] }));
@@ -208,7 +210,8 @@ describe("UI8-01 History lists the Build's records from one read", () => {
     await waitFor(() => expect(reads()).toBeGreaterThan(1));
     const older = () => requested(fetchMock).filter((path) => path.includes("cursor="));
     const empty = () => (olderPage = { ...OLDER, entries: [] });
-    return { button, older, empty, heal: () => (healed = true) };
+    const lose = () => (olderPage = null);
+    return { button, older, empty, lose, heal: () => (healed = true) };
   };
 
   it("loads older entries when a refresh hangs, and then refreshes again", async () => {
@@ -246,6 +249,28 @@ describe("UI8-01 History lists the Build's records from one read", () => {
     await waitFor(() => expect(screen.getByText(/Could not refresh/)).toBeTruthy());
     expect(rows()).toHaveLength(6);
     expect(document.activeElement).toBe(row("Accepted revision 1"));
+  });
+
+  it("still says that a refresh failed when older entries fail to load after it", async () => {
+    const { button, lose, heal } = await refreshing(() => Promise.resolve(json({}, 503)));
+    const outOfDate = async () => {
+      const banner = (await screen.findByText(/Could not refresh/)).closest<HTMLElement>(
+        ".pp-banner",
+      );
+      expect(banner!.textContent).toContain("503");
+      return banner!;
+    };
+    await outOfDate();
+    lose();
+    fireEvent.click(button);
+    const failed = await screen.findByText("Could not load older entries.");
+    expect(failed.closest(".pp-banner")!.textContent).toContain("502");
+    expect(rows()).toHaveLength(5);
+    heal();
+    fireEvent.click(within(await outOfDate()).getByRole("button", { name: "Retry" }));
+    await screen.findByText("Accepted revision 3");
+    expect(screen.queryByText(/Could not/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Show older entries" })).toBeTruthy();
   });
 
   it("shows Not found for a missing Build and does not retry it", async () => {

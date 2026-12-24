@@ -8,17 +8,23 @@ type Paged<P> = UseInfiniteQueryResult<InfiniteData<P>>;
 
 /**
  * queryScreenState for a paged read. A failed older page keeps the loaded pages on screen
- * without the refresh banner, because OlderEntries reports it beside its button.
+ * without the refresh banner, because OlderEntries reports it beside its button. When the last
+ * refresh failed too, the loaded pages are out of date, so the banner stays until a read succeeds.
  */
-export function pagedScreenState<P>(
+export function usePagedScreenState<P>(
   query: Paged<P>,
   connection: ConnectionStatus,
   isEmpty: (data: InfiniteData<P>) => boolean,
 ): ScreenState<InfiniteData<P>> {
-  if (query.isFetchNextPageError && query.data && connection !== "offline") {
-    return { kind: "ready", data: query.data };
-  }
-  return queryScreenState(query, connection, isEmpty);
+  // The query keeps only its last error, which a load of an older page puts in place of this one.
+  const [failedRefresh, setFailedRefresh] = useState<Error | null>(null);
+  const latest = query.isRefetchError && !query.isFetching ? query.error : failedRefresh;
+  const refreshError = query.isError ? latest : null;
+  if (refreshError !== failedRefresh) setFailedRefresh(refreshError);
+  const state = queryScreenState(query, connection, isEmpty);
+  if (state.kind !== "error" || !query.data) return state;
+  if (refreshError) return { ...state, message: refreshError.message };
+  return query.isFetchNextPageError ? { kind: "ready", data: query.data } : state;
 }
 
 /** How long older entries wait for a refresh. One that hangs must not keep them away. */

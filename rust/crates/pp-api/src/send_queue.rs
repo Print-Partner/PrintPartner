@@ -587,7 +587,9 @@ async fn dispatch(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    let Ok(SendNowRequest { printer_id, force }) = serde_json::from_slice(&body) else {
+    // Serde also reads a struct from an array, so only an object gets that far.
+    let request = object(&body).map(|body| serde_json::from_value(Value::Object(body)));
+    let Some(Ok(SendNowRequest { printer_id, force })) = request else {
         return failure(
             StatusCode::BAD_REQUEST,
             "Send {\"printer_id\": the item's printer_id}",

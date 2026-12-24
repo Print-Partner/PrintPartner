@@ -163,7 +163,7 @@ function ownsUndo(target: EventTarget | null) {
  * the token shown now. A click with no press, as assistive technology sends, is. One by a pointer
  * that never went down here is not: this button took the place of the one it pressed.
  */
-function usePressedOn(token: string) {
+export function usePressedOn(token: string) {
   const space = useRef<string>(undefined);
   const pointers = useRef(new Map<number, string>());
   const lastPointer = useRef<string>(undefined);

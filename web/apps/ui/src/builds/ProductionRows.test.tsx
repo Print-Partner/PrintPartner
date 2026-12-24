@@ -190,12 +190,50 @@ describe("Production row actions", () => {
     queue[0]!.printer_id = "p2";
     await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.getByText(/^This file moved to another printer, so nothing was sent/)).toBeTruthy();
+    expect(screen.getByText(/^This file moved to another printer, .* then send it again/)).toBeTruthy();
     expect(dispatches(fetchMock)).toEqual([]);
     fireEvent.click((await row("start.gcode")).getByRole("button", { name: "Send now" }));
     const again = await screen.findByRole("dialog", { name: "Start this print?" });
     expect(again.textContent).toContain("Micron");
     fireEvent.click(within(again).getByRole("button", { name: "Start print" }));
+    await waitFor(() => expect(sentTo(fetchMock)).toEqual([{ printer_id: "p2" }]));
+  });
+
+  it("does not say to send a file again that was sent from its new printer", async () => {
+    const { fetchMock, queue } = fakeCore({ items: [START], printers: TWO_PRINTERS });
+    const { queryClient } = renderAt(fetchMock);
+    const send = (await row("start.gcode")).getByRole("button", { name: "Send now" });
+    send.focus();
+    fireEvent.click(send);
+    await screen.findByRole("dialog", { name: "Start this print?" });
+    Object.assign(queue[0]!, { printer_id: "p2", state: "done" });
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(stateOf("start.gcode")).toBe("Sent");
+    const actions = screen.getByRole("group", { name: "Actions for start.gcode" });
+    expect(actions.textContent).toBe(
+      "This file moved to another printer, so this window sent nothing.",
+    );
+    await act(() => new Promise((settled) => setTimeout(settled, 20)));
+    expect(document.activeElement).toBe(actions);
+  });
+
+  it("sends nothing for a press that was held while the item moved", async () => {
+    const upload = item("u", { filename: "upload.gcode" });
+    const { fetchMock, queue } = fakeCore({ items: [upload], printers: TWO_PRINTERS });
+    const { queryClient } = renderAt(fetchMock);
+    const send = (await row("upload.gcode")).getByRole("button", { name: "Send now" });
+    fireEvent.keyDown(send, { key: " " });
+    fireEvent.pointerDown(send, { pointerId: 1 });
+    queue[0]!.printer_id = "p2";
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+    await waitFor(() => expect(send.closest("tr")!.textContent).toContain("Micron"));
+    // The browser clicks a button when Space is let go, unless the page stops that.
+    expect(fireEvent.keyUp(send, { key: " " })).toBe(false);
+    fireEvent.click(send, { detail: 1 });
+    expect(dispatches(fetchMock)).toEqual([]);
+    fireEvent.pointerDown(send, { pointerId: 1 });
+    fireEvent.click(send, { detail: 1 });
     await waitFor(() => expect(sentTo(fetchMock)).toEqual([{ printer_id: "p2" }]));
   });
 

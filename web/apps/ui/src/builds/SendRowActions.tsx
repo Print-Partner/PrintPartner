@@ -1,10 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState, type ComponentProps } from "react";
 import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
 import { reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { usePressedOn } from "../screen/queueUndo";
 import { StartConfirm } from "./SendSheet";
 import {
   actionsFor,
@@ -23,8 +24,8 @@ const LABELS: Readonly<Record<RowAction, string>> = {
 
 const UNCONFIRMED =
   "Print Partner could not confirm what the core did, so this row shows what the core has. Nothing was sent again.";
-const MOVED =
-  "This file moved to another printer, so nothing was sent. Check its printer, then send it again.";
+const MOVED = "This file moved to another printer, so this window sent nothing.";
+const SEND_AGAIN = " Check its printer, then send it again.";
 const WAITING = "Waiting for the core's answer.";
 
 /**
@@ -48,6 +49,24 @@ async function write(item: QueuedSend, action: RowAction): Promise<string | null
   }
 }
 
+/** A button that acts only for a press that began while its item was on `printerId`. */
+function RowButton({
+  printerId,
+  onPress,
+  ...rest
+}: { printerId: string; onPress: () => void } & ComponentProps<"button">) {
+  const [pressHandlers, isForShown] = usePressedOn(printerId);
+  return (
+    <button
+      type="button"
+      className="pp-button"
+      {...rest}
+      {...pressHandlers}
+      onClick={(click) => isForShown(click) && onPress()}
+    />
+  );
+}
+
 /** What the start confirmation needs about the printer, read fresh. */
 type StartTarget = {
   item: QueuedSend;
@@ -61,7 +80,8 @@ type StartTarget = {
  * not print" and Remove for an Outcome unknown one. Each answer is its own labelled button
  * and none is the default, so a mis-tap or Enter never records a history entry. Send now on
  * an "Upload and start print" send reads the printer again and asks first, as the sheet does.
- * That question closes when the item moves to another printer: it was about the first one.
+ * That question closes when the item moves to another printer: it was about the first one. A
+ * press still held then does nothing either.
  * One write at a time: the buttons stay off until the queue has been read again, and nothing
  * is repeated on its own.
  */
@@ -75,8 +95,14 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
   const actions = actionsFor(item);
   if (confirm && confirm.item.printer_id !== item.printer_id) {
     setConfirm(null);
-    setNotice(MOVED);
+    // It may have been sent from there by now.
+    setNotice(actions.includes("send-now") ? MOVED + SEND_AGAIN : MOVED);
   }
+  const group = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // The question closed by itself, and the button that opened it is gone too.
+    if (notice === MOVED && document.activeElement === document.body) group.current?.focus();
+  }, [notice]);
 
   const run = async (item: QueuedSend, action: RowAction) => {
     setConfirm(null);
@@ -118,18 +144,23 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
   if (actions.length === 0 && !notice) return null;
   const off = busy || offline;
   return (
-    <div className="pp-row-actions" role="group" aria-label={`Actions for ${item.filename}`}>
+    <div
+      ref={group}
+      tabIndex={-1}
+      className="pp-row-actions"
+      role="group"
+      aria-label={`Actions for ${item.filename}`}
+    >
       {actions.map((action) => (
-        <button
+        <RowButton
           key={action}
-          type="button"
-          className="pp-button"
+          printerId={item.printer_id}
+          onPress={() => press(action)}
           aria-disabled={off || undefined}
           aria-describedby={off ? reasonId : undefined}
-          onClick={() => press(action)}
         >
           {LABELS[action]}
-        </button>
+        </RowButton>
       ))}
       {off && (
         <span id={reasonId} className="pp-mutation-reason">

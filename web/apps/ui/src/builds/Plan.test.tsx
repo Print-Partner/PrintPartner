@@ -2524,8 +2524,8 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
   });
 
   /** Presses Accept, closes the gate by `leave` and opens it again. */
-  const reopened = async (leave: (typeof leaving)[number][1]) => {
-    const { fetchMock, held } = holding(APPLY);
+  const reopened = async (leave: (typeof leaving)[number][1], rest: Core = {}) => {
+    const { fetchMock, held } = holding(APPLY, rest);
     const { router } = renderRouted(fetchMock);
     const first = await openGate();
     await pressAccept(first);
@@ -2570,19 +2570,121 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     });
 
     it("says why the earlier Accept was refused, and sends the next one as a new request", async () => {
-      const { fetchMock, held, gate } = await reopened(leave);
+      let version = 1;
+      const { fetchMock, held, gate } = await reopened(leave, {
+        preview: () => json(preview(version)),
+      });
+      version = 2;
       held[0]!.land(problem(409, "draft_changed"));
+      await within(gate).findByText(/draft changed/i);
+      await pressAccept(gate);
+      await waitFor(() => expect(held).toHaveLength(2));
+      const [first, second] = writes(fetchMock);
+      expect(second!.key).not.toBe(first!.key);
+      expect(second!.body.expected_header_version).toBe(2);
+      held[1]!.land(problem(409, "draft_changed"));
       await within(gate).findByText(/draft changed/i);
       // That refusal is not about a gate that opens later.
       leaving[0]![1](gate);
       const next = await openGate();
       await within(next).findByText(/saves a snapshot/);
       expect(within(next).queryByRole("alert")).toBeNull();
-      await pressAccept(next);
-      await waitFor(() => expect(held).toHaveLength(2));
-      const [first, second] = writes(fetchMock);
-      expect(second!.key).not.toBe(first!.key);
     });
+  });
+
+  /** Presses Accept while the browser has no network, and cancels before it is back. */
+  const acceptOffline = async (gate: HTMLElement) => {
+    await within(gate).findByText(/saves a snapshot/);
+    onlineManager.setOnline(false);
+    try {
+      await pressAccept(gate);
+      await settled();
+      leaving[0]![1](gate);
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    await settled();
+  };
+
+  it("forgets an Accept that waited for the network until it was cancelled", async () => {
+    let version = 1;
+    const { fetchMock, held } = holding(APPLY, { preview: () => json(preview(version)) });
+    renderAt(fetchMock);
+    await acceptOffline(await openGate());
+    expect(writes(fetchMock)).toHaveLength(0);
+    version = 2;
+    const gate = await openGate();
+    await within(gate).findByText(/saves a snapshot/);
+    expect(within(gate).queryByRole("alert")).toBeNull();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(writes(fetchMock)[0]!.body.expected_header_version).toBe(2);
+  });
+
+  it("keeps the request of a lost answer when sending it again waited until it was cancelled", async () => {
+    const { fetchMock, held, gate } = await reopened(leaving[0]![1]);
+    held[0]!.lose();
+    await within(gate).findByText(/could not confirm whether Accept went through/);
+    await acceptOffline(gate);
+    expect(writes(fetchMock)).toHaveLength(1);
+    const next = await openGate();
+    await within(next).findByText(/could not confirm whether Accept went through/);
+    await pressAccept(next);
+    await waitFor(() => expect(held).toHaveLength(2));
+    const [first, again] = writes(fetchMock);
+    expect(again).toEqual(first);
+  });
+
+  it("keeps the request of a lost answer whose own retry waited until it was cancelled", async () => {
+    const { fetchMock, held } = holding(APPLY);
+    renderAt(fetchMock);
+    const first = await openGate();
+    await pressAccept(first);
+    await waitFor(() => expect(held).toHaveLength(1));
+    onlineManager.setOnline(false);
+    try {
+      held[0]!.lose();
+      await settled();
+      leaving[0]![1](first);
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    await settled();
+    const gate = await openGate();
+    await within(gate).findByText(/could not confirm whether Accept went through/);
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(2));
+    const [sent, again] = writes(fetchMock);
+    expect(again).toEqual(sent);
+  });
+
+  it("reads the preview again when a refusal comes during the reopened gate's first read", async () => {
+    let version = 1;
+    let old: (() => void) | undefined;
+    let hold = false;
+    const { fetchMock, held } = holding(APPLY, {
+      preview: () => {
+        const answer = json(preview(version));
+        if (!hold) return answer;
+        hold = false;
+        return new Promise((done) => (old = () => done(answer)));
+      },
+    });
+    renderAt(fetchMock);
+    const first = await openGate();
+    await pressAccept(first);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leaving[0]![1](first);
+    hold = true;
+    const gate = await openGate();
+    await waitFor(() => expect(old).toBeTruthy());
+    version = 2;
+    held[0]!.land(problem(409, "draft_changed"));
+    await settled();
+    old!();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(2));
+    expect(writes(fetchMock)[1]!.body.expected_header_version).toBe(2);
   });
 
   it("sends one Accept for two clicks that come before the first is on screen", async () => {

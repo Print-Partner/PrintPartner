@@ -11,6 +11,7 @@ import {
   useMutationState,
   useQuery,
   useQueryClient,
+  type Mutation,
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -33,7 +34,7 @@ import { PLAN_NETWORK, planScope } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
 import { reread } from "../core/reread";
 import { readCore, writeCore } from "../core/rust";
-import { useHere, whileHere } from "../core/whileHere";
+import { LeftScreen, useHere, whileHere } from "../core/whileHere";
 import { tasksQuery } from "../core/workflow";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
@@ -1130,6 +1131,13 @@ function GateOutcome({
 }
 
 /**
+ * An Accept that waited for the network until the user had left. It never went out, so what counts
+ * is the one before it. A cancelled retry failed once before, and so may have gone out.
+ */
+const neverSent = ({ state: { error, failureCount } }: Mutation) =>
+  error instanceof LeftScreen && failureCount === 1;
+
+/**
  * One Accept of a draft at a time, also when the gate is closed and opened again. `send` is for a
  * press: it sends the preview on screen, unless an earlier Accept has no definite answer yet. That
  * one is then sent again as it was: the core replays its receipt, or accepts or refuses what the
@@ -1144,6 +1152,7 @@ function useAccept(
   const client = useQueryClient();
   const here = useHere();
   const mutationKey = ["core", "accept-draft", id, draftId];
+  const sent = { mutationKey, predicate: (one: Mutation) => !neverSent(one) };
   const accept = useMutation({
     ...PLAN_NETWORK,
     mutationKey,
@@ -1156,12 +1165,12 @@ function useAccept(
       // This gate is gone and cannot say what happened, so the Plan tab must show it.
       if (!here.current) void refreshAfterAccept(client, id);
       // The next Accept is a new request, for a new preview.
-      if (!resendable(error)) void client.invalidateQueries({ queryKey: previewKey(id, draftId) });
+      if (!resendable(error)) void reread(client, previewKey(id, draftId));
     },
   });
   // From the cache and not from `accept`, which knows only what this gate sent.
   const last = useMutationState({
-    filters: { mutationKey },
+    filters: sent,
     select: ({ mutationId, state: { status, error } }) => ({ mutationId, status, error }),
   }).at(-1);
   const refusal = last?.error && !resendable(last.error) ? last.mutationId : null;
@@ -1169,7 +1178,7 @@ function useAccept(
   const [forgotten, setForgotten] = useState(refusal);
   const send = (previewed: DraftAcceptPreview, holds: SomeEdits) => {
     // The cache knows of a first press before it is on screen.
-    const before = client.getMutationCache().findAll({ mutationKey }).at(-1)?.state;
+    const before = client.getMutationCache().findAll(sent).at(-1)?.state;
     if (before?.status === "pending") return;
     const isOpen = before?.error && resendable(before.error);
     accept.mutate(

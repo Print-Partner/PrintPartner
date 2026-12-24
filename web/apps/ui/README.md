@@ -173,7 +173,9 @@ match of printed units are not sent again once the user has left or cancelled
 outcome is unknown, and still waits for the answer. After an Accept whose answer
 was lost, the next Accept sends that same request again, so it cannot publish
 changes made since. A gate that is closed and opened again keeps to this: while
-the earlier Accept has no answer, it sends nothing and says so.
+the earlier Accept has no answer, it sends nothing and says so. An Accept that
+never went out, because the browser had no network until the gate was closed, is
+dropped.
 
 A Plan edit that is not saved is named until the user saves it or lets it go
 (`src/builds/unsavedEdits.tsx`). The Accept gate lists such edits, and Accept and

@@ -2,7 +2,7 @@ import type { ProfileList } from "@print-partner/rust-client";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useId, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { buildsQuery } from "../core/builds";
-import type { PlanData } from "./plan";
+import { identityOf, type PlanData } from "./plan";
 
 /** One value typed in one field. */
 interface TypedValue {
@@ -12,6 +12,8 @@ interface TypedValue {
   value: FieldValue;
   /** What the same field holds in `plan`, or undefined when it has no such field. */
   read: (plan: PlanData) => FieldValue | undefined;
+  /** What the core checks a save of it against: `partsVersion` or `headerVersion`. */
+  version: (plan: PlanData) => string;
 }
 
 type FieldValue = string | number | boolean | null;
@@ -19,14 +21,27 @@ type FieldValue = string | number | boolean | null;
 const isSavedIn = ({ read, value }: TypedValue, plan: PlanData) => read(plan) === value;
 
 const draftIdOf = ({ draft }: PlanData) => draft?.workspace.draft.draft_id ?? null;
+const seenIn = (plan: PlanData) => ({ seen: plan, draftId: draftIdOf(plan) });
 
-/** A value, and the Plan that was on screen when the user began to type it. */
+/**
+ * What a Part save is checked against. The core refuses a save made for another version, so one
+ * that lands does so in the version it was sent for.
+ */
+export const partsVersion = ({ draft }: PlanData) =>
+  JSON.stringify(draft && identityOf(draft.workspace.draft));
+/** What a header save is checked against. A Part save lands whatever became of the header. */
+export const headerVersion = (plan: PlanData) =>
+  JSON.stringify([partsVersion(plan), plan.draft?.header?.header_version]);
+
+/** A value, and what the user saw when they began to type it. */
 interface SeenValue extends TypedValue {
   seen: PlanData;
+  /** The draft it is for. Null for the next one, when none was open or that one was accepted. */
+  draftId: number | null;
 }
 
 /** The last value typed in one field. */
-interface Edit extends TypedValue {
+interface Edit extends SeenValue {
   /** When it was typed or sent. An answer to an older save of the same field says nothing of it. */
   at: number;
   /** When it came into this state. Only a read that began after that can tell whether it is saved. */
@@ -36,8 +51,6 @@ interface Edit extends TypedValue {
   isUnsure?: boolean;
   /** The component it was typed in. */
   owner: string;
-  /** The Plan it is to change, or null for the one on screen when it is sent. */
-  seen: PlanData | null;
 }
 
 /** One save, and the fields it carries. */
@@ -50,6 +63,8 @@ export interface SentEdits {
 /** One value sent for a field, which the Plan can hold because of this page. */
 interface SentValue extends TypedValue {
   at: number;
+  /** When its save first went out, and the version it can land in. */
+  went?: { at: number; version: string };
   /** When its save had an outcome. A read that began after that shows what became of it. */
   settledAt?: number;
 }
@@ -94,7 +109,7 @@ function createUnsavedEdits() {
     lastRead !== null &&
     lastRead.at > edit.stateAt &&
     edit.state === "typed" &&
-    !(edit.seen && isSameDraft(draftIdOf(edit.seen), draftIdOf(lastRead.plan))) &&
+    !isSameDraft(draftIdOf(edit.seen), draftIdOf(lastRead.plan)) &&
     isSavedIn(edit, lastRead.plan);
   const isNewer = (field: string, at: number) => (edits.get(field)?.at ?? 0) > at;
   const forgetSent = (field: string, isPast: (sent: SentValue) => boolean) =>
@@ -102,18 +117,21 @@ function createUnsavedEdits() {
       field,
       (sentValues.get(field) ?? []).filter((sent) => !isPast(sent)),
     );
-  const settle = (field: string, at: number) =>
+  const note = (field: string, at: number, what: Partial<SentValue>) =>
     void sentValues.set(
       field,
-      (sentValues.get(field) ?? []).map((sent) =>
-        sent.at === at ? { ...sent, settledAt: ++clock } : sent,
-      ),
+      (sentValues.get(field) ?? []).map((sent) => (sent.at === at ? { ...sent, ...what } : sent)),
     );
+  const settle = (field: string, at: number) => note(field, at, { settledAt: ++clock });
   const readFrom = (plan: PlanData, at: number) => {
     lastRead = { plan, at };
+    // The save has landed or never will: it has an outcome, or the version it was for is gone.
+    const isPast = ({ went, settledAt, version }: SentValue) =>
+      at > (settledAt ?? at) ||
+      (went !== undefined && at > went.at && version(plan) !== went.version);
     // Another window has changed these since, so only it can bring the value back.
     for (const field of sentValues.keys()) {
-      forgetSent(field, (sent) => at > (sent.settledAt ?? at) && !isSavedIn(sent, plan));
+      forgetSent(field, (sent) => isPast(sent) && !isSavedIn(sent, plan));
     }
     change((next) =>
       edits.forEach(
@@ -150,10 +168,14 @@ function createUnsavedEdits() {
     },
     type: (owner: string, field: string, value: TypedValue, plan: PlanData) => {
       const last = edits.get(field);
-      // The field shows the user's own text, so they have not seen what changed under it since.
-      const seen = last?.state === "typed" && last.owner === owner ? last.seen : plan;
+      // While that is so, or its save has no answer, the field shows the user's own text, so they
+      // have not seen what changed under it since.
+      const { seen, draftId } =
+        last && last.state !== "failed" && last.owner === owner ? last : seenIn(plan);
       const at = ++clock;
-      change((next) => next.set(field, { ...value, at, stateAt: at, state: "typed", owner, seen }));
+      change((next) =>
+        next.set(field, { ...value, at, stateAt: at, state: "typed", owner, seen, draftId }),
+      );
     },
     /** Whether the field holds something that is not known to be saved. */
     has: (field: string) => edits.has(field),
@@ -166,7 +188,7 @@ function createUnsavedEdits() {
     clear: (field: string, isPlanRead: boolean) => {
       const edit = edits.get(field);
       if (!edit) return;
-      const isSetBack = !edit.seen || isSavedIn(edit, edit.seen);
+      const isSetBack = isSavedIn(edit, edit.seen);
       const isOnItsWay = sentValues
         .get(field)
         ?.some(({ value, settledAt }) => value === edit.value && settledAt === undefined);
@@ -184,7 +206,8 @@ function createUnsavedEdits() {
       const values: Record<string, SeenValue> = {};
       for (const [field, value] of Object.entries(typed)) {
         const last = edits.get(field);
-        values[field] = { ...value, seen: (last?.state === "typed" && last.seen) || plan };
+        const { seen, draftId } = last?.state === "typed" ? last : seenIn(plan);
+        values[field] = { ...value, seen, draftId };
         const before = sentValues.get(field) ?? [];
         sentValues.set(field, [...before, { ...value, at }]);
       }
@@ -196,16 +219,23 @@ function createUnsavedEdits() {
       return { at, owner, values };
     },
     /**
-     * Whether a save may go to `plan`, its turn having come. It may not when another draft took
-     * the place of the one it was typed in, or when someone else changed one of its fields.
+     * The turn of a save has come. Says whether it may go to `plan`. It may not when another draft
+     * took the place of the one it is for, or when someone else changed one of its fields.
      */
-    mayStillSend: ({ at, values }: SentEdits, plan: PlanData) =>
-      Object.entries(values).every(([field, { read, seen }]) => {
-        if (!isSameDraft(draftIdOf(seen), draftIdOf(plan))) return false;
+    start: ({ at, values }: SentEdits, plan: PlanData) => {
+      const maySend = Object.entries(values).every(([field, { read, seen, draftId }]) => {
+        if (!isSameDraft(draftId, draftIdOf(plan))) return false;
         const now = read(plan);
         const isOurs = (sent: SentValue) => sent.at < at && sent.value === now;
         return now === read(seen) || sentValues.get(field)?.some(isOurs);
-      }),
+      });
+      const wentAt = ++clock;
+      if (!maySend) return false;
+      for (const [field, { version }] of Object.entries(values)) {
+        note(field, at, { went: { at: wentAt, version: version(plan) } });
+      }
+      return true;
+    },
     leftDraft: (draftId: number) => void (lastDraftId = draftId),
     saved: ({ at, values }: SentEdits) => {
       for (const field of Object.keys(values)) {
@@ -258,13 +288,15 @@ function createUnsavedEdits() {
     hasFailed: ({ at }: SentEdits) => failures.has(at),
     /** The edits that `plan` holds, which an Accept of it publishes. */
     savedIn: (plan: PlanData): SomeEdits => [...edits].filter(([, edit]) => isSavedIn(edit, plan)),
-    /** Lets go of these, except where the user has typed since. */
-    published: (some: SomeEdits) =>
+    /** `acceptedId` was accepted. Lets go of these, except where the user has typed since. */
+    published: (acceptedId: number, some: SomeEdits) =>
       change((next) => {
         some.forEach(([field, edit]) => next.get(field) === edit && next.delete(field));
-        // The user pressed Accept, so what they are typing is for the next draft.
+        // The user pressed Accept, so what they are typing in that draft is for the next one.
         next.forEach((edit, field) => {
-          if (edit.state === "typed") next.set(field, { ...edit, seen: null });
+          if (edit.state === "typed" && edit.draftId === acceptedId) {
+            next.set(field, { ...edit, draftId: null });
+          }
         });
       }),
     openTab: (isOpen: boolean) => {

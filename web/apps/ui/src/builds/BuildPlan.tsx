@@ -77,6 +77,8 @@ import {
 } from "./plan";
 import { VirtualizedPartsList } from "../screen/VirtualizedPartsList";
 import {
+  headerVersion,
+  partsVersion,
   UnsavedNotes,
   useFailedEdits,
   useLeftOut,
@@ -187,7 +189,7 @@ function useDraftWrites(
   const latestFor = (sent: SentEdits | undefined) => {
     const data = latest();
     if (!data) throw new Error("The Plan has not loaded yet");
-    if (sent && !edits.mayStillSend(sent, data)) throw changedElsewhere();
+    if (sent && !edits.start(sent, data)) throw changedElsewhere();
     return data;
   };
   const settle = (key: string) => {
@@ -417,6 +419,7 @@ const headerValue = (saved: BuildHeader, field: keyof HeaderFields, text: string
   name: `${HEADER_FIELDS.find((known) => known.field === field)!.label}: ${text || "(blank)"}`,
   value: sentAs(saved, field, text),
   read: (plan: PlanData) => savedHeader(plan)[field],
+  version: headerVersion,
 });
 
 const carries = (write: HeldWrite, field: keyof HeaderFields) => field in write.changes;
@@ -443,8 +446,9 @@ function HeaderForm({
 }) {
   const saved = savedHeader(data);
   const [fields, setFields] = useState(() => fieldsOf(saved));
-  // The header the fields last took, or null after a write settles, so they take it again.
-  const [shown, setShown] = useState<BuildHeader | null>(saved);
+  // The Plan whose header the fields show, and whether they are to take a newer one.
+  const [taken, setTaken] = useState(data);
+  const [isBehind, setIsBehind] = useState(false);
   const [typed, setTyped] = useState<ReadonlySet<keyof HeaderFields>>(new Set());
   // Header writes not yet settled, oldest first.
   const [held, setHeld] = useState<readonly HeldWrite[]>([]);
@@ -468,15 +472,16 @@ function HeaderForm({
     setHeld(held.filter((write) => !done.has(write.key)));
     setTyped(kept);
   }
-  if (settled.length > 0 || shown === null || !sameHeader(saved, shown)) {
+  if (settled.length > 0 || isBehind || !sameHeader(saved, savedHeader(taken))) {
     if (busy) {
-      if (shown !== null) setShown(null);
+      if (!isBehind) setIsBehind(true);
     } else {
       const after = fieldsOf(saved);
       // A value that turns out to be saved is not kept over what is saved later.
       kept = new Set([...kept].filter((f) => edits.has(headerEdit(f))));
       setTyped(kept);
-      setShown(saved);
+      setIsBehind(false);
+      setTaken(data);
       setFields(
         Object.fromEntries(
           Object.entries(fields).map(([field, v]) => [
@@ -486,7 +491,9 @@ function HeaderForm({
         ) as HeaderFields,
       );
     }
-  }
+  } else if (taken !== data) setTaken(data);
+  /** The Plan as far as the user has seen it. */
+  const seen = isBehind ? taken : data;
   const [invalid, setInvalid] = useState(false);
   const offline = useConnection() === "offline";
   const orders = useModule("orders");
@@ -523,7 +530,7 @@ function HeaderForm({
     const values = Object.fromEntries(
       changed.map((f) => [headerEdit(f), headerValue(saved, f, fields[f])]),
     );
-    const sent = edits.send(owner, data, values);
+    const sent = edits.send(owner, seen, values);
     setHeld([...held, { key, changes, sent }]);
     writes.header.mutate({ changes, key, sent });
   };
@@ -548,7 +555,7 @@ function HeaderForm({
                 setFields({ ...fields, [f.field]: event.target.value });
                 setTyped(new Set(typed).add(f.field));
                 const value = headerValue(saved, f.field, event.target.value);
-                edits.type(owner, headerEdit(f.field), value, data);
+                edits.type(owner, headerEdit(f.field), value, seen);
               }}
               onBlur={() => commit(f.field, false)}
               onKeyDown={(event) => event.key === "Enter" && commit(f.field, true)}
@@ -687,6 +694,7 @@ const quantityEdit = (part: PartView, text: string) => ({
   name: `${part.relative_path} quantity: ${text || "(from Source)"}`,
   value: quantityValue(text),
   read: (plan: PlanData) => partIn(plan, quantityChoice(part, null))?.quantity_override,
+  version: partsVersion,
 });
 const choiceValue = (part: PartView, choice: PlanChoice) =>
   choice.kind === "set_included"
@@ -694,6 +702,7 @@ const choiceValue = (part: PartView, choice: PlanChoice) =>
         name: `${part.relative_path}: ${choice.value ? "Include" : "Exclude"}`,
         value: choice.value,
         read: (plan: PlanData) => partIn(plan, choice)?.included,
+        version: partsVersion,
       }
     : quantityEdit(part, choice.value?.toString() ?? "");
 
@@ -1230,7 +1239,7 @@ function AcceptGate({
     (receipt, { holds }) => {
       // This looks at every edit, those that the draft held too.
       onAccepted(receipt);
-      edits.published(holds);
+      edits.published(draftId, holds);
     },
     () => void preview.refetch(),
   );

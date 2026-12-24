@@ -37,11 +37,12 @@ export function rereadOpen(client: QueryClient) {
 
 /**
  * Reads again what a write to one Build's Plan changes, on its own screens and in the lists. Call
- * it once the write is answered: `rereadOpen` then sees to a read that is under way, so this ends
- * none. After a write of another window, call `rereadOpen` first.
+ * it once the write is answered, or once a read has told of another window's write. A refresh
+ * that is under way goes on and is read again after, because a Plan edit can wait for it.
  */
-export const rereadBuild = (client: QueryClient, id: number) =>
-  Promise.all(
+export function rereadBuild(client: QueryClient, id: number) {
+  rereadOpen(client);
+  return Promise.all(
     [
       ["core", "plan", id],
       ["core", "build", id],
@@ -51,3 +52,4 @@ export const rereadBuild = (client: QueryClient, id: number) =>
       tasksQuery.queryKey,
     ].map((queryKey) => client.invalidateQueries({ queryKey }, { cancelRefetch: false })),
   );
+}

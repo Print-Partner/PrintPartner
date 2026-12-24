@@ -126,9 +126,9 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   refresh goes on and is followed by one more. A first read is started again only once
   while writes follow each other, as when many matches are applied; after that it counts as
   a refresh. (A first read that waits for the network starts this count again.) `rereadBuild`, for
-  a write to a Build's Plan, ends no read either, because a Plan edit can wait for it. The
-  Accept gate can learn from its preview that the draft was accepted elsewhere, and then it asks
-  for the same (`rereadOpen`). A read that no screen shows any more finishes, and counts
+  a write to a Build's Plan, does the same by itself, because a screen can also learn of a write
+  from a read: the Accept gate's preview, or the read before a Restore, can tell that the draft
+  was accepted elsewhere. A read that no screen shows any more finishes, and counts
   as out of date. A write itself needs to name only the finished reads it puts out of
   date. A POST that only asks, such as the Send sheet's preview of units, passes
   `asks` to `fetchCore` and has `ASKS` as its query's `meta`. The check of a

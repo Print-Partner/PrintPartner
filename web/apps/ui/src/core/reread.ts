@@ -1,4 +1,6 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { buildsQuery } from "./builds";
+import { tasksQuery } from "./workflow";
 
 /**
  * Reads `queryKey` again after a write. Invalidating alone joins a read still in flight that is the
@@ -19,3 +21,16 @@ export async function reread(client: QueryClient, queryKey: QueryKey) {
   }
   await client.invalidateQueries({ queryKey });
 }
+
+/** Reads again what a write to one Build's Plan changes, on its own screens and in the lists. */
+export const rereadBuild = (client: QueryClient, id: number) =>
+  Promise.all(
+    [
+      ["core", "plan", id],
+      ["core", "build", id],
+      ["core", "workflow", id],
+      ["core", "history", id],
+      buildsQuery.queryKey,
+      tasksQuery.queryKey,
+    ].map((queryKey) => reread(client, queryKey)),
+  );

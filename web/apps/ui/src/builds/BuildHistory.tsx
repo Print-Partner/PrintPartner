@@ -4,13 +4,13 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject 
 import { Link, useNavigate, useOutletContext } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
 import { PLAN_NETWORK, usePlanHold } from "../core/planNetwork";
-import { reread } from "../core/reread";
+import { rereadBuild } from "../core/reread";
 import { readCore, writeCore } from "../core/rust";
 import { LeftScreen, useHere, whileHere } from "../core/whileHere";
 import { isAutoRetryableLostSend, lostSend, newKey } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { UndoOutcome, useBurstUndo } from "../screen/BurstUndo";
-import { OlderEntries, pagedScreenState } from "../screen/OlderEntries";
+import { OlderEntries, usePagedScreenState } from "../screen/OlderEntries";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import { NotFound } from "../screen/screens";
 import { planKey, planQuery, type RestoredState } from "./BuildPlan";
@@ -272,8 +272,9 @@ function useRestore(id: number) {
         setClosed(entry.summary);
         return;
       }
-      // The user has gone elsewhere, and must not be pulled back. The Plan tab has the draft.
-      if (!here.current) return void reread(client, planKey(id));
+      // The user has gone elsewhere, and must not be pulled back. The Plan tab has the draft, and
+      // Overview and Builds have a new next action.
+      if (!here.current) return void rereadBuild(client, id);
       // The Plan tab reads the restored draft fresh rather than the draft it last showed.
       client.removeQueries({ queryKey: planKey(id) });
       const state: RestoredState = {
@@ -282,13 +283,11 @@ function useRestore(id: number) {
       void navigate(`/builds/${id}/plan`, { state });
     },
     onError: (error, entry) => {
-      // The draft may be there all the same, and a read of the Plan can have begun before it was.
-      void reread(client, planKey(id));
-      // A refusal ends the key and may mean the snapshot changed, so History reloads. A lost
-      // answer keeps the key, so Restore again replays it.
-      if (restoreLost(error)) return;
-      pending.current.delete(entry.link.id);
-      void client.invalidateQueries({ queryKey: ["core", "history", id] });
+      // The draft may be there all the same, and reads can have begun before it was. After a
+      // refusal the snapshot may have changed, so History is read too.
+      void rereadBuild(client, id);
+      // A refusal ends the key. A lost answer keeps it, so Restore again replays it.
+      if (!restoreLost(error)) pending.current.delete(entry.link.id);
     },
     onSettled: () => {
       inFlight.current = false;
@@ -336,7 +335,11 @@ export function BuildHistory() {
   useEffect(() => {
     if (restore.isError || closed) restoreMessage.current?.focus();
   }, [restore.isError, closed, restore.submittedAt]);
-  const state = pagedScreenState(query, connection, (data) => data.pages[0]?.entries.length === 0);
+  const state = usePagedScreenState(
+    query,
+    connection,
+    (data) => data.pages[0]?.entries.length === 0,
+  );
   const missing = (error: Error | null) =>
     error instanceof CoreError && error.status === 404 && error.code !== "snapshot_not_found";
   if ((missing(query.error) && !query.data) || missing(restore.error)) {

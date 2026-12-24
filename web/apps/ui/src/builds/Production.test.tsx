@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { cleanup } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { OFFLINE_REASON } from "../frame/connection";
 import {
   BED,
@@ -346,7 +346,7 @@ describe("A Send that is cancelled (GRE-2556)", () => {
     expect(writes(fetchMock)).toHaveLength(1);
   });
 
-  it("takes a press on Cancel by a second finger, though the hold ends before it", async () => {
+  it("takes a press on Cancel by a second finger while the first still holds Start print", async () => {
     const { fetchMock, answer } = holding(ADD);
     renderAt(fetchMock);
     const sheet = await openSheet();
@@ -354,15 +354,22 @@ describe("A Send that is cancelled (GRE-2556)", () => {
     fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
     const confirm = await screen.findByRole("dialog", { name: "Start this print?" });
     const cancel = within(confirm).getByRole("button", { name: "Cancel" });
-    vi.spyOn(cancel, "getBoundingClientRect").mockReturnValue(new DOMRect(50, 0, 100, 40));
     fireEvent.pointerDown(within(confirm).getByRole("button", { name: "Start print" }), {
       pointerId: 1,
       clientX: 500,
     });
-    const second = { pointerId: 2, clientX: 100 };
-    fireEvent.pointerDown(cancel, second);
     await waitFor(() => expect(writes(fetchMock)).toHaveLength(1), { timeout: 2000 });
+    const under = vi.fn<typeof document.elementFromPoint>(() => null);
+    Object.assign(document, { elementFromPoint: under });
+    onTestFinished(() => void Reflect.deleteProperty(document, "elementFromPoint"));
+    const second = { pointerId: 2, clientX: 100 };
+    // It slid off, which takes the press back.
+    fireEvent.pointerDown(cancel, second);
+    fireEvent.pointerUp(cancel, second);
+    expect(screen.queryByRole("dialog")).not.toBeNull();
     // A browser makes no click of it, as another finger is down.
+    under.mockReturnValue(cancel);
+    fireEvent.pointerDown(cancel, second);
     fireEvent.pointerUp(cancel, second);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await answer();

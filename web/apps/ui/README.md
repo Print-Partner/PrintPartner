@@ -47,9 +47,10 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   it is open calls `endPress` from `src/frame/press.ts`. So does a list row whose
   buttons an answer moves; it passes itself, and only a press that began in it ends. A button that
   stops something on its way, such as Cancel while a file is being added to the send queue, takes
-  `STOPS` from that file, and a press on it always works, whatever was there before and also while
-  another finger is down, of which a browser makes no click. `DetailSheet` puts it on Close and the
-  backdrop when it gets `stops`. The second
+  `STOPS` from that file. A press on it works whatever was there before, and also while another
+  finger is down, of which a browser makes no click, unless the finger slides off it before it is let
+  go. `DetailSheet` puts it on Close and the
+  backdrop when it gets `stops`. While a print's button is still being held, a second finger anywhere else ends that hold. The second
   press of a double click then does nothing anywhere on the control that the first one was on, or
   just beside it, where a phone still hands a tap to that control. On
   every screen, a tap that began on one button never presses another that took its place, and when a

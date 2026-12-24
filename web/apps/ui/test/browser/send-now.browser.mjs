@@ -434,16 +434,31 @@ const NO_UNITS = {
   binding: "0".repeat(64),
 };
 
-/** Start print is held until Add goes out, and a second finger stops it there. */
+const SECOND_FINGERS = [
+  "Cancel",
+  "Close",
+  "beside the sheet",
+  "from beside the sheet onto it",
+  "Cancel during the hold",
+];
+
+/**
+ * Start print is held until Add goes out, and a second finger stops it there. One that slides from
+ * beside the sheet onto it does not, and one that comes during the hold ends that.
+ */
 async function stopWithSecondFinger(browser, origin, width, what, isFirstUpFirst) {
+  const isSlide = what === "from beside the sheet onto it";
+  const isDuringHold = what === "Cancel during the hold";
   const { page, context } = await open(browser, origin, width);
   const answers = (path, body) =>
     page.route(`**${path}`, (route) => route.fulfill({ status: 200, json: body }));
   await answers("/api/v2/printers", { printers: [IDLE_PRINTER] });
   await answers(`${QUEUE}/checkoff-preview`, NO_UNITS);
   let answerAdd;
+  let added = 0;
   await page.route(`**${QUEUE}`, (route) => {
     if (route.request().method() === "GET") return route.fallback();
+    added += 1;
     const item = { ...send("added", "queued"), start: true };
     answerAdd = () => route.fulfill({ status: 200, json: { item } });
   });
@@ -475,20 +490,40 @@ async function stopWithSecondFinger(browser, origin, width, what, isFirstUpFirst
   };
   const first = { id: 1, ...(await middleOf("Start print")) };
   await touch("touchStart", first);
-  await page.getByText(/^Adding the file/).waitFor({ timeout: 5000 });
+  if (isDuringHold) await page.waitForTimeout(300);
+  else await page.getByText(/^Adding the file/).waitFor({ timeout: 5000 });
   await page.waitForTimeout(100);
-  const second = {
-    id: 2,
-    ...(what === "beside the sheet" ? { x: 5, y: 5 } : await middleOf(what)),
-  };
+  const isBeside = what.includes("beside the sheet");
+  const button = isDuringHold ? "Cancel" : what;
+  const second = { id: 2, ...(isBeside ? { x: 5, y: 5 } : await middleOf(button)) };
   await touch("touchStart", first, second);
-  await touch("touchEnd", isFirstUpFirst ? second : first);
+  if (isSlide) {
+    const sheet = await page.getByRole("dialog").boundingBox();
+    Object.assign(second, { x: sheet.x + sheet.width / 2, y: sheet.y + sheet.height / 2 });
+    await touch("touchMove", first, second);
+  }
+  // A touchEnd names the fingers that are let go, and all of them when it names none.
+  await touch("touchEnd", isFirstUpFirst ? first : second);
+  if (isDuringHold) await page.waitForTimeout(1000);
   await touch("touchEnd");
   await page.waitForTimeout(200);
   const problems = [];
   const which = `${what}, ${isFirstUpFirst ? "first" : "second"} finger up first`;
-  if ((await page.getByRole("dialog").count()) > 0)
-    problems.push(`${which}: the sheet stayed open`);
+  const isOpen = (await page.getByRole("dialog").count()) > 0;
+  if (isDuringHold) {
+    if (added) problems.push(`${which}: the print started`);
+    await context.close();
+    return problems;
+  }
+  if (isSlide) {
+    if (!isOpen) problems.push(`${which}: the sheet closed`);
+    await answerAdd();
+    await page.waitForTimeout(300);
+    if (dispatched !== 1) problems.push(`${which}: it was sent ${dispatched} times`);
+    await context.close();
+    return problems;
+  }
+  if (isOpen) problems.push(`${which}: the sheet stayed open`);
   await answerAdd();
   await page.waitForTimeout(300);
   if (dispatched) problems.push(`${which}: it went to the printer`);
@@ -557,7 +592,7 @@ try {
     checks.push([
       `second finger stops a Send at ${width}`,
       async () => {
-        const runs = ["Cancel", "Close", "beside the sheet"].flatMap((what) =>
+        const runs = SECOND_FINGERS.flatMap((what) =>
           [false, true].map((isFirstUpFirst) =>
             stopWithSecondFinger(browser, origin, width, what, isFirstUpFirst),
           ),

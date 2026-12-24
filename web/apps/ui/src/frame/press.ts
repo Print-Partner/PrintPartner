@@ -307,7 +307,8 @@ function onPointerDown(event: PointerEvent) {
   const what = pressed(on, event);
   const around = placesAround(at, what.area);
   const off = isOff(event.target);
-  const others = presses.filter((press) => !press.up);
+  // One that the browser took over ended without going up, and only its guard is left.
+  const others = presses.filter((press) => press.pending && !press.up);
   for (const press of others) press.shared = true;
   const shared = others.length > 0;
   const starts = { shared, at: now, up: false, pending: true, scrolled: false, guarded: 0 };
@@ -338,9 +339,10 @@ function onPointerUp({ pointerId, clientX: x, clientY: y }: PointerEvent) {
   if (press.guarded || isGone) press.guarded = press.at + DOUBLE_CLICK_MS;
   last = press;
   keyed = false;
-  // No click is to come. If one does, it finds nothing left to stop.
+  // No click is to come. If one does, it finds nothing left to stop. A finger that slid off, as from
+  // beside a dialog onto it, takes its press back.
   const stop = press.shared ? press.path.find(isStop) : undefined;
-  if (stop?.isConnected && isInside(stop.getBoundingClientRect(), { x, y })) stop.click();
+  if (stop?.contains(document.elementFromPoint(x, y))) stop.click();
 }
 
 /**

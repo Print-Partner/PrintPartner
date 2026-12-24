@@ -11,6 +11,7 @@ import {
   actionsFor,
   sendPrintersQuery,
   uncertain,
+  type BuildSend,
   type RowAction,
   type SendPrinter,
 } from "./sends";
@@ -28,6 +29,9 @@ const MOVED = "This file moved to another printer, so this window sent nothing."
 const GONE = "This file is no longer waiting to be sent, so this window sent nothing.";
 const UNREAD =
   "Print Partner could not read this printer's connection, so it sent nothing. Check the printer, then press Send now again.";
+const REMOVED = "This file was removed from the send queue, so this window sent nothing.";
+const UNLISTED =
+  "The send queue no longer lists this file, so it was removed or sent. This window sent nothing.";
 const WAITING = "Waiting for the core's answer.";
 
 /**
@@ -57,6 +61,9 @@ async function write(
   }
 }
 
+const whyGone = (item: BuildSend) =>
+  item.isGone ? UNLISTED : item.state === "cancelled" ? REMOVED : GONE;
+
 /** What the start confirmation needs about the printer, read fresh. */
 type StartTarget = {
   item: QueuedSend;
@@ -72,12 +79,19 @@ type StartTarget = {
  * and none is the default, so a mis-tap or Enter never records a history entry. Send now on
  * an "Upload and start print" send reads the printer again and asks first, as the sheet does.
  * That question closes when the item moves to another printer, which it was not about, or can
- * no longer be sent. Another printer has other buttons, so a press or a focus from before the
+ * no longer be sent. `onAsk` says whether the row must stay in the list for it, also when the
+ * item is removed. Another printer has other buttons, so a press or a focus from before the
  * move does nothing.
  * One write at a time: the buttons stay off until the queue has been read again, and nothing
  * is repeated on its own. Its answer moves the buttons, so a double click ends with it.
  */
-export function SendRowActions({ item }: { item: QueuedSend }) {
+export function SendRowActions({
+  item,
+  onAsk,
+}: {
+  item: BuildSend;
+  onAsk: (isAsked: boolean) => void;
+}) {
   const queryClient = useQueryClient();
   const offline = useConnection() === "offline";
   const reasonId = useId();
@@ -88,7 +102,7 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
   const moved = confirm?.item.printer_id !== item.printer_id;
   if (confirm && (moved || !actions.includes("send-now"))) {
     setConfirm(null);
-    setNotice(moved ? MOVED : GONE);
+    setNotice(moved ? MOVED : whyGone(item));
   }
   const group = useRef<HTMLDivElement>(null);
   /** The button here that has focus. A button that is taken away tells nobody. */
@@ -97,7 +111,11 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
   const focusRow = () => group.current?.focus({ preventScroll: true });
   useEffect(() => {
     // The question closed by itself, and the button that opened it is gone too.
-    if ((notice === MOVED || notice === GONE) && document.activeElement === document.body)
+    if (
+      notice !== null &&
+      [MOVED, GONE, REMOVED, UNLISTED].includes(notice) &&
+      document.activeElement === document.body
+    )
       focusRow();
   }, [notice]);
   useEffect(() => {
@@ -110,6 +128,7 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
   const run = async (item: QueuedSend, action: RowAction, connection: string | null = null) => {
     const row = group.current ?? undefined;
     setConfirm(null);
+    onAsk(false);
     try {
       const answer = await write(item, action, connection);
       endPress(row);
@@ -127,6 +146,7 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
   const askToStart = async () => {
     const row = group.current ?? undefined;
     let printer: SendPrinter | undefined;
+    onAsk(true);
     try {
       const read = await queryClient.fetchQuery(sendPrintersQuery);
       printer = read.printers.find((p) => p.id === item.printer_id);
@@ -137,7 +157,10 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
     endPress(row);
     setBusy(false);
     // Without its connection the start could go to a machine that nobody was asked about.
-    if (!printer?.integration) return setNotice(UNREAD);
+    if (!printer?.integration) {
+      onAsk(false);
+      return setNotice(UNREAD);
+    }
     setConfirm({
       item,
       printerName: printer.name,
@@ -193,7 +216,10 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
           file={confirm.item.filename}
           printerName={confirm.printerName}
           bedToClear={confirm.bedToClear}
-          onCancel={() => setConfirm(null)}
+          onCancel={() => {
+            setConfirm(null);
+            onAsk(false);
+          }}
           onStart={() => {
             setBusy(true);
             void run(confirm.item, "send-now", confirm.connection);

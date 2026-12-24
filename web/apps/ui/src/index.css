@@ -1208,6 +1208,10 @@ p[data-credential-status="missing"] {
     padding: 4px 0;
     border-bottom: 0;
   }
+
+  .pp-plan-parts input[type="checkbox"] {
+    vertical-align: middle;
+  }
 }
 
 .pp-plan-parts :is(th, td),

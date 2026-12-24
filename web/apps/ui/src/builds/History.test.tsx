@@ -1133,6 +1133,40 @@ describe("GRE-2505 what was pressed stays with the Build, and the user is not pu
     expect(writes(fetchMock)).toEqual([]);
   });
 
+  it("shows no draft as open that the read before a restore knew to be accepted (GRE-2573)", async () => {
+    let isAccepted = false;
+    const held: (() => void)[] = [];
+    let slow = false;
+    const inner = restoreCore(restored, { open: true });
+    const fetchMock = core((path, init) => {
+      if (path !== "/api/v2/plans/2/drafts") return inner(path, init);
+      const answer = isAccepted ? json({ profile_id: 2, drafts: [] }) : inner(path, init);
+      if (!slow) return answer;
+      return new Promise<Response>((done) => held.push(() => done(answer)));
+    });
+    const { router } = renderAt("/builds/2/plan", fetchMock);
+    const go = (tab: string) => act(() => router.navigate(`/builds/2/${tab}`));
+    await screen.findByText(/A draft is open/);
+    await go("history");
+    await screen.findByText("Snapshot before apply");
+    slow = true;
+    await go("plan");
+    await waitFor(() => expect(held).toHaveLength(1));
+    // Accepted in another window.
+    isAccepted = true;
+    await go("history");
+    fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
+    await waitFor(() => expect(held).toHaveLength(2));
+    await go("plan");
+    slow = false;
+    act(() => held[1]!());
+    await settled();
+    act(() => held[0]!());
+    expect(await screen.findByRole("button", { name: "Start a draft" })).toBeTruthy();
+    expect(screen.queryByText(/A draft is open/)).toBeNull();
+    expect(writes(fetchMock)).toEqual([]);
+  });
+
   it("stays where the user went when the restore lands, and the Plan tab has the draft", async () => {
     const { router, first } = await restoring();
     await act(() => router.navigate("/builds/2/sources"));

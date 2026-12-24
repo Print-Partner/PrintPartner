@@ -23,7 +23,7 @@ Numbers preserve the [product build order](../ui-ux-target.md#build-order); Line
 
 ## Production tab (GRE-1486)
 
-`/builds/:id/production` lists this Build's sends: queue items whose `profile_id` is the Build, newest first, without removed ones. Each row shows the file, the printer, Upload only or Upload and start print, the time, and a state: Not sent (`queued`), Sending, Sent (`done`), Failed with the stored error, or Outcome unknown. While a row is Sending the list reads the queue every 3 seconds. With the Farm Module off the tab shows the Module-off state and no sheet.
+`/builds/:id/production` lists this Build's sends: queue items whose `profile_id` is the Build, newest first, without removed ones (but see Row actions). Each row shows the file, the printer, Upload only or Upload and start print, the time, and a state: Not sent (`queued`), Sending, Sent (`done`), Failed with the stored error, or Outcome unknown. While a row is Sending the list reads the queue every 3 seconds. With the Farm Module off the tab shows the Module-off state and no sheet.
 
 ### Job & Parts (GRE-2213)
 
@@ -71,9 +71,9 @@ Each send row offers actions for its state. Only Send now on an Upload and start
 | Not sent | Send now, Remove |
 | Failed | Send now, Remove |
 | Outcome unknown | It printed, It did not print, Remove (no Send now) |
-| Sending, Sent | None |
+| Sending, Sent, Removed, No longer listed | None |
 
-- **Send now** on an Upload and start print row reads the printers again, then opens the same "Start this print?" confirmation as the sheet, with the bed warning first when the printer now shows Bed to clear. When the printer's state cannot be read, the confirmation says so and asks to check the bed. On an Upload only row it sends at once.
+- **Send now** on an Upload and start print row reads the printers again, then opens the same "Start this print?" confirmation as the sheet, with the bed warning first when the printer now shows Bed to clear. When the printer's state cannot be read, the confirmation says so and asks to check the bed. On an Upload only row it sends at once. The confirmation closes by itself when the file moves to another printer, is sent or is removed in another window, and the row says which, with keyboard focus on it. A removed file's row stays for that, as Removed, until the user's next action on a row, or until the tab is left (GRE-2558). A full queue can drop a file at once when it is removed or sent. The page can't tell which, so that row says No longer listed, with the printer and time last read. One already read as Sent or Removed keeps that state.
 - **It printed** and **It did not print** are separate, explicitly labelled buttons. Neither is styled or focused as the default, so a mis-tap or Enter never records an answer. Each sends Reconcile with `{printed, job_id}`, where `job_id` is the row's `upload_job_id`. It printed makes the row Sent; It did not print makes it Failed, and Send now sends it again only when pressed.
 - **Answers from the core:** a 4xx, including 409 `send_changed` for an answer about an earlier send, re-reads the queue and shows the problem's detail on the row. A 5xx or no answer re-reads and says Print Partner could not confirm what the core did. Nothing is repeated on its own.
 - **One write at a time:** a row's buttons are off, and say so, from the press until the queue has been read again. Offline, they say why. A row's last notice stays until its next action, so a refusal's reason is still shown after the re-read changes the row.

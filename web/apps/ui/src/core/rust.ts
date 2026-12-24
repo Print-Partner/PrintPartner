@@ -55,6 +55,12 @@ type WriteBody<N extends WriteRoute> = [RouteRequest<N>] extends [never]
   ? []
   : [body: RouteRequest<N>];
 
+type WriteArgs<N extends WriteRoute> = [
+  ...WriteBody<N>,
+  idempotencyKey?: string,
+  signal?: AbortSignal,
+];
+
 /** A write's answer with its HTTP status, for a caller that trusts only an exact status. */
 export interface WriteAnswer<N extends WriteRoute> {
   status: number;
@@ -71,7 +77,7 @@ export interface WriteAnswer<N extends WriteRoute> {
 export async function writeCore<N extends WriteRoute>(
   name: N,
   params: RouteParams<N>,
-  ...args: [...WriteBody<N>, idempotencyKey?: string]
+  ...args: WriteArgs<N>
 ): Promise<RouteResponse<N>> {
   return (await writeCoreAnswer(name, params, ...args)).data;
 }
@@ -80,13 +86,13 @@ export async function writeCore<N extends WriteRoute>(
 export async function writeCoreAnswer<N extends WriteRoute>(
   name: N,
   params: RouteParams<N>,
-  ...args: [...WriteBody<N>, idempotencyKey?: string]
+  ...args: WriteArgs<N>
 ): Promise<WriteAnswer<N>> {
   const route = routes[name];
   const path = routePath(name, params);
   const bodyless = route.request === null;
   const body: unknown = bodyless ? undefined : args[0];
-  const idempotencyKey = (bodyless ? args[0] : args[1]) as string | undefined;
+  const [idempotencyKey, signal] = (bodyless ? args : args.slice(1)) as [string?, AbortSignal?];
   const request = bodyless ? null : route.request.safeParse(body);
   const keyed = (route.headers as readonly string[]).includes("Idempotency-Key");
   if ((request && !request.success) || (keyed && !idempotencyKey)) {
@@ -100,6 +106,7 @@ export async function writeCoreAnswer<N extends WriteRoute>(
       ...(keyed && idempotencyKey ? { "idempotency-key": idempotencyKey } : {}),
     },
     body: request ? JSON.stringify(request.data) : undefined,
+    signal,
   });
   const parsed = route.response.safeParse(await response.json().catch(() => undefined));
   if (!parsed.success) throw new ContractError(path);

@@ -2360,12 +2360,20 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
   const lost = () => new TypeError("Failed to fetch");
   /** A core that holds each answer to `path` until the test gives it. */
   const holding = (path: string, rest: Core = {}) => {
-    const held: { land: (answer: Response) => void; lose: () => void }[] = [];
+    const held: { land: (a: Response) => void; lose: () => void; isGivenUp: () => boolean }[] = [];
     const fetchMock = core({
       ...rest,
-      write: (sent) =>
+      write: (sent, init) =>
         sent === path
-          ? new Promise<Response>((land, reject) => held.push({ land, lose: () => reject(lost()) }))
+          ? new Promise<Response>((land, reject) => {
+              const abort = () => reject(new DOMException("Aborted", "AbortError"));
+              // As in a browser, a request that was given up never goes out.
+              const signal = init?.signal;
+              if (signal?.aborted) return abort();
+              signal?.addEventListener("abort", abort);
+              const isGivenUp = () => signal?.aborted ?? false;
+              held.push({ land, lose: () => reject(lost()), isGivenUp });
+            })
           : undefined,
     });
     return { fetchMock, held };
@@ -2541,6 +2549,48 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("gives up the first request once the same one is sent again, so a refusal is final", async () => {
+    const { gate, held, fetchMock } = await acceptForAMinute();
+    fireEvent.click(within(gate).getByRole("button", { name: "Accept" }));
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(held).toHaveLength(3);
+    // The first two are one Accept and its retry.
+    expect(held.map(({ isGivenUp }) => isGivenUp())).toEqual([true, true, false]);
+    held[2]!.land(problem(409, "execution_conflict"));
+    await act(() => vi.advanceTimersByTimeAsync(ACCEPT_ANSWER_MS));
+    vi.useRealTimers();
+    expect(held).toHaveLength(3);
+    expect(within(gate).getAllByRole("alert").map((alert) => alert.textContent)).not.toContainEqual(
+      expect.stringMatching(/not known|could not confirm/),
+    );
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(4));
+    const sent = writes(fetchMock).filter(({ path }) => path === APPLY);
+    expect(sent.at(-1)!.key).not.toBe(sent[0]!.key);
+  });
+
+  it("does not ask for Accept again while the preview has failed", async () => {
+    let isDown = false;
+    const { held, gate: before } = await reopened(leaving[0]![1], {
+      preview: () => (isDown ? problem(503, "outcome_unknown") : json(preview(1))),
+    });
+    held[0]!.lose();
+    await within(before).findByText(/Press Accept again to check/);
+    leaving[0]![1](before);
+    isDown = true;
+    const gate = await openGate();
+    await within(gate).findByRole("button", { name: "Check again" });
+    const unknown = await within(gate).findByText(/could not confirm whether Accept went through/);
+    expect(unknown.textContent).not.toMatch(/Press Accept again/);
+    expect(whyNoAccept(gate)).toBe("The preview failed. Check again before you accept.");
+    isDown = false;
+    fireEvent.click(within(gate).getByRole("button", { name: "Check again" }));
+    await within(gate).findByText(/Press Accept again to check/);
+    expect(
+      within(gate).getByRole("button", { name: "Accept" }).getAttribute("aria-disabled"),
+    ).toBeNull();
+  });
+
   it("counts the minute from the press, also in a gate that is opened again", async () => {
     const { fetchMock, held } = holding(APPLY);
     renderAt(fetchMock);
@@ -2652,8 +2702,8 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
         fetchMock.mock.calls.filter(([url]) => /\/plans\/2\/drafts$/.test(String(url))).length;
       const before = reads();
       const next = await openGate();
-      await within(next).findByText(/no longer open: it was accepted/);
-      expect(within(next).queryByText(/Press Accept again/)).toBeNull();
+      await within(next).findByText(/^This draft was accepted\./);
+      expect(within(next).getAllByRole("alert")).toHaveLength(1);
       expect(within(next).queryByRole("button", { name: "Check again" })).toBeNull();
       expect(whyNoAccept(next)).toBe("This draft is no longer open.");
       await waitFor(() => expect(reads()).toBeGreaterThan(before));

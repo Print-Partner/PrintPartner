@@ -172,9 +172,11 @@ match of printed units are not sent again once the user has left or cancelled
 (`src/core/whileHere.ts`). An Accept with no answer after a minute says that the
 outcome is unknown, and still takes the answer. After that, or when the answer
 was lost, the next Accept sends that same request again, so it cannot publish
-changes made since. A gate that is closed and opened again keeps to this: during
+changes made since. It gives up the first one with its retries, so nothing goes
+out by itself after a refusal. A gate that is closed and opened again keeps to this: during
 that minute it sends nothing and says so. When the core says that the draft was
-already accepted, the gate says so and reads the Plan again. An Accept that
+already accepted, the gate says that it was, and reads the Plan again. While the
+preview has failed, the gate asks to check that again first. An Accept that
 never went out, because the browser had no network until the gate was closed, is
 dropped.
 

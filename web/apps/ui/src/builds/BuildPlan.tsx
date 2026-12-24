@@ -149,12 +149,28 @@ interface SentAccept {
   key: string;
   /** The edits that the previewed draft holds. */
   holds: SomeEdits;
+  /** Ends it, with its retries, when the same request is sent again. */
+  stop: AbortController;
 }
 
 const previewKey = (id: number, draftId: number) => ["core", "accept-preview", id, draftId];
 
-const sendAccept = ({ id, draftId, body, key }: SentAccept) =>
-  writeCore("acceptDraft", { id, draft_id: draftId }, body, key);
+const sendAccept = ({ id, draftId, body, key, stop }: SentAccept) =>
+  writeCore("acceptDraft", { id, draft_id: draftId }, body, key, stop.signal);
+
+/** Whether `pending` has lasted `ms`, over every try and the time between them. */
+function useOverdue(pending: boolean, ms: number) {
+  const [overdue, setOverdue] = useState(false);
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setTimeout(() => setOverdue(true), ms);
+    return () => {
+      clearTimeout(timer);
+      setOverdue(false);
+    };
+  }, [pending, ms]);
+  return overdue;
+}
 
 /** The request that has had no answer for `ms`, over every try, however late this came on screen. */
 function useHung(pending: { mutationId: number; submittedAt: number } | null, ms: number) {
@@ -1006,6 +1022,9 @@ function acceptBlocked(preview: DraftAcceptPreview | undefined, offline: boolean
   return null;
 }
 
+const canAccept = (preview: DraftAcceptPreview | undefined, offline: boolean) =>
+  acceptBlocked(preview, offline) === null;
+
 /** Why the gate's Accept is off, or null when it can run. */
 function gateBlocked({
   replaced,
@@ -1095,32 +1114,32 @@ function GatePreview({
 
 /** What came of the last Accept or Stage for Apply. An Accept that worked closes the gate. */
 function GateOutcome({
-  replaced,
+  canAsk,
   accept,
-  overdue,
   stage,
 }: {
-  replaced: boolean;
-  accept: Error | null;
-  overdue: boolean;
+  /** Accept can be pressed again, to find out what became of the last one. */
+  canAsk: boolean;
+  /** Null once the draft is known to be accepted. */
+  accept: { error: Error | null; overdue: boolean } | null;
   stage: { error: Error | null; isSuccess: boolean };
 }) {
   return (
     <>
-      {overdue && (
+      {accept?.overdue && (
         <p role="alert" className="pp-field-error">
           The core has not answered yet, so it is not known whether Accept went through.{" "}
-          {replaced
-            ? "This still waits for the answer. "
-            : "Press Accept again to check, or wait for the answer; it will not accept twice. "}
+          {canAsk
+            ? "Press Accept again to check, or wait for the answer; it will not accept twice. "
+            : "This still waits for the answer. "}
           History lists every accepted revision.
         </p>
       )}
-      {accept && (
+      {accept?.error && (
         <p role="alert" className="pp-field-error">
-          {replaced && resendable(accept)
+          {!canAsk && resendable(accept.error)
             ? "The core could not confirm whether Accept went through. History lists every accepted revision."
-            : refusalText(accept, "accept")}
+            : refusalText(accept.error, "accept")}
         </p>
       )}
       {stage.error && (
@@ -1151,9 +1170,9 @@ const neverSent = ({ state: { error, failureCount } }: Mutation) =>
 /**
  * One Accept of a draft at a time, also when the gate is closed and opened again. `send` is for a
  * press: it sends the preview on screen, unless an earlier Accept has no definite answer yet. That
- * one is then sent again as it was: the core replays its receipt, or accepts or refuses what the
- * user saw then. Only a refusal ends it. `forgetRefusal` leaves an Accept that is not settled, and
- * what the gate says about it, as they are.
+ * one is then sent again as it was, in place of the first: the core replays its receipt, or accepts
+ * or refuses what the user saw then. Only a refusal ends it. `forgetRefusal` leaves an Accept that
+ * is not settled, and what the gate says about it, as they are.
  */
 function useAccept(
   id: number,
@@ -1198,14 +1217,15 @@ function useAccept(
   const send = (previewed: DraftAcceptPreview, holds: SomeEdits) => {
     // The cache knows of a first press before it is on screen.
     const before = client.getMutationCache().findAll(sent).at(-1);
+    const { status, error } = before?.state ?? {};
     const isHung = before !== undefined && before.mutationId === hung;
-    if (before?.state.status === "pending" && !isHung) return;
-    const isOpen = isHung || (before?.state.error && resendable(before.state.error));
-    accept.mutate(
-      isOpen
-        ? (before.state.variables as SentAccept)
-        : { id, draftId, body: acceptBody(previewed), key: newKey(), holds },
-    );
+    if (status === "success" || (status === "pending" && !isHung)) return;
+    const again =
+      isHung || (error && resendable(error)) ? (before!.state.variables as SentAccept) : null;
+    const next = again ?? { id, draftId, body: acceptBody(previewed), key: newKey(), holds };
+    accept.mutate({ ...next, stop: new AbortController() });
+    // Else it could still go out by itself once the core has refused this one.
+    again?.stop.abort();
   };
   const isPending = pending !== null && hung === null;
   return {
@@ -1215,11 +1235,32 @@ function useAccept(
     /** The Accept that is waiting was sent before this gate opened. */
     isEarlier: isPending && !accept.isPending,
     /** It is so before the Plan has been read again, too. */
-    isAccepted: every.some(({ status }) => status === "success"),
+    isAccepted: last?.status === "success",
     error: last?.mutationId === forgotten ? null : (last?.error ?? null),
     send,
     forgetRefusal: () => setForgotten(refusal),
   };
+}
+
+function NoLongerOpen({ isAccepted }: { isAccepted: boolean }) {
+  return (
+    <p role="alert" className="pp-banner" data-kind="stale">
+      {isAccepted
+        ? "This draft was accepted."
+        : "This draft is no longer open: it was accepted, or another one took its place."}{" "}
+      Close this and review the Plan as it is now.
+    </p>
+  );
+}
+
+/** Whether the core knows that the draft was accepted, as when the answer to that was lost. */
+function useIsUsed(id: number, previewError: Error | null) {
+  const client = useQueryClient();
+  const isUsed = previewError instanceof CoreError && previewError.code === "already_applied";
+  useEffect(() => {
+    if (isUsed) void rereadBuild(client, id);
+  }, [isUsed, client, id]);
+  return isUsed;
 }
 
 /**
@@ -1270,12 +1311,9 @@ function AcceptGate({
     onAccepted(receipt);
     edits.published(draftId, holds);
   });
-  // The core knows that it was accepted, though the answer to that Accept was lost.
-  const isUsed = preview.error instanceof CoreError && preview.error.code === "already_applied";
-  useEffect(() => {
-    if (isUsed) void rereadBuild(client, id);
-  }, [isUsed, client, id]);
-  const replaced = isReplaced || accept.isAccepted || isUsed;
+  const isUsed = useIsUsed(id, preview.error);
+  const isAccepted = accept.isAccepted || isUsed;
+  const replaced = isReplaced || isAccepted;
   const stage = useMutation({
     ...PLAN_NETWORK,
     mutationFn: (previewed: DraftAcceptPreview) =>
@@ -1311,7 +1349,7 @@ function AcceptGate({
     data,
     needsMatch: match.needed,
     offline,
-    accepting: accept.isPending || stage.isPending,
+    accepting: (accept.isPending && !isAccepted) || stage.isPending,
     isEarlier: accept.isEarlier,
   });
   return (
@@ -1323,10 +1361,7 @@ function AcceptGate({
         </p>
       )}
       {replaced ? (
-        <p role="alert" className="pp-banner" data-kind="stale">
-          This draft is no longer open: it was accepted, or another one took its place. Close this
-          and review the Plan as it is now.
-        </p>
+        <NoLongerOpen isAccepted={isAccepted} />
       ) : (
         <>
           {leftOut.warning}
@@ -1345,9 +1380,8 @@ function AcceptGate({
         </>
       )}
       <GateOutcome
-        replaced={replaced}
-        accept={accept.error}
-        overdue={accept.overdue}
+        canAsk={!replaced && !match.needed && canAccept(data, offline)}
+        accept={isAccepted ? null : accept}
         stage={stage}
       />
       <div className="pp-dialog-actions">

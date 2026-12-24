@@ -192,11 +192,13 @@ describe("UI8-01 History lists the Build's records from one read", () => {
   /** History with a refresh under way that never answers, or whose every try fails until `heal`. */
   const refreshing = async (first: () => Promise<Response>) => {
     let healed = false;
+    let olderPage: BuildHistoryPage = OLDER;
     const accepted = entry("revision", "3", 9, "Accepted revision 3");
     const fetchMock = core(history);
     const { queryClient } = renderAt("/builds/2/history", fetchMock);
     const button = await screen.findByRole("button", { name: "Show older entries" });
     fetchMock.mockImplementation((path) => {
+      if (path.includes("cursor=")) return Promise.resolve(json(olderPage));
       if (path !== "/api/v2/plans/2/history") return core(history)(path);
       if (!healed) return first();
       return Promise.resolve(json({ ...FIRST, entries: [accepted, ...FIRST.entries] }));
@@ -205,7 +207,8 @@ describe("UI8-01 History lists the Build's records from one read", () => {
     act(() => void queryClient.invalidateQueries({ queryKey: ["core", "history", 2] }));
     await waitFor(() => expect(reads()).toBeGreaterThan(1));
     const older = () => requested(fetchMock).filter((path) => path.includes("cursor="));
-    return { button, older, heal: () => (healed = true) };
+    const empty = () => (olderPage = { ...OLDER, entries: [] });
+    return { button, older, empty, heal: () => (healed = true) };
   };
 
   it("loads older entries when a refresh hangs, and then refreshes again", async () => {
@@ -221,6 +224,18 @@ describe("UI8-01 History lists the Build's records from one read", () => {
     expect(await screen.findByText("Accepted revision 3")).toBeTruthy();
     expect(rows()).toHaveLength(7);
     expect(document.activeElement).toBe(row("Accepted revision 1"));
+  });
+
+  it("refreshes again after an older page that has nothing left in it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { button, heal, empty } = await refreshing(() => new Promise(() => {}));
+    empty();
+    fireEvent.click(button);
+    heal();
+    await act(() => vi.advanceTimersByTimeAsync(5_500));
+    expect(await screen.findByText("Accepted revision 3")).toBeTruthy();
+    expect(rows()).toHaveLength(6);
+    expect(document.activeElement).toBe(row("Accepted revision 2"));
   });
 
   it("still says that a refresh failed after older entries were loaded", async () => {

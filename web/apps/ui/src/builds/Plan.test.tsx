@@ -2550,6 +2550,53 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     expect(old[0]!.signal!.aborted).toBe(true);
   });
 
+  it("keeps the save queued behind a Plan refresh waiting when a lost Accept reads it again", async () => {
+    const { fetchMock: inner, held } = holding(APPLY);
+    let saved = draftHeader(1);
+    const reads: ((read: Response) => void)[] = [];
+    let slow = false;
+    const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      if (path === "/api/v2/plans/2/drafts/9/header") return Promise.resolve(json(saved));
+      if (path === "/api/v2/plans/2/drafts" && slow) {
+        return new Promise<Response>((done) => reads.push(done));
+      }
+      if (path !== "/api/v2/plans/2/drafts/header" || init?.method !== "PUT") {
+        return Promise.resolve(overview[path]?.() ?? inner(path, init));
+      }
+      slow = true;
+      const { header, expected_header_version: expected } = JSON.parse(String(init.body));
+      const { draft } = saved;
+      if (expected !== draft!.header_version) {
+        return Promise.resolve(problem(409, "header_changed"));
+      }
+      saved = { ...saved, draft: { ...draft!, header, header_version: expected + 1 } };
+      const receipt = { profile_id: 2, draft_id: 9, header: saved.draft };
+      return Promise.resolve(json({ receipt, header: saved }));
+    }) as unknown as typeof inner;
+    renderAt(fetchMock);
+    const gate = await openGate();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leaving[0]![1](gate);
+    const type = (name: string, value: string) => {
+      fireEvent.change(field(name), { target: { value } });
+      fireEvent.blur(field(name));
+    };
+    type("Name", "Bracket kit v3");
+    await waitFor(() => expect(reads).toHaveLength(1));
+    type("Customer", "Beta");
+    fireEvent.click(screen.getByRole("link", { name: "History" }));
+    await settled();
+    held[0]!.land(problem(500, "internal"));
+    // The read from before the Accept is replaced, and the save waits for the new one.
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await settled();
+    slow = false;
+    reads.forEach((read) => read(json({ profile_id: 2, drafts: [DRAFT] })));
+    await waitFor(() => expect(saved.draft!.header.customer).toBe("Beta"));
+    expect(saved.draft!.header.name).toBe("Bracket kit v3");
+  });
+
   it("does not accept a new preview with Space held since before it", async () => {
     let version = 1;
     const asked = (version: number) => {

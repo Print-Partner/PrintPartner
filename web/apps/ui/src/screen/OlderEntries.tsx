@@ -38,18 +38,19 @@ export function OlderEntries<P>({
   query: Paged<P>;
   table: RefObject<HTMLTableElement | null>;
 }) {
-  const focusRow = useRef<number | null>(null);
+  /** The pages and rows there were when the user asked for more. */
+  const before = useRef<{ pages: number; rows: number } | null>(null);
   const retry = useRef<HTMLButtonElement>(null);
   const [waiting, setWaiting] = useState<"no" | "yes" | "too-long">("no");
   const refreshAgain = useRef(false);
   const loaded = query.data?.pages.length ?? 0;
   const { fetchNextPage, isFetching, isRefetchError, refetch } = query;
   useEffect(() => {
-    if (focusRow.current === null) return;
-    const row = table.current?.tBodies[0]?.rows[focusRow.current];
-    if (!row) return;
-    focusRow.current = null;
-    row.focus();
+    if (before.current === null || loaded <= before.current.pages) return;
+    const rows = table.current?.tBodies[0]?.rows;
+    // An older page can be empty, when what it held is gone since.
+    (rows?.[before.current.rows] ?? rows?.[rows.length - 1])?.focus();
+    before.current = null;
     if (!refreshAgain.current) return;
     refreshAgain.current = false;
     void refetch();
@@ -63,7 +64,7 @@ export function OlderEntries<P>({
     setWaiting("no");
     if (!query.hasNextPage) return;
     refreshAgain.current ||= isFetching || isRefetchError;
-    focusRow.current = table.current?.tBodies[0]?.rows.length ?? null;
+    before.current = { pages: loaded, rows: table.current?.tBodies[0]?.rows.length ?? 0 };
     void fetchNextPage();
   };
   const load = () => (isFetching ? setWaiting("yes") : loadNow());

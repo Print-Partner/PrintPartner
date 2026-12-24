@@ -59,6 +59,7 @@ const requested = (fetchMock: ReturnType<typeof core>) => fetchMock.mock.calls.m
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -166,6 +167,87 @@ describe("UI8-01 History lists the Build's records from one read", () => {
     expect(requested(fetchMock).filter((p) => p === "/api/v2/plans/2/history")).toHaveLength(1);
   });
 
+  it("loads older entries after a refresh that is still running, not instead of it", async () => {
+    let refresh: (() => void) | undefined;
+    const fetchMock = core(history);
+    const { queryClient } = renderAt("/builds/2/history", fetchMock);
+    const button = await screen.findByRole("button", { name: "Show older entries" });
+    fetchMock.mockImplementation((path) => {
+      if (path !== "/api/v2/plans/2/history") return core(history)(path);
+      const accepted = entry("revision", "3", 9, "Accepted revision 3");
+      const page = { ...FIRST, entries: [accepted, ...FIRST.entries] };
+      return new Promise((done) => (refresh = () => done(json(page))));
+    });
+    act(() => void queryClient.invalidateQueries({ queryKey: ["core", "history", 2] }));
+    await waitFor(() => expect(refresh).toBeTruthy());
+    fireEvent.click(button);
+    refresh!();
+    await screen.findByText("Accepted revision 1");
+    expect(rows()).toHaveLength(7);
+    expect(screen.getByText("Accepted revision 3")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(row("Accepted revision 1")));
+    expect(requested(fetchMock).filter((path) => path.includes("cursor="))).toHaveLength(1);
+  });
+
+  /** History with a refresh under way that never answers, or whose every try fails until `heal`. */
+  const refreshing = async (first: () => Promise<Response>) => {
+    let healed = false;
+    let olderPage: BuildHistoryPage = OLDER;
+    const accepted = entry("revision", "3", 9, "Accepted revision 3");
+    const fetchMock = core(history);
+    const { queryClient } = renderAt("/builds/2/history", fetchMock);
+    const button = await screen.findByRole("button", { name: "Show older entries" });
+    fetchMock.mockImplementation((path) => {
+      if (path.includes("cursor=")) return Promise.resolve(json(olderPage));
+      if (path !== "/api/v2/plans/2/history") return core(history)(path);
+      if (!healed) return first();
+      return Promise.resolve(json({ ...FIRST, entries: [accepted, ...FIRST.entries] }));
+    });
+    const reads = () => requested(fetchMock).filter((path) => path.endsWith("/history")).length;
+    act(() => void queryClient.invalidateQueries({ queryKey: ["core", "history", 2] }));
+    await waitFor(() => expect(reads()).toBeGreaterThan(1));
+    const older = () => requested(fetchMock).filter((path) => path.includes("cursor="));
+    const empty = () => (olderPage = { ...OLDER, entries: [] });
+    return { button, older, empty, heal: () => (healed = true) };
+  };
+
+  it("loads older entries when a refresh hangs, and then refreshes again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { button, older, heal } = await refreshing(() => new Promise(() => {}));
+    fireEvent.click(button);
+    await screen.findByRole("button", { name: "Loading older entries" });
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(older()).toHaveLength(0);
+    heal();
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    expect(await screen.findByText("Accepted revision 1")).toBeTruthy();
+    expect(await screen.findByText("Accepted revision 3")).toBeTruthy();
+    expect(rows()).toHaveLength(7);
+    expect(document.activeElement).toBe(row("Accepted revision 1"));
+  });
+
+  it("refreshes again after an older page that has nothing left in it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { button, heal, empty } = await refreshing(() => new Promise(() => {}));
+    empty();
+    fireEvent.click(button);
+    heal();
+    await act(() => vi.advanceTimersByTimeAsync(5_500));
+    expect(await screen.findByText("Accepted revision 3")).toBeTruthy();
+    expect(rows()).toHaveLength(6);
+    expect(document.activeElement).toBe(row("Accepted revision 2"));
+  });
+
+  it("still says that a refresh failed after older entries were loaded", async () => {
+    const { button } = await refreshing(() => Promise.resolve(json({}, 503)));
+    await screen.findByText(/Could not refresh/);
+    fireEvent.click(button);
+    await screen.findByText("Accepted revision 1");
+    await waitFor(() => expect(screen.getByText(/Could not refresh/)).toBeTruthy());
+    expect(rows()).toHaveLength(6);
+    expect(document.activeElement).toBe(row("Accepted revision 1"));
+  });
+
   it("shows Not found for a missing Build and does not retry it", async () => {
     const fetchMock = core(() =>
       json({ title: "Not Found", status: 404, detail: "Profile not found" }, 404),
@@ -182,7 +264,9 @@ describe("UI8-01 History lists the Build's records from one read", () => {
       core(() => json({ plan_id: 2, entries: [], next_cursor: null })),
     );
     expect(await screen.findByText(HISTORY_EMPTY)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Open Plan" }).getAttribute("href")).toBe("/builds/2/plan");
+    expect(screen.getByRole("link", { name: "Open Plan" }).getAttribute("href")).toBe(
+      "/builds/2/plan",
+    );
     expect(HISTORY_EMPTY).toMatch(/^Nothing has happened to this Build yet\./);
     expect(HISTORY_EMPTY).toMatch(/snapshots Accept saves/);
   });
@@ -781,11 +865,11 @@ describe("GRE-2505 what was pressed stays with the Build, and the user is not pu
           answers.push({ land, lose });
         }),
     );
-    const { router } = renderAt("/builds/2/history", fetchMock);
+    const { router, queryClient } = renderAt("/builds/2/history", fetchMock);
     await screen.findByText("Snapshot before apply");
     fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
     await waitFor(() => expect(answers).toHaveLength(1));
-    return { fetchMock, router, first: answers[0]! };
+    return { fetchMock, router, queryClient, first: answers[0]! };
   };
 
   it("sends no second restore after the user left", async () => {
@@ -805,6 +889,161 @@ describe("GRE-2505 what was pressed stays with the Build, and the user is not pu
     await screen.findByText(/A draft is open/);
     expect(screen.queryByRole("button", { name: "Start a draft" })).toBeNull();
     expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  it.each([
+    ["lands", (first: { land: (r: Response) => void }) => first.land(restored())],
+    ["loses its answer", (first: { lose: () => void }) => first.lose()],
+  ])("shows the draft on a Plan still loading when the restore %s", async (_, finish) => {
+    const { fetchMock, router, queryClient, first } = await restoring();
+    const inner = fetchMock.getMockImplementation()!;
+    let old: (() => void) | undefined;
+    fetchMock.mockImplementation((path, init) => {
+      const answer = inner(path, init);
+      if (old || path !== "/api/v2/plans/2/drafts") return answer;
+      return new Promise((done) => (old = () => done(answer)));
+    });
+    await act(() => router.navigate("/builds/3/history"));
+    await act(() => {
+      queryClient.removeQueries({ queryKey: ["core", "plan", 2] });
+      return router.navigate("/builds/2/plan");
+    });
+    await waitFor(() => expect(old).toBeTruthy());
+    finish(first);
+    await settled();
+    old!();
+    expect(await screen.findByText(/A draft is open/)).toBeTruthy();
+  });
+
+  it.each([
+    ["answers", (old: () => Response) => old()],
+    ["fails", () => json({}, 404)],
+  ])(
+    "sends no edit that waits behind another to the restored draft, when the old refresh %s",
+    async (_, finish) => {
+      let land!: () => void;
+      const inner = restoreCore(
+        () => new Promise<Response>((done) => (land = () => done(restored()))),
+        { open: true },
+      );
+      const drafts: number[] = [];
+      let refuse: (() => void) | undefined;
+      let refresh: (() => void) | undefined;
+      let slow = false;
+      const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+        if (init?.method === "PUT") {
+          drafts.push(JSON.parse(String(init.body)).expected_draft.draft_id);
+          if (!refuse) await new Promise<void>((done) => (refuse = done));
+          return refused(409, "draft_changed");
+        }
+        const answer = await inner(path, init);
+        if (!slow || path !== "/api/v2/plans/2/drafts") return answer;
+        slow = false;
+        await new Promise<void>((done) => (refresh = done));
+        return finish(() => answer);
+      });
+      const { router } = renderAt("/builds/2/plan", fetchMock);
+      const go = (tab: string) => act(() => router.navigate(`/builds/2/${tab}`));
+      await screen.findByText(/A draft is open/);
+      await go("history");
+      await screen.findByText("Snapshot before apply");
+      fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
+      await waitFor(() => expect(land).toBeTruthy());
+      slow = true;
+      await go("plan");
+      await waitFor(() => expect(refresh).toBeTruthy());
+      for (const [name, value] of [
+        ["Name", "Bracket kit v3"],
+        ["Customer", "Beta"],
+      ]) {
+        const field = screen.getByRole("textbox", { name });
+        fireEvent.change(field, { target: { value } });
+        fireEvent.blur(field);
+      }
+      await waitFor(() => expect(refuse).toBeTruthy());
+      await go("history");
+      land();
+      await settled();
+      await go("plan");
+      refresh!();
+      await settled();
+      await go("history");
+      refuse!();
+      await settled();
+      await settled();
+      expect(drafts.filter((id) => id !== 9)).toEqual([]);
+      // What was typed is not lost: the fields keep it, and the Plan says that it is not saved.
+      await go("plan");
+      await screen.findByText(/^Not saved: .+ Not saved: Name: Bracket kit v3; Customer: Beta\.$/);
+      expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Customer" }).value).toBe(
+        "Beta",
+      );
+    },
+  );
+
+  it("shows the draft on a Plan loading since before the restore, when its answers are lost", async () => {
+    let old: (() => void) | undefined;
+    const inner = restoreCore((_, commit) => {
+      commit();
+      throw new TypeError("Failed to fetch");
+    });
+    const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      const answer = inner(path, init);
+      if (old || path !== "/api/v2/plans/2/drafts") return answer;
+      return new Promise<Response>((done) => (old = () => done(answer)));
+    });
+    const { router } = renderAt("/builds/2/plan", fetchMock);
+    await waitFor(() => expect(old).toBeTruthy());
+    await act(() => router.navigate("/builds/2/history"));
+    await screen.findByText("Snapshot before apply");
+    fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
+    await screen.findByText(/may not have reached the core/);
+    await act(() => router.navigate("/builds/2/plan"));
+    old!();
+    expect(await screen.findByText(/A draft is open/)).toBeTruthy();
+  });
+
+  it("reads the Plan again when a restore lands during a refresh the user left", async () => {
+    const { fetchMock, router, first } = await restoring();
+    await act(() => router.navigate("/builds/2/plan"));
+    await screen.findByRole("button", { name: "Start a draft" });
+    await act(() => router.navigate("/builds/2/sources"));
+    const inner = fetchMock.getMockImplementation()!;
+    let old: (() => void) | undefined;
+    fetchMock.mockImplementation((path, init) => {
+      const answer = inner(path, init);
+      if (old || path !== "/api/v2/plans/2/drafts") return answer;
+      return new Promise((done) => (old = () => done(answer)));
+    });
+    await act(() => router.navigate("/builds/2/plan"));
+    await waitFor(() => expect(old).toBeTruthy());
+    await act(() => router.navigate("/builds/2/history"));
+    first.land(restored());
+    await settled();
+    await act(() => router.navigate("/builds/2/plan"));
+    old!();
+    expect(await screen.findByText(/A draft is open/)).toBeTruthy();
+  });
+
+  it("sends a restore although an earlier one lands during the read before it", async () => {
+    const { fetchMock, router, queryClient, first } = await restoring();
+    await act(() => router.navigate("/builds/2/sources"));
+    queryClient.removeQueries({ queryKey: ["core", "plan", 2] });
+    const inner = fetchMock.getMockImplementation()!;
+    let read: (() => void) | undefined;
+    fetchMock.mockImplementation((path, init) => {
+      if (read || path !== "/api/v2/plans/2/drafts") return inner(path, init);
+      return new Promise((done) => (read = () => done(inner(path, init))));
+    });
+    await act(() => router.navigate("/builds/2/history"));
+    await screen.findByText("Snapshot before apply");
+    fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
+    await waitFor(() => expect(read).toBeTruthy());
+    first.land(restored());
+    await settled();
+    read!();
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+    expect(screen.queryByText(/Could not read the Plan/)).toBeNull();
   });
 
   it("sends no restore when the user left during the read before it", async () => {

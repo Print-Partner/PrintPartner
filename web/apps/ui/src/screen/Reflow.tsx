@@ -11,13 +11,11 @@ import { endPress } from "../frame/press";
 import { SingleKeys, useScreenKey } from "../frame/useShortcuts";
 import { durationText, plural } from "./plate";
 import {
-  lastWriteId,
   oncePerPress,
   rereadQueue,
   useAnnouncer,
   useLastWriteId,
   useRecordUndo,
-  warnOfWrite,
   type UndoReceipt,
 } from "./queueUndo";
 import "./reflow.css";
@@ -46,6 +44,19 @@ const APPLY_REFUSED: Record<string, string> = {
 
 const APPLY = ["reflow-apply"] as const;
 const APPLYING = "A Reflow is still being applied. What came of it will show here.";
+
+/**
+ * What came of the last Apply when it did not work and its dialog was closed by then. It says when
+ * that was, so it stays true, and shows until the user dismisses it or applies a Reflow again.
+ */
+const outcomeQuery = {
+  queryKey: ["ui", "reflow-outcome"] as const,
+  queryFn: (): string | null => null,
+  initialData: null,
+  staleTime: Infinity,
+  gcTime: Infinity,
+};
+const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 async function readPreview(): Promise<Preview> {
   const answer = await writeCore("reflowSendQueue", {}, { mode: "preview" });
@@ -236,20 +247,23 @@ function ReflowDialog({
       shown.current = false;
     };
   }, []);
+  const tellLater = (outcome: string | null) =>
+    queryClient.setQueryData(outcomeQuery.queryKey, outcome);
   // The outcome shows at once; it never waits for the queue to be read again.
   const apply = useMutation({
     mutationKey: APPLY,
     mutationFn: applyPreview,
-    onMutate: () => lastWriteId(queryClient),
+    onMutate: () => {
+      tellLater(null);
+      return when.format(new Date());
+    },
     onSuccess: (receipt) => {
       onApplied(`Reflow moved ${plural(receipt.moves.length, "plate")}`, receipt);
       void rereadQueue(queryClient);
     },
-    onError: (error, _previewId, since) => {
+    onError: (error, _previewId, pressed) => {
       // The user closed the dialog, or left its screen, while the core still answered.
-      if (!shown.current && since !== undefined) {
-        warnOfWrite(queryClient, since, `Reflow: ${applyProblem(error)}`);
-      }
+      if (!shown.current) tellLater(`Reflow, ${pressed}: ${applyProblem(error)}`);
       void rereadQueue(queryClient);
     },
   });
@@ -325,9 +339,17 @@ export function ReflowControl({ printers }: { printers: Printers }) {
   };
   useScreenKey("f", start);
   const singleKeys = use(SingleKeys);
+  const queryClient = useQueryClient();
+  const outcome = useQuery(outcomeQuery).data;
+  const button = useRef<HTMLButtonElement>(null);
+  const dismiss = () => {
+    queryClient.setQueryData(outcomeQuery.queryKey, null);
+    button.current?.focus();
+  };
   return (
     <div className="pp-reflow-control">
       <button
+        ref={button}
         type="button"
         className="pp-button"
         aria-haspopup="dialog"
@@ -342,6 +364,14 @@ export function ReflowControl({ printers }: { printers: Printers }) {
         <span id={reasonId} className="pp-mutation-reason">
           {off}
         </span>
+      )}
+      {outcome && (
+        <div className="pp-reflow-outcome">
+          <p role="alert">{outcome}</p>
+          <button type="button" className="pp-button" {...oncePerPress(dismiss)}>
+            Dismiss
+          </button>
+        </div>
       )}
       <p role="status" aria-live="polite" className="pp-visually-hidden">
         {(saidOf === undefined || saidOf === lastId) && said}

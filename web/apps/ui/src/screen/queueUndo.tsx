@@ -32,17 +32,15 @@ export type UndoReceipt = { undo_token?: string | null; version: number };
 /**
  * The last queue write and its Undo step. `id` changes with every write and every Undo.
  * `version` is that write's, and `spent` lists the tokens the farm log says are used up.
- * `warning` is what a write came to whose screen was left before the answer.
  */
 type LastWrite = {
   id: number;
   step: UndoStep | null;
   version: number;
   spent: readonly string[];
-  warning: string | null;
 };
 const UNDO_KEY = ["ui", "queue-undo"] as const;
-const NO_WRITE: LastWrite = { id: 0, step: null, version: 0, spent: [], warning: null };
+const NO_WRITE: LastWrite = { id: 0, step: null, version: 0, spent: [] };
 
 const undoQuery = {
   queryKey: UNDO_KEY,
@@ -68,7 +66,7 @@ const lastWrite = (queryClient: QueryClient) =>
 
 function setLastWrite(queryClient: QueryClient, change: Partial<LastWrite>) {
   const last = lastWrite(queryClient);
-  const next: LastWrite = { ...last, step: null, warning: null, ...change, id: last.id + 1 };
+  const next: LastWrite = { ...last, step: null, ...change, id: last.id + 1 };
   return queryClient.setQueryData<LastWrite>(UNDO_KEY, next)!;
 }
 
@@ -86,26 +84,7 @@ export function spendUndo(queryClient: QueryClient, tokens: readonly string[]) {
 }
 
 /** Which queue write was the last. It changes with every write and every Undo. */
-export const lastWriteId = (queryClient: QueryClient) => lastWrite(queryClient).id;
 export const useLastWriteId = () => useQuery(undoQuery).data.id;
-
-/**
- * Shows `warning` beside Undo until the user next changes the queue, on whichever screen shows the queue.
- * It is about a write sent when the last one was `since`, so a newer write's outcome wins.
- */
-export function warnOfWrite(queryClient: QueryClient, since: number, warning: string) {
-  const last = lastWrite(queryClient);
-  if (last.id === since) queryClient.setQueryData<LastWrite>(UNDO_KEY, { ...last, warning });
-}
-
-/**
- * Takes the warning away: the user has changed the queue since, by a write that has no Undo
- * step of its own.
- */
-export function forgetWarning(queryClient: QueryClient) {
-  const last = lastWrite(queryClient);
-  if (last.warning) queryClient.setQueryData<LastWrite>(UNDO_KEY, { ...last, warning: null });
-}
 
 /**
  * Records a queue write and its Undo step, and returns what is now held; a null token (nothing
@@ -255,7 +234,7 @@ export function QueueUndoBar() {
   const queryClient = useQueryClient();
   const offline = useConnection() === "offline";
   const reasonId = useId();
-  const { step, warning } = useQuery(undoQuery).data;
+  const { step } = useQuery(undoQuery).data;
   const [said, say] = useAnnouncer();
   const [problem, setProblem] = useState<string | null>(null);
   const token = step?.token;
@@ -344,7 +323,6 @@ export function QueueUndoBar() {
           )}
         </p>
       )}
-      {warning && <p role="alert">{warning}</p>}
       {problem && <p role="alert">{problem}</p>}
       <p role="status" aria-live="polite" className="pp-visually-hidden">
         {said}

@@ -8,6 +8,18 @@
   margin-block: 8px;
 }
 
+.pp-reflow-outcome {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  flex-basis: 100%;
+}
+
+.pp-reflow-outcome p {
+  margin: 0;
+}
+
 .pp-reflow-control .pp-button[aria-disabled="true"],
 .pp-reflow .pp-button[aria-disabled="true"] {
   border-style: dashed;

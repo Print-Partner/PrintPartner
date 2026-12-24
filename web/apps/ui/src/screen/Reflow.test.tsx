@@ -312,8 +312,8 @@ describe("Reflow", () => {
   });
 
   it.each([
-    ["/farm", "t", () => Promise.reject(new TypeError("network")), /^Reflow: .*may have moved/],
-    ["/today", "f", () => problem(409, "queue_changed"), /^Reflow: .*so nothing moved/],
+    ["/farm", "t", () => Promise.reject(new TypeError("network")), /^Reflow, .*may have moved/],
+    ["/today", "f", () => problem(409, "queue_changed"), /^Reflow, .*so nothing moved/],
   ])("keeps the outcome of an Apply whose screen, %s, was left", async (path, key, end, words) => {
     let answer = () => {};
     serve({ path, apply: () => new Promise((done) => (answer = () => done(end()))) });
@@ -327,6 +327,36 @@ describe("Reflow", () => {
     await act(async () => answer());
     expect((await screen.findByText(words)).getAttribute("role")).toBe("alert");
     expect(screen.queryByText(/^Last change:/)).toBeNull();
+  });
+
+  it("tells the outcome until it is dismissed or a Reflow is applied again", async () => {
+    let answer = (_: Response | Promise<Response>) => {};
+    const { router } = serve({ apply: () => new Promise((done) => (answer = done)) });
+    const refused = /^Reflow, .*so nothing moved/;
+    const applyAndClose = async (end: () => Response | Promise<Response>) => {
+      const box = await openWithF();
+      fireEvent.click(applyButton(box), { detail: 1 });
+      fireEvent.click(await within(box).findByRole("button", { name: "Close" }));
+      await act(async () => answer(end()));
+    };
+    await applyAndClose(() => problem(409, "queue_changed"));
+    await screen.findByText(refused);
+    await act(() => router.navigate("/today"));
+    expect(await screen.findByText(refused)).toBeTruthy();
+    // The next one is lost with its dialog open, which says so. Nothing older comes back after it.
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    await waitFor(() => expect(screen.queryByText(refused)).toBeNull());
+    await act(async () => answer(Promise.reject(new TypeError("network"))));
+    await within(box).findByText(/may have moved/);
+    fireEvent.click(within(box).getByRole("button", { name: "Keep the plan" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText(/^Reflow, /)).toBeNull();
+    await applyAndClose(() => problem(409, "queue_changed"));
+    await screen.findByText(refused);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.queryByText(refused)).toBeNull());
+    expect(document.activeElement).toBe(await trigger());
   });
 
   it("starts no second Reflow, on either screen, before the first has its answer", async () => {
@@ -344,7 +374,7 @@ describe("Reflow", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(reflows()).toHaveLength(2);
     await act(async () => refuse());
-    await screen.findByText(/^Reflow: .*so nothing moved/);
+    await screen.findByText(/^Reflow, .*so nothing moved/);
     await openWithF();
     expect(reflows()).toHaveLength(3);
   });

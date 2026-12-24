@@ -8,7 +8,6 @@ import { reason } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { DetailSheet } from "../frame/DetailSheet";
 import { HoldConfirmButton } from "../frame/HoldConfirmButton";
-import { forgetWarning } from "../screen/queueUndo";
 import { MutationButton } from "../screen/ScreenTemplate";
 import { PrinterStatus } from "../status/PrinterStatus";
 import {
@@ -314,9 +313,7 @@ export function SendSheet({
     setBusy(true);
     setProblem(null);
     try {
-      const outcome = await send(build, printer.id, file, start, linked?.binding ?? null);
-      forgetWarning(queryClient);
-      onClose(outcome);
+      onClose(await send(build, printer.id, file, start, linked?.binding ?? null));
     } catch (error) {
       // Add was refused: nothing is queued, so the sheet stays open with the reason.
       setProblem(error instanceof Error ? reason(error) : String(error));

@@ -5,7 +5,7 @@ import type {
   DraftWorkspace,
   Health,
 } from "@print-partner/rust-client";
-import { onlineManager } from "@tanstack/react-query";
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -3856,6 +3856,62 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
       await waitFor(() => expect(saves).toHaveLength(2));
       await screen.findByText(/^Saved to the draft/);
       expect([now.gear, now.customer]).toEqual([7, "Acme2"]);
+    },
+  );
+
+  it.each([
+    ["the network", false],
+    ["the window", false],
+    ["the network, and an Accept fails after that", true],
+    ["the window, and an Accept fails after that", true],
+  ])(
+    "sends an edit that waits for a refresh which failed without %s (GRE-2573)",
+    async (away, hasAccept) => {
+      const { fetchMock: inner, now, saves, answer, waiting: saving } = replacing();
+      let isDown = false;
+      let fail: (() => void) | undefined;
+      const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+        if (path === "/api/v2/plans/2/drafts/9/apply")
+          return new Promise<Response>((_, lose) => (fail = () => lose(new TypeError("lost"))));
+        if (isDown && !init?.method) return Promise.reject(new TypeError("Failed to fetch"));
+        return inner(path, init);
+      }) as unknown as typeof inner;
+      const manager = away.startsWith("the network")
+        ? { leave: () => onlineManager.setOnline(false), back: () => onlineManager.setOnline(true) }
+        : {
+            leave: () => focusManager.setFocused(false),
+            back: () => focusManager.setFocused(true),
+          };
+      const queryClient = renderAt(fetchMock);
+      const plan = () => queryClient.getQueryState(["core", "plan", 2]);
+      try {
+        if (hasAccept) {
+          const gate = await openGate();
+          const accept = within(gate).getByRole("button", { name: "Accept" });
+          await waitFor(() => expect(accept.getAttribute("aria-disabled")).toBeNull());
+          fireEvent.click(accept);
+          await waitFor(() => expect(fail).toBeTruthy());
+          fireEvent.click(within(gate).getByRole("button", { name: "Cancel" }));
+        }
+        await edit(GEARS, "7");
+        await waitFor(() => expect(saving()).toBe(1));
+        await edit("Customer", "Acme2");
+        isDown = true;
+        await act(async () => answer());
+        await waitFor(() => expect(plan()?.fetchFailureCount).toBeGreaterThan(0));
+        act(manager.leave);
+        await waitFor(() => expect(plan()?.fetchStatus).toBe("paused"), { timeout: 3000 });
+        isDown = false;
+        act(manager.back);
+        await act(async () => fail?.());
+        await waitFor(() => expect(saves).toHaveLength(2));
+        await waitFor(() => expect(now).toMatchObject({ gear: 7, customer: "Acme2" }));
+      } finally {
+        act(() => {
+          onlineManager.setOnline(true);
+          focusManager.setFocused(undefined);
+        });
+      }
     },
   );
 

@@ -73,7 +73,8 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   reports no network (`createQueryClient` in `src/App.tsx`), since the core can
   be on the same computer. A change that cannot reach the core fails, after its
   own retries; it is never held for the network. A retry due while the window is
-  hidden runs when the window is back. Reads run again on reconnect, except on
+  hidden runs when the window is back. A read then goes on beside a held change and
+  does not wait for it: a Plan edit can be held for that very read. Reads run again on reconnect, except on
   Board and account setup, where a refused read would drop typed text. The Plan
   tab is the exception until GRE-2544: its reads and saves wait for the
   browser's network (`PLAN_NETWORK` in `src/core/planNetwork.ts`). An action that
@@ -123,7 +124,7 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   (`src/core/reread.ts`): a screen's first read is ended and started again, and a
   refresh goes on and is followed by one more. A first read is started again only once
   while writes follow each other, as when many matches are applied; after that it counts as
-  a refresh. `rereadBuild`, for a write to a Build's Plan, ends no read either, because a
+  a refresh. (A first read that waits for the network starts this count again.) `rereadBuild`, for a write to a Build's Plan, ends no read either, because a
   Plan edit can wait for it. A read that no screen shows any more finishes, and counts
   as out of date. A write itself needs to name only the finished reads it puts out of
   date. A POST that only asks, such as the Send sheet's preview of units, passes

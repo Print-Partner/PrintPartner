@@ -115,10 +115,13 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   sends, and the answer against the response schema.
 - When a write is answered, or its answer is lost, a read that is still under way
   can tell what the core held before it. So the page reads that again
-  (`src/core/reread.ts`): a first read is started again, and a refresh is followed
-  by one more. A write itself needs to name only the finished reads it puts out of
+  (`src/core/reread.ts`): a screen's first read is started again, and a refresh is
+  followed by one more. A read that no screen shows any more finishes, and counts
+  as out of date. A write itself needs to name only the finished reads it puts out of
   date. A POST that only asks, such as the Send sheet's preview of units, passes
-  `asks` to `fetchCore` and has `ASKS` as its query's `meta`.
+  `asks` to `fetchCore` and has `ASKS` as its query's `meta`. The check of a
+  printer's address is one too (`ONLY_ASK` in `src/core/rust.ts`), and the
+  connection check has `ASKS`, so that a write does not start its timeout again.
 
 ## Sign-in, setup and recovery
 

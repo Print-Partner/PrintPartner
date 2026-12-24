@@ -3,11 +3,15 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../App";
+import { ConnectionProvider, HEALTH_TIMEOUT_MS, useConnection } from "../frame/connection";
 import { fetchCore } from "./client";
 import { ASKS } from "./reread";
+import { writeCore } from "./rust";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -117,5 +121,37 @@ describe("GRE-2571 a read that is under way when a write is answered", () => {
     await answer("POST /ask", "asked");
     await waitFor(() => expect(result.current.data).toBe("asked"));
     expect([asked("POST /ask"), asked("GET /a")]).toEqual([1, 2]);
+  });
+
+  it("leaves reads alone when a printer's address was only checked", async () => {
+    const { show, asked, lose } = heldCore();
+    show("/a");
+    const address = { kind: "moonraker", address: "http://127.0.0.1:1" } as const;
+    writeCore("probePrinter", {}, address).catch(() => {});
+    await lose("POST /api/v2/printers/probe");
+    expect(asked("GET /a")).toBe(1);
+  });
+
+  it("shows a core that never answers as offline on time, also after a write", async () => {
+    const { client, asked, lose, write } = heldCore();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const late = new AbortController();
+      setTimeout(() => late.abort(new DOMException("Timed out", "TimeoutError")), ms);
+      return late.signal;
+    });
+    const { result } = renderHook(useConnection, {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>
+          <ConnectionProvider>{children}</ConnectionProvider>
+        </QueryClientProvider>
+      ),
+    });
+    await act(() => vi.advanceTimersByTimeAsync(1_700));
+    write();
+    await lose("POST /write");
+    expect(asked("GET /health")).toBe(1);
+    await act(() => vi.advanceTimersByTimeAsync(HEALTH_TIMEOUT_MS - 1_690));
+    expect(result.current).toBe("offline");
   });
 });

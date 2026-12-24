@@ -2,7 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { buildsQuery } from "./builds";
 import { tasksQuery } from "./workflow";
 
-/** The `meta` of a query that asks the core one question, and does not show what it holds. */
+/** The `meta` of a query whose answer no write changes, as it does not show what the core holds. */
 export const ASKS = { asks: true };
 
 /**

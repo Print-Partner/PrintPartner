@@ -55,6 +55,9 @@ type WriteBody<N extends WriteRoute> = [RouteRequest<N>] extends [never]
   ? []
   : [body: RouteRequest<N>];
 
+/** Sent as writes, though they change nothing in the core, so no read is out of date after them. */
+const ONLY_ASK: ReadonlySet<WriteRoute> = new Set(["probePrinter"]);
+
 /** A write's answer with its HTTP status, for a caller that trusts only an exact status. */
 export interface WriteAnswer<N extends WriteRoute> {
   status: number;
@@ -92,7 +95,7 @@ export async function writeCoreAnswer<N extends WriteRoute>(
   if ((request && !request.success) || (keyed && !idempotencyKey)) {
     throw new RequestContractError(path);
   }
-  const response = await fetchCore(path, {
+  const init = {
     method: route.method,
     headers: {
       accept: "application/json",
@@ -100,7 +103,8 @@ export async function writeCoreAnswer<N extends WriteRoute>(
       ...(keyed && idempotencyKey ? { "idempotency-key": idempotencyKey } : {}),
     },
     body: request ? JSON.stringify(request.data) : undefined,
-  });
+  };
+  const response = await fetchCore(path, init, { asks: ONLY_ASK.has(name) });
   const parsed = route.response.safeParse(await response.json().catch(() => undefined));
   if (!parsed.success) throw new ContractError(path);
   return { status: response.status, data: parsed.data as RouteResponse<N> };

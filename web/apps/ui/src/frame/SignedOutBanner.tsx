@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import { Link } from "react-router";
 
 interface KeptPage {
@@ -6,8 +6,8 @@ interface KeptPage {
   signIn: string;
   /** What to say first. */
   note?: string;
-  /** Edits that no field on the page showed when the session ended, as the user is told of them. */
-  unsaved?: readonly string[];
+  /** Names the edits that are not saved and that no field on the page shows. */
+  unsaved?: ReactNode;
 }
 
 /** A value for as long as this load of the app lasts. */
@@ -54,16 +54,7 @@ export function SignedOutBanner() {
         you <Link to={page.signIn}>sign in</Link>. What this page shows may be out of date, so after
         you sign in, check your last change before you repeat it.
       </p>
-      {page.unsaved?.length ? (
-        <>
-          <p>These Plan edits were not saved, or the core did not confirm them:</p>
-          <ul className="pp-unsaved-edits">
-            {page.unsaved.map((edit) => (
-              <li key={edit}>{edit}</li>
-            ))}
-          </ul>
-        </>
-      ) : null}
+      {page.unsaved}
     </div>
   );
 }

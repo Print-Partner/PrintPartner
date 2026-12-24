@@ -13,6 +13,7 @@ import { writeCore } from "../core/rust";
 import { sourcesQuery } from "../core/sources";
 import { reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { NextStep } from "../frame/SignedOutBanner";
 import { FIRST_BUILD_STEPS } from "../frame/workflowHelp";
 import { queryScreenState } from "../screen/queryState";
 import { ScreenTemplate } from "../screen/ScreenTemplate";
@@ -173,13 +174,27 @@ function PrinterStep({ printers }: { printers: UseQueryResult<FarmPrinterList> }
   };
 
   const configuredCount = printers.data?.printers.length ?? 0;
-  const printerSummary = printers.isError
-    ? "Could not load configured printers right now. You can still check a printer address below or manage printers in Settings."
-    : printers.isPending
-      ? "Checking configured printers…"
-      : configuredCount === 0
-        ? "0 printers configured yet (optional). You can check a printer address below or skip this step."
-        : `${configuredCount} ${configuredCount === 1 ? "printer" : "printers"} configured.`;
+  const printerSummary = printers.isError ? (
+    <>
+      Could not load configured printers right now.{" "}
+      <NextStep
+        here="You can still check a printer address below or manage printers in Settings."
+        later="check a printer address here or manage printers in Settings."
+      />
+    </>
+  ) : printers.isPending ? (
+    "Checking configured printers…"
+  ) : configuredCount === 0 ? (
+    <>
+      0 printers configured yet (optional).{" "}
+      <NextStep
+        here="You can check a printer address below or skip this step."
+        later="check a printer address here or skip this step."
+      />
+    </>
+  ) : (
+    `${configuredCount} ${configuredCount === 1 ? "printer" : "printers"} configured.`
+  );
 
   return (
     <section aria-labelledby={headingId} className="pp-first-run-panel">

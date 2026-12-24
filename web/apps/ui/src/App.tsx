@@ -20,7 +20,7 @@ import {
   requestsEnded,
   signedOut,
 } from "./core/client";
-import { unsavedIn } from "./builds/unsavedEdits";
+import { hasUnsaved, OffScreenEdits } from "./builds/unsavedEdits";
 import { editsOf, keepsEdits } from "./core/keepEdits";
 import { resendable } from "./core/writes";
 import { leaveTo } from "./frame/leave";
@@ -204,9 +204,10 @@ function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
       const kept = keptPage.get();
       if (kept) return note && keptPage.set({ ...kept, note });
       const signIn = signInFor(location);
-      const unsaved = unsavedIn(queryClient) ?? undefined;
-      if (keepPage || typedHere() || savingEdits(queryClient) || unsaved)
+      if (keepPage || typedHere() || savingEdits(queryClient) || hasUnsaved(queryClient)) {
+        const unsaved = <OffScreenEdits client={queryClient} />;
         return keptPage.set({ signIn, note, unsaved });
+      }
       void router.navigate(signIn, { replace: true });
     });
     let page = pageOf(router.state);

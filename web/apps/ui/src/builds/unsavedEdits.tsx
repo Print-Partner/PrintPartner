@@ -124,9 +124,21 @@ function createUnsavedEdits() {
   return {
     all: () => edits,
     isNote,
-    /** The edits that no field on screen shows, also one whose save has no answer yet. */
+    /**
+     * The edits that no field on screen shows, also one whose save has no answer yet. A value set
+     * back to the saved one is none, unless a save that this page sent can have put another there.
+     */
     offScreen: () =>
-      [...edits.values()].filter(({ owner }) => !onScreen.has(owner)).map(({ name }) => name),
+      [...edits].filter(([field, edit]) => {
+        const isSetBack = edit.state === "typed" && edit.seen && isSavedIn(edit, edit.seen);
+        const isSame = ({ value }: SentValue) => value === edit.value;
+        return (
+          !onScreen.has(edit.owner) && !(isSetBack && (sentValues.get(field) ?? []).every(isSame))
+        );
+      }),
+    /** What the Build was called when its Plan was last read. */
+    buildName: () =>
+      (lastRead?.plan ?? [...edits.values()].find(({ seen }) => seen)?.seen)?.build.name,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);
@@ -282,11 +294,33 @@ export function useUnsavedEdits(id: number): UnsavedEdits {
   return edits;
 }
 
-/** The edits of every Build that are not saved, or null: the names of those no field shows. */
-export function unsavedIn(client: QueryClient): string[] | null {
-  const plans = [...(byClient.get(client)?.values() ?? [])];
-  if (plans.every((edits) => edits.all().size === 0)) return null;
-  return [...new Set(plans.flatMap((edits) => edits.offScreen()))];
+/** Whether any Build has an edit that is not saved. */
+export const hasUnsaved = (client: QueryClient) =>
+  [...(byClient.get(client)?.values() ?? [])].some((edits) => edits.all().size > 0);
+
+/** The edits, by Build, that no field on screen shows. It follows them, as a save can still land. */
+export function OffScreenEdits({ client }: { client: QueryClient }) {
+  const plans = byClient.get(client) ?? new Map<number, UnsavedEdits>();
+  return [...plans].map(([id, edits]) => <OffScreenOf key={id} id={id} edits={edits} />);
+}
+
+function OffScreenOf({ id, edits }: { id: number; edits: UnsavedEdits }) {
+  useSyncExternalStore(edits.subscribe, edits.all);
+  const left = edits.offScreen();
+  if (!left.length) return null;
+  return (
+    <>
+      <p>
+        These edits to the Plan of {edits.buildName() ?? `Build ${id}`} were not saved, or the core
+        did not confirm them:
+      </p>
+      <ul className="pp-unsaved-edits">
+        {left.map(([field, { name }]) => (
+          <li key={field}>{name}</li>
+        ))}
+      </ul>
+    </>
+  );
 }
 
 /** Makes a component the owner of the edits typed in it, for as long as it is on screen. */

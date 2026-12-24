@@ -144,7 +144,8 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   and this change may not be saved. Copy it before you sign in."
   (`src/auth/SignedOutNote.tsx`).
   So does any page while a Plan has an edit that is not saved (`src/builds/unsavedEdits.tsx`). The note
-  names those that no field on screen shows, as they go when the app is loaded afresh.
+  names those that no field on screen shows, under the Build they belong to, as they go when the app
+  is loaded afresh. It drops one whose save is confirmed after all.
   From then on it is only to copy from. Printer status stops at the last reading; a file's
   preview image can still load. A write whose answer was lost before that still says so, also when
   the user leaves its field or presses Create again. The page

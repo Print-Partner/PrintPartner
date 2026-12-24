@@ -2579,6 +2579,106 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     expect(writes(fetchMock)).toEqual([]);
   });
 
+  /** The lists of unsaved edits, each with the Build it names. */
+  const kept = async () => {
+    const said = (await screen.findByText(/^You were signed out\./)).closest("[role=alert]")!;
+    return [...said.querySelectorAll("ul")].map((list) => ({
+      build: /^These edits to the Plan of (.+) were not saved/.exec(
+        list.previousElementSibling!.textContent!,
+      )?.[1],
+      edits: [...list.children].map((li) => li.textContent),
+    }));
+  };
+  const openLibrary = async () => {
+    fireEvent.click(screen.getByRole("link", { name: "Library" }));
+    await screen.findByRole("heading", { name: "Library" });
+  };
+
+  it("names the Build of each unsaved edit, also when two Builds have the same one", async () => {
+    let ended = false;
+    const two = core();
+    const other = core();
+    const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+      if (ended) return problem(401, "unauthenticated");
+      if (!path.includes("/plans/3")) return two(path, init);
+      const answer = await other(path.replace("/plans/3", "/plans/2"), init);
+      const text = (await answer.text())
+        .replaceAll('"profile_id":2', '"profile_id":3')
+        .replaceAll('"name":"Bracket kit"', '"name":"Spool rack"');
+      return new Response(text, { status: answer.status, headers: answer.headers });
+    });
+    const { router, queryClient } = renderRouted(fetchMock as unknown as typeof two);
+    for (const id of [2, 3]) {
+      await act(() => router.navigate(`/builds/${id}/plan`));
+      await screen.findByRole("textbox", { name: /^Quantity of bracket\.stl/ });
+      enter(field("Name"), "");
+      enter(field("Customer"), "Acme Tools");
+      fireEvent.blur(field("Customer"));
+      await openLibrary();
+    }
+    ended = true;
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+    const edits = ["Name: (blank)", "Customer: Acme Tools"];
+    expect(await kept()).toEqual([
+      { build: "Bracket kit", edits },
+      { build: "Spool rack", edits },
+    ]);
+  });
+
+  it("does not list a value set back to the saved one, though a blank name held it back", async () => {
+    const { endSession } = await openPlan();
+    const saved = field("Customer").value;
+    enter(field("Name"), "");
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.blur(field("Customer"));
+    enter(field("Customer"), saved);
+    fireEvent.blur(field("Customer"));
+    await openLibrary();
+    await endSession();
+    expect(await kept()).toEqual([{ build: "Bracket kit", edits: ["Name: (blank)"] }]);
+  });
+
+  const HEADER = "/api/v2/plans/2/drafts/header";
+  /** A Plan whose next header save waits for `land`, sent with a new Customer. */
+  const openWithSave = async () => {
+    let land = () => {};
+    const app = await openPlan((path, init) => {
+      if (path !== HEADER) return undefined;
+      const { header } = JSON.parse(String(init!.body));
+      const draft = { header, header_version: 2, updated_at: "2026-11-07T00:00:00.000Z" };
+      return new Promise<Response>((done) => {
+        land = () =>
+          done(
+            json({
+              receipt: { profile_id: 2, draft_id: 9, header: draft },
+              header: { ...draftHeader(2), draft },
+            }),
+          );
+      });
+    });
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.blur(field("Customer"));
+    await waitFor(() => expect(sentTo(app.fetchMock, HEADER)).toHaveLength(1));
+    return { ...app, land: () => act(async () => land()) };
+  };
+
+  it("no longer lists an edit once its save lands after all", async () => {
+    const { endSession, land } = await openWithSave();
+    await openLibrary();
+    await endSession();
+    expect(await kept()).toEqual([{ build: "Bracket kit", edits: ["Customer: Acme Tools"] }]);
+    await land();
+    await waitFor(async () => expect(await kept()).toEqual([]));
+  });
+
+  it("lists a value set back to the saved one while a save of another can still land", async () => {
+    const { endSession } = await openWithSave();
+    enter(field("Customer"), "Acme");
+    await openLibrary();
+    await endSession();
+    expect(await kept()).toEqual([{ build: "Bracket kit", edits: ["Customer: Acme"] }]);
+  });
+
   it("does not list what a field on screen holds", async () => {
     const { endSession } = await openPlan();
     enter(field("Customer"), "Acme Tools");

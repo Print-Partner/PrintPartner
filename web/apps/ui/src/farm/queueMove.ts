@@ -1,7 +1,9 @@
 import type { BulkMoveReceipt, FarmPrinterList, PrinterConfig } from "@print-partner/rust-client";
+import { CoreError } from "../core/client";
 import { filled } from "../core/filament";
 import { readCore } from "../core/rust";
 import type { QueuedSend } from "../core/sendQueue";
+import { reason } from "../core/writes";
 
 type FarmPrinter = FarmPrinterList["printers"][number];
 
@@ -73,7 +75,27 @@ export function verdictFor(
   return verdict;
 }
 
+export const isConflict = (error: Error) =>
+  error instanceof CoreError && error.code === "version_changed";
+
+/**
+ * What to say when the core refused a change: `what` names the plates and the place. It tells of
+ * one try, because an earlier try of the same can still have moved them.
+ */
+export const notMoved = (what: string, error: Error) =>
+  isConflict(error)
+    ? `The core refused to move ${what}, because the queue changed since it was loaded. Reload the queue and try again.`
+    : `The core refused to move ${what}: ${reason(error)}`;
+
 export const plates = (n: number) => `${n} ${n === 1 ? "plate" : "plates"}`;
+
+/** "a.gcode, b.gcode and 3 more plates". */
+export function fileNames(items: readonly Pick<QueuedSend, "filename">[]): string {
+  const [first, second, ...rest] = items.map(({ filename }) => filename);
+  if (!first || !second) return first ?? "";
+  if (rest.length === 0) return `${first} and ${second}`;
+  return `${first}, ${second} and ${rest.length} more ${rest.length === 1 ? "plate" : "plates"}`;
+}
 
 /** "2 profile mismatch, 1 wrong filament loaded", or the bare reason when there is one kind. */
 function skipWords(skips: readonly { reason: Skip }[]): string {

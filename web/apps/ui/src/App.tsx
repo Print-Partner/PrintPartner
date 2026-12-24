@@ -22,7 +22,7 @@ import {
   signedOut,
 } from "./core/client";
 import { hasUnsaved, OffScreenEdits } from "./builds/unsavedEdits";
-import { editsOf, keepsEdits } from "./core/keepEdits";
+import { editsOf, keepsEdits, writeOf } from "./core/keepEdits";
 import { rereadOpen } from "./core/reread";
 import { resendable } from "./core/writes";
 import { leaveTo } from "./frame/leave";
@@ -32,7 +32,7 @@ import { forgetTyped, typedHere } from "./frame/typedText";
 type AppRouter = ReturnType<typeof createBrowserRouter>;
 type MutationOptionsAny = NonNullable<Parameters<QueryClient["defaultMutationOptions"]>[0]>;
 
-/** The lost answer to each write that may have landed, by what is sent again: its variables. */
+/** The lost answer to each write that may have landed, by what is sent again (`writeOf`). */
 const lostAnswers = new WeakMap<object, Error>();
 /** The lost answers to edits that may have landed, by Build and field, then by the value sent. */
 type LostEdits = Map<string, Map<unknown, Error>>;
@@ -49,12 +49,12 @@ function keepLostAnswer<T extends MutationOptionsAny>(options: T, lostEdits: Los
   const edits = (write: object) =>
     editsOf(meta, write).map(([field, value]) => [hashKey([mutationKey, field]), value] as const);
   const lostOf = (write: object) =>
-    lostAnswers.get(write) ??
+    lostAnswers.get(writeOf(meta, write)) ??
     edits(write)
       .map(([edit, value]) => lostEdits.get(edit)?.get(value))
       .find(Boolean);
   const keep = (write: object, error: Error) => {
-    lostAnswers.set(write, error);
+    lostAnswers.set(writeOf(meta, write), error);
     for (const [edit, value] of edits(write))
       lostEdits.set(edit, new Map(lostEdits.get(edit)).set(value, error));
   };
@@ -64,13 +64,13 @@ function keepLostAnswer<T extends MutationOptionsAny>(options: T, lostEdits: Los
     if (lost && requestsEnded()) throw lost;
     try {
       const answer = await send(variables as never, context);
-      lostAnswers.delete(write);
+      lostAnswers.delete(writeOf(meta, write));
       for (const [edit] of edits(write)) lostEdits.delete(edit);
       return answer;
     } catch (error) {
       if (lost && signedOut(error)) throw lost;
       if (error instanceof Error && resendable(error)) keep(write, error);
-      else lostAnswers.delete(write);
+      else lostAnswers.delete(writeOf(meta, write));
       throw error;
     }
   };

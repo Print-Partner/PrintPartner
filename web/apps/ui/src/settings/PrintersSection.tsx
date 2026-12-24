@@ -19,6 +19,8 @@ type Printer = RouteResponse<"listPrinters">["printers"][number];
 type Integration = RouteResponse<"createIntegration">;
 type NewIntegration = RouteRequest<"createIntegration">;
 type IntegrationPatch = RouteRequest<"updateIntegration">;
+type PrinterConfig = RouteResponse<"readPrinter">;
+type PrinterPatch = RouteRequest<"updatePrinter">;
 type Probe = RouteResponse<"probePrinter">;
 type Kind = "moonraker" | "prusalink";
 
@@ -264,8 +266,8 @@ function AddPrinter({ onClose, onDone }: { onClose: () => void; onDone: (text: s
         <div className="pp-fields">
           <Field label="Name" name="name" required maxLength={200} />
           <Field label="Model" name="model" required maxLength={200} />
-          {(["width", "depth", "height"] as const).map((side) => (
-            <Field key={side} label={`Bed ${side} (mm)`} name={`bed_${side}_mm`} type="number" required min={1} max={10000} step={1} />
+          {SIDES.map((side) => (
+            <Field key={side} {...bedInput(side)} required />
           ))}
         </div>
         {write.error && <p role="alert" className="pp-field-error">{write.error}</p>}
@@ -281,6 +283,42 @@ function AddPrinter({ onClose, onDone }: { onClose: () => void; onDone: (text: s
         {!mayAdd && <p>Check the address before saving.</p>}
       </form>
     </Dialog>
+  );
+}
+
+const SIDES = ["width", "depth", "height"] as const;
+
+const bedInput = (side: (typeof SIDES)[number]) =>
+  ({ label: `Bed ${side} (mm)`, name: `bed_${side}_mm`, type: "number", min: 1, max: 10000, step: 1 }) as const;
+
+/** What the form changes on the printer: its name, and each side of the bed that was given another size. */
+function printerPatch(form: FormData, printer: Printer, config: PrinterConfig | undefined): PrinterPatch {
+  const name = String(form.get("name") ?? "").trim();
+  const patch: PrinterPatch = name === printer.name ? {} : { name };
+  for (const side of SIDES) {
+    const size = Number(form.get(`bed_${side}_mm`));
+    if (config && size && size !== config[`bed_${side}_mm`]) patch[`bed_${side}_mm`] = size;
+  }
+  return patch;
+}
+
+/** The printer's bed size. A bed with no height, as an import can bring, is not offered for Plates. */
+function BedFields({ config }: { config: UseQueryResult<PrinterConfig> }) {
+  if (config.data) {
+    return (
+      <div className="pp-fields">
+        {SIDES.map((side) => (
+          <Field key={side} {...bedInput(side)} required={config.data[`bed_${side}_mm`] !== null} defaultValue={config.data[`bed_${side}_mm`] ?? ""} />
+        ))}
+      </div>
+    );
+  }
+  if (config.isFetching) return <p className="pp-muted">Reading the bed size.</p>;
+  return (
+    <div>
+      <p>The bed size did not load, so it cannot be edited here.</p>
+      <button type="button" className="pp-button" onClick={() => void config.refetch()}>Reload bed size</button>
+    </div>
   );
 }
 
@@ -346,26 +384,33 @@ function ConnectionFields({ stored, locked }: { stored: Integration; locked: boo
 
 /** Why a printer's connection cannot be edited right now. Its name still can. */
 function ConnectionNote({ printer, connections }: { printer: Printer; connections: UseQueryResult<RouteResponse<"listIntegrations">> }) {
-  if (!printer.integration) return <p>This printer has no connection. Only its name can be changed.</p>;
+  if (!printer.integration) return <p>This printer has no connection. Only its name and bed size can be changed.</p>;
   if (connections.isPending) return <p role="status">Loading the connection.</p>;
-  if (!connections.isError) return <p>This printer's connection cannot be edited here. Only its name can be changed.</p>;
+  if (!connections.isError) return <p>This printer's connection cannot be edited here. Only its name and bed size can be changed.</p>;
   return (
     <div role="alert" className="pp-banner" data-kind="error">
-      <p>Could not load the connection: {why(connections.error)}. Only the name can be changed.</p>
+      <p>Could not load the connection: {why(connections.error)}. Only the name and bed size can be changed.</p>
       <button type="button" className="pp-button" onClick={() => void connections.refetch()}>Reload connection</button>
     </div>
   );
 }
 
 /**
- * Edit is the connection (address and credentials), then the printer's name. The
- * connection goes first, so a refused connection change leaves the name as it was. A key
+ * Edit is the connection (address and credentials), then the printer's name and bed size. The
+ * connection goes first, so a refused connection change leaves those as they were. A key
  * or password is write-only: the form says whether one is stored and never shows it. When
  * the address changes, the core takes a stored secret only if it is sent again or removed,
  * so the form asks for it and says why. Saving without it shows the core's refusal.
  */
 function EditPrinter({ printer, onClose, onDone }: { printer: Printer; onClose: () => void; onDone: (text: string) => void }) {
   const connections = useQuery(integrationsQuery);
+  // Read once each time this opens: a later read would change what "not touched" means.
+  const config = useQuery({
+    queryKey: ["core", "printer", printer.id],
+    queryFn: ({ signal }) => readCore("readPrinter", { id: printer.id }, signal),
+    staleTime: Infinity,
+    gcTime: 0,
+  });
   const [connectionSaved, setConnectionSaved] = useState(false);
   const write = useWrite();
   const stored = connections.data?.integrations.find(
@@ -383,13 +428,17 @@ function EditPrinter({ printer, onClose, onDone }: { printer: Printer; onClose: 
         setConnectionSaved(true);
         savedConnection = true;
       }
-      if (name !== printer.name) {
-        await writeCore("updatePrinter", { id: printer.id }, { name }).catch((failure: unknown) => {
+      const changes = printerPatch(form, printer, config.data);
+      const keys = Object.keys(changes);
+      if (keys.length > 0) {
+        const what = !changes.name ? "bed size" : keys.length > 1 ? "name and bed size" : "name";
+        const was = keys.length > 1 && changes.name ? "were" : "was";
+        await writeCore("updatePrinter", { id: printer.id }, changes).catch((failure: unknown) => {
           const note = savedConnection ? " The connection change was saved." : "";
           throw new Said(
             refused(failure)
-              ? `The name was not saved: ${why(failure)}.${note}`
-              : `Whether the name was saved is not confirmed: ${why(failure)}.${note}`,
+              ? `The ${what} ${was} not saved: ${why(failure)}.${note}`
+              : `Whether the ${what} ${was} saved is not confirmed: ${why(failure)}.${note}`,
           );
         });
       }
@@ -403,6 +452,7 @@ function EditPrinter({ printer, onClose, onDone }: { printer: Printer; onClose: 
         <div className="pp-fields">
           <Field label="Name" name="name" required maxLength={200} defaultValue={printer.name} />
         </div>
+        <BedFields config={config} />
         {stored ? <ConnectionFields stored={stored} locked={connectionSaved} /> : <ConnectionNote printer={printer} connections={connections} />}
         {write.error && <p role="alert" className="pp-field-error">{write.error}</p>}
         <div className="pp-dialog-actions">

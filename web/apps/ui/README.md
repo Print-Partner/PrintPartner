@@ -209,7 +209,8 @@ Leaving a field saves only what was typed in it since the last try. After a fail
 save the field keeps the typed value, and only typing in it again, or Enter in it,
 sends that value. The status line names such edits, also after a later save of
 another field went through or was refused too. It keeps apart those that the core
-refused and those that it never confirmed.
+refused and those that it never confirmed. When the last save was refused because
+the session had ended, it asks to sign in and names no edits.
 
 A save is for the draft on screen when its value was typed. If another draft takes
 its place, or another window changes the same field meanwhile, the save is not

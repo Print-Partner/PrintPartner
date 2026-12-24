@@ -181,8 +181,6 @@ function createUnsavedEdits() {
     );
   const settle = (field: string, at: number) => note(field, at, { settledAt: lastOutcomeAt });
   const readFrom = (plan: PlanData, at: number) => {
-    // Two reads can overlap, and the older one can answer last.
-    if (lastRead && at < lastRead.at) return;
     lastRead = { plan, at };
     if (unsureSince !== null && at > unsureSince) unsureSince = null;
     // The save has landed or never will: it has an outcome, or the version it was for is gone.
@@ -381,11 +379,16 @@ function createUnsavedEdits() {
     },
     /**
      * A read of the Plan begins. Call the result with the Plan that the core answered with: what
-     * failed before the read but is in it was saved after all.
+     * failed before the read but is in it was saved after all. Two reads can overlap, and the older
+     * one can answer last, so it returns the Plan of the newest.
      */
     startRead: () => {
       const at = ++clock;
-      return (plan: PlanData) => readFrom(plan, at);
+      return (plan: PlanData): PlanData => {
+        if (lastRead && at < lastRead.at) return lastRead.plan;
+        readFrom(plan, at);
+        return plan;
+      };
     },
     hasFailures: () => [...edits.values()].some(({ state }) => state === "failed"),
     /** Whether a field of this save still holds something, sent or typed since, that `plan` lacks. */

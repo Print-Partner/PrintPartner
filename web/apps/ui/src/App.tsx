@@ -76,13 +76,13 @@ function keepLostAnswer<T extends MutationOptionsAny>(options: T, lostEdits: Los
   return { ...options, mutationFn };
 }
 
-/** How late a retry may still go. After that the computer slept, and the user has moved on. */
-const RETRY_LATE_MS = 10_000;
+/** How long after its first try a write may be sent again. Later, the user has moved on. */
+const RETRY_WITHIN_MS = 30_000;
 
 /**
  * Retries a write by itself. TanStack Query holds a retry while the window is hidden, so a change
  * could go out long after it was pressed, once the user is back. This one goes when it is due, or
- * the write fails.
+ * the write fails, as it does when the computer slept during a try or between two.
  */
 function retryOnTime<T extends MutationOptionsAny>(
   options: T,
@@ -91,6 +91,7 @@ function retryOnTime<T extends MutationOptionsAny>(
   const { mutationFn: send, retryDelay = (failures: number) => 1000 * 2 ** failures } = options;
   if (!send) return options;
   const mutationFn: typeof send = async (variables, context) => {
+    const began = Date.now();
     for (let failures = 0; ; failures += 1) {
       try {
         return await send(variables, context);
@@ -98,9 +99,8 @@ function retryOnTime<T extends MutationOptionsAny>(
         const error = thrown as Error;
         if (!mayRetry(failures, error)) throw error;
         const delay = typeof retryDelay === "function" ? retryDelay(failures, error) : retryDelay;
-        const due = Date.now() + delay;
         await new Promise((done) => setTimeout(done, delay));
-        if (Date.now() > due + RETRY_LATE_MS) throw error;
+        if (Date.now() > began + RETRY_WITHIN_MS) throw error;
       }
     }
   };

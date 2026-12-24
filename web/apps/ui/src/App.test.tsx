@@ -490,15 +490,21 @@ describe("the app's QueryClient", () => {
     }
   });
 
-  it("fails a change whose retry comes long after it was due, as when the computer slept", async () => {
+  it.each([
+    ["a try", 100],
+    ["the time between two", 600],
+  ])("does not send a change again when the computer slept during %s", async (_, slept) => {
     vi.useFakeTimers();
     try {
-      const mutationFn = vi.fn(() => Promise.reject(new TypeError("Failed to fetch")));
+      const mutationFn = vi.fn(
+        () =>
+          new Promise((_, lose) => setTimeout(() => lose(new TypeError("Failed to fetch")), 500)),
+      );
       const observer = new MutationObserver(createQueryClient(), { mutationFn, retry: 2 });
       const sent = observer.mutate().catch((error: Error) => error.message);
-      await vi.advanceTimersByTimeAsync(100);
-      vi.setSystemTime(Date.now() + 60_000);
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(slept);
+      vi.setSystemTime(Date.now() + 120_000);
+      await vi.advanceTimersByTimeAsync(5_000);
       expect(await sent).toBe("Failed to fetch");
       expect(mutationFn).toHaveBeenCalledTimes(1);
     } finally {

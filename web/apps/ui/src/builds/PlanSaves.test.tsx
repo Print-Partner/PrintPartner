@@ -265,6 +265,56 @@ describe("GRE-2544 the Plan tab saves only to the Plan it was read from", () => 
     expect(field(GEAR).value).toBe("7");
   });
 
+  /**
+   * Starts a draft with a save during a refresh of the Plan, and holds the two reads that follow:
+   * the refresh that takes the place of the first one, and after it the save's own.
+   */
+  const saveDuringRefresh = async () => {
+    const core = planCore();
+    const { fetchMock } = core;
+    let holds = false;
+    const held: { answer: (read: Response) => void; lose: () => void }[] = [];
+    core.fetchMock = vi.fn((path: string, init?: RequestInit) =>
+      holds && path === PLAN
+        ? new Promise<Response>((answer, reject) =>
+            held.push({ answer, lose: () => reject(new TypeError("Failed to fetch")) }),
+          )
+        : fetchMock(path, init),
+    );
+    const client = openPlan(core);
+    await screen.findByText(NO_DRAFT);
+    const release = holdAnswer(core);
+    await edit("Name", "Bracket kit v2");
+    await waitFor(() => expect(core.saves).toHaveLength(1));
+    holds = true;
+    act(() => void client.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+    await waitFor(() => expect(held).toHaveLength(1));
+    release();
+    await waitFor(() => expect(held).toHaveLength(3));
+    holds = false;
+    return { core, refresh: held[1]!, own: held[2]!, list: () => fetchMock(PLAN) };
+  };
+
+  it("keeps the newer Plan when a refresh that began before it answers last", async () => {
+    const { refresh, own, list } = await saveDuringRefresh();
+    const saved = await list();
+    await act(async () => own.answer(saved));
+    await screen.findByText(/^Saved to the draft/);
+    expect(screen.queryByText(NO_DRAFT)).toBeNull();
+    await act(async () => refresh.answer(json({ profile_id: 2, drafts: [] })));
+    await settled();
+    expect(screen.queryByText(NO_DRAFT)).toBeNull();
+    expect(field("Name").value).toBe("Bracket kit v2");
+  });
+
+  it("reads the Plan afresh when a refresh hangs and the save's own read fails", async () => {
+    const { own } = await saveDuringRefresh();
+    await act(async () => own.lose());
+    await waitFor(() => expect(screen.queryByText(NO_DRAFT)).toBeNull(), { timeout: 3000 });
+    await waitFor(() => expect(field("Name").readOnly).toBe(false));
+    expect(field("Name").value).toBe("Bracket kit v2");
+  });
+
   it("says that a save landed whose answer was lost, once the Plan can be read", async () => {
     const core = planCore({ draftId: 9 });
     core.now.answer = lost;

@@ -235,15 +235,14 @@ function useDraftWrites(
     if (recovery.current || isNotSentAfter(error)) return;
     await client.cancelQueries({ queryKey: planKey(id), exact: true });
     const settledAt = edits.now();
-    const refreshes = () => client.getQueryState(planKey(id))?.dataUpdateCount;
-    const before = refreshes();
     try {
       const plan = await read.queryFn({ signal: AbortSignal.timeout(REFRESH_ANSWER_MS) });
-      // A refresh that began and ended meanwhile is newer.
-      if (refreshes() === before) client.setQueryData(planKey(id), plan);
+      client.setQueryData(planKey(id), plan);
     } catch {
       if (edits.isReadSince(settledAt)) return;
       edits.doubt();
+      // A refresh that is under way can hang as this read did, so it is not joined.
+      await client.cancelQueries({ queryKey: planKey(id), exact: true });
       void client.prefetchQuery({ ...read, staleTime: 0 });
     }
   };
@@ -1739,8 +1738,7 @@ function BuildPlanScreen({ id, active }: { id: number; active: boolean }) {
     queryFn: async (context) => {
       const readFrom = edits.startRead();
       const plan = await planRead.queryFn(context);
-      if (!context.signal.aborted) readFrom(plan);
-      return plan;
+      return context.signal.aborted ? plan : readFrom(plan);
     },
   };
   const unsure = useIsUnsure(edits);

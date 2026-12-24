@@ -119,10 +119,12 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   (`src/auth/SignedOutNote.tsx`), and while one is pending or refused, read 401s
   (such as the refetch after the failed save) do not navigate either. A page
   the user has typed on also stays open, and says "You were signed out. Copy any
-  text you have not saved before you sign in." (`src/frame/SignedOutBanner.tsx`)
-  until the core answers a newer request or the user goes to another section, such
-  as from Library to Farm. It stays even
-  when that text is saved by now: a wrong guess would lose text
+  text you have not saved before you sign in." (`src/frame/SignedOutBanner.tsx`).
+  From then on it is only to copy from: it sends nothing more to the core, also
+  after signing in from another tab, because the new session can be on other data,
+  such as a restored backup. Going to another section, such as from Library to
+  Farm, opens sign-in. The page stays open even when that text is saved by now: a
+  wrong guess would lose text
   (`src/frame/typedText.ts`). Search boxes and passwords do not count.
   Provisional.
   If `/auth/status` itself answers

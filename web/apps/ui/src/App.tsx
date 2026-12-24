@@ -11,13 +11,7 @@ import { useEffect } from "react";
 import { RouterProvider, type createBrowserRouter } from "react-router";
 import { isAuthPath, signInFor } from "./auth/next";
 import { keepsEdits, signedOut } from "./auth/SignedOutNote";
-import {
-  onAnswered,
-  onUnauthorized,
-  signedInSince,
-  RedirectedRead,
-  RedirectedWrite,
-} from "./core/client";
+import { endRequests, onUnauthorized, RedirectedRead, RedirectedWrite } from "./core/client";
 import { keptPage } from "./frame/SignedOutBanner";
 import { forgetTyped, typedHere } from "./frame/typedText";
 
@@ -85,7 +79,13 @@ export function createQueryClient(): QueryClient {
  * A section of the app is one page: a Build's Plan and the Library's dialogs keep what the user
  * typed while the rest of the address changes.
  */
-const pageOf = (pathname: string) => pathname.split("/", 2).join("/");
+const pageOf = (pathname: string) => pathname.toLowerCase().split("/", 2).join("/");
+
+/** Keeps the page open for its text, with this sign-in link, or no longer. It sends nothing. */
+function keep(link: string | null) {
+  endRequests(link !== null);
+  keptPage.set(link);
+}
 
 /** An opted-in write (`KEEP_EDITS`) is in flight or was refused with 401: its edit is unsaved. */
 const unsavedWrite = (queryClient: QueryClient) =>
@@ -104,7 +104,8 @@ const unsavedWrite = (queryClient: QueryClient) =>
  * mutation marked `KEEP_EDITS` (the Plan's header save and autosave) never navigates, so
  * its unsaved edit stays on screen with `SignedOutNote`; while one is pending or refused,
  * read 401s (such as the refetch after the failed save) do not navigate either. A page
- * the user typed on stays open too, with `SignedOutBanner`. Every other 401 opens sign-in.
+ * the user typed on stays open too, with `SignedOutBanner`, to copy from: it sends nothing
+ * more, and leaving it opens sign-in. Every other 401 opens sign-in.
  * Sign-in clears the cache. Provisional (GRE-1429 review). The public account screens handle
  * their own answers.
  */
@@ -114,7 +115,7 @@ function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
       const location = router.state.location;
       if (isAuthPath(location.pathname) || unsavedWrite(queryClient)) return;
       const link = signInFor(location);
-      if (typedHere()) return keptPage.set(link);
+      if (typedHere()) return keep(link);
       void router.navigate(link, { replace: true });
     };
     const reads = onUnauthorized(({ write }) => {
@@ -122,28 +123,28 @@ function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
     });
     const writes = queryClient.getMutationCache().subscribe((event) => {
       if (event.type !== "updated" || event.action.type !== "error") return;
-      const { error } = event.action;
-      // A mutation can settle long after its 401, when the user has signed in elsewhere.
-      if (!signedOut(error) || signedInSince(error)) return;
-      if (!keepsEdits(event.mutation.options.meta)) signIn();
+      if (signedOut(event.action.error) && !keepsEdits(event.mutation.options.meta)) signIn();
     });
-    // There is a session again, as after signing in from another tab.
-    const answered = onAnswered(() => keptPage.get() && keptPage.set(null));
     let page = pageOf(router.state.location.pathname);
     const moved = router.subscribe(({ location }) => {
-      if (pageOf(location.pathname) !== page) {
-        page = pageOf(location.pathname);
-        forgetTyped();
-        keptPage.set(null);
-      } else if (keptPage.get()) keptPage.set(signInFor(location));
+      const kept = keptPage.get() !== null;
+      if (pageOf(location.pathname) === page) {
+        if (kept) keep(signInFor(location));
+        return;
+      }
+      page = pageOf(location.pathname);
+      forgetTyped();
+      keep(null);
+      if (kept && !isAuthPath(location.pathname)) {
+        void router.navigate(signInFor(location), { replace: true });
+      }
     });
     return () => {
       reads();
       writes();
-      answered();
       moved();
       forgetTyped();
-      keptPage.set(null);
+      keep(null);
     };
   }, [router, queryClient]);
 }

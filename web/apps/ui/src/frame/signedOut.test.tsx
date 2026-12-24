@@ -51,6 +51,7 @@ afterEach(() => {
 function openApp(path: string) {
   let signedIn = true;
   let held: { path: string; land?: (answer: Response) => void } | null = null;
+  const sent: string[] = [];
   const answers: Record<string, unknown> = {
     "/api/v2/board/builds": { builds: [BUILD] },
     "/api/v2/board/notes": { notes: [], imported_posts: [] },
@@ -71,6 +72,7 @@ function openApp(path: string) {
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/health") return json(HEALTH);
+      sent.push(`${init?.method ?? "GET"} ${url}`);
       if (held && !held.land && !init?.method && url.startsWith(held.path)) {
         const hold = held;
         return new Promise<Response>((land) => (hold.land = land));
@@ -88,7 +90,9 @@ function openApp(path: string) {
   });
   render(<App router={router} queryClient={queryClient} />);
   return {
+    sent,
     path: () => router.state.location.pathname,
+    next: () => new URLSearchParams(router.state.location.search).get("next"),
     go: (to: string) => act(() => router.navigate(to)),
     /** The session ends, and nothing is read before the user's next change. */
     endSessionUnseen: () => {
@@ -213,7 +217,8 @@ describe("typed text when the session ends", () => {
   });
 
   it("keeps a dialog that stays open when the address goes from a Source back to Library", async () => {
-    const app = openApp("/library/1");
+    // An address typed by hand can have capitals.
+    const app = openApp("/Library/1");
     fireEvent.click(await screen.findByRole("button", { name: "Add Source" }));
     const dialog = within(await screen.findByRole("dialog", { name: "Add Source" }));
     const name = dialog.getByRole<HTMLInputElement>("textbox", { name: "Name" });
@@ -224,25 +229,25 @@ describe("typed text when the session ends", () => {
     expect(name.isConnected && name.value).toBe("Printer kit");
   });
 
-  it("goes by the newest request, not by the answer that lands last", async () => {
-    const app = openApp("/library");
-    fireEvent.click(await screen.findByRole("button", { name: "Add Source" }));
-    const dialog = within(await screen.findByRole("dialog", { name: "Add Source" }));
-    fireEvent.click(dialog.getByRole("radio", { name: "GitHub repository" }));
-    const url = dialog.getByRole("textbox", { name: "Repository URL" });
-    const land = app.holdNext("/api/v1/sources/github-branches");
-    type(url, "https://github.com/owner/kit");
-    fireEvent.blur(url);
-    await waitFor(() => expect(land.waiting()).toBe(true));
+  it("sends nothing more, also after signing in elsewhere, where the data can be another's", async () => {
+    const app = openApp("/board");
+    const box = await note();
+    type(box, NOTE.body);
     await app.endSession();
-    expect(dialog.getByText(NOT_SAVED)).toBeTruthy();
-    await act(async () => land(json({ branches: ["main"], default_branch: "main" })));
-    expect(dialog.getByText(NOT_SAVED)).toBeTruthy();
+    app.signInElsewhere();
+    app.sent.length = 0;
+    fireEvent.click(screen.getByRole("button", { name: "Save note" }));
+    for (const retry of screen.queryAllByRole("button", { name: "Retry" })) fireEvent.click(retry);
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    expect(app.sent).toEqual([]);
+    expect(screen.getByText(NOT_SAVED).textContent).toBe(SIGNED_OUT);
+    expect(box.isConnected && box.value).toBe(NOTE.body);
   });
 
-  it("does not say so when a refused save settles after the user signed in elsewhere", async () => {
+  it("sends nothing more after a save that settles once the user signed in elsewhere", async () => {
     const app = openApp("/board");
-    type(await note(), NOTE.body);
+    const box = await note();
+    type(box, NOTE.body);
     app.endSessionUnseen();
     // Save waits for the notes to be read again, which the user's new session answers.
     const land = app.holdNext("/api/v2/board/notes");
@@ -250,20 +255,11 @@ describe("typed text when the session ends", () => {
     await waitFor(() => expect(land.waiting()).toBe(true));
     app.signInElsewhere();
     await act(async () => land(json({ notes: [], imported_posts: [] })));
+    await screen.findByText(NOT_SAVED);
+    app.sent.length = 0;
+    fireEvent.click(screen.getByRole("button", { name: "Save note" }));
     await act(() => new Promise((settled) => setTimeout(settled, 30)));
-    expect(app.path()).toBe("/board");
-    expect(screen.queryByText(NOT_SAVED)).toBeNull();
-  });
-
-  it("stops saying so once reads work again, as after signing in elsewhere", async () => {
-    const app = openApp("/board");
-    const box = await note();
-    type(box, NOTE.body);
-    await app.endSession();
-    expect(screen.getByText(NOT_SAVED).textContent).toBe(SIGNED_OUT);
-    app.signInElsewhere();
-    for (const retry of screen.getAllByRole("button", { name: "Retry" })) fireEvent.click(retry);
-    await waitFor(() => expect(screen.queryByText(NOT_SAVED)).toBeNull());
+    expect(app.sent).toEqual([]);
     expect(box.isConnected && box.value).toBe(NOTE.body);
   });
 
@@ -277,14 +273,17 @@ describe("typed text when the session ends", () => {
     expect(decodeURIComponent(link()!)).toContain("step=plate");
   });
 
-  it("does not follow the user to another page", async () => {
+  it("opens sign-in for the next page when the user leaves", async () => {
     const app = openApp("/board");
     type(await note(), NOTE.body);
     await app.endSession();
-    expect(screen.getByText(NOT_SAVED)).toBeTruthy();
-    app.signInElsewhere();
-    await app.go("/builds");
-    await screen.findByRole("heading", { name: "Builds" });
+    await app.go("/builds?view=board");
+    await waitFor(() => expect(app.path()).toBe("/login"));
+    expect(app.next()).toBe("/builds?view=board");
     expect(screen.queryByText(NOT_SAVED)).toBeNull();
+    app.signInElsewhere();
+    await app.go("/board");
+    await waitFor(() => expect(app.sent.at(-1)).toMatch(/^GET \/api\/v2\/board/));
+    expect(app.path()).toBe("/board");
   });
 });

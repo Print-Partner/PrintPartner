@@ -14,7 +14,7 @@ import { redirectServers } from "../core/redirectServers.test-utils";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
-import { ACCEPT_ANSWER_MS } from "./BuildPlan";
+import { ACCEPT_ANSWER_MS, planQuery } from "./BuildPlan";
 import { DRAFT_OPEN, NO_DRAFT, PLATES_CLEARED } from "./planCopy";
 
 const json = (body: unknown, status = 200) =>
@@ -3088,6 +3088,38 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     await comeBack(router);
     await waitFor(() => expect(field(GEARS).value).toBe("6"));
     expect(listed(notes()!)).toEqual(["stl/gear.stl quantity: 4"]);
+  });
+
+  it("keeps a typed customer that only an older draft held, when the user leaves", async () => {
+    const { fetchMock, change } = replacing();
+    const { router, queryClient } = renderRouted(fetchMock);
+    await screen.findByDisplayValue("Acme");
+    change({ draftId: 17, customer: "Beta" });
+    // As when a restore in History reads the Plan first.
+    await act(() => queryClient.fetchQuery(planQuery(2)));
+    await screen.findByDisplayValue("Beta");
+    fireEvent.change(field("Customer"), { target: { value: "Acme" } });
+    await leave();
+    await comeBack(router);
+    expect(field("Customer").value).toBe("Beta");
+    await waitFor(() => expect(notes() && listed(notes()!)).toEqual(["Customer: Acme"]));
+  });
+
+  it("does not call a save refused that was only not confirmed, after a later one", async () => {
+    const { fetchMock: inner, answer } = replacing();
+    const fetchMock = vi.fn((path: string, init?: RequestInit) =>
+      path === HEADER && init?.method
+        ? Promise.resolve(problem(503, "outcome_unknown"))
+        : inner(path, init),
+    ) as unknown as typeof inner;
+    renderAt(fetchMock);
+    await edit("Customer", "Acme2");
+    await screen.findByText(/^Save not confirmed: /);
+    answer();
+    await edit(GEARS, "7");
+    await screen.findByText(
+      "Save not confirmed: Customer: Acme2. Enter again what you still need.",
+    );
   });
 
   it("sends no waiting quantity over the same one from another window, sent there first", async () => {

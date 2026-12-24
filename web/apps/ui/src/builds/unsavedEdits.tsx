@@ -28,6 +28,8 @@ interface Edit extends TypedValue {
   /** When it was typed or sent. An answer to an older save of the same field says nothing of it. */
   at: number;
   state: "typed" | "sent" | "failed";
+  /** No answer said that the core refused it, so it may be saved after all. */
+  isUnsure?: boolean;
   /** The component it was typed in. */
   owner: string;
   /** The Plan it is to change, or null for the one on screen when it is sent. */
@@ -65,8 +67,8 @@ function createUnsavedEdits() {
   const sentValues = new Map<string, SentValue[]>();
   /** The draft that the last header save left, which can be one it started. */
   let lastDraftId: number | null = null;
-  /** The Plan as the core last answered with it. */
-  let lastRead: PlanData | null = null;
+  /** The Plan as the core last answered with it, and when. */
+  let lastRead: { plan: PlanData; at: number } | null = null;
   const isSameDraft = (from: number | null, to: number | null) =>
     from === to || (from === null && to === lastDraftId);
   const listeners = new Set<() => void>();
@@ -78,12 +80,16 @@ function createUnsavedEdits() {
   };
   /** Whether no field on screen holds the edit, nor a save that may yet go through. */
   const isNote = ({ owner, state }: Edit) => !onScreen.has(owner) && state !== "sent";
-  /** Whether another draft took the place of the one it was typed in, and holds the same value. */
+  /**
+   * Whether another draft took the place of the one it was typed in, and holds the same value. A
+   * read from before it was typed tells nothing: History can show a newer Plan than that.
+   */
   const isInNextDraft = (edit: Edit) =>
     lastRead !== null &&
+    lastRead.at > edit.at &&
     edit.state === "typed" &&
-    !(edit.seen && isSameDraft(draftIdOf(edit.seen), draftIdOf(lastRead))) &&
-    isSavedIn(edit, lastRead);
+    !(edit.seen && isSameDraft(draftIdOf(edit.seen), draftIdOf(lastRead.plan))) &&
+    isSavedIn(edit, lastRead.plan);
   const isNewer = (field: string, at: number) => (edits.get(field)?.at ?? 0) > at;
   const forgetSent = (field: string, isPast: (sent: SentValue) => boolean) =>
     void sentValues.set(
@@ -122,7 +128,9 @@ function createUnsavedEdits() {
       const edit = edits.get(field);
       if (!edit) return;
       change((next) =>
-        isPlanRead ? next.delete(field) : next.set(field, { ...edit, state: "failed" }),
+        isPlanRead
+          ? next.delete(field)
+          : next.set(field, { ...edit, state: "failed", isUnsure: true }),
       );
     },
     /** `plan` is on screen now. What was typed since the last try was meant for an earlier one. */
@@ -173,13 +181,14 @@ function createUnsavedEdits() {
       change((next) =>
         Object.entries(values).forEach(
           ([field, value]) =>
-            !isNewer(field, at) && next.set(field, { ...value, at, state: "failed", owner }),
+            !isNewer(field, at) &&
+            next.set(field, { ...value, at, state: "failed", isUnsure: mayBeSaved, owner }),
         ),
       );
     },
     /** The core has just answered with `plan`: what failed but is in it was saved after all. */
     readFrom: (plan: PlanData) => {
-      lastRead = plan;
+      lastRead = { plan, at: ++clock };
       // Another window has changed these since, so only it can bring the value back.
       for (const field of sentValues.keys()) {
         forgetSent(field, (sent) => sent.settled && !isSavedIn(sent, plan));
@@ -258,7 +267,7 @@ const useMissing = (edits: UnsavedEdits, plan: PlanData) =>
 export const useFailedEdits = (edits: UnsavedEdits, plan: PlanData) =>
   useMissing(edits, plan)
     .filter(([, edit]) => edit.state === "failed" && !edits.isNote(edit))
-    .map(([field, { name }]) => ({ field, name }));
+    .map(([field, { name, isUnsure }]) => ({ field, name, isUnsure }));
 
 /** The edits that no field on the Plan tab shows any more. */
 export function UnsavedNotes({ edits, plan }: { edits: UnsavedEdits; plan: PlanData }) {

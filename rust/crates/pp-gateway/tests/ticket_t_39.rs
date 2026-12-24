@@ -214,11 +214,24 @@ async fn ticket_t_39_lan_socket_grants_no_trust_without_credentials() {
             "{method} {target} reached product"
         );
     }
-    // Pages other than sign-in redirect there.
-    for target in ["/", "/builds", "/settings"] {
+    // It fits a request, but would not once it is encoded again in the redirect.
+    let long = format!("/library?q={}", "%C3%A9".repeat(4096));
+    // Pages other than sign-in redirect there. It opens `next` afterwards, and
+    // a reset link's token stays out of it.
+    for (target, location) in [
+        ("/", "/login"),
+        ("/builds", "/login?next=%2Fbuilds"),
+        ("/builds/2/plan", "/login?next=%2Fbuilds%2F2%2Fplan"),
+        (
+            "/library?q=a+b%26c&next=//x.example",
+            "/login?next=%2Flibrary%3Fq%3Da%2Bb%2526c%26next%3D%2F%2Fx.example",
+        ),
+        ("/reset-password?token=secret", "/login"),
+        (long.as_str(), "/login"),
+    ] {
         let (status, headers, _) = exchange(&remote, "GET", target, &[html]).await;
         assert_eq!(status, StatusCode::SEE_OTHER, "{target}");
-        assert_eq!(headers["location"], "/login", "{target}");
+        assert_eq!(headers["location"], location, "{target}");
         assert_eq!(headers["cache-control"], "no-store", "{target}");
         assert_eq!(headers["referrer-policy"], "no-referrer", "{target}");
     }

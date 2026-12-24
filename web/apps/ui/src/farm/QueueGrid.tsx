@@ -476,7 +476,7 @@ export function QueueGrid({
           version={version}
           onClose={() => setPicking(false)}
           onSend={() => setNotice(null)}
-          onStopped={(lost) => setNotice(lost ?? CONFLICT)}
+          onStopped={(why) => setNotice(why ?? CONFLICT)}
           onMoved={(summary, isOpen) => {
             if (summary) say(summary);
             if (!isOpen) return;

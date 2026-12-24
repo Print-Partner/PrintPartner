@@ -42,8 +42,11 @@ export function MoveToPrinter({
   version: number;
   onClose: () => void;
   onSend: () => void;
-  /** Nothing moved as the queue had changed, or no answer came. `lost` says what is known then. */
-  onStopped: (lost?: string) => void;
+  /**
+   * The change ended without a receipt and this dialog does not show why, as when the user has
+   * closed it. `notice` says what is known; without one, the queue had changed.
+   */
+  onStopped: (notice?: string) => void;
   /**
    * Runs once the queue has been read again. `isOpen` is false when the user has closed this
    * meanwhile and gone on, and `summary` is null when another change or an Undo came after it.
@@ -101,8 +104,10 @@ export function MoveToPrinter({
     },
     // The queue read that follows can take the plates out of view, and this dialog with them.
     onFail: (error, _pick, lost) => {
-      if (!lost && !isConflict(error)) return;
-      onStopped(lost ? noAnswer("the plates may have moved", error) : undefined);
+      if (lost) onStopped(noAnswer("the plates may have moved", error));
+      else if (isConflict(error)) onStopped();
+      else if (isOpen.current) return;
+      else onStopped(`The plates did not move: ${reason(error)}`);
       if (isOpen.current) onClose();
     },
   });

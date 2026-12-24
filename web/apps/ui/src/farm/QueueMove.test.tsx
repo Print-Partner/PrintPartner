@@ -355,6 +355,23 @@ describe("bulk move", () => {
     await waitFor(() => expect(reads()).toBe(before + 1));
     expect(screen.queryByText(/nothing moved/)).toBeNull();
   });
+
+  it.each([
+    ["in the open picker", false, "Nothing moved: No such printer."],
+    ["on the page once the picker is closed", true, "The plates did not move: No such printer."],
+  ])("says a refusal once, %s", async (_, isClosed, text) => {
+    let answer = (_: Response) => {};
+    const { posts } = serve({ answer: () => new Promise((done) => (answer = done)) });
+    await moveToCoreOne2("c");
+    await waitFor(() => expect(posts).toHaveLength(1));
+    if (isClosed) fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(isClosed));
+    const refusal = { title: "Not Found", code: "printer_unknown", status: 404, type: "gone" };
+    await act(async () => answer(json({ ...refusal, detail: "No such printer." }, 404)));
+    const said = await screen.findAllByText(/No such printer/);
+    expect(said.map(({ textContent }) => textContent)).toEqual([text]);
+    expect(said[0]!.closest("[role=dialog]") === null).toBe(isClosed);
+  });
 });
 
 describe("reorder", () => {

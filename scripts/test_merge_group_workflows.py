@@ -422,7 +422,6 @@ class MergeGroupWorkflowTests(unittest.TestCase):
 class MainPushConcurrencyTests(unittest.TestCase):
     """Main pushes never cancel a running run (GRE-1228) and queue at most one pending run per workflow."""
 
-    EACH_PUSH = {"daily-loop.yml"}
     MAIN_GROUP = "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && 'main'"
 
     def test_only_pull_requests_cancel_and_other_events_get_their_own_group(self):
@@ -447,16 +446,12 @@ class MainPushConcurrencyTests(unittest.TestCase):
                     self.assertIn("github.event.merge_group.head_sha", concurrency["group"])
                 self.assertEqual(cancel, expected)
                 self.assertIn("github.run_id", concurrency["group"])
-                if path.name in self.EACH_PUSH:
-                    self.assertNotIn("'main'", concurrency["group"], f"{path.name} compares each push with the one before")
-                    self.assertNotIn("run_attempt", concurrency["group"] + cancel)
-                    continue
                 bounded += 1
                 self.assertIn(self.MAIN_GROUP, concurrency["group"])
         # Desktop workflows (GRE-1649) and the integration smoke (GRE-1115) no
         # longer run on push, so fewer workflows share the main-push group.
         self.assertGreaterEqual(checked, 7)
-        self.assertGreaterEqual(bounded, 6)
+        self.assertEqual(bounded, checked)
 
 
 if __name__ == "__main__":

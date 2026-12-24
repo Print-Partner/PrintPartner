@@ -44,15 +44,31 @@ jobs:
       RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
       RUN_URL: ${{ github.event.workflow_run.html_url }}
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
       WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
     steps:
+      # A rerun tells a flaky failure from a real one. When the push run before this one failed
+      # too, after its own rerun, main is known to be red and a rerun would fail again.
       - name: Rerun failed jobs once
+        id: rerun
         if: github.event.workflow_run.run_attempt == 1
-        run: gh run rerun "$RUN_ID" --failed
+        run: |
+          set -euo pipefail
+          before=$(gh api --method GET "repos/$GH_REPO/actions/workflows/$WORKFLOW_ID/runs" \
+              -f branch=main -f event=push -f status=completed -F per_page=50 \
+            | jq -r --argjson run "$RUN_ID" '[.workflow_runs[]
+              | select(.id < $run and (.conclusion == "success" or .conclusion == "failure"))]
+              | max_by(.id).conclusion // "none"')
+          if [ "$before" = failure ]; then
+            echo "The run before this one failed too; not rerunning."
+            echo "known=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh run rerun "$RUN_ID" --failed
 
       - name: Open or update the main-red issue
         # Attempt 2 is the rerun from attempt 1. Later attempts are manual reruns.
-        if: github.event.workflow_run.run_attempt == 2
+        if: github.event.workflow_run.run_attempt == 2 || steps.rerun.outputs.known == 'true'
         run: |
           set -euo pipefail
           first=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/1" --jq .conclusion)

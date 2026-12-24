@@ -865,14 +865,16 @@ function GatePreview({
 }) {
   const refused = match.needed ? null : preview.error;
   const holders = useHolders(data, preview.error);
-  const holding = holders.map((holder) => holder.profileId).join();
-  // Start can now be for another Build than the one it named when a press on it began.
+  const holding = JSON.stringify(holders);
+  // Start can now be for another Build, or name, than it showed when a press on it began.
   useLayoutEffect(endPress, [holding]);
-  // What the preview lists is above the experiment, and can push the name being typed out of view.
+  // What a preview lists is above the experiment. When it is back after a failed preview, it can
+  // push the name being typed out of view. While it stays, the user may have scrolled up to it.
+  const listed = data !== undefined;
   useLayoutEffect(() => {
     const focused = document.activeElement;
-    if (focused?.closest(".pp-experiment")) focused.scrollIntoView({ block: "nearest" });
-  }, [data]);
+    if (listed && focused?.closest(".pp-experiment")) focused.scrollIntoView({ block: "nearest" });
+  }, [listed]);
   return (
     <>
       {preview.isPending && <p role="status">Checking what Accept would change.</p>}

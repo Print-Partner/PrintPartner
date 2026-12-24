@@ -97,6 +97,8 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
   const ids = { parent: useId(), name: useId(), reason: useId() };
   const [parentId, setParentId] = useState(holders[0]?.profileId);
   const parent = holders.find((h) => h.profileId === parentId) ?? holders[0];
+  // Null while the name follows the Build. A sent name is kept as well: were that Build renamed,
+  // a second press would make a second experiment.
   const [typed, setTyped] = useState<string | null>(null);
   const name = typed ?? (parent ? defaultName(parent.name) : "");
   const create = useMutation({
@@ -106,6 +108,10 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
     onSuccess: () => client.invalidateQueries({ queryKey: ["core", "builds"] }),
   });
   if (!parent) return null;
+  const start = () => {
+    setTyped(name);
+    create.mutate({ parent, name: nameOf(name) });
+  };
   const copied: ExperimentCopy | undefined = create.data;
   const started = copied && create.variables?.name;
   const blocked = blockedReason(offline, name, create.isPending, started);
@@ -125,7 +131,9 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
               value={parent.profileId}
               onChange={(event) => {
                 const next = holders.find((h) => h.profileId === Number(event.target.value));
-                if (next) setParentId(next.profileId);
+                if (!next) return;
+                if (name === defaultName(parent.name)) setTyped(null);
+                setParentId(next.profileId);
               }}
             >
               {holders.map((h) => (
@@ -147,12 +155,14 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
         </label>
       </div>
       <div className="pp-dialog-actions">
+        {/* Another Build has another button, so a key press cannot reach it with the old focus. */}
         <button
+          key={parent.profileId}
           type="button"
           className="pp-button"
           aria-disabled={blocked ? true : undefined}
           aria-describedby={blocked ? ids.reason : undefined}
-          onClick={() => !blocked && create.mutate({ parent, name: nameOf(name) })}
+          onClick={() => !blocked && start()}
         >
           Start an experiment from {parent.name}
         </button>

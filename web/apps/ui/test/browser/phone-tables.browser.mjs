@@ -1,5 +1,5 @@
 // Verifies GRE-2576 in real Chromium. At 390 and 320 px wide, the Builds list, the Library's
-// Sources and a Build's Sources are one card per row: no word breaks that fits on a line, each
+// Sources, a Build's Sources and a Plan's Parts are one card per row: no word breaks that fits on a line, each
 // value says what it is, nothing scrolls sideways, and axe finds no WCAG 2.2 AA violation. At
 // 1440 px they are tables. Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/phone-tables.browser.mjs [screenshot-dir]`. Exits 77 without Chromium.
@@ -83,8 +83,9 @@ const cellProblems = (table) =>
         Math.round(first?.left ?? 0) === Math.round(element.getClientRects()[0].left);
       if (!isOwnLine) problems.push(`"${cell.textContent}" is beside another cell`);
       const label = globalThis.getComputedStyle(cell, "::before").content;
-      const isNamed = cell.matches("th") || cell.querySelector("input") || label !== "none";
-      if (cell.textContent && !isNamed) problems.push(`"${cell.textContent}" has no name`);
+      const isNamed = cell.matches("th") || cell.querySelector("label") || label !== "none";
+      if ((cell.textContent || cell.querySelector("input")) && !isNamed)
+        problems.push(`"${cell.textContent}" has no name`);
     }
     return problems;
   });
@@ -101,6 +102,7 @@ const TABLES = [
   ["/builds", "Builds"],
   ["/library", "Sources"],
   ["/builds/3/sources", "Build Sources"],
+  ["/builds/3/plan", "Parts"],
 ];
 try {
   for (const width of [390, 320, 1440])
@@ -111,7 +113,9 @@ try {
       });
       const page = await context.newPage();
       await page.goto(origin + address);
-      const table = page.getByRole("table", { name, exact: true });
+      // The Plan's table has no name of its own; its heading says Parts.
+      const table =
+        name === "Parts" ? page.getByRole("table") : page.getByRole("table", { name, exact: true });
       await table.locator("tbody tr").first().waitFor({ timeout: 20_000 });
       await page.waitForTimeout(300);
       const problems = [];

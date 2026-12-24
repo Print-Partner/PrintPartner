@@ -195,7 +195,7 @@
     border: 0;
   }
 
-  :is(.pp-farm-table, .pp-builds-table, .pp-sources-table) td[data-label]::before {
+  td[data-label]::before {
     content: attr(data-label) ": ";
     color: var(--text-muted);
     font-family: var(--font-sans);

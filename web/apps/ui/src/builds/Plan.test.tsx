@@ -2685,7 +2685,6 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     ["Plan", "/api/v2/plans/2/drafts"],
     ["Builds", "/api/v2/plans"],
     ["next actions", "/api/v2/tasks"],
-    ["Checkoff", "/api/v2/plans/2/checkoff/units"],
   ])("reads the %s again when its first read crossed the Accept", async (name, path) => {
     const drafts = () => json({ profile_id: 2, drafts: [DRAFT] });
     const empty = () => json({ profiles: [], tasks: [], unavailable: [] });
@@ -2702,7 +2701,6 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     // so only a dropped cache starts it again.
     if (name === "Plan")
       act(() => void queryClient.resetQueries({ queryKey: ["core", "plan", 2] }));
-    else if (name === "Checkoff") fireEvent.click(screen.getByRole("link", { name }));
     else fireEvent.click(screen.getByRole("link", { name: onBuilds ? "Builds" : "Overview" }));
     await waitFor(() => expect(old).toHaveLength(1));
     const asked = () => fetchMock.mock.calls.filter(([url]) => url === path).length;
@@ -2710,6 +2708,60 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     land();
     await waitFor(() => expect(asked()).toBeGreaterThan(first));
     expect(old[0]!.signal!.aborted).toBe(true);
+  });
+
+  it("shows the units of the new Plan when Checkoff's first read crossed the Accept", async () => {
+    const units = (version: number, filename: string) => () =>
+      json({
+        profile_id: 2,
+        basis: {
+          profile_id: 2,
+          plan_version: version,
+          plan_revision_id: version,
+          plan_revision_digest: DIGEST,
+          required_unit_mapping_digest: DIGEST,
+        },
+        plate_revision_id: null,
+        parts: [
+          {
+            part_id: 11,
+            filename,
+            relative_path: filename,
+            source_layer: "base",
+            role: "part",
+            quantity: 1,
+            printed_count: 0,
+            assembled_count: 0,
+            units: [
+              {
+                token: `ppu_${String(version).padStart(32, "0")}`,
+                unit_index: 0,
+                object_name: filename,
+                printed: false,
+                assembled: false,
+                plate: null,
+              },
+            ],
+          },
+        ],
+      });
+    const { fetchMock, held, old, land, hold } = landing(
+      "/api/v2/plans/2/checkoff/units",
+      units(4, "old-bracket.stl"),
+      units(5, "new-bracket.stl"),
+    );
+    renderAt(fetchMock);
+    const gate = await openGate();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leaving[0]![1](gate);
+    hold();
+    fireEvent.click(screen.getByRole("link", { name: "Checkoff" }));
+    await waitFor(() => expect(old).toHaveLength(1));
+    land();
+    await screen.findByRole("checkbox", { name: "new-bracket.stl unit 1" });
+    await act(async () => old[0]!.answer());
+    expect(screen.queryByRole("checkbox", { name: "old-bracket.stl unit 1" })).toBeNull();
   });
 
   it("shows the next action of a workflow whose first read crossed the Accept", async () => {
@@ -3761,6 +3813,49 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
       expect(saves).toHaveLength(1);
       expect(now).toEqual(theirs);
       expect(field(box).value).toBe(second);
+    },
+  );
+
+  it.each([
+    ["online", true],
+    ["offline for a moment", false],
+  ])(
+    "saves an edit that waits for a refresh when a cancelled Accept fails during it, %s (GRE-2573)",
+    async (_, online) => {
+      const { fetchMock: inner, now, saves, answer, waiting: saving } = replacing();
+      const { fetchMock: slow, hold, release, waiting } = slowReads(inner);
+      let fail: (() => void) | undefined;
+      const fetchMock = vi.fn((path: string, init?: RequestInit) =>
+        path === "/api/v2/plans/2/drafts/9/apply"
+          ? new Promise<Response>((_, lose) => (fail = () => lose(new TypeError("lost"))))
+          : slow(path, init),
+      ) as unknown as typeof inner;
+      renderAt(fetchMock);
+      const gate = await openGate();
+      const accept = within(gate).getByRole("button", { name: "Accept" });
+      await waitFor(() => expect(accept.getAttribute("aria-disabled")).toBeNull());
+      fireEvent.click(accept);
+      await waitFor(() => expect(fail).toBeTruthy());
+      fireEvent.click(within(gate).getByRole("button", { name: "Cancel" }));
+      await edit(GEARS, "7");
+      await waitFor(() => expect(saving()).toBe(1));
+      await edit("Customer", "Acme2");
+      hold();
+      answer();
+      await waitFor(() => expect(waiting()).toBe(1));
+      onlineManager.setOnline(online);
+      try {
+        await act(async () => fail!());
+        await act(() => new Promise((done) => setTimeout(done, 20)));
+        // The refresh that Customer waits for goes on, and no other one takes its place.
+        expect(waiting()).toBe(1);
+        await act(async () => release());
+      } finally {
+        act(() => onlineManager.setOnline(true));
+      }
+      await waitFor(() => expect(saves).toHaveLength(2));
+      await screen.findByText(/^Saved to the draft/);
+      expect([now.gear, now.customer]).toEqual([7, "Acme2"]);
     },
   );
 

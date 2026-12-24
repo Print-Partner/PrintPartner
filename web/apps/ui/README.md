@@ -115,8 +115,11 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   sends, and the answer against the response schema.
 - When a write is answered, or its answer is lost, a read that is still under way
   can tell what the core held before it. So the page reads that again
-  (`src/core/reread.ts`): a screen's first read is started again, and a refresh is
-  followed by one more. A read that no screen shows any more finishes, and counts
+  (`src/core/reread.ts`): a screen's first read is ended and started again, and a
+  refresh goes on and is followed by one more. A first read is started again only once
+  while writes follow each other, as when many matches are applied; after that it counts as
+  a refresh. `rereadBuild`, for a write to a Build's Plan, ends no read either, because a
+  Plan edit can wait for it. A read that no screen shows any more finishes, and counts
   as out of date. A write itself needs to name only the finished reads it puts out of
   date. A POST that only asks, such as the Send sheet's preview of units, passes
   `asks` to `fetchCore` and has `ASKS` as its query's `meta`. The check of a

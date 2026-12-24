@@ -485,8 +485,10 @@ describe("signed out", () => {
     const before = fetchMock.mock.calls.length;
     await act(() => router.navigate(-1));
     expect(loaded.mock.calls).toEqual([["/today"]]);
-    // What this load of the app still shows until then asks the core for nothing.
-    expect(fetchMock.mock.calls.slice(before).filter(([url]) => url !== "/health")).toEqual([]);
+    // What this load of the app still shows until then asks the core for nothing. The sign-in
+    // screen's own read, which needs no session, can still be on its way.
+    const open = ["/health", "/auth/status"];
+    expect(fetchMock.mock.calls.slice(before).filter(([url]) => !open.includes(url))).toEqual([]);
   });
 
   it("loads the app afresh after signing in where a session ended", async () => {

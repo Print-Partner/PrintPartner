@@ -470,7 +470,8 @@ describe("Create Build repeat rule: an unconfirmed answer is checked, never rese
     expect((await within(dialog()).findByRole("alert")).textContent).toBe(
       "Could not confirm the Build was created, and the Builds list holds a Build with this name that may be an earlier one. Open it, or choose another name. Open Fresh",
     );
-    expect(core.listReads()).toBe(2);
+    // The answer starts the first read again, and Create ends that one for its own.
+    expect(core.listReads()).toBe(3);
     releaseFirst();
     await pause();
     expect(within(dialog()).getByRole("alert").textContent).toContain("Open Fresh");
@@ -577,7 +578,7 @@ describe("Create Build repeat rule: an unconfirmed answer is checked, never rese
     releaseFirst();
     const table = await screen.findByRole("table", { name: "Builds" });
     expect(within(table).getByRole("link", { name: "Quiet" })).toBeTruthy();
-    expect(core.listReads()).toBe(2);
+    expect(core.listReads()).toBe(3);
     expect(router.state.location.pathname).toBe("/builds");
     expect(screen.queryByRole("dialog")).toBeNull();
   });

@@ -15,6 +15,7 @@ import { isAuthPath, signInFor } from "./auth/next";
 import {
   endRequests,
   onUnauthorized,
+  onWritten,
   RedirectedRead,
   RedirectedWrite,
   requestsEnded,
@@ -22,6 +23,7 @@ import {
 } from "./core/client";
 import { hasUnsaved, OffScreenEdits } from "./builds/unsavedEdits";
 import { editsOf, keepsEdits } from "./core/keepEdits";
+import { rereadOpen } from "./core/reread";
 import { resendable } from "./core/writes";
 import { leaveTo } from "./frame/leave";
 import { keptPage, signInNote } from "./frame/SignedOutBanner";
@@ -77,6 +79,22 @@ function keepLostAnswer<T extends MutationOptionsAny>(options: T, lostEdits: Los
 
 class AppQueryClient extends QueryClient {
   readonly #lostEdits: LostEdits = new Map();
+  #mounts = 0;
+  #stopRereads?: () => void;
+
+  override mount(): void {
+    super.mount();
+    this.#mounts += 1;
+    this.#stopRereads ??= onWritten(() => requestsEnded() || rereadOpen(this));
+  }
+
+  override unmount(): void {
+    super.unmount();
+    this.#mounts -= 1;
+    if (this.#mounts > 0) return;
+    this.#stopRereads?.();
+    this.#stopRereads = undefined;
+  }
 
   override defaultQueryOptions<
     TQueryFnData = unknown,

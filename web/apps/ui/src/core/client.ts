@@ -214,7 +214,7 @@ export function refuseEnded(path: string) {
   throw error;
 }
 
-type FetchOptions = Unauthorized & { rejectRedirect?: boolean };
+type FetchOptions = Unauthorized & { rejectRedirect?: boolean; asks?: boolean };
 
 /**
  * Ends this page's session. Every 401 comes here, and no caller can hide one. So does a restore
@@ -225,6 +225,29 @@ export function reportUnauthorized({ keepPage, note }: Unauthorized = {}, path =
   for (const listener of unauthorized) listener(answer);
 }
 
+const written = new Set<() => void>();
+
+/**
+ * Calls `listener` when a write has its answer, or has lost it. What a read answered before that
+ * can be out of date. Returns the function that stops the calls.
+ */
+export function onWritten(listener: () => void): () => void {
+  written.add(listener);
+  return () => void written.delete(listener);
+}
+
+async function send(path: string, init: RequestInit, write: boolean, options?: FetchOptions) {
+  try {
+    const response = await fetch(path, init);
+    // Before the listeners hear of the write: a page whose session ended reads nothing again.
+    if (response.status === 401) reportUnauthorized(options, path);
+    return response;
+  } finally {
+    if (write && !options?.asks) for (const listener of written) listener();
+  }
+}
+
+/** `asks` marks a request that changes nothing, though its method is a write's. */
 export async function fetchCore(
   path: string,
   init?: RequestInit,
@@ -240,18 +263,15 @@ export async function fetchCore(
   const manual = write || options?.rejectRedirect === true;
   refuseEnded(path);
   // A followed 307 or 308 sends the write again to the Location.
-  const response = await fetch(path, {
-    ...init,
-    credentials: "same-origin",
-    ...(manual ? { redirect: "manual" as const } : {}),
-  });
+  const sent: RequestInit = { ...init, credentials: "same-origin" };
+  if (manual) sent.redirect = "manual";
+  const response = await send(path, sent, write, options);
   if (manual && redirectAnswer(response)) {
     throw write
       ? new RedirectedWrite(method, path, response.status, response.redirected)
       : new RedirectedRead(method, path, response.status, response.redirected);
   }
   if (!response.ok) {
-    if (response.status === 401) reportUnauthorized(options, path);
     const { own, type, detail, code, conflictingBuilds, errors, files } = await problem(response);
     const error = new CoreError(response.status, path, detail, code, conflictingBuilds);
     error.errors = errors ?? [];

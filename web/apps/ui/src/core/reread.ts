@@ -1,25 +1,33 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import { buildsQuery } from "./builds";
 import { tasksQuery } from "./workflow";
 
+/** The `meta` of a query whose answer no write changes, as it does not show what the core holds. */
+export const ASKS = { asks: true };
+
 /**
- * Reads `queryKey` again after a write. Invalidating alone joins a read still in flight that is the
- * first one, or that no screen shows any more, and that can answer with what the core held before
- * the write. A first read is ended and started again. Another one goes on, because a Plan edit
- * queued behind it waits for it and is for the draft it reads. What it answers counts as out of
- * date at once, so a screen that shows it reads again.
+ * Reads again what is being read while a write gets its answer: that read can tell what the core
+ * held before the write. Invalidating is not enough, because it joins a screen's first read.
+ *
+ * A first read is ended and started again. Another one goes on, because a Plan edit queued behind
+ * it waits for it and is for the draft it reads, and it is read again after that.
  */
-export async function reread(client: QueryClient, queryKey: QueryKey) {
-  await client.cancelQueries({ queryKey, predicate: ({ state }) => !state.data });
-  const unseen = client.getQueryCache().findAll({
-    queryKey,
-    predicate: (query) => query.state.fetchStatus !== "idle" && !query.isActive(),
+export function rereadOpen(client: QueryClient) {
+  const open = client.getQueryCache().findAll({
+    predicate: (query) => query.state.fetchStatus !== "idle" && !query.meta?.asks,
   });
-  for (const query of unseen) {
+  for (const query of open) {
     const again = () => client.invalidateQueries({ queryKey: query.queryKey, exact: true });
-    query.promise?.then(again, again);
+    if (query.state.data === undefined && query.isActive()) {
+      // Whoever waits for the ended read gets the answer of the new one.
+      void query.cancel({ silent: true });
+      void again();
+      continue;
+    }
+    // When it is not idle, a newer read has taken its place.
+    const after = () => (query.state.fetchStatus === "idle" ? again() : undefined);
+    query.promise?.then(after, after);
   }
-  await client.invalidateQueries({ queryKey });
 }
 
 /** Reads again what a write to one Build's Plan changes, on its own screens and in the lists. */
@@ -32,5 +40,5 @@ export const rereadBuild = (client: QueryClient, id: number) =>
       ["core", "history", id],
       buildsQuery.queryKey,
       tasksQuery.queryKey,
-    ].map((queryKey) => reread(client, queryKey)),
+    ].map((queryKey) => client.invalidateQueries({ queryKey })),
   );

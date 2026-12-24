@@ -72,24 +72,49 @@ function SendRows({
   );
 }
 
-function OutcomeNotice({ outcome }: { outcome: SendOutcome | null }) {
-  if (!outcome || outcome.kind === "sent") return null;
-  return (
-    <div
-      role="status"
-      className="pp-banner"
-      data-kind={outcome.kind === "lost" ? "stale" : "error"}
-    >
-      {outcome.kind === "lost" ? (
-        <p>
-          Print Partner could not confirm what the core did, so the list below shows what the core
-          has. Nothing was sent again.
-        </p>
-      ) : (
-        <p>Not sent: {outcome.reason}</p>
-      )}
-    </div>
-  );
+/** What a Send did, or null once a later change to `item`, its entry in the queue, replaced it. */
+function outcomeText(outcome: SendOutcome, item: QueuedSend | undefined): string | null {
+  const { file } = outcome;
+  const waits = item && sendStatus(item) === "Not sent";
+  switch (outcome.kind) {
+    case "sent":
+      return null;
+    case "not-sent":
+      return item && !waits ? null : `${file} was not sent: ${outcome.reason}`;
+    case "lost":
+      return `Print Partner could not confirm what the core did with ${file}, so the list below shows what the core has. Nothing was sent again.`;
+    case "stopping":
+      return `Cancelled. ${file} is still being added to the send queue. It will not go to the printer.`;
+    case "stopped":
+      if (outcome.id === null)
+        return `Cancelled before ${file} went to the printer. The core did not confirm whether it is in the send queue, so look for it in the list below.`;
+      if (item && !waits) return null;
+      return `Cancelled before ${file} went to the printer.${waits ? " It is in the list below as Not sent." : ""}`;
+  }
+}
+
+/** What each Send did, by the number of its sheet. A cancelled one can end after a later one. */
+type Outcomes = ReadonlyMap<number, SendOutcome>;
+
+function OutcomeNotices({ outcomes, sends }: { outcomes: Outcomes; sends: QueuedSend[] }) {
+  return [...outcomes].map(([sheet, outcome]) => {
+    const id = "id" in outcome ? outcome.id : null;
+    const text = outcomeText(
+      outcome,
+      sends.find((item) => item.id === id),
+    );
+    if (text === null) return null;
+    return (
+      <div
+        key={sheet}
+        role="status"
+        className="pp-banner"
+        data-kind={outcome.kind === "not-sent" ? "error" : "stale"}
+      >
+        <p>{text}</p>
+      </div>
+    );
+  });
 }
 
 /**
@@ -98,11 +123,13 @@ function OutcomeNotice({ outcome }: { outcome: SendOutcome | null }) {
  * the sheet's Send or the confirmation's Start print sends.
  */
 export function BuildProduction() {
+  // Another Build is another screen: the workspace takes this one away, with its sheet.
   const { id } = useOutletContext<WorkspaceContext>();
   const connection = useConnection();
   const farm = useModule("farm");
-  const [sheetOpen, setSheetOpen] = useState(false);
-  const [outcome, setOutcome] = useState<SendOutcome | null>(null);
+  /** The number of the sheet that is open, or of the last one. */
+  const [sheet, setSheet] = useState({ number: 0, open: false });
+  const [outcomes, setOutcomes] = useState<Outcomes>(new Map());
   const queue = useQuery({
     ...sendQueueQuery,
     enabled: farm?.state === "on",
@@ -124,8 +151,8 @@ export function BuildProduction() {
     <MutationButton
       primary
       onClick={() => {
-        setOutcome(null);
-        setSheetOpen(true);
+        setOutcomes((all) => new Map([...all].filter(([, { kind }]) => kind === "stopping")));
+        setSheet(({ number }) => ({ number: number + 1, open: true }));
       }}
     >
       Send a file
@@ -160,7 +187,7 @@ export function BuildProduction() {
         state={state}
         renderData={(sends) => (
           <>
-            <OutcomeNotice outcome={outcome} />
+            <OutcomeNotices outcomes={outcomes} sends={sends} />
             {sendButton}
             <SendRows sends={sends} printers={byId} />
           </>
@@ -169,19 +196,24 @@ export function BuildProduction() {
           message: "No sends for this Build yet.",
           action: (
             <>
-              <OutcomeNotice outcome={outcome} />
+              <OutcomeNotices outcomes={outcomes} sends={[]} />
               {sendButton}
             </>
           ),
         }}
       />
-      {sheetOpen && farm?.state === "on" && (
+      {sheet.open && farm?.state === "on" && (
         <SendSheet
+          key={sheet.number}
           build={id}
-          onClose={(result) => {
-            setSheetOpen(false);
-            if (result) setOutcome(result);
-          }}
+          onClose={() => setSheet(({ number }) => ({ number, open: false }))}
+          onOutcome={(outcome) =>
+            setOutcomes((all) => {
+              const next = new Map(all).set(sheet.number, outcome);
+              if (outcome.kind === "sent") next.delete(sheet.number);
+              return next;
+            })
+          }
         />
       )}
     </>

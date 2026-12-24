@@ -44,6 +44,8 @@ A plate's Part list or the Plan's Parts table with more than 120 rows renders on
 - **Upload only:** Send runs Add with `start` and `wait_for_idle` off, then Send now.
 - **Upload and start print:** offered only when the printer's execution state is idle (Ready, or Bed to clear after a finished print), which is what the route accepts for a start. Otherwise it is disabled and says why. Send opens a confirmation naming the file and the printer, whose first line says when the bed needs clearing. Only its Start print runs Add with `start` and `wait_for_idle` on, then Send now.
 
+Cancel, Close, Escape, a click beside the sheet, a swipe down, or leaving this tab or the Build before Add answers cancels the Send: Send now is never sent, and the file stays in the queue as Not sent (GRE-2556). The tab says so, or why Add refused the file, and names the file. It stops saying it once a later action on the file in the queue made it untrue. The sheet says how far the Send is. Once Send now is out it offers no Cancel, and Close only closes it.
+
 Send now names the printer that the row or the confirmation showed, and the core refuses it with nothing sent when the file has moved to another one (GRE-2551). A confirmation closes and says so when its file moves or can no longer be sent. A press, a double click or a focus from before the move does nothing for the new printer.
 
 A confirmed start also names the connection that the printer had when the confirmation opened, and the core refuses it with nothing sent when the printer's connection leads to another machine by then (GRE-2554). Pressing Send now again asks about the new one. When a row's printer cannot be read, Send now asks nothing, sends nothing and says so.

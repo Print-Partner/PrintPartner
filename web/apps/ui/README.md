@@ -45,7 +45,12 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   that opens or closes a dialog from acting on the other side of it; ESLint refuses
   the package itself. A dialog that puts another button in a button's place while
   it is open calls `endPress` from `src/frame/press.ts`. So does a list row whose
-  buttons an answer moves; it passes itself, and only a press that began in it ends. The second
+  buttons an answer moves; it passes itself, and only a press that began in it ends. A button that
+  stops something on its way, such as Cancel while a file is being added to the send queue, takes
+  `STOPS` from that file. A press on it works whatever was there before, and also while another
+  finger is down, of which a browser makes no click, unless the finger slides off it before it is let
+  go. `DetailSheet` puts it on Close and the
+  backdrop when it gets `stops`. While a print's button is still being held, a second finger anywhere else ends that hold. The second
   press of a double click then does nothing anywhere on the control that the first one was on, or
   just beside it, where a phone still hands a tap to that control. On
   every screen, a tap that began on one button never presses another that took its place, and when a
@@ -113,6 +118,15 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
 - `readCore` and `writeCore` in `src/core/rust.ts` are the typed GET and write.
   `writeCore` checks the body against the generated request schema before it
   sends, and the answer against the response schema.
+- When a write is answered, or its answer is lost, a read that is still under way
+  can tell what the core held before it. So the page reads that again
+  (`src/core/reread.ts`): a screen's first read is started again, and a refresh is
+  followed by one more. A read that no screen shows any more finishes, and counts
+  as out of date. A write itself needs to name only the finished reads it puts out of
+  date. A POST that only asks, such as the Send sheet's preview of units, passes
+  `asks` to `fetchCore` and has `ASKS` as its query's `meta`. The check of a
+  printer's address is one too (`ONLY_ASK` in `src/core/rust.ts`), and the
+  connection check has `ASKS`, so that a write does not start its timeout again.
 
 ## Sign-in, setup and recovery
 

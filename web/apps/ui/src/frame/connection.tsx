@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { checkCoreHealth } from "../core/client";
+import { ASKS } from "../core/reread";
 
 export type ConnectionStatus = "checking" | "online" | "offline";
 
@@ -24,6 +25,8 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
   const [simulated, setSimulated] = useState<ConnectionStatus | null>(null);
   const health = useQuery({
     queryKey: ["core", "health"],
+    // Starting it again would start its timeout again too, and show an offline core later.
+    meta: ASKS,
     // The probe resolves to reachable or not instead of throwing. A thrown error with no
     // cached data puts the query back to pending on every retry, which would read as
     // "checking" and re-enable changes before the core is back. A boolean stays cached

@@ -241,7 +241,7 @@ export function renderAt(fetchMock: ReturnType<typeof fakeCore>["fetchMock"]) {
     queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
   });
   render(<App router={router} queryClient={queryClient} />);
-  return { queryClient };
+  return { queryClient, router };
 }
 
 /** Requests that write: the preview is a POST but writes nothing. */

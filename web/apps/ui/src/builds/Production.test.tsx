@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { cleanup } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { OFFLINE_REASON } from "../frame/connection";
 import {
   BED,
@@ -128,7 +128,9 @@ describe("Production tab", () => {
     printers[0]!.integration!.connection = "other-machine";
     await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
     fireEvent.click(within(confirm).getByRole("button", { name: "Start print" }));
-    await screen.findByText(/^Not sent: The core says that this printer's connection changed/);
+    await screen.findByText(
+      /^plate\.gcode was not sent: The core says that this printer's connection changed/,
+    );
     const [, dispatch] = writes(fetchMock);
     const body = { printer_id: "p1", connection: "p1-machine" };
     expect(JSON.parse(String(dispatch![1]!.body))).toEqual(body);
@@ -187,7 +189,7 @@ describe("Production tab", () => {
         name: "Start print",
       }),
     );
-    expect(await screen.findByText(`Not sent: ${detail}`)).toBeTruthy();
+    expect(await screen.findByText(`plate.gcode was not sent: ${detail}`)).toBeTruthy();
     const table = await screen.findByRole("table", { name: "Sends" });
     await waitFor(() => expect(table.textContent).toContain("Not sent"));
     expect(writes(fetchMock)).toHaveLength(2);
@@ -232,7 +234,7 @@ describe("Production tab", () => {
       const sheet = await openSheet();
       fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
       expect(await screen.findByText(/could not confirm what the core did/)).toBeTruthy();
-      expect(screen.queryByText(/^Not sent:/)).toBeNull();
+      expect(screen.queryByText(/was not sent:/)).toBeNull();
       expect(writes(fetchMock)).toHaveLength(which === "dispatch" ? 2 : 1);
     },
   );
@@ -271,6 +273,274 @@ describe("Production tab", () => {
   }, 15_000);
 });
 
+describe("A Send that is cancelled (GRE-2556)", () => {
+  const ADD = "/api/v2/printer-send-queue";
+  /** Holds the answer of the write to `path` until `answer`, though the core has done it. */
+  function holding(path: string, options?: Parameters<typeof fakeCore>[0]) {
+    const { fetchMock } = fakeCore(options);
+    const core = fetchMock.getMockImplementation()!;
+    let answer = () => {};
+    const held = new Promise<void>((done) => (answer = done));
+    fetchMock.mockImplementation(async (to: string, init?: RequestInit) => {
+      const response = await core(to, init);
+      if (to === path && init?.method === "POST") await held;
+      return response;
+    });
+    return { fetchMock, answer: () => act(async () => answer()) };
+  }
+  const startPrint = async () => {
+    const sheet = await openSheet();
+    fireEvent.click(within(sheet).getByRole("radio", { name: "Upload and start print" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
+    const confirm = await screen.findByRole("dialog", { name: "Start this print?" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Start print" }));
+    return confirm;
+  };
+  const uploadOnly = async () => {
+    const sheet = await openSheet();
+    fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
+    return sheet;
+  };
+  const press = (name: string) => (dialog: HTMLElement) =>
+    fireEvent.click(within(dialog).getByRole("button", { name }));
+  const swipe = (dialog: HTMLElement) => {
+    const handle = within(dialog).getByTestId("sheet-handle");
+    fireEvent.pointerDown(handle, { clientY: 10 });
+    fireEvent.pointerUp(handle, { clientY: 200 });
+  };
+
+  it.each([
+    ["Cancel", "a print", startPrint, press("Cancel")],
+    ["Close", "a print", startPrint, press("Close")],
+    ["Escape", "a print", startPrint, (d: HTMLElement) => fireEvent.keyDown(d, { key: "Escape" })],
+    ["a swipe", "a print", startPrint, swipe],
+    [
+      "a click beside the sheet",
+      "a print",
+      startPrint,
+      () => {
+        const beside = document.querySelector(".pp-sheet-backdrop")!;
+        fireEvent.pointerDown(beside, { clientX: 700 });
+        fireEvent.pointerUp(beside, { clientX: 700 });
+        fireEvent.click(beside, { clientX: 700, detail: 1 });
+      },
+    ],
+    ["Cancel", "an upload", uploadOnly, press("Cancel")],
+    ["Close", "an upload", uploadOnly, press("Close")],
+  ])("%s before Add answers stops %s, and the tab says so", async (_, _what, send, cancel) => {
+    const { fetchMock, answer } = holding(ADD);
+    renderAt(fetchMock);
+    const dialog = await send();
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+    expect(within(dialog).getByRole("status").textContent).toMatch(/^Adding the file/);
+    cancel(dialog);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByText(/^Cancelled\. plate\.gcode is still being added/)).toBeTruthy();
+    await answer();
+    await screen.findByText(
+      "Cancelled before plate.gcode went to the printer. It is in the list below as Not sent.",
+    );
+    expect(screen.queryByText(/still being added/)).toBeNull();
+    const table = await screen.findByRole("table", { name: "Sends" });
+    await waitFor(() => expect(table.textContent).toContain("Not sent"));
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  it("takes a tap on Cancel right after the hold, in the place where Start print was", async () => {
+    const { fetchMock, answer } = holding(ADD);
+    renderAt(fetchMock);
+    const sheet = await openSheet();
+    fireEvent.click(within(sheet).getByRole("radio", { name: "Upload and start print" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
+    const confirm = await screen.findByRole("dialog", { name: "Start this print?" });
+    const place = { clientX: 300, clientY: 700, button: 0 };
+    fireEvent.pointerDown(within(confirm).getByRole("button", { name: "Start print" }), place);
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1), { timeout: 2000 });
+    fireEvent.pointerUp(document.body, place);
+    const cancel = within(confirm).getByRole("button", { name: "Cancel" });
+    fireEvent.pointerDown(cancel, place);
+    fireEvent.pointerUp(cancel, place);
+    fireEvent.click(cancel, { ...place, detail: 1 });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await answer();
+    await screen.findByText(/^Cancelled before plate\.gcode went to the printer/);
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  it("takes a press on Cancel by a second finger while the first still holds Start print", async () => {
+    const { fetchMock, answer } = holding(ADD);
+    renderAt(fetchMock);
+    const sheet = await openSheet();
+    fireEvent.click(within(sheet).getByRole("radio", { name: "Upload and start print" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
+    const confirm = await screen.findByRole("dialog", { name: "Start this print?" });
+    const cancel = within(confirm).getByRole("button", { name: "Cancel" });
+    fireEvent.pointerDown(within(confirm).getByRole("button", { name: "Start print" }), {
+      pointerId: 1,
+      clientX: 500,
+    });
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1), { timeout: 2000 });
+    const under = vi.fn<typeof document.elementFromPoint>(() => null);
+    Object.assign(document, { elementFromPoint: under });
+    onTestFinished(() => void Reflect.deleteProperty(document, "elementFromPoint"));
+    const second = { pointerId: 2, clientX: 100 };
+    // It slid off, which takes the press back.
+    fireEvent.pointerDown(cancel, second);
+    fireEvent.pointerUp(cancel, second);
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    // A browser makes no click of it, as another finger is down.
+    under.mockReturnValue(cancel);
+    fireEvent.pointerDown(cancel, second);
+    fireEvent.pointerUp(cancel, second);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await answer();
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  it("still says that a cancelled file did not go to the printer when Add's answer is lost", async () => {
+    let lose = () => {};
+    const { fetchMock } = fakeCore({
+      add: () =>
+        new Promise<Response>((_, reject) => (lose = () => reject(new TypeError("network down")))),
+    });
+    renderAt(fetchMock);
+    press("Cancel")(await uploadOnly());
+    await act(async () => lose());
+    await screen.findByText(
+      "Cancelled before plate.gcode went to the printer. The core did not confirm whether it is in the send queue, so look for it in the list below.",
+    );
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  it.each([
+    ["another tab of the Build", "/builds/2/plan"],
+    ["Production of another Build", "/builds/3/production"],
+  ])("leaving for %s before Add answers stops it too", async (_, to) => {
+    const { fetchMock, answer } = holding(ADD);
+    const { router } = renderAt(fetchMock);
+    await startPrint();
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+    await act(() => router.navigate(to));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await answer();
+    await act(() => new Promise((settled) => setTimeout(settled, 50)));
+    expect(writes(fetchMock)).toHaveLength(1);
+    expect(screen.queryByText(/^Cancelled/)).toBeNull();
+  });
+
+  it("says why Add refused a file whose sheet is closed, beside a later Send", async () => {
+    let refuse = (_: Response) => {};
+    const { fetchMock } = fakeCore({
+      add: (form) =>
+        (form.get("file") as File).name === "wrong.gcode"
+          ? new Promise<Response>((done) => (refuse = done))
+          : undefined,
+      dispatch: () => problem(409, "busy", "Micron is printing"),
+    });
+    renderAt(fetchMock);
+    const first = await openSheet("wrong.gcode");
+    fireEvent.click(within(first).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+    press("Cancel")(first);
+    const second = await openSheet("right.gcode");
+    expect(screen.getByText(/^Cancelled\. wrong\.gcode is still/)).toBeTruthy();
+    fireEvent.click(within(second).getByRole("button", { name: "Send" }));
+    await screen.findByText("right.gcode was not sent: Micron is printing");
+    await act(async () => refuse(problem(409, "disk_full", "The disk is full")));
+    await screen.findByText("wrong.gcode was not sent: The disk is full");
+    expect(screen.getByText("right.gcode was not sent: Micron is printing")).toBeTruthy();
+    expect(writes(fetchMock)).toHaveLength(3);
+  });
+
+  it("names the file that it sent, also after another one was chosen", async () => {
+    const { fetchMock, answer } = holding(ADD);
+    renderAt(fetchMock);
+    const sheet = await uploadOnly();
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+    fireEvent.change(within(sheet).getByLabelText("Sliced file"), {
+      target: { files: [new File(["G28\n"], "other.gcode")] },
+    });
+    press("Cancel")(sheet);
+    expect(await screen.findByText(/^Cancelled\. plate\.gcode is still being added/)).toBeTruthy();
+    await answer();
+    await screen.findByText(/^Cancelled before plate\.gcode went to the printer/);
+  });
+
+  it.each([
+    ["Send now", /Sending|Sent/],
+    ["Remove", null],
+  ])(
+    "stops saying that the file is Not sent once %s in its row changed that",
+    async (name, now) => {
+      const { fetchMock, answer } = holding(ADD);
+      renderAt(fetchMock);
+      press("Cancel")(await uploadOnly());
+      await answer();
+      const notice = () => screen.queryByText(/^Cancelled before plate\.gcode went/);
+      const table = await screen.findByRole("table", { name: "Sends" });
+      await waitFor(() => expect(notice()?.textContent).toMatch(/list below as Not sent/));
+      fireEvent.click(within(table).getByRole("button", { name: new RegExp(name) }));
+      if (now) {
+        await waitFor(() => expect(table.textContent).toMatch(now));
+        expect(notice()).toBeNull();
+      } else {
+        await waitFor(() => expect(screen.queryByRole("table", { name: "Sends" })).toBeNull());
+        expect(notice()?.textContent).not.toContain("in the list");
+      }
+    },
+  );
+
+  // Each presses somewhere else, or it would count as the double click of the press before it.
+  it.each([
+    [
+      "a swipe",
+      500,
+      (dialog: HTMLElement) => within(dialog).getByTestId("sheet-handle"),
+      (handle: HTMLElement) => fireEvent.pointerUp(handle, { clientX: 500, clientY: 200 }),
+    ],
+    [
+      "a press on Close",
+      900,
+      (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Close" }),
+      (close: HTMLElement) => {
+        fireEvent.pointerUp(close, { clientX: 900, clientY: 10 });
+        fireEvent.click(close, { detail: 1 });
+      },
+    ],
+  ])("keeps the sheet open when %s began before Send now went out", async (_, clientX, on, end) => {
+    const { fetchMock, answer } = holding(ADD, { dispatch: () => new Promise(() => {}) });
+    renderAt(fetchMock);
+    const dialog = await startPrint();
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+    fireEvent.pointerDown(on(dialog), { clientX, clientY: 10 });
+    await answer();
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+    end(on(dialog));
+    await act(() => new Promise((settled) => setTimeout(settled, 50)));
+    expect(screen.queryByRole("dialog")).toBeTruthy();
+  });
+
+  it.each([
+    ["a print", startPrint],
+    ["an upload", uploadOnly],
+  ])("offers no Cancel for %s once Send now went out", async (_, send) => {
+    const { fetchMock, answer } = holding(`${ADD}/q1/dispatch`);
+    renderAt(fetchMock);
+    const dialog = await send();
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+    await waitFor(() =>
+      expect(within(dialog).getByRole("status").textContent).toMatch(/no longer be cancelled/),
+    );
+    expect(within(dialog).queryByRole("button", { name: "Cancel" })).toBeNull();
+    press("Close")(dialog);
+    await answer();
+    const table = await screen.findByRole("table", { name: "Sends" });
+    await waitFor(() => expect(table.textContent).toMatch(/Sending|Sent/));
+    expect(screen.queryByText(/^Cancelled/)).toBeNull();
+    expect(writes(fetchMock)).toHaveLength(2);
+  });
+});
+
 describe("Send a file links the Checkoff units the file prints (GRE-1896)", () => {
   const MATCHED = {
     file: "read",
@@ -284,7 +554,8 @@ describe("Send a file links the Checkoff units the file prints (GRE-1896)", () =
   } as const;
   const addForm = (fetchMock: ReturnType<typeof fakeCore>["fetchMock"]) =>
     writes(fetchMock)[0]![1]!.body as FormData;
-  const units = (sheet: HTMLElement) => within(sheet).getByRole("group", { name: "Checkoff units" });
+  const units = (sheet: HTMLElement) =>
+    within(sheet).getByRole("group", { name: "Checkoff units" });
 
   it("shows the core's preview and asks Add to link the same units", async () => {
     const previewed: string[] = [];
@@ -296,10 +567,11 @@ describe("Send a file links the Checkoff units the file prints (GRE-1896)", () =
     });
     renderAt(fetchMock);
     const sheet = await openSheet();
-    expect(within(units(sheet)).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-      "bracket.stl × 2",
-      "gear.stl × 1",
-    ]);
+    expect(
+      within(units(sheet))
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["bracket.stl × 2", "gear.stl × 1"]);
     expect(units(sheet).textContent).toContain("Not matched to a unit: spoon.stl_id_2_copy_0");
     expect(previewed).toEqual(["plate.gcode"]);
     expect(writes(fetchMock)).toEqual([]);
@@ -341,7 +613,10 @@ describe("Send a file links the Checkoff units the file prints (GRE-1896)", () =
 
   it.each([
     [NO_UNITS, /No object in this file matches a unit still to print/],
-    [{ ...NO_UNITS, file: "unsupported" }, /uses a compression or encoding the core does not decode/],
+    [
+      { ...NO_UNITS, file: "unsupported" },
+      /uses a compression or encoding the core does not decode/,
+    ],
     [{ ...NO_UNITS, file: "unreadable" }, /This binary G-code file is damaged/],
     [{ ...NO_UNITS, file: "too_many_objects" }, /names more than 10,000 objects/],
     [{ ...NO_UNITS, file: "too_many_units" }, /more units than one send can link/],

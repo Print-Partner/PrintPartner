@@ -8,10 +8,12 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
+    task::Poll,
     time::{Duration, SystemTime},
 };
 use tokio::{
@@ -223,12 +225,6 @@ impl Drop for Poller {
         }
     }
 }
-impl Poller {
-    /// It reads no more: it was cancelled, or its task panicked.
-    fn has_ended(&self) -> bool {
-        self.cancel.is_cancelled() || self.task.as_ref().is_some_and(JoinHandle::is_finished)
-    }
-}
 pub struct Watchers {
     hosts: HashMap<String, Poller>,
     /// Moonraker ids of the last valid snapshot; kept across transient stops.
@@ -379,7 +375,7 @@ impl Watchers {
         let removed: Vec<_> = self
             .hosts
             .iter()
-            .filter(|(id, p)| p.has_ended() || wanted.get(*id) != Some(&p.host))
+            .filter(|(id, p)| p.cancel.is_cancelled() || wanted.get(*id) != Some(&p.host))
             .map(|(id, _)| id.clone())
             .collect();
         for id in removed {
@@ -490,6 +486,19 @@ struct Shared {
     port: Port,
     heard: Heard,
 }
+/// Runs one read to its end, or `None` when it panicked, so a panic counts as
+/// a failed read and the task goes on. A panicked read is never polled again.
+async fn unless_panicked<T>(read: impl Future<Output = T>) -> Option<T> {
+    let mut read = std::pin::pin!(read);
+    std::future::poll_fn(|context| {
+        catch_unwind(AssertUnwindSafe(|| read.as_mut().poll(context)))
+            .map_or(Poll::Ready(None), |read| read.map(Some))
+    })
+    .await
+}
+fn panicked() -> Status {
+    Status::offline("Printer status unavailable")
+}
 /// A Moonraker or PrusaLink host's poller: one status read per interval while
 /// it answers, the backoff with jitter while it does not. A redirect publishes
 /// `redirected` and polls no more.
@@ -510,7 +519,8 @@ fn poll_host(
         } = shared;
         let mut failures = 0u32;
         loop {
-            let response = tokio::select! { biased; _=stopped.cancelled()=>break, response=poll(&guard,&config)=>response };
+            let response = tokio::select! { biased; _=stopped.cancelled()=>break, response=unless_panicked(poll(&guard,&config))=>response }
+                .unwrap_or_else(|| Err(Failure::Offline(Box::new(panicked()))));
             let delay = match response {
                 Ok(value) => {
                     failures = 0;
@@ -520,8 +530,6 @@ fn poll_host(
                 }
                 Err(Failure::Redirect) => {
                     publish(&current, &port, &id, redirected);
-                    // It stays a live task: one that ended uncancelled has panicked.
-                    stopped.cancelled().await;
                     break;
                 }
                 Err(failure) => {
@@ -538,7 +546,8 @@ fn poll_host(
 }
 /// A Bambu host's watcher: one pinned session at a time, its reports
 /// published as they arrive. A dropped session reads offline and reconnects
-/// with the pollers' backoff and jitter; one that answered retries soon.
+/// with the pollers' backoff and jitter; one that answered retries soon. The
+/// session carries over, also after a panic, so pushall keeps its spacing.
 fn watch_bambu(
     driver: crate::bambu::Driver,
     pin: crate::bambu::Fingerprint,
@@ -563,7 +572,8 @@ fn watch_bambu(
                     Slot::Status(status),
                 );
             });
-            let ended = tokio::select! { biased; _=stopped.cancelled()=>break, ended=watch=>ended };
+            let ended = tokio::select! { biased; _=stopped.cancelled()=>break, ended=unless_panicked(watch)=>ended }
+                .unwrap_or_else(panicked);
             failures = if answered {
                 1
             } else {
@@ -1343,8 +1353,9 @@ mod tests {
             Box::pin(async { Ok(vec![[127, 0, 0, 1].into()]) })
         }
     }
+    /// Nothing calls `replace` after the panic, as while the settings cannot be read.
     #[tokio::test]
-    async fn gre_2507_a_panicked_poller_is_replaced_and_its_reading_dropped() {
+    async fn gre_2537_a_read_that_panics_drops_the_reading_and_is_tried_again() {
         let idle = br#"{"result":{"status":{"print_stats":{"state":"standby"}}}}"#;
         let printer = RecordedPrinter::start(vec![(200, idle)]).unwrap();
         let url = printer.url().replace("127.0.0.1", "printer.test");
@@ -1353,22 +1364,16 @@ mod tests {
         let guard = HttpGuard::new(resolver, Duration::from_secs(1), 4096).unwrap();
         let mut watchers = Watchers::with_guard(guard, Duration::from_millis(20));
         let mut observations = watchers.observations();
-        let hosts = vec![named("p", &url, true)];
-        watchers.replace(hosts.clone()).await.unwrap();
+        watchers
+            .replace(vec![named("p", &url, true)])
+            .await
+            .unwrap();
         next_state(&mut observations, "p", State::Idle).await;
         broken.store(true, Ordering::SeqCst);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while live_workers(&watchers) > 0 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("the poller did not panic");
+        next_state(&mut observations, "p", State::Offline).await;
+        let dropped = Status::offline("Printer status unavailable");
+        assert_eq!(watchers.status("p"), Some(dropped));
         broken.store(false, Ordering::SeqCst);
-
-        watchers.replace(hosts).await.unwrap();
-        let first = observations.latest_from("p", "moonraker", &url);
-        assert_eq!(first, Some(Status::unknown("Awaiting status")));
         next_state(&mut observations, "p", State::Idle).await;
         watchers.stop().await;
     }

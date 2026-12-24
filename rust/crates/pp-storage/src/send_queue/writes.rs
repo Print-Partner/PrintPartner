@@ -244,7 +244,7 @@ const NOT_DISPATCHABLE: Reply = Reply::Refused {
 };
 /// The item left the printer its send was for, or another item is `sending`
 /// to that printer.
-pub const CHANGED: Reply = Reply::Refused {
+const CHANGED: Reply = Reply::Refused {
     status: 409,
     detail: "Item changed concurrently",
     code: None,

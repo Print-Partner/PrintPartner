@@ -9,8 +9,9 @@
 //!   default-off preference, `{"enabled":true|false}` in both directions.
 //!   Changes never dispatch.
 //! - `POST /api/v2/printer-send-queue/{id}/dispatch` (Send now): sends one
-//!   `queued` or `error` item. With `wait_for_idle` the printer must be
-//!   idle unless the body says `{"force": true}`.
+//!   `queued` or `error` item to the printer the body names,
+//!   [`SendNowRequest`]. With `wait_for_idle` the printer must be idle
+//!   unless the body says `"force": true`.
 //! - `POST /api/v2/printer-send-queue/drain` (Send ready): sends up to eight
 //!   `queued` items, optionally for one `printer_id`, at most one per printer.
 //!   An item whose printer is busy or reserved stays queued.
@@ -55,8 +56,7 @@ use pp_storage::{
     printer_hosts::HostIdentity,
     read_model::{ReadClient, farm::QueuedSend},
     send_queue::writes::{
-        BAD_UNITS, CHANGED, NewItem, Reply, Request, SendQueueClient, may_have_written,
-        reflow::Availability,
+        BAD_UNITS, NewItem, Reply, Request, SendQueueClient, may_have_written, reflow::Availability,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -92,6 +92,26 @@ pub struct SendNowReceipt {
     pub item: QueuedSend,
     pub job_id: String,
 }
+
+/// Send now's body. `printer_id` is the printer the user saw: an item that is
+/// on another one by now is refused (GRE-2551).
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SendNowRequest {
+    pub printer_id: String,
+    /// Skips the idle check. The generated client leaves it out.
+    #[serde(default)]
+    #[cfg_attr(feature = "codegen", schemars(skip))]
+    pub force: bool,
+}
+
+/// The item is not on the printer the user or Send ready chose.
+const MOVED: Reply = Reply::Refused {
+    status: 409,
+    detail: "This file moved to another printer, so nothing was sent. Check its printer, then send it again.",
+    code: Some("send_moved"),
+};
 
 /// Reconcile's body: whether the send `job_id` printed. `job_id` is the
 /// item's `upload_job_id` the user answered about, so a late answer never
@@ -279,23 +299,21 @@ impl Writes<'_> {
     }
 
     /// Send now: storage's own refusals first, so an unknown outcome is
-    /// always `send_outcome_unknown`, then the printer, then the claim. The
-    /// claim is for the printer checked here, which is `selected` when Send
-    /// ready picked the item for it.
+    /// always `send_outcome_unknown`, then the printer, then the claim. It
+    /// sends to `printer_id` only, the printer the user or Send ready chose.
     fn dispatch(
         &self,
         targets: &dyn SendTargets,
         id: String,
-        selected: Option<&str>,
+        printer_id: String,
         force: bool,
     ) -> anyhow::Result<Reply> {
         let item = match self.apply(Request::Check { id: id.clone() })? {
             Reply::Item(item) => item,
             refused => return Ok(refused),
         };
-        let printer_id = item["printer_id"].as_str().unwrap_or_default().to_owned();
-        if selected.is_some_and(|selected| selected != printer_id) {
-            return Ok(CHANGED);
+        if item["printer_id"] != printer_id.as_str() {
+            return Ok(MOVED);
         }
         let idle = item["wait_for_idle"] == true && !force;
         match targets.prepare(&item, idle) {
@@ -569,14 +587,16 @@ async fn dispatch(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    let Some(body) = object(&body) else {
-        return not_object();
+    let Ok(SendNowRequest { printer_id, force }) = serde_json::from_slice(&body) else {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "Send {\"printer_id\": the item's printer_id}",
+        );
     };
     let id = id.trim().to_owned();
-    let force = body.get("force") == Some(&Value::Bool(true));
     present(
         writes(&app, presented, move |writes, targets| {
-            writes.dispatch(targets, id, None, force)
+            writes.dispatch(targets, id, printer_id, force)
         })
         .await,
     )
@@ -661,7 +681,7 @@ async fn drain(
             if used.contains(printer) {
                 continue;
             }
-            let reply = match writes.dispatch(targets, id.to_owned(), Some(printer), false) {
+            let reply = match writes.dispatch(targets, id.to_owned(), printer.to_owned(), false) {
                 Ok(reply) => reply,
                 Err(error) => match error.downcast::<Refusal>() {
                     Ok(Refusal(status, _)) if status == StatusCode::CONFLICT => continue,
@@ -739,7 +759,7 @@ pub const CLIENT_ROUTES: [ClientRoute; 11] = [
             "sendQueuedNow",
             "POST",
             "/api/v2/printer-send-queue/{id}/dispatch",
-            None,
+            Some("SendNowRequest"),
             "SendNowReceipt",
         )
     },
@@ -823,6 +843,8 @@ pub fn client_document(document: &mut Value) -> Result<(), serde_json::Error> {
     use pp_storage::read_model::farm::SendState;
     document["dtos"]["QueuedSendReceipt"] =
         serde_json::to_value(schemars::schema_for!(QueuedSendReceipt))?;
+    document["dtos"]["SendNowRequest"] =
+        serde_json::to_value(schemars::schema_for!(SendNowRequest))?;
     document["dtos"]["SendNowReceipt"] =
         serde_json::to_value(schemars::schema_for!(SendNowReceipt))?;
     document["dtos"]["SendUnitsPreview"] =
@@ -855,6 +877,10 @@ pub fn client_document(document: &mut Value) -> Result<(), serde_json::Error> {
         outcome_unknown: filled,
     };
     let served = |dto: &str, name: &str, value: Value| json!({"dto": dto, "name": name, "value": value, "rust_accepts": true});
+    let send_now = |name: &str, value: Value| {
+        let rust_accepts = serde_json::from_value::<SendNowRequest>(value.clone()).is_ok();
+        json!({"dto": "SendNowRequest", "name": name, "value": value, "rust_accepts": rust_accepts})
+    };
     let request = |name: &str, value: Value| {
         let rust_accepts = serde_json::from_value::<ReconcileSendRequest>(value.clone()).is_ok();
         json!({"dto": "ReconcileSendRequest", "name": name, "value": value, "rust_accepts": rust_accepts})
@@ -917,6 +943,12 @@ pub fn client_document(document: &mut Value) -> Result<(), serde_json::Error> {
                 unmatched: Vec::new(),
                 binding: "f".repeat(64),
             })?,
+        ),
+        send_now("printer", json!({"printer_id": "printer-0"})),
+        send_now("no-printer", json!({})),
+        send_now(
+            "other-key",
+            json!({"printer_id": "printer-0", "printer": "p"}),
         ),
         request("printed", json!({"printed": true, "job_id": "job-1"})),
         request("no-job", json!({"printed": false, "job_id": null})),

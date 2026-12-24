@@ -213,6 +213,21 @@ impl Queue {
         loopback::send(&self.router, method, path, Some(body), cookie).await
     }
 
+    /// Send now, naming the printer the item is on.
+    async fn send_now(&self, id: &str, force: bool) -> (StatusCode, Value) {
+        let printer = rusqlite::Connection::open(self.root.join("print-partner.db"))
+            .unwrap()
+            .query_row(
+                "SELECT printer_id FROM printer_send_queue WHERE id=?1",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap_or_else(|_| "p-a".into());
+        let path = format!("/api/v2/printer-send-queue/{id}/dispatch");
+        let body = json!({"printer_id": printer, "force": force}).to_string();
+        self.send("POST", &path, &body).await
+    }
+
     async fn add(&self, parts: &[Part<'_>]) -> (StatusCode, Value) {
         self.post_form("/api/v2/printer-send-queue", parts).await
     }
@@ -297,7 +312,7 @@ async fn ticket_t_26_send_queue_routes_need_a_session() {
         &queue.router,
         "POST",
         "/api/v2/printer-send-queue/q1/dispatch",
-        Some(""),
+        Some(r#"{"printer_id":"p-a"}"#),
         None,
     )
     .await;
@@ -320,9 +335,7 @@ async fn ticket_t_26_send_now_enqueues_one_upload_and_waits_for_an_idle_printer(
             ("gone", "p-c", "queued", None),
         ],
     );
-    let (status, body) = queue
-        .send("POST", "/api/v2/printer-send-queue/q1/dispatch", "")
-        .await;
+    let (status, body) = queue.send_now("q1", false).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["item"]["state"], "sending");
     assert_eq!(body["item"]["upload_job_id"], body["job_id"]);
@@ -334,32 +347,20 @@ async fn ticket_t_26_send_now_enqueues_one_upload_and_waits_for_an_idle_printer(
         ("sending".into(), None, Some("queued".into()))
     );
     assert_eq!(*queue.targets.dispatches.lock().unwrap(), 1);
-    let (status, body) = queue
-        .send("POST", "/api/v2/printer-send-queue/q1/dispatch", "")
-        .await;
+    let (status, body) = queue.send_now("q1", false).await;
     assert_eq!(
         (status, detail(&body)),
         (StatusCode::CONFLICT, "Item is not dispatchable")
     );
 
-    let (status, body) = queue
-        .send("POST", "/api/v2/printer-send-queue/busy/dispatch", "{}")
-        .await;
+    let (status, body) = queue.send_now("busy", false).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(detail(&body).starts_with("Printer is printing"), "{body}");
     assert_eq!(queue.item("busy"), ("queued".into(), None, None));
-    let (status, _) = queue
-        .send(
-            "POST",
-            "/api/v2/printer-send-queue/busy/dispatch",
-            r#"{"force":true}"#,
-        )
-        .await;
+    let (status, _) = queue.send_now("busy", true).await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, body) = queue
-        .send("POST", "/api/v2/printer-send-queue/gone/dispatch", "")
-        .await;
+    let (status, body) = queue.send_now("gone", false).await;
     assert_eq!(
         (status, detail(&body)),
         (StatusCode::CONFLICT, "Artifact file missing on disk")
@@ -373,9 +374,7 @@ async fn ticket_t_26_send_now_enqueues_one_upload_and_waits_for_an_idle_printer(
         )
     );
 
-    let (status, body) = queue
-        .send("POST", "/api/v2/printer-send-queue/nope/dispatch", "")
-        .await;
+    let (status, body) = queue.send_now("nope", false).await;
     assert_eq!(
         (status, detail(&body)),
         (StatusCode::NOT_FOUND, "Queue item not found")
@@ -455,18 +454,10 @@ async fn ticket_t_26_an_unknown_outcome_is_refused_until_the_user_reconciles() {
         ],
     );
     // Storage's refusal wins over the printer check.
-    let (status, body) = queue
-        .send("POST", "/api/v2/printer-send-queue/lost/dispatch", "")
-        .await;
+    let (status, body) = queue.send_now("lost", false).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["code"], "send_outcome_unknown", "{body}");
-    let (status, body) = queue
-        .send(
-            "POST",
-            "/api/v2/printer-send-queue/next/dispatch",
-            r#"{"force":true}"#,
-        )
-        .await;
+    let (status, body) = queue.send_now("next", true).await;
     assert_eq!(
         (status, detail(&body)),
         (
@@ -512,13 +503,7 @@ async fn ticket_t_26_an_unknown_outcome_is_refused_until_the_user_reconciles() {
     assert_eq!(body["item"]["outcome_unknown"], false);
     // Only a new, explicit Send now sends it again.
     assert_eq!(queue.item("lost").0, "error");
-    let (status, body) = queue
-        .send(
-            "POST",
-            "/api/v2/printer-send-queue/lost/dispatch",
-            r#"{"force":true}"#,
-        )
-        .await;
+    let (status, body) = queue.send_now("lost", true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
@@ -546,9 +531,7 @@ async fn ticket_t_26_remove_cancels_a_waiting_item_and_deletes_its_staged_file()
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    queue
-        .send("POST", "/api/v2/printer-send-queue/q2/dispatch", "")
-        .await;
+    queue.send_now("q2", false).await;
     let (status, _) = queue
         .send("DELETE", "/api/v2/printer-send-queue/q2", "")
         .await;
@@ -560,9 +543,7 @@ async fn ticket_t_26_remove_cancels_a_waiting_item_and_deletes_its_staged_file()
 async fn ticket_t_26_a_send_needs_the_farm_feature() {
     let queue = Queue::open(Targets::default(), &[("q1", "p-a", "queued", None)]);
     queue.store_toggles(r#"{"farm":false}"#);
-    let (status, body) = queue
-        .send("POST", "/api/v2/printer-send-queue/q1/dispatch", "")
-        .await;
+    let (status, body) = queue.send_now("q1", false).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body["code"], "FEATURE_DISABLED", "{body}");
     let (status, body) = queue
@@ -575,9 +556,7 @@ async fn ticket_t_26_a_send_needs_the_farm_feature() {
     );
     assert_eq!(body["code"], "FEATURE_DISABLED", "{body}");
     queue.store_toggles("not json");
-    let (status, body) = queue
-        .send("POST", "/api/v2/printer-send-queue/q1/dispatch", "")
-        .await;
+    let (status, body) = queue.send_now("q1", false).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body["code"], "FEATURE_TOGGLES_INVALID", "{body}");
     let (status, body) = queue
@@ -855,9 +834,7 @@ async fn ticket_t_27_explicit_dispatch_and_drain_override_stale_start_flags() {
     assert_eq!(queue.item("q1").0, "queued");
     assert_eq!(queue.item("q2").0, "queued");
     assert_eq!(*queue.targets.dispatches.lock().unwrap(), 0);
-    let (status, result) = queue
-        .send("POST", "/api/v2/printer-send-queue/q1/dispatch", "{}")
-        .await;
+    let (status, result) = queue.send_now("q1", false).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(result["item"]["start"], false);
     assert_eq!(
@@ -1101,6 +1078,38 @@ async fn gre_1896_add_refuses_checkoff_units_cut_blank_or_broken() {
     assert_eq!(queue.counts(), before);
 }
 
+/// GRE-2551: Send now goes only to the printer the user confirmed, and one that
+/// names none is not sent.
+#[tokio::test]
+async fn gre_2551_send_now_refuses_an_item_that_moved_to_another_printer() {
+    let queue = Queue::open(Targets::default(), &[("q1", "p-b", "queued", None)]);
+    let path = "/api/v2/printer-send-queue/q1/dispatch";
+    for (body, status, code) in [
+        (
+            r#"{"printer_id":"p-a"}"#,
+            StatusCode::CONFLICT,
+            Some("send_moved"),
+        ),
+        (
+            r#"{"printer_id":"p-a","force":true}"#,
+            StatusCode::CONFLICT,
+            Some("send_moved"),
+        ),
+        ("", StatusCode::BAD_REQUEST, None),
+        (r#"{"force":true}"#, StatusCode::BAD_REQUEST, None),
+    ] {
+        let (answered, problem) = queue.send("POST", path, body).await;
+        assert_eq!(answered, status, "{body}: {problem}");
+        assert_eq!(problem["code"].as_str(), code, "{body}: {problem}");
+        assert_eq!(queue.item("q1"), ("queued".into(), None, None));
+        assert_eq!(queue.counts(), (1, 0));
+        assert_eq!(*queue.targets.dispatches.lock().unwrap(), 0);
+    }
+    let (status, sent) = queue.send("POST", path, r#"{"printer_id":"p-b"}"#).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    assert_eq!(queue.stored("q1")[1], "p-b host");
+}
+
 /// GRE-2491: an item moved while its send runs is not sent to the printer it
 /// moved to, which the send neither selected nor checked.
 #[tokio::test]
@@ -1108,7 +1117,7 @@ async fn gre_2491_an_item_moved_during_its_send_stays_queued() {
     let queued = [("a1", "p-a", "queued", None), ("a2", "p-a", "queued", None)];
     let ready = r#"{"printer_id":"p-a"}"#;
     for (path, body, moved, busy, sent) in [
-        ("a1/dispatch", "", "a1", vec![], None),
+        ("a1/dispatch", ready, "a1", vec![], None),
         ("drain", ready, "a1", vec![], Some("a2")),
         // a1 is refused by its busy printer and a2 moves meanwhile, after
         // Send ready selected it for that printer and before its own check.

@@ -262,13 +262,7 @@ impl Session {
     }
 
     async fn dispatch(&self, id: &str) -> (StatusCode, Value) {
-        call(
-            &self.origin,
-            &self.cookie,
-            "POST",
-            &format!("{QUEUE}/{id}/dispatch"),
-        )
-        .await
+        super::dispatch(&self.origin, &self.cookie, id).await
     }
 
     async fn assert_no_drain(&self) {

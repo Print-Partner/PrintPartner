@@ -23,12 +23,18 @@ const LABELS: Readonly<Record<RowAction, string>> = {
 
 const UNCONFIRMED =
   "Print Partner could not confirm what the core did, so this row shows what the core has. Nothing was sent again.";
+const MOVED =
+  "This file moved to another printer, so nothing was sent. Check its printer, then send it again.";
 const WAITING = "Waiting for the core's answer.";
 
-/** One write for a row. A 4xx is a refusal with the core's reason; a 5xx or no answer is not. */
+/**
+ * One write for a row. A 4xx is a refusal with the core's reason; a 5xx or no answer is not.
+ * Send now names the row's printer, and the core refuses it when the item is on another one.
+ */
 async function write(item: QueuedSend, action: RowAction): Promise<string | null> {
+  const { id, printer_id } = item;
   try {
-    if (action === "send-now") await writeCore("sendQueuedNow", { id: item.id });
+    if (action === "send-now") await writeCore("sendQueuedNow", { id }, { printer_id });
     else if (action === "remove") await writeCore("removeQueuedSend", { id: item.id });
     else {
       const body = { printed: action === "printed", job_id: item.upload_job_id };
@@ -43,13 +49,19 @@ async function write(item: QueuedSend, action: RowAction): Promise<string | null
 }
 
 /** What the start confirmation needs about the printer, read fresh. */
-type StartTarget = { printerName: string; bedToClear: boolean; stateUnknown: boolean };
+type StartTarget = {
+  item: QueuedSend;
+  printerName: string;
+  bedToClear: boolean;
+  stateUnknown: boolean;
+};
 
 /**
  * A row's actions: Send now and Remove for a Not sent or Failed send; "It printed", "It did
  * not print" and Remove for an Outcome unknown one. Each answer is its own labelled button
  * and none is the default, so a mis-tap or Enter never records a history entry. Send now on
  * an "Upload and start print" send reads the printer again and asks first, as the sheet does.
+ * That question closes when the item moves to another printer: it was about the first one.
  * One write at a time: the buttons stay off until the queue has been read again, and nothing
  * is repeated on its own.
  */
@@ -61,8 +73,12 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
   const [confirm, setConfirm] = useState<StartTarget | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const actions = actionsFor(item);
+  if (confirm && confirm.item.printer_id !== item.printer_id) {
+    setConfirm(null);
+    setNotice(MOVED);
+  }
 
-  const run = async (action: RowAction) => {
+  const run = async (item: QueuedSend, action: RowAction) => {
     setConfirm(null);
     setNotice(null);
     try {
@@ -86,6 +102,7 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
     }
     setBusy(false);
     setConfirm({
+      item,
       printerName: printer?.name ?? item.printer_id,
       bedToClear: printer?.state.display === "bed_to_clear",
       stateUnknown: !printer,
@@ -95,7 +112,7 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
   const press = (action: RowAction) => {
     if (busy || offline) return;
     setBusy(true);
-    void (action === "send-now" && item.start ? askToStart() : run(action));
+    void (action === "send-now" && item.start ? askToStart() : run(item, action));
   };
 
   if (actions.length === 0 && !notice) return null;
@@ -124,12 +141,14 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
       </p>
       {confirm && (
         <StartConfirm
-          file={item.filename}
-          {...confirm}
+          file={confirm.item.filename}
+          printerName={confirm.printerName}
+          bedToClear={confirm.bedToClear}
+          stateUnknown={confirm.stateUnknown}
           onCancel={() => setConfirm(null)}
           onStart={() => {
             setBusy(true);
-            void run("send-now");
+            void run(confirm.item, "send-now");
           }}
         />
       )}

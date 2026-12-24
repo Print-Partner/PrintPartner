@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import {
@@ -17,6 +17,9 @@ import {
 // a dispatch is the only request that would reach a printer.
 const dispatches = (fetchMock: ReturnType<typeof fakeCore>["fetchMock"]) =>
   writes(fetchMock).filter(([path]) => String(path).endsWith("/dispatch"));
+
+const sentTo = (fetchMock: ReturnType<typeof fakeCore>["fetchMock"]) =>
+  dispatches(fetchMock).map(([, init]) => JSON.parse(String(init!.body)) as unknown);
 
 const row = async (filename: string) =>
   within(await screen.findByRole("group", { name: `Actions for ${filename}` }));
@@ -64,7 +67,7 @@ describe("Production row actions", () => {
     expect(dispatches(fetchMock)).toEqual([]);
     fireEvent.click(actions.getByRole("button", { name: "Send now" }));
     await waitFor(() => expect(dispatches(fetchMock)).toHaveLength(1));
-    expect(dispatches(fetchMock)[0]![1]!.body).toBeUndefined();
+    expect(sentTo(fetchMock)).toEqual([{ printer_id: "p1" }]);
   });
 
   it("an Outcome unknown row offers the two answers and Remove, and no Send now", async () => {
@@ -172,6 +175,43 @@ describe("Production row actions", () => {
     fireEvent.click((await row("start.gcode")).getByRole("button", { name: "Send now" }));
     const confirm = await screen.findByRole("dialog", { name: "Start this print?" });
     expect(confirm.textContent).toMatch(/could not read this printer's current state/);
+  });
+
+  const TWO_PRINTERS = [printer("p1", "Voron 2.4", READY), printer("p2", "Micron", READY)];
+  const START = item("s", { filename: "start.gcode", start: true, wait_for_idle: true });
+
+  it("closes the start question when the item moves to another printer, and starts nothing", async () => {
+    const { fetchMock, queue } = fakeCore({ items: [START], printers: TWO_PRINTERS });
+    const { queryClient } = renderAt(fetchMock);
+    fireEvent.click((await row("start.gcode")).getByRole("button", { name: "Send now" }));
+    const confirm = await screen.findByRole("dialog", { name: "Start this print?" });
+    expect(confirm.textContent).toContain("Voron 2.4");
+    // Moved in another window; this one reads the queue again.
+    queue[0]!.printer_id = "p2";
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByText(/^This file moved to another printer, so nothing was sent/)).toBeTruthy();
+    expect(dispatches(fetchMock)).toEqual([]);
+    fireEvent.click((await row("start.gcode")).getByRole("button", { name: "Send now" }));
+    const again = await screen.findByRole("dialog", { name: "Start this print?" });
+    expect(again.textContent).toContain("Micron");
+    fireEvent.click(within(again).getByRole("button", { name: "Start print" }));
+    await waitFor(() => expect(sentTo(fetchMock)).toEqual([{ printer_id: "p2" }]));
+  });
+
+  it("starts nothing when the item moved before this window read the queue again", async () => {
+    const { fetchMock, queue } = fakeCore({ items: [START], printers: TWO_PRINTERS });
+    renderAt(fetchMock);
+    fireEvent.click((await row("start.gcode")).getByRole("button", { name: "Send now" }));
+    const confirm = await screen.findByRole("dialog", { name: "Start this print?" });
+    queue[0]!.printer_id = "p2";
+    fireEvent.click(within(confirm).getByRole("button", { name: "Start print" }));
+    await screen.findByText("The core says that this file moved.");
+    expect(sentTo(fetchMock)).toEqual([{ printer_id: "p1" }]);
+    expect(queue[0]!.state).toBe("queued");
+    await waitFor(() =>
+      expect(screen.getByText("start.gcode").closest("tr")!.textContent).toContain("Micron"),
+    );
   });
 
   it("Upload only Send now needs no confirmation", async () => {

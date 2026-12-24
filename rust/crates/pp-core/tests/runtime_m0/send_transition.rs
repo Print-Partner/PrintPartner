@@ -66,7 +66,11 @@ async fn boundary_in_child() {
     assert_eq!(queue.settled(&accepted).await, done);
 
     let dispatched = queue
-        .ok("POST", &format!("{QUEUE}/{lost}/dispatch"), None)
+        .ok(
+            "POST",
+            &format!("{QUEUE}/{lost}/dispatch"),
+            Some(json!({"printer_id": "p-silent"})),
+        )
         .await;
     let lost_job = dispatched["job_id"].as_str().unwrap();
     assert_eq!(dispatched["item"]["upload_job_id"], lost_job);

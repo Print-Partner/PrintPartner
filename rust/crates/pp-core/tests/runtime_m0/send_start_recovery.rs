@@ -167,7 +167,13 @@ impl Send {
     }
 
     async fn dispatch(&self, queue: &Queue) -> String {
-        let dispatched = queue.ok("POST", &self.action("dispatch"), None).await;
+        let dispatched = queue
+            .ok(
+                "POST",
+                &self.action("dispatch"),
+                Some(json!({"printer_id": PRINTER})),
+            )
+            .await;
         let item = &dispatched["item"];
         assert_eq!(item["id"], self.id);
         assert_eq!(item["state"], "sending");
@@ -220,7 +226,13 @@ impl UnknownStart {
         assert_eq!(queue.settled(&start.id).await, self.item);
         assert_eq!(queue.job(&self.job).await["status"], "error");
         super::super::refused_as_unknown(&queue.origin, &queue.cookie, &start.id).await;
-        let (status, blocked) = queue.call("POST", &waiting.action("dispatch"), None).await;
+        let (status, blocked) = queue
+            .call(
+                "POST",
+                &waiting.action("dispatch"),
+                Some(json!({"printer_id": PRINTER})),
+            )
+            .await;
         assert_eq!(status, StatusCode::CONFLICT, "{blocked}");
         assert_eq!(
             blocked["detail"],

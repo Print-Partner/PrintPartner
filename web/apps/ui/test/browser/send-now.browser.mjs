@@ -9,9 +9,13 @@
 // taps anywhere on a file's name do nothing to the button that comes there in between, unless the
 // user scrolled to it. A tap just beside a button counts as one on it, as a phone does. A tap after
 // that works.
+// Also GRE-2556: while the finger that held Start print is still down and the file is being added,
+// a second finger on Cancel, on Close or beside the sheet stops the Send. Chromium makes no click
+// of that. And GRE-2575: a finger or mouse that slides off Start print ends the hold.
 // Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/send-now.browser.mjs`, with part of a name to run only those. Exits 77
 // without Chromium.
+import { Buffer } from "node:buffer";
 import { log } from "node:console";
 import process from "node:process";
 import { chromium } from "playwright-core";
@@ -74,8 +78,9 @@ async function open(browser, origin, width, change) {
     cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
   const down = (x, y) => finger("touchStart", x, y);
   const up = () => finger("touchEnd");
+  const slide = (x, y) => finger("touchMove", x, y);
   const move = () => (items = [items[0], { ...items[1], printer_id: "h2d-spare" }]);
-  return { page, context, button, down, up, move };
+  return { page, context, button, down, slide, up, move };
 }
 
 /** Two points inside the button, near its ends, as a finger's two taps can be. */
@@ -411,6 +416,172 @@ async function tapAfterWheel(browser, origin) {
   return writes.length === 1 ? [] : [`the tap after the wheel made ${writes.length} requests`];
 }
 
+const IDLE_PRINTER = {
+  id: "micron",
+  name: "Micron",
+  model: "Voron Micron",
+  integration: { id: "h", kind: "moonraker" },
+  state: { execution: "idle", bed_clear: "clear", display: "ready" },
+  reason: null,
+  last_heard_at: null,
+  progress_percent: null,
+  loaded_filaments: [],
+};
+const NO_UNITS = {
+  file: "read",
+  unit_count: 0,
+  parts: [],
+  unmatched: [],
+  binding: "0".repeat(64),
+};
+
+const SECOND_FINGERS = [
+  "Cancel",
+  "Close",
+  "beside the sheet",
+  "from beside the sheet onto it",
+  "Cancel during the hold",
+  "Cancel during a hold right after Send",
+];
+
+/**
+ * Start print is held until Add goes out, and a second finger stops it there. One that slides from
+ * beside the sheet onto it does not, and one that comes during the hold ends that.
+ */
+async function stopWithSecondFinger(browser, origin, width, what, isFirstUpFirst) {
+  const isSlide = what === "from beside the sheet onto it";
+  const isAtOnce = what === "Cancel during a hold right after Send";
+  const isDuringHold = isAtOnce || what === "Cancel during the hold";
+  const { page, context } = await open(browser, origin, width);
+  const answers = (path, body) =>
+    page.route(`**${path}`, (route) => route.fulfill({ status: 200, json: body }));
+  await answers("/api/v2/printers", { printers: [IDLE_PRINTER] });
+  await answers(`${QUEUE}/checkoff-preview`, NO_UNITS);
+  let answerAdd;
+  let added = 0;
+  await page.route(`**${QUEUE}`, (route) => {
+    if (route.request().method() === "GET") return route.fallback();
+    added += 1;
+    const item = { ...send("added", "queued"), start: true };
+    answerAdd = () => route.fulfill({ status: 200, json: { item } });
+  });
+  // Kept here and not in `writes`, as these run side by side.
+  let dispatched = 0;
+  await page.route(`**${QUEUE}/*/dispatch`, (route) => {
+    dispatched += 1;
+    return route.fulfill({
+      status: 409,
+      json: refusal("invalid_state", "The check sends nothing.").body,
+    });
+  });
+  await page.reload({ waitUntil: "load" });
+  await page.getByRole("button", { name: "Send a file" }).first().click();
+  const file = { name: "plate.gcode", mimeType: "text/plain", buffer: Buffer.from("G28") };
+  await page.getByLabel("Sliced file").setInputFiles(file);
+  await page.getByLabel("Printer", { exact: true }).selectOption("micron");
+  await page.getByRole("radio", { name: "Upload and start print" }).check();
+  await page.waitForTimeout(900);
+  const cdp = await context.newCDPSession(page);
+  const sendButton = page.getByRole("button", { name: "Send", exact: true });
+  const sendBox = await sendButton.boundingBox();
+  await sendButton.click();
+  await page.waitForTimeout(isAtOnce ? 100 : 900);
+
+  const touch = (type, ...touchPoints) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+  const middleOf = async (name) => {
+    const { x, y, width, height } = await page.getByRole("button", { name }).boundingBox();
+    return { x: x + width / 2, y: y + height / 2 };
+  };
+  const first = { id: 1, ...(await middleOf("Start print")) };
+  await touch("touchStart", first);
+  if (isDuringHold) await page.waitForTimeout(300);
+  else await page.getByText(/^Adding the file/).waitFor({ timeout: 5000 });
+  await page.waitForTimeout(100);
+  const isBeside = what.includes("beside the sheet");
+  const button = isDuringHold ? "Cancel" : what;
+  const second = { id: 2, ...(isBeside ? { x: 5, y: 5 } : await middleOf(button)) };
+  if (isAtOnce) {
+    // The part of Cancel nearest to where Send was, so that it counts as a double tap of that.
+    const box = await page.getByRole("button", { name: button }).boundingBox();
+    const near = (at, from, size) => Math.min(Math.max(at, from + 3), from + size - 3);
+    second.x = near(sendBox.x + sendBox.width / 2, box.x, box.width);
+    second.y = near(sendBox.y + sendBox.height / 2, box.y, box.height);
+  }
+  await touch("touchStart", first, second);
+  if (isSlide) {
+    const sheet = await page.getByRole("dialog").boundingBox();
+    Object.assign(second, { x: sheet.x + sheet.width / 2, y: sheet.y + sheet.height / 2 });
+    await touch("touchMove", first, second);
+  }
+  // A touchEnd names the fingers that are let go, and all of them when it names none.
+  await touch("touchEnd", isFirstUpFirst ? first : second);
+  if (isDuringHold) await page.waitForTimeout(1000);
+  await touch("touchEnd");
+  await page.waitForTimeout(200);
+  const problems = [];
+  const which = `${what}, ${isFirstUpFirst ? "first" : "second"} finger up first`;
+  const isOpen = (await page.getByRole("dialog").count()) > 0;
+  if (isDuringHold) {
+    if (added) problems.push(`${which}: the print started`);
+    await context.close();
+    return problems;
+  }
+  if (isSlide) {
+    if (!isOpen) problems.push(`${which}: the sheet closed`);
+    await answerAdd();
+    await page.waitForTimeout(300);
+    if (dispatched !== 1) problems.push(`${which}: it was sent ${dispatched} times`);
+    await context.close();
+    return problems;
+  }
+  if (isOpen) problems.push(`${which}: the sheet stayed open`);
+  await answerAdd();
+  await page.waitForTimeout(300);
+  if (dispatched) problems.push(`${which}: it went to the printer`);
+  await context.close();
+  return problems;
+}
+
+/** A press that slides from Start print to Cancel starts nothing. One that stays starts it once. */
+async function slideOffHold(browser, origin, width, isMouse) {
+  const problems = [];
+  for (const isOff of [true, false]) {
+    const opened = await open(browser, origin, width, "stale question");
+    const { page, context, button } = opened;
+    await button("Send now").click();
+    const start = page.getByRole("button", { name: "Start print" });
+    await start.waitFor({ timeout: 5_000 });
+    await page.waitForTimeout(900);
+    const middleOf = async (at) => {
+      const { x, y, width, height } = await at.boundingBox();
+      return [x + width / 2, y + height / 2];
+    };
+    const from = await middleOf(start);
+    const [x, y] = isOff
+      ? await middleOf(page.getByRole("button", { name: "Cancel" }))
+      : [from[0] + 6, from[1] + 4];
+    if (isMouse) {
+      await page.mouse.move(...from);
+      await page.mouse.down();
+    } else await opened.down(...from);
+    await page.waitForTimeout(200);
+    const holding = page.locator("[data-holding]");
+    if ((await holding.count()) !== 1) problems.push("the hold did not start");
+    if (isMouse) await page.mouse.move(x, y, { steps: 5 });
+    else await opened.slide(x, y);
+    await page.waitForTimeout(1000);
+    if (isMouse) await page.mouse.up();
+    else await opened.up();
+    await page.waitForTimeout(200);
+    const wanted = isOff ? 0 : 1;
+    if (writes.length !== wanted)
+      problems.push(`a hold that ${isOff ? "left the button" : "stayed"} made ${writes.length}`);
+    await context.close();
+  }
+  return problems;
+}
+
 const executablePath = chromiumExecutable();
 if (!executablePath) {
   log("send-now: SKIP, no Chromium found.");
@@ -468,6 +639,24 @@ try {
           () => tapOnName(browser, origin, name, what, apart),
         ]);
   checks.push(["Send now that a wheel brought to a tap", () => tapAfterWheel(browser, origin)]);
+  for (const width of [390, 1280])
+    checks.push([
+      `second finger stops a Send at ${width}`,
+      async () => {
+        const runs = SECOND_FINGERS.flatMap((what) =>
+          [false, true].map((isFirstUpFirst) =>
+            stopWithSecondFinger(browser, origin, width, what, isFirstUpFirst),
+          ),
+        );
+        return (await Promise.all(runs)).flat();
+      },
+    ]);
+  for (const width of [390, 1280])
+    for (const isMouse of [false, true])
+      checks.push([
+        `hold that slides off at ${width}${isMouse ? ", mouse" : ""}`,
+        () => slideOffHold(browser, origin, width, isMouse),
+      ]);
   const wanted = process.argv[2] ?? "";
   for (const [name, run] of checks.filter(([name]) => name.includes(wanted))) {
     const problems = await run();

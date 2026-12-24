@@ -1239,7 +1239,10 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
 
   it("toggles Included from the last click while the first toggle is saving", async () => {
     const held: (() => void)[] = [];
+    let included = false;
+    const saved = () => ({ ...workspace(), parts: [part(12, "gear.stl", included, 4)] });
     const fetchMock = core({
+      draft: saved,
       write: (path) =>
         path === "/api/v2/plans/2/drafts/save"
           ? new Promise<Response>((resolve) => {
@@ -1253,7 +1256,7 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
                       snapshot_digest: DIGEST,
                       saved_at: "2026-11-07T00:00:00.000Z",
                     },
-                    workspace: workspace(),
+                    workspace: saved(),
                   }),
                 ),
               );
@@ -1267,10 +1270,14 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     await waitFor(() => expect(box.checked).toBe(true));
     fireEvent.click(box);
     await waitFor(() => expect(box.checked).toBe(false));
+    included = true;
     act(() => held.splice(0).forEach((release) => release()));
     await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+    included = false;
     act(() => held.splice(0).forEach((release) => release()));
     expect(writes(fetchMock).map((w) => w.body.decisions[0].value)).toEqual([true, false]);
+    await screen.findByText(/^Saved to the draft/);
+    expect(box.checked).toBe(false);
   });
 
   it("shows the saved Included value after a refused toggle, even while a later save runs", async () => {
@@ -1285,7 +1292,7 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     const box = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Include gear.stl" });
     fireEvent.click(box);
     await screen.findByText(
-      "Not saved: The draft changed somewhere else. The latest draft is shown; make the change again.",
+      "Not saved: The draft changed somewhere else. The latest draft is shown; make the change again. Not saved: stl/gear.stl: Include.",
     );
     expect(screen.queryByText(/preview/)).toBeNull();
     await waitFor(() => expect(box.checked).toBe(false));
@@ -2360,12 +2367,20 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
   const lost = () => new TypeError("Failed to fetch");
   /** A core that holds each answer to `path` until the test gives it. */
   const holding = (path: string, rest: Core = {}) => {
-    const held: { land: (answer: Response) => void; lose: () => void }[] = [];
+    const held: { land: (a: Response) => void; lose: () => void; isGivenUp: () => boolean }[] = [];
     const fetchMock = core({
       ...rest,
-      write: (sent) =>
+      write: (sent, init) =>
         sent === path
-          ? new Promise<Response>((land, reject) => held.push({ land, lose: () => reject(lost()) }))
+          ? new Promise<Response>((land, reject) => {
+              const abort = () => reject(new DOMException("Aborted", "AbortError"));
+              // As in a browser, a request that was given up never goes out.
+              const signal = init?.signal;
+              if (signal?.aborted) return abort();
+              signal?.addEventListener("abort", abort);
+              const isGivenUp = () => signal?.aborted ?? false;
+              held.push({ land, lose: () => reject(lost()), isGivenUp });
+            })
           : undefined,
     });
     return { fetchMock, held };
@@ -2502,7 +2517,7 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     expect(held).toHaveLength(2);
     expect(within(gate).queryByRole("alert")).toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(2_000));
-    return { gate, held };
+    return { gate, held, fetchMock };
   };
 
   it.each([
@@ -2511,7 +2526,7 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
   ])("says it cannot tell after a minute, and takes a later answer %s", async (_, then) => {
     const { gate, held } = await acceptForAMinute();
     expect(within(gate).getByRole("alert").textContent).toBe(
-      "The core has not answered yet, so it is not known whether Accept went through. This still waits for the answer. History lists every accepted revision.",
+      "The core has not answered yet, so it is not known whether Accept went through. Press Accept again to check, or wait for the answer; it will not accept twice. History lists every accepted revision.",
     );
     then(gate);
     held[1]!.land(json(RECEIPT));
@@ -2519,6 +2534,112 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     vi.useRealTimers();
     expect(await screen.findByText(/Accepted\. The Plan is now version/)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("sends the same request again when a minute passes without an answer", async () => {
+    const { gate, held, fetchMock } = await acceptForAMinute();
+    const accept = within(gate).getByRole("button", { name: "Accept" });
+    expect(accept.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(accept);
+    fireEvent.click(accept);
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(held).toHaveLength(3);
+    const sent = writes(fetchMock);
+    expect(sent[2]).toEqual(sent[0]);
+    // The new request has its own minute.
+    expect(accept.getAttribute("aria-disabled")).toBe("true");
+    expect(within(gate).queryByRole("alert")).toBeNull();
+    held[2]!.land(json(RECEIPT));
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    vi.useRealTimers();
+    expect(await screen.findByText(/Accepted\. The Plan is now version/)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("gives up the first request once the same one is sent again, so a refusal is final", async () => {
+    const { gate, held, fetchMock } = await acceptForAMinute();
+    fireEvent.click(within(gate).getByRole("button", { name: "Accept" }));
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(held).toHaveLength(3);
+    // The first two are one Accept and its retry.
+    expect(held.map(({ isGivenUp }) => isGivenUp())).toEqual([true, true, false]);
+    held[2]!.land(problem(409, "execution_conflict"));
+    await act(() => vi.advanceTimersByTimeAsync(ACCEPT_ANSWER_MS));
+    vi.useRealTimers();
+    expect(held).toHaveLength(3);
+    expect(within(gate).getAllByRole("alert").map((alert) => alert.textContent)).not.toContainEqual(
+      expect.stringMatching(/not known|could not confirm/),
+    );
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(4));
+    const sent = writes(fetchMock).filter(({ path }) => path === APPLY);
+    expect(sent.at(-1)!.key).not.toBe(sent[0]!.key);
+  });
+
+  it("does not ask for Accept again while the preview has failed", async () => {
+    let isDown = false;
+    const { held, gate: before } = await reopened(leaving[0]![1], {
+      preview: () => (isDown ? problem(503, "outcome_unknown") : json(preview(1))),
+    });
+    held[0]!.lose();
+    await within(before).findByText(/Press Accept again to check/);
+    leaving[0]![1](before);
+    isDown = true;
+    const gate = await openGate();
+    await within(gate).findByRole("button", { name: "Check again" });
+    const unknown = await within(gate).findByText(/could not confirm whether Accept went through/);
+    expect(unknown.textContent).not.toMatch(/Press Accept again/);
+    expect(whyNoAccept(gate)).toBe("The preview failed. Check again before you accept.");
+    isDown = false;
+    fireEvent.click(within(gate).getByRole("button", { name: "Check again" }));
+    await within(gate).findByText(/Press Accept again to check/);
+    expect(
+      within(gate).getByRole("button", { name: "Accept" }).getAttribute("aria-disabled"),
+    ).toBeNull();
+  });
+
+  it("does not ask for Accept again while an edit is not saved", async () => {
+    const { fetchMock, held } = holding(APPLY);
+    renderAt(fetchMock);
+    const first = await openGate();
+    await pressAccept(first);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leaving[0]![1](first);
+    // A Build needs a name, so this stays unsaved.
+    fireEvent.change(field("Name"), { target: { value: "" } });
+    fireEvent.blur(field("Name"));
+    const gate = await openGate();
+    held[0]!.lose();
+    const unknown = await within(gate).findByText(/could not confirm whether Accept went through/);
+    expect(unknown.textContent).not.toMatch(/Press Accept again/);
+    expect(whyNoAccept(gate)).toBe("Save the edits named above, or go on without them.");
+    fireEvent.click(within(gate).getByRole("checkbox", { name: "Go on without them" }));
+    await within(gate).findByText(/Press Accept again to check/);
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  it("counts the minute from the press, also in a gate that is opened again", async () => {
+    const { fetchMock, held } = holding(APPLY);
+    renderAt(fetchMock);
+    const first = await openGate();
+    await within(first).findByText(/saves a snapshot/);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    fireEvent.click(within(first).getByRole("button", { name: "Accept" }));
+    await act(() => vi.advanceTimersByTimeAsync(ACCEPT_ANSWER_MS - 10_000));
+    leaving[0]![1](first);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    fireEvent.click(screen.getByRole("button", { name: "Review and accept" }));
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    const gate = screen.getByRole("dialog", { name: "Accept this draft" });
+    expect(within(gate).queryByRole("alert")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
+    expect(within(gate).getByRole("alert").textContent).toMatch(/has not answered yet/);
+    fireEvent.click(within(gate).getByRole("button", { name: "Accept" }));
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    vi.useRealTimers();
+    expect(held).toHaveLength(2);
+    const sent = writes(fetchMock);
+    expect(sent[1]).toEqual(sent[0]);
   });
 
   it("after a lost answer sends what was accepted, not a preview that is newer", async () => {
@@ -2547,6 +2668,191 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     const last = writes(fetchMock)[4]!;
     expect(last.body.expected_header_version).toBe(2);
     expect(last.key).not.toBe(sent[0]!.key);
+  });
+
+  /** Presses Accept, closes the gate by `leave` and opens it again. */
+  const reopened = async (leave: (typeof leaving)[number][1], rest: Core = {}) => {
+    const { fetchMock, held } = holding(APPLY, rest);
+    const { router } = renderRouted(fetchMock);
+    const first = await openGate();
+    await pressAccept(first);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leave(first);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await act(() => router.navigate("/builds/2/plan"));
+    const gate = await openGate();
+    await within(gate).findByText(/saves a snapshot/);
+    return { fetchMock, held, gate };
+  };
+  const whyNoAccept = (gate: HTMLElement) => {
+    const accept = within(gate).getByRole("button", { name: "Accept" });
+    fireEvent.click(accept);
+    return document.getElementById(accept.getAttribute("aria-describedby")!)?.textContent;
+  };
+
+  describe.each(leaving)("a gate opened again after %s (GRE-2562)", (_, leave) => {
+    it("waits for the earlier Accept, and takes its receipt", async () => {
+      const { fetchMock, held, gate } = await reopened(leave);
+      expect(whyNoAccept(gate)).toBe("The Accept you pressed before has no answer yet.");
+      await settled();
+      expect(writes(fetchMock)).toHaveLength(1);
+      held[0]!.land(json(RECEIPT));
+      await settled();
+      if (gate.isConnected) expect(whyNoAccept(gate)).toBe("This draft is no longer open.");
+      else expect(screen.getByText(/Accepted\. The Plan is now version/)).toBeTruthy();
+      expect(writes(fetchMock)).toHaveLength(1);
+    });
+
+    it("sends the same request when the earlier answer was lost", async () => {
+      const { fetchMock, held, gate } = await reopened(leave);
+      held[0]!.lose();
+      await within(gate).findByText(/could not confirm whether Accept went through/);
+      expect(writes(fetchMock)).toHaveLength(1);
+      await pressAccept(gate);
+      await waitFor(() => expect(held).toHaveLength(2));
+      const [first, again] = writes(fetchMock);
+      expect(again).toEqual(first);
+      held[1]!.land(json(RECEIPT));
+      expect(await screen.findByText(/Accepted\. The Plan is now version/)).toBeTruthy();
+    });
+
+    it("says that the draft is accepted when the core knows it and the answer was lost", async () => {
+      let isUsed = false;
+      const { fetchMock, held, gate } = await reopened(leave, {
+        preview: () => (isUsed ? problem(409, "already_applied") : json(preview(1))),
+      });
+      held[0]!.lose();
+      await within(gate).findByText(/could not confirm whether Accept went through/);
+      leaving[0]![1](gate);
+      isUsed = true;
+      const reads = () =>
+        fetchMock.mock.calls.filter(([url]) => /\/plans\/2\/drafts$/.test(String(url))).length;
+      const before = reads();
+      const next = await openGate();
+      await within(next).findByText(/^This draft was accepted\./);
+      expect(within(next).getAllByRole("alert")).toHaveLength(1);
+      expect(within(next).queryByRole("button", { name: "Check again" })).toBeNull();
+      expect(whyNoAccept(next)).toBe("This draft is no longer open.");
+      await waitFor(() => expect(reads()).toBeGreaterThan(before));
+      expect(writes(fetchMock)).toHaveLength(1);
+    });
+
+    it("says why the earlier Accept was refused, and sends the next one as a new request", async () => {
+      let version = 1;
+      const { fetchMock, held, gate } = await reopened(leave, {
+        preview: () => json(preview(version)),
+      });
+      version = 2;
+      held[0]!.land(problem(409, "draft_changed"));
+      await within(gate).findByText(/draft changed/i);
+      await pressAccept(gate);
+      await waitFor(() => expect(held).toHaveLength(2));
+      const [first, second] = writes(fetchMock);
+      expect(second!.key).not.toBe(first!.key);
+      expect(second!.body.expected_header_version).toBe(2);
+      held[1]!.land(problem(409, "draft_changed"));
+      await within(gate).findByText(/draft changed/i);
+      // That refusal is not about a gate that opens later.
+      leaving[0]![1](gate);
+      const next = await openGate();
+      await within(next).findByText(/saves a snapshot/);
+      expect(within(next).queryByRole("alert")).toBeNull();
+    });
+  });
+
+  /** Presses Accept while the browser has no network, and cancels before it is back. */
+  const acceptOffline = async (gate: HTMLElement) => {
+    await within(gate).findByText(/saves a snapshot/);
+    onlineManager.setOnline(false);
+    try {
+      await pressAccept(gate);
+      await settled();
+      leaving[0]![1](gate);
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    await settled();
+  };
+
+  it("forgets an Accept that waited for the network until it was cancelled", async () => {
+    let version = 1;
+    const { fetchMock, held } = holding(APPLY, { preview: () => json(preview(version)) });
+    renderAt(fetchMock);
+    await acceptOffline(await openGate());
+    expect(writes(fetchMock)).toHaveLength(0);
+    version = 2;
+    const gate = await openGate();
+    await within(gate).findByText(/saves a snapshot/);
+    expect(within(gate).queryByRole("alert")).toBeNull();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(writes(fetchMock)[0]!.body.expected_header_version).toBe(2);
+  });
+
+  it("keeps the request of a lost answer when sending it again waited until it was cancelled", async () => {
+    const { fetchMock, held, gate } = await reopened(leaving[0]![1]);
+    held[0]!.lose();
+    await within(gate).findByText(/could not confirm whether Accept went through/);
+    await acceptOffline(gate);
+    expect(writes(fetchMock)).toHaveLength(1);
+    const next = await openGate();
+    await within(next).findByText(/could not confirm whether Accept went through/);
+    await pressAccept(next);
+    await waitFor(() => expect(held).toHaveLength(2));
+    const [first, again] = writes(fetchMock);
+    expect(again).toEqual(first);
+  });
+
+  it("keeps the request of a lost answer whose own retry waited until it was cancelled", async () => {
+    const { fetchMock, held } = holding(APPLY);
+    renderAt(fetchMock);
+    const first = await openGate();
+    await pressAccept(first);
+    await waitFor(() => expect(held).toHaveLength(1));
+    onlineManager.setOnline(false);
+    try {
+      held[0]!.lose();
+      await settled();
+      leaving[0]![1](first);
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    await settled();
+    const gate = await openGate();
+    await within(gate).findByText(/could not confirm whether Accept went through/);
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(2));
+    const [sent, again] = writes(fetchMock);
+    expect(again).toEqual(sent);
+  });
+
+  it("reads the preview again when a refusal comes during the reopened gate's first read", async () => {
+    let version = 1;
+    let old: (() => void) | undefined;
+    let hold = false;
+    const { fetchMock, held } = holding(APPLY, {
+      preview: () => {
+        const answer = json(preview(version));
+        if (!hold) return answer;
+        hold = false;
+        return new Promise((done) => (old = () => done(answer)));
+      },
+    });
+    renderAt(fetchMock);
+    const first = await openGate();
+    await pressAccept(first);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leaving[0]![1](first);
+    hold = true;
+    const gate = await openGate();
+    await waitFor(() => expect(old).toBeTruthy());
+    version = 2;
+    held[0]!.land(problem(409, "draft_changed"));
+    await settled();
+    old!();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(2));
+    expect(writes(fetchMock)[1]!.body.expected_header_version).toBe(2);
   });
 
   it("sends one Accept for two clicks that come before the first is on screen", async () => {
@@ -2685,6 +2991,7 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     ["Plan", "/api/v2/plans/2/drafts"],
     ["Builds", "/api/v2/plans"],
     ["next actions", "/api/v2/tasks"],
+    ["Checkoff", "/api/v2/plans/2/checkoff/units"],
   ])("reads the %s again when its first read crossed the Accept", async (name, path) => {
     const drafts = () => json({ profile_id: 2, drafts: [DRAFT] });
     const empty = () => json({ profiles: [], tasks: [], unavailable: [] });
@@ -2701,6 +3008,7 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     // so only a dropped cache starts it again.
     if (name === "Plan")
       act(() => void queryClient.resetQueries({ queryKey: ["core", "plan", 2] }));
+    else if (name === "Checkoff") fireEvent.click(screen.getByRole("link", { name }));
     else fireEvent.click(screen.getByRole("link", { name: onBuilds ? "Builds" : "Overview" }));
     await waitFor(() => expect(old).toHaveLength(1));
     const asked = () => fetchMock.mock.calls.filter(([url]) => url === path).length;
@@ -3549,26 +3857,29 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
   it.each([
     [GEARS, "7", "6", { gear: 6 }],
     ["Customer", "Acme2", "Beta", { customer: "Beta" }],
-  ])("drops the refusal of %s once it is set to the value saved elsewhere", async (name, refused, saved, elsewhere) => {
-    const { fetchMock: inner, change, answer, waiting: saving, saves } = replacing();
-    const { fetchMock, hold, release, waiting } = slowReads(inner);
-    renderAt(fetchMock);
-    await edit(name, refused);
-    await waitFor(() => expect(saving()).toBe(1));
-    change(elsewhere);
-    hold();
-    answer();
-    // The core refused it, and the Plan is being read again.
-    await waitFor(() => expect(waiting()).toBeGreaterThan(0));
-    fireEvent.change(field(name), { target: { value: saved } });
-    await act(async () => release());
-    await waitFor(() => expect(screen.queryByText("Saving to the draft")).toBeNull());
-    fireEvent.blur(field(name));
-    await act(() => new Promise((go) => setTimeout(go, 20)));
-    expect(screen.queryByText(/^(Not saved|Save not confirmed)/)).toBeNull();
-    expect(field(name).value).toBe(saved);
-    expect(saves).toHaveLength(1);
-  });
+  ])(
+    "drops the refusal of %s once it is set to the value saved elsewhere",
+    async (name, refused, saved, elsewhere) => {
+      const { fetchMock: inner, change, answer, waiting: saving, saves } = replacing();
+      const { fetchMock, hold, release, waiting } = slowReads(inner);
+      renderAt(fetchMock);
+      await edit(name, refused);
+      await waitFor(() => expect(saving()).toBe(1));
+      change(elsewhere);
+      hold();
+      answer();
+      // The core refused it, and the Plan is being read again.
+      await waitFor(() => expect(waiting()).toBeGreaterThan(0));
+      fireEvent.change(field(name), { target: { value: saved } });
+      await act(async () => release());
+      await waitFor(() => expect(screen.queryByText("Saving to the draft")).toBeNull());
+      fireEvent.blur(field(name));
+      await act(() => new Promise((go) => setTimeout(go, 20)));
+      expect(screen.queryByText(/^(Not saved|Save not confirmed)/)).toBeNull();
+      expect(field(name).value).toBe(saved);
+      expect(saves).toHaveLength(1);
+    },
+  );
 
   it("drops only the edits it showed when the user dismisses them", async () => {
     const { fetchMock: inner, change, answer, waiting: saving } = replacing();
@@ -3761,6 +4072,223 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
       expect(field(box).value).toBe(second);
     },
   );
+
+  it.each([
+    ["typed again", "8", "8"],
+    ["sent again with Enter", null, "7"],
+  ])(
+    "does not send a refused quantity %s before the page showed the refusal (GRE-2572)",
+    async (_, text, kept) => {
+      const { fetchMock: inner, now, saves, change, answer, waiting: saving } = replacing();
+      const { fetchMock, hold, release, waiting } = slowReads(inner);
+      const queryClient = renderAt(fetchMock);
+      await edit(GEARS, "7");
+      await waitFor(() => expect(saving()).toBe(1));
+      change({ gear: 6 });
+      const theirs = { ...now };
+      await act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+      hold();
+      answer();
+      // The refusal is in. The page waits for the read after it, and says only that it is saving.
+      await waitFor(() => expect(waiting()).toBe(1));
+      expect(saves).toHaveLength(1);
+      expect(field(GEARS).value).toBe("7");
+      if (text) await edit(GEARS, text);
+      else fireEvent.keyDown(field(GEARS), { key: "Enter" });
+      await act(async () => release());
+      await refusal();
+      await act(() => new Promise((done) => setTimeout(done, 50)));
+      expect(now).toEqual(theirs);
+      expect(field(GEARS).value).toBe(kept);
+      // Now the page has said so, and Enter sends it.
+      fireEvent.keyDown(field(GEARS), { key: "Enter" });
+      await waitFor(() => expect(now.gear).toBe(Number(kept)));
+      fireEvent.blur(field(GEARS));
+      await screen.findByText(/^Saved to the draft/);
+      expect(saves).toHaveLength(2);
+    },
+  );
+
+  it.each([
+    [GEARS, "7", "8", "after", { gear: 4 }],
+    [GEARS, "7", "8", "before", { gear: 4 }],
+    ["Customer", "Acme2", "Acme3", "after", { customer: "Acme" }],
+    ["Customer", "Acme2", "Acme3", "before", { customer: "Acme" }],
+  ])(
+    "sends no %s over the first value, which another window restored after %s was saved, when %s is typed %s that (GRE-2572)",
+    async (box, first, second, when, restored) => {
+      const { fetchMock: inner, now, saves, change, answer, waiting: saving } = replacing();
+      const { fetchMock, hold, release, waiting } = slowReads(inner);
+      renderAt(fetchMock);
+      await edit(box, first);
+      await waitFor(() => expect(saving()).toBe(1));
+      if (when === "before") await edit(box, second);
+      hold();
+      answer();
+      // The core has saved the first value and its answer says so. The read after it finds this.
+      change(restored);
+      const theirs = { ...now };
+      await waitFor(() => expect(waiting()).toBe(1));
+      if (when === "after") await edit(box, second);
+      await act(async () => release());
+      await refusal();
+      await act(() => new Promise((done) => setTimeout(done, 50)));
+      expect(saves).toHaveLength(1);
+      expect(now).toEqual(theirs);
+      expect(field(box).value).toBe(second);
+      fireEvent.keyDown(field(box), { key: "Enter" });
+      await screen.findByText(/^Saved to the draft/);
+      expect(saves).toHaveLength(2);
+      expect(String(box === GEARS ? now.gear : now.customer)).toBe(second);
+    },
+  );
+
+  it.each([
+    [GEARS, ["7", "8"], ["Customer", "Acme2"], { gear: 6 }, { gear: 7 }],
+    ["Customer", ["Acme2", "Acme3"], [GEARS, "7"], { customer: "Beta" }, { customer: "Acme2" }],
+  ])(
+    "sends no %s over its own saved value once a read showed another one in between (GRE-2572)",
+    async (box, [first, second], [other, value], replacement, again) => {
+      const { fetchMock: inner, now, saves, change, answer, waiting } = replacing();
+      // The other field's save works, and then another window sets the first value again.
+      const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+        const before = saves.length;
+        const response = inner(path, init);
+        if (before === 1 && saves.length === 2) change(again);
+        return response;
+      }) as unknown as typeof inner;
+      renderAt(fetchMock);
+      await edit(box, first!);
+      await waitFor(() => expect(waiting()).toBe(1));
+      await edit(other!, value!);
+      await edit(box, second!);
+      answer();
+      change(replacement);
+      await refusal();
+      await act(() => new Promise((done) => setTimeout(done, 50)));
+      expect(saves).toHaveLength(2);
+      expect(String(box === GEARS ? now.gear : now.customer)).toBe(first);
+      expect(field(box).value).toBe(second);
+    },
+  );
+
+  it("names a refused quantity while a later save is still running (GRE-2572)", async () => {
+    const { fetchMock: inner, change, answer, waiting: saving } = replacing();
+    const { fetchMock, hold, release } = slowReads(inner);
+    renderAt(fetchMock);
+    await edit(GEARS, "7");
+    await waitFor(() => expect(saving()).toBe(1));
+    await edit("Customer", "Acme2");
+    change({ gear: 6 });
+    hold();
+    answer();
+    await screen.findByText(/^Saving to the draft\. Not saved: .*quantity: 7\.$/);
+    release();
+    await screen.findByText(/^Not saved: .*quantity: 7\. Enter again what you still need\.$/);
+  });
+
+  it("does not send a quantity over one that came with the answer to the save before (GRE-2572)", async () => {
+    const { fetchMock: inner, now, saves, change, answer, waiting: saving } = replacing();
+    const { fetchMock: slow, hold, release, waiting } = slowReads(inner);
+    // The answer has the draft as it is when it leaves, which is after another window's save.
+    const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+      const response = await slow(path, init);
+      if (path !== SAVE || saves.length !== 1) return response;
+      const saved = await response.json();
+      change({ gear: 6 });
+      return json({ ...saved, workspace: await (await inner("/api/v2/plans/2/drafts/9")).json() });
+    }) as unknown as typeof inner;
+    renderAt(fetchMock);
+    await edit(GEARS, "7");
+    await waitFor(() => expect(saving()).toBe(1));
+    hold();
+    answer();
+    await waitFor(() => expect(waiting()).toBe(1));
+    expect(field(GEARS).value).toBe("7");
+    await edit(GEARS, "8");
+    await act(async () => release());
+    await refusal();
+    expect(saves).toHaveLength(1);
+    expect(now.gear).toBe(6);
+    expect(field(GEARS).value).toBe("8");
+  });
+
+  it.each([
+    ["Customer", "Acme2", "Acme3", { customer: "Beta" }, { customer: "Acme2" }],
+    ["Customer", "Acme2", "Acme3", { customer: "Beta" }, { customer: "Acme" }],
+    [GEARS, "7", "8", { gear: 6 }, { gear: 7 }],
+    [GEARS, "7", "8", { gear: 6 }, { gear: 4 }],
+  ])(
+    "sends no waiting %s over a value that a read from before the save saw replaced (GRE-2572)",
+    async (box, first, second, replacement, again) => {
+      const { fetchMock: inner, now, saves, change, late } = lateAnswer();
+      let list: { go?: () => void } | null = null;
+      const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+        const isList = path.endsWith("/drafts") && !init?.method;
+        const response = await inner(path, init);
+        const held = list;
+        if (isList && held && !held.go) await new Promise<void>((done) => (held.go = done));
+        return response;
+      }) as unknown as typeof inner;
+      const queryClient = renderAt(fetchMock);
+      await screen.findByDisplayValue("Acme");
+      const slow: { go?: () => void } = {};
+      list = slow;
+      act(() => void queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+      await waitFor(() => expect(slow.go).toBeTruthy());
+      await edit(box, first);
+      await waitFor(() => expect(late.arrive).toBeTruthy());
+      await edit(box, second);
+      change(replacement);
+      // Its other requests go out only now, and find the other window's value.
+      await act(async () => slow.go!());
+      await act(() => new Promise((done) => setTimeout(done, 20)));
+      expect(queryClient.isFetching({ queryKey: ["core", "plan", 2] })).toBe(0);
+      change(again);
+      const theirs = { ...now };
+      late.arrive!();
+      await refusal();
+      await act(() => new Promise((done) => setTimeout(done, 50)));
+      expect(saves).toHaveLength(1);
+      expect(now).toEqual(theirs);
+      expect(field(box).value).toBe(second);
+    },
+  );
+
+  it.each([
+    ["Customer", "Acme2", "Acme3"],
+    [GEARS, "7", "8"],
+  ])(
+    "sends every quick edit of %s when a read from before the save comes before its answer",
+    async (box, first, second) => {
+      const { fetchMock: inner, now, saves, answer, waiting: saving } = replacing();
+      const { fetchMock, hold, release, waiting } = slowReads(inner);
+      const queryClient = renderAt(fetchMock);
+      await screen.findByDisplayValue("Acme");
+      hold();
+      act(() => void queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+      await waitFor(() => expect(waiting()).toBe(1));
+      await edit(box, first);
+      await waitFor(() => expect(saving()).toBe(1));
+      await edit(box, second);
+      await act(async () => release());
+      await act(() => new Promise((done) => setTimeout(done, 20)));
+      answer();
+      await screen.findByText(/^Saved to the draft/);
+      expect(saves).toHaveLength(2);
+      expect(String(box === GEARS ? now.gear : now.customer)).toBe(second);
+    },
+  );
+
+  it("names the field of a single refusal in the status line (GRE-2572)", async () => {
+    const { fetchMock, change, answer, waiting } = replacing();
+    renderAt(fetchMock);
+    await edit("Customer", "Acme2");
+    await waitFor(() => expect(waiting()).toBe(1));
+    change({ customer: "Beta" });
+    answer();
+    await screen.findByText(/^Not saved: .+ Not saved: Customer: Acme2\.$/);
+  });
 
   it("does not send a customer over one that came while another save kept it off the screen", async () => {
     const { fetchMock, now, saves, change, answer, waiting } = replacing();

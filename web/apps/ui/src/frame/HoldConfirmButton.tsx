@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useId,
   useRef,
@@ -15,9 +16,9 @@ const HOLD_MS = 800;
 /**
  * Confirms a consequential action, such as starting a print. A pointer (touch, pen or
  * mouse) must press and hold it for HOLD_MS, so a stray tap on a phone starts nothing;
- * releasing early, leaving the button, losing focus or going offline cancels. Only the
- * pointer that started a hold can end it; a second finger is ignored. The keyboard
- * equivalent is Enter or Space, and assistive technology activates it the same way: those
+ * releasing early, leaving the button, losing focus or going offline cancels. So does a
+ * second finger anywhere else, which may be on its way to Cancel; one on the button itself
+ * is ignored. The keyboard equivalent is Enter or Space, and assistive technology activates it the same way: those
  * clicks carry no pointer, so they confirm at once. Offline it stays focusable,
  * aria-disabled, with the reason, like MutationButton.
  */
@@ -31,6 +32,7 @@ export function HoldConfirmButton({
   const offline = useConnection() === "offline";
   const hintId = useId();
   const reasonId = useId();
+  const button = useRef<HTMLButtonElement>(null);
   const timer = useRef<number | null>(null);
   /** The pointer holding the button, while a hold runs. */
   const holder = useRef<number | null>(null);
@@ -38,27 +40,31 @@ export function HoldConfirmButton({
   const pressed = useRef(false);
   const [holding, setHolding] = useState(false);
 
-  const stop = () => {
+  const stop = useCallback(() => {
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
     holder.current = null;
     setHolding(false);
-  };
+  }, []);
   /** Ends a hold that no click will follow, so the next Enter or Space still confirms. */
-  const abandon = () => {
+  const abandon = useCallback(() => {
     stop();
     pressed.current = false;
-  };
+  }, [stop]);
 
   // Going offline mid-hold cancels it, and unmounting mid-hold confirms nothing.
   useEffect(() => {
-    if (!offline) return;
-    if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = null;
-    holder.current = null;
-    pressed.current = false;
-    setHolding(false);
-  }, [offline]);
+    if (offline) abandon();
+  }, [offline, abandon]);
+  useEffect(() => {
+    if (!holding) return;
+    const onOther = ({ target }: Event) => {
+      if (!button.current?.contains(target as Node)) abandon();
+    };
+    // On the window, so that it also sees a press that `press.ts` refuses as a double tap.
+    window.addEventListener("pointerdown", onOther, true);
+    return () => window.removeEventListener("pointerdown", onOther, true);
+  }, [holding, abandon]);
   useEffect(() => {
     const pending = timer;
     return () => {
@@ -69,12 +75,11 @@ export function HoldConfirmButton({
   const onPointerDown = (event: PointerEvent<HTMLButtonElement>) => {
     if (offline || event.button !== 0 || timer.current !== null) return;
     holder.current = event.pointerId;
-    // jsdom and some webviews have no pointer capture; the hold works without it.
-    try {
-      event.currentTarget.setPointerCapture?.(event.pointerId);
-    } catch {
-      // A pointer that is no longer active cannot be captured.
-    }
+    // A browser gives a finger's events to what it touched first, and then never says that it left.
+    // jsdom has no pointer capture.
+    const touched = event.target as Element;
+    if (touched.hasPointerCapture?.(event.pointerId))
+      touched.releasePointerCapture(event.pointerId);
     pressed.current = true;
     setHolding(true);
     timer.current = window.setTimeout(() => {
@@ -98,6 +103,7 @@ export function HoldConfirmButton({
   return (
     <span className="pp-mutation">
       <button
+        ref={button}
         type="button"
         className="pp-button pp-button-primary pp-hold-confirm"
         data-holding={holding || undefined}

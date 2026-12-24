@@ -1,12 +1,12 @@
 import type { FarmPrinterList, Health, PrinterConfig, SendQueue } from "@print-partner/rust-client";
-import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App } from "../App";
+import { App, createQueryClient } from "../App";
 import { overviewOf } from "../core/overview.test-utils";
 import { routes } from "../routes";
+import { fileNames } from "./queueMove";
 
 const QUEUE = "/api/v2/printer-send-queue";
 const json = (body: unknown, status = 200) => Response.json(body, { status });
@@ -176,7 +176,8 @@ function serve({
     return json({}, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = createQueryClient();
+  queryClient.setDefaultOptions({ queries: { retry: false } });
   const router = createMemoryRouter(routes, { initialEntries: ["/farm"] });
   render(<App router={router} queryClient={queryClient} />);
   return {
@@ -350,13 +351,143 @@ describe("bulk move", () => {
     fireEvent.click(await screen.findByRole("checkbox", { name: "Select c.gcode" }));
     fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
     fireEvent.click(await screen.findByRole("button", { name: "Core One 2" }));
-    const alert = await screen.findByText(
-      /The queue changed since it was loaded, so nothing moved/,
+    await screen.findByText(
+      /^The core refused to move c\.gcode to Core One 2, because the queue changed since it was loaded\./,
     );
     const before = reads();
-    fireEvent.click(within(alert.parentElement!).getByRole("button", { name: "Reload queue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reload queue" }));
     await waitFor(() => expect(reads()).toBe(before + 1));
-    expect(screen.queryByText(/nothing moved/)).toBeNull();
+    expect(screen.queryByText(/refused to move/)).toBeNull();
+  });
+
+  /** Each notice above the queue is an alert of its own, so that a new one is read out alone. */
+  const noticeTexts = () =>
+    [...document.querySelectorAll(".pp-queue-notice [role=alert]")].map((one) => one.textContent);
+
+  it.each([
+    ["in the open picker", false, "Nothing moved: No such printer."],
+    [
+      "on the page once the picker is closed",
+      true,
+      "The core refused to move c.gcode to Core One 2: No such printer.",
+    ],
+  ])("says a refusal once, %s", async (_, isClosed, text) => {
+    let answer = (_: Response) => {};
+    const { posts } = serve({ answer: () => new Promise((done) => (answer = done)) });
+    await moveToCoreOne2("c");
+    await waitFor(() => expect(posts).toHaveLength(1));
+    if (isClosed) fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(isClosed));
+    const refusal = { title: "Not Found", code: "printer_unknown", status: 404, type: "gone" };
+    await act(async () => answer(json({ ...refusal, detail: "No such printer." }, 404)));
+    const said = await screen.findAllByText(/No such printer/);
+    expect(said.map(({ textContent }) => textContent)).toEqual([text]);
+    expect(said[0]!.closest("[role=dialog]") === null).toBe(isClosed);
+    expect(said[0]!.closest("[role=alert]")).toBeTruthy();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it.each([
+    ["moved", false, []],
+    [
+      "lost its answer",
+      true,
+      [expect.stringMatching(/did not arrive, so c\.gcode may have moved to Core One 3\./)],
+    ],
+  ])(
+    "names the Move that a late refusal is about when a later one %s",
+    async (_, isLost, later) => {
+      const moved = { moved: [plate("c", "p4")], skipped: [], version: 8 };
+      let refuse = () => {};
+      const { posts } = serve({
+        answer: () => {
+          if (posts.length > 1)
+            return isLost ? Promise.reject(new TypeError("network")) : json(moved);
+          const refusal = {
+            title: "Not Found",
+            code: "printer_unknown",
+            detail: "No such printer.",
+          };
+          return new Promise(
+            (done) => (refuse = () => done(json({ ...refusal, status: 404 }, 404))),
+          );
+        },
+      });
+      await moveToCoreOne2("c");
+      await waitFor(() => expect(posts).toHaveLength(1));
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Core One 3" }));
+      await waitFor(() => expect(posts).toHaveLength(2));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await act(async () => refuse());
+      const refused = await screen.findByText(
+        "The core refused to move c.gcode to Core One 2: No such printer.",
+      );
+      expect(noticeTexts()).toEqual([...later, refused.textContent]);
+    },
+  );
+
+  it.each([
+    [
+      "refused",
+      () => json({ title: "Q", code: "version_changed", status: 409, type: "conflict" }, 409),
+      (file: string) =>
+        `The core refused to move ${file} to Core One 2, because the queue changed since it was loaded. Reload the queue and try again.`,
+    ],
+    [
+      "lost",
+      () => Promise.reject(new TypeError("network")),
+      (file: string) => expect.stringContaining(`${file} may have moved to Core One 2.`),
+    ],
+  ])("keeps a notice for each Move to one printer when both are %s", async (_, answer, text) => {
+    const held: (() => void)[] = [];
+    const { posts } = serve({
+      answer: () =>
+        new Promise((done, fail) =>
+          held.push(() => void Promise.resolve().then(answer).then(done, fail)),
+        ),
+    });
+    await moveToCoreOne2("c");
+    await waitFor(() => expect(posts).toHaveLength(1));
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select b.gcode" }));
+    await moveToCoreOne2("a");
+    await waitFor(() => expect(posts).toHaveLength(2));
+    await act(async () => held[1]!());
+    await screen.findByText(/b\.gcode/, { selector: ".pp-queue-notice p" });
+    await act(async () => held[0]!());
+    await waitFor(() =>
+      expect(noticeTexts()).toEqual([text("a.gcode and b.gcode"), text("c.gcode")]),
+    );
+  });
+
+  it("tells one try from another when the same Move was sent twice", async () => {
+    let lose = () => {};
+    const { posts } = serve({
+      answer: () =>
+        posts.length === 1
+          ? new Promise((_, fail) => (lose = () => fail(new TypeError("network"))))
+          : json({ title: "Q", code: "version_changed", status: 409, type: "conflict" }, 409),
+    });
+    await moveToCoreOne2("c");
+    await waitFor(() => expect(posts).toHaveLength(1));
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Core One 2" }));
+    await screen.findByText(/^The core refused to move c\.gcode/);
+    await act(async () => lose());
+    // The first try can have moved it, so nothing here says that it did not move.
+    await waitFor(() =>
+      expect(noticeTexts()).toEqual([
+        expect.stringMatching(/^The core refused to move c\.gcode to Core One 2, because/),
+        expect.stringMatching(/c\.gcode may have moved to Core One 2\./),
+      ]),
+    );
   });
 });
 
@@ -387,6 +518,17 @@ describe("reorder", () => {
     expect(posts).toHaveLength(2);
   });
 
+  it("names the plate and its queue when the core refuses a reorder", async () => {
+    serve({
+      answer: () => json({ title: "Q", detail: "Busy.", status: 409, type: "conflict" }, 409),
+    });
+    await within(await grid()).findByText("a.gcode");
+    fireEvent.keyDown(rowOf("a"), { key: "ArrowDown", altKey: true });
+    expect(
+      await screen.findByText("The core refused to move a.gcode in Core One 1's queue: Busy."),
+    ).toBeTruthy();
+  });
+
   it("offers Move up, Move down and Move to top buttons, and skips the highlight for reduced motion", async () => {
     motion(true);
     const { posts } = serve();
@@ -398,6 +540,15 @@ describe("reorder", () => {
     expect(rowOf("b").hasAttribute("data-moved")).toBe(false);
     expect(screen.queryByRole("button", { name: /Move up: d\.gcode/ })).toBeNull();
   });
+});
+
+it.each([
+  [["a"], "a.gcode"],
+  [["a", "b"], "a.gcode and b.gcode"],
+  [["a", "b", "c"], "a.gcode, b.gcode and 1 more plate"],
+  [["a", "b", "c", "d"], "a.gcode, b.gcode and 2 more plates"],
+])("names %j as %s", (ids, words) => {
+  expect(fileNames(ids.map((id) => plate(id, "p1")))).toBe(words);
 });
 
 it("windows a 500-row queue against the page scroll and passes axe with a selection", async () => {
@@ -684,6 +835,60 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
     expect(posts).toHaveLength(2);
   });
 
+  it("shows the Undo in a Farm log whose first read started before it landed", async () => {
+    let land: (() => void) | undefined;
+    let answerOld: (() => void) | undefined;
+    let done = false;
+    const { fetchMock, queryClient, router } = serve({
+      answer: ({ path }) =>
+        path === `${QUEUE}/undo`
+          ? new Promise((answer) => (land = () => answer(json({ items: [], version: 9 }))))
+          : undefined,
+    });
+    const inner = fetchMock.getMockImplementation()!;
+    const log = () =>
+      json({
+        entries: done
+          ? [
+              {
+                id: "queue_undo:9",
+                kind: "queue_undo",
+                at: "2026-11-05T10:50:00.000Z",
+                summary: "Undid: a re-queue",
+                build_ids: [],
+                printer_ids: [],
+                units_confirmed: null,
+                units_rejected: null,
+                undoes: null,
+                send_state: null,
+                undo_token: null,
+                undo: { undoable: false, reason: "undo_entry", detail: null },
+              },
+            ]
+          : [],
+        next_cursor: null,
+      });
+    fetchMock.mockImplementation((path, init) => {
+      if (path !== "/api/v2/farm-log") return inner(path, init);
+      const answer = log();
+      if (done) return Promise.resolve(answer);
+      return new Promise((land) => (answerOld = () => land(answer)));
+    });
+    await grid();
+    fireEvent.click(await requeueD());
+    await within(bar()).findByText("Last change: Re-queued d.gcode on Core One 1");
+    fireEvent.click(within(bar()).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(land).toBeTruthy());
+    await act(() => router.navigate("/farm/log"));
+    await waitFor(() => expect(answerOld).toBeTruthy());
+    done = true;
+    await act(async () => land!());
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    await act(() => new Promise((next) => setTimeout(next, 50)));
+    answerOld!();
+    expect(await screen.findByText("Undid: a re-queue")).toBeTruthy();
+  });
+
   it("offers no Undo for a re-queue answered after a Move that moved nothing", async () => {
     let deliver = () => {};
     const requeued = { item: plate("d2", "p1"), version: 8, undo_token: "tok-late" };
@@ -840,7 +1045,9 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
       await moveToCoreOne2("a");
       await waitFor(() => expect(screen.queryByText("a.gcode")).toBeNull());
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      expect(screen.getByRole("alert").textContent).toMatch(/so the plates may have moved\./);
+      expect(screen.getByRole("alert").textContent).toMatch(
+        /so a\.gcode may have moved to Core One 2\./,
+      );
       await waitFor(() =>
         expect(document.activeElement).toBe(screen.getByRole("button", { name: "Reload queue" })),
       );

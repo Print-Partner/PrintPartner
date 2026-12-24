@@ -178,6 +178,43 @@ describe("HoldConfirmButton", () => {
     expect(button.getAttribute("data-holding")).toBeNull();
   });
 
+  it("cancels a hold when a second finger goes down elsewhere, as on its way to Cancel", () => {
+    const onConfirm = vi.fn();
+    openSheet({ onConfirm });
+    const button = holdButton();
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+    act(() => vi.advanceTimersByTime(700));
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Close" }), { pointerId: 2 });
+    expect(button.getAttribute("data-holding")).toBeNull();
+    act(() => vi.advanceTimersByTime(2000));
+    fireEvent.pointerUp(button, { pointerId: 1 });
+    expect(onConfirm).not.toHaveBeenCalled();
+    fireEvent.click(button, { detail: 0 });
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels a hold for a second finger whose own press is refused as a double tap", () => {
+    const onConfirm = vi.fn();
+    render(<Harness onConfirm={onConfirm} />);
+    const opener = screen.getByRole("button", { name: "Open details" });
+    const tap = { pointerId: 1, clientX: 100 };
+    fireEvent.pointerDown(opener, tap);
+    fireEvent.pointerUp(opener, tap);
+    fireEvent.click(opener, { clientX: 100, detail: 1 });
+    act(() => vi.advanceTimersByTime(170));
+    fireEvent.pointerDown(holdButton(), { button: 0, pointerId: 2, clientX: 500 });
+    act(() => vi.advanceTimersByTime(350));
+    const close = screen.getByRole("button", { name: "Close" });
+    const second = { pointerId: 3, clientX: 100 };
+    fireEvent.pointerDown(close, second);
+    fireEvent.pointerUp(close, second);
+    fireEvent.click(close, { clientX: 100, detail: 1 });
+    act(() => vi.advanceTimersByTime(2000));
+    expect(onConfirm).not.toHaveBeenCalled();
+    // That press still does nothing else.
+    expect(close.isConnected).toBe(true);
+  });
+
   it("cancels a hold when Print Partner goes offline mid-hold", () => {
     const onConfirm = vi.fn();
     const { rerender } = openSheet({ onConfirm });

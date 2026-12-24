@@ -4,7 +4,6 @@ import { useId } from "react";
 import { Link } from "react-router";
 import { usePlanHold } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
-import { rereadBuild } from "../core/reread";
 import { writeCore } from "../core/rust";
 import { reason } from "../core/writes";
 import { useConnection } from "../frame/connection";
@@ -114,14 +113,10 @@ export function ApplyPanel() {
   const decision = useMutation({
     mutationFn: ({ action, route }: Choice) => writeCore(route, { id: action.id }),
     retry: false,
-    onSettled: async (_result, _error, { action, route }) => {
-      if (route !== "applyProposal") {
-        return client.invalidateQueries({ queryKey: proposalsQuery.queryKey });
-      }
-      // The user can have opened the Build before the answer, and its first reads can be older.
-      const build = action.plan_id > 0 && rereadBuild(client, action.plan_id);
-      await Promise.all([client.invalidateQueries({ queryKey: ["core"] }), build]);
-    },
+    onSettled: (_result, _error, { route }) =>
+      client.invalidateQueries({
+        queryKey: route === "applyProposal" ? ["core"] : proposalsQuery.queryKey,
+      }),
   });
   return (
     <>

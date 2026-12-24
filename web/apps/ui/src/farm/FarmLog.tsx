@@ -209,7 +209,7 @@ export function FarmLog() {
             onUndo={start}
             table={table}
           />
-          <OlderEntries query={query} table={table} />
+          <OlderEntries query={query} queryKey={farmLogQuery.queryKey} table={table} />
         </>
       )}
       empty={{

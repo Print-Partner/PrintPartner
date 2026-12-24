@@ -231,7 +231,8 @@ adding client-side part filtering without a second Plan or machine lifecycle. No
   keeps the last next action with its time, with a Retry.
 - **States.** Both screens map their query through `queryScreenState`
   (`src/screen/queryState.ts`): loading, empty, error with the last-known data,
-  its time and Retry, and offline with what was loaded. A Build ID that is not a
+  its time and Retry, and offline with what was loaded. The Plan tab also shows
+  the error state when a refresh has had no answer for 15 seconds. A Build ID that is not a
   positive safe integer, or that the core answers 404 for, is Not found.
 - **Keyboard.** Up, Down, Home and End move focus between the Build links. Rows
   are keyed by Build ID, so a refetch keeps focus where it was.

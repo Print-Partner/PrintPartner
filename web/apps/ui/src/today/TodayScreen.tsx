@@ -17,6 +17,7 @@ import { isAutoRetryableLostSend, lostSend, newKey, resendable } from "../core/w
 import { useConnection } from "../frame/connection";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { queryScreenState } from "../screen/queryState";
+import { ReflowControl } from "../screen/Reflow";
 import { isRequeueKey, oncePerPress, QueueUndoBar, useRequeue } from "../screen/queueUndo";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import {
@@ -622,6 +623,7 @@ function Tonight({
       <h2 id="pp-tonight-title">Tonight</h2>
       {list ? (
         <>
+          <ReflowControl />
           <QueueUndoBar />
           {requeue.feedback}
           {showReason && (

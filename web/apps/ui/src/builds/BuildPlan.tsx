@@ -42,7 +42,7 @@ import { NotFound } from "../screen/screens";
 import { ModuleOff, MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import { plural } from "../today/beds";
 import { BuildTabs } from "./BuildWorkspace";
-import { ExperimentOption, holdersOf } from "./ExperimentOption";
+import { ExperimentOption, useHolders } from "./ExperimentOption";
 import { planKey, useMatchStep } from "./PlanReconcile";
 import {
   readPlanDraft,
@@ -966,14 +966,6 @@ function Changes({ changes }: { changes: PreviewChanges }) {
             (d) => `Order ${d.order_number} is also on ${d.name}`,
           )}
         />
-        {changes.duplicate_orders.length > 0 && (
-          <ExperimentOption
-            holders={changes.duplicate_orders.map((d) => ({
-              profileId: d.profile_id,
-              name: d.name,
-            }))}
-          />
-        )}
       </Section>
     </>
   );
@@ -1041,6 +1033,17 @@ function GatePreview({
   match: ReturnType<typeof useMatchStep>;
 }) {
   const refused = match.needed ? null : preview.error;
+  const holders = useHolders(data, preview.error);
+  const holding = JSON.stringify(holders);
+  // Start can now be for another Build, or name, than it showed when a press on it began.
+  useLayoutEffect(endPress, [holding]);
+  // What a preview lists is above the experiment. When it is back after a failed preview, it can
+  // push the name being typed out of view. While it stays, the user may have scrolled up to it.
+  const listed = data !== undefined;
+  useLayoutEffect(() => {
+    const focused = document.activeElement;
+    if (listed && focused?.closest(".pp-experiment")) focused.scrollIntoView({ block: "nearest" });
+  }, [listed]);
   return (
     <>
       {preview.isPending && <p role="status">Checking what Accept would change.</p>}
@@ -1053,9 +1056,6 @@ function GatePreview({
           </button>
         </div>
       )}
-      {refused && holdersOf(refused).length > 0 && (
-        <ExperimentOption holders={holdersOf(refused)} />
-      )}
       {data && (
         <>
           {match.done}
@@ -1067,6 +1067,7 @@ function GatePreview({
           )}
         </>
       )}
+      {holders.length > 0 && <ExperimentOption holders={holders} />}
     </>
   );
 }

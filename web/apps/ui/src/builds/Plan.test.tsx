@@ -2300,6 +2300,18 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     expect(field("Customer").value).toBe("Acme Tools");
   });
 
+  it("still says that a save may have landed when the user leaves its field after it", async () => {
+    const header = "/api/v2/plans/2/drafts/header";
+    const { fetchMock } = await openPlan(lostThenRefused(header));
+    enter(field("Name"), "Bracket kit v9");
+    fireEvent.keyDown(field("Name"), { key: "Enter" });
+    await screen.findByText(/^Save not confirmed: /);
+    fireEvent.blur(field("Name"));
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    expect(screen.getByText(/^Save not confirmed: /)).toBeTruthy();
+    expect(sentTo(fetchMock, header)).toHaveLength(2);
+  });
+
   it("still says that an Accept may have gone through when the session ends after it", async () => {
     const { fetchMock } = await openPlan(() => {
       endRequests(true);

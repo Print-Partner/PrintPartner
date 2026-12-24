@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { fetchCore } from "../core/client";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import { routes } from "../routes";
 
@@ -161,6 +162,8 @@ describe("Settings devices", () => {
     fireEvent.click(within(screen.getByRole("dialog", { name: "Revoke this device?" }))
       .getByRole("button", { name: "Revoke and sign out" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    // A write that still waits must not reach the next session.
+    await expect(fetchCore("/api/v2/plans", { method: "POST" })).rejects.toThrow("nothing was sent");
     expect(writes()).toEqual([{ path: `/settings/devices/${LAPTOP.id}`, method: "DELETE" }]);
   });
 

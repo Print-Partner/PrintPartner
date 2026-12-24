@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-libra
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
-import { endRequests } from "../core/client";
+import { endRequests, fetchCore } from "../core/client";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { routes } from "../routes";
 import { LOST_RESTORE, SIGNED_OUT_RESTORE } from "./BackupsSection";
@@ -422,8 +422,11 @@ describe("Backups: signed out", () => {
     expect(clicked).toEqual([]);
   });
 
-  it("keeps the page after a refused restore, and does not say what came of it", async () => {
-    const fake = core(undefined, { stage: () => json(PREVIEW), restore: () => json({ detail: "refused" }, 401) });
+  it.each([
+    ["the gateway", () => json({ detail: "refused" }, 401)],
+    ["the core", () => restoreProblem(401)],
+  ])("keeps the page after a restore refused by %s, and does not say what came of it", async (_, restore) => {
+    const fake = core(undefined, { stage: () => json(PREVIEW), restore });
     const { region, dialog, router } = await confirming(fake);
     fireEvent.click(within(dialog).getByRole("button", { name: "Replace this installation" }));
     expect(await within(dialog).findByText(SIGNED_OUT_RESTORE)).toBeTruthy();
@@ -755,7 +758,7 @@ describe("Backups: restore", () => {
     const fake = core(undefined, { stage: () => json(PREVIEW), restore: answer });
     const { region, dialog } = await confirming(fake);
     fireEvent.click(within(dialog).getByRole("button", { name: "Replace this installation" }));
-    expect((await within(dialog).findByRole("alert")).textContent).toBe(LOST_RESTORE);
+    expect(await within(dialog).findByText(LOST_RESTORE)).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Reload" })).toBeTruthy();
     expectLocked(region);
     fireEvent.keyDown(dialog, { key: "Escape" });
@@ -799,6 +802,22 @@ describe("Backups: restore", () => {
 });
 
 /** A real loopback server for the restore POST, so Node's own fetch decides whether to follow. */
+describe("Backups: after a restore", () => {
+  it.each([
+    ["done", () => json(RESTORED), /^Restore complete/],
+    ["perhaps done", () => Promise.reject(new TypeError("Failed to fetch")), LOST_RESTORE],
+  ])("sends nothing to the restored installation when the restore is %s", async (_, restore: Answer, said) => {
+    const fake = core(undefined, { stage: () => json(PREVIEW), restore });
+    const { dialog } = await confirming(fake);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace this installation" }));
+    expect(await within(dialog).findByText(said)).toBeTruthy();
+    expect(within(dialog).getByText(/^You were signed out/)).toBeTruthy();
+    const orders = "/api/v2/modules/orders";
+    await expect(fetchCore(orders, { method: "PUT" })).rejects.toThrow("nothing was sent");
+    expect(fake.fetchMock.mock.calls.filter(([path]) => path === orders)).toEqual([]);
+  });
+});
+
 describe("Backups: a redirected restore", () => {
   const received: string[] = [];
   let redirect: { status: 307 | 308; to: "/ok" | "/problem" } = { status: 307, to: "/ok" };
@@ -836,7 +855,7 @@ describe("Backups: a redirected restore", () => {
     const fake = core(undefined, { stage: () => json(PREVIEW), restore: (init) => nodeFetch(`${origin}${RESTORE}`, init) });
     const { region, dialog } = await confirming(fake);
     fireEvent.click(within(dialog).getByRole("button", { name: "Replace this installation" }));
-    expect((await within(dialog).findByRole("alert")).textContent).toBe(LOST_RESTORE);
+    expect(await within(dialog).findByText(LOST_RESTORE)).toBeTruthy();
     expectLocked(region);
     expect(received).toEqual([`POST ${RESTORE}`]);
   });

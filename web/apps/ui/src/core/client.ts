@@ -28,6 +28,8 @@ export class CoreError extends Error {
    * body or a malformed member such as `"code": null` leaves it false.
    */
   problem = false;
+  /** False when this page refused the request itself (`refuseEnded`), so the core never saw it. */
+  sent = true;
 
   constructor(
     readonly status: number,
@@ -187,13 +189,17 @@ export function refuseEnded(path: string) {
   if (!ended || PUBLIC.has(path)) return;
   const error = new CoreError(401, path, "You were signed out, so nothing was sent.");
   error.problem = true;
+  error.sent = false;
   throw error;
 }
 
 type FetchOptions = Unauthorized & { rejectRedirect?: boolean };
 
-/** Every 401 comes here, and no caller can hide one. */
-function reportUnauthorized({ keepPage }: Unauthorized = {}) {
+/**
+ * Ends this page's session. Every 401 comes here, and no caller can hide one. So does a restore
+ * that is done or may be, which ends every session.
+ */
+export function reportUnauthorized({ keepPage }: Unauthorized = {}) {
   for (const listener of unauthorized) listener({ keepPage });
 }
 

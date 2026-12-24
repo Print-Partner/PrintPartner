@@ -27,7 +27,12 @@ export function useModule(name: ModuleName): ModuleStatus | undefined {
  */
 export const healthQuery = queryOptions({
   queryKey: ["core", "modules"],
-  queryFn: ({ signal }) => readCore("readHealth", {}, signal, undefined, { rejectRedirect: true }),
+  queryFn: async ({ signal }) => {
+    const health = await readCore("readHealth", {}, signal, undefined, { rejectRedirect: true });
+    // `enabled` stops no read or retry that was already waiting when the session ended.
+    if (requestsEnded()) throw new Error("The session ended, so its Modules stay as they are.");
+    return health;
+  },
   enabled: () => !requestsEnded(),
   staleTime: 30_000,
   refetchInterval: (query) =>

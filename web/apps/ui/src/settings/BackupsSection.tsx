@@ -1,6 +1,6 @@
 import { routePath, routes, type RouteResponse } from "@print-partner/rust-client";
 import { useId, useLayoutEffect, useRef, useState } from "react";
-import { CoreError, fetchCore, signedOut } from "../core/client";
+import { CoreError, fetchCore, reportUnauthorized, signedOut } from "../core/client";
 import { startDownload } from "../core/download";
 import { ContractError, RequestContractError, writeCore } from "../core/rust";
 import { reason } from "../core/writes";
@@ -64,11 +64,7 @@ async function sendRestore(preview: Preview): Promise<void> {
 }
 
 export const LOST_RESTORE = "The answer was lost. Reload to see which installation is open.";
-/**
- * The gateway refuses an ended session before the core sees the request. But a restore ends every
- * session itself, and a browser sends a request again when a kept connection drops, so this can
- * also be the answer to the second try of a restore that is done.
- */
+/** A 401 can be the answer to the second try of a restore that is done (`restoreAnswer.ts`). */
 export const SIGNED_OUT_RESTORE =
   "You were signed out before the core confirmed the restore. Reload and sign in to see which installation is open.";
 
@@ -298,6 +294,8 @@ function CheckBackup({ offline, reasonId, restore }: { offline: boolean; reasonI
     } catch (failure) {
       outcome = restoreFailure(failure);
     }
+    // Nothing this page still holds or waits to send may reach the restored installation.
+    if (outcome.kind !== "refused") reportUnauthorized({ keepPage: true });
     // Settings may have closed while the request ran; the store keeps the outcome either way.
     setRestore(outcome);
     if (outcome.kind === "refused" && outcome.chooseAgain) {

@@ -1,4 +1,5 @@
 import {
+  hashKey,
   QueryClient,
   QueryClientProvider,
   onlineManager,
@@ -33,27 +34,40 @@ const lostAnswers = new WeakMap<object, Error>();
 
 /**
  * A 401 to a write says nothing about an earlier try of it whose answer was lost, so that one's
- * error stands. Once the session has ended the write is not even sent.
+ * error stands. Once the session has ended the write is not even sent. Leaving a Plan field whose
+ * save failed sends its value again as a new write, so the writes of one Plan (`KEEP_EDITS`, one
+ * at a time under one key) share the last lost answer in `lostEdits`.
  */
-const keepLostAnswer =
-  (send: NonNullable<MutationOptionsAny["mutationFn"]>): typeof send =>
-  async (variables: unknown, context) => {
+function keepLostAnswer<T extends MutationOptionsAny>(options: T, lostEdits: Map<string, Error>) {
+  const { mutationFn: send, mutationKey, meta } = options;
+  if (!send) return options;
+  const plan = mutationKey && keepsEdits(meta) ? hashKey(mutationKey) : "";
+  const keep = (write: object, error?: Error) => {
+    if (!error) lostAnswers.delete(write);
+    else lostAnswers.set(write, error);
+    if (!error || !plan) lostEdits.delete(plan);
+    else lostEdits.set(plan, error);
+  };
+  const mutationFn: typeof send = async (variables: unknown, context) => {
     const write = typeof variables === "object" && variables !== null ? variables : context;
-    const lost = lostAnswers.get(write);
+    const lost = lostAnswers.get(write) ?? lostEdits.get(plan);
     if (lost && requestsEnded()) throw lost;
     try {
       const answer = await send(variables as never, context);
-      lostAnswers.delete(write);
+      keep(write);
       return answer;
     } catch (error) {
       if (lost && signedOut(error)) throw lost;
-      if (error instanceof Error && resendable(error)) lostAnswers.set(write, error);
-      else lostAnswers.delete(write);
+      keep(write, error instanceof Error && resendable(error) ? error : undefined);
       throw error;
     }
   };
+  return { ...options, mutationFn };
+}
 
 class AppQueryClient extends QueryClient {
+  readonly #lostEdits = new Map<string, Error>();
+
   override defaultQueryOptions<
     TQueryFnData = unknown,
     TError = DefaultError,
@@ -96,9 +110,7 @@ class AppQueryClient extends QueryClient {
   override defaultMutationOptions<T extends MutationOptionsAny>(options?: T): T {
     const merged = super.defaultMutationOptions(options);
     if (options?._defaulted) return merged;
-    const sent = merged.mutationFn
-      ? { ...merged, mutationFn: keepLostAnswer(merged.mutationFn) }
-      : merged;
+    const sent = keepLostAnswer(merged, this.#lostEdits);
     const retry = merged.retry;
     if (!retry) return sent;
     return {

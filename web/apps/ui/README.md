@@ -131,11 +131,13 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   and this change is not saved. Copy it before you sign in."
   (`src/auth/SignedOutNote.tsx`).
   From then on it is only to copy from. Printer status stops at the last reading; a file's
-  preview image can still load. A write whose answer was lost before that still says so. The page
+  preview image can still load. A write whose answer was lost before that still says so, also when
+  the user leaves its field or presses Create again. The page
   stays open even when that text is saved by now: a wrong guess would lose text
   (`src/frame/typedText.ts`). Search boxes and passwords do not count.
 
-  Once a session ends, by a 401 or by **Sign out**, this load of the app sends nothing more
+  Once a session ends, by a 401, by **Sign out**, by revoking this device or by a restore that is
+  done or may be, this load of the app sends nothing more
   (`endRequests` in `src/core/client.ts`) and starts no download, also after signing in again,
   here or in another tab: the new session can be on other data, such as a restored backup. Only
   `/health` and what the sign-in screens use still go out. Signing in, Back, or leaving a kept

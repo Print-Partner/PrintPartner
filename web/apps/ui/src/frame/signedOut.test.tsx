@@ -68,6 +68,7 @@ afterEach(() => {
 function openApp(path: string, integrations: unknown[] = []) {
   let signedIn = true;
   let refuseWrite = false;
+  let loseWrite = false;
   const sent: string[] = [];
   const answers: Record<string, unknown> = {
     "/api/v2/board/builds": { builds: [BUILD] },
@@ -90,6 +91,10 @@ function openApp(path: string, integrations: unknown[] = []) {
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/health") return json(HEALTH);
       sent.push(`${init?.method ?? "GET"} ${url}`);
+      if (loseWrite && init?.method === "POST") {
+        loseWrite = signedIn = false;
+        throw new TypeError("Failed to fetch");
+      }
       const refused = refuseWrite && init?.method === "POST";
       if (refused) refuseWrite = false;
       if (!signedIn || refused) return json({ detail: "refused" }, 401);
@@ -124,6 +129,10 @@ function openApp(path: string, integrations: unknown[] = []) {
     /** Refuses the next write only, as when the user signs in elsewhere right after it. */
     refuseNextWrite: () => {
       refuseWrite = true;
+    },
+    /** Loses the answer to the next write, and the session ends before anything else is read. */
+    loseNextWrite: () => {
+      loseWrite = true;
     },
     signInElsewhere: () => {
       signedIn = true;
@@ -181,6 +190,24 @@ describe("typed text when the session ends", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Create" }));
     await dialog.findByText("You were signed out, so the Build was not created.");
     expect(app.path()).toBe("/builds");
+  });
+
+  it("still says that a Build may have been created when Create is pressed again", async () => {
+    const app = openApp("/builds");
+    fireEvent.click(await screen.findByRole("button", { name: "Create Build" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    const name = dialog.getByRole("textbox", { name: "Name" });
+    type(name, "Printer enclosure");
+    fireEvent.change(name, { target: { value: "Printer enclosure" } });
+    const create = dialog.getByRole<HTMLButtonElement>("button", { name: "Create" });
+    app.sent.length = 0;
+    app.loseNextWrite();
+    fireEvent.click(create);
+    await dialog.findByText(/^Could not confirm the Build was created/);
+    fireEvent.click(create);
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    expect(dialog.getByText(/^Could not confirm the Build was created/)).toBeTruthy();
+    expect(app.sent.filter((sent) => sent.startsWith("POST"))).toHaveLength(1);
   });
 
   it("opens sign-in at once when a removal is refused, and sends it once", async () => {

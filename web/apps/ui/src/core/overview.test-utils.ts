@@ -32,7 +32,7 @@ const workflow = (label: string) => ({
   },
 });
 
-const build = {
+export const build = {
   id: 2,
   name: "Bracket kit",
   order_number: null,

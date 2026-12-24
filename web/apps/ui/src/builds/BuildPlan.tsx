@@ -30,7 +30,7 @@ import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
 import { useModule } from "../core/modules";
 import { PLAN_NETWORK, planScope } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
-import { reread, rereadBuild } from "../core/reread";
+import { rereadBuild } from "../core/reread";
 import { readCore, writeCore } from "../core/rust";
 import { LeftScreen, useHere, whileHere } from "../core/whileHere";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
@@ -1192,7 +1192,9 @@ function useAccept(
       // This gate is gone and cannot say what happened, so the Plan tab must show it.
       if (!here.current) void rereadBuild(client, id);
       // The next Accept is a new request, for a new preview.
-      if (!resendable(error)) void reread(client, previewKey(id, draftId));
+      if (!resendable(error)) {
+        void client.invalidateQueries({ queryKey: previewKey(id, draftId) });
+      }
     },
   });
   // From the cache and not from `accept`, which knows only what this gate sent.

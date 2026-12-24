@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
-import { overviewOf } from "../core/overview.test-utils";
+import { build, overviewOf } from "../core/overview.test-utils";
 import { routes } from "../routes";
 
 const proposal: Proposal = {
@@ -62,9 +62,7 @@ it("shows the proposal source, expiry and dependencies, then reloads after apply
   fireEvent.click(buttons[0]);
   expect(await main.findByText("Applied: Apply reviewed Draft")).toBeTruthy();
   expect(main.queryByRole("heading", { name: proposal.label })).toBeNull();
-  expect(
-    main.getAllByRole<HTMLButtonElement>("button", { name: "Apply" })[0].disabled,
-  ).toBe(false);
+  expect(main.getAllByRole<HTMLButtonElement>("button", { name: "Apply" })[0].disabled).toBe(false);
 });
 
 it("refuses Apply without a network, with the reason, and sends nothing on reconnect", async () => {
@@ -131,4 +129,38 @@ it("shows the Build's new next action when its first read started before the App
   overview.answerOld();
   expect(await screen.findByText("New step")).toBeTruthy();
   expect(screen.queryByText("Old step")).toBeNull();
+});
+
+const json = (body: unknown) => Response.json(body);
+
+it("shows the Build that an Apply creates when the first read of Builds started before it landed", async () => {
+  let land: (() => void) | undefined;
+  let created = false;
+  const old: (() => void)[] = [];
+  const list = () => json({ profiles: created ? [build] : [] });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path === "/api/v2/proposals")
+        return json({ actions: [{ ...proposal, plan_id: 0 }], omitted: 0 });
+      if (path.endsWith("/apply"))
+        return new Promise((done) => (land = () => done(json("applied"))));
+      if (path !== "/api/v2/plans") return json({});
+      const answer = list();
+      return created ? answer : new Promise((done) => old.push(() => done(answer)));
+    }),
+  );
+  const router = createMemoryRouter(routes, { initialEntries: ["/apply"] });
+  render(<App router={router} queryClient={createQueryClient()} />);
+  const apply = await screen.findByRole<HTMLButtonElement>("button", { name: "Apply" });
+  await waitFor(() => expect(apply.disabled).toBe(false));
+  fireEvent.click(apply);
+  await waitFor(() => expect(land).toBeTruthy());
+  await act(() => router.navigate("/builds"));
+  await waitFor(() => expect(old).toHaveLength(1));
+  created = true;
+  await act(async () => land!());
+  await act(() => new Promise((done) => setTimeout(done, 50)));
+  old[0]!();
+  expect(await screen.findByText("Bracket kit")).toBeTruthy();
 });

@@ -78,14 +78,11 @@ export function ExportActions({ build }: { build: number }) {
     try {
       await downloadCoreFile(exportPath(build, which, remaining));
     } catch (error) {
-      // A 401 opens sign-in through fetchCore's listener; there is nothing to add here.
-      if (!(error instanceof CoreError && error.status === 401)) {
-        setRefusal({
-          download: which,
-          detail: error instanceof Error ? reason(error) : String(error),
-          files: error instanceof CoreError ? error.files : [],
-        });
-      }
+      setRefusal({
+        download: which,
+        detail: error instanceof Error ? reason(error) : String(error),
+        files: error instanceof CoreError ? error.files : [],
+      });
     } finally {
       setBusy(null);
     }

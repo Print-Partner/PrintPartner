@@ -13,7 +13,7 @@ import { readCore, writeCore } from "../core/rust";
 import { sendQueueQuery } from "../core/sendQueue";
 import { useSpoolJoin } from "../core/spools";
 import { tasksQuery, type Task } from "../core/workflow";
-import { isAutoRetryableLostSend, lostSend, newKey, resendable } from "../core/writes";
+import { isAutoRetryableLostSend, lostSend, newKey, offersResend } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { queryScreenState } from "../screen/queryState";
@@ -429,7 +429,7 @@ function CheckoffStatus({ checkoff }: { checkoff: Checkoff }) {
         <div role="alert" className="pp-banner" data-kind="error">
           <p>{failure.what}</p>
           <p className="pp-banner-detail">{failure.error.message}</p>
-          {resendable(failure.error) && (
+          {offersResend(failure.error) && (
             <MutationButton onClick={failure.resend}>Retry</MutationButton>
           )}
         </div>

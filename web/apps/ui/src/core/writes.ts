@@ -1,4 +1,4 @@
-import { CoreError, RedirectedWrite } from "./client";
+import { CoreError, RedirectedWrite, sentSignedOut, signedOut } from "./client";
 import { RequestContractError } from "./rust";
 
 /**
@@ -13,18 +13,23 @@ export const newKey = () =>
       ).join("");
 
 // A send that never reached the core, or whose answer was lost, is resent with the same key;
-// the core answers a repeat with the first receipt and writes nothing. A refusal is not.
+// the core answers a repeat with the first receipt and writes nothing. A refusal is not. A 401
+// to a write that was sent counts as a lost answer (`signedOut`), but that page sends no more.
 export const lostSend = (error: Error) =>
-  !(error instanceof CoreError) && !(error instanceof RequestContractError);
+  !(error instanceof RequestContractError) &&
+  (!(error instanceof CoreError) || sentSignedOut(error));
 export const resendable = (error: Error) =>
-  !(error instanceof RequestContractError) && !(error instanceof CoreError && error.status < 500);
+  lostSend(error) || (error instanceof CoreError && error.status >= 500);
 
 // Automatic mutation retries must never resend a redirected write, even outside AppQueryClient;
 // UI recovery still treats RedirectedWrite as an unconfirmed outcome via lostSend / resendable.
+// Nor one from a session that ended.
 export const isAutoRetryableLostSend = (error: Error) =>
-  !(error instanceof RedirectedWrite) && lostSend(error);
+  !(error instanceof RedirectedWrite) && !signedOut(error) && lostSend(error);
 export const isAutoRetryableResend = (error: Error) =>
-  !(error instanceof RedirectedWrite) && resendable(error);
+  !(error instanceof RedirectedWrite) && !signedOut(error) && resendable(error);
+/** Whether to offer the same write again: not on a page whose session ended, which sends nothing. */
+export const offersResend = (error: Error) => !signedOut(error) && resendable(error);
 
 export const reason = (error: Error) =>
   (error instanceof CoreError && error.detail) || error.message;

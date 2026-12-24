@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import type { QueuedSend } from "../core/sendQueue";
+import { typeOnPage } from "../frame/typedText.test-utils";
 import {
   BED,
   fakeCore,
@@ -421,6 +422,90 @@ describe("Production row actions", () => {
     expect(dispatches(fetchMock)).toHaveLength(2);
   });
 
+  it("says to look after signing in when the session ended with the press, and reads nothing", async () => {
+    const { fetchMock } = fakeCore({
+      items: [item("q", { filename: "busy.gcode" })],
+      dispatch: () => problem(401, "unauthenticated"),
+    });
+    renderAt(fetchMock);
+    const actions = await row("busy.gcode");
+    typeOnPage();
+    fetchMock.mockClear();
+    fireEvent.click(actions.getByRole("button", { name: "Send now" }));
+    const { textContent } = await screen.findByText(/could not confirm what the core did/);
+    expect(textContent).toBe(
+      "Print Partner could not confirm what the core did. After you sign in, check the send queue and the printer before you try again.",
+    );
+    expect(fetchMock.mock.calls.filter(([path]) => path !== "/health")).toHaveLength(1);
+  });
+
+  it("keeps an unconfirmed start on the row when Send now is pressed again after sign-out", async () => {
+    const { fetchMock } = fakeCore({
+      items: [item("s", { filename: "start.gcode", start: true })],
+      dispatch: () => problem(401, "unauthenticated"),
+    });
+    renderAt(fetchMock);
+    const actions = await row("start.gcode");
+    typeOnPage();
+    fireEvent.click(actions.getByRole("button", { name: "Send now" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Start print" }));
+    await screen.findByText(/could not confirm what the core did/);
+    fetchMock.mockClear();
+    for (const name of ["Send now", "Remove"]) {
+      const button = actions.getByRole("button", { name });
+      await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
+      fireEvent.click(button);
+      await act(() => new Promise((settled) => setTimeout(settled, 50)));
+    }
+    expect(actions.getByRole("status").textContent).toMatch(
+      /could not confirm what the core did\. After you sign in, check the send queue/,
+    );
+    expect(fetchMock.mock.calls.filter(([path]) => path !== "/health")).toEqual([]);
+  });
+
+  /** The session ends once `path` is asked for, and every read after that is refused too. */
+  const endsAt = (path: string, fetchMock: ReturnType<typeof fakeCore>["fetchMock"]) => {
+    let ended = false;
+    return vi.fn((asked: string, init?: RequestInit) => {
+      ended ||= asked === path && armed;
+      return ended && asked !== "/health"
+        ? Promise.resolve(problem(401, "unauthenticated"))
+        : fetchMock(asked, init);
+    });
+  };
+  let armed = false;
+
+  it("says to look after signing in when the read after an unclear answer ends the session", async () => {
+    armed = false;
+    const { fetchMock } = fakeCore({
+      items: [item("q", { filename: "busy.gcode" })],
+      dispatch: () => ((armed = true), json({ detail: "no" }, 500)),
+    });
+    renderAt(endsAt("/api/v2/printer-send-queue", fetchMock));
+    const actions = await row("busy.gcode");
+    typeOnPage();
+    fireEvent.click(actions.getByRole("button", { name: "Send now" }));
+    await screen.findByText(
+      /confirm what the core did\. After you sign in, check the send queue and the printer before you try again\.$/,
+    );
+    expect(screen.queryByText(/This row shows what the core has/)).toBeNull();
+  });
+
+  it("asks nothing about a start when the session ended before the printer was read", async () => {
+    armed = false;
+    const { fetchMock } = fakeCore({
+      items: [item("s", { filename: "start.gcode", start: true })],
+    });
+    renderAt(endsAt("/api/v2/printers", fetchMock));
+    const actions = await row("start.gcode");
+    typeOnPage();
+    armed = true;
+    fireEvent.click(actions.getByRole("button", { name: "Send now" }));
+    await screen.findByText("You were signed out, so nothing was sent.");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(dispatches(fetchMock)).toEqual([]);
+  });
+
   it("one write at a time: the row's buttons are off while its write is in flight", async () => {
     let release: (r: Response) => void = () => {};
     const { fetchMock } = fakeCore({
@@ -487,17 +572,28 @@ describe("Production row actions: a redirected Send now", () => {
       queueServers.redirectWith(307);
       const { fetchMock } = fakeCore({ items: [waiting] });
       let afterDispatch = false;
-      renderAt(vi.fn(async (path: string, init?: RequestInit) => {
-        if (path.endsWith("/dispatch")) { afterDispatch = true; return queueServers.forward(path, init); }
-        if (afterDispatch && path === "/api/v2/printer-send-queue") return queueServers.forward(path, init);
-        return fetchMock(path, init);
-      }));
+      renderAt(
+        vi.fn(async (path: string, init?: RequestInit) => {
+          if (path.endsWith("/dispatch")) {
+            afterDispatch = true;
+            return queueServers.forward(path, init);
+          }
+          if (afterDispatch && path === "/api/v2/printer-send-queue")
+            return queueServers.forward(path, init);
+          return fetchMock(path, init);
+        }),
+      );
       fireEvent.click((await row("redirect.gcode")).getByRole("button", { name: "Send now" }));
       expect(await screen.findByText(/could not confirm what the core did/)).toBeTruthy();
       expect(await screen.findByText(/Could not refresh Production\./)).toBeTruthy();
       expect(stateOf("redirect.gcode")).toBe("Not sent");
-      expect(queueServers.first).toEqual(["POST /api/v2/printer-send-queue/q/dispatch", "GET /api/v2/printer-send-queue"]);
+      expect(queueServers.first).toEqual([
+        "POST /api/v2/printer-send-queue/q/dispatch",
+        "GET /api/v2/printer-send-queue",
+      ]);
       expect(queueServers.destination).toEqual([]);
-    } finally { await queueServers.close(); }
+    } finally {
+      await queueServers.close();
+    }
   });
 });

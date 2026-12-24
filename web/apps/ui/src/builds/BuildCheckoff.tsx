@@ -8,9 +8,10 @@ import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from
 import { useOutletContext } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
 import { readCore, writeCore } from "../core/rust";
-import { isAutoRetryableLostSend, lostSend, newKey, reason, resendable } from "../core/writes";
+import { isAutoRetryableLostSend, lostSend, newKey, offersResend, reason } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
+import { useKeptPage } from "../frame/SignedOutBanner";
 import { CHECKOFF_EMPTY_HINT } from "../frame/workflowHelp";
 import { queryScreenState } from "../screen/queryState";
 import { NotFound } from "../screen/screens";
@@ -242,6 +243,7 @@ function CheckoffBody({ id, data }: { id: number; data: CheckoffUnits }) {
     });
   }, [stored, field]);
 
+  const signedOut = useKeptPage() !== null;
   if (!data.basis) {
     return <p>This Build has no accepted Plan yet, so there are no units to check off.</p>;
   }
@@ -332,7 +334,9 @@ function CheckoffBody({ id, data }: { id: number; data: CheckoffUnits }) {
           )}
           {uncertain && (
             <p className="pp-burst-needs">
-              The last burst may have landed. Retry it before recording another.
+              {signedOut
+                ? "The last burst may have landed. After you sign in, look at the units before you record it again."
+                : "The last burst may have landed. Retry it before recording another."}
             </p>
           )}
         </div>
@@ -355,7 +359,7 @@ function CheckoffBody({ id, data }: { id: number; data: CheckoffUnits }) {
         <div key={failure.what} role="alert" className="pp-banner" data-kind="error">
           <p>{failure.what}</p>
           <p className="pp-banner-detail">{reason(failure.error)}</p>
-          {resendable(failure.error) && (
+          {!signedOut && offersResend(failure.error) && (
             <MutationButton onClick={failure.resend}>Retry</MutationButton>
           )}
         </div>

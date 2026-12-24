@@ -292,6 +292,29 @@ describe("FirstRunScreen", () => {
     expect(alert.textContent).toContain("Too many printer probes; try again shortly");
   });
 
+  it("offers no printer check on a page that stays open after sign-out", async () => {
+    let ended = false;
+    const { router } = renderApp("/first-run?step=printer", {
+      printers: () => (ended ? problem(401, "Authentication required") : problem(500, "Printers down")),
+      probe: () => problem(401, "Authentication required"),
+    });
+    const why = await screen.findByText(/^Could not load configured printers right now\./);
+    expect(why.textContent).toContain("You can still check a printer address below");
+    ended = true;
+    fireEvent.input(screen.getByLabelText("Address"), { target: { value: "http://voron.local" } });
+    fireEvent.click(screen.getByRole("button", { name: "Check address" }));
+    await screen.findByText(/^You were signed out\. Copy/);
+    expect(router.state.location.pathname).toBe("/first-run");
+    const check = screen.getByRole("button", { name: "Check address" });
+    expect(check.getAttribute("aria-disabled")).toBe("true");
+    expect(document.getElementById(check.getAttribute("aria-describedby")!)!.textContent).toBe(
+      "You were signed out.",
+    );
+    expect(why.textContent).toBe(
+      "Could not load configured printers right now. After you sign in, check a printer address here or manage printers in Settings.",
+    );
+  });
+
   it("shows unreachable probe outcomes with empty capabilities cleanly", async () => {
     renderApp("/first-run?step=printer", {
       probe: () => json({

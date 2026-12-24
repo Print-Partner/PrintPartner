@@ -13,6 +13,7 @@ import { writeCore } from "../core/rust";
 import { sourcesQuery } from "../core/sources";
 import { reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { NextStep, useKeptPage } from "../frame/SignedOutBanner";
 import { FIRST_BUILD_STEPS } from "../frame/workflowHelp";
 import { queryScreenState } from "../screen/queryState";
 import { ScreenTemplate } from "../screen/ScreenTemplate";
@@ -153,8 +154,10 @@ function PrinterStep({ printers }: { printers: UseQueryResult<FarmPrinterList> }
   const headingId = useId();
   const kindId = useId();
   const addressId = useId();
-  const offlineReasonId = useId();
+  const offReasonId = useId();
   const offline = useConnection() === "offline";
+  const isSignedOut = useKeptPage() !== null;
+  const off = offline ? OFFLINE_REASON : isSignedOut ? "You were signed out." : null;
   const [kind, setKind] = useState<ProbeKind>("moonraker");
   const [address, setAddress] = useState("");
   const probe = useMutation({
@@ -164,7 +167,7 @@ function PrinterStep({ printers }: { printers: UseQueryResult<FarmPrinterList> }
   });
 
   const trimmedAddress = address.trim();
-  const canProbe = !offline && trimmedAddress.length > 0 && !probe.isPending;
+  const canProbe = !off && trimmedAddress.length > 0 && !probe.isPending;
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -173,13 +176,27 @@ function PrinterStep({ printers }: { printers: UseQueryResult<FarmPrinterList> }
   };
 
   const configuredCount = printers.data?.printers.length ?? 0;
-  const printerSummary = printers.isError
-    ? "Could not load configured printers right now. You can still check a printer address below or manage printers in Settings."
-    : printers.isPending
-      ? "Checking configured printers…"
-      : configuredCount === 0
-        ? "0 printers configured yet (optional). You can check a printer address below or skip this step."
-        : `${configuredCount} ${configuredCount === 1 ? "printer" : "printers"} configured.`;
+  const printerSummary = printers.isError ? (
+    <>
+      Could not load configured printers right now.{" "}
+      <NextStep
+        here="You can still check a printer address below or manage printers in Settings."
+        later="check a printer address here or manage printers in Settings."
+      />
+    </>
+  ) : printers.isPending ? (
+    "Checking configured printers…"
+  ) : configuredCount === 0 ? (
+    <>
+      0 printers configured yet (optional).{" "}
+      <NextStep
+        here="You can check a printer address below or skip this step."
+        later="check a printer address here or skip this step."
+      />
+    </>
+  ) : (
+    `${configuredCount} ${configuredCount === 1 ? "printer" : "printers"} configured.`
+  );
 
   return (
     <section aria-labelledby={headingId} className="pp-first-run-panel">
@@ -221,13 +238,13 @@ function PrinterStep({ printers }: { printers: UseQueryResult<FarmPrinterList> }
             type="submit"
             className="pp-button pp-button-primary"
             aria-disabled={!canProbe || undefined}
-            aria-describedby={offline ? offlineReasonId : undefined}
+            aria-describedby={off ? offReasonId : undefined}
           >
             {probe.isPending ? "Checking address…" : "Check address"}
           </button>
-          {offline && (
-            <span id={offlineReasonId} className="pp-mutation-reason">
-              {OFFLINE_REASON}
+          {off && (
+            <span id={offReasonId} className="pp-mutation-reason">
+              {off}
             </span>
           )}
         </div>

@@ -5,7 +5,7 @@ import { Link } from "react-router";
 import { CoreError } from "../core/client";
 import { readCore, writeCore } from "../core/rust";
 import { spoolsQuery, type FleetSpool } from "../core/spools";
-import { reason } from "../core/writes";
+import { reason, resendable } from "../core/writes";
 import { MutationButton } from "../screen/ScreenTemplate";
 import { spoolTitle } from "./FleetSpoolsPanel";
 import "./fleet-spools.css";
@@ -77,14 +77,15 @@ function slotRequest(
   };
 }
 
-/** What a refused save says: the core's detail and each refused field. */
+/** What a failed save says: the core's detail and each refused field. */
 function refusal(error: Error): { text: string; fields: string[] } {
   if (error instanceof CoreError && error.status === 404) {
     return { text: "This printer no longer exists, so nothing was saved.", fields: [] };
   }
   const fields =
     error instanceof CoreError ? error.errors.map((e) => `${e.pointer}: ${e.detail}`) : [];
-  return { text: `Nothing was saved: ${reason(error)}`, fields };
+  const what = resendable(error) ? "It is not confirmed that this was saved" : "Nothing was saved";
+  return { text: `${what}: ${reason(error)}`, fields };
 }
 
 /**

@@ -1,9 +1,10 @@
 import type { IntegrationView } from "@print-partner/rust-client";
-import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { CoreError } from "../core/client";
 import { RequestContractError, writeCoreAnswer } from "../core/rust";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON } from "../frame/connection";
+import { NextStep } from "../frame/SignedOutBanner";
 import { endPress } from "../frame/press";
 import { shownAddress } from "./connections";
 
@@ -94,7 +95,7 @@ export function SpoolmanDialog({ action, offline, onClose, onSaved, refresh, onR
 }) {
   const integration = action.kind === "add" ? null : action.integration;
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<ReactNode>("");
   const [recovery, setRecovery] = useState<Recovery | null>(null);
   // The save button gives way to "Reload integrations".
   useLayoutEffect(endPress, [recovery]);
@@ -115,7 +116,12 @@ export function SpoolmanDialog({ action, offline, onClose, onSaved, refresh, onR
       await refresh();
       onRecovered(`${recoveryText[outcome]} The list is up to date. Review it before making another change.`);
     } catch {
-      setError("The current integrations couldn't be loaded. Reload the list to check what is saved.");
+      setError(
+        <>
+          The current integrations couldn't be loaded.{" "}
+          <NextStep here="Reload the list to check what is saved." later="check what is saved." />
+        </>,
+      );
     }
   };
 
@@ -147,7 +153,9 @@ export function SpoolmanDialog({ action, offline, onClose, onSaved, refresh, onR
           return;
         }
         let outcome: Recovery = "uncertain";
-        if (failure instanceof CoreError && failure.problem && failure.status < 500) {
+        // The gateway refuses an ended session in its own words, not with the core's problem.
+        const refused = failure instanceof CoreError && (failure.problem || failure.status === 401);
+        if (refused && failure.status < 500) {
           if (failure.code === "integration_changed") {
             outcome = "changed";
           } else if (failure.code === "integration_not_found") {

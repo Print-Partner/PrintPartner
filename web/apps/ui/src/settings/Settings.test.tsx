@@ -5,6 +5,7 @@ import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { typeOnPage } from "../frame/typedText.test-utils";
 import { routes } from "../routes";
 
 const json = (body: unknown, status = 200) =>
@@ -449,6 +450,16 @@ describe("Module changes use the Rust route", () => {
     expect(moduleRow("Farm").dataset.moduleState).toBe("on");
     fireEvent.click(screen.getByRole("button", { name: "Reload Module state" }));
     expect(writes).toHaveLength(1);
+  });
+
+  it("says to check the Module after signing in when the session ended with the change", async () => {
+    const { fetchMock } = changingCore(() => json({ detail: "refused" }, 401));
+    const { queryClient } = renderSettings(fetchMock);
+    await waitForModulesLoaded(queryClient, fetchMock);
+    typeOnPage();
+    fireEvent.click(screen.getByRole("button", { name: "Turn Farm off" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Module change" }));
+    await screen.findByText(/After you sign in, check the Module before you change it again\.$/);
   });
 
   it("reconciles a lost reply through reads without repeating the write", async () => {

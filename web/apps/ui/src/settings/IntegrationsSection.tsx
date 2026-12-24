@@ -2,11 +2,12 @@ import type { RouteResponse } from "@print-partner/rust-client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { dateText } from "../builds/format";
-import { CoreError } from "../core/client";
+import { CoreError, sentSignedOut } from "../core/client";
 import { readCore, RequestContractError, writeCore } from "../core/rust";
 import { reason } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { NextStep } from "../frame/SignedOutBanner";
 import {
   HIDDEN_NOTE,
   type Integration,
@@ -53,7 +54,10 @@ function credentialText(integration: Integration): string | null {
 /** A reset the core refused, or never sent: the pin is unchanged. */
 const refused = (failure: unknown) =>
   failure instanceof RequestContractError ||
-  (failure instanceof CoreError && failure.status >= 400 && failure.status < 500);
+  (failure instanceof CoreError &&
+    failure.status >= 400 &&
+    failure.status < 500 &&
+    !sentSignedOut(failure));
 
 /**
  * What became of the last reset. `unconfirmed` is a lost or unreadable answer, or a 5xx: the
@@ -71,10 +75,17 @@ function pinText(pin: Pin): string {
   return pin.data ? "Not pinned. Test connection to pin." : "Checking the certificate.";
 }
 
-function outcomeNote(outcome: Outcome, checking: boolean, pinned: boolean): string {
+function outcomeNote(outcome: Outcome, checking: boolean, pinned: boolean): ReactNode {
   if (outcome?.kind === "refused") return outcome.text;
   if (outcome?.kind !== "unconfirmed") return "";
-  if (checking) return "The core didn't confirm the reset. Checking the current pin.";
+  if (checking) {
+    return (
+      <>
+        The core didn't confirm the reset.{" "}
+        <NextStep here="Checking the current pin." later="look here whether the certificate is still pinned." />
+      </>
+    );
+  }
   return pinned
     ? "The core didn't confirm the reset, and the certificate is still pinned."
     : "The core didn't confirm the reset. The certificate is no longer pinned.";

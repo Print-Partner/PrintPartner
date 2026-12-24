@@ -2,6 +2,7 @@ import type { SendUnitsPreview } from "@print-partner/rust-client";
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { CoreError } from "../core/client";
+import { ASKS } from "../core/reread";
 import { writeCore } from "../core/rust";
 import { sendQueueQuery } from "../core/sendQueue";
 import { reason } from "../core/writes";
@@ -206,6 +207,7 @@ function useSendUnitsPreview(build: number, file: File | null) {
     enabled: file !== null,
     retry: false,
     staleTime: Infinity,
+    meta: ASKS,
     gcTime: 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,

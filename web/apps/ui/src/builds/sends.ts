@@ -127,12 +127,8 @@ export async function previewSendUnits(
   const form = new FormData();
   form.set("profile_id", String(build));
   form.set("file", file, file.name);
-  const response = await fetchCore(path, {
-    method: "POST",
-    headers: { accept: "application/json" },
-    body: form,
-    signal,
-  });
+  const init = { method: "POST", headers: { accept: "application/json" }, body: form, signal };
+  const response = await fetchCore(path, init, { asks: true });
   const parsed = routes.previewSendUnits.response.safeParse(
     await response.json().catch(() => undefined),
   );

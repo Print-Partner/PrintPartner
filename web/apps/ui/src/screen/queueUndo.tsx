@@ -19,7 +19,6 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { CoreError } from "../core/client";
-import { reread } from "../core/reread";
 import { writeCore } from "../core/rust";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
 import { reason, resendable } from "../core/writes";
@@ -66,8 +65,10 @@ const undoQuery = {
 
 /** Reads the queue again for the screens that show it, and the next actions that depend on it. */
 export async function rereadQueue(queryClient: QueryClient) {
-  for (const key of ["schedule", "workflow", "tasks"]) void reread(queryClient, ["core", key]);
-  await reread(queryClient, sendQueueQuery.queryKey);
+  for (const key of ["schedule", "workflow", "tasks"]) {
+    void queryClient.invalidateQueries({ queryKey: ["core", key] });
+  }
+  await queryClient.invalidateQueries({ queryKey: sendQueueQuery.queryKey });
 }
 
 const lastWrite = (queryClient: QueryClient) =>

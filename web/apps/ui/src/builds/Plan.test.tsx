@@ -2692,6 +2692,7 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     ["Plan", "/api/v2/plans/2/drafts"],
     ["Builds", "/api/v2/plans"],
     ["next actions", "/api/v2/tasks"],
+    ["Checkoff", "/api/v2/plans/2/checkoff/units"],
   ])("reads the %s again when its first read crossed the Accept", async (name, path) => {
     const drafts = () => json({ profile_id: 2, drafts: [DRAFT] });
     const empty = () => json({ profiles: [], tasks: [], unavailable: [] });
@@ -2708,6 +2709,7 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     // so only a dropped cache starts it again.
     if (name === "Plan")
       act(() => void queryClient.resetQueries({ queryKey: ["core", "plan", 2] }));
+    else if (name === "Checkoff") fireEvent.click(screen.getByRole("link", { name }));
     else fireEvent.click(screen.getByRole("link", { name: onBuilds ? "Builds" : "Overview" }));
     await waitFor(() => expect(old).toHaveLength(1));
     const asked = () => fetchMock.mock.calls.filter(([url]) => url === path).length;

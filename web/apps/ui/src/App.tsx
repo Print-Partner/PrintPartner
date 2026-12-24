@@ -12,12 +12,30 @@ import { useEffect } from "react";
 import { RouterProvider, type createBrowserRouter } from "react-router";
 import { isAuthPath, signInFor } from "./auth/next";
 import { keepsEdits, signedOut } from "./auth/SignedOutNote";
-import { onUnauthorized, RedirectedRead, RedirectedWrite } from "./core/client";
+import { onUnauthorized, onWritten, RedirectedRead, RedirectedWrite } from "./core/client";
+import { rereadOpen } from "./core/reread";
 
 type AppRouter = ReturnType<typeof createBrowserRouter>;
 type MutationOptionsAny = NonNullable<Parameters<QueryClient["defaultMutationOptions"]>[0]>;
 
 class AppQueryClient extends QueryClient {
+  #mounts = 0;
+  #stopRereads?: () => void;
+
+  override mount(): void {
+    super.mount();
+    this.#mounts += 1;
+    this.#stopRereads ??= onWritten(() => rereadOpen(this));
+  }
+
+  override unmount(): void {
+    super.unmount();
+    this.#mounts -= 1;
+    if (this.#mounts > 0) return;
+    this.#stopRereads?.();
+    this.#stopRereads = undefined;
+  }
+
   override defaultQueryOptions<
     TQueryFnData = unknown,
     TError = DefaultError,

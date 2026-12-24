@@ -16,9 +16,9 @@ interface Press {
   area: DOMRect | null;
   /** Where that control was laid out. */
   place: string | null;
-  /** The same control, if it is in a dialog, and that dialog. */
-  control: Element | null;
-  dialog: Element | null;
+  /** What it went down in, from the control outwards. */
+  path: EventTarget[];
+  isInDialog: boolean;
   /** When it went down or, after that, up. */
   at: number;
   up: boolean;
@@ -32,8 +32,8 @@ interface Press {
   guarded: number;
 }
 
-/** Keys that are down, and those of them that may not act again until they are let go. */
-const held = new Set<string>();
+/** Keys that are down with what each went down in, and those that may not act until let go. */
+const held = new Map<string, EventTarget[]>();
 const spentKeys = new Set<string>();
 /** The last press, and those before it whose double click or click may still come. */
 let presses: Press[] = [];
@@ -69,23 +69,22 @@ function endedUnused(press: Press, now: number) {
  * Ends the current press: a key that is down does nothing more until it is let go, and neither
  * does the second press of a double click. A new key press, or a press elsewhere, works at once.
  * Call it when a press changes what lies under the pointer or has focus. A dialog's opening and
- * closing do that by themselves. In a dialog, a double click whose control moved away is refused
- * without it; a control that turns into another one, or that an answer may replace late, needs it.
+ * closing do that by themselves. A double click whose control moved away is refused without it; a
+ * control that turns into another one, or that an answer may replace late, needs it.
  *
  * The press that made the change is guarded from now on, because the change may come long after
  * it. Any other is guarded for as long as a double click of it can last, whichever input made the
  * change. Neither time starts again for a refused press, so a guard always ends by itself.
  *
- * An answer can come when the user is at something else. `changed` is what it changes, and then a
- * press in another dialog than that, or in none, goes on.
+ * An answer can come when the user is at something else. `changed` is what it changes, and then
+ * only a press that began in there ends, also when that is gone by now.
  */
-export function endPress(changed?: Element | null) {
+export function endPress(changed?: Element) {
   const now = performance.now();
-  const isElsewhere = (dialog: Element | null) =>
-    changed !== undefined && dialog !== dialogOf(changed);
-  if (!isElsewhere(dialogOf(document.activeElement))) for (const key of held) spentKeys.add(key);
+  const isElsewhere = (path: EventTarget[]) => changed !== undefined && !path.includes(changed);
+  for (const [key, path] of held) if (!isElsewhere(path)) spentKeys.add(key);
   for (const press of presses) {
-    if (isElsewhere(press.dialog)) continue;
+    if (isElsewhere(press.path)) continue;
     // It was let go too long ago for a click to follow, as after a drag.
     if (press.up && now > press.at + DOUBLE_CLICK_MS) settle(press);
     if (press.pending) press.refused = true;
@@ -101,7 +100,7 @@ export function endPress(changed?: Element | null) {
  */
 export function forgetClicks() {
   const now = performance.now();
-  presses = presses.filter((press) => press.pending || press.control || now <= press.guarded);
+  presses = presses.filter((press) => press.pending || press.isInDialog || now <= press.guarded);
 }
 
 /** Keeps the press that opens or closes a dialog on its own side of it. */
@@ -131,7 +130,7 @@ let spaceOnOff = false;
 
 function onKeyDown(event: KeyboardEvent) {
   const key = keyOf(event);
-  held.add(key);
+  if (!event.repeat || !held.has(key)) held.set(key, event.composedPath());
   if (!event.repeat) {
     spentKeys.delete(key);
     if (event.key === " ") spaceOnOff = isOff(event.target);
@@ -153,8 +152,6 @@ const CONTROL = "button, a, input, select, textarea, label, summary, [role=optio
 
 const controlAt = (target: EventTarget | null) =>
   target instanceof Element ? target.closest(CONTROL) : null;
-const dialogOf = (element: Element | null) =>
-  element?.closest("[role=dialog], [role=alertdialog]") ?? null;
 
 /**
  * Whether a finger went down on one control and its click comes to another, which took its place
@@ -176,13 +173,20 @@ function placeOf(element: Element) {
   return `${Math.round(left)} ${Math.round(top)}`;
 }
 
-/** A press in a dialog put something else where its control was, as when an answer shows a link. */
-function movedAway({ x, y, at, control, place }: Press, now: number, pressed: Element | null) {
-  if (!control || control === pressed || now > at + DOUBLE_CLICK_MS) return false;
-  if (!control.isConnected) return true;
-  if (placeOf(control) === place) return false;
-  const { left, right, top, bottom } = control.getBoundingClientRect();
-  return x < left || x > right || y < top || y > bottom;
+/**
+ * Whether something else lies where the control of `press` was, as when an answer shows a link or
+ * a list is read again. Outside a dialog a link opens another page, which is there to be pressed.
+ */
+function movedAway(press: Press, now: number, at: Point, pressed: Element | null) {
+  const { on } = press;
+  if (!on || on === pressed || now > press.at + DOUBLE_CLICK_MS) return false;
+  if (!press.isInDialog && on.matches("a")) return false;
+  if (!on.isConnected) return true;
+  if (placeOf(on) === press.place) return false;
+  return (
+    (press.area !== null && isInside(press.area, at)) ||
+    !isInside(on.getBoundingClientRect(), press)
+  );
 }
 
 function onPointerDown(event: PointerEvent) {
@@ -192,15 +196,16 @@ function onPointerDown(event: PointerEvent) {
   const now = performance.now();
   const on = controlAt(event.target);
   const area = on?.getBoundingClientRect() ?? null;
-  const dialog = event.target instanceof Element ? dialogOf(event.target) : null;
-  const control = dialog && on;
+  const path = event.composedPath();
+  const isInDialog = on?.closest("[role=dialog], [role=alertdialog]") != null;
   const refused = presses.some(
-    (press) => near(press, { x, y }) && (now <= press.guarded || movedAway(press, now, control)),
+    (press) =>
+      near(press, { x, y }) && (now <= press.guarded || movedAway(press, now, { x, y }, on)),
   );
   const place = on && placeOf(on);
   const off = isOff(event.target);
   const starts = { at: now, up: false, pending: true, guarded: 0 };
-  last = { id, x, y, on, area, place, control, dialog, refused, off, ...starts };
+  last = { id, x, y, on, area, place, path, isInDialog, refused, off, ...starts };
   keyed = false;
   presses = presses.filter((press) => {
     // It ended without a click, as a drag does, and gets none after this.

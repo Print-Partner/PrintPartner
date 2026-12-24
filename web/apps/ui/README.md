@@ -45,10 +45,11 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   that opens or closes a dialog from acting on the other side of it; ESLint refuses
   the package itself. A dialog that puts another button in a button's place while
   it is open calls `endPress` from `src/frame/press.ts`. So does a list row whose
-  buttons an answer moves. The second press of a double click then does nothing
-  anywhere on the control that the first one was on, and a tap that began on one
-  button never presses another that took its place, nor does a second tap right
-  after it. A browser presses a button
+  buttons an answer moves; it passes itself, and only a press that began in it ends. The second
+  press of a double click then does nothing anywhere on the control that the first one was on. On
+  every screen, a tap that began on one button never presses another that took its place, and when a
+  pressed button has moved or gone, a second press there within 800 ms does nothing. That does not
+  hold for a link outside a dialog, which opens another page. A browser presses a button
   when Space is let go, so that file also refuses a Space that went down before
   `endPress`. A press by Space, mouse or touch that went down on a button that was
   off (`aria-disabled`) does nothing if the button is on by the time it is let go;

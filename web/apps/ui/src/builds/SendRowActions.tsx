@@ -97,22 +97,24 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
   });
 
   const run = async (item: QueuedSend, action: RowAction) => {
+    const row = group.current ?? undefined;
     setConfirm(null);
     try {
       const answer = await write(item, action);
-      endPress(group.current);
+      endPress(row);
       setNotice(answer);
     } catch (error) {
       setNotice(error instanceof Error ? reason(error) : String(error));
     } finally {
       await queryClient.invalidateQueries({ queryKey: sendQueueQuery.queryKey });
-      endPress(group.current);
+      endPress(row);
       setBusy(false);
     }
   };
 
   /** A print start needs the printer's current state, not the state from when the tab opened. */
   const askToStart = async () => {
+    const row = group.current ?? undefined;
     let printer: SendPrinter | undefined;
     try {
       const read = await queryClient.fetchQuery(sendPrintersQuery);
@@ -120,6 +122,8 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
     } catch {
       printer = undefined;
     }
+    // The question may be about another printer by now, and then only the row changes.
+    endPress(row);
     setBusy(false);
     setConfirm({
       item,

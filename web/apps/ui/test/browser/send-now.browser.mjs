@@ -3,8 +3,8 @@
 // either end or on the edge of the button, make the one request that the core refuses: the second
 // tap neither sends the file to its new printer nor removes it, whatever lies under the finger by
 // then. A finger or a mouse button that is down while the queue is read again, and the row
-// changes, does nothing when it is lifted, nor does a second press right after it. A tap after
-// that works. Synthetic data only. Run `npm run build` first. Standalone:
+// changes, does nothing when it is lifted, nor does a second press right after it. Neither does
+// the second of two taps when the row moved in between. A tap after that works. Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/send-now.browser.mjs`. Exits 77 without Chromium.
 import { log } from "node:console";
 import process from "node:process";
@@ -49,8 +49,9 @@ function core(pathname, request) {
 }
 
 /** Production with one file to send and, so that it reads the queue again, one on its way. */
-async function open(browser, origin, width) {
-  items = [send("going", "sending"), send("moving", "queued")];
+async function open(browser, origin, width, change) {
+  const start = change === "stale question";
+  items = [send("going", "sending"), { ...send("moving", "queued"), start }];
   writes = [];
   const viewport = { width, height: 940 };
   const context = await browser.newContext({ viewport, hasTouch: true, reducedMotion: "reduce" });
@@ -134,6 +135,61 @@ async function tapAcrossRead(browser, origin, width, name, isMouse) {
   return problems;
 }
 
+/** Two taps on one spot. The queue is read again between them, and that moves the buttons. */
+async function tapAcrossChange(browser, origin, width, change) {
+  const { page, context, button, down, up, move } = await open(browser, origin, width, change);
+  const made = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") made.push(`${request.method()} ${request.url()}`);
+  });
+  /** Holds every request like this one, and says when the first is there. */
+  const hold = async (pattern) => {
+    let release;
+    let arrived;
+    const released = new Promise((done) => (release = done));
+    const first = new Promise((done) => (arrived = done));
+    await page.route(pattern, async (route) => {
+      arrived();
+      await released;
+      await route.continue().catch(() => {});
+    });
+    return { release, first };
+  };
+  // The row waits for its printer or its answer until the end, as with a slow core.
+  const isQuestion = change === "stale question";
+  const slow = await hold(isQuestion ? "**/api/v2/printers" : "**/dispatch");
+  const refresh = await hold(`**${QUEUE}`);
+  await refresh.first;
+  const [, point] = await ends(button("Send now"));
+  const old = await button("Send now").elementHandle();
+  const top = (await old.boundingBox()).y;
+  await down(...point);
+  await up();
+  if (isQuestion) move();
+  // Production lists the newest first.
+  else items = [...items, send("added", "queued")];
+  refresh.release();
+  if (isQuestion) {
+    await old.waitForElementState("hidden", { timeout: 5_000 });
+    slow.release();
+    await page.getByText("This file moved to another printer").waitFor({ timeout: 5_000 });
+  } else {
+    await page.waitForFunction(
+      ([element, before]) => element.getBoundingClientRect().y > before + 20,
+      [old, top],
+      { timeout: 5_000 },
+    );
+  }
+  await down(...point);
+  await up();
+  await page.waitForTimeout(400);
+  slow.release();
+  await context.close();
+  // The question asks first, so there the first tap sends nothing either.
+  const extra = isQuestion ? made : made.slice(1);
+  return extra.length ? [`the second tap made ${extra}`] : [];
+}
+
 const executablePath = chromiumExecutable();
 if (!executablePath) {
   log("send-now: SKIP, no Chromium found.");
@@ -160,6 +216,12 @@ try {
       `double tap on the ${edge} edge`,
       () => doubleTap(browser, origin, 1024, false, edge),
     ]);
+  for (const width of [900, 1024])
+    for (const change of ["stale question", "file added above"])
+      checks.push([
+        `double tap across a ${change} at ${width}`,
+        () => tapAcrossChange(browser, origin, width, change),
+      ]);
   for (const [name, run] of checks) {
     const problems = await run();
     log(`send-now: ${problems.length ? "FAIL" : "ok"} ${name}${problems.map((p) => `; ${p}`)}`);

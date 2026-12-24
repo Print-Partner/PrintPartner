@@ -741,8 +741,7 @@ fn unsettled(error: &anyhow::Error) -> &'static str {
 
 /// The send routes in the generated client, composed by `export-rust-client`
 /// and checked by `pp-core`'s mounted-route contract test. Add to queue takes
-/// a `multipart/form-data` body, so it lists no request DTO; Send now sends no
-/// body, since the replacement UI never sends `force`.
+/// a `multipart/form-data` body, so it lists no request DTO.
 pub const CLIENT_ROUTES: [ClientRoute; 11] = [
     route(
         "addQueuedSend",

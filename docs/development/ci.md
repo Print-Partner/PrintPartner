@@ -509,9 +509,10 @@ core at 1440x900 and 390x844: `mobile-sheet` (Farm and Today details),
 on sideways overflow at both sizes, and all of those but `beds-expand` on an axe
 violation. `mobile-sheet` checks overflow, stacked rows, the focus trap and axe
 (with a printer's sheet open) on the phone only; at 1440x900 it checks the side
-panel's position and size. `send-now` uses a touch screen: two quick taps on a
-row's Send now, or a finger held on it while the row changes, must not send the
-file to another printer or remove it. `all.mjs`
+panel's position and size. `send-now` uses a touch screen and a mouse: two
+quick taps on a row's Send now, also when the row moves or changes in between, or
+a press held while the row changes, must not send the file to another printer or
+remove a file. `all.mjs`
 lists its checks by name, so add a new `*.browser.mjs` file there. Under `xvfb-run` the harness reads the
 script's stderr on its own descriptor, because `xvfb-run` merges stderr into
 stdout. A missing engine prints `SKIP <engine>`. `test/browser/all.mjs` runs

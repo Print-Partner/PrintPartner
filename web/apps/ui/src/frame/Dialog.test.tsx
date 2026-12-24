@@ -380,25 +380,47 @@ describe("in a dialog whose buttons stay", () => {
   });
 });
 
-it("leaves a press in a dialog alone when the change is elsewhere, but not one beside it", () => {
-  render(
+it("ends only a press that began in the row that an answer changes, also when that is gone", () => {
+  const { rerender } = render(
     <>
-      <p>A row</p>
-      <button>Remove</button>
-      <div role="dialog">
-        <button>Cancel</button>
-      </div>
+      <p key="row">
+        <button>Remove</button>
+      </p>
+      <button key="filter">Printer</button>
     </>,
   );
-  const row = screen.getByText("A row");
-  const cancel = screen.getByRole("button", { name: "Cancel" });
+  const remove = screen.getByRole("button", { name: "Remove" });
+  const filter = screen.getByRole("button", { name: "Printer" });
+  const row = remove.parentElement!;
   const answered = () => endPress(row);
-  expect(clickAt(cancel, newPlace(), answered)).toBe(true);
-  expect(clickAt(screen.getByRole("button", { name: "Remove" }), newPlace(), answered)).toBe(false);
-  cancel.focus();
-  fireEvent.keyDown(cancel, { key: " " });
+  expect(clickAt(filter, newPlace(), answered)).toBe(true);
+  expect(clickAt(remove, newPlace(), answered)).toBe(false);
+  const space = (on: HTMLElement) => {
+    fireEvent.keyDown(on, { key: " " });
+    answered();
+    return fireEvent.keyUp(on, { key: " " });
+  };
+  expect([space(filter), space(remove)]).toEqual([true, false]);
+  const place = newPlace();
+  clickAt(remove, place);
+  rerender(<button key="filter">Printer</button>);
+  vi.advanceTimersByTime(2000);
   answered();
-  expect(fireEvent.keyUp(cancel, { key: " " })).toBe(true);
+  expect(clickAt(filter, place)).toBe(false);
+});
+
+it.each([
+  ["button", false],
+  ["link", true],
+])("after a %s went away under a click, takes its second press: %s", (role, taken) => {
+  const { rerender } = render(role === "link" ? <a href="#x">Micron</a> : <button>Micron</button>);
+  const place = newPlace();
+  clickAt(screen.getByRole(role), place);
+  rerender(<button key="new">Remove</button>);
+  vi.advanceTimersByTime(200);
+  expect(clickAt(screen.getByRole("button"), place)).toBe(taken);
+  vi.advanceTimersByTime(900);
+  expect(clickAt(screen.getByRole("button"), place)).toBe(true);
 });
 
 it("refuses the double click of a press whose control went away before it was let go", () => {

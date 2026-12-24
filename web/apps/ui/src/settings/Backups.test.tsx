@@ -5,9 +5,10 @@ import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-libra
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { endRequests } from "../core/client";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { routes } from "../routes";
-import { LOST_RESTORE } from "./BackupsSection";
+import { LOST_RESTORE, SIGNED_OUT_RESTORE } from "./BackupsSection";
 import { forgetRestore } from "./restoreOutcome";
 
 const json = (body: unknown, status = 200) =>
@@ -402,6 +403,34 @@ describe("Backups: download", () => {
     expect(within(region).getAllByRole("status")[0]?.textContent).toBe("");
     expect(within(region).getByText(SHA)).toBeTruthy();
     expect(clicked).toEqual([]);
+  });
+});
+
+describe("Backups: signed out", () => {
+  it("saves nothing when the session ends while the core answers HEAD", async () => {
+    const clicked = captureDownloads();
+    const head = deferred();
+    const fake = core(() => json(BACKUP), { head: () => head.promise });
+    const region = await created(fake);
+    fireEvent.click(within(region).getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(fake.heads()).toHaveLength(1));
+    endRequests(true);
+    await act(async () => head.resolve(new Response(null, { status: 200 })));
+    expect((await within(region).findByRole("alert")).textContent).toBe(
+      "The download did not start: you were signed out.",
+    );
+    expect(clicked).toEqual([]);
+  });
+
+  it("keeps the page after a refused restore, and does not say what came of it", async () => {
+    const fake = core(undefined, { stage: () => json(PREVIEW), restore: () => json({ detail: "refused" }, 401) });
+    const { region, dialog, router } = await confirming(fake);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace this installation" }));
+    expect(await within(dialog).findByText(SIGNED_OUT_RESTORE)).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Reload" })).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/settings");
+    expectLocked(region);
+    expect(fake.restores()).toHaveLength(1);
   });
 });
 

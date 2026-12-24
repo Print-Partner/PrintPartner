@@ -11,13 +11,14 @@ import {
 import { useEffect } from "react";
 import { createPath, RouterProvider, type createBrowserRouter } from "react-router";
 import { isAuthPath, signInFor } from "./auth/next";
-import { keepsEdits, signedOut } from "./auth/SignedOutNote";
+import { keepsEdits } from "./auth/SignedOutNote";
 import {
   endRequests,
   onUnauthorized,
   RedirectedRead,
   RedirectedWrite,
   requestsEnded,
+  signedOut,
 } from "./core/client";
 import { resendable } from "./core/writes";
 import { leaveTo } from "./frame/leave";
@@ -30,12 +31,9 @@ type MutationOptionsAny = NonNullable<Parameters<QueryClient["defaultMutationOpt
 /** The lost answer to each write that may have landed, by what is sent again: its variables. */
 const lostAnswers = new WeakMap<object, Error>();
 
-/** Lost answers that a 401 has followed. Another try would only be refused again. */
-const refusedSince = new WeakSet<Error>();
-
 /**
  * A 401 to a write says nothing about an earlier try of it whose answer was lost, so that one's
- * error stands. On a kept page the write is not even sent.
+ * error stands. Once the session has ended the write is not even sent.
  */
 const keepLostAnswer =
   (send: NonNullable<MutationOptionsAny["mutationFn"]>): typeof send =>
@@ -48,10 +46,7 @@ const keepLostAnswer =
       lostAnswers.delete(write);
       return answer;
     } catch (error) {
-      if (lost && signedOut(error)) {
-        refusedSince.add(lost);
-        throw lost;
-      }
+      if (lost && signedOut(error)) throw lost;
       if (error instanceof Error && resendable(error)) lostAnswers.set(write, error);
       else lostAnswers.delete(write);
       throw error;
@@ -111,7 +106,6 @@ class AppQueryClient extends QueryClient {
       retry: (failures: number, error: Error) =>
         !(error instanceof RedirectedWrite) &&
         !requestsEnded() &&
-        !refusedSince.has(error) &&
         (typeof retry === "function" ? retry(failures, error) : retry === true || failures < retry),
     };
   }
@@ -150,12 +144,6 @@ export function createQueryClient(): QueryClient {
  */
 const pageOf = (pathname: string) => pathname.toLowerCase().split("/", 2).join("/");
 
-/** Keeps the page open for its text, with this sign-in link. It sends nothing more. */
-function keep(link: string | null) {
-  endRequests(link !== null);
-  keptPage.set(link);
-}
-
 /** An opted-in write (`KEEP_EDITS`) has no answer yet: its edit may be only on screen. */
 const savingEdits = (queryClient: QueryClient) =>
   queryClient
@@ -168,35 +156,40 @@ const savingEdits = (queryClient: QueryClient) =>
  * afterwards. `fetchCore` reports every one, so no caller can miss this. The page stays open
  * instead, with `SignedOutBanner`, when the user typed on it, when the request says that it holds
  * unsaved work (`keepPage`), or while a mutation marked `KEEP_EDITS` (the Plan's header save and
- * autosave) has no answer or just got this one. It is then only to copy from: it sends nothing
- * more, and leaving it loads sign-in afresh, so no save that still waits is sent after all.
- * Sign-in clears the cache. Provisional (GRE-1429 review). The public account screens handle
- * their own answers.
+ * autosave) has no answer or just got this one. It is then only to copy from.
+ *
+ * Either way, and after **Sign out**, this load of the app sends nothing more (`endRequests`), and
+ * going from the sign-in screens, or from a kept page, to anything else loads the app afresh. So no
+ * save, retry or timer from the old session is left to reach the next one. Provisional (GRE-1429
+ * review). The public account screens handle their own answers.
  */
 function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
   useEffect(() => {
     const refused = onUnauthorized(({ keepPage }) => {
       const location = router.state.location;
       if (isAuthPath(location.pathname) || keptPage.get() !== null) return;
+      endRequests(true);
       const link = signInFor(location);
-      if (keepPage || typedHere() || savingEdits(queryClient)) return keep(link);
+      if (keepPage || typedHere() || savingEdits(queryClient)) return keptPage.set(link);
       void router.navigate(link, { replace: true });
     });
     let page = pageOf(router.state.location.pathname);
     const moved = router.subscribe(({ location }) => {
       const left = pageOf(location.pathname) !== page;
       page = pageOf(location.pathname);
-      if (keptPage.get() === null) {
-        if (left) forgetTyped();
-      } else if (left) {
-        leaveTo(isAuthPath(location.pathname) ? createPath(location) : signInFor(location));
-      } else keptPage.set(signInFor(location));
+      const kept = keptPage.get() !== null;
+      const signingIn = isAuthPath(location.pathname);
+      if (kept && !left) keptPage.set(signInFor(location));
+      else if (kept) leaveTo(signingIn ? createPath(location) : signInFor(location));
+      else if (requestsEnded() && !signingIn) leaveTo(createPath(location));
+      else if (left) forgetTyped();
     });
     return () => {
       refused();
       moved();
       forgetTyped();
-      keep(null);
+      endRequests(false);
+      keptPage.set(null);
     };
   }, [router, queryClient]);
 }

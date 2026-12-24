@@ -1,7 +1,7 @@
 import type { CreateBuildRequest, ProfileList, ProfileSummary } from "@print-partner/rust-client";
 import { MutationObserver, type QueryClient } from "@tanstack/react-query";
 import { buildsQuery } from "../core/builds";
-import { CoreError, notifyUnauthorized } from "../core/client";
+import { CoreError } from "../core/client";
 import { readCore, RequestContractError, writeCoreAnswer } from "../core/rust";
 import { refusalText } from "../screen/SourceSelect";
 
@@ -155,22 +155,18 @@ async function freshList(client: QueryClient): Promise<ProfileList | null> {
   let list: ProfileList | undefined;
   let failure: unknown;
   try {
-    const quiet = { notifyUnauthorized: false, rejectRedirect: true };
-    list = await readCore("listBuilds", {}, abort.signal, undefined, quiet);
+    list = await readCore("listBuilds", {}, abort.signal, undefined, { rejectRedirect: true });
   } catch (error: unknown) {
     failure = error;
   }
   if (read !== listRead) return null;
-  // A moved cache answers even when this read failed: its 401 is not this session's.
+  // A moved cache answers even when this read failed.
   const after = cache.find({ queryKey: buildsQuery.queryKey, exact: true });
   const afterWrites = after?.state.dataUpdateCount ?? 0;
   if (after === before ? afterWrites > writes : afterWrites > 0 || before !== undefined) {
     return after?.state.status === "success" ? profileList(after.state.data) : null;
   }
-  if (!list) {
-    if (failure instanceof CoreError && failure.status === 401) notifyUnauthorized();
-    throw failure;
-  }
+  if (!list) throw failure;
   client.setQueryData(buildsQuery.queryKey, list);
   return list;
 }

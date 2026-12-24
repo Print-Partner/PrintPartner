@@ -144,6 +144,10 @@ export const isSameOriginPath = (path: string) => SAME_ORIGIN_PATH.test(path);
 /** `keepPage` when the page holds unsaved work that the app cannot see for itself. */
 export type Unauthorized = { keepPage?: boolean };
 
+/** A request the core refused because the session has ended. */
+export const signedOut = (error: unknown): error is CoreError =>
+  error instanceof CoreError && error.status === 401;
+
 const unauthorized = new Set<(answer: Unauthorized) => void>();
 
 /**
@@ -155,38 +159,42 @@ export function onUnauthorized(listener: (answer: Unauthorized) => void): () => 
   return () => void unauthorized.delete(listener);
 }
 
-/** Tells every listener the core answered 401, as `fetchCore` does unless told not to. */
-export function notifyUnauthorized(answer: Unauthorized = {}): void {
-  for (const listener of unauthorized) listener(answer);
-}
-
 let ended = false;
 
 /**
- * Whether the page is kept open after its session ended. The next session can be on other data,
- * such as a restored backup, and what the page holds must not reach that: nothing is sent.
+ * Whether the session this page was loaded for has ended. The next one can be on other data, such
+ * as a restored backup, and what this page holds or waits to send must not reach that. So nothing
+ * is sent until the app is loaded afresh, except what the sign-in screens need.
  */
 export const endRequests = (now: boolean) => {
   ended = now;
 };
 export const requestsEnded = () => ended;
 
+/** What the sign-in screens use, and whether the core answers at all: none of it takes a session. */
+const PUBLIC: ReadonlySet<string> = new Set([
+  "/health",
+  "/auth/status",
+  "/auth/login",
+  "/auth/register",
+  "/auth/pairing-codes/redeem",
+  "/auth/forgot-password",
+  "/auth/reset-password",
+]);
+
 /** Refuses a request once the page's session ended: a definite refusal, unlike a lost answer. */
-function refuseEnded(path: string) {
-  if (!ended) return;
+export function refuseEnded(path: string) {
+  if (!ended || PUBLIC.has(path)) return;
   const error = new CoreError(401, path, "You were signed out, so nothing was sent.");
   error.problem = true;
   throw error;
 }
 
-type FetchOptions = Unauthorized & {
-  notifyUnauthorized?: boolean;
-  rejectRedirect?: boolean;
-  afterEnd?: boolean;
-};
+type FetchOptions = Unauthorized & { rejectRedirect?: boolean };
 
-function reportUnauthorized({ notifyUnauthorized: notify = true, keepPage }: FetchOptions = {}) {
-  if (notify) notifyUnauthorized({ keepPage });
+/** Every 401 comes here, and no caller can hide one. */
+function reportUnauthorized({ keepPage }: Unauthorized = {}) {
+  for (const listener of unauthorized) listener({ keepPage });
 }
 
 export async function fetchCore(
@@ -202,7 +210,7 @@ export async function fetchCore(
   const method = (init?.method ?? "GET").toUpperCase();
   const write = method !== "GET" && method !== "HEAD";
   const manual = write || options?.rejectRedirect === true;
-  if (!options?.afterEnd) refuseEnded(path);
+  refuseEnded(path);
   // A followed 307 or 308 sends the write again to the Location.
   const response = await fetch(path, {
     ...init,
@@ -232,8 +240,7 @@ export async function fetchCore(
  */
 export async function checkCoreHealth(signal?: AbortSignal): Promise<void> {
   const init = { headers: { accept: "application/json" }, signal };
-  // Whether the core answers at all does not depend on the session, and nothing else is read.
-  const response = await fetchCore("/health", init, { afterEnd: true });
+  const response = await fetchCore("/health", init);
   if (!response.headers.get("content-type")?.includes("application/json")) {
     throw new CoreError(response.status, "/health");
   }

@@ -453,6 +453,24 @@ describe("CHK-03 in-flight and stale writes", () => {
     expect(posts(fetchMock)).toHaveLength(1);
   });
 
+  it("sends a lost burst no third time once its second try is refused, also after signing in elsewhere", async () => {
+    let sends = 0;
+    const fetchMock = core(
+      reads(units, () => {
+        sends += 1;
+        if (sends === 2) return json({ detail: "refused" }, 401);
+        return Promise.reject(new TypeError("Failed to fetch"));
+      }),
+    );
+    const router = renderAt(fetchMock);
+    await screen.findByRole("group", { name: /^bracket\.stl/ });
+    fireEvent.click(box("bracket.stl", 2));
+    fireEvent.click(screen.getByRole("button", { name: "Record 1 picked unit" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    await act(() => new Promise((settled) => setTimeout(settled, 80)));
+    expect(posts(fetchMock)).toHaveLength(2);
+  });
+
   it("a Retry that lands keeps a pick of the same unit in the other field", async () => {
     let calls = 0;
     let landed = false;

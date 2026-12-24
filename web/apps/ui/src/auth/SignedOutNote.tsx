@@ -1,5 +1,4 @@
 import { Link, useLocation } from "react-router";
-import { CoreError } from "../core/client";
 import { signInFor } from "./next";
 
 /**
@@ -11,10 +10,6 @@ export const KEEP_EDITS = { keepEditsOnSignOut: true };
 /** Whether a mutation opted in with `KEEP_EDITS`. */
 export const keepsEdits = (meta: Record<string, unknown> | undefined) =>
   meta?.keepEditsOnSignOut === true;
-
-/** A write the core refused because the session has ended. */
-export const signedOut = (error: unknown): error is CoreError =>
-  error instanceof CoreError && error.status === 401;
 
 /**
  * Shown where a write failed with 401. The page stays, so the unsaved edit stays on

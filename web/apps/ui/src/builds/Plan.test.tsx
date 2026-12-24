@@ -434,6 +434,18 @@ describe("Plan refresh after Source changes", () => {
     expect(second!.body).toEqual({ expected_draft: DRAFT, expected_header_version: 8 });
   });
 
+  it("says that a refresh the gateway refused at sign-out was refused, not unconfirmed", async () => {
+    const { fetchMock } = setup(() =>
+      Response.json({ detail: "Authentication required" }, { status: 401 }),
+    );
+    await staleSave();
+    click("Refresh from Sources");
+    await screen.findByText(/^Refresh refused\./);
+    expect(screen.queryByRole("button", { name: "Check refresh" })).toBeNull();
+    expect(quantity("bracket").value).toBe("7");
+    expect(writes(fetchMock)).toHaveLength(2);
+  });
+
   it("keeps the page and sends nothing more when the session ends before that read", async () => {
     const { fetchMock, endSession } = setup(() => problem(409, "header_changed"));
     await staleSave();

@@ -1,6 +1,7 @@
 import { routePath, routes, type RouteResponse } from "@print-partner/rust-client";
 import { useId, useLayoutEffect, useRef, useState } from "react";
-import { CoreError, fetchCore } from "../core/client";
+import { CoreError, fetchCore, signedOut } from "../core/client";
+import { startDownload } from "../core/download";
 import { ContractError, RequestContractError, writeCore } from "../core/rust";
 import { reason } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
@@ -18,17 +19,6 @@ type Preview = RouteResponse<"stageInstallationRestore">;
  */
 const archiveUrl = (backup: Backup) =>
   `/api/v2/installation/backup/archive?${new URLSearchParams({ sha256: backup.sha256 })}`;
-
-/** Starts a browser download of `href`. The session cookie authenticates the same-origin GET. */
-function save(href: string, name: string): void {
-  const anchor = document.createElement("a");
-  anchor.href = href;
-  anchor.download = name;
-  anchor.hidden = true;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-}
 
 const why = (failure: unknown) => reason(failure instanceof Error ? failure : new Error(String(failure)));
 
@@ -62,21 +52,32 @@ async function sendRestore(preview: Preview): Promise<void> {
     confirmation: preview.confirmation,
   });
   if (!request.success) throw new RequestContractError(path);
-  const response = await fetchCore(path, {
+  const init = {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify(request.data),
-  });
+  };
+  // The page stays when it is refused, to say that the restore may or may not be done.
+  const response = await fetchCore(path, init, { keepPage: true });
   const parsed = routes.restoreInstallation.response.safeParse(await response.json().catch(() => undefined));
   if (!parsed.success) throw new ContractError(path);
 }
 
 export const LOST_RESTORE = "The answer was lost. Reload to see which installation is open.";
+/**
+ * The gateway refuses an ended session before the core sees the request. But a restore ends every
+ * session itself, and a browser sends a request again when a kept connection drops, so this can
+ * also be the answer to the second try of a restore that is done.
+ */
+export const SIGNED_OUT_RESTORE =
+  "You were signed out before the core confirmed the restore. Reload and sign in to see which installation is open.";
 
 /** What the section shows for a failed restore; `restoreVerdict` alone decides which. */
 function restoreFailure(failure: unknown): Restore {
   const verdict = restoreVerdict(restoreAnswer(failure));
-  if (verdict === "unknown") return { kind: "lost", text: LOST_RESTORE };
+  if (verdict === "unknown") {
+    return { kind: "lost", text: signedOut(failure) ? SIGNED_OUT_RESTORE : LOST_RESTORE };
+  }
   if (verdict === "unchanged") {
     return { kind: "refused", text: `The restore was refused: ${why(failure)}. This installation is unchanged.` };
   }
@@ -157,7 +158,7 @@ export function BackupsSection() {
       const answer = await fetchCore(href, { method: "HEAD", headers: { accept: "*/*" }, redirect: "error" });
       // Only a 200 says the core will send this archive; any other 2xx saves nothing.
       if (answer.status !== 200) throw new CoreError(answer.status, href);
-      save(href, shown.name);
+      startDownload(href, shown.name);
       setStatus("Download started");
     } catch (failure) {
       setStatus("");
@@ -172,7 +173,11 @@ export function BackupsSection() {
         // A redirect is refused as a network error and never followed. Nothing was saved, and the
         // GET is bound to the shown digest, so trying again cannot save a different file.
         const said = failure instanceof CoreError ? `the core answered ${failure.status}` : "the core did not answer";
-        setNote(`The download did not start: ${said}. Try Download again.`);
+        setNote(
+          signedOut(failure)
+            ? "The download did not start: you were signed out."
+            : `The download did not start: ${said}. Try Download again.`,
+        );
       }
     } finally {
       fetching.current = false;

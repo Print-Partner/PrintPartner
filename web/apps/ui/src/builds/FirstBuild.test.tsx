@@ -717,8 +717,8 @@ describe("Create Build repeat rule: an unconfirmed answer is checked, never rese
     await waitFor(() => expect(createStore.get().kind).toBe(kind));
     // The read's older list is never written over what the cache holds.
     expect(lastClient.getQueryData(KEY)).toBe(held);
-    // Only this session's 401 opens sign-in.
-    const path = status === 401 && !back ? "/login" : back ? "/builds" : "/library";
+    // Any 401 opens sign-in: a hidden one would let the page go on in another session.
+    const path = status === 401 ? "/login" : back ? "/builds" : "/library";
     expect(router.state.location.pathname).toBe(path);
   });
 });

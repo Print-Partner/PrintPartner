@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { SIGN_IN } from "../auth/next";
+import { endRequests } from "../core/client";
 import { writeCore } from "../core/rust";
 import { PrinterStreamProvider } from "../farm/printerStream";
 import { PulseLine } from "../farm/PulseLine";
@@ -41,6 +42,8 @@ function SignOutButton() {
     setFailed(false);
     writeCore("signOut", {})
       .then(async () => {
+        // A save or retry that still waits must not reach whoever signs in next.
+        endRequests(true);
         await navigate(SIGN_IN, { replace: true, state: { signedOut: true } });
         queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "auth" });
       })

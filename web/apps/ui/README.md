@@ -130,14 +130,17 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   autosave), or a Plan that waits for a refresh from Sources; its save status then says "You were signed out,
   and this change is not saved. Copy it before you sign in."
   (`src/auth/SignedOutNote.tsx`).
-  From then on it is only to copy from: `fetchCore` sends nothing more for it, also
-  after signing in from another tab, because the new session can be on other data,
-  such as a restored backup. Only `/health` is still asked, for whether the core
-  answers. A write whose answer was lost before that still says so. Printer status
-  stops at the last reading; a file's preview image can still load. Going to another section, such as from Library to
-  Farm, loads sign-in afresh, so a save that still waits is never sent. The page stays open even when that text is saved by now: a
-  wrong guess would lose text
+  From then on it is only to copy from. Printer status stops at the last reading; a file's
+  preview image can still load. A write whose answer was lost before that still says so. The page
+  stays open even when that text is saved by now: a wrong guess would lose text
   (`src/frame/typedText.ts`). Search boxes and passwords do not count.
+
+  Once a session ends, by a 401 or by **Sign out**, this load of the app sends nothing more
+  (`endRequests` in `src/core/client.ts`) and starts no download, also after signing in again,
+  here or in another tab: the new session can be on other data, such as a restored backup. Only
+  `/health` and what the sign-in screens use still go out. Signing in, Back, or leaving a kept
+  page loads the app afresh (`src/frame/leave.ts`), so a save, a retry or a timer from before is
+  never sent.
   Provisional.
   If `/auth/status` itself answers
   401, the browser's link to the core has ended, and the screen asks for a new
@@ -146,7 +149,8 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   unreachable core each have their own text, with no account detail. An
   unreachable core offers Try again.
 - **Sign out** is in the header. It calls `/auth/logout`, drops cached reads and
-  replaces the page with `/login`, so Back shows no signed-in content. If sign-out
+  replaces the page with `/login`; Back loads the page before afresh, which asks for sign-in
+  again. If sign-out
   does not finish, the header says so and the page stays.
 
 ## Builds

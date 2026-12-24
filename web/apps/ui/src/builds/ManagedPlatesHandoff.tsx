@@ -65,7 +65,6 @@ function isDesktopOnlyError(error: unknown): error is CoreError {
 
 function visibleErrorDetail(error: unknown): string | null {
   if (!error) return null;
-  if (error instanceof CoreError && error.status === 401) return null;
   return error instanceof Error ? reason(error) : String(error);
 }
 

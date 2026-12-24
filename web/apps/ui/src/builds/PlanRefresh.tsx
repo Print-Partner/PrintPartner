@@ -107,7 +107,8 @@ export function usePlanRefresh(
           if (
             error instanceof RequestContractError ||
             (error instanceof CoreError &&
-              error.problem &&
+              // The gateway refuses an ended session in its own words, not with a problem.
+              (error.problem || error.status === 401) &&
               error.status < 500 &&
               error.code !== "outcome_unknown" &&
               // Authorization can fail before replaying a committed attempt.

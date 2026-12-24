@@ -272,6 +272,31 @@ describe("Production row actions", () => {
     expect(dispatches(fetchMock)).toEqual([]);
   });
 
+  it.each([
+    ["sending", "No longer listed"],
+    ["done", "Sent"],
+    ["cancelled", "Removed"],
+  ] as const)(
+    "keeps what it last read of a file that was moved, was %s and then left the queue",
+    async (state, shown) => {
+      const { queue, reread, group } = await askThenChange([
+        START,
+        item("newer", { filename: "newer.gcode" }),
+      ]);
+      const row = group.closest("tr")!;
+      queue.push(item("newest", { filename: "newest.gcode" }));
+      await reread({ printer_id: "p2", state, updated_at: "2026-09-02T15:05:00Z" });
+      const [file, printer, , at] = [...row.cells].map((cell) => cell.textContent);
+      expect(printer).toBe(TWO_PRINTERS[1]!.name);
+      queue.shift();
+      await reread({});
+      expect(stateOf("start.gcode")).toBe(shown);
+      const [fileAfter, printerAfter, , atAfter] = [...row.cells].map((cell) => cell.textContent);
+      expect([fileAfter, printerAfter, atAfter]).toEqual([file, printer, at]);
+      expect([...row.closest("tbody")!.rows].indexOf(row)).toBe(2);
+    },
+  );
+
   it("hides a file that is removed once its question was cancelled", async () => {
     const { reread } = await askThenChange();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));

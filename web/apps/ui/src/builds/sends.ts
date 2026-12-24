@@ -30,7 +30,10 @@ export type BuildSend = QueuedSend & { isGone?: true };
 export const buildSendStatus = (item: BuildSend) =>
   item.isGone ? "No longer listed" : sendStatus(item);
 
-/** The send whose start question is open or closed by itself, and its place in the list. */
+/**
+ * The send whose start question is open or closed by itself, as the core last listed it, and its
+ * place in the list.
+ */
 export interface AskedSend {
   item: QueuedSend;
   place: number;
@@ -49,9 +52,20 @@ export function buildSends(
   const sends: BuildSend[] = queue.items
     .filter((item) => item.profile_id === build && (item.state !== "cancelled" || isAsked(item)))
     .reverse();
-  if (asked && !queue.items.some(isAsked))
-    sends.splice(asked.place, 0, { ...asked.item, isGone: true });
+  if (asked && !queue.items.some(isAsked)) {
+    // One that was seen as sent or removed is still that.
+    const hasEnded = asked.item.state === "done" || asked.item.state === "cancelled";
+    sends.splice(asked.place, 0, hasEnded ? asked.item : { ...asked.item, isGone: true });
+  }
   return sends;
+}
+
+/** `asked` as `sends` now has it, or itself when nothing in it changed. */
+export function latestAsked(asked: AskedSend | null, sends: BuildSend[]): AskedSend | null {
+  const place = sends.findIndex(({ id }) => id === asked?.item.id);
+  const item = sends[place];
+  if (!asked || !item || item.isGone) return asked;
+  return item === asked.item && place === asked.place ? asked : { item, place };
 }
 
 /**

@@ -17,6 +17,7 @@ import { SendRowActions } from "./SendRowActions";
 import { SendSheet, type SendOutcome } from "./SendSheet";
 import {
   buildSends,
+  latestAsked,
   buildSendStatus,
   sendPrintersQuery,
   type AskedSend,
@@ -153,6 +154,9 @@ export function BuildProduction() {
         ? SENDING_POLL_MS
         : false,
   });
+  // Another window can have moved or sent it before the queue drops it.
+  const latest = latestAsked(asked, queue.data ?? []);
+  if (latest !== asked) setAsked(latest);
   const farmOn = farm?.state === "on";
   const printers = useQuery({
     ...sendPrintersQuery,

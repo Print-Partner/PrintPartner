@@ -12,7 +12,7 @@ import {
 import { useEffect } from "react";
 import { createPath, RouterProvider, type createBrowserRouter } from "react-router";
 import { isAuthPath, signInFor } from "./auth/next";
-import { keepsEdits } from "./auth/SignedOutNote";
+import { editsOf, keepsEdits } from "./auth/SignedOutNote";
 import {
   endRequests,
   onUnauthorized,
@@ -31,26 +31,38 @@ type MutationOptionsAny = NonNullable<Parameters<QueryClient["defaultMutationOpt
 
 /** The lost answer to each write that may have landed, by what is sent again: its variables. */
 const lostAnswers = new WeakMap<object, Error>();
+/** The lost answer to each edit that may have landed, by Build and field, and the value sent. */
+type LostEdits = Map<string, { value: unknown; error: Error }>;
 
 /**
  * A 401 to a write says nothing about an earlier try of it whose answer was lost, so that one's
- * error stands. Once the session has ended the write is not even sent. Leaving a Plan field whose
- * save failed sends its value again as a new write, so the writes of one Plan (`KEEP_EDITS`, one
- * at a time under one key) share the last lost answer in `lostEdits`.
+ * error stands. Once the session has ended the write is not even sent. A Plan field whose save
+ * failed can send the same value again as a new write (`keepEdits`), so `lostEdits` finds that one.
  */
-function keepLostAnswer<T extends MutationOptionsAny>(options: T, lostEdits: Map<string, Error>) {
+function keepLostAnswer<T extends MutationOptionsAny>(options: T, lostEdits: LostEdits) {
   const { mutationFn: send, mutationKey, meta } = options;
   if (!send) return options;
-  const plan = mutationKey && keepsEdits(meta) ? hashKey(mutationKey) : "";
+  const edits = (write: object) =>
+    editsOf(meta, write).map(([field, value]) => [hashKey([mutationKey, field]), value] as const);
+  const lostOf = (write: object) =>
+    lostAnswers.get(write) ??
+    edits(write)
+      .map(([edit, value]) => {
+        const lost = lostEdits.get(edit);
+        return lost?.value === value ? lost?.error : undefined;
+      })
+      .find(Boolean);
   const keep = (write: object, error?: Error) => {
-    if (!error) lostAnswers.delete(write);
-    else lostAnswers.set(write, error);
-    if (!error || !plan) lostEdits.delete(plan);
-    else lostEdits.set(plan, error);
+    if (error) lostAnswers.set(write, error);
+    else lostAnswers.delete(write);
+    for (const [edit, value] of edits(write)) {
+      if (error) lostEdits.set(edit, { value, error });
+      else lostEdits.delete(edit);
+    }
   };
   const mutationFn: typeof send = async (variables: unknown, context) => {
     const write = typeof variables === "object" && variables !== null ? variables : context;
-    const lost = lostAnswers.get(write) ?? lostEdits.get(plan);
+    const lost = lostOf(write);
     if (lost && requestsEnded()) throw lost;
     try {
       const answer = await send(variables as never, context);
@@ -66,7 +78,7 @@ function keepLostAnswer<T extends MutationOptionsAny>(options: T, lostEdits: Map
 }
 
 class AppQueryClient extends QueryClient {
-  readonly #lostEdits = new Map<string, Error>();
+  readonly #lostEdits: LostEdits = new Map();
 
   override defaultQueryOptions<
     TQueryFnData = unknown,
@@ -173,25 +185,32 @@ const savingEdits = (queryClient: QueryClient) =>
  * Either way, and after **Sign out**, this load of the app sends nothing more (`endRequests`), and
  * going from the sign-in screens, or from a kept page, to anything else loads the app afresh. So no
  * save, retry or timer from the old session is left to reach the next one. Provisional (GRE-1429
- * review). The public account screens handle their own answers.
+ * review). The public account screens handle their own
+ * refusals.
  */
 function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
   useEffect(() => {
-    const refused = onUnauthorized(({ keepPage }) => {
+    const refused = onUnauthorized(({ keepPage, note, account }) => {
       const location = router.state.location;
-      if (isAuthPath(location.pathname) || keptPage.get() !== null) return;
+      const signingIn = isAuthPath(location.pathname);
+      if (signingIn && account) return;
+      // A write from before can still wait for its retry behind the sign-in screens.
       endRequests(true);
-      const link = signInFor(location);
-      if (keepPage || typedHere() || savingEdits(queryClient)) return keptPage.set(link);
-      void router.navigate(link, { replace: true });
+      if (signingIn) return;
+      const kept = keptPage.get();
+      if (kept) return note && keptPage.set({ ...kept, note });
+      const signIn = signInFor(location);
+      if (keepPage || typedHere() || savingEdits(queryClient))
+        return keptPage.set({ signIn, note });
+      void router.navigate(signIn, { replace: true });
     });
     let page = pageOf(router.state.location.pathname);
     const moved = router.subscribe(({ location }) => {
       const left = pageOf(location.pathname) !== page;
       page = pageOf(location.pathname);
-      const kept = keptPage.get() !== null;
+      const kept = keptPage.get();
       const signingIn = isAuthPath(location.pathname);
-      if (kept && !left) keptPage.set(signInFor(location));
+      if (kept && !left) keptPage.set({ ...kept, signIn: signInFor(location) });
       else if (kept) leaveTo(signingIn ? createPath(location) : signInFor(location));
       else if (requestsEnded() && !signingIn) leaveTo(createPath(location));
       else if (left) forgetTyped();

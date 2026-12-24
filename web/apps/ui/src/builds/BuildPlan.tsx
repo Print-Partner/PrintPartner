@@ -1,4 +1,4 @@
-import { KEEP_EDITS, SignedOutNote } from "../auth/SignedOutNote";
+import { KEEP_EDITS, keepEdits, SignedOutNote } from "../auth/SignedOutNote";
 import type {
   AcceptDraftReceipt,
   AcceptDraftRequest,
@@ -191,7 +191,7 @@ function useDraftWrites(
     scope,
     mutationKey,
     // A 401 keeps the page, so the typed edit stays on screen (`SignedOutNote`).
-    meta: KEEP_EDITS,
+    meta: keepEdits(({ changes }: { changes: Partial<HeaderFields> }) => changes),
     // `changes` holds only the fields typed for this write. The rest come from the header
     // saved when the write starts, so a queued write never resends an older field value.
     mutationFn: ({ changes, key }: { changes: Partial<HeaderFields>; key: string }) => {
@@ -220,7 +220,9 @@ function useDraftWrites(
     ...PLAN_NETWORK,
     scope,
     mutationKey,
-    meta: KEEP_EDITS,
+    meta: keepEdits(({ choice: { value, ...part } }: { choice: PlanChoice }) => ({
+      [JSON.stringify(part)]: value,
+    })),
     mutationFn: ({ choice, key }: { choice: PlanChoice; key: string }) => {
       if (recovery.current) throw new Error(SOURCE_CHANGED);
       const { body, data } = once(key, () => {

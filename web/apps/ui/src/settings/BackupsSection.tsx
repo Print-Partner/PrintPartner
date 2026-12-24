@@ -1,5 +1,5 @@
 import { routePath, routes, type RouteResponse } from "@print-partner/rust-client";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { CoreError, fetchCore, reportUnauthorized, signedOut } from "../core/client";
 import { startDownload } from "../core/download";
 import { ContractError, RequestContractError, writeCore } from "../core/rust";
@@ -67,6 +67,12 @@ export const LOST_RESTORE = "The answer was lost. Reload to see which installati
 /** A 401 can be the answer to the second try of a restore that is done (`restoreAnswer.ts`). */
 export const SIGNED_OUT_RESTORE =
   "You were signed out before the core confirmed the restore. Reload and sign in to see which installation is open.";
+
+/** What another page says of a restore that settled there. */
+const RESTORE_NOTES = {
+  done: "Restore complete: this is now the installation from the backup.",
+  lost: "The core did not confirm the restore. Sign in to see which installation is open.",
+};
 
 /** What the section shows for a failed restore; `restoreVerdict` alone decides which. */
 function restoreFailure(failure: unknown): Restore {
@@ -283,6 +289,11 @@ function CheckBackup({ offline, reasonId, restore }: { offline: boolean; reasonI
       checking.current = false;
     }
   };
+  const isOpen = useRef(false);
+  useEffect(() => {
+    isOpen.current = true;
+    return () => void (isOpen.current = false);
+  }, []);
   const replace = async () => {
     // Reads the store, not this render, so a second press before React renders sends nothing.
     if (!preview || offline || restoreSent()) return;
@@ -295,8 +306,11 @@ function CheckBackup({ offline, reasonId, restore }: { offline: boolean; reasonI
       outcome = restoreFailure(failure);
     }
     // Nothing this page still holds or waits to send may reach the restored installation.
-    if (outcome.kind !== "refused") reportUnauthorized({ keepPage: true });
-    // Settings may have closed while the request ran; the store keeps the outcome either way.
+    // Settings may have closed while the request ran, so the page that is open then says it.
+    if (outcome.kind === "done" || outcome.kind === "lost") {
+      const note = isOpen.current ? undefined : RESTORE_NOTES[outcome.kind];
+      reportUnauthorized({ keepPage: true, note });
+    }
     setRestore(outcome);
     if (outcome.kind === "refused" && outcome.chooseAgain) {
       setConfirming(false);

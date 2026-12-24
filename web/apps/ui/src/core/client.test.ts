@@ -14,7 +14,7 @@ afterEach(() => {
 
 describe("fetchCore", () => {
   it("tells unauthorized listeners about every 401 and whether the page holds unsaved work", async () => {
-    const answers = [401, 200, 401, 401];
+    const answers = [401, 200, 401, 401, 401];
     vi.stubGlobal(
       "fetch",
       vi.fn(() => Promise.resolve(new Response("{}", { status: answers.shift() }))),
@@ -25,9 +25,15 @@ describe("fetchCore", () => {
     await fetchCore("/health");
     const write = fetchCore("/api/v2/plans", { method: "POST" }, { keepPage: true });
     await expect(write).rejects.toBeInstanceOf(CoreError);
+    const login = fetchCore("/auth/login", { method: "POST" });
+    await expect(login).rejects.toBeInstanceOf(CoreError);
     stop();
     await expect(fetchCore("/api/v2/plans")).rejects.toBeInstanceOf(CoreError);
-    expect(listener.mock.calls).toEqual([[{}], [{ keepPage: true }]]);
+    expect(listener.mock.calls).toEqual([
+      [{ account: false }],
+      [{ keepPage: true, account: false }],
+      [{ account: true }],
+    ]);
   });
 
   it("sends same-origin requests with same-origin credentials", async () => {

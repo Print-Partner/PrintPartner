@@ -142,7 +142,7 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   here or in another tab: the new session can be on other data, such as a restored backup. Only
   `/health` and what the sign-in screens use still go out. Signing in, Back, or leaving a kept
   page loads the app afresh (`src/frame/leave.ts`), so a save, a retry or a timer from before is
-  never sent.
+  never sent. A restore that settles after the user left Settings is named on the page they are on.
   Provisional.
   If `/auth/status` itself answers
   401, the browser's link to the core has ended, and the screen asks for a new

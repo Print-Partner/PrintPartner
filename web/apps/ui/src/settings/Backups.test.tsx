@@ -799,6 +799,22 @@ describe("Backups: restore", () => {
     expect(await within(region).findByText(LOST_RESTORE)).toBeTruthy();
     expectLocked(region);
   });
+
+  it.each([
+    ["done", () => json(RESTORED), /^Restore complete: .* You were signed out\./],
+    ["perhaps done", () => new Response("", { status: 504 }), /^The core did not confirm the restore\./],
+    ["refused with 401", () => restoreProblem(401), /^The core did not confirm the restore\./],
+  ])("says on the page the user went to that a restore is %s", async (_, settled, said) => {
+    const answer = deferred();
+    const fake = core(undefined, { stage: () => json(PREVIEW), restore: () => answer.promise });
+    const { router, dialog } = await confirming(fake);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace this installation" }));
+    await waitFor(() => expect(fake.restores()).toHaveLength(1));
+    await act(() => router.navigate("/farm/log"));
+    await act(async () => answer.resolve(settled()));
+    expect((await page().findByText(said)).getAttribute("role")).toBe("alert");
+    expect(router.state.location.pathname).toBe("/farm/log");
+  });
 });
 
 /** A real loopback server for the restore POST, so Node's own fetch decides whether to follow. */

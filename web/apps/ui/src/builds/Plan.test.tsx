@@ -2312,6 +2312,22 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     expect(sentTo(fetchMock, header)).toHaveLength(2);
   });
 
+  it("does not say so of another field, whose own save was refused", async () => {
+    const { fetchMock } = await openPlan((path) =>
+      path === "/api/v2/plans/2/drafts/header"
+        ? Promise.reject(new TypeError("Failed to fetch"))
+        : problem(401, "unauthenticated"),
+    );
+    enter(field("Name"), "Bracket kit v9");
+    fireEvent.keyDown(field("Name"), { key: "Enter" });
+    await screen.findByText(/^Save not confirmed: /, {}, { timeout: 4000 });
+    enter(quantity("bracket"), "5");
+    fireEvent.keyDown(quantity("bracket"), { key: "Enter" });
+    expect(await screen.findByText(/and this change is not saved/)).toBeTruthy();
+    expect(screen.queryByText(/^Save not confirmed: /)).toBeNull();
+    expect(sentTo(fetchMock, "/api/v2/plans/2/drafts/save")).toHaveLength(1);
+  });
+
   it("still says that an Accept may have gone through when the session ends after it", async () => {
     const { fetchMock } = await openPlan(() => {
       endRequests(true);

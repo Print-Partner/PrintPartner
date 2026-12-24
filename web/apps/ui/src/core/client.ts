@@ -143,20 +143,25 @@ const SAME_ORIGIN_PATH = /^\/(?![/\\])(?![\s\S]*[\t\r\n])/;
 /** True for a path on this page's own origin, such as `/builds/3`. */
 export const isSameOriginPath = (path: string) => SAME_ORIGIN_PATH.test(path);
 
-/** `keepPage` when the page holds unsaved work that the app cannot see for itself. */
-export type Unauthorized = { keepPage?: boolean };
+/**
+ * `keepPage` when the page holds unsaved work that the app cannot see for itself. `note` is what
+ * the kept page says first, when no other place on it does.
+ */
+export type Unauthorized = { keepPage?: boolean; note?: string };
+/** `account` when only a password or a code was refused (`PUBLIC`), which ends no session. */
+type UnauthorizedAnswer = Unauthorized & { account: boolean };
 
 /** A request the core refused because the session has ended. */
 export const signedOut = (error: unknown): error is CoreError =>
   error instanceof CoreError && error.status === 401;
 
-const unauthorized = new Set<(answer: Unauthorized) => void>();
+const unauthorized = new Set<(answer: UnauthorizedAnswer) => void>();
 
 /**
  * Calls `listener` whenever the core answers 401, to any read or write and before its caller
  * hears of it, so the app can open sign-in. Returns the function that stops the calls.
  */
-export function onUnauthorized(listener: (answer: Unauthorized) => void): () => void {
+export function onUnauthorized(listener: (answer: UnauthorizedAnswer) => void): () => void {
   unauthorized.add(listener);
   return () => void unauthorized.delete(listener);
 }
@@ -199,8 +204,9 @@ type FetchOptions = Unauthorized & { rejectRedirect?: boolean };
  * Ends this page's session. Every 401 comes here, and no caller can hide one. So does a restore
  * that is done or may be, which ends every session.
  */
-export function reportUnauthorized({ keepPage }: Unauthorized = {}) {
-  for (const listener of unauthorized) listener({ keepPage });
+export function reportUnauthorized({ keepPage, note }: Unauthorized = {}, path = "") {
+  const account = PUBLIC.has(path);
+  for (const listener of unauthorized) listener({ keepPage, note, account });
 }
 
 export async function fetchCore(
@@ -229,7 +235,7 @@ export async function fetchCore(
       : new RedirectedRead(method, path, response.status, response.redirected);
   }
   if (!response.ok) {
-    if (response.status === 401) reportUnauthorized(options);
+    if (response.status === 401) reportUnauthorized(options, path);
     const { own, detail, code, conflictingBuilds, errors, files } = await problem(response);
     const error = new CoreError(response.status, path, detail, code, conflictingBuilds);
     error.errors = errors ?? [];

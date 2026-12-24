@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { fetchCore } from "../core/client";
 import { routes } from "../routes";
 
 /** Where the app went by loading a page afresh, which jsdom cannot do. */
@@ -322,6 +323,22 @@ describe("typed text when the session ends", () => {
     await act(() => new Promise((settled) => setTimeout(settled, 30)));
     expect(app.sent).toEqual([]);
     expect(box.isConnected && box.value).toBe(NOTE.body);
+  });
+
+  it("sends nothing more from before a refusal behind the sign-in screens", async () => {
+    const app = openApp("/forgot-password");
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    app.sent.length = 0;
+    const retry = () => fetchCore("/api/v2/checkoff", { method: "PUT" });
+    app.endSessionUnseen();
+    // A wrong password is no end of a session.
+    await expect(fetchCore("/auth/login", { method: "POST" })).rejects.toThrow("401");
+    await expect(retry()).rejects.toThrow("401");
+    app.signInElsewhere();
+    await expect(retry()).rejects.toThrow("nothing was sent");
+    expect(app.sent).toEqual(["POST /auth/login", "PUT /api/v2/checkoff"]);
+    await app.go("/builds");
+    expect(loaded.mock.calls).toEqual([["/builds"]]);
   });
 
   it("comes back to the first-run step the user is on now", async () => {

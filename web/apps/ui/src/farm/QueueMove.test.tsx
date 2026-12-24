@@ -1,10 +1,9 @@
 import type { FarmPrinterList, Health, PrinterConfig, SendQueue } from "@print-partner/rust-client";
-import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App } from "../App";
+import { App, createQueryClient } from "../App";
 import { overviewOf } from "../core/overview.test-utils";
 import { routes } from "../routes";
 
@@ -176,7 +175,8 @@ function serve({
     return json({}, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = createQueryClient();
+  queryClient.setDefaultOptions({ queries: { retry: false } });
   const router = createMemoryRouter(routes, { initialEntries: ["/farm"] });
   render(<App router={router} queryClient={queryClient} />);
   return {
@@ -682,6 +682,60 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
     expect(await screen.findByText("New step")).toBeTruthy();
     expect(screen.queryByText("Old step")).toBeNull();
     expect(posts).toHaveLength(2);
+  });
+
+  it("shows the Undo in a Farm log whose first read started before it landed", async () => {
+    let land: (() => void) | undefined;
+    let answerOld: (() => void) | undefined;
+    let done = false;
+    const { fetchMock, queryClient, router } = serve({
+      answer: ({ path }) =>
+        path === `${QUEUE}/undo`
+          ? new Promise((answer) => (land = () => answer(json({ items: [], version: 9 }))))
+          : undefined,
+    });
+    const inner = fetchMock.getMockImplementation()!;
+    const log = () =>
+      json({
+        entries: done
+          ? [
+              {
+                id: "queue_undo:9",
+                kind: "queue_undo",
+                at: "2026-11-05T10:50:00.000Z",
+                summary: "Undid: a re-queue",
+                build_ids: [],
+                printer_ids: [],
+                units_confirmed: null,
+                units_rejected: null,
+                undoes: null,
+                send_state: null,
+                undo_token: null,
+                undo: { undoable: false, reason: "undo_entry", detail: null },
+              },
+            ]
+          : [],
+        next_cursor: null,
+      });
+    fetchMock.mockImplementation((path, init) => {
+      if (path !== "/api/v2/farm-log") return inner(path, init);
+      const answer = log();
+      if (done) return Promise.resolve(answer);
+      return new Promise((land) => (answerOld = () => land(answer)));
+    });
+    await grid();
+    fireEvent.click(await requeueD());
+    await within(bar()).findByText("Last change: Re-queued d.gcode on Core One 1");
+    fireEvent.click(within(bar()).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(land).toBeTruthy());
+    await act(() => router.navigate("/farm/log"));
+    await waitFor(() => expect(answerOld).toBeTruthy());
+    done = true;
+    await act(async () => land!());
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    await act(() => new Promise((next) => setTimeout(next, 50)));
+    answerOld!();
+    expect(await screen.findByText("Undid: a re-queue")).toBeTruthy();
   });
 
   it("offers no Undo for a re-queue answered after a Move that moved nothing", async () => {

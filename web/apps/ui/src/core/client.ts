@@ -164,10 +164,30 @@ export function notifyUnauthorized(write: boolean): void {
   for (const listener of unauthorized) listener({ write });
 }
 
+const written = new Set<() => void>();
+
+/**
+ * Calls `listener` when a write has its answer, or has lost it. What a read answered before that
+ * can be out of date. Returns the function that stops the calls.
+ */
+export function onWritten(listener: () => void): () => void {
+  written.add(listener);
+  return () => void written.delete(listener);
+}
+
+async function send(path: string, init: RequestInit, changes: boolean): Promise<Response> {
+  try {
+    return await fetch(path, init);
+  } finally {
+    if (changes) for (const listener of written) listener();
+  }
+}
+
+/** `asks` marks a request that changes nothing, though its method is a write's. */
 export async function fetchCore(
   path: string,
   init?: RequestInit,
-  options?: { notifyUnauthorized?: boolean; rejectRedirect?: boolean },
+  options?: { notifyUnauthorized?: boolean; rejectRedirect?: boolean; asks?: boolean },
 ): Promise<Response> {
   if (!SAME_ORIGIN_PATH.test(path)) {
     throw new TypeError(
@@ -178,11 +198,9 @@ export async function fetchCore(
   const write = method !== "GET" && method !== "HEAD";
   const manual = write || options?.rejectRedirect === true;
   // A followed 307 or 308 sends the write again to the Location.
-  const response = await fetch(path, {
-    ...init,
-    credentials: "same-origin",
-    ...(manual ? { redirect: "manual" as const } : {}),
-  });
+  const sent: RequestInit = { ...init, credentials: "same-origin" };
+  if (manual) sent.redirect = "manual";
+  const response = await send(path, sent, write && !options?.asks);
   if (manual && redirectAnswer(response)) {
     throw write
       ? new RedirectedWrite(method, path, response.status, response.redirected)

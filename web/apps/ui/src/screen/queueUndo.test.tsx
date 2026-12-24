@@ -11,6 +11,7 @@ import {
 import axe from "axe-core";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import { createQueryClient } from "../App";
 import { ConnectionOverride, OFFLINE_REASON, type ConnectionStatus } from "../frame/connection";
 // Every page has these listeners.
 import { newPlace } from "../frame/clickAt.test-utils";
@@ -85,7 +86,8 @@ function Requeue({ version }: { version?: number }) {
 function mount(node: ReactNode, answer: (path: string) => Response | Promise<Response>) {
   const fetchMock = vi.fn(async (path: string) => answer(path));
   vi.stubGlobal("fetch", fetchMock);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createQueryClient();
+  client.setDefaultOptions({ queries: { retry: false } });
   const at = (status: ConnectionStatus) => (
     <QueryClientProvider client={client}>
       <ConnectionOverride status={status}>{node}</ConnectionOverride>

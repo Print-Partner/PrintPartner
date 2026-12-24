@@ -193,7 +193,7 @@ describe("Settings devices", () => {
     expect(writes()).toEqual([revoked, revoked]);
   });
 
-  it("refuses to revoke this device without a network, but not another", async () => {
+  it("revokes another device, and then this one, while the browser reports no network", async () => {
     let devices = [LAPTOP, TABLET];
     const { router, writes } = renderSettings(() => json({ total: devices.length, devices }), (_path, method) => {
       if (method !== "DELETE") return undefined;
@@ -209,17 +209,16 @@ describe("Settings devices", () => {
       fireEvent.click(within(row("Shop tablet")).getByRole("button", { name: "Revoke Shop tablet" }));
       expect(await screen.findByText("Revoked Shop tablet.")).toBeTruthy();
       fireEvent.click(within(row("Laptop")).getByRole("button", { name: "Revoke Laptop" }));
-      expect(document.getElementById(revoke().getAttribute("aria-describedby")!)?.textContent)
-        .toBe("Revoke is off: this device has no network, and Plan edits wait until it is back.");
+      expect(revoke().hasAttribute("aria-describedby")).toBe(false);
       fireEvent.click(revoke());
+      await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
     } finally {
       act(() => onlineManager.setOnline(true));
     }
-    await new Promise((settled) => setTimeout(settled, 50));
-    expect(writes()).toEqual([{ path: `/settings/devices/${TABLET.id}`, method: "DELETE" }]);
-    expect(router.state.location.pathname).toBe("/settings");
-    fireEvent.click(revoke());
-    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(writes().map(({ path }) => path)).toEqual([
+      `/settings/devices/${TABLET.id}`,
+      `/settings/devices/${LAPTOP.id}`,
+    ]);
   });
 
   describe("redirected revoke", () => {

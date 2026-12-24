@@ -2,7 +2,7 @@ import type { DraftWorkspace } from "@print-partner/rust-client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CoreError, RedirectedWrite } from "../core/client";
-import { PLAN_NETWORK, planScope } from "../core/planNetwork";
+import { planScope } from "../core/planSaves";
 import { writeCore } from "../core/rust";
 import { useHere, whileHere } from "../core/whileHere";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
@@ -64,7 +64,6 @@ function useReconcile(id: number, draftId: number) {
     );
   };
   const mutation = useMutation({
-    ...PLAN_NETWORK,
     scope: planScope(id),
     mutationKey: ["core", "plan-reconcile", id],
     ...whileHere(here, post, shouldRetryReconcile),

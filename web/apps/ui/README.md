@@ -73,15 +73,14 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   4 s. The core alone decides: reads and changes also run while the browser
   reports no network (`createQueryClient` in `src/App.tsx`), since the core can
   be on the same computer. A change that cannot reach the core fails, after its
-  own retries; it is never held for the network. A retry due while the window is
-  hidden runs when the window is back. A read then goes on beside a held change and
-  does not wait for it: a Plan edit can be held for that very read. Reads run again on reconnect, except on
-  Board and account setup, where a refused read would drop typed text. The Plan
-  tab is the exception until GRE-2544: its reads and saves wait for the
-  browser's network (`PLAN_NETWORK` in `src/core/planNetwork.ts`). An action that
-  could publish, replace or drop the draft it holds an edit of (Restore as draft,
-  Apply, revoking this device) is off, with the reason, while there is no network
-  or a Plan save is running (`usePlanHold`).
+  own retries; it is never held for the network. Those retries run a second or two
+  after each other, also while the window is hidden, and none goes more than 30 s
+  after the first try, as when the computer slept (`retryOnTime`). So nothing goes
+  out because the user came back to the window. Reads run again on reconnect, except on
+  Board and account setup, where a refused read would drop typed text. An action that
+  could publish, replace or drop the draft (Restore as draft, Apply, revoking this
+  device) is off, with the reason, while a Plan save is running (`usePlanSaving` in
+  `src/core/planSaves.ts`).
 
 Every screen renders through `ScreenTemplate` (`src/screen/ScreenTemplate.tsx`).
 Loading reserves its
@@ -233,9 +232,7 @@ changes made since. It gives up the first one with its retries, so nothing goes
 out by itself after a refusal. A gate that is closed and opened again keeps to this: during
 that minute it sends nothing and says so. When the core says that the draft was
 already accepted, the gate says that it was, and reads the Plan again. While the
-preview has failed, the gate asks to check that again first. An Accept that
-never went out, because the browser had no network until the gate was closed, is
-dropped.
+preview has failed, the gate asks to check that again first.
 
 A Plan edit that is not saved is named until the user saves it or lets it go
 (`src/builds/unsavedEdits.tsx`). The Accept gate lists such edits, and Accept and
@@ -251,7 +248,9 @@ Leaving a field saves only what was typed in it since the last try. After a fail
 save the field keeps the typed value, and only typing in it again, or Enter in it,
 sends that value. The status line names such edits, also after a later save of
 another field went through or was refused too. It keeps apart those that the core
-refused and those that it never confirmed.
+refused and those that it never confirmed. When a save fails, those that waited
+behind it are not sent. When the Plan cannot be read after a save, its fields are
+read-only until it can ([Plan autosave](../../../docs/plan-autosave.md)).
 
 A save is for the draft on screen when its value was typed. If another draft takes
 its place, or another window changes the same field meanwhile, the save is not

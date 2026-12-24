@@ -2,7 +2,7 @@ import type { Proposal, ProposalList } from "@print-partner/rust-client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId } from "react";
 import { Link } from "react-router";
-import { usePlanHold } from "../core/planNetwork";
+import { usePlanSaving } from "../core/planSaves";
 import { proposalsQuery } from "../core/proposals";
 import { writeCore } from "../core/rust";
 import { reason } from "../core/writes";
@@ -107,7 +107,7 @@ function Queue({
 
 export function ApplyPanel() {
   const connection = useConnection();
-  const applyOff = usePlanHold("Apply");
+  const applyOff = usePlanSaving("Apply");
   const client = useQueryClient();
   const list = useQuery({ ...proposalsQuery, enabled: connection !== "offline" });
   const decision = useMutation({

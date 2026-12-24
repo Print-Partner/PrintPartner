@@ -451,7 +451,8 @@ describe("CHK-03 in-flight and stale writes", () => {
     await screen.findByRole("group", { name: /^bracket\.stl/ });
     fireEvent.click(box("bracket.stl", 2));
     fireEvent.click(screen.getByRole("button", { name: "Record 1 picked unit" }));
-    await waitFor(() => expect(posts(fetchMock)).toHaveLength(1));
+    // Before the retry, which goes 50 ms after the failure.
+    await waitFor(() => expect(posts(fetchMock)).toHaveLength(1), { interval: 5 });
     endRequests(true);
     const failed = async () =>
       (await screen.findByText("Could not record the burst.")).closest<HTMLElement>(

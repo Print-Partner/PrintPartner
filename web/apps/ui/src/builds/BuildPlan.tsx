@@ -360,15 +360,18 @@ function SaveStatus({
   const namesOf = (some: typeof left) => some.map(({ name }) => name).join("; ");
   const refused = namesOf(left.filter(({ isUnsure }) => !isUnsure));
   const unsure = namesOf(left.filter(({ isUnsure }) => isUnsure));
+  const lists = [refused && `Not saved: ${refused}.`, unsure && `Save not confirmed: ${unsure}.`]
+    .filter(Boolean)
+    .join(" ");
   // The refusal is of the last save. Once an earlier one left something too, all are named.
   const isMore = left.some(({ field }) => !sent || !(field in sent.values));
   const text =
     writes.header.isPending || writes.parts.isPending
       ? "Saving to the draft"
       : failed
-        ? `${failureText(failed)}${isMore ? ` Edits to check: ${namesOf(left)}.` : ""}`
+        ? `${failureText(failed)}${isMore ? ` ${lists}` : ""}`
         : left.length > 0
-          ? `${refused && `Not saved: ${refused}. `}${unsure && `Save not confirmed: ${unsure}. `}Enter again what you still need.`
+          ? `${lists} Enter again what you still need.`
           : last.isSuccess
             ? "Saved to the draft. The Build changes only when you accept."
             : "";

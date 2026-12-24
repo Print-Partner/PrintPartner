@@ -146,8 +146,14 @@ function createUnsavedEdits() {
     clear: (field: string, isPlanRead: boolean) => {
       const edit = edits.get(field);
       if (!edit) return;
+      const isSetBack = !edit.seen || isSavedIn(edit, edit.seen);
+      const isOnItsWay = sentValues
+        .get(field)
+        ?.some(({ value, settledAt }) => value === edit.value && settledAt === undefined);
+      // A read that began before the user typed can bring the same value and be out of date.
+      const isKnown = isSetBack || isOnItsWay || (lastRead?.at ?? 0) > edit.stateAt;
       change((next) =>
-        isPlanRead
+        isPlanRead && isKnown
           ? next.delete(field)
           : next.set(field, { ...edit, stateAt: ++clock, state: "failed", isUnsure: true }),
       );
@@ -248,8 +254,11 @@ function createUnsavedEdits() {
         ),
       );
     },
-    dismiss: () =>
-      change((next) => edits.forEach((edit, field) => isNote(edit) && next.delete(field))),
+    /** `shown` is what the user saw. An edit left out of that list must stay. */
+    dismiss: (shown: SomeEdits) =>
+      change((next) =>
+        shown.forEach(([field, edit]) => next.get(field) === edit && next.delete(field)),
+      ),
   };
 }
 
@@ -307,7 +316,7 @@ export function UnsavedNotes({ edits, plan }: { edits: UnsavedEdits; plan: PlanD
           <li key={field}>{name}</li>
         ))}
       </ul>
-      <button className="pp-button" type="button" onClick={edits.dismiss}>
+      <button className="pp-button" type="button" onClick={() => edits.dismiss(notes)}>
         Dismiss unsaved edits
       </button>
     </section>

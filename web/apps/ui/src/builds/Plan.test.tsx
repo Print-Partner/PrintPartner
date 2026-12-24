@@ -3040,7 +3040,11 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
       }
       if (path.endsWith("/drafts")) return json({ profile_id: 2, drafts: [draft()] });
       if (path.endsWith("/header")) return json(header());
-      return path.endsWith("/accept-preview") ? json(preview(now.version)) : json(parts());
+      if (!path.endsWith("/accept-preview")) return json(parts());
+      const shown = preview(now.version);
+      const { draft_id: id, snapshot_digest: digest } = draft();
+      const revision = { ...shown.revision, draft_id: id, expected_snapshot_digest: digest };
+      return json({ ...shown, revision });
     }) as unknown as ReturnType<typeof core>;
     const answer = () => {
       const waiting = answers!;
@@ -3180,7 +3184,7 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     await refusal();
     await edit(GEARS, "7");
     await screen.findByText(
-      /^Not saved: .+ Edits to check: Customer: Acme2; stl\/gear\.stl quantity: 7\.$/,
+      /^Not saved: .+ Not saved: Customer: Acme2; stl\/gear\.stl quantity: 7\.$/,
     );
   });
 
@@ -3256,6 +3260,73 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
   const goTo = (router: ReturnType<typeof createMemoryRouter>, tab: string) =>
     act(() => router.navigate(`/builds/2/${tab}`));
 
+  it("keeps a quantity that was sent before a read began and refused after it", async () => {
+    const { fetchMock: inner, change, answer, waiting: saving } = replacing();
+    const { fetchMock, hold, release, waiting } = slowReads(inner);
+    const { router } = renderRouted(fetchMock);
+    await edit(GEARS, "7");
+    await waitFor(() => expect(saving()).toBe(1));
+    change({ gear: 7 });
+    await goTo(router, "sources");
+    hold();
+    await goTo(router, "plan");
+    await waitFor(() => expect(waiting()).toBe(1));
+    change({ gear: 6 });
+    await goTo(router, "sources");
+    await act(async () => answer());
+    await act(async () => release());
+    await act(() => new Promise((go) => setTimeout(go, 20)));
+    await goTo(router, "plan");
+    const gate = await openGate();
+    await waitFor(() => expect(listed(gate)).toContain("stl/gear.stl quantity: 7"));
+  });
+
+  it("keeps a quantity typed after a read began that shows it, when the user leaves the field", async () => {
+    const { fetchMock: inner, saves, change } = replacing();
+    const { fetchMock, hold, release, waiting } = slowReads(inner);
+    const { router } = renderRouted(fetchMock);
+    await screen.findByRole("textbox", { name: GEARS });
+    await goTo(router, "sources");
+    change({ gear: 7 });
+    hold();
+    await goTo(router, "plan");
+    await waitFor(() => expect(waiting()).toBe(1));
+    change({ gear: 6 });
+    fireEvent.change(field(GEARS), { target: { value: "7" } });
+    await act(async () => release());
+    await act(() => new Promise((go) => setTimeout(go, 20)));
+    fireEvent.blur(field(GEARS));
+    expect(saves).toEqual([]);
+    expect(field(GEARS).value).toBe("7");
+    const gate = await openGate();
+    await waitFor(() => expect(listed(gate)).toContain("stl/gear.stl quantity: 7"));
+  });
+
+  it("drops only the edits it showed when the user dismisses them", async () => {
+    const { fetchMock: inner, change, answer, waiting: saving } = replacing();
+    const { fetchMock, hold, release, waiting } = slowReads(inner);
+    const { router } = renderRouted(fetchMock);
+    await edit("Customer", "Acme2");
+    await waitFor(() => expect(saving()).toBe(1));
+    change({ customer: "Beta" });
+    answer();
+    await refusal();
+    await leave();
+    change({ draftId: 17, gear: 7 });
+    hold();
+    await comeBack(router);
+    await waitFor(() => expect(waiting()).toBe(1));
+    change({ gear: 6 });
+    fireEvent.change(field(GEARS), { target: { value: "7" } });
+    await act(async () => release());
+    // The Plan that came shows 7, so the list does not name what was typed.
+    await waitFor(() => expect(listed(notes()!)).toEqual(["Customer: Acme2"]));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss unsaved edits" }));
+    const gate = await openGate();
+    await waitFor(() => expect(listed(gate)).toContain("stl/gear.stl quantity: 7"));
+    expect(listed(gate)).not.toContain("Customer: Acme2");
+  });
+
   it.each([
     ["typed after", { draftId: 17, gear: 7 }],
     ["refused after", { gear: 7 }],
@@ -3306,6 +3377,24 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     await edit(GEARS, "7");
     await screen.findByText(
       "Save not confirmed: Customer: Acme2. Enter again what you still need.",
+    );
+  });
+
+  it("keeps a save that was not confirmed apart from a later one that was refused", async () => {
+    const { fetchMock: inner, change, answer } = replacing();
+    const fetchMock = vi.fn((path: string, init?: RequestInit) =>
+      path === HEADER && init?.method
+        ? Promise.resolve(problem(503, "outcome_unknown"))
+        : inner(path, init),
+    ) as unknown as typeof inner;
+    renderAt(fetchMock);
+    await edit("Customer", "Acme2");
+    await screen.findByText(/^Save not confirmed: /);
+    answer();
+    change({ gear: 6 });
+    await edit(GEARS, "7");
+    await screen.findByText(
+      /^Not saved: .+ Not saved: stl\/gear\.stl quantity: 7\. Save not confirmed: Customer: Acme2\.$/,
     );
   });
 

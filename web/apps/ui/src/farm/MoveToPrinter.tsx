@@ -1,7 +1,6 @@
 import type { BulkMoveReceipt, PrinterConfig } from "@print-partner/rust-client";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef } from "react";
-import { CoreError } from "../core/client";
 import { filled } from "../core/filament";
 import { writeCore } from "../core/rust";
 import type { QueuedSend } from "../core/sendQueue";
@@ -12,7 +11,10 @@ import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { lastWriteId, noAnswer, useQueueChange, useRecordUndo } from "../screen/queueUndo";
 import {
+  fileNames,
+  isConflict,
   moveSummary,
+  notMoved,
   plates,
   printerConfigQuery,
   printersQuery,
@@ -21,9 +23,8 @@ import {
   type Verdict,
 } from "./queueMove";
 
-type Pick = { target: { id: string; name: string }; verdict: Verdict };
-
-const isConflict = (error: Error) => error instanceof CoreError && error.code === "version_changed";
+/** `files` names the plates sent, as the selection can change while the answer is out. */
+type Pick = { target: { id: string; name: string }; verdict: Verdict; files: string };
 
 /**
  * Picks the printer the selected queued plates move to. Every printer stays listed and
@@ -42,8 +43,11 @@ export function MoveToPrinter({
   version: number;
   onClose: () => void;
   onSend: () => void;
-  /** Nothing moved as the queue had changed, or no answer came. `lost` says what is known then. */
-  onStopped: (lost?: string) => void;
+  /**
+   * The change ended without a receipt and this dialog does not show why, as when the user has
+   * closed it. `notice` says what is known.
+   */
+  onStopped: (notice: string) => void;
   /**
    * Runs once the queue has been read again. `isOpen` is false when the user has closed this
    * meanwhile and gone on, and `summary` is null when another change or an Undo came after it.
@@ -100,16 +104,18 @@ export function MoveToPrinter({
       });
     },
     // The queue read that follows can take the plates out of view, and this dialog with them.
-    onFail: (error, _pick, lost) => {
-      if (!lost && !isConflict(error)) return;
-      onStopped(lost ? noAnswer("the plates may have moved", error) : undefined);
+    onFail: (error, { target, files }, lost) => {
+      if (lost) onStopped(noAnswer(`${files} may have moved to ${target.name}`, error));
+      else if (isOpen.current && !isConflict(error)) return;
+      else onStopped(notMoved(`${files} to ${target.name}`, error));
       if (isOpen.current) onClose();
     },
   });
 
-  const moveTo = (pick: Pick) => {
+  const moveTo = (target: Pick["target"], verdict: Verdict) => {
     onSend();
-    move.change(pick, version);
+    const files = fileNames(items.filter(({ id }) => verdict.movable.includes(id)));
+    move.change({ target, verdict, files }, version);
   };
 
   const title = `Move ${plates(items.length)} to a printer`;
@@ -138,7 +144,7 @@ export function MoveToPrinter({
                   className="pp-button pp-queue-target"
                   aria-disabled={off || undefined}
                   aria-describedby={note ? noteId : undefined}
-                  onClick={off ? undefined : () => moveTo({ target: printer, verdict })}
+                  onClick={off ? undefined : () => moveTo(printer, verdict)}
                 >
                   {printer.name}
                 </button>

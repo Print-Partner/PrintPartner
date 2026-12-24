@@ -224,6 +224,9 @@ async fn replacement_spa_documents_and_deep_links_keep_the_nonce_policy() {
         "/today",
         "/farm",
         "/farm/log",
+        "/schedule",
+        "/board",
+        "/apply",
         "/builds/12/history",
         "/states/printers",
     ] {
@@ -244,6 +247,41 @@ async fn replacement_spa_documents_and_deep_links_keep_the_nonce_policy() {
     }
 }
 
+/// A screen the gateway does not know opens from the rail but answers 404 on a reload.
+#[test]
+fn replacement_fallback_serves_every_screen_of_the_ui() {
+    let quoted = |source: &'static str, before: &'static str| {
+        source
+            .split(before)
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+    };
+    let routes = include_str!("../../../../web/apps/ui/src/routes.tsx");
+    let destinations = include_str!("../../../../web/apps/ui/src/frame/destinations.ts");
+    let sign_in = include_str!("../../../../web/apps/ui/src/auth/next.ts");
+    let screens: Vec<String> = quoted(routes, "path: \"")
+        .chain(quoted(destinations, "path: \""))
+        .chain(quoted(sign_in, "= \"/").filter(|path| !path.is_empty()))
+        .filter(|path| *path != "*")
+        .map(|path| {
+            let filled = path.trim_start_matches('/').split('/').map(|segment| {
+                if segment.starts_with(':') {
+                    "12"
+                } else {
+                    segment
+                }
+            });
+            format!("/{}", filled.collect::<Vec<_>>().join("/"))
+        })
+        .collect();
+    for known in ["/", "/board", "/apply", "/builds/12", "/login"] {
+        assert!(screens.iter().any(|path| path == known), "{known} not read");
+    }
+    for path in screens {
+        assert!(assets::is_replacement_client_path(&path), "{path}");
+    }
+}
+
 #[test]
 fn replacement_fallback_excludes_service_namespaces_and_file_paths() {
     for path in [
@@ -256,6 +294,8 @@ fn replacement_fallback_excludes_service_namespaces_and_file_paths() {
         "/__runtime",
         "/api",
         "/api/v2/builds",
+        "/api/v2/schedule",
+        "/board.json",
         "/ws",
         "/ws/printers",
         "/health",

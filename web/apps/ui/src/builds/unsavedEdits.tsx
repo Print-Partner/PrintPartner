@@ -95,10 +95,10 @@ function createUnsavedEdits() {
   /** By field, the values that the Plan can hold because this page sent them. */
   const sentValues = new Map<string, SentValue[]>();
   /**
-   * By field, the last value of this page that the core saved, and when it said so. Undefined when
-   * a read had already shown that another window replaced it, so nothing on screen is saved.
+   * By field, the last value of this page that the core saved, and when it said so. Undefined once
+   * a read has shown that another window replaced it, so nothing on screen is saved.
    */
-  const confirmed = new Map<string, Taken>();
+  const confirmed = new Map<string, Taken & Pick<TypedValue, "read">>();
   /** When a save last had an outcome. The Plan held here can come from its answer. */
   let lastOutcomeAt = 0;
   /** The draft that the last header save left, which can be one it started. */
@@ -152,6 +152,10 @@ function createUnsavedEdits() {
     // Another window has changed these since, so only it can bring the value back.
     for (const field of sentValues.keys()) {
       forgetSent(field, (sent) => isPast(sent) && !isSavedIn(sent, plan));
+    }
+    for (const [field, own] of confirmed) {
+      const isReplaced = at > own.at && own.read(plan) !== own.value;
+      if (isReplaced) confirmed.set(field, { ...own, value: undefined });
     }
     change((next) =>
       edits.forEach(
@@ -254,9 +258,9 @@ function createUnsavedEdits() {
     leftDraft: (draftId: number) => void (lastDraftId = draftId),
     saved: ({ at, values }: SentEdits) => {
       lastOutcomeAt = ++clock;
-      for (const [field, { value }] of Object.entries(values)) {
+      for (const [field, { value, read }] of Object.entries(values)) {
         const isKept = sentValues.get(field)?.some((sent) => sent.at === at);
-        confirmed.set(field, { value: isKept ? value : undefined, at: lastOutcomeAt });
+        confirmed.set(field, { value: isKept ? value : undefined, at: lastOutcomeAt, read });
         forgetSent(field, (sent) => sent.at < at);
         settle(field, at);
       }

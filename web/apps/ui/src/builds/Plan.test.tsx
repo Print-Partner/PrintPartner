@@ -1273,8 +1273,11 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     included = true;
     act(() => held.splice(0).forEach((release) => release()));
     await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+    included = false;
     act(() => held.splice(0).forEach((release) => release()));
     expect(writes(fetchMock).map((w) => w.body.decisions[0].value)).toEqual([true, false]);
+    await screen.findByText(/^Saved to the draft/);
+    expect(box.checked).toBe(false);
   });
 
   it("shows the saved Included value after a refused toggle, even while a later save runs", async () => {
@@ -3833,6 +3836,35 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
       await screen.findByText(/^Saved to the draft/);
       expect(saves).toHaveLength(2);
       expect(String(box === GEARS ? now.gear : now.customer)).toBe(second);
+    },
+  );
+
+  it.each([
+    [GEARS, ["7", "8"], ["Customer", "Acme2"], { gear: 6 }, { gear: 7 }],
+    ["Customer", ["Acme2", "Acme3"], [GEARS, "7"], { customer: "Beta" }, { customer: "Acme2" }],
+  ])(
+    "sends no %s over its own saved value once a read showed another one in between (GRE-2572)",
+    async (box, [first, second], [other, value], replacement, again) => {
+      const { fetchMock: inner, now, saves, change, answer, waiting } = replacing();
+      // The other field's save works, and then another window sets the first value again.
+      const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+        const before = saves.length;
+        const response = inner(path, init);
+        if (before === 1 && saves.length === 2) change(again);
+        return response;
+      }) as unknown as typeof inner;
+      renderAt(fetchMock);
+      await edit(box, first!);
+      await waitFor(() => expect(waiting()).toBe(1));
+      await edit(other!, value!);
+      await edit(box, second!);
+      answer();
+      change(replacement);
+      await refusal();
+      await act(() => new Promise((done) => setTimeout(done, 50)));
+      expect(saves).toHaveLength(2);
+      expect(String(box === GEARS ? now.gear : now.customer)).toBe(first);
+      expect(field(box).value).toBe(second);
     },
   );
 

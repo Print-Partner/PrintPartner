@@ -5,6 +5,7 @@ import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
+import { overviewOf } from "../core/overview.test-utils";
 import { routes } from "../routes";
 
 const QUEUE = "/api/v2/printer-send-queue";
@@ -183,6 +184,8 @@ function serve({
     reads: () => fetchMock.mock.calls.filter(([p, i]) => p === QUEUE && !i?.method).length,
     setQueue: (next: Item[], v: number) => ((queue = next), (at = v)),
     queryClient,
+    fetchMock,
+    router,
   };
 }
 
@@ -652,6 +655,33 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
     fireEvent.click(within(bar()).getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(posts.at(-1)?.path).toBe(`${QUEUE}/undo`));
     expect(posts.at(-1)?.body).toEqual({ undo_token: "tok-1" });
+  });
+
+  it("shows a Build's new next action when its first read started before the Undo landed", async () => {
+    let land: (() => void) | undefined;
+    const { fetchMock, posts, queryClient, router } = serve({
+      answer: ({ path }) =>
+        path === `${QUEUE}/undo`
+          ? new Promise((done) => (land = () => done(json({ items: [], version: 9 }))))
+          : undefined,
+    });
+    const overview = overviewOf(fetchMock.getMockImplementation()!);
+    fetchMock.mockImplementation(overview.fetchMock);
+    await grid();
+    fireEvent.click(await requeueD());
+    await within(bar()).findByText("Last change: Re-queued d.gcode on Core One 1");
+    fireEvent.click(within(bar()).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(land).toBeTruthy());
+    await act(() => router.navigate("/builds/2"));
+    await waitFor(() => expect(overview.asked()).toBe(true));
+    overview.write();
+    await act(async () => land!());
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    overview.answerOld();
+    expect(await screen.findByText("New step")).toBeTruthy();
+    expect(screen.queryByText("Old step")).toBeNull();
+    expect(posts).toHaveLength(2);
   });
 
   it("offers no Undo for a re-queue answered after a Move that moved nothing", async () => {

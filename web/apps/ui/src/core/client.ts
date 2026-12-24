@@ -197,34 +197,45 @@ export const requestsEnded = () => ended;
 
 /** Set while the core may have ended the session, but its answer to that was lost. */
 let inDoubt = false;
-/** Settles once a sign-out that is on its way has its answer, or has lost it. */
-let signingOut: Promise<void> | undefined;
+/** Settles once every sign-out that is on its way has its answer, or has lost it. */
+let signingOut: Promise<unknown> | undefined;
+/** True while `endSession` starts its own request, which waits for no other one. */
+let isEnding = false;
 /** True when this page sends no more writes: its session ended, or may have. */
 export const writesStopped = () => ended || inDoubt;
 export const signOutInDoubt = () => inDoubt;
 
 /** What the page says after such a sign-out, as long as it stays open. */
-export const SENDS_NOTHING = "This page now saves and sends nothing. To keep working here, reload it.";
+export const SENDS_NOTHING =
+  "This page now saves and sends nothing. To keep working here, reload it.";
 
 /**
  * Sends what ends this page's session: **Sign out**, or revoking this device. Writes wait for its
  * answer. A lost answer does not say whether the session ended, and the user can sign in from
  * another tab next, so this page then sends no write until it is loaded afresh. Reads still go
- * out: the first 401 to one tells that the session did end. The sign-out can be sent again.
+ * out: the first 401 to one tells that the session did end. The sign-out can be sent again, but a
+ * refusal of that one says nothing about the first, so the doubt stays.
  */
 export async function endSession<T>(send: () => Promise<T>): Promise<T> {
-  inDoubt = false;
-  const answer = send();
-  // After `send`, whose request leaves at once and must not wait for itself.
+  isEnding = true;
+  let answer: Promise<T>;
+  try {
+    answer = send();
+  } finally {
+    isEnding = false;
+  }
   const settled = answer.then(
     () => endRequests(true),
     (error: unknown) => {
-      inDoubt = !ended && !(error instanceof CoreError && error.status < 500);
+      if (!ended && !(error instanceof CoreError && error.status < 500)) inDoubt = true;
     },
   );
-  signingOut = settled;
+  const all = Promise.all([signingOut, settled]);
+  signingOut = all;
+  void all.then(() => {
+    if (signingOut === all) signingOut = undefined;
+  });
   await settled;
-  if (signingOut === settled) signingOut = undefined;
   return answer;
 }
 
@@ -247,7 +258,11 @@ export function refuseEnded(path: string, write = false) {
   if (!(ended || (write && inDoubt)) || PUBLIC.has(path)) return;
   const error = ended
     ? new CoreError(401, path, "You were signed out, so this try was not sent.")
-    : new CoreError(0, path, "Sign-out did not finish, so this try was not sent. Reload the page to go on.");
+    : new CoreError(
+        0,
+        path,
+        "Sign-out did not finish, so this try was not sent. Reload the page to go on.",
+      );
   error.problem = true;
   error.sent = false;
   throw error;
@@ -302,8 +317,10 @@ export async function fetchCore(
   const method = (init?.method ?? "GET").toUpperCase();
   const write = method !== "GET" && method !== "HEAD";
   const manual = write || options?.rejectRedirect === true;
-  if (write && signingOut) await signingOut;
-  refuseEnded(path, write);
+  // Read before anything is awaited, as `endSession` sets it only while it calls this.
+  const isHeld = write && !options?.asks && !isEnding;
+  while (isHeld && signingOut) await signingOut;
+  refuseEnded(path, isHeld);
   // A followed 307 or 308 sends the write again to the Location.
   const sent: RequestInit = { ...init, credentials: "same-origin" };
   if (manual) sent.redirect = "manual";

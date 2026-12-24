@@ -213,6 +213,13 @@ function useRevoke(onRevoked: (device: Device) => void) {
   });
 }
 
+function notRevoked(error: Error, device: Device): string {
+  const stopped = signOutInDoubt();
+  // A refusal of the second try to revoke this device does not say what became of the first.
+  if (!resendable(error) && !(device.current && stopped)) return `The device was not revoked: ${why(error)}.`;
+  return `Whether the device was revoked is not confirmed: ${why(error)}.${stopped ? ` ${SENDS_NOTHING}` : ""}`;
+}
+
 /** Settings -> Sharing and devices: pair a new device and revoke signed-in ones. */
 export function DevicesSection() {
   const offline = useConnection() !== "online";
@@ -227,11 +234,7 @@ export function DevicesSection() {
     if (device.current) setConfirming(device);
     else revoke.mutate(device);
   };
-  const failure = revoke.isError
-    ? resendable(revoke.error)
-      ? `Whether the device was revoked is not confirmed: ${why(revoke.error)}.${signOutInDoubt() ? ` ${SENDS_NOTHING}` : ""}`
-      : `The device was not revoked: ${why(revoke.error)}.`
-    : null;
+  const failure = revoke.isError ? notRevoked(revoke.error, revoke.variables) : null;
   return (
     <>
       <p>

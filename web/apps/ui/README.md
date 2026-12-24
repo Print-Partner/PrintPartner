@@ -203,7 +203,9 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   and to revoking this device (`endSession` in `src/core/client.ts`). If that answer is lost or cut
   off, or is a 5xx, the session may have ended and the user can sign in from another tab. The page
   then sends no write until it is loaded afresh, says so, and still offers the sign-out again; going
-  to another page loads that afresh. Reads go on, so a 401 to one opens sign-in as always.
+  to another page loads that afresh. A refusal of that second sign-out does not end the doubt. Reads,
+  and requests that change nothing such as the send preview, go on, so a 401 to one opens sign-in as
+  always.
 
 ## Builds
 

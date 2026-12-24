@@ -504,20 +504,22 @@ with focus on **Keep the plan** and asks for a preview, which it lists:
   plate with no recorded weight or time is counted as such, never as zero;
 - each plate that stays, with its `reason_code` in words and the reason.
 
-Times and grams need a `GET /schedule` made for this preview: when that fails the
-dialog says so and leaves them out. GRE-2546 adds what each target printer then
-holds.
+Printer names, times and grams come from a `GET /schedule` made after the preview,
+and the dialog shows the plan once both are read. When the schedule cannot be read
+it says so, leaves times and grams out, and names each printer by its ID: the name
+the page has can be an old one. GRE-2546 adds what each target printer then holds.
 
 **Apply reflow** is the one confirm. It becomes the queue's last change, so
 the Undo button and Ctrl+Z take it back in one step. On `queue_changed` nothing
-moves, the dialog says so and offers **Preview again**. The same goes for a core
-too busy to take the request, and the change before it can still be undone. When
-the answer is lost, or is any other 5xx or any 404, it says the plates may have moved: a
-browser sends a request again by itself when a kept connection drops, and the
-core applies a preview only once. It says so at once, without waiting for the queue to be read again, and
-stays open if the queue has emptied. The outcome shows beside the buttons, which
-stay in view under a long plan. When the plate that had focus leaves the page,
-focus goes to the Reflow button. An Apply or an Undo pressed offline fails and is
+moves, the dialog says so and offers **Preview again**. When the answer is lost, or
+is any other 5xx or any 404, it says the plates may have moved: a browser sends a
+request again by itself when a kept connection drops, and the core applies a preview
+only once. When the core is too busy to take the request, the dialog says so and to
+check the queue, because an earlier try may have gone through. The change before it
+can still be undone, until the queue is read with a newer version. The outcome shows
+at once, without waiting for that read, and the dialog stays open if the queue has
+emptied. It sits beside the buttons, which stay in view under a long plan. When the
+plate that has focus leaves the page, focus goes to the Reflow button. An Apply or an Undo pressed offline fails and is
 never kept to send later. Farm shows the Undo step even while the queue is still
 loading. You can close the dialog or leave the screen while an Apply is running.
 Farm and Today then say that it is still being applied, start no other Reflow
@@ -529,7 +531,7 @@ printer.
 
 A press never carries over into another action (`frame/press.ts`): Enter held on
 Apply, or a double click on it, does nothing to the queue behind the dialog, where
-a reorder would replace Reflow's Undo. When a new plan or its print times appear,
+a reorder would replace Reflow's Undo. When a new plan appears,
 the buttons can move, so for 800 ms a press where the last one was does nothing:
 a second press on **Preview again** cannot apply a plan nobody has read. Neither
 can Space held on Apply since before the plan came.

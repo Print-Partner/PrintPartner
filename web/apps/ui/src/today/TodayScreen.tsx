@@ -623,7 +623,7 @@ function Tonight({
       <h2 id="pp-tonight-title">Tonight</h2>
       {list ? (
         <>
-          <ReflowControl printers={list} />
+          <ReflowControl />
           <QueueUndoBar />
           {requeue.feedback}
           {showReason && (

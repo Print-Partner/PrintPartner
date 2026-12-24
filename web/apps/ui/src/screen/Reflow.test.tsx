@@ -146,7 +146,7 @@ function serve({
 }: {
   path?: string;
   preview?: typeof PREVIEW;
-  schedule?: () => Response;
+  schedule?: () => Response | Promise<Response>;
   /** Holds each preview's answer. */
   planned?: () => Promise<void> | undefined;
   apply?: () => Response | Promise<Response | undefined> | undefined;
@@ -314,7 +314,7 @@ describe("Reflow", () => {
     ],
     ["a lost answer", () => Promise.reject(new TypeError("network")), /may have moved/],
     ["a 503 that is not the core's", () => json({}, 503), /may have moved/],
-    ["a busy core", busyCore, /^Nothing moved: Service temporarily unavailable$/],
+    ["a busy core", busyCore, /too busy to answer, so check the queue/],
   ])("on %s it says so, leaves no undo step and previews again", async (_, apply, words) => {
     const { reflows } = serve({ apply });
     const box = await openWithF();
@@ -389,10 +389,11 @@ describe("Reflow", () => {
   });
 
   /** Applies one Reflow, then a second whose answer the test holds, and closes its dialog. */
-  const secondReflow = async () => {
+  const secondReflow = async (more: Parameters<typeof serve>[0] = {}) => {
     let answer = (_: Response | Promise<Response>) => {};
     let applies = 0;
     const served = serve({
+      ...more,
       apply: () =>
         (applies += 1) === 1 ? undefined : new Promise<Response>((done) => (answer = done)),
     });
@@ -490,13 +491,29 @@ describe("Reflow", () => {
 
   it.each([
     ["refused", () => problem(409, "queue_changed"), /^Reflow, .*so nothing moved/],
-    ["was too busy to take", busyCore, /^Reflow, .*Nothing moved: Service temporarily unavailable/],
+    ["was too busy to take", busyCore, /^Reflow, .*too busy to answer, so check the queue/],
   ])("still undoes the Reflow before one that the core %s", async (_, end, words) => {
     const { answer, undo, undos } = await secondReflow();
     await answer(end());
     await screen.findByText(words);
     undo();
     await waitFor(() => expect(undos()).toHaveLength(1));
+  });
+
+  it("offers no Undo once the queue shows that a refused try was not the first", async () => {
+    let landed = false;
+    const { answer, undo, undos } = await secondReflow({
+      reread: () => json({ items: [plate("b", "p3")], version: landed ? 9 : 8 }),
+    });
+    expect(screen.getByText(/^Last change:/)).toBeTruthy();
+    // The first try moved the plates and lost its answer; the browser's own second one is refused.
+    landed = true;
+    await answer(busyCore());
+    await screen.findByText(/^Reflow, .*too busy to answer, so check the queue/);
+    await waitFor(() => expect(screen.queryByText(/^Last change:/)).toBeNull());
+    undo();
+    await act(() => new Promise((settled) => setTimeout(settled, 20)));
+    expect(undos()).toEqual([]);
   });
 
   it("keeps the outcome when the dialog closes just as the answer is lost", async () => {
@@ -588,8 +605,53 @@ describe("Reflow", () => {
     );
     serve({ schedule: () => json({ ...SCHEDULE, printers: renamed }) });
     const box = await openWithF();
-    await waitFor(() => expect(box.textContent).toContain("from Core One 1 to Left bench"));
+    expect(box.textContent).toContain("from Core One 1 to Left bench");
     expect(box.textContent).not.toContain("Core One 2");
+  });
+
+  it("shows no plan before its printer names are read, and IDs when they cannot be", async () => {
+    let answer = (_: Response) => {};
+    serve({ schedule: () => new Promise<Response>((done) => (answer = done)) });
+    await trigger();
+    fireEvent.keyDown(document.body, { key: "f" });
+    const box = await dialog();
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    expect(within(box).getByText("Checking which queued plates can move…")).toBeTruthy();
+    expect(applyButton(box).getAttribute("aria-disabled")).toBe("true");
+    await act(async () => answer(problem(500, "internal")));
+    await within(box).findByText(/^Moves 2 plates/);
+    expect(box.textContent).toContain("from printer p1 to printer p2");
+    expect(box.textContent).not.toContain("Core One");
+  });
+
+  it("returns focus to the Reflow button when the user chose another row meanwhile", async () => {
+    let answer = () => {};
+    let queue = (_: Response) => {};
+    serve({
+      apply: () => new Promise<undefined>((done) => (answer = () => done(undefined))),
+      reread: () => new Promise<Response>((done) => (queue = done)),
+    });
+    const row = (name: RegExp) => screen.findByRole("row", { name });
+    const first = await row(/b\.gcode/);
+    act(() => first.focus());
+    fireEvent.keyDown(first, { key: "f" });
+    const box = await dialog();
+    await within(box).findByText(/^Moves 2 plates/);
+    fireEvent.click(applyButton(box), { detail: 1 });
+    fireEvent.click(await within(box).findByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const second = await row(/onerror/);
+    act(() => second.focus());
+    await act(async () => answer());
+    await screen.findByText("Last change: Reflow moved 2 plates");
+    // The row chosen since goes; the one that was focused first stays.
+    await act(async () => queue(json({ items: [plate("b", "p3")], version: 8 })));
+    await waitFor(() => expect(second.isConnected).toBe(false));
+    const button = await trigger();
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    const stays = await row(/b\.gcode/);
+    act(() => stays.focus());
+    expect(document.activeElement).toBe(stays);
   });
 
   it("returns focus to the Reflow button when F was pressed on Dismiss", async () => {
@@ -797,7 +859,7 @@ describe("Reflow", () => {
   it("still lists the moves when print times cannot be read", async () => {
     serve({ schedule: () => problem(500, "internal") });
     const box = await openWithF();
-    await within(box).findByText(/^Could not read print times:/);
+    await within(box).findByText(/^Could not read printer names and print times:/);
     expect(within(box).getByText("Moves 2 plates to 2 printers.")).toBeTruthy();
     expect(applyButton(box).getAttribute("aria-disabled")).toBeNull();
   });
@@ -813,7 +875,7 @@ describe("Reflow", () => {
     failing = true;
     await act(() => router.navigate("/farm"));
     const box = await openWithF();
-    await within(box).findByText(/^Could not read print times:/);
+    await within(box).findByText(/^Could not read printer names and print times:/);
     expect(within(box).getByText("Moves 2 plates to 2 printers.")).toBeTruthy();
   });
 

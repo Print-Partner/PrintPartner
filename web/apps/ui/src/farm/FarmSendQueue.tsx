@@ -91,7 +91,7 @@ export function FarmSendQueue({
       // loads or once it is empty.
       subnav={
         <>
-          <ReflowControl printers={printers} />
+          <ReflowControl />
           <QueueUndoBar />
         </>
       }

@@ -86,6 +86,8 @@ export function spendUndo(queryClient: QueryClient, tokens: readonly string[]) {
 /** Which queue write was the last. It changes with every write and every Undo. */
 export const useLastWriteId = () => useQuery(undoQuery).data.id;
 export const lastWriteId = (queryClient: QueryClient) => lastWrite(queryClient).id;
+/** The queue's version after the last write. A newer queue means its Undo is refused. */
+export const lastWriteVersion = (queryClient: QueryClient) => lastWrite(queryClient).version;
 
 /** Offers no Undo for write `id`, if it is still the last: one whose answer was lost may have followed. */
 export function forgetUndo(queryClient: QueryClient, id: number) {

@@ -167,6 +167,32 @@ describe("Settings devices", () => {
     expect(writes()).toEqual([{ path: `/settings/devices/${LAPTOP.id}`, method: "DELETE" }]);
   });
 
+  it.each([
+    ["lost", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["cut off", () => new Response('{"success":', { status: 200 })],
+  ])("sends no write after revoking this device when the answer was %s", async (_, lost) => {
+    let presses = 0;
+    const { router, writes } = renderSettings(() => json({ total: 1, devices: [LAPTOP] }), (_path, method) => {
+      if (method !== "DELETE") return undefined;
+      presses += 1;
+      return presses === 1 ? lost() : json({ success: true });
+    });
+    await section();
+    await screen.findByText("Laptop", { selector: "dt" });
+    fireEvent.click(within(row("Laptop")).getByRole("button", { name: "Revoke Laptop" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Revoke this device?" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Revoke and sign out" }));
+    const alert = await dialog.findByRole("alert");
+    expect(alert.textContent).toContain("Whether the device was revoked is not confirmed:");
+    expect(alert.textContent).toContain("This page now saves and sends nothing.");
+    await expect(fetchCore("/api/v2/plans", { method: "POST" })).rejects.toThrow("this try was not sent");
+    const revoked = { path: `/settings/devices/${LAPTOP.id}`, method: "DELETE" };
+    expect(writes()).toEqual([revoked]);
+    fireEvent.click(dialog.getByRole("button", { name: "Revoke and sign out" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(writes()).toEqual([revoked, revoked]);
+  });
+
   it("refuses to revoke this device without a network, but not another", async () => {
     let devices = [LAPTOP, TABLET];
     const { router, writes } = renderSettings(() => json({ total: devices.length, devices }), (_path, method) => {

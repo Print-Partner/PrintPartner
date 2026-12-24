@@ -13,12 +13,15 @@ import { createPath, RouterProvider, type createBrowserRouter } from "react-rout
 import { isAuthPath, signInFor } from "./auth/next";
 import {
   endRequests,
+  notSent,
   onUnauthorized,
   onWritten,
   RedirectedRead,
   RedirectedWrite,
   requestsEnded,
   signedOut,
+  signOutInDoubt,
+  writesStopped,
 } from "./core/client";
 import { hasUnsaved, OffScreenEdits } from "./builds/unsavedEdits";
 import { editsOf, keepsEdits, writeOf } from "./core/keepEdits";
@@ -67,7 +70,7 @@ function keepLostAnswer<T extends MutationOptionsAny>(options: T, lostEdits: Los
       for (const [edit] of edits(write)) lostEdits.delete(edit);
       return answer;
     } catch (error) {
-      if (lost && signedOut(error)) throw lost;
+      if (lost && (signedOut(error) || notSent(error))) throw lost;
       if (error instanceof Error && resendable(error)) keep(write, error);
       else lostAnswers.delete(writeOf(meta, write));
       throw error;
@@ -144,7 +147,7 @@ class AppQueryClient extends QueryClient {
       ...sent,
       retry: (failures: number, error: Error) =>
         !(error instanceof RedirectedWrite) &&
-        !requestsEnded() &&
+        !writesStopped() &&
         (typeof retry === "function" ? retry(failures, error) : retry === true || failures < retry),
     };
   }
@@ -238,7 +241,7 @@ function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
       const signingIn = isAuthPath(location.pathname);
       if (kept && !left) keptPage.set({ ...kept, signIn: signInFor(location) });
       else if (kept) leaveTo(signingIn ? createPath(location) : signInFor(location));
-      else if (requestsEnded() && !signingIn) leaveTo(createPath(location));
+      else if ((requestsEnded() || (left && signOutInDoubt())) && !signingIn) leaveTo(createPath(location));
       else if (left) forgetTyped();
     });
     return () => {

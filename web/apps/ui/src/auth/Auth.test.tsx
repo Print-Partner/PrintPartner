@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { fetchCore } from "../core/client";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import { routes } from "../routes";
 import {
@@ -451,19 +452,64 @@ describe("sign-in", () => {
 });
 
 describe("signed out", () => {
-  it("stays on the page when sign-out does not finish", async () => {
-    const { path } = renderAt(
-      ["/builds"],
-      core({
-        "/health": () => json({}),
-        "/api/v2/plans": () => json({ profiles: [] }),
-        "/api/v2/tasks": () => json({ tasks: [], unavailable: [] }),
-        "/auth/logout": () => problem(503, "refused"),
-      }),
+  const NOT_FINISHED = "Sign-out did not finish. Try again.";
+  /** The Builds page, with `answer` to Sign out, and a write that comes while it is on its way. */
+  async function signOutWith(answer: (press: number) => Response | Promise<Response>) {
+    let presses = 0;
+    const fetchMock = core({
+      "/health": () => json({}),
+      "/auth/status": () => json({ setup_required: false }),
+      "/api/v2/plans": () => json({ profiles: [] }),
+      "/api/v2/tasks": () => json({ tasks: [], unavailable: [] }),
+      "/auth/logout": () => answer((presses += 1)),
+    });
+    const { path } = renderAt(["/builds"], fetchMock);
+    const button = await screen.findByRole("button", { name: "Sign out" });
+    fireEvent.click(button);
+    const write = () => fetchCore("/api/v2/plans", { method: "POST" });
+    const waiting = write().then(
+      () => "sent",
+      (error: Error & { detail?: string }) => error.detail,
     );
-    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("Sign-out did not finish. Try again.");
+    const posts = () =>
+      fetchMock.mock.calls.filter(([, init]) => init?.method === "POST").map(([called]) => called);
+    return { path, button, write, waiting, posts };
+  }
+
+  it.each([
+    ["was lost", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["was cut off", () => new Response('{"ok":', { status: 200 })],
+    ["was a server error", () => problem(503, "refused")],
+  ])("sends no write after a sign-out whose answer %s, until it is pressed again", async (_, lost) => {
+    const { path, button, write, waiting, posts } = await signOutWith((press) =>
+      press === 1 ? lost() : json({ ok: true }),
+    );
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      `${NOT_FINISHED} This page now saves and sends nothing. To keep working here, reload it.`,
+    );
     expect(path()).toBe("/builds");
+    const refused = "Sign-out did not finish, so this try was not sent. Reload the page to go on.";
+    expect(await waiting).toBe(refused);
+    await expect(write()).rejects.toMatchObject({ detail: refused, sent: false });
+    expect(posts()).toEqual(["/auth/logout"]);
+    fireEvent.click(button);
+    await screen.findByText("You signed out.");
+    expect(posts()).toEqual(["/auth/logout", "/auth/logout"]);
+  });
+
+  it("sends the writes that waited once the core refused to sign out", async () => {
+    const { path, waiting, posts } = await signOutWith(() => problem(403, "refused"));
+    expect((await screen.findByRole("alert")).textContent).toBe(NOT_FINISHED);
+    expect(await waiting).toBe("sent");
+    expect(posts()).toEqual(["/auth/logout", "/api/v2/plans"]);
+    expect(path()).toBe("/builds");
+  });
+
+  it("loads the next page afresh after a sign-out whose answer was lost", async () => {
+    await signOutWith(() => Promise.reject(new TypeError("Failed to fetch")));
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(loaded.mock.calls).toEqual([["/settings"]]));
   });
 
   it("opens sign-in with next when a read answers 401", async () => {

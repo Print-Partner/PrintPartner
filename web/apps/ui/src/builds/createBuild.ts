@@ -1,7 +1,7 @@
 import type { CreateBuildRequest, ProfileList, ProfileSummary } from "@print-partner/rust-client";
 import { MutationObserver, type QueryClient } from "@tanstack/react-query";
 import { buildsQuery } from "../core/builds";
-import { CoreError, signedOut } from "../core/client";
+import { CoreError, notSent, signedOut } from "../core/client";
 import { readCore, RequestContractError, writeCoreAnswer } from "../core/rust";
 import { refusalText } from "../screen/SourceSelect";
 
@@ -84,7 +84,8 @@ const REFUSALS = new Set([400, 403, 409, 413]);
 function refusal(error: unknown): string | null {
   if (error instanceof RequestContractError) return error.message;
   if (!(error instanceof CoreError)) return null;
-  if (!error.sent) return "You were signed out, so the Build was not created.";
+  if (signedOut(error) && !error.sent) return "You were signed out, so the Build was not created.";
+  if (!error.sent) return error.detail || error.message;
   if (!error.problem || !REFUSALS.has(error.status)) return null;
   return error.detail || error.message;
 }
@@ -126,7 +127,7 @@ export async function startCreate(client: QueryClient, body: CreateBuildRequest)
   } catch (error: unknown) {
     const doubt = doubted.get(name);
     // The refusal of this Create says nothing about the earlier one.
-    if (doubt && signedOut(error)) return set(doubt);
+    if (doubt && (signedOut(error) || notSent(error))) return set(doubt);
     const detail = refusal(error);
     if (detail === null) return check(client, name, before);
     if (detail.startsWith("Profile already exists")) return check(client, name, "taken");

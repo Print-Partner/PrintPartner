@@ -59,13 +59,15 @@ function SendRows({
           const status = buildSendStatus(item);
           return (
             <tr key={item.id}>
-              <td>{item.filename}</td>
-              <td>{printers.get(item.printer_id)?.name ?? item.printer_id}</td>
-              <td>{item.start ? "Upload and start print" : "Upload only"}</td>
-              <td>
+              <td data-label="File">{item.filename}</td>
+              <td data-label="Printer">{printers.get(item.printer_id)?.name ?? item.printer_id}</td>
+              <td data-label="What happens">
+                {item.start ? "Upload and start print" : "Upload only"}
+              </td>
+              <td data-label="Time">
                 <When iso={item.updated_at ?? item.created_at} />
               </td>
-              <td>
+              <td data-label="State">
                 {status}
                 {status === "Failed" && item.error && (
                   <span className="pp-fact-detail">{item.error}</span>

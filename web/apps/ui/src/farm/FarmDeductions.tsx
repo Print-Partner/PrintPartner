@@ -130,7 +130,7 @@ function DeductionTable({
           const at = new Date(row.updated_at);
           return (
             <tr key={row.id} data-deduction={row.id}>
-              <td>
+              <td data-label="When">
                 <time dateTime={at.toISOString()}>
                   {new Intl.DateTimeFormat(undefined, {
                     dateStyle: "medium",
@@ -139,21 +139,25 @@ function DeductionTable({
                 </time>
               </td>
               <th scope="row">{row.spool_id === null ? "No spool" : `Spool ${row.spool_id}`}</th>
-              <td className="num">{row.grams === null ? "Not known" : `${row.grams} g`}</td>
-              <td>
+              <td className="num" data-label="Grams">
+                {row.grams === null ? "Not known" : `${row.grams} g`}
+              </td>
+              <td data-label="Build">
                 <Link to={`/builds/${row.profile_id}`} className="pp-link num">
                   Build {row.profile_id}
                 </Link>
               </td>
-              <td>
+              <td data-label="State">
                 <StateCell row={row} />
               </td>
               <td>
-                {ANSWERS[row.state]?.map((answer) => (
-                  <MutationButton key={answer} onClick={() => onAnswer({ row, answer })}>
-                    {BUTTON[answer]}
-                  </MutationButton>
-                ))}
+                <div className="pp-row-actions">
+                  {ANSWERS[row.state]?.map((answer) => (
+                    <MutationButton key={answer} onClick={() => onAnswer({ row, answer })}>
+                      {BUTTON[answer]}
+                    </MutationButton>
+                  ))}
+                </div>
               </td>
             </tr>
           );

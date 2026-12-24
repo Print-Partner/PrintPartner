@@ -95,6 +95,18 @@ const INTEGRATIONS = PRINTERS.filter((p) => p.integration).map((p) => ({
   has_password: false,
   revision: p.integration.kind === "bambu" ? null : "fixture-revision",
 }));
+/** One printer as the Settings edit form reads it. An imported one can have no bed height. */
+const printerConfig = ({ id, name, model, integration }) => ({
+  id,
+  name,
+  model,
+  bed_width_mm: 350,
+  bed_depth_mm: 350,
+  bed_height_mm: null,
+  margin_mm: 5,
+  max_filament_slots: 1,
+  integration_id: integration?.id ?? null,
+});
 const SETUP_LISTS = {
   "/api/v2/printers": { printers: PRINTERS },
   "/api/v2/integrations": { integrations: INTEGRATIONS },
@@ -114,6 +126,7 @@ const farmEntry = (kind, id, minute, summary, extra) => ({
   units_confirmed: kind === "checkoff_burst" ? 3 : null,
   units_rejected: kind === "checkoff_burst" ? 0 : null,
   undoes: null,
+  undo_token: null,
   send_state: kind === "send" ? "done" : null,
   ...extra,
 });
@@ -598,6 +611,8 @@ export function fakeCore(count, { orders = "on" } = {}) {
     if (pathname === "/api/v2/tasks") return { status: 200, body: { tasks, unavailable: [] } };
     if (pathname === "/api/v2/printer-checkoff")
       return { status: 200, body: { results: CHECKOFF } };
+    const one = PRINTERS.find(({ id }) => pathname === `/api/v2/printers/${id}`);
+    if (one) return { status: 200, body: printerConfig(one) };
     if (SETUP_LISTS[pathname]) return { status: 200, body: SETUP_LISTS[pathname] };
     if (pathname === "/api/v2/farm-log")
       return { status: 200, body: { entries: FARM_LOG, next_cursor: null } };

@@ -202,12 +202,12 @@ function HistoryTable({
               tabIndex={-1}
               onKeyDown={(event) => onKeyDown(event, entry)}
             >
-              <td>{dateText(entry.at)}</td>
+              <td data-label="When">{dateText(entry.at)}</td>
               <th scope="row">
                 {TYPE_WORDS[entry.type]}
                 <span className="pp-fact-detail">{entry.summary}</span>
               </th>
-              <td>{ACTOR_WORDS[entry.actor]}</td>
+              <td data-label="By">{ACTOR_WORDS[entry.actor]}</td>
               <td>
                 <UndoCell
                   entry={entry}
@@ -396,7 +396,11 @@ export function BuildHistory() {
       )}
       empty={{
         message: HISTORY_EMPTY,
-        action: <Link to={`/builds/${id}/plan`} className="pp-link">Open Plan</Link>,
+        action: (
+          <Link to={`/builds/${id}/plan`} className="pp-link">
+            Open Plan
+          </Link>
+        ),
       }}
     />
   );

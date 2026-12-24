@@ -74,12 +74,11 @@ export function HoldConfirmButton({
   const onPointerDown = (event: PointerEvent<HTMLButtonElement>) => {
     if (offline || event.button !== 0 || timer.current !== null) return;
     holder.current = event.pointerId;
-    // jsdom and some webviews have no pointer capture; the hold works without it.
-    try {
-      event.currentTarget.setPointerCapture?.(event.pointerId);
-    } catch {
-      // A pointer that is no longer active cannot be captured.
-    }
+    // A browser gives a finger's events to what it touched first, and then never says that it left.
+    // jsdom has no pointer capture.
+    const touched = event.target as Element;
+    if (touched.hasPointerCapture?.(event.pointerId))
+      touched.releasePointerCapture(event.pointerId);
     pressed.current = true;
     setHolding(true);
     timer.current = window.setTimeout(() => {

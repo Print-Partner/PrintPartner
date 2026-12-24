@@ -168,7 +168,7 @@ describe("Production tab", () => {
         name: "Start print",
       }),
     );
-    expect(await screen.findByText(`Not sent: ${detail}`)).toBeTruthy();
+    expect(await screen.findByText(`plate.gcode was not sent: ${detail}`)).toBeTruthy();
     const table = await screen.findByRole("table", { name: "Sends" });
     await waitFor(() => expect(table.textContent).toContain("Not sent"));
     expect(writes(fetchMock)).toHaveLength(2);
@@ -347,11 +347,68 @@ describe("A Send that is cancelled (GRE-2556)", () => {
     const second = await openSheet("right.gcode");
     expect(screen.getByText(/^Cancelled\. wrong\.gcode is still/)).toBeTruthy();
     fireEvent.click(within(second).getByRole("button", { name: "Send" }));
-    await screen.findByText("Not sent: Micron is printing");
+    await screen.findByText("right.gcode was not sent: Micron is printing");
     await act(async () => refuse(problem(409, "disk_full", "The disk is full")));
-    await screen.findByText("Not sent: The disk is full");
-    expect(screen.getByText("Not sent: Micron is printing")).toBeTruthy();
+    await screen.findByText("wrong.gcode was not sent: The disk is full");
+    expect(screen.getByText("right.gcode was not sent: Micron is printing")).toBeTruthy();
     expect(writes(fetchMock)).toHaveLength(3);
+  });
+
+  it("names the file that it sent, also after another one was chosen", async () => {
+    const { fetchMock, answer } = holding(ADD);
+    renderAt(fetchMock);
+    const sheet = await uploadOnly();
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+    fireEvent.change(within(sheet).getByLabelText("Sliced file"), {
+      target: { files: [new File(["G28\n"], "other.gcode")] },
+    });
+    press("Cancel")(sheet);
+    expect(await screen.findByText(/^Cancelled\. plate\.gcode is still being added/)).toBeTruthy();
+    await answer();
+    await screen.findByText(/^Cancelled before plate\.gcode went to the printer/);
+  });
+
+  it("stops saying that the file is Not sent once Send now or Remove in its row changed that", async () => {
+    const { fetchMock, answer } = holding(ADD);
+    renderAt(fetchMock);
+    press("Cancel")(await uploadOnly());
+    await answer();
+    const notice = () => screen.queryByText(/^Cancelled before plate\.gcode went/);
+    const table = await screen.findByRole("table", { name: "Sends" });
+    await waitFor(() => expect(notice()?.textContent).toMatch(/list below as Not sent/));
+    fireEvent.click(within(table).getByRole("button", { name: /Send now/ }));
+    await waitFor(() => expect(table.textContent).toMatch(/Sending|Sent/));
+    expect(notice()).toBeNull();
+  });
+
+  // Each presses somewhere else, or it would count as the double click of the press before it.
+  it.each([
+    [
+      "a swipe",
+      500,
+      (dialog: HTMLElement) => within(dialog).getByTestId("sheet-handle"),
+      (handle: HTMLElement) => fireEvent.pointerUp(handle, { clientX: 500, clientY: 200 }),
+    ],
+    [
+      "a press on Close",
+      900,
+      (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Close" }),
+      (close: HTMLElement) => {
+        fireEvent.pointerUp(close, { clientX: 900, clientY: 10 });
+        fireEvent.click(close, { detail: 1 });
+      },
+    ],
+  ])("keeps the sheet open when %s began before Send now went out", async (_, clientX, on, end) => {
+    const { fetchMock, answer } = holding(ADD, { dispatch: () => new Promise(() => {}) });
+    renderAt(fetchMock);
+    const dialog = await startPrint();
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+    fireEvent.pointerDown(on(dialog), { clientX, clientY: 10 });
+    await answer();
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+    end(on(dialog));
+    await act(() => new Promise((settled) => setTimeout(settled, 50)));
+    expect(screen.queryByRole("dialog")).toBeTruthy();
   });
 
   it.each([

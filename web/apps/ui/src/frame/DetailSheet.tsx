@@ -1,5 +1,6 @@
 import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { useConnection } from "./connection";
+import { isPressEnded } from "./press";
 import * as RadixDialog from "./radixDialog";
 import "./sheet.css";
 
@@ -42,7 +43,7 @@ export function DetailSheet({
     const moved = event.clientY - dragFrom.current;
     dragFrom.current = null;
     setDrag(0);
-    if (moved >= SWIPE_CLOSE_PX) onClose();
+    if (moved >= SWIPE_CLOSE_PX && !isPressEnded(event.pointerId)) onClose();
   };
 
   return (

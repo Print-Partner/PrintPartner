@@ -161,6 +161,9 @@ export function endPress(changed?: Element) {
   }
 }
 
+/** Whether `endPress` ended the press that this pointer makes, as for a drag that ends now. */
+export const isPressEnded = (id: number) => pressOf(id)?.refused ?? false;
+
 /**
  * Forgets the page's clicks before a shortcut that opens a dialog, so a click in it works at once.
  * Only the shortcut may say so: at any other key, a click's late answer can be what makes the

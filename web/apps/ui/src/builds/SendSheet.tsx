@@ -25,13 +25,14 @@ import {
 
 /**
  * What one Send did, for the tab to say once the sheet has closed. `stopping` is for a Send that
- * the user cancelled while Add had no answer, and `stopped` once the file is in the queue.
+ * the user cancelled while Add had no answer, and `stopped` once the file is in the queue. `id` is
+ * the file's entry in the queue, or null when Add refused it.
  */
-export type SendOutcome =
-  | { kind: "sent" }
-  | { kind: "not-sent"; reason: string }
-  | { kind: "lost" }
-  | { kind: "stopping" | "stopped"; file: string };
+export type SendOutcome = { file: string } & (
+  | { kind: "sent" | "lost" | "stopping" }
+  | { kind: "stopped"; id: string }
+  | { kind: "not-sent"; id: string | null; reason: string }
+);
 
 /** How far a Send is: only while Add has no answer can it still be cancelled. */
 type Step = "idle" | "adding" | "sending";
@@ -58,20 +59,22 @@ async function send({
   binding: string | null;
   goOn: () => boolean;
 }): Promise<SendOutcome> {
+  const { name } = file;
   let id: string;
   try {
     id = (await addSend(build, printer, file, start, binding)).item.id;
   } catch (error) {
-    if (uncertain(error)) return { kind: "lost" };
+    if (uncertain(error)) return { kind: "lost", file: name };
     throw error;
   }
-  if (!goOn()) return { kind: "stopped", file: file.name };
+  if (!goOn()) return { kind: "stopped", file: name, id };
   try {
     await writeCore("sendQueuedNow", { id }, { printer_id: printer });
-    return { kind: "sent" };
+    return { kind: "sent", file: name };
   } catch (error) {
-    if (uncertain(error)) return { kind: "lost" };
-    if (error instanceof CoreError) return { kind: "not-sent", reason: reason(error) };
+    if (uncertain(error)) return { kind: "lost", file: name };
+    if (error instanceof CoreError)
+      return { kind: "not-sent", file: name, id, reason: reason(error) };
     throw error;
   }
 }
@@ -344,13 +347,15 @@ export function SendSheet({
   const [step, setStep] = useState<Step>("idle");
   /** The same, for a press that comes before the page shows it. */
   const now = useRef<Step | "cancelled">("idle");
+  /** What that Send sends: another file can be chosen by then. */
+  const sending = useRef("");
   const goTo = (next: Step) => {
     now.current = next;
     setStep(next);
   };
   // Cancel goes away or changes what it does, so a press that began before that does nothing.
   useLayoutEffect(endPress, [step]);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<{ file: string; why: string } | null>(null);
   const ids = { file: useId(), printer: useId() };
   const offline = useConnection() === "offline";
 
@@ -369,6 +374,7 @@ export function SendSheet({
   const run = async (start: boolean) => {
     if (!file || !printer || now.current !== "idle") return;
     goTo("adding");
+    sending.current = file.name;
     setProblem(null);
     const isWanted = () => here.current && now.current !== "cancelled";
     const goOn = () => {
@@ -382,9 +388,10 @@ export function SendSheet({
       if (isWanted()) onClose();
     } catch (error) {
       const why = error instanceof Error ? reason(error) : String(error);
-      if (!isWanted()) return onOutcome({ kind: "not-sent", reason: why });
+      if (!isWanted())
+        return onOutcome({ kind: "not-sent", file: file.name, id: null, reason: why });
       // Add was refused: nothing is queued, so the sheet stays open with the reason.
-      setProblem(why);
+      setProblem({ file: file.name, why });
       setConfirming(false);
       // The Build's units changed since the preview: read it again before another Send.
       if (error instanceof CoreError && error.code === UNITS_CHANGED) void preview.refetch();
@@ -395,9 +402,9 @@ export function SendSheet({
   };
 
   const close = () => {
-    if (now.current === "adding" && file) {
+    if (now.current === "adding") {
       now.current = "cancelled";
-      onOutcome({ kind: "stopping", file: file.name });
+      onOutcome({ kind: "stopping", file: sending.current });
     }
     onClose();
   };
@@ -436,7 +443,7 @@ export function SendSheet({
       <ModeField chosen={chosen} refusal={refusal} onChange={setMode} />
       {problem && (
         <p role="alert" className="pp-banner" data-kind="error">
-          Not sent: {problem}
+          {problem.file} was not sent: {problem.why}
         </p>
       )}
       <SendStep step={step} />

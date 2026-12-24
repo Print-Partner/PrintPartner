@@ -1,6 +1,6 @@
 // Verifies GRE-1024 and GRE-2546 in real Chromium. At 1440x900 and 390x844, F on Farm opens the
 // Reflow preview with focus on Keep the plan, a hostile file name stays text, nothing overflows
-// sideways, the strip's bars are as long as their print time, both choices stay on screen, axe
+// sideways, the strip's lines are as long as their print time, both choices stay on screen, axe
 // finds no WCAG 2.2 AA violation, one Apply moves the plates and one Ctrl+Z puts them back. A
 // target with a long queue never widens the dialog. Enter held on Apply never acts on the page
 // behind, and Space held since before a new plan never applies it. On a phone a refusal under a
@@ -130,8 +130,17 @@ function core({ held = 1, kept = 0, refuse = false, replacement = null } = {}) {
         blocks,
       });
       const queued = PLATES.map(block);
+      // The second has no recorded time, and the third is short.
       const waiting = Array.from({ length: held }, (_, n) =>
-        block({ id: `held${n}`, filename: "brackets.gcode", hours: 1.5, grams: 45 }, n),
+        block(
+          {
+            id: `held${n}`,
+            filename: "brackets.gcode",
+            hours: [1.5, 0, 1 / 6][n] ?? 1.5,
+            grams: 45,
+          },
+          n,
+        ),
       );
       return answer({
         generated_at: "2026-12-11T13:00:00Z",
@@ -164,19 +173,20 @@ async function openReflow(page, origin, opener) {
   return { dialog, posts };
 }
 
-/** How long the strip's bars are: the plates themselves, or on a phone the line below each. */
-const barWidths = (dialog, isPhone) =>
-  dialog
+/** What is wrong with the strip's lines, which show plates of `hours`. An unknown time is 0. */
+async function lineProblems(dialog, hours) {
+  const widths = await dialog
     .locator(".pp-reflow-strip li")
-    .evaluateAll(
-      (plates, part) =>
-        plates.map((plate) =>
-          part
-            ? parseFloat(globalThis.getComputedStyle(plate, part).width)
-            : plate.getBoundingClientRect().width,
-        ),
-      isPhone ? "::after" : null,
+    .evaluateAll((plates) =>
+      plates.map((plate) => parseFloat(globalThis.getComputedStyle(plate, "::after").width)),
     );
+  const pixels = Math.max(...widths) / Math.max(...hours);
+  const isRight =
+    pixels * Math.max(...hours) > 100 &&
+    widths.length === hours.length &&
+    hours.every((time, n) => Math.abs(widths[n] - time * pixels) < 1);
+  return isRight ? [] : [`lines of ${hours} hours are ${widths}px long`];
+}
 
 const APPLIED = [
   '/reflow {"mode":"preview"}',
@@ -322,12 +332,8 @@ async function checkHeldEnter(browser, origin) {
       await page.setViewportSize({ width, height: 900 });
       const wide = await dialog.evaluate((el) => el.scrollWidth - el.clientWidth);
       if (wide > 0) problems.push(`the plan overflows the ${width}px dialog by ${wide}px`);
-      if (width === 390) {
-        // Nine plates of 1.5 h, then the new ones of 3.5 and 4.5 h.
-        const [last, first, second] = (await barWidths(dialog, true)).slice(8);
-        if (!(last < first && first < second))
-          problems.push(`bars at 390px are ${[last, first, second]}px long`);
-      }
+      const hours = [1.5, 0, 1 / 6, ...Array(6).fill(1.5), 3.5, 4.5, 3];
+      problems.push(...(await lineProblems(dialog, hours)).map((text) => `${width}px: ${text}`));
     }
     await page.keyboard.press("Tab");
     await page.keyboard.down("Shift");
@@ -377,10 +383,7 @@ async function check(browser, origin, viewport) {
       if (!box || box.y < 0 || box.y + box.height > viewport.height)
         problems.push(`${name} is off screen`);
     }
-    // The first target has a plate of 1.5 h, then the new ones of 3.5 and 4.5 h.
-    const [last, first, second] = await barWidths(dialog, viewport.width < 640);
-    if (!(last < first && first < second))
-      problems.push(`bars are ${[last, first, second]}px long`);
+    problems.push(...(await lineProblems(dialog, [1.5, 3.5, 4.5, 3])));
     if (SHOTS) {
       await page.screenshot({ path: path.join(SHOTS, `reflow-preview-${size}.png`) });
       await dialog

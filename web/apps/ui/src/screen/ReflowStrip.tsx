@@ -33,7 +33,10 @@ function targetBars(moves: readonly Move[], { printers }: ScheduleView) {
   });
 }
 
-/** Each target printer's plates after Reflow, on one time scale, with the new ones marked. */
+/**
+ * Each target printer's plates after Reflow, with the new ones marked and a line below or beside
+ * each on one time scale. The line is apart from the text, whose length would change it.
+ */
 export function ReflowStrip({
   moves,
   schedule,
@@ -47,18 +50,16 @@ export function ReflowStrip({
   const targets = targetBars(moves, schedule);
   const longest = Math.max(
     1,
-    ...targets.map(({ bars }) => bars.reduce((sum, { seconds }) => sum + (seconds ?? 0), 0)),
+    ...targets.flatMap(({ bars }) => bars.map(({ seconds }) => seconds ?? 0)),
   );
-  // Under 100%, so rounding never wraps the longest printer's last bar.
-  const length = (seconds: number) =>
-    ({ "--pp-bar": `${(seconds / longest) * 99.9}%` }) as CSSProperties;
+  const length = (seconds: number | null) =>
+    ({ "--pp-bar": `${((seconds ?? 0) / longest) * 100}%` }) as CSSProperties;
   return (
     <section aria-labelledby={heading}>
       <h3 id={heading}>Target printers after Reflow</h3>
       <p className="pp-muted">
-        Plates are in queue order. A longer bar is a longer print. A long queue continues on the
-        next line, and its shortest bars are only as wide as their text needs. A dashed edge marks a
-        new plate.
+        Plates are in queue order, with the new ones last. A longer line is a longer print, on one
+        scale for every printer.
       </p>
       <dl className="pp-reflow-strip">
         {targets.map(({ id, bars }) => (
@@ -67,11 +68,7 @@ export function ReflowStrip({
             <dd>
               <ol>
                 {bars.map(({ id: plate, label, seconds, isNew }) => (
-                  <li
-                    key={plate}
-                    data-new={isNew || undefined}
-                    style={seconds === null ? undefined : length(seconds)}
-                  >
+                  <li key={plate} data-new={isNew || undefined} style={length(seconds)}>
                     <span>{label}</span>
                     <span className="num">
                       {seconds === null ? "Time not recorded" : durationText(seconds)}

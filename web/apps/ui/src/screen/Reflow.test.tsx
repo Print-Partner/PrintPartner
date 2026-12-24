@@ -290,7 +290,7 @@ describe("Reflow", () => {
       ]);
     expect(bars).toEqual([
       ["Bed to clear · held.gcode30 min", undefined, 25],
-      ["Queued · old.gcodeTime not recorded", undefined, NaN],
+      ["Queued · old.gcodeTime not recorded", undefined, 0],
       [`New · ${HOSTILE}1 h`, "true", 50],
       ["New · b.gcode2 h", "true", 100],
     ]);

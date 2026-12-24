@@ -504,9 +504,9 @@ with focus on **Keep the plan** and asks for a preview, which it lists:
   plate with no recorded weight or time is counted as such, never as zero;
 - each plate that stays, with its `reason_code` in words and the reason;
 - a strip for each target printer with the plates it will hold in queue order. The new
-  ones are last and have a dashed edge. All bars share one time scale; on a phone it is
-  a line under each plate. A plate with no recorded time says so. A long queue continues
-  on the next line.
+  ones are last and say **New**. Beside each plate, or under it on a phone, is a line as
+  long as its print time, on one scale for every printer. A plate with no recorded time
+  says so and has no line.
 
 Printer names, times and grams come from a `GET /schedule` made after the preview,
 and the dialog shows the plan once both are read. When the schedule cannot be read

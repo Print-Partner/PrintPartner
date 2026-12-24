@@ -619,9 +619,11 @@ async function checkUndoNamesItsChange(browser, origin) {
   let undos = 0;
   current = (pathname, request) => {
     if (request.method === "POST" && pathname === `${QUEUE}/undo`) undos += 1;
+    const answer = queue(pathname, request);
+    // The version the last change left, as Undo goes once the queue is newer.
     if (emptied && request.method === "GET" && pathname === QUEUE)
-      return { status: 200, body: { items: [], version: 99 } };
-    return queue(pathname, request);
+      return { status: 200, body: { ...answer.body, items: [] } };
+    return answer;
   };
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },

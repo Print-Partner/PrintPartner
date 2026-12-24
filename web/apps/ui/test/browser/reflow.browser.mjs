@@ -102,7 +102,12 @@ function core({ kept = 0, refuse = false, replacement = null } = {}) {
         previews += 1;
         const plan =
           previews > 1 && replacement ? replacement : { moves, skipped: [...skipped, ...more] };
-        return answer({ mode: "preview", preview_id: "pv", queue_version: version, ...plan });
+        return answer({
+          mode: "preview",
+          preview_id: `pv-${previews}`,
+          queue_version: version,
+          ...plan,
+        });
       }
       if (refuse) return { status: 409, body: { code: "queue_changed", message: "changed" } };
       items = before.map((i) => ({ ...i, printer_id: TARGET[i.id] ?? i.printer_id }));
@@ -157,7 +162,7 @@ async function openReflow(page, origin, opener) {
 
 const APPLIED = [
   '/reflow {"mode":"preview"}',
-  '/reflow {"mode":"apply","preview_id":"pv"}',
+  '/reflow {"mode":"apply","preview_id":"pv-1"}',
   '/undo {"undo_token":"undo"}',
 ];
 

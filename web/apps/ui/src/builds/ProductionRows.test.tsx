@@ -241,6 +241,24 @@ describe("Production row actions", () => {
     expect(document.activeElement).toBe(group);
   });
 
+  it("keeps the row of a file that is removed during the question, and says why it closed", async () => {
+    const { fetchMock, reread, group } = await askThenChange();
+    await reread({ state: "cancelled" });
+    expect(stateOf("start.gcode")).toBe("Removed");
+    expect(group.textContent).toBe(
+      "This file was removed from the send queue, so this window sent nothing.",
+    );
+    expect(document.activeElement).toBe(group);
+    expect(dispatches(fetchMock)).toEqual([]);
+  });
+
+  it("hides a file that is removed once its question was cancelled", async () => {
+    const { reread } = await askThenChange();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await reread({ state: "cancelled" });
+    expect(screen.queryByText("start.gcode")).toBeNull();
+  });
+
   it("takes no focus that the user had moved away before the button went", async () => {
     const { reread, group } = await askThenChange();
     await reread({ printer_id: "p2" });

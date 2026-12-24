@@ -28,9 +28,11 @@ function When({ iso }: { iso: string | null }) {
 function SendRows({
   sends,
   printers,
+  onAsk,
 }: {
   sends: QueuedSend[];
   printers: Map<string, SendPrinter>;
+  onAsk: (id: string | null) => void;
 }) {
   return (
     <table className="pp-farm-table" aria-label="Sends">
@@ -62,7 +64,7 @@ function SendRows({
                 )}
               </td>
               <td>
-                <SendRowActions item={item} />
+                <SendRowActions item={item} onAsk={(isAsked) => onAsk(isAsked ? item.id : null)} />
               </td>
             </tr>
           );
@@ -130,10 +132,12 @@ export function BuildProduction() {
   /** The number of the sheet that is open, or of the last one. */
   const [sheet, setSheet] = useState({ number: 0, open: false });
   const [outcomes, setOutcomes] = useState<Outcomes>(new Map());
+  /** The send whose start question opened last, until the user answers it. */
+  const [asked, setAsked] = useState<string | null>(null);
   const queue = useQuery({
     ...sendQueueQuery,
     enabled: farm?.state === "on",
-    select: (data) => buildSends(data, id),
+    select: (data) => buildSends(data, id, asked),
     refetchInterval: (query) =>
       query.state.data && buildSends(query.state.data, id).some((item) => item.state === "sending")
         ? SENDING_POLL_MS
@@ -189,7 +193,7 @@ export function BuildProduction() {
           <>
             <OutcomeNotices outcomes={outcomes} sends={sends} />
             {sendButton}
-            <SendRows sends={sends} printers={byId} />
+            <SendRows sends={sends} printers={byId} onAsk={setAsked} />
           </>
         )}
         empty={{

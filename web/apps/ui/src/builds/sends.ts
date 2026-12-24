@@ -24,10 +24,19 @@ export const sendPrintersQuery = {
   staleTime: 0,
 } as const;
 
-/** This Build's sends, newest first; removed ones are hidden. */
-export function buildSends(queue: SendQueue, build: number): QueuedSend[] {
+/**
+ * This Build's sends, newest first; removed ones are hidden. `asked` stays all the same: it is the
+ * id of the send whose start question is open, or closed by itself, and its row says why.
+ */
+export function buildSends(
+  queue: SendQueue,
+  build: number,
+  asked: string | null = null,
+): QueuedSend[] {
   return queue.items
-    .filter((item) => item.profile_id === build && item.state !== "cancelled")
+    .filter(
+      (item) => item.profile_id === build && (item.state !== "cancelled" || item.id === asked),
+    )
     .reverse();
 }
 

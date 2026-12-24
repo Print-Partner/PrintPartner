@@ -1,9 +1,10 @@
 // Verifies GRE-2551 in real Chromium with a touch screen. A queued file is moved to another
 // printer elsewhere while Production still shows the old one. Two quick taps on Send now, at
-// either end of the button, make the one request that the core refuses: the second tap neither
-// sends the file to its new printer nor removes it, whatever lies under the finger by then. A
-// finger that is down while the queue is read again, and the row changes, does nothing when it is
-// lifted. A tap after that works. Synthetic data only. Run `npm run build` first. Standalone:
+// either end or on the edge of the button, make the one request that the core refuses: the second
+// tap neither sends the file to its new printer nor removes it, whatever lies under the finger by
+// then. A finger or a mouse button that is down while the queue is read again, and the row
+// changes, does nothing when it is lifted, nor does a second press right after it. A tap after
+// that works. Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/send-now.browser.mjs`. Exits 77 without Chromium.
 import { log } from "node:console";
 import process from "node:process";
@@ -79,10 +80,14 @@ async function ends(button) {
   ];
 }
 
-async function doubleTap(browser, origin, width, reversed) {
+async function doubleTap(browser, origin, width, reversed, edge) {
   const { page, context, button, down, up, move } = await open(browser, origin, width);
   const points = await ends(button("Send now"));
   const [first, second] = reversed ? points.reverse() : points;
+  if (edge) {
+    const { y, height } = await button("Send now").boundingBox();
+    second[1] = edge === "top" ? Math.ceil(y) : Math.floor(y + height);
+  }
   move();
   await down(...first);
   await up();
@@ -103,13 +108,25 @@ async function doubleTap(browser, origin, width, reversed) {
   return problems;
 }
 
-async function tapAcrossRead(browser, origin, width, name) {
-  const { page, context, button, down, up, move } = await open(browser, origin, width);
+async function tapAcrossRead(browser, origin, width, name, isMouse) {
+  const opened = await open(browser, origin, width);
+  const { page, context, button, move } = opened;
+  const mouse = {
+    down: async (x, y) => {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+    },
+    up: () => page.mouse.up(),
+  };
+  const { down, up } = isMouse ? mouse : opened;
   const [, point] = await ends(button(name));
   const old = await button(name).elementHandle();
   move();
   await down(...point);
   await old.waitForElementState("hidden", { timeout: 5_000 });
+  await up();
+  await page.waitForTimeout(85);
+  await down(...point);
   await up();
   await page.waitForTimeout(400);
   const problems = writes.length ? [`${name} held across a read made ${writes}`] : [];
@@ -133,10 +150,16 @@ try {
   }
   for (const width of [960, 1380])
     for (const name of ["Send now", "Remove"])
-      checks.push([
-        `${name} across a read at ${width}`,
-        () => tapAcrossRead(browser, origin, width, name),
-      ]);
+      for (const isMouse of [false, true])
+        checks.push([
+          `${name} across a read at ${width}${isMouse ? ", mouse" : ""}`,
+          () => tapAcrossRead(browser, origin, width, name, isMouse),
+        ]);
+  for (const edge of ["top", "bottom"])
+    checks.push([
+      `double tap on the ${edge} edge`,
+      () => doubleTap(browser, origin, 1024, false, edge),
+    ]);
   for (const [name, run] of checks) {
     const problems = await run();
     log(`send-now: ${problems.length ? "FAIL" : "ok"} ${name}${problems.map((p) => `; ${p}`)}`);

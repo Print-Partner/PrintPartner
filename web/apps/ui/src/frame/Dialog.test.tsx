@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { clickAt } from "./clickAt.test-utils";
+import { clickAt, newPlace } from "./clickAt.test-utils";
 import { DetailSheet } from "./DetailSheet";
 import { Dialog } from "./Dialog";
 import { HoldConfirmButton } from "./HoldConfirmButton";
@@ -378,6 +378,40 @@ describe("in a dialog whose buttons stay", () => {
     layOut(40);
     expect(clickAt(button("More"), 100)).toBe(true);
   });
+});
+
+it("leaves a press in a dialog alone when the change is elsewhere, but not one beside it", () => {
+  render(
+    <>
+      <p>A row</p>
+      <button>Remove</button>
+      <div role="dialog">
+        <button>Cancel</button>
+      </div>
+    </>,
+  );
+  const row = screen.getByText("A row");
+  const cancel = screen.getByRole("button", { name: "Cancel" });
+  const answered = () => endPress(row);
+  expect(clickAt(cancel, newPlace(), answered)).toBe(true);
+  expect(clickAt(screen.getByRole("button", { name: "Remove" }), newPlace(), answered)).toBe(false);
+  cancel.focus();
+  fireEvent.keyDown(cancel, { key: " " });
+  answered();
+  expect(fireEvent.keyUp(cancel, { key: " " })).toBe(true);
+});
+
+it("refuses the double click of a press whose control went away before it was let go", () => {
+  const { rerender } = render(<button key="micron">Send now</button>);
+  const place = newPlace();
+  const first = screen.getByRole("button");
+  fireEvent.pointerDown(first, { ...at, clientX: place });
+  rerender(<button key="trident">Send now</button>);
+  fireEvent.pointerUp(document.body, { ...at, clientX: place });
+  vi.advanceTimersByTime(100);
+  expect(clickAt(screen.getByRole("button"), place)).toBe(false);
+  vi.advanceTimersByTime(900);
+  expect(clickAt(screen.getByRole("button"), place)).toBe(true);
 });
 
 it("acts again 800 ms after the change, however often it is clicked meanwhile", () => {

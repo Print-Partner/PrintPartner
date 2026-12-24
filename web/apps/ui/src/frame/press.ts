@@ -14,9 +14,11 @@ interface Press {
   /** The control that it was on, if any, and the part of the window that this took up. */
   on: Element | null;
   area: DOMRect | null;
-  /** The control in a dialog that it was on, if any, and where that was laid out. */
-  control: Element | null;
+  /** Where that control was laid out. */
   place: string | null;
+  /** The same control, if it is in a dialog, and that dialog. */
+  control: Element | null;
+  dialog: Element | null;
   /** When it went down or, after that, up. */
   at: number;
   up: boolean;
@@ -44,8 +46,9 @@ const isOff = (target: EventTarget | null) =>
   target instanceof Element && target.closest("[aria-disabled=true]") !== null;
 
 type Point = Pick<Press, "x" | "y">;
+/** Its edges count, and so does the pixel that one of them ends in. */
 const isInside = ({ left, right, top, bottom }: DOMRect, { x, y }: Point) =>
-  x > left && x < right && y > top && y < bottom;
+  right > left && x >= left - 1 && x <= right + 1 && y >= top - 1 && y <= bottom + 1;
 const near = (press: Press, at: Point) =>
   Math.hypot(press.x - at.x, press.y - at.y) <= DOUBLE_CLICK_PX ||
   (press.area !== null && isInside(press.area, at));
@@ -72,11 +75,17 @@ function endedUnused(press: Press, now: number) {
  * The press that made the change is guarded from now on, because the change may come long after
  * it. Any other is guarded for as long as a double click of it can last, whichever input made the
  * change. Neither time starts again for a refused press, so a guard always ends by itself.
+ *
+ * An answer can come when the user is at something else. `changed` is what it changes, and then a
+ * press in another dialog than that, or in none, goes on.
  */
-export function endPress() {
+export function endPress(changed?: Element | null) {
   const now = performance.now();
-  for (const key of held) spentKeys.add(key);
+  const isElsewhere = (dialog: Element | null) =>
+    changed !== undefined && dialog !== dialogOf(changed);
+  if (!isElsewhere(dialogOf(document.activeElement))) for (const key of held) spentKeys.add(key);
   for (const press of presses) {
+    if (isElsewhere(press.dialog)) continue;
     // It was let go too long ago for a click to follow, as after a drag.
     if (press.up && now > press.at + DOUBLE_CLICK_MS) settle(press);
     if (press.pending) press.refused = true;
@@ -99,7 +108,7 @@ export function forgetClicks() {
 export function useDialogPress() {
   useLayoutEffect(() => {
     endPress();
-    return endPress;
+    return () => endPress();
   }, []);
 }
 
@@ -144,8 +153,8 @@ const CONTROL = "button, a, input, select, textarea, label, summary, [role=optio
 
 const controlAt = (target: EventTarget | null) =>
   target instanceof Element ? target.closest(CONTROL) : null;
-const inDialog = (control: Element | null) =>
-  control?.closest("[role=dialog], [role=alertdialog]") ? control : null;
+const dialogOf = (element: Element | null) =>
+  element?.closest("[role=dialog], [role=alertdialog]") ?? null;
 
 /**
  * Whether a finger went down on one control and its click comes to another, which took its place
@@ -183,14 +192,15 @@ function onPointerDown(event: PointerEvent) {
   const now = performance.now();
   const on = controlAt(event.target);
   const area = on?.getBoundingClientRect() ?? null;
-  const control = inDialog(on);
+  const dialog = event.target instanceof Element ? dialogOf(event.target) : null;
+  const control = dialog && on;
   const refused = presses.some(
     (press) => near(press, { x, y }) && (now <= press.guarded || movedAway(press, now, control)),
   );
-  const place = control && placeOf(control);
+  const place = on && placeOf(on);
   const off = isOff(event.target);
   const starts = { at: now, up: false, pending: true, guarded: 0 };
-  last = { id, x, y, on, area, control, place, refused, off, ...starts };
+  last = { id, x, y, on, area, place, control, dialog, refused, off, ...starts };
   keyed = false;
   presses = presses.filter((press) => {
     // It ended without a click, as a drag does, and gets none after this.
@@ -210,7 +220,10 @@ function onPointerUp({ pointerId }: PointerEvent) {
   if (!press) return;
   press.up = true;
   press.at = performance.now();
-  if (press.guarded) press.guarded = press.at + DOUBLE_CLICK_MS;
+  // What it was on went away under it, as when a list is read again. It does nothing, and
+  // neither may its double click, which would be on what lies there now.
+  const isGone = press.on && (!press.on.isConnected || placeOf(press.on) !== press.place);
+  if (press.guarded || isGone) press.guarded = press.at + DOUBLE_CLICK_MS;
   last = press;
   keyed = false;
 }

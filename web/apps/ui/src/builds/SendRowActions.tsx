@@ -100,13 +100,13 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
     setConfirm(null);
     try {
       const answer = await write(item, action);
-      endPress();
+      endPress(group.current);
       setNotice(answer);
     } catch (error) {
       setNotice(error instanceof Error ? reason(error) : String(error));
     } finally {
       await queryClient.invalidateQueries({ queryKey: sendQueueQuery.queryKey });
-      endPress();
+      endPress(group.current);
       setBusy(false);
     }
   };

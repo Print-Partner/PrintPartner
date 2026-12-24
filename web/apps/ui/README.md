@@ -50,7 +50,8 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   `STOPS` from that file. A press on it works whatever was there before, and also while another
   finger is down, of which a browser makes no click, unless the finger slides off it before it is let
   go. `DetailSheet` puts it on Close and the
-  backdrop when it gets `stops`. While a print's button is still being held, a second finger anywhere else ends that hold. The second
+  backdrop when it gets `stops`. While a print's button is still being held, a second finger anywhere
+  else ends that hold, also when its own press is refused as a double tap. The second
   press of a double click then does nothing anywhere on the control that the first one was on, or
   just beside it, where a phone still hands a tap to that control. On
   every screen, a tap that began on one button never presses another that took its place, and when a

@@ -9,7 +9,8 @@ import type {
   SaveDraftHeaderRequest,
   SavePlanChoicesRequest,
 } from "@print-partner/rust-client";
-import { CoreError } from "../core/client";
+import { CoreError, RedirectedWrite } from "../core/client";
+import { lostSend } from "../core/writes";
 
 export type BuildHeader = BuildHeaderView["build"];
 type PlanDraftBasis = SaveDraftHeaderRequest["expected_base"];
@@ -108,6 +109,13 @@ export function acceptBody(preview: DraftAcceptPreview): AcceptDraftRequest {
     remap_checkoff_links: false,
   };
 }
+
+/** Whether a preview is of the draft exactly as `plan` holds it, so that the two can be compared. */
+export const previewsPlan = ({ revision }: DraftAcceptPreview, { draft }: PlanData): boolean =>
+  draft?.workspace.draft.draft_id === revision.draft_id &&
+  draft.workspace.draft.lifecycle_version === revision.expected_lifecycle_version &&
+  draft.workspace.draft.snapshot_digest === revision.expected_snapshot_digest &&
+  (draft.header?.header_version ?? null) === revision.expected_header_version;
 
 /**
  * The Required-unit conflicts the user must decide. A draft with no selected reconciliation
@@ -260,6 +268,9 @@ export function refusalText(
   error: Error,
   write: "preview" | "accept" | "save" | "match" = "preview",
 ): string {
+  // No answer. A redirect says for itself that the outcome is unknown.
+  if (write === "accept" && !(error instanceof RedirectedWrite) && lostSend(error))
+    return ACCEPT_REFUSALS.outcome_unknown!;
   if (error instanceof CoreError) {
     if (error.code === "duplicate_order" && error.conflictingBuilds.length) {
       const names = error.conflictingBuilds.map((build) => build.name);

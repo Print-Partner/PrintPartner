@@ -228,7 +228,7 @@ write commits.
 | --- | --- |
 | `Add` (Add to queue, GRE-1227) | Writes a `queued` item last in stored order for a file the route staged, with a new UUID, Node's defaults (`match` `pinned`, `wait_for_idle` true, `start` false) and the normalized `checkoff_units`. Refused with 404 `Profile not found` when the Plan is not the user's, and with the Farm refusal below when Farm is off for that Plan. It creates no job and wakes no worker. |
 | `Admit` | Authenticates only, so the route refuses a bad credential before it reads an upload. |
-| `Dispatch` (Send now, and each item Send ready picks) | A `queued` or `error` item becomes `sending` and gets a new durable `printer-upload` job, with its file, printer, start choice, Build and Checkoff units, in the same transaction. Refused with 409 `Item is not dispatchable` for another state, 409 `Item changed concurrently` while another item is `sending` to the printer or when the item has moved off the printer the request names, which is the one the route selected and checked (GRE-2491), and 409 `Another send to this printer is still unresolved` while any other job holds the printer. |
+| `Dispatch` (Send now, and each item Send ready picks) | A `queued` or `error` item becomes `sending` and gets a new durable `printer-upload` job, with its file, printer, start choice, Build and Checkoff units, in the same transaction. Refused with 409 `Item is not dispatchable` for another state, 409 `Item changed concurrently` while another item is `sending` to the printer, 409 `send_moved` when the item has moved off the printer the request names, which is the one the route selected and checked (GRE-2491, GRE-2551), and 409 `Another send to this printer is still unresolved` while any other job holds the printer. |
 | `Reconcile` | The user's answer for an item whose last send has an unknown outcome; see below. Otherwise 409 `This item has no send with an unknown printer outcome`. |
 | `Remove` | A `queued` or `error` item becomes `cancelled`; otherwise 409 `Item not cancellable`. |
 | `Missing` | A `queued` or `error` item whose staged file is gone becomes `error` with Node's `Artifact file missing on disk`. |
@@ -299,7 +299,7 @@ status routes.
 | Route | Answer |
 | --- | --- |
 | `POST /printer-send-queue` (Add to queue) | 200 `QueuedSendReceipt` with `state: "queued"`. A `multipart/form-data` upload; see [Add to queue](#add-to-queue-gre-1227). |
-| `POST /printer-send-queue/{id}/dispatch` (Send now) | 200 `SendNowReceipt`. Body `{"force": true}` skips the idle check; the replacement UI never sends it. |
+| `POST /printer-send-queue/{id}/dispatch` (Send now) | 200 `SendNowReceipt`. Body `SendNowRequest`, `{"printer_id": "<the printer the user saw>"}`. When the item is on another printer by now, 409 `send_moved` and nothing is sent (GRE-2551); a body that is not that shape, or names no printer or two, is 400. `"force": true` skips the idle check; the replacement UI never sends it. |
 | `POST /printer-send-queue/drain` (Send ready) | 200 `{results: [{item_id, job_id} or {item_id, error}]}`, or one 403 `FEATURE_DISABLED` / 500 `FEATURE_TOGGLES_INVALID` when Farm refuses a ready item. Optional `printer_id` must be a non-empty string. |
 | `POST /printer-send-queue/{id}/reconcile` | 200 `QueuedSendReceipt`. Body `ReconcileSendRequest`, `{"printed": true|false, "job_id": "<upload_job_id>"}`; `job_id` may be omitted or null only when the item has no `upload_job_id`. A `job_id` for another send is 409 `send_changed`; a body that is not that shape is 400. |
 | `DELETE /printer-send-queue/{id}` (Remove) | 200 `QueuedSendReceipt`, and the item's staged directory is deleted. |
@@ -492,6 +492,56 @@ every moved item's printer, position, host name and `updated_at`.
 
 An Apply that moves something and an undo each write one [farm
 log](farm-log.md) entry; a preview and an Apply with no moves write none.
+
+### Reflow in the UI (GRE-1024)
+
+Farm and Today have a **Reflow the queue…** button beside the queue's Undo,
+and `F` opens the same dialog there when single-key shortcuts are on. It opens
+with focus on **Keep the plan** and asks for a preview, which it lists:
+
+- each move with its Build, time and grams from `GET /schedule`, the printer
+  it leaves, the printer it joins and the core's reason, under a total. A
+  plate with no recorded weight or time is counted as such, never as zero;
+- each plate that stays, with its `reason_code` in words and the reason;
+- a strip for each target printer with the plates it will hold in queue order. The new
+  ones are last and say **New**. Beside each plate, or under it on a phone, is a line as
+  long as its print time, on one scale for every printer. A plate with no recorded time
+  says so and has no line.
+
+Printer names, times and grams come from a `GET /schedule` made after the preview,
+and the dialog shows the plan once both are read. When the schedule cannot be read
+it says so, leaves times and grams out, and names each printer by its ID: the name
+the page has can be an old one. The strip is left out then too. Two printers of one
+name have their ID beside it.
+
+**Apply reflow** is the one confirm. It becomes the queue's last change, so
+the Undo button and Ctrl+Z take it back in one step. On `queue_changed` nothing
+moves, the dialog says so and offers **Preview again**. When the answer is lost, or
+is any other 5xx or any 404, it says the plates may have moved: a browser sends a
+request again by itself when a kept connection drops, and the core applies a preview
+only once. When the core is too busy to take the request, the dialog says so and to
+check the queue, because an earlier try may have gone through. After that answer or a
+404, the change before it can be undone again once the queue has been read and is
+still at the version which that change left. While the queue cannot be read, the page
+tries again every 5 seconds until it can. The outcome shows
+at once, without waiting for that read, and the dialog stays open if the queue has
+emptied. It sits beside the buttons, which stay in view under a long plan. When the
+plate that has focus leaves the page, focus goes to the Reflow button. An Apply or an Undo pressed offline fails and is
+never kept to send later. Farm shows the Undo step even while the queue is still
+loading. You can close the dialog or leave the screen while an Apply is running.
+Farm and Today then say that it is still being applied, start no other Reflow
+and undo nothing before its answer. When it failed or its answer was lost, they
+say so, with the time you pressed Apply, until you dismiss that or apply a Reflow
+again. After any other lost answer the change before it can no longer be undone here,
+because the Reflow may have followed it. The dialog never sends a file to a
+printer.
+
+A press never carries over into another action (`frame/press.ts`): Enter held on
+Apply, or a double click on it, does nothing to the queue behind the dialog, where
+a reorder would replace Reflow's Undo. When a new plan appears,
+the buttons can move, so for 800 ms a press where the last one was does nothing:
+a second press on **Preview again** cannot apply a plan nobody has read. Neither
+can Space held on Apply since before the plan came.
 
 ## Checkoff units a send links (GRE-1896)
 

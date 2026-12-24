@@ -10,7 +10,7 @@ import { ConnectionProvider, useConnection } from "./connection";
 import { DESTINATIONS, shortcutLabel } from "./destinations";
 import { HelpDialog } from "./HelpDialog";
 import { useNativeMenu } from "./useNativeMenu";
-import { useCharacterShortcuts, useShortcuts } from "./useShortcuts";
+import { SingleKeys, useCharacterShortcuts, useShortcuts } from "./useShortcuts";
 
 function ConnectionLine() {
   const status = useConnection();
@@ -157,7 +157,9 @@ function FrameBody() {
         </ul>
       </nav>
       <main id="main" tabIndex={-1} className="pp-main">
-        <Outlet />
+        <SingleKeys value={characterKeys}>
+          <Outlet />
+        </SingleKeys>
       </main>
       {overlay === "palette" && <CommandPalette commands={commands} onClose={close} />}
       {overlay === "help" && (

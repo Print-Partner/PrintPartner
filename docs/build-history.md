@@ -148,9 +148,11 @@ snapshots say Not restorable. The tab:
    same key and body; when every send is lost, the key stays while the
    History tab is open, so Restore again replays the first restore instead of
    making a second draft. A refusal drops the key and reloads History. A
-   replay whose draft is no longer open says so and opens nothing.
-3. On `200`, opens the Plan tab with the Accept gate on the restored draft.
-   The gate names the snapshot and says printed units and printer commands
+   replay whose draft is no longer open says so and opens nothing. A lost send
+   is not resent once the user has left the tab.
+3. On `200`, opens the Plan tab with the Accept gate on the restored draft, or
+   stays where the user has gone by then; the Plan tab has the draft. The gate
+   names the snapshot and says printed units and printer commands
    stay as they are. Nothing is published until Accept.
 4. Says each refusal in the table under
    [Restore a snapshot as a draft](#restore-a-snapshot-as-a-draft) in words

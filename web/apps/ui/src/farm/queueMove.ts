@@ -21,12 +21,6 @@ export const printerConfigQuery = (id: string) => ({
   queryFn: ({ signal }: { signal: AbortSignal }) => readCore("readPrinter", { id }, signal),
 });
 
-/** `GET /api/v2/schedule`: each queued plate's recorded filament, as the Schedule reads it. */
-export const scheduleQuery = {
-  queryKey: ["core", "schedule"],
-  queryFn: ({ signal }: { signal: AbortSignal }) => readCore("readSchedule", {}, signal),
-} as const;
-
 /** Why a selected plate stays where it is. The first three are the core's own skip reasons. */
 export type Skip = BulkMoveReceipt["skipped"][number]["reason"] | "wrong_filament" | "same_printer";
 

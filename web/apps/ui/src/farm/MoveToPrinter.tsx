@@ -5,6 +5,7 @@ import { CoreError } from "../core/client";
 import { filled } from "../core/filament";
 import { writeCore } from "../core/rust";
 import type { QueuedSend } from "../core/sendQueue";
+import { scheduleQuery } from "../core/schedule";
 import { useSpoolJoin } from "../core/spools";
 import { reason } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
@@ -14,7 +15,6 @@ import {
   plates,
   printerConfigQuery,
   printersQuery,
-  scheduleQuery,
   verdictFor,
   verdictWords,
   type Verdict,

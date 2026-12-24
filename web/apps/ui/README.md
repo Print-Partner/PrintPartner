@@ -44,7 +44,16 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   asks. Import Radix Dialog from `src/frame/radixDialog.tsx`, which keeps the press
   that opens or closes a dialog from acting on the other side of it; ESLint refuses
   the package itself. A dialog that puts another button in a button's place while
-  it is open calls `endPress` from `src/frame/press.ts`. A browser presses a button
+  it is open calls `endPress` from `src/frame/press.ts`. So does a list row whose
+  buttons an answer moves; it passes itself, and only a press that began in it ends. The second
+  press of a double click then does nothing anywhere on the control that the first one was on, or
+  just beside it, where a phone still hands a tap to that control. On
+  every screen, a tap that began on one button never presses another that took its place, and when a
+  pressed button has moved or gone, a second press there within 800 ms does nothing. Nor does the
+  second of two taps on text, such as a file's name, press a button that came there in between,
+  unless the user scrolled with a wheel or a finger. A button also
+  moves when the page gets too short to stay where it was scrolled, as when a list gets shorter, and
+  when anything but a wheel or a finger scrolls it during a press, but not when the user scrolls. That does not hold for a link outside a dialog, which opens another page. A browser presses a button
   when Space is let go, so that file also refuses a Space that went down before
   `endPress`. A press by Space, mouse or touch that went down on a button that was
   off (`aria-disabled`) does nothing if the button is on by the time it is let go;
@@ -116,6 +125,7 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
 - **Sign-in.** Email and password go to `/auth/login`, then the app opens the page
   in `next`. `next` is used only when it is a same-origin path to a screen this UI
   routes (`src/auth/next.ts`); `//host`, full URLs and unknown paths open Today.
+  The gateway fills it in when a signed-out browser on the network asks for a page.
   The email is never filled in from the core.
 - **Password recovery.** The request screen sends an email address to the Rust
   auth routes only when reset mail is configured. It shows the same confirmation
@@ -154,6 +164,41 @@ Overview reads `GET /api/v2/plans/{id}`, `/layers` and `/workflow` and shows
 progress, part count, the Plan's freshness with its reasons in words, the next
 action with its reason, the count of open decisions, the order number and customer
 request, last use, and the layers in layer order. Checkoff is described below.
+A request belongs to the Build, draft and screen it was pressed in. The Accept
+gate stays with the draft it was opened for: every try of an Accept sends that
+draft, its preview and the same key, and if another draft takes its place the
+gate says so and sends nothing for the new one. Accept, Restore as draft and the
+match of printed units are not sent again once the user has left or cancelled
+(`src/core/whileHere.ts`). An Accept with no answer after a minute says that the
+outcome is unknown, and still waits for the answer. After an Accept whose answer
+was lost, the next Accept sends that same request again, so it cannot publish
+changes made since.
+
+A Plan edit that is not saved is named until the user saves it or lets it go
+(`src/builds/unsavedEdits.tsx`). The Accept gate lists such edits, and Accept and
+Stage for Apply stay off until the user chooses to go on without them. After an
+Accept, a refresh from Sources or a visit elsewhere, the fields show what the core
+saved, and the Plan tab lists the edits it did not. A value that another window
+has saved is not listed. Accept waits until the Plan and the preview are of the
+same draft revision, so the list is right for what it publishes. If the Plan
+cannot be read, the gate says so and offers to check again. The list is kept in
+memory only, so a reload drops it.
+
+Leaving a field saves only what was typed in it since the last try. After a failed
+save the field keeps the typed value, and only typing in it again, or Enter in it,
+sends that value. The status line names such edits, also after a later save of
+another field went through or was refused too. It keeps apart those that the core
+refused and those that it never confirmed.
+
+A save is for the draft on screen when its value was typed. If another draft takes
+its place, or another window changes the same field meanwhile, the save is not
+sent. This covers a save that waits behind another one and a value typed before
+the change came in. The field keeps the typed value, except a quantity in another
+draft: its row shows that draft's quantity, and the list names the typed one.
+
+Only a draft shows its Parts. With none open the list says that it cannot tell
+whether the accepted Plan holds a Part edit, and a new draft settles that.
+
 The Sources tab lists each layer's Source and the revision the Accepted Plan
 used, then each Source's files grouped as in Library, with a thumbnail beside
 each STL (`src/library/BuildSources.tsx`). The Machine tab (`src/builds/BuildMachine.tsx`)

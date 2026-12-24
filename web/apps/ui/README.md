@@ -49,7 +49,8 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   press of a double click then does nothing anywhere on the control that the first one was on, or
   just beside it, where a phone still hands a tap to that control. On
   every screen, a tap that began on one button never presses another that took its place, and when a
-  pressed button has moved or gone, a second press there within 800 ms does nothing. A button also
+  pressed button has moved or gone, a second press there within 800 ms does nothing. Nor does the
+  second of two taps on text, such as a file's name, press a button that came there in between. A button also
   moves when the page gets too short to stay where it was scrolled, as when a list gets shorter, and
   when anything but a wheel or a finger scrolls it during a press, but not when the user scrolls. That does not hold for a link outside a dialog, which opens another page. A browser presses a button
   when Space is let go, so that file also refuses a Space that went down before

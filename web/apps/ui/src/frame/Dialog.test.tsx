@@ -419,6 +419,28 @@ describe("in a dialog whose buttons stay", () => {
     expect(clickAt(button("More"), 130)).toBe(true);
   });
 
+  it("does not refuse a button beside the pressed one, however far from the pointer", () => {
+    layOut(80);
+    places.set("More", 140);
+    clickAt(button("Less"), 82);
+    places.set("Less", 300);
+    expect(clickAt(button("More"), 143)).toBe(true);
+  });
+
+  it("refuses the button that came where a first tap was on none, but not one that was there", () => {
+    clickAt(backdrop(), 75);
+    layOut(35);
+    expect(clickAt(button("More"), 76)).toBe(false);
+    vi.advanceTimersByTime(1000);
+    clickAt(backdrop(), 30);
+    expect(clickAt(button("Less"), 36)).toBe(true);
+    vi.advanceTimersByTime(1000);
+    clickAt(backdrop(), 100);
+    backdrop().scrollLeft = 40;
+    layOut(-5);
+    expect(clickAt(button("More"), 74)).toBe(true);
+  });
+
   it("guards a button that a phone gave a tap beside it", () => {
     fireEvent.pointerDown(document.body, { ...at, clientX: 75 });
     fireEvent.pointerUp(document.body, { ...at, clientX: 75 });

@@ -84,16 +84,18 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
   const group = useRef<HTMLDivElement>(null);
   /** The button here that has focus. A button that is taken away tells nobody. */
   const focused = useRef<HTMLElement | null>(null);
+  /** The row can be out of view by now. Scrolling to it would move it under a finger. */
+  const focusRow = () => group.current?.focus({ preventScroll: true });
   useEffect(() => {
     // The question closed by itself, and the button that opened it is gone too.
     if ((notice === MOVED || notice === GONE) && document.activeElement === document.body)
-      group.current?.focus();
+      focusRow();
   }, [notice]);
   useEffect(() => {
     if (!focused.current || focused.current.isConnected) return;
     // Another window sent the file or answered for it, and the row dropped the button.
     focused.current = null;
-    if (document.activeElement === document.body) group.current?.focus();
+    if (document.activeElement === document.body) focusRow();
   });
 
   const run = async (item: QueuedSend, action: RowAction) => {

@@ -64,11 +64,16 @@ const isOff = (target: EventTarget | null) =>
   target instanceof Element && target.closest("[aria-disabled=true]") !== null;
 
 type Point = Pick<Press, "x" | "y">;
-/** How far a point is from a box. Boxes that take up no room are far from everything. */
-const distance = ({ left, right, top, bottom }: DOMRect, { x, y }: Point) =>
+type Box = Pick<DOMRect, "left" | "right" | "top" | "bottom">;
+/** How far `to` is from a box. Boxes that take up no room are far from everything. */
+const gap = ({ left, right, top, bottom }: Box, to: Box) =>
   right > left
-    ? Math.hypot(Math.max(left - x, 0, x - right), Math.max(top - y, 0, y - bottom))
+    ? Math.hypot(
+        Math.max(left - to.right, 0, to.left - right),
+        Math.max(top - to.bottom, 0, to.top - bottom),
+      )
     : Infinity;
+const distance = (box: Box, { x, y }: Point) => gap(box, { left: x, right: x, top: y, bottom: y });
 /** Its edges count, and so does the pixel that one of them ends in. */
 const isInside = (box: DOMRect, at: Point) => distance(box, at) <= 1;
 /** Whether a press is where `press` was. A control beside that which has not moved is not. */
@@ -227,12 +232,17 @@ function isRetargeted(press: Press, clicked: Element | null) {
   return press.on !== null || !isInPlace(press, clicked);
 }
 
-const placesAround = (at: Point): ReadonlyMap<Element, Place> =>
-  new Map(
+/** The controls that a finger at `at`, or a double click of the one that is there, can reach. */
+function placesAround(at: Pick<Press, "x" | "y" | "on">): ReadonlyMap<Element, Place> {
+  const area = at.on?.getBoundingClientRect();
+  const isAround = (box: Box) =>
+    distance(box, at) <= FINGER_PX || (area !== undefined && gap(box, area) <= DOUBLE_CLICK_PX);
+  return new Map(
     [...document.querySelectorAll(CONTROL)]
-      .filter((control) => distance(control.getBoundingClientRect(), at) <= FINGER_PX)
+      .filter((control) => isAround(control.getBoundingClientRect()))
       .map((control) => [control, placeOf(control)]),
   );
+}
 
 /** The control of a press, with what is known of it. */
 function pressed(on: Element | null, event: Event) {
@@ -248,10 +258,13 @@ function pressed(on: Element | null, event: Event) {
 /**
  * Whether something else lies where the control of `press` was, as when an answer shows a link or
  * a list is read again. Outside a dialog a link opens another page, which is there to be pressed.
+ * A press on no control, as on a file's name, has a double click too: a control that came there
+ * since then is not what it was meant for.
  */
 function movedAway(press: Press, now: number, at: Pick<Press, "x" | "y" | "on">) {
   const { on, area } = press;
-  if (!on || on === at.on || now > press.at + DOUBLE_CLICK_MS) return false;
+  if (on === at.on || now > press.at + DOUBLE_CLICK_MS) return false;
+  if (!on) return at.on !== null && !isInPlace(press, at.on);
   if (!press.isInDialog && on.matches("a")) return false;
   if (!on.isConnected) return true;
   if (!hasMoved(on, press.place, press)) return false;
@@ -334,7 +347,10 @@ function onClick(event: MouseEvent) {
   const clicked = controlAt(event.target);
   if (press && (press.refused || (press.off && !isOff(event.target)))) swallow(event);
   else if (press && isRetargeted(press, clicked)) swallow(event);
-  else if (press && clicked && !press.on) Object.assign(press, pressed(clicked, event));
+  else if (press && clicked && !press.on) {
+    const around = new Map([...placesAround({ ...press, on: clicked }), ...press.around]);
+    Object.assign(press, pressed(clicked, event), { around });
+  }
   for (const press of presses) if (press.up) settle(press);
   // Nobody clicks elsewhere within a double click, so this ends that of every other place. A
   // second finger or a key makes no such click.

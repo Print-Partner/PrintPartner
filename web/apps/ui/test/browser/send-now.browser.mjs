@@ -5,8 +5,8 @@
 // then. A finger or a mouse button that is down while the queue is read again, and the row
 // changes, does nothing when it is lifted, nor does a second press right after it. Neither does
 // the second of two taps when the row moved in between, or a finger that went down on an empty
-// place which a button has taken when it is lifted, also because the browser scrolled the page. A
-// tap just beside a button counts as one on it, as a phone does. A tap after that works.
+// place which a button has taken when it is lifted, also because the browser scrolled the page. Two
+// taps on a file's name do nothing to the button that comes there in between. A tap just beside a button counts as one on it, as a phone does. A tap after that works.
 // Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/send-now.browser.mjs`, with part of a name to run only those. Exits 77
 // without Chromium.
@@ -305,6 +305,75 @@ async function touchAcrossScroll(browser, origin, name) {
   return problems;
 }
 
+/** What happens elsewhere while the user taps on a file's name at the end of a phone's page. */
+const TAPPED_NAMES = {
+  // The row gives focus back to its group, which must not scroll the page to it.
+  "a focused file moves": {
+    list: () => [
+      ...Array.from({ length: 15 }, (_, n) => send(`done${n}`, "done")),
+      send("going", "sending"),
+      send("moving", "queued"),
+    ],
+    change: () =>
+      (items = items.map((item) =>
+        item.id === "moving" ? { ...item, printer_id: "h2d-spare" } : item,
+      )),
+    settled: (page) => page.getByText("Bambu H2D (spare)").first().waitFor({ timeout: 5_000 }),
+    /** Puts the page where it would be if the row took focus as the browser does. */
+    rehearse: (row) => row.evaluate((group) => group.focus()),
+  },
+  // The page gets shorter, so the browser scrolls it.
+  "the last file is removed": {
+    list: () => [send("older", "done"), send("going", "sending"), send("moving", "queued")],
+    change: () => (items = items.filter(({ id }) => id !== "older")),
+    settled: (page) =>
+      page.getByText("plate-older.gcode").first().waitFor({ state: "detached", timeout: 5_000 }),
+  },
+};
+
+/** Two taps on a name, and the buttons of another file come there in between. */
+async function tapOnName(browser, origin, name, what) {
+  const { list, change, settled, rehearse } = TAPPED_NAMES[what];
+  const problems = [];
+  let point;
+  for (const isRehearsal of [true, false]) {
+    const { page, context, button, down, up } = await open(browser, origin, 390);
+    items = list();
+    await page.reload({ waitUntil: "load" });
+    await button("Send now").waitFor({ timeout: 20_000 });
+    await button("Send now").focus();
+    await page.evaluate(() => globalThis.scrollTo(0, globalThis.document.body.scrollHeight));
+    if (isRehearsal) {
+      if (rehearse)
+        await rehearse(page.getByRole("group", { name: "Actions for plate-moving.gcode" }));
+      else {
+        change();
+        await settled(page);
+      }
+      await page.waitForTimeout(100);
+      const { x, y, height } = await button(name).boundingBox();
+      point = [x + 20, y + height / 2];
+    } else {
+      const isControl = await page.evaluate(
+        ([x, y]) => !!globalThis.document.elementFromPoint(x, y)?.closest("button, a"),
+        point,
+      );
+      if (isControl) problems.push("the first tap was not on a name");
+      await down(...point);
+      change();
+      await settled(page);
+      await up();
+      await page.waitForTimeout(100);
+      await down(...point);
+      await up();
+      await page.waitForTimeout(400);
+      if (writes.length) problems.push(`the second tap made ${writes}`);
+    }
+    await context.close();
+  }
+  return problems;
+}
+
 const executablePath = chromiumExecutable();
 if (!executablePath) {
   log("send-now: SKIP, no Chromium found.");
@@ -353,6 +422,12 @@ try {
       checks.push([
         `${name} under a finger from an empty place at ${width}`,
         () => touchOnEmptyPlace(browser, origin, width, name),
+      ]);
+  for (const what of Object.keys(TAPPED_NAMES))
+    for (const name of ["Send now", "Remove"])
+      checks.push([
+        `${name} under a tapped name as ${what}`,
+        () => tapOnName(browser, origin, name, what),
       ]);
   const wanted = process.argv[2] ?? "";
   for (const [name, run] of checks.filter(([name]) => name.includes(wanted))) {

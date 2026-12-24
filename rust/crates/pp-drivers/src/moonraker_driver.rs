@@ -776,7 +776,8 @@ fn entry_name(raw: Option<&Value>) -> Option<String> {
     safe_storage_path(raw?.as_str()?).filter(|name| !name.contains('/'))
 }
 
-pub(crate) fn encode_uri_component(segment: &str) -> String {
+/// `raw` as one URI component, encoded as JavaScript's `encodeURIComponent` does.
+pub fn encode_uri_component(segment: &str) -> String {
     let mut out = String::with_capacity(segment.len());
     for byte in segment.bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {

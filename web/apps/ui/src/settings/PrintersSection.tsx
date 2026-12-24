@@ -7,6 +7,7 @@ import { reason, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { endPress } from "../frame/press";
+import { keptPage } from "../frame/SignedOutBanner";
 import {
   HIDDEN_NOTE,
   integrationsQuery,
@@ -214,7 +215,7 @@ function AddPrinter({ onClose, onDone }: { onClose: () => void; onDone: (text: s
         throw new Said(
           refused(failure)
             ? `The connection was saved, but the printer was not: ${why(failure)}. Save the printer again, or discard the connection.`
-            : `The connection was saved, but whether the printer was saved is not confirmed: ${why(failure)}. Save the printer again to check before sending, or discard the connection.`,
+            : `The connection was saved, but whether the printer was saved is not confirmed: ${why(failure)}. ${keptPage.get() ? "After you sign in, check the list of printers before you add it again." : "Save the printer again to check before sending, or discard the connection."}`,
         );
       }
       onDone(`Added ${text("name")}.`);

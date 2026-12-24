@@ -27,6 +27,16 @@ function servedPath(pathname: string, matched: RouteObject[]): string {
   return `/${known.map((word, at) => (word.startsWith(":") ? given[at] : word)).join("/")}`;
 }
 
+/** Whether the core takes `pathname` for a file, by a dot in it. It decodes the path first. */
+function namesFile(pathname: string): boolean {
+  try {
+    return decodeURIComponent(pathname).includes(".");
+  } catch {
+    // The core refuses an address that it cannot decode.
+    return true;
+  }
+}
+
 /**
  * The page to open after sign-in: `raw` when it is a same-origin path to a screen this
  * UI knows, otherwise Today. Anything else, such as `//host`, a full URL or an unknown
@@ -46,8 +56,7 @@ export function nextPath(raw: string | null, routes: RouteObject[]): string {
   const leaf = matched.at(-1);
   if (!leaf || leaf.path === "*" || (leaf.path && isAuthPath(leaf.path))) return HOME;
   const pathname = servedPath(url.pathname, matched);
-  // The core takes a dot for a file name.
-  return pathname.includes(".") ? HOME : `${pathname}${url.search}${url.hash}`;
+  return namesFile(pathname) ? HOME : `${pathname}${url.search}${url.hash}`;
 }
 
 export function withNext(pathname: string, next?: string): string {

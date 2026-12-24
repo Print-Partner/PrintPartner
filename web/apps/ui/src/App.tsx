@@ -161,9 +161,11 @@ export function createQueryClient(): QueryClient {
 
 /**
  * A section of the app is one page: a Build's Plan and the Library's dialogs keep what the user
- * typed while the rest of the address changes.
+ * typed while the rest of the address changes. The name is the route's, as an address can spell it
+ * in other ways.
  */
-const pageOf = (pathname: string) => pathname.toLowerCase().split("/", 2).join("/");
+const pageOf = ({ matches }: AppRouter["state"]) =>
+  matches.flatMap(({ route }) => route.path?.split("/") ?? []).find((word) => word !== "");
 
 /** An opted-in write (`KEEP_EDITS`) has no answer yet: its edit may be only on screen. */
 const savingEdits = (queryClient: QueryClient) =>
@@ -204,10 +206,11 @@ function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
         return keptPage.set({ signIn, note });
       void router.navigate(signIn, { replace: true });
     });
-    let page = pageOf(router.state.location.pathname);
-    const moved = router.subscribe(({ location }) => {
-      const left = pageOf(location.pathname) !== page;
-      page = pageOf(location.pathname);
+    let page = pageOf(router.state);
+    const moved = router.subscribe((state) => {
+      const { location } = state;
+      const left = pageOf(state) !== page;
+      page = pageOf(state);
       const kept = keptPage.get();
       const signingIn = isAuthPath(location.pathname);
       if (kept && !left) keptPage.set({ ...kept, signIn: signInFor(location) });

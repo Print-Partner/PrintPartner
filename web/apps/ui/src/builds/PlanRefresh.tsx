@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } fro
 import { CoreError, sentSignedOut } from "../core/client";
 import { readCore, RequestContractError, writeCoreAnswer } from "../core/rust";
 import { newKey } from "../core/writes";
+import { useKeptPage } from "../frame/SignedOutBanner";
 import { MutationButton } from "../screen/ScreenTemplate";
 import { identityOf, type PlanData } from "./plan";
 
@@ -131,6 +132,8 @@ export function usePlanRefresh(
       attempt.current = null;
     },
   });
+  // This page sends no more, and signing in loads the app afresh, without the request to check.
+  const signedOut = useKeptPage() !== null;
   const error = refresh.error;
   const code = error instanceof CoreError ? error.code : undefined;
   const checkDraft = !attempt.current && (code === "draft_changed" || code === "header_changed");
@@ -173,6 +176,7 @@ export function usePlanRefresh(
   return {
     error: checkError ?? error,
     checkStatus,
+    signedOut,
     busy: checking || refresh.isPending,
     recover,
     action: checkDraft
@@ -187,7 +191,7 @@ export function usePlanRefresh(
       : error && attempt.current?.successor !== undefined
         ? "The core confirmed refresh, but the refreshed draft could not be opened. Your previous workspace is shown below."
         : error && attempt.current
-          ? "The core could not confirm refresh. Check again to recover the result of the same request."
+          ? `The core could not confirm refresh. ${signedOut ? "After you sign in, the Plan tab shows the refreshed draft if there is one." : "Check again to recover the result of the same request."}`
           : error
             ? `Refresh refused. ${(code && REFUSALS[code]) || "The current draft is still shown below."}`
             : null,
@@ -211,7 +215,7 @@ export function RefreshNotice({
       {refresh.message && <p role="status">{refresh.message}</p>}
       {refresh.checkStatus && <p role="status">{refresh.checkStatus}</p>}
       {signedOutNote}
-      {!(saving || refresh.busy) && (
+      {!(saving || refresh.busy || refresh.signedOut) && (
         <MutationButton onClick={() => void refresh.recover()}>{refresh.action}</MutationButton>
       )}
     </section>

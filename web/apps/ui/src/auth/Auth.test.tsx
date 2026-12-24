@@ -83,6 +83,7 @@ describe("next", () => {
     ["/Library/Ab1/", "/library/Ab1"],
     ["/BUILDS/3/Plan/?draft=1#Parts", "/builds/3/plan?draft=1#Parts"],
     ["/%73ettings", "/settings"],
+    ["/library/a%20b", "/library/a%20b"],
     ["/", "/"],
   ])("follows %s", (raw, expected) => expect(nextPath(raw, routes)).toBe(expected));
 
@@ -107,6 +108,8 @@ describe("next", () => {
     "/..//?x#y",
     "/nope/nothing",
     "/library/a.b",
+    "/library/a%2Eb",
+    "/library/a%",
   ])("ignores %s and opens Today", (raw) => expect(nextPath(raw, routes)).toBe("/today"));
 });
 

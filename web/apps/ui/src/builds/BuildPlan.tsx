@@ -36,6 +36,7 @@ import { useHere, whileHere } from "../core/whileHere";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
+import { useKeptPage } from "../frame/SignedOutBanner";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { endPress } from "../frame/press";
 import { queryScreenState } from "../screen/queryState";
@@ -918,6 +919,10 @@ function GateOutcome({
   overdue: boolean;
   stage: { error: Error | null; isSuccess: boolean };
 }) {
+  // This page sends no more, and signing in loads the app afresh, without the key that makes a
+  // second Accept safe.
+  const signedOut = useKeptPage() !== null;
+  const isUnsure = accept !== null && resendable(accept);
   return (
     <>
       {overdue && (
@@ -928,8 +933,8 @@ function GateOutcome({
       )}
       {accept && (
         <p role="alert" className="pp-field-error">
-          {replaced && resendable(accept)
-            ? "The core could not confirm whether Accept went through. History lists every accepted revision."
+          {isUnsure && (replaced || signedOut)
+            ? `The core could not confirm whether Accept went through. ${signedOut ? "After you sign in, look in History before you accept again: it" : "History"} lists every accepted revision.`
             : refusalText(accept, "accept")}
         </p>
       )}

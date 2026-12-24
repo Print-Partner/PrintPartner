@@ -347,18 +347,20 @@ describe("typed text when the session ends", () => {
     expect(url().value).toBe("https://github.com/owner/kit");
   });
 
-  it("keeps a dialog that stays open when the address goes from a Source back to Library", async () => {
-    // An address typed by hand can have capitals.
-    const app = openApp("/Library/1");
-    fireEvent.click(await screen.findByRole("button", { name: "Add Source" }));
-    const dialog = within(await screen.findByRole("dialog", { name: "Add Source" }));
-    const name = dialog.getByRole<HTMLInputElement>("textbox", { name: "Name" });
-    type(name, "Printer kit");
-    await app.go("/library");
-    await app.endSession();
-    expect(app.path()).toBe("/library");
-    expect(name.isConnected && name.value).toBe("Printer kit");
-  });
+  it.each(["/Library/1", "/%6Cibrary/1"])(
+    "keeps a dialog that stays open when the address goes from %s back to Library",
+    async (typed) => {
+      const app = openApp(typed);
+      fireEvent.click(await screen.findByRole("button", { name: "Add Source" }));
+      const dialog = within(await screen.findByRole("dialog", { name: "Add Source" }));
+      const name = dialog.getByRole<HTMLInputElement>("textbox", { name: "Name" });
+      type(name, "Printer kit");
+      await app.go("/library");
+      await app.endSession();
+      expect(app.path()).toBe("/library");
+      expect(name.isConnected && name.value).toBe("Printer kit");
+    },
+  );
 
   it("sends nothing more, also after signing in elsewhere, where the data can be another's", async () => {
     const app = openApp("/board");

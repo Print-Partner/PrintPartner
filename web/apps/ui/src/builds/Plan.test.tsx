@@ -441,6 +441,9 @@ describe("Plan refresh after Source changes", () => {
     await staleSave();
     click("Refresh from Sources");
     await screen.findByText(/^The core could not confirm refresh\./);
+    // Signing in loads the app afresh, without the request that could be checked.
+    expect(screen.getByText(/After you sign in, the Plan tab shows the refreshed draft/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check refresh" })).toBeNull();
     expect(screen.queryByText(/^Refresh refused/)).toBeNull();
     expect(screen.getByText(/this change may not be saved/)).toBeTruthy();
     expect(quantity("bracket").value).toBe("7");
@@ -458,7 +461,7 @@ describe("Plan refresh after Source changes", () => {
     expect(quantity("bracket").value).toBe("7");
     expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
     const sent = fetchMock.mock.calls.filter(([path]) => path !== "/health").length;
-    click("Check current draft");
+    expect(screen.queryByRole("button", { name: "Check current draft" })).toBeNull();
     await act(() => new Promise((settled) => setTimeout(settled, 30)));
     expect(fetchMock.mock.calls.filter(([path]) => path !== "/health")).toHaveLength(sent);
   });
@@ -2499,7 +2502,9 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     const gate = within(await screen.findByRole("dialog", { name: "Accept this draft" }));
     await gate.findByText(/saves a snapshot/);
     fireEvent.click(gate.getByRole("button", { name: "Accept" }));
-    await gate.findByText(/could not confirm whether Accept went through/);
+    const { textContent } = await gate.findByText(/could not confirm whether Accept went through/);
+    expect(textContent).toContain("After you sign in, look in History before you accept again");
+    expect(textContent).not.toContain("will not accept twice");
     expect(sentTo(fetchMock, APPLY)).toHaveLength(2);
   });
 
@@ -2531,7 +2536,9 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     enter(field("Customer"), "Acme Tools");
     fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
     const gate = within(await screen.findByRole("dialog", { name: "Accept this draft" }));
-    await gate.findByText(/^Match not confirmed: /);
+    const { textContent } = await gate.findByText(/^Match not confirmed: /);
+    expect(textContent).toContain("After you sign in, open Accept again");
+    expect(textContent).not.toContain("will not match twice");
     expect(sentTo(fetchMock, reconcile)).toHaveLength(1);
   });
 

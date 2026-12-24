@@ -239,8 +239,10 @@ export function onWritten(listener: () => void): () => void {
 async function send(path: string, init: RequestInit, write: boolean, options?: FetchOptions) {
   try {
     const response = await fetch(path, init);
-    // Before the listeners hear of the write: a page whose session ended reads nothing again.
-    if (response.status === 401) reportUnauthorized(options, path);
+    // Before the listeners hear of the write: a page whose session ended reads nothing again. What
+    // a redirect led to is not the core's refusal, where none is followed.
+    const isAnswer = init.redirect !== "manual" || !redirectAnswer(response);
+    if (response.status === 401 && isAnswer) reportUnauthorized(options, path);
     return response;
   } finally {
     if (write && !options?.asks) for (const listener of written) listener();

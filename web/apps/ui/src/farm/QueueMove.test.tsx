@@ -352,20 +352,24 @@ describe("bulk move", () => {
     fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
     fireEvent.click(await screen.findByRole("button", { name: "Core One 2" }));
     await screen.findByText(
-      /The queue changed since it was loaded, so c\.gcode did not move to Core One 2\./,
+      /^The core refused to move c\.gcode to Core One 2, because the queue changed since it was loaded\./,
     );
     const before = reads();
     fireEvent.click(screen.getByRole("button", { name: "Reload queue" }));
     await waitFor(() => expect(reads()).toBe(before + 1));
-    expect(screen.queryByText(/did not move/)).toBeNull();
+    expect(screen.queryByText(/refused to move/)).toBeNull();
   });
+
+  /** Each notice above the queue is an alert of its own, so that a new one is read out alone. */
+  const noticeTexts = () =>
+    [...document.querySelectorAll(".pp-queue-notice [role=alert]")].map((one) => one.textContent);
 
   it.each([
     ["in the open picker", false, "Nothing moved: No such printer."],
     [
       "on the page once the picker is closed",
       true,
-      "c.gcode did not move to Core One 2: No such printer.",
+      "The core refused to move c.gcode to Core One 2: No such printer.",
     ],
   ])("says a refusal once, %s", async (_, isClosed, text) => {
     let answer = (_: Response) => {};
@@ -419,13 +423,9 @@ describe("bulk move", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await act(async () => refuse());
       const refused = await screen.findByText(
-        "c.gcode did not move to Core One 2: No such printer.",
+        "The core refused to move c.gcode to Core One 2: No such printer.",
       );
-      const notice = refused.closest("[role=alert]")!;
-      expect([...notice.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
-        ...later,
-        refused.textContent,
-      ]);
+      expect(noticeTexts()).toEqual([...later, refused.textContent]);
     },
   );
 
@@ -434,7 +434,7 @@ describe("bulk move", () => {
       "refused",
       () => json({ title: "Q", code: "version_changed", status: 409, type: "conflict" }, 409),
       (file: string) =>
-        `The queue changed since it was loaded, so ${file} did not move to Core One 2. Reload the queue and try again.`,
+        `The core refused to move ${file} to Core One 2, because the queue changed since it was loaded. Reload the queue and try again.`,
     ],
     [
       "lost",
@@ -460,13 +460,34 @@ describe("bulk move", () => {
     await act(async () => held[1]!());
     await screen.findByText(/b\.gcode/, { selector: ".pp-queue-notice p" });
     await act(async () => held[0]!());
-    await waitFor(() => {
-      const said = [...document.querySelectorAll(".pp-queue-notice p")];
-      expect(said.map((p) => p.textContent)).toEqual([
-        text("a.gcode and b.gcode"),
-        text("c.gcode"),
-      ]);
+    await waitFor(() =>
+      expect(noticeTexts()).toEqual([text("a.gcode and b.gcode"), text("c.gcode")]),
+    );
+  });
+
+  it("tells one try from another when the same Move was sent twice", async () => {
+    let lose = () => {};
+    const { posts } = serve({
+      answer: () =>
+        posts.length === 1
+          ? new Promise((_, fail) => (lose = () => fail(new TypeError("network"))))
+          : json({ title: "Q", code: "version_changed", status: 409, type: "conflict" }, 409),
     });
+    await moveToCoreOne2("c");
+    await waitFor(() => expect(posts).toHaveLength(1));
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Core One 2" }));
+    await screen.findByText(/^The core refused to move c\.gcode/);
+    await act(async () => lose());
+    // The first try can have moved it, so nothing here says that it did not move.
+    await waitFor(() =>
+      expect(noticeTexts()).toEqual([
+        expect.stringMatching(/^The core refused to move c\.gcode to Core One 2, because/),
+        expect.stringMatching(/c\.gcode may have moved to Core One 2\./),
+      ]),
+    );
   });
 });
 
@@ -504,7 +525,7 @@ describe("reorder", () => {
     await within(await grid()).findByText("a.gcode");
     fireEvent.keyDown(rowOf("a"), { key: "ArrowDown", altKey: true });
     expect(
-      await screen.findByText("a.gcode did not move in Core One 1's queue: Busy."),
+      await screen.findByText("The core refused to move a.gcode in Core One 1's queue: Busy."),
     ).toBeTruthy();
   });
 

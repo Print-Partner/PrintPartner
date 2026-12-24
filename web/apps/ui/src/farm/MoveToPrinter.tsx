@@ -107,7 +107,7 @@ export function MoveToPrinter({
     onFail: (error, { target, files }, lost) => {
       if (lost) onStopped(noAnswer(`${files} may have moved to ${target.name}`, error));
       else if (isOpen.current && !isConflict(error)) return;
-      else onStopped(notMoved(`${files} did not move to ${target.name}`, error));
+      else onStopped(notMoved(`${files} to ${target.name}`, error));
       if (isOpen.current) onClose();
     },
   });

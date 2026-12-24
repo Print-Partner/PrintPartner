@@ -93,7 +93,10 @@ function RequeueReason({ id, reason, rows }: { id: string; reason: string | null
   );
 }
 
-/** `texts` can be of more than one change: an answer can come after that of a later one. */
+/**
+ * `texts` can be of more than one change: an answer can come after that of a later one. Each is an
+ * alert of its own, so a new one is read out alone.
+ */
 function Notice(props: {
   texts: readonly string[];
   button: RefObject<HTMLButtonElement | null>;
@@ -101,10 +104,12 @@ function Notice(props: {
 }) {
   if (props.texts.length === 0) return null;
   return (
-    <div className="pp-queue-notice" role="alert">
+    <div className="pp-queue-notice">
       <div>
         {props.texts.map((text, at) => (
-          <p key={at}>{text}</p>
+          <p key={at} role="alert">
+            {text}
+          </p>
         ))}
       </div>
       <button ref={props.button} type="button" className="pp-button" onClick={props.onReload}>
@@ -228,7 +233,7 @@ export function QueueGrid({
     },
     onFail: (error, { item: { filename }, whose }, lost) => {
       if (lost) addNotice(noAnswer(`${filename} may have moved in ${whose}`, error));
-      else addNotice(notMoved(`${filename} did not move in ${whose}`, error));
+      else addNotice(notMoved(`${filename} in ${whose}`, error));
     },
   });
 

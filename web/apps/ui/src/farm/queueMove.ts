@@ -78,11 +78,14 @@ export function verdictFor(
 export const isConflict = (error: Error) =>
   error instanceof CoreError && error.code === "version_changed";
 
-/** What to say when the core refused a change: `what` names the plates and that they did not move. */
+/**
+ * What to say when the core refused a change: `what` names the plates and the place. It tells of
+ * one try, because an earlier try of the same can still have moved them.
+ */
 export const notMoved = (what: string, error: Error) =>
   isConflict(error)
-    ? `The queue changed since it was loaded, so ${what}. Reload the queue and try again.`
-    : `${what}: ${reason(error)}`;
+    ? `The core refused to move ${what}, because the queue changed since it was loaded. Reload the queue and try again.`
+    : `The core refused to move ${what}: ${reason(error)}`;
 
 export const plates = (n: number) => `${n} ${n === 1 ? "plate" : "plates"}`;
 

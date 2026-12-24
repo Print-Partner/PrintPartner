@@ -28,6 +28,8 @@ export class CoreError extends Error {
    * body or a malformed member such as `"code": null` leaves it false.
    */
   problem = false;
+  /** The problem's `type`, when the body is the core's own problem. */
+  type?: string;
 
   constructor(
     readonly status: number,
@@ -79,6 +81,7 @@ export interface HoldingBuild {
 /** The problem code, detail, holding Builds and refused fields, when present. */
 async function problem(response: Response): Promise<{
   own?: boolean;
+  type?: string;
   detail?: string;
   code?: string;
   conflictingBuilds?: HoldingBuild[];
@@ -87,9 +90,9 @@ async function problem(response: Response): Promise<{
 }> {
   const body: unknown = await response.json().catch(() => undefined);
   if (typeof body !== "object" || body === null) return {};
-  const type = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+  const media = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
   const own =
-    type === "application/problem+json" &&
+    media === "application/problem+json" &&
     problemSchema.safeParse(body).success &&
     (body as Record<string, unknown>).status === response.status;
   const text = (key: string) => {
@@ -130,7 +133,8 @@ async function problem(response: Response): Promise<{
           : [];
       })
     : [];
-  return { own, detail: text("detail"), code: text("code"), conflictingBuilds, errors, files };
+  const [type, detail, code] = [own ? text("type") : undefined, text("detail"), text("code")];
+  return { own, type, detail, code, conflictingBuilds, errors, files };
 }
 
 // One leading slash only: "//host" and "/\host" are cross-origin in browsers. Tabs and
@@ -188,11 +192,12 @@ export async function fetchCore(
     if (response.status === 401 && options?.notifyUnauthorized !== false) {
       notifyUnauthorized(write);
     }
-    const { own, detail, code, conflictingBuilds, errors, files } = await problem(response);
+    const { own, type, detail, code, conflictingBuilds, errors, files } = await problem(response);
     const error = new CoreError(response.status, path, detail, code, conflictingBuilds);
     error.errors = errors ?? [];
     error.files = files ?? [];
     error.problem = own ?? false;
+    error.type = type;
     throw error;
   }
   return response;

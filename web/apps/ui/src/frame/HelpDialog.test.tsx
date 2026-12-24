@@ -101,7 +101,7 @@ describe("Help explains destinations and draft acceptance", () => {
 
   it("explains shortcut scope and the command palette", () => {
     const { dialog } = openHelp();
-    expect(within(dialog).getByText(/G sequences and \? work outside text fields/)).toBeTruthy();
+    expect(within(dialog).getByText(/G sequences, F and \? work outside text fields/)).toBeTruthy();
     const table = within(dialog).getByRole("table");
     expect(within(table).getByText("Cmd/Ctrl K")).toBeTruthy();
     expect(within(table).getByText("Esc")).toBeTruthy();

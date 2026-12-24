@@ -36,12 +36,13 @@ export interface WorkflowTopic {
 export const GLOBAL_SHORTCUTS: readonly { keys: string; action: string }[] = [
   ...DESTINATIONS.map((d) => ({ keys: shortcutLabel(d), action: `Go to ${d.label}` })),
   { keys: "Cmd/Ctrl K", action: "Open or close the command palette" },
+  { keys: "F", action: "On Farm and Today, preview Reflow for the queue" },
   { keys: "?", action: "Show keyboard shortcuts and help" },
   { keys: "Esc", action: "Close the open dialog" },
 ];
 
 export const SHORTCUT_SCOPE_NOTE =
-  "G sequences and ? work outside text fields when no dialog is open. Cmd/Ctrl K also works in text fields. Escape closes the open dialog.";
+  "G sequences, F and ? work outside text fields when no dialog is open. Cmd/Ctrl K also works in text fields. Escape closes the open dialog.";
 
 export const CHECKOFF_KEY_SUMMARY =
   "On a unit: P marks its Plate, F fills its Part, 0 to 9 set a count, Space ticks it, and Shift with Space or a click picks a run.";
@@ -117,7 +118,7 @@ export const WORKFLOW_TOPICS = {
       "Move between screens, open the command palette, or open Help from the keyboard.",
     steps: [
       SHORTCUT_SCOPE_NOTE,
-      "Turn single-key shortcuts (G sequences and ?) off or on in Help or the command palette.",
+      "Turn single-key shortcuts (G sequences, F and ?) off or on in Help or the command palette.",
     ],
   },
 } as const satisfies Record<WorkflowTopicId, WorkflowTopic>;

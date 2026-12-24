@@ -15,6 +15,7 @@ const checks = [
   "schedule.browser.mjs",
   "queue-move.browser.mjs",
   "send-now.browser.mjs",
+  "reflow.browser.mjs",
   "fleet-spools.browser.mjs",
 ];
 const statuses = checks.map((check) => {

@@ -257,7 +257,9 @@ describe("Plan refresh after Source changes", () => {
     let madeSuccessor = false;
     let successorOpen = true;
     let originalHeaderVersion = 1;
+    let ended = false;
     const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+      if (ended && path !== "/health") return problem(401, "unauthenticated");
       if (path === savePath) {
         if (!madeSuccessor) return problem(409, "inputs_changed");
         const { decisions } = JSON.parse(String(init?.body));
@@ -296,6 +298,9 @@ describe("Plan refresh after Source changes", () => {
       fetchMock,
       changeHeader: () => {
         originalHeaderVersion = 8;
+      },
+      endSession: () => {
+        ended = true;
       },
       closeSuccessor: () => {
         successorOpen = false;
@@ -427,6 +432,22 @@ describe("Plan refresh after Source changes", () => {
     const [, first, second] = writes(fetchMock);
     expect(second!.key).not.toBe(first!.key);
     expect(second!.body).toEqual({ expected_draft: DRAFT, expected_header_version: 8 });
+  });
+
+  it("keeps the page and sends nothing more when the session ends before that read", async () => {
+    const { fetchMock, endSession } = setup(() => problem(409, "header_changed"));
+    await staleSave();
+    click("Refresh from Sources");
+    await screen.findByRole("button", { name: "Check current draft" });
+    endSession();
+    click("Check current draft");
+    await screen.findByText(/Copy any text you have not saved/);
+    expect(quantity("bracket").value).toBe("7");
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+    const sent = fetchMock.mock.calls.filter(([path]) => path !== "/health").length;
+    click("Check current draft");
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    expect(fetchMock.mock.calls.filter(([path]) => path !== "/health")).toHaveLength(sent);
   });
 
   it("replays an unconfirmed write only on request, then retries only the successor reads", async () => {
@@ -2196,9 +2217,9 @@ describe("GRE-1276 the Accept gate matches printed units first", () => {
 
 describe("GRE-2549 a Plan field that is not saved when the session ends", () => {
   /** The Plan on a core that can end the session, after which a read finds out. */
-  const openPlan = async (write?: Handler) => {
+  const openPlan = async (write?: Handler, rest: Core = {}) => {
     let ended = false;
-    let signedIn = core({ write });
+    let signedIn = core({ ...rest, write });
     const fetchMock = vi.fn((path: string, init?: RequestInit) =>
       ended && path !== "/health"
         ? Promise.resolve(problem(401, "unauthenticated"))
@@ -2281,6 +2302,47 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     await act(() => new Promise((settled) => setTimeout(settled, 30)));
     expect(gate.getByText(/could not confirm whether Accept went through/)).toBeTruthy();
     expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  const APPLY = "/api/v2/plans/2/drafts/9/apply";
+  const sentTo = (fetchMock: ReturnType<typeof core>, path: string) =>
+    writes(fetchMock).filter((sent) => sent.path === path);
+  /** Loses the answer to the first try of `path`, and refuses the next ones. */
+  const lostThenRefused = (path: string) => {
+    let sends = 0;
+    return (sent: string) => {
+      if (sent !== path) return undefined;
+      sends += 1;
+      if (sends === 1) return Promise.reject(new TypeError("Failed to fetch"));
+      return problem(401, "unauthenticated");
+    };
+  };
+
+  it("still says that an Accept may have gone through when its own resend is refused", async () => {
+    const { fetchMock } = await openPlan(lostThenRefused(APPLY));
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    const gate = within(await screen.findByRole("dialog", { name: "Accept this draft" }));
+    await gate.findByText(/saves a snapshot/);
+    fireEvent.click(gate.getByRole("button", { name: "Accept" }));
+    await gate.findByText(/could not confirm whether Accept went through/);
+    expect(sentTo(fetchMock, APPLY)).toHaveLength(2);
+  });
+
+  it("still says that a match may have been saved when its resends are refused", async () => {
+    const reconcile = "/api/v2/plans/2/drafts/9/reconciliation";
+    const { fetchMock } = await openPlan(lostThenRefused(reconcile), {
+      draft: () => ({ ...workspace(), reconciliation: { kind: "unresolved", conflicts: [] } }),
+      preview: () => problem(409, "reconciliation_required"),
+    });
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    const gate = within(await screen.findByRole("dialog", { name: "Accept this draft" }));
+    await gate.findByText(/^Match not confirmed: /);
+    fireEvent.click(gate.getByRole("button", { name: /^Match printed units/ }));
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    expect(gate.getByText(/^Match not confirmed: /)).toBeTruthy();
+    expect(sentTo(fetchMock, reconcile)).toHaveLength(2);
   });
 
   it("stays on another tab of the Build, which keeps the Plan's fields", async () => {

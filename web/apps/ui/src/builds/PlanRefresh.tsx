@@ -11,7 +11,7 @@ export async function readPlanDraft(
   id: number,
   draftId: number,
   signal?: AbortSignal,
-  options?: { notifyUnauthorized?: boolean; rejectRedirect?: boolean },
+  options?: { keepPage?: boolean; rejectRedirect?: boolean },
 ) {
   const params = { id, draft_id: draftId };
   const [workspace, header] = await Promise.all([
@@ -41,8 +41,8 @@ interface Attempt {
   successor?: number;
 }
 
-// The old workspace holds unsaved values even when a recovery read fails with 401.
-const RECOVERY_READ = { notifyUnauthorized: false, rejectRedirect: true };
+// The old workspace holds unsaved values, so its page stays open when this read fails with 401.
+const RECOVERY_READ = { keepPage: true, rejectRedirect: true };
 
 const REFUSALS: Record<string, string> = {
   base_changed: "The Accepted Plan changed. Keep any unsaved values before opening another draft.",

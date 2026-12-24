@@ -141,14 +141,14 @@ const SAME_ORIGIN_PATH = /^\/(?![/\\])(?![\s\S]*[\t\r\n])/;
 /** True for a path on this page's own origin, such as `/builds/3`. */
 export const isSameOriginPath = (path: string) => SAME_ORIGIN_PATH.test(path);
 
-/** What a 401 answered: a read (GET or HEAD) or a write. */
-export type Unauthorized = { write: boolean };
+/** `keepPage` when the page holds unsaved work that the app cannot see for itself. */
+export type Unauthorized = { keepPage?: boolean };
 
 const unauthorized = new Set<(answer: Unauthorized) => void>();
 
 /**
- * Calls `listener` whenever the core answers 401, from any read or write, so the app can
- * open sign-in. Returns the function that stops the calls.
+ * Calls `listener` whenever the core answers 401, to any read or write and before its caller
+ * hears of it, so the app can open sign-in. Returns the function that stops the calls.
  */
 export function onUnauthorized(listener: (answer: Unauthorized) => void): () => void {
   unauthorized.add(listener);
@@ -156,8 +156,8 @@ export function onUnauthorized(listener: (answer: Unauthorized) => void): () => 
 }
 
 /** Tells every listener the core answered 401, as `fetchCore` does unless told not to. */
-export function notifyUnauthorized(write: boolean): void {
-  for (const listener of unauthorized) listener({ write });
+export function notifyUnauthorized(answer: Unauthorized = {}): void {
+  for (const listener of unauthorized) listener(answer);
 }
 
 let ended = false;
@@ -179,10 +179,20 @@ function refuseEnded(path: string) {
   throw error;
 }
 
+type FetchOptions = Unauthorized & {
+  notifyUnauthorized?: boolean;
+  rejectRedirect?: boolean;
+  afterEnd?: boolean;
+};
+
+function reportUnauthorized({ notifyUnauthorized: notify = true, keepPage }: FetchOptions = {}) {
+  if (notify) notifyUnauthorized({ keepPage });
+}
+
 export async function fetchCore(
   path: string,
   init?: RequestInit,
-  options?: { notifyUnauthorized?: boolean; rejectRedirect?: boolean; afterEnd?: boolean },
+  options?: FetchOptions,
 ): Promise<Response> {
   if (!SAME_ORIGIN_PATH.test(path)) {
     throw new TypeError(
@@ -205,9 +215,7 @@ export async function fetchCore(
       : new RedirectedRead(method, path, response.status, response.redirected);
   }
   if (!response.ok) {
-    if (response.status === 401 && options?.notifyUnauthorized !== false) {
-      notifyUnauthorized(write);
-    }
+    if (response.status === 401) reportUnauthorized(options);
     const { own, detail, code, conflictingBuilds, errors, files } = await problem(response);
     const error = new CoreError(response.status, path, detail, code, conflictingBuilds);
     error.errors = errors ?? [];

@@ -76,11 +76,14 @@ export function busy(current: CreateState): boolean {
  * Statuses the create handler refuses with before or inside its one write transaction, so
  * nothing of that request commits later. Any other answer may hide a created Build.
  */
-const REFUSALS = new Set([400, 401, 403, 409, 413]);
+const REFUSALS = new Set([400, 403, 409, 413]);
 
 function refusal(error: unknown): string | null {
   if (error instanceof RequestContractError) return error.message;
-  if (!(error instanceof CoreError) || !error.problem || !REFUSALS.has(error.status)) return null;
+  if (!(error instanceof CoreError)) return null;
+  // The gateway refuses an ended session in its own words, not with the core's problem.
+  if (error.status === 401) return "You were signed out, so the Build was not created.";
+  if (!error.problem || !REFUSALS.has(error.status)) return null;
   return error.detail || error.message;
 }
 
@@ -165,7 +168,7 @@ async function freshList(client: QueryClient): Promise<ProfileList | null> {
     return after?.state.status === "success" ? profileList(after.state.data) : null;
   }
   if (!list) {
-    if (failure instanceof CoreError && failure.status === 401) notifyUnauthorized(false);
+    if (failure instanceof CoreError && failure.status === 401) notifyUnauthorized();
     throw failure;
   }
   client.setQueryData(buildsQuery.queryKey, list);

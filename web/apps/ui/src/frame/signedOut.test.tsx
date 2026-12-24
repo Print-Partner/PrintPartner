@@ -46,6 +46,18 @@ const NOTE = {
   created_at: "2026-11-27T16:00:00.000Z",
 };
 
+const SPOOLS = {
+  id: "s1",
+  kind: "spoolman",
+  name: "Spools",
+  enabled: true,
+  base_url: "http://spoolman.test:7912",
+  username: null,
+  has_api_key: false,
+  has_password: false,
+  revision: "fixture-revision",
+};
+
 afterEach(() => {
   cleanup();
   loaded.mockClear();
@@ -53,7 +65,7 @@ afterEach(() => {
 });
 
 /** The app at `path` on a core whose session can end, after which it refuses everything. */
-function openApp(path: string) {
+function openApp(path: string, integrations: unknown[] = []) {
   let signedIn = true;
   let refuseWrite = false;
   const sent: string[] = [];
@@ -69,7 +81,7 @@ function openApp(path: string) {
       sharing_off: true,
       explicit_listener: false,
     },
-    "/api/v2/integrations": { integrations: [] },
+    "/api/v2/integrations": { integrations },
     "/api/v1/sources": { sources: [] },
     "/api/v1/sources/activity?limit=100": { events: [] },
   };
@@ -155,6 +167,31 @@ describe("typed text when the session ends", () => {
     expect(app.path()).toBe("/builds");
     expect(box.isConnected && box.value).toBe("Printer enclos");
     expect(within(dialog).getByRole("alert").textContent).toBe(SIGNED_OUT);
+  });
+
+  it("says that a Build was not created when the session had ended", async () => {
+    const app = openApp("/builds");
+    fireEvent.click(await screen.findByRole("button", { name: "Create Build" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    type(dialog.getByRole("textbox", { name: "Name" }), "Printer enclosure");
+    fireEvent.change(dialog.getByRole("textbox", { name: "Name" }), {
+      target: { value: "Printer enclosure" },
+    });
+    app.endSessionUnseen();
+    fireEvent.click(dialog.getByRole("button", { name: "Create" }));
+    await dialog.findByText("You were signed out, so the Build was not created.");
+    expect(app.path()).toBe("/builds");
+  });
+
+  it("opens sign-in at once when a removal is refused, and sends it once", async () => {
+    const app = openApp("/settings", [SPOOLS]);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Spools" }));
+    app.endSessionUnseen();
+    app.sent.length = 0;
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Spoolman" }));
+    await waitFor(() => expect(app.path()).toBe("/login"));
+    expect(app.next()).toBe("/settings");
+    expect(app.sent.filter((sent) => sent.startsWith("DELETE"))).toHaveLength(1);
   });
 
   it("keeps a printer being added in Settings", async () => {

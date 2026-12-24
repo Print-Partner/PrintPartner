@@ -122,12 +122,12 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   for every address and never displays a reset link from the response. Opening a
   reset link replaces the URL to remove the token. A successful reset uses the
   new session and opens Today; an invalid or expired link offers a fresh request.
-- **Signed out.** A 401 opens `/login?next=<this page>` (`App.tsx`), from a read
-  or a write. A page the user has typed on stays open instead, and says "You were
+- **Signed out.** A 401 opens `/login?next=<this page>` (`App.tsx`), from any read
+  or write, because `fetchCore` reports each one. A page the user has typed on stays open instead, and says "You were
   signed out. Copy any text you have not saved before you sign in."
   (`src/frame/SignedOutBanner.tsx`). So does one with a write that holds an edit
   only on screen, marked `meta: KEEP_EDITS` (the Plan's header save and
-  autosave), pending or refused; its save status then says "You were signed out,
+  autosave), or a Plan that waits for a refresh from Sources; its save status then says "You were signed out,
   and this change is not saved. Copy it before you sign in."
   (`src/auth/SignedOutNote.tsx`).
   From then on it is only to copy from: `fetchCore` sends nothing more for it, also

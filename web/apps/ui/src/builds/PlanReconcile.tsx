@@ -23,6 +23,11 @@ export const planKey = (id: number) => ["core", "plan", id] as const;
 export const shouldRetryReconcile = (failures: number, error: Error) =>
   !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);
 
+interface ReconcileSend {
+  decisions: UnitDecision[];
+  key: string;
+}
+
 /**
  * Saves and selects the draft's Required-unit reconciliation: the core's automatic one
  * (no decisions), or the user's decisions. It shares the draft writes' scope, so it runs
@@ -33,8 +38,8 @@ export const shouldRetryReconcile = (failures: number, error: Error) =>
  */
 function useReconcile(id: number, draftId: number) {
   const client = useQueryClient();
-  // The key of a send whose outcome is not known yet, and the decisions it carried.
-  const unsure = useRef<{ key: string; decisions: string } | null>(null);
+  // A send whose outcome is not known yet. Sending the same object again keeps its lost answer.
+  const unsure = useRef<ReconcileSend | null>(null);
   // Each key's expected snapshot, read when it first runs, so a resend repeats its body.
   const digests = useRef(new Map<string, string>());
   const forget = (key: string) => {
@@ -42,7 +47,7 @@ function useReconcile(id: number, draftId: number) {
     digests.current.delete(key);
   };
   const here = useHere();
-  const post = async ({ decisions, key }: { decisions: UnitDecision[]; key: string }) => {
+  const post = async ({ decisions, key }: ReconcileSend) => {
     let digest = digests.current.get(key);
     if (!digest) {
       const draft = client.getQueryData<PlanData>(planKey(id))?.draft?.workspace.draft;
@@ -80,10 +85,9 @@ function useReconcile(id: number, draftId: number) {
     },
   });
   const send = (decisions: UnitDecision[], onSaved: (workspace: DraftWorkspace) => void) => {
-    const text = JSON.stringify(decisions);
-    const key = unsure.current?.decisions === text ? unsure.current.key : newKey();
-    unsure.current = { key, decisions: text };
-    mutation.mutate({ decisions, key }, { onSuccess: onSaved });
+    const again = JSON.stringify(unsure.current?.decisions) === JSON.stringify(decisions);
+    if (!again) unsure.current = { decisions, key: newKey() };
+    mutation.mutate(unsure.current!, { onSuccess: onSaved });
   };
   return { mutation, send };
 }

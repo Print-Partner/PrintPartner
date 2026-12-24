@@ -758,6 +758,33 @@ describe("UI7-02 duplicate order experiment option", () => {
     expect(within(gate).getByRole("link", { name: "Open Lighter infill" })).toBeTruthy();
   });
 
+  it("starts nothing from another Build with a press that began before that Build was named", async () => {
+    let holder = { name: "Other kit", profile_id: 5 };
+    const fetchMock = core({
+      preview: () =>
+        json({ code: "duplicate_order", order_number: "PO-7", builds: [holder] }, 409),
+    });
+    const queryClient = renderAt(fetchMock);
+    const readAgain = () =>
+      act(() => queryClient.invalidateQueries({ queryKey: ["core", "accept-preview"] }));
+    const gate = await openGate();
+    const start = await within(gate).findByRole("button", { name: /^Start an experiment from/ });
+    const letGo = () => fireEvent.keyUp(start, { key: " ", code: "Space" });
+    fireEvent.keyDown(start, { key: " ", code: "Space" });
+    await readAgain();
+    // Letting go presses the button unless that is refused.
+    expect(letGo()).toBe(true);
+    fireEvent.keyDown(start, { key: " ", code: "Space" });
+    holder = { name: "Spare kit", profile_id: 6 };
+    await readAgain();
+    expect(start.textContent).toBe("Start an experiment from Spare kit");
+    expect(letGo()).toBe(false);
+    // A name nobody typed follows the Build.
+    expect(
+      within(gate).getByRole<HTMLInputElement>("textbox", { name: "Experiment name" }).value,
+    ).toBe("Spare kit experiment");
+  });
+
   it("says when the name is taken", async () => {
     const fetchMock = core({
       write: (path) =>

@@ -97,7 +97,8 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
   const ids = { parent: useId(), name: useId(), reason: useId() };
   const [parentId, setParentId] = useState(holders[0]?.profileId);
   const parent = holders.find((h) => h.profileId === parentId) ?? holders[0];
-  const [name, setName] = useState(() => (parent ? defaultName(parent.name) : ""));
+  const [typed, setTyped] = useState<string | null>(null);
+  const name = typed ?? (parent ? defaultName(parent.name) : "");
   const create = useMutation({
     mutationFn: (body: { parent: OrderHolder; name: string }) =>
       writeCore("duplicateBuild", { id: body.parent.profileId }, { name: body.name }),
@@ -124,9 +125,7 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
               value={parent.profileId}
               onChange={(event) => {
                 const next = holders.find((h) => h.profileId === Number(event.target.value));
-                if (!next) return;
-                if (name === defaultName(parent.name)) setName(defaultName(next.name));
-                setParentId(next.profileId);
+                if (next) setParentId(next.profileId);
               }}
             >
               {holders.map((h) => (
@@ -143,7 +142,7 @@ export function ExperimentOption({ holders }: { holders: readonly OrderHolder[] 
             id={ids.name}
             type="text"
             value={name}
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => setTyped(event.target.value)}
           />
         </label>
       </div>

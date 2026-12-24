@@ -865,6 +865,14 @@ function GatePreview({
 }) {
   const refused = match.needed ? null : preview.error;
   const holders = useHolders(data, preview.error);
+  const holding = holders.map((holder) => holder.profileId).join();
+  // Start can now be for another Build than the one it named when a press on it began.
+  useLayoutEffect(endPress, [holding]);
+  // What the preview lists is above the experiment, and can push the name being typed out of view.
+  useLayoutEffect(() => {
+    const focused = document.activeElement;
+    if (focused?.closest(".pp-experiment")) focused.scrollIntoView({ block: "nearest" });
+  }, [data]);
   return (
     <>
       {preview.isPending && <p role="status">Checking what Accept would change.</p>}

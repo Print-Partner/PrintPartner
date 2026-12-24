@@ -404,6 +404,26 @@ the queue loads and when it is empty too. Undo takes back only the change it
 named when the press began: if another change replaces it before the key or
 button is let go, nothing is undone (GRE-2545).
 
+Both offer it only while it can work. Once one of them has read a queue that is
+newer than the change, for example because another window changed it, the button
+goes, and focus moves to the queue if it was on the button. A Move, a reorder, a
+Re-queue or a Reflow holds Undo back until it is answered. When that answer is
+lost or is a 5xx, the change before it can no longer be undone here: the page
+says what may have happened and reads the queue again. After a refusal it still
+can. Reflow also brings it back after some answers, as its section says.
+
+The core makes a change only at the queue version it was sent for. So an
+unanswered or lost change says nothing about one that left a later version:
+that one has its Undo, even while the other still has no answer.
+
+The Send queue table says what may have happened above its rows. That stays,
+with the focus on **Reload queue** if the Move dialog had it, when the filters
+no longer show the plates.
+
+The Move dialog closes by itself once the queue has been read again. Closed
+earlier, it leaves the selection and the focus as they are by then, and says
+that the plates moved only if nothing was changed or undone since.
+
 ## Farm reflow (GRE-1015)
 
 `POST /printer-send-queue/reflow` moves queued items off printers that cannot

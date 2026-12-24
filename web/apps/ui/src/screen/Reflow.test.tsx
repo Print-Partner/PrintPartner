@@ -733,17 +733,20 @@ describe("Reflow", () => {
     expect(box.textContent).not.toContain("Core One 2");
   });
 
-  it.each(["Core One", "Core  One"])("tells printers named Core One and %j apart", async (other) => {
-    const alike = SCHEDULE.printers.map((p) =>
-      p.printer_id === "p1"
-        ? p
-        : { ...p, printer_name: p.printer_id === "p2" ? "Core One" : other },
-    );
-    serve({ schedule: () => json({ ...SCHEDULE, printers: alike }) });
-    const box = await openWithF();
-    expect(box.textContent).toContain("from Core One 1 to Core One (printer p2)");
-    expect(box.textContent).toContain(`from Core One 1 to ${other} (printer p3)`);
-  });
+  it.each(["Core One", "Core  One"])(
+    "tells printers named Core One and %j apart",
+    async (other) => {
+      const alike = SCHEDULE.printers.map((p) =>
+        p.printer_id === "p1"
+          ? p
+          : { ...p, printer_name: p.printer_id === "p2" ? "Core One" : other },
+      );
+      serve({ schedule: () => json({ ...SCHEDULE, printers: alike }) });
+      const box = await openWithF();
+      expect(box.textContent).toContain("from Core One 1 to Core One (printer p2)");
+      expect(box.textContent).toContain(`from Core One 1 to ${other} (printer p3)`);
+    },
+  );
 
   it("shows no plan before its printer names are read, and IDs when they cannot be", async () => {
     let answer = (_: Response) => {};

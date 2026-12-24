@@ -2343,6 +2343,78 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     expect(last.body.expected_header_version).toBe(2);
     expect(last.key).not.toBe(sent[0]!.key);
   });
+
+  it("sends one Accept for two clicks that come before the first is on screen", async () => {
+    const { fetchMock, held } = holding(APPLY);
+    renderAt(fetchMock);
+    const gate = await openGate();
+    await within(gate).findByText(/saves a snapshot/);
+    const accept = within(gate).getByRole("button", { name: "Accept" });
+    act(() => {
+      accept.click();
+      accept.click();
+    });
+    await settled();
+    expect(writes(fetchMock)).toHaveLength(1);
+    held[0]!.land(json(RECEIPT));
+    expect(await screen.findByText(/Accepted\. The Plan is now version/)).toBeTruthy();
+  });
+
+  it("a match made meanwhile neither ends an Accept with no answer nor its message", async () => {
+    let matched = true;
+    const { fetchMock, held } = holding(APPLY, {
+      draft: () => ({
+        ...workspace(),
+        reconciliation: matched
+          ? { kind: "ready", reused_units: 1, new_units: 0, surplus_units: 0 }
+          : { kind: "unresolved", conflicts: [] },
+      }),
+      preview: () => (matched ? json(preview(1)) : problem(409, "reconciliation_required")),
+    });
+    const both = vi.fn((path: string, init?: RequestInit) => {
+      if (path !== RECONCILE) return fetchMock(path, init);
+      matched = true;
+      return Promise.resolve(json(workspace()));
+    });
+    const queryClient = renderAt(both as unknown as typeof fetchMock);
+    const gate = await openGate();
+    await pressAccept(gate);
+    for (let send = 0; send < 3; send += 1) {
+      await waitFor(() => expect(held).toHaveLength(send + 1));
+      held[send]!.lose();
+    }
+    await within(gate).findByText(/could not confirm whether Accept went through/);
+    // Checkoff changed elsewhere, so the gate matches the printed units again by itself.
+    matched = false;
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "accept-preview"] }));
+    await waitFor(() => expect(writes(both).map((sent) => sent.path)).toContain(RECONCILE));
+    await within(gate).findByText(/saves a snapshot/);
+    expect(within(gate).getByText(/could not confirm whether Accept went through/)).toBeTruthy();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(4));
+    const accepts = writes(both).filter((sent) => sent.path === APPLY);
+    expect(accepts[3]).toEqual(accepts[0]);
+  });
+
+  it("does not accept a new preview with Space held since before it", async () => {
+    let version = 1;
+    const asked = (version: number) => {
+      const answer = preview(version);
+      answer.changes.header = [{ field: "name", old: "Bracket kit", new: `Bracket v${version}` }];
+      return answer;
+    };
+    const queryClient = renderAt(core({ preview: () => json(asked(version)) }));
+    const gate = await openGate();
+    await within(gate).findByText(/Bracket v1/);
+    const accept = within(gate).getByRole("button", { name: "Accept" });
+    accept.focus();
+    fireEvent.keyDown(accept, { key: " ", code: "Space" });
+    version = 2;
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "accept-preview"] }));
+    await within(gate).findByText(/Bracket v2/);
+    // The browser clicks a button when Space is let go, unless the page stops that.
+    expect(fireEvent.keyUp(accept, { key: " ", code: "Space" })).toBe(false);
+  });
 });
 
 describe("UI6-05 keyboard, focus, disabled reasons and states", () => {

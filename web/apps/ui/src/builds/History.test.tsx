@@ -446,7 +446,8 @@ const restoredPreview: DraftAcceptPreview = {
   },
 };
 
-type Restore = (init: RequestInit) => Response | Promise<Response>;
+/** `commit` restores the draft without an answer, as when that answer is lost. */
+type Restore = (init: RequestInit, commit: () => void) => Response | Promise<Response>;
 
 /**
  * A fake core for restore: History, the Plan reads, and `restore` for the restore POST.
@@ -456,8 +457,9 @@ function restoreCore(restore: Restore, { open = false } = {}) {
   let restored = false;
   return core((path, init) => {
     if (path === RESTORE_PATH) {
-      return Promise.resolve(restore(init!)).then((response) => {
-        if (response.ok) restored = true;
+      const commit = () => void (restored = true);
+      return Promise.resolve(restore(init!, commit)).then((response) => {
+        if (response.ok) commit();
         return response;
       });
     }
@@ -770,10 +772,14 @@ describe("GRE-2505 what was pressed stays with the Build, and the user is not pu
   const restoring = async () => {
     const answers: { land: (response: Response) => void; lose: () => void }[] = [];
     const fetchMock = restoreCore(
-      () =>
-        new Promise<Response>((land, reject) =>
-          answers.push({ land, lose: () => reject(new TypeError("Failed to fetch")) }),
-        ),
+      (_, commit) =>
+        new Promise<Response>((land, reject) => {
+          const lose = () => {
+            commit();
+            reject(new TypeError("Failed to fetch"));
+          };
+          answers.push({ land, lose });
+        }),
     );
     const { router } = renderAt("/builds/2/history", fetchMock);
     await screen.findByText("Snapshot before apply");
@@ -790,15 +796,14 @@ describe("GRE-2505 what was pressed stays with the Build, and the user is not pu
     expect(writes(fetchMock)).toHaveLength(1);
   });
 
-  it("reads the open Plan again when the restore's answer is lost", async () => {
+  it("shows the restored draft on the open Plan when the restore's answer is lost", async () => {
     const { fetchMock, router, first } = await restoring();
     await act(() => router.navigate("/builds/2/plan"));
     await screen.findByRole("heading", { name: "Plan" });
-    await settled();
-    const reads = () => requested(fetchMock).filter((path) => path === "/api/v2/plans/2/drafts");
-    const before = reads().length;
+    await screen.findByRole("button", { name: "Start a draft" });
     first.lose();
-    await waitFor(() => expect(reads().length).toBeGreaterThan(before));
+    await screen.findByText(/A draft is open/);
+    expect(screen.queryByRole("button", { name: "Start a draft" })).toBeNull();
     expect(writes(fetchMock)).toHaveLength(1);
   });
 

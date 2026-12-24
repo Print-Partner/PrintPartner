@@ -44,6 +44,8 @@ interface Press {
   pending: boolean;
   /** It may do nothing more. */
   refused: boolean;
+  /** Another finger was down during it. A browser makes a click only of a press by one finger. */
+  shared: boolean;
   /** It went down on a control that was off, which may be on when it is let go. */
   off: boolean;
   /** Until when another press here may do nothing. */
@@ -226,10 +228,12 @@ const controlAt = (target: EventTarget | null) =>
 
 /**
  * Put on a control that stops something on its way, such as a print. Wherever it appears, a press
- * on it works at once: one that nobody meant only stops, and one that is ignored lets it go on.
+ * on it works at once: one that nobody meant only stops, and one that is ignored lets it go on. So
+ * it works too while another finger is down, as on the button that was held to start the print.
  */
 export const STOPS = { "data-stops": "" };
-const stops = (control: Element | null) => control?.matches("[data-stops]") ?? false;
+const isStop = (target: EventTarget | null | undefined): target is HTMLElement =>
+  target instanceof HTMLElement && target.matches("[data-stops]");
 
 /**
  * Whether the click of a finger comes to another control than it went down on, which took that
@@ -298,12 +302,15 @@ function onPointerDown(event: PointerEvent) {
   const on = controlAt(event.target);
   const at = { x, y, on };
   const refused =
-    !stops(on) &&
+    !event.composedPath().some(isStop) &&
     presses.some((press) => near(press, at) && (now <= press.guarded || movedAway(press, now, at)));
   const what = pressed(on, event);
   const around = placesAround(at, what.area);
   const off = isOff(event.target);
-  const starts = { at: now, up: false, pending: true, scrolled: false, guarded: 0 };
+  const others = presses.filter((press) => !press.up);
+  for (const press of others) press.shared = true;
+  const shared = others.length > 0;
+  const starts = { shared, at: now, up: false, pending: true, scrolled: false, guarded: 0 };
   last = { id, x, y, ...what, around, refused, off, ...starts };
   keyed = false;
   presses = presses.filter((press) => {
@@ -319,7 +326,7 @@ function onPointerDown(event: PointerEvent) {
 /** The press this pointer makes now. */
 const pressOf = (id: number) => presses.findLast((press) => press.pending && press.id === id);
 
-function onPointerUp({ pointerId }: PointerEvent) {
+function onPointerUp({ pointerId, clientX: x, clientY: y }: PointerEvent) {
   const press = pressOf(pointerId);
   if (!press) return;
   // What it was on went away under it, as when a list is read again. It does nothing, and
@@ -331,6 +338,9 @@ function onPointerUp({ pointerId }: PointerEvent) {
   if (press.guarded || isGone) press.guarded = press.at + DOUBLE_CLICK_MS;
   last = press;
   keyed = false;
+  // No click is to come. If one does, it finds nothing left to stop.
+  const stop = press.shared ? press.path.find(isStop) : undefined;
+  if (stop?.isConnected && isInside(stop.getBoundingClientRect(), { x, y })) stop.click();
 }
 
 /**

@@ -1,6 +1,6 @@
 import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { useConnection } from "./connection";
-import { isPressEnded } from "./press";
+import { isPressEnded, STOPS } from "./press";
 import * as RadixDialog from "./radixDialog";
 import "./sheet.css";
 
@@ -13,15 +13,18 @@ const SWIPE_CLOSE_PX = 80;
  * focus, hides the page from assistive technology, and closes on Escape, the backdrop,
  * the Close button or a downward swipe on its handle, then returns focus to whatever
  * opened it. While Print Partner is offline it says so, and the actions inside stay
- * gated by their own buttons (MutationButton, HoldConfirmButton).
+ * gated by their own buttons (MutationButton, HoldConfirmButton). `stops` is for when closing it
+ * stops something on its way (`STOPS`).
  */
 export function DetailSheet({
   title,
   onClose,
+  stops = false,
   children,
 }: {
   title: string;
   onClose: () => void;
+  stops?: boolean;
   children: ReactNode;
 }) {
   // Radix returns focus to a Dialog.Trigger; sheets open from rows and buttons that are
@@ -49,7 +52,7 @@ export function DetailSheet({
   return (
     <RadixDialog.Root open onOpenChange={(open) => !open && onClose()}>
       <RadixDialog.Portal>
-        <RadixDialog.Overlay className="pp-sheet-backdrop" />
+        <RadixDialog.Overlay className="pp-sheet-backdrop" {...(stops && STOPS)} />
         <RadixDialog.Content
           className="pp-sheet"
           aria-describedby={undefined}
@@ -75,7 +78,9 @@ export function DetailSheet({
           />
           <div className="pp-sheet-header">
             <RadixDialog.Title className="pp-sheet-title">{title}</RadixDialog.Title>
-            <RadixDialog.Close className="pp-button">Close</RadixDialog.Close>
+            <RadixDialog.Close className="pp-button" {...(stops && STOPS)}>
+              Close
+            </RadixDialog.Close>
           </div>
           {offline && (
             <p role="note" className="pp-banner" data-kind="stale">

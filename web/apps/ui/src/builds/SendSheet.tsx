@@ -115,7 +115,7 @@ export function StartConfirm({
   onStart: () => void;
 }) {
   return (
-    <DetailSheet title="Start this print?" onClose={onCancel}>
+    <DetailSheet title="Start this print?" onClose={onCancel} stops={step === "adding"}>
       {bedToClear && (
         <p className="pp-banner" data-kind="attention" role="note">
           The bed needs clearing. Clear it before you start this print.
@@ -435,7 +435,7 @@ export function SendSheet({
     );
   }
   return (
-    <DetailSheet title="Send a file" onClose={close}>
+    <DetailSheet title="Send a file" onClose={close} stops={step === "adding"}>
       <div className="pp-field">
         <label htmlFor={ids.file}>Sliced file</label>
         <input

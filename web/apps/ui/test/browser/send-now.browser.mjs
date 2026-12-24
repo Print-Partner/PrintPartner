@@ -9,9 +9,13 @@
 // taps anywhere on a file's name do nothing to the button that comes there in between, unless the
 // user scrolled to it. A tap just beside a button counts as one on it, as a phone does. A tap after
 // that works.
+// Also GRE-2556: while the finger that held Start print is still down and the file is being added,
+// a second finger on Cancel, on Close or beside the sheet stops the Send. Chromium makes no click
+// of that.
 // Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/send-now.browser.mjs`, with part of a name to run only those. Exits 77
 // without Chromium.
+import { Buffer } from "node:buffer";
 import { log } from "node:console";
 import process from "node:process";
 import { chromium } from "playwright-core";
@@ -411,6 +415,87 @@ async function tapAfterWheel(browser, origin) {
   return writes.length === 1 ? [] : [`the tap after the wheel made ${writes.length} requests`];
 }
 
+const IDLE_PRINTER = {
+  id: "micron",
+  name: "Micron",
+  model: "Voron Micron",
+  integration: { id: "h", kind: "moonraker" },
+  state: { execution: "idle", bed_clear: "clear", display: "ready" },
+  reason: null,
+  last_heard_at: null,
+  progress_percent: null,
+  loaded_filaments: [],
+};
+const NO_UNITS = {
+  file: "read",
+  unit_count: 0,
+  parts: [],
+  unmatched: [],
+  binding: "0".repeat(64),
+};
+
+/** Start print is held until Add goes out, and a second finger stops it there. */
+async function stopWithSecondFinger(browser, origin, width, what, isFirstUpFirst) {
+  const { page, context } = await open(browser, origin, width);
+  const answers = (path, body) =>
+    page.route(`**${path}`, (route) => route.fulfill({ status: 200, json: body }));
+  await answers("/api/v2/printers", { printers: [IDLE_PRINTER] });
+  await answers(`${QUEUE}/checkoff-preview`, NO_UNITS);
+  let answerAdd;
+  await page.route(`**${QUEUE}`, (route) => {
+    if (route.request().method() === "GET") return route.fallback();
+    const item = { ...send("added", "queued"), start: true };
+    answerAdd = () => route.fulfill({ status: 200, json: { item } });
+  });
+  // Kept here and not in `writes`, as these run side by side.
+  let dispatched = 0;
+  await page.route(`**${QUEUE}/*/dispatch`, (route) => {
+    dispatched += 1;
+    return route.fulfill({
+      status: 409,
+      json: refusal("invalid_state", "The check sends nothing.").body,
+    });
+  });
+  await page.reload({ waitUntil: "load" });
+  await page.getByRole("button", { name: "Send a file" }).first().click();
+  const file = { name: "plate.gcode", mimeType: "text/plain", buffer: Buffer.from("G28") };
+  await page.getByLabel("Sliced file").setInputFiles(file);
+  await page.getByLabel("Printer", { exact: true }).selectOption("micron");
+  await page.getByRole("radio", { name: "Upload and start print" }).check();
+  await page.waitForTimeout(900);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.waitForTimeout(900);
+
+  const cdp = await context.newCDPSession(page);
+  const touch = (type, ...touchPoints) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+  const middleOf = async (name) => {
+    const { x, y, width, height } = await page.getByRole("button", { name }).boundingBox();
+    return { x: x + width / 2, y: y + height / 2 };
+  };
+  const first = { id: 1, ...(await middleOf("Start print")) };
+  await touch("touchStart", first);
+  await page.getByText(/^Adding the file/).waitFor({ timeout: 5000 });
+  await page.waitForTimeout(100);
+  const second = {
+    id: 2,
+    ...(what === "beside the sheet" ? { x: 5, y: 5 } : await middleOf(what)),
+  };
+  await touch("touchStart", first, second);
+  await touch("touchEnd", isFirstUpFirst ? second : first);
+  await touch("touchEnd");
+  await page.waitForTimeout(200);
+  const problems = [];
+  const which = `${what}, ${isFirstUpFirst ? "first" : "second"} finger up first`;
+  if ((await page.getByRole("dialog").count()) > 0)
+    problems.push(`${which}: the sheet stayed open`);
+  await answerAdd();
+  await page.waitForTimeout(300);
+  if (dispatched) problems.push(`${which}: it went to the printer`);
+  await context.close();
+  return problems;
+}
+
 const executablePath = chromiumExecutable();
 if (!executablePath) {
   log("send-now: SKIP, no Chromium found.");
@@ -468,6 +553,18 @@ try {
           () => tapOnName(browser, origin, name, what, apart),
         ]);
   checks.push(["Send now that a wheel brought to a tap", () => tapAfterWheel(browser, origin)]);
+  for (const width of [390, 1280])
+    checks.push([
+      `second finger stops a Send at ${width}`,
+      async () => {
+        const runs = ["Cancel", "Close", "beside the sheet"].flatMap((what) =>
+          [false, true].map((isFirstUpFirst) =>
+            stopWithSecondFinger(browser, origin, width, what, isFirstUpFirst),
+          ),
+        );
+        return (await Promise.all(runs)).flat();
+      },
+    ]);
   const wanted = process.argv[2] ?? "";
   for (const [name, run] of checks.filter(([name]) => name.includes(wanted))) {
     const problems = await run();

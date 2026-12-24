@@ -354,6 +354,7 @@ describe("A Send that is cancelled (GRE-2556)", () => {
     fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
     const confirm = await screen.findByRole("dialog", { name: "Start this print?" });
     const cancel = within(confirm).getByRole("button", { name: "Cancel" });
+    vi.spyOn(cancel, "getBoundingClientRect").mockReturnValue(new DOMRect(50, 0, 100, 40));
     fireEvent.pointerDown(within(confirm).getByRole("button", { name: "Start print" }), {
       pointerId: 1,
       clientX: 500,
@@ -361,8 +362,8 @@ describe("A Send that is cancelled (GRE-2556)", () => {
     const second = { pointerId: 2, clientX: 100 };
     fireEvent.pointerDown(cancel, second);
     await waitFor(() => expect(writes(fetchMock)).toHaveLength(1), { timeout: 2000 });
+    // A browser makes no click of it, as another finger is down.
     fireEvent.pointerUp(cancel, second);
-    fireEvent(cancel, new PointerEvent("click", { ...second, detail: 1, bubbles: true }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await answer();
     expect(writes(fetchMock)).toHaveLength(1);

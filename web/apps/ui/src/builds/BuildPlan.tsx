@@ -182,7 +182,7 @@ function useDraftWrites(
   const latestFor = (sent: SentEdits | undefined) => {
     const data = latest();
     if (!data) throw new Error("The Plan has not loaded yet");
-    if (sent && !edits.mayStillSend(sent, data)) throw changedElsewhere();
+    if (sent && !edits.start(sent, data)) throw changedElsewhere();
     return data;
   };
   const settle = (key: string) => {

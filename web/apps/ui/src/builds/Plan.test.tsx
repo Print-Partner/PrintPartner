@@ -3442,6 +3442,123 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     expect(now).toEqual(saved);
   });
 
+  /** `replacing`, with the answer to the first save held after it has landed. */
+  const lateAnswer = () => {
+    const replaced = replacing();
+    replaced.answer();
+    const late: { arrive?: () => void } = {};
+    const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+      const response = await replaced.fetchMock(path, init);
+      if (init?.method && !late.arrive) await new Promise<void>((done) => (late.arrive = done));
+      return response;
+    }) as unknown as typeof replaced.fetchMock;
+    return { ...replaced, fetchMock, late };
+  };
+
+  it.each([
+    ["Customer", "Acme2", "Acme3", { customer: "Beta" }, { customer: "Acme2" }],
+    [GEARS, "7", "8", { gear: 6 }, { gear: 7 }],
+  ])(
+    "sends no waiting %s once a read shows that another window replaced the one before (GRE-2566)",
+    async (box, first, second, replacement, again) => {
+      const { fetchMock, now, saves, change, late } = lateAnswer();
+      const queryClient = renderAt(fetchMock);
+      await edit(box, first);
+      await waitFor(() => expect(late.arrive).toBeTruthy());
+      await edit(box, second);
+      change(replacement);
+      await act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+      change(again);
+      const theirs = { ...now };
+      late.arrive!();
+      await refusal();
+      await act(() => new Promise((done) => setTimeout(done, 50)));
+      expect(saves).toHaveLength(1);
+      expect(now).toEqual(theirs);
+      expect(field(box).value).toBe(second);
+    },
+  );
+
+  it.each([
+    ["Customer", "before", "Acme2", "Acme3"],
+    ["Customer", "after", "Acme2", "Acme3"],
+    [GEARS, "before", "7", "8"],
+    [GEARS, "after", "7", "8"],
+  ])(
+    "sends every quick edit of %s when the Plan is read just %s the first one lands",
+    async (box, when, first, second) => {
+      const { late, ...core } = when === "after" ? lateAnswer() : { ...replacing(), late: null };
+      const queryClient = renderAt(core.fetchMock);
+      await edit(box, first);
+      await waitFor(() => expect(late ? late.arrive : core.waiting()).toBeTruthy());
+      await edit(box, second);
+      await act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+      if (late) late.arrive!();
+      else core.answer();
+      await screen.findByText(/^Saved to the draft/);
+      expect(core.saves).toHaveLength(2);
+      expect(String(box === GEARS ? core.now.gear : core.now.customer)).toBe(second);
+    },
+  );
+
+  it.each([
+    ["has the same value", { customer: "Beta" }, 0],
+    ["has no other change", { gear: 6 }, 0],
+    ["is as it was accepted", {}, 1],
+  ])(
+    "sends what was being typed at an Accept to another window's draft only if that one %s (GRE-2561)",
+    async (_, theirs, sends) => {
+      const { fetchMock: inner, now, saves, change, answer } = replacing();
+      answer();
+      let land: (() => void) | undefined;
+      let accepted = false;
+      const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+        if (path.endsWith("/apply")) {
+          await new Promise<void>((done) => (land = done));
+          return json(RECEIPT);
+        }
+        const response = await inner(path, init);
+        if (!accepted || init?.method || !/\/(header|17)$/.test(path)) return response;
+        const read = await response.json();
+        if (path.endsWith("/header")) {
+          return json({ ...read, build: { ...BUILD, name: "Bracket kit v2", customer: "Acme" } });
+        }
+        const after = read.parts[1];
+        const change = {
+          before: { ...after, revision_part_id: 12 },
+          after,
+          fields: ["quantity_override"],
+        };
+        return json("gear" in theirs ? { ...read, diff: { ...read.diff, changed: [change] } } : read);
+      }) as unknown as typeof inner;
+      renderAt(fetchMock);
+      const gate = await openGate();
+      const accept = within(gate).getByRole("button", { name: "Accept" });
+      await waitFor(() => expect(accept.getAttribute("aria-disabled")).toBeNull());
+      fireEvent.click(accept);
+      await waitFor(() => expect(land).toBeTruthy());
+      fireEvent.click(within(gate).getByRole("button", { name: "Cancel" }));
+      const customer = field("Customer");
+      act(() => customer.focus());
+      fireEvent.change(customer, { target: { value: "Acme2" } });
+      accepted = true;
+      change({ draftId: 17, ...theirs });
+      const before = now.customer;
+      await act(async () => land!());
+      await screen.findByText(/^Accepted\./);
+      await act(() => new Promise((done) => setTimeout(done, 50)));
+      act(() => customer.blur());
+      await (sends ? screen.findByText(/^Saved to the draft/) : refusal());
+      expect(saves).toHaveLength(sends);
+      expect(now.customer).toBe(sends ? "Acme2" : before);
+      expect(customer.value).toBe("Acme2");
+      if (sends) return;
+      // The user has seen that it is not saved, so Enter sends it.
+      fireEvent.keyDown(customer, { key: "Enter" });
+      await waitFor(() => expect(now.customer).toBe("Acme2"));
+    },
+  );
+
   it("does not claim a quantity is missing from an accepted Plan that it cannot show", async () => {
     const { fetchMock, held } = shared();
     const { router } = renderRouted(fetchMock);

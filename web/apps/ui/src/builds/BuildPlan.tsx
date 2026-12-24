@@ -1022,9 +1022,6 @@ function acceptBlocked(preview: DraftAcceptPreview | undefined, offline: boolean
   return null;
 }
 
-const canAccept = (preview: DraftAcceptPreview | undefined, offline: boolean) =>
-  acceptBlocked(preview, offline) === null;
-
 /** Why the gate's Accept is off, or null when it can run. */
 function gateBlocked({
   replaced,
@@ -1379,11 +1376,7 @@ function AcceptGate({
           <GatePreview preview={preview} data={data} match={match} />
         </>
       )}
-      <GateOutcome
-        canAsk={!replaced && !match.needed && canAccept(data, offline)}
-        accept={isAccepted ? null : accept}
-        stage={stage}
-      />
+      <GateOutcome canAsk={blocked === null} accept={isAccepted ? null : accept} stage={stage} />
       <div className="pp-dialog-actions">
         <button type="button" className="pp-button" onClick={onClose}>
           Cancel

@@ -2591,6 +2591,26 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     ).toBeNull();
   });
 
+  it("does not ask for Accept again while an edit is not saved", async () => {
+    const { fetchMock, held } = holding(APPLY);
+    renderAt(fetchMock);
+    const first = await openGate();
+    await pressAccept(first);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leaving[0]![1](first);
+    // A Build needs a name, so this stays unsaved.
+    fireEvent.change(field("Name"), { target: { value: "" } });
+    fireEvent.blur(field("Name"));
+    const gate = await openGate();
+    held[0]!.lose();
+    const unknown = await within(gate).findByText(/could not confirm whether Accept went through/);
+    expect(unknown.textContent).not.toMatch(/Press Accept again/);
+    expect(whyNoAccept(gate)).toBe("Save the edits named above, or go on without them.");
+    fireEvent.click(within(gate).getByRole("checkbox", { name: "Go on without them" }));
+    await within(gate).findByText(/Press Accept again to check/);
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
   it("counts the minute from the press, also in a gate that is opened again", async () => {
     const { fetchMock, held } = holding(APPLY);
     renderAt(fetchMock);

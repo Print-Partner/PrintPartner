@@ -37,12 +37,10 @@ const SKIP_WORDS: Record<Skip["reason_code"], string> = {
   spool_too_light: "Spool too light",
 };
 
-const APPLY_REFUSED: Record<string, string> = {
-  queue_changed:
-    "The queue, a printer or a spool changed since this preview, so nothing moved. Preview again to see the new plan.",
-  not_found:
-    "The core no longer has this preview. It may have been applied already, so check the queue. Preview again to see the plan as it is now.",
-};
+const QUEUE_CHANGED =
+  "The queue, a printer or a spool changed since this preview, so nothing moved. Preview again to see the new plan.";
+const PREVIEW_GONE =
+  "The core no longer has this preview. It may have been applied already, so check the queue. Preview again to see the plan as it is now.";
 
 const APPLY = [...QUEUE_CHANGE, "reflow"] as const;
 const APPLYING = "A Reflow is still being applied. What came of it will show here.";
@@ -75,18 +73,28 @@ async function applyPreview(previewId: string) {
   return answer;
 }
 
-const applyProblem = (error: Error) =>
-  (error instanceof CoreError && APPLY_REFUSED[error.code ?? ""]) ||
-  (resendable(error)
-    ? `The core's answer did not arrive, so the plates may have moved. Check the queue before you try again. ${reason(error)}`
-    : `Nothing moved: ${reason(error)}`);
+/** The core was too busy to take the request, so it did nothing. Its other 5xx can hide an Apply. */
+const notTaken = (error: Error) =>
+  error instanceof CoreError &&
+  (error.type === "urn:print-partner:problem:overloaded" ||
+    (error.problem && error.code === "transaction_unavailable"));
 
 /**
- * Whether the plates may have moved. The core applies a preview once, and a browser sends a request
- * again by itself when a kept connection drops: `not_found` can answer that second one.
+ * The core applies a preview once, and a browser sends a request again by itself when a kept
+ * connection drops. A 404 can answer that second one, whether its body arrived whole or not.
  */
+const previewGone = (error: Error) => error instanceof CoreError && error.status === 404;
+
 const mayHaveMoved = (error: Error) =>
-  resendable(error) || (error instanceof CoreError && error.code === "not_found");
+  previewGone(error) || (resendable(error) && !notTaken(error));
+
+const applyProblem = (error: Error) => {
+  if (previewGone(error)) return PREVIEW_GONE;
+  if (error instanceof CoreError && error.code === "queue_changed") return QUEUE_CHANGED;
+  return mayHaveMoved(error)
+    ? `The core's answer did not arrive, so the plates may have moved. Check the queue before you try again. ${reason(error)}`
+    : `Nothing moved: ${reason(error)}`;
+};
 
 /** "364 g recorded, 1 plate has no weight": a missing value is counted, never taken as zero. */
 function total(values: (number | null)[], words: (sum: number) => string, missing: string) {
@@ -129,7 +137,9 @@ function Plan({ preview, printers }: { preview: Preview; printers: Printers }) {
   const timed = view !== undefined;
   useLayoutEffect(endPress, [timed, schedule.isError]);
   const { moves, skipped } = preview;
+  // The schedule was read for this preview, so its names match the reasons. The page's can be older.
   const names = new Map(printers.map(({ id, name }) => [id, name]));
+  view?.printers.forEach((p) => names.set(p.printer_id, p.printer_name));
   const nameOf = (id: string) => names.get(id) ?? id;
   const blocks =
     view && new Map(view.printers.flatMap((p) => p.blocks.map((block) => [block.id, block])));
@@ -338,16 +348,24 @@ export function ReflowControl({ printers }: { printers: Printers }) {
   const [refused, setRefused] = useState<string | null>(null);
   if (refused && refused !== off) setRefused(null);
   const button = useRef<HTMLButtonElement>(null);
+  /** What had focus when the dialog opened, and takes it back, until the user goes elsewhere. */
+  const opener = useRef<Element | null>(null);
   const start = () => {
     if (off) {
       setRefused(off);
       return say(off);
     }
-    // Apply can take these away, and with them the button that focus would come back to.
-    if (document.activeElement?.closest(".pp-reflow-outcome, .pp-queue-undo"))
-      button.current?.focus();
+    opener.current = document.activeElement;
     setOpen(true);
   };
+  useEffect(() => {
+    const from = opener.current;
+    if (open || !from) return;
+    const lost = document.activeElement === document.body;
+    // Apply can take away what had focus: an Undo, the last outcome, or a row that a filter hides.
+    if (lost && !from.isConnected) button.current?.focus();
+    if (!from.isConnected || !(lost || document.activeElement === from)) opener.current = null;
+  });
   useScreenKey("f", start);
   const singleKeys = use(SingleKeys);
   const queryClient = useQueryClient();

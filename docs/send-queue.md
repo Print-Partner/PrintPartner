@@ -510,12 +510,14 @@ holds.
 
 **Apply reflow** is the one confirm. It becomes the queue's last change, so
 the Undo button and Ctrl+Z take it back in one step. On `queue_changed` nothing
-moves, the dialog says so and offers **Preview again**. When the answer is lost,
-or the core answers 5xx or `not_found`, it says the plates may have moved: a
+moves, the dialog says so and offers **Preview again**. The same goes for a core
+too busy to take the request, and the change before it can still be undone. When
+the answer is lost, or is any other 5xx or any 404, it says the plates may have moved: a
 browser sends a request again by itself when a kept connection drops, and the
 core applies a preview only once. It says so at once, without waiting for the queue to be read again, and
 stays open if the queue has emptied. The outcome shows beside the buttons, which
-stay in view under a long plan. An Apply or an Undo pressed offline fails and is
+stay in view under a long plan. When the plate that had focus leaves the page,
+focus goes to the Reflow button. An Apply or an Undo pressed offline fails and is
 never kept to send later. Farm shows the Undo step even while the queue is still
 loading. You can close the dialog or leave the screen while an Apply is running.
 Farm and Today then say that it is still being applied, start no other Reflow

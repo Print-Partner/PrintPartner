@@ -22,6 +22,18 @@ const problem = (status: number, code: string) =>
     { status, headers: { "content-type": "application/problem+json" } },
   );
 
+/** The core's answer when it cannot take another request. It carries no code. */
+const busyCore = () =>
+  new Response(
+    JSON.stringify({
+      type: "urn:print-partner:problem:overloaded",
+      title: "Service Unavailable",
+      status: 503,
+      detail: "Service temporarily unavailable",
+    }),
+    { status: 503, headers: { "content-type": "application/problem+json" } },
+  );
+
 type Item = SendQueue["items"][number];
 const plate = (id: string, printer: string, filename = `${id}.gcode`): Item => ({
   id,
@@ -295,7 +307,14 @@ describe("Reflow", () => {
       () => problem(404, "not_found"),
       /may have been applied already, so check the queue/,
     ],
+    [
+      "a 404 cut off on its way",
+      () => new Response('{"type":', { status: 404 }),
+      /may have been applied already, so check the queue/,
+    ],
     ["a lost answer", () => Promise.reject(new TypeError("network")), /may have moved/],
+    ["a 503 that is not the core's", () => json({}, 503), /may have moved/],
+    ["a busy core", busyCore, /^Nothing moved: Service temporarily unavailable$/],
   ])("on %s it says so, leaves no undo step and previews again", async (_, apply, words) => {
     const { reflows } = serve({ apply });
     const box = await openWithF();
@@ -469,10 +488,13 @@ describe("Reflow", () => {
     await waitFor(() => expect(document.activeElement).toBe(button));
   });
 
-  it("still undoes the Reflow before one that the core refused", async () => {
+  it.each([
+    ["refused", () => problem(409, "queue_changed"), /^Reflow, .*so nothing moved/],
+    ["was too busy to take", busyCore, /^Reflow, .*Nothing moved: Service temporarily unavailable/],
+  ])("still undoes the Reflow before one that the core %s", async (_, end, words) => {
     const { answer, undo, undos } = await secondReflow();
-    await answer(problem(409, "queue_changed"));
-    await screen.findByText(/^Reflow, .*so nothing moved/);
+    await answer(end());
+    await screen.findByText(words);
     undo();
     await waitFor(() => expect(undos()).toHaveLength(1));
   });
@@ -528,6 +550,46 @@ describe("Reflow", () => {
     await act(async () => answer());
     const said = await screen.findByText("Reflow moved 2 plates. Undo with Ctrl+Z.");
     expect(said.closest('[role="status"]')).toBeTruthy();
+  });
+
+  it("returns focus to the Reflow button when the plan moves the focused row out of view", async () => {
+    serve();
+    const filters = within(await screen.findByRole("group", { name: "Queue filters" }));
+    fireEvent.click(filters.getByRole("button", { name: /^Printer/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Core One 1/ }));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    const row = screen.getByRole("row", { name: /b\.gcode/ });
+    act(() => row.focus());
+    fireEvent.keyDown(row, { key: "f" });
+    const box = await dialog();
+    await within(box).findByText(/^Moves 2 plates/);
+    fireEvent.click(applyButton(box), { detail: 1 });
+    await waitFor(() => expect(row.isConnected).toBe(false));
+    const button = await trigger();
+    await waitFor(() => expect(document.activeElement).toBe(button));
+  });
+
+  it("returns focus to a row that stays in view", async () => {
+    serve();
+    const row = await screen.findByRole("row", { name: /c\.gcode/ });
+    act(() => row.focus());
+    fireEvent.keyDown(row, { key: "f" });
+    const box = await dialog();
+    await within(box).findByText(/^Moves 2 plates/);
+    fireEvent.click(applyButton(box), { detail: 1 });
+    await screen.findByText("Last change: Reflow moved 2 plates");
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    expect(document.activeElement).toBe(row);
+  });
+
+  it("names a printer as it is now, also when the page still has its old name", async () => {
+    const renamed = SCHEDULE.printers.map((p) =>
+      p.printer_id === "p2" ? { ...p, printer_name: "Left bench" } : p,
+    );
+    serve({ schedule: () => json({ ...SCHEDULE, printers: renamed }) });
+    const box = await openWithF();
+    await waitFor(() => expect(box.textContent).toContain("from Core One 1 to Left bench"));
+    expect(box.textContent).not.toContain("Core One 2");
   });
 
   it("returns focus to the Reflow button when F was pressed on Dismiss", async () => {

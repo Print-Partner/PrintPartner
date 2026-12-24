@@ -18,6 +18,10 @@
   margin: 0;
 }
 
+.pp-queue-notice p + p {
+  margin-top: 8px;
+}
+
 .pp-queue-bulk-count {
   font-weight: var(--font-weight-medium);
   font-variant-numeric: var(--font-numeric);

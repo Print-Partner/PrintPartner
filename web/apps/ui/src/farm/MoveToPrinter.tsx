@@ -1,7 +1,6 @@
 import type { BulkMoveReceipt, PrinterConfig } from "@print-partner/rust-client";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef } from "react";
-import { CoreError } from "../core/client";
 import { filled } from "../core/filament";
 import { writeCore } from "../core/rust";
 import type { QueuedSend } from "../core/sendQueue";
@@ -12,7 +11,9 @@ import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { lastWriteId, noAnswer, useQueueChange, useRecordUndo } from "../screen/queueUndo";
 import {
+  isConflict,
   moveSummary,
+  notMoved,
   plates,
   printerConfigQuery,
   printersQuery,
@@ -22,8 +23,6 @@ import {
 } from "./queueMove";
 
 type Pick = { target: { id: string; name: string }; verdict: Verdict };
-
-const isConflict = (error: Error) => error instanceof CoreError && error.code === "version_changed";
 
 /**
  * Picks the printer the selected queued plates move to. Every printer stays listed and
@@ -44,9 +43,9 @@ export function MoveToPrinter({
   onSend: () => void;
   /**
    * The change ended without a receipt and this dialog does not show why, as when the user has
-   * closed it. `notice` says what is known; without one, the queue had changed.
+   * closed it. `notice` says what is known.
    */
-  onStopped: (notice?: string) => void;
+  onStopped: (notice: string) => void;
   /**
    * Runs once the queue has been read again. `isOpen` is false when the user has closed this
    * meanwhile and gone on, and `summary` is null when another change or an Undo came after it.
@@ -103,11 +102,11 @@ export function MoveToPrinter({
       });
     },
     // The queue read that follows can take the plates out of view, and this dialog with them.
-    onFail: (error, _pick, lost) => {
-      if (lost) onStopped(noAnswer("the plates may have moved", error));
-      else if (isConflict(error)) onStopped();
-      else if (isOpen.current) return;
-      else onStopped(`The plates did not move: ${reason(error)}`);
+    onFail: (error, { target, verdict }, lost) => {
+      const some = plates(verdict.movable.length);
+      if (lost) onStopped(noAnswer(`${some} may have moved to ${target.name}`, error));
+      else if (isOpen.current && !isConflict(error)) return;
+      else onStopped(notMoved(`${some} did not move to ${target.name}`, error));
       if (isOpen.current) onClose();
     },
   });

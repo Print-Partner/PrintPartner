@@ -1,7 +1,9 @@
 import type { BulkMoveReceipt, FarmPrinterList, PrinterConfig } from "@print-partner/rust-client";
+import { CoreError } from "../core/client";
 import { filled } from "../core/filament";
 import { readCore } from "../core/rust";
 import type { QueuedSend } from "../core/sendQueue";
+import { reason } from "../core/writes";
 
 type FarmPrinter = FarmPrinterList["printers"][number];
 
@@ -72,6 +74,15 @@ export function verdictFor(
   }
   return verdict;
 }
+
+export const isConflict = (error: Error) =>
+  error instanceof CoreError && error.code === "version_changed";
+
+/** What to say when the core refused a change: `what` names the plates and that they did not move. */
+export const notMoved = (what: string, error: Error) =>
+  isConflict(error)
+    ? `The queue changed since it was loaded, so ${what}. Reload the queue and try again.`
+    : `${what}: ${reason(error)}`;
 
 export const plates = (n: number) => `${n} ${n === 1 ? "plate" : "plates"}`;
 

@@ -10,10 +10,8 @@ import {
 } from "react";
 import { Link } from "react-router";
 import { VirtualizedPartsList } from "../screen/VirtualizedPartsList";
-import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
 import { sendStatus, type QueuedSend } from "../core/sendQueue";
-import { reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import {
   isRequeueKey,
@@ -27,7 +25,7 @@ import {
 } from "../screen/queueUndo";
 import { useReducedMotion } from "../theme/useReducedMotion";
 import { MoveToPrinter } from "./MoveToPrinter";
-import { plates } from "./queueMove";
+import { notMoved, plates } from "./queueMove";
 import type { FilterRow } from "./queueFilters";
 import "./queue-move.css";
 
@@ -41,8 +39,6 @@ const REORDER_KEYS: Partial<Record<string, Step>> = {
   Home: "top",
 };
 const NO_VERSION = "The core did not report the queue version, so moves are off. Reload the queue.";
-const CONFLICT =
-  "The queue changed since it was loaded, so nothing moved. Reload the queue and try again.";
 
 const isQueued = (row: Row) => row.item.state === "queued";
 
@@ -97,15 +93,20 @@ function RequeueReason({ id, reason, rows }: { id: string; reason: string | null
   );
 }
 
+/** `texts` can be of more than one change: an answer can come after that of a later one. */
 function Notice(props: {
-  text: string | null;
+  texts: readonly string[];
   button: RefObject<HTMLButtonElement | null>;
   onReload: () => void;
 }) {
-  if (!props.text) return null;
+  if (props.texts.length === 0) return null;
   return (
     <div className="pp-queue-notice" role="alert">
-      <p>{props.text}</p>
+      <div>
+        {props.texts.map((text) => (
+          <p key={text}>{text}</p>
+        ))}
+      </div>
       <button ref={props.button} type="button" className="pp-button" onClick={props.onReload}>
         Reload queue
       </button>
@@ -143,7 +144,10 @@ export function QueueGrid({
   const [openId, setOpenId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [said, say] = useAnnouncer();
-  const [notice, setNotice] = useState<string | null>(null);
+  /** What changes that did not go through, or may not have, say until the next one is sent. */
+  const [notices, setNotices] = useState<readonly string[]>([]);
+  const addNotice = (text: string) =>
+    setNotices((before) => (before.includes(text) ? before : [...before, text]));
   const [moved, setMoved] = useState<string | null>(null);
   /** The row that takes focus once it is mounted and the queue read is at least `version`. */
   const [focusNext, setFocusNext] = useState<FocusNext | null>(null);
@@ -217,9 +221,9 @@ export function QueueGrid({
       recordUndo("reorder", receipt, said.replace(/\.$/, ""));
     },
     onFail: (error, { item }, lost) => {
-      const conflict = error instanceof CoreError && error.code === "version_changed";
-      if (lost) setNotice(noAnswer(`${item.filename} may have moved`, error));
-      else setNotice(conflict ? CONFLICT : reason(error));
+      const { filename } = item;
+      if (lost) addNotice(noAnswer(`${filename} may have moved`, error));
+      else addNotice(notMoved(`${filename} did not move`, error));
     },
   });
 
@@ -234,7 +238,7 @@ export function QueueGrid({
     if (to < 0 || to >= line.length || to === at) {
       return say(`${item.filename} is already ${how === "down" ? "last" : "first"} in ${whose}.`);
     }
-    setNotice(null);
+    setNotices([]);
     const body: ReorderSendRequest =
       how === "top"
         ? { expected_version: version, to_top: true }
@@ -335,10 +339,10 @@ export function QueueGrid({
         </div>
       )}
       <Notice
-        text={notice}
+        texts={notices}
         button={reload}
         onReload={() => {
-          setNotice(null);
+          setNotices([]);
           onReload();
         }}
       />
@@ -475,8 +479,8 @@ export function QueueGrid({
           items={chosen.map((row) => row.item)}
           version={version}
           onClose={() => setPicking(false)}
-          onSend={() => setNotice(null)}
-          onStopped={(why) => setNotice(why ?? CONFLICT)}
+          onSend={() => setNotices([])}
+          onStopped={addNotice}
           onMoved={(summary, isOpen) => {
             if (summary) say(summary);
             if (!isOpen) return;

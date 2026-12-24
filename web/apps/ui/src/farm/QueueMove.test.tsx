@@ -347,18 +347,22 @@ describe("bulk move", () => {
     fireEvent.click(await screen.findByRole("checkbox", { name: "Select c.gcode" }));
     fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
     fireEvent.click(await screen.findByRole("button", { name: "Core One 2" }));
-    const alert = await screen.findByText(
-      /The queue changed since it was loaded, so nothing moved/,
+    await screen.findByText(
+      /The queue changed since it was loaded, so 1 plate did not move to Core One 2\./,
     );
     const before = reads();
-    fireEvent.click(within(alert.parentElement!).getByRole("button", { name: "Reload queue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reload queue" }));
     await waitFor(() => expect(reads()).toBe(before + 1));
-    expect(screen.queryByText(/nothing moved/)).toBeNull();
+    expect(screen.queryByText(/did not move/)).toBeNull();
   });
 
   it.each([
     ["in the open picker", false, "Nothing moved: No such printer."],
-    ["on the page once the picker is closed", true, "The plates did not move: No such printer."],
+    [
+      "on the page once the picker is closed",
+      true,
+      "1 plate did not move to Core One 2: No such printer.",
+    ],
   ])("says a refusal once, %s", async (_, isClosed, text) => {
     let answer = (_: Response) => {};
     const { posts } = serve({ answer: () => new Promise((done) => (answer = done)) });
@@ -371,7 +375,55 @@ describe("bulk move", () => {
     const said = await screen.findAllByText(/No such printer/);
     expect(said.map(({ textContent }) => textContent)).toEqual([text]);
     expect(said[0]!.closest("[role=dialog]") === null).toBe(isClosed);
+    expect(said[0]!.closest("[role=alert]")).toBeTruthy();
+    expect(document.activeElement).not.toBe(document.body);
   });
+
+  it.each([
+    ["moved", false, []],
+    [
+      "lost its answer",
+      true,
+      [expect.stringMatching(/did not arrive, so 1 plate may have moved to Core One 3\./)],
+    ],
+  ])(
+    "names the Move that a late refusal is about when a later one %s",
+    async (_, isLost, later) => {
+      const moved = { moved: [plate("c", "p4")], skipped: [], version: 8 };
+      let refuse = () => {};
+      const { posts } = serve({
+        answer: () => {
+          if (posts.length > 1)
+            return isLost ? Promise.reject(new TypeError("network")) : json(moved);
+          const refusal = {
+            title: "Not Found",
+            code: "printer_unknown",
+            detail: "No such printer.",
+          };
+          return new Promise(
+            (done) => (refuse = () => done(json({ ...refusal, status: 404 }, 404))),
+          );
+        },
+      });
+      await moveToCoreOne2("c");
+      await waitFor(() => expect(posts).toHaveLength(1));
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      fireEvent.click(screen.getByRole("button", { name: "Move to printer…" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Core One 3" }));
+      await waitFor(() => expect(posts).toHaveLength(2));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await act(async () => refuse());
+      const refused = await screen.findByText(
+        "1 plate did not move to Core One 2: No such printer.",
+      );
+      const notice = refused.closest("[role=alert]")!;
+      expect([...notice.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
+        ...later,
+        refused.textContent,
+      ]);
+    },
+  );
 });
 
 describe("reorder", () => {
@@ -827,7 +879,9 @@ describe("GRE-2236 queue Undo and Re-queue", () => {
       await moveToCoreOne2("a");
       await waitFor(() => expect(screen.queryByText("a.gcode")).toBeNull());
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      expect(screen.getByRole("alert").textContent).toMatch(/so the plates may have moved\./);
+      expect(screen.getByRole("alert").textContent).toMatch(
+        /so 1 plate may have moved to Core One 2\./,
+      );
       await waitFor(() =>
         expect(document.activeElement).toBe(screen.getByRole("button", { name: "Reload queue" })),
       );

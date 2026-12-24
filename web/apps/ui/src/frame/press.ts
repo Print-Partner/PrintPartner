@@ -44,6 +44,8 @@ interface Press {
   pending: boolean;
   /** It may do nothing more. */
   refused: boolean;
+  /** Another finger was down during it. A browser makes a click only of a press by one finger. */
+  shared: boolean;
   /** It went down on a control that was off, which may be on when it is let go. */
   off: boolean;
   /** Until when another press here may do nothing. */
@@ -161,6 +163,9 @@ export function endPress(changed?: Element) {
   }
 }
 
+/** Whether `endPress` ended the press that this pointer makes, as for a drag that ends now. */
+export const isPressEnded = (id: number) => pressOf(id)?.refused ?? false;
+
 /**
  * Forgets the page's clicks before a shortcut that opens a dialog, so a click in it works at once.
  * Only the shortcut may say so: at any other key, a click's late answer can be what makes the
@@ -220,6 +225,15 @@ const CONTROL = "button, a, input, select, textarea, label, summary, [role=optio
 
 const controlAt = (target: EventTarget | null) =>
   target instanceof Element ? target.closest(CONTROL) : null;
+
+/**
+ * Put on a control that stops something on its way, such as a print. Wherever it appears, a press
+ * on it works at once: one that nobody meant only stops, and one that is ignored lets it go on. So
+ * it works too while another finger is down, as on the button that was held to start the print.
+ */
+export const STOPS = { "data-stops": "" };
+const isStop = (target: EventTarget | null | undefined): target is HTMLElement =>
+  target instanceof HTMLElement && target.matches("[data-stops]");
 
 /**
  * Whether the click of a finger comes to another control than it went down on, which took that
@@ -287,13 +301,17 @@ function onPointerDown(event: PointerEvent) {
   const now = performance.now();
   const on = controlAt(event.target);
   const at = { x, y, on };
-  const refused = presses.some(
-    (press) => near(press, at) && (now <= press.guarded || movedAway(press, now, at)),
-  );
+  const refused =
+    !event.composedPath().some(isStop) &&
+    presses.some((press) => near(press, at) && (now <= press.guarded || movedAway(press, now, at)));
   const what = pressed(on, event);
   const around = placesAround(at, what.area);
   const off = isOff(event.target);
-  const starts = { at: now, up: false, pending: true, scrolled: false, guarded: 0 };
+  // One that the browser took over ended without going up, and only its guard is left.
+  const others = presses.filter((press) => press.pending && !press.up);
+  for (const press of others) press.shared = true;
+  const shared = others.length > 0;
+  const starts = { shared, at: now, up: false, pending: true, scrolled: false, guarded: 0 };
   last = { id, x, y, ...what, around, refused, off, ...starts };
   keyed = false;
   presses = presses.filter((press) => {
@@ -309,7 +327,7 @@ function onPointerDown(event: PointerEvent) {
 /** The press this pointer makes now. */
 const pressOf = (id: number) => presses.findLast((press) => press.pending && press.id === id);
 
-function onPointerUp({ pointerId }: PointerEvent) {
+function onPointerUp({ pointerId, clientX: x, clientY: y }: PointerEvent) {
   const press = pressOf(pointerId);
   if (!press) return;
   // What it was on went away under it, as when a list is read again. It does nothing, and
@@ -321,6 +339,10 @@ function onPointerUp({ pointerId }: PointerEvent) {
   if (press.guarded || isGone) press.guarded = press.at + DOUBLE_CLICK_MS;
   last = press;
   keyed = false;
+  // No click is to come. If one does, it finds nothing left to stop. A finger that slid off, as from
+  // beside a dialog onto it, takes its press back.
+  const stop = press.shared ? press.path.find(isStop) : undefined;
+  if (stop?.contains(document.elementFromPoint(x, y))) stop.click();
 }
 
 /**

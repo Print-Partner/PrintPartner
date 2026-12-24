@@ -178,6 +178,21 @@ describe("HoldConfirmButton", () => {
     expect(button.getAttribute("data-holding")).toBeNull();
   });
 
+  it("cancels a hold when a second finger goes down elsewhere, as on its way to Cancel", () => {
+    const onConfirm = vi.fn();
+    openSheet({ onConfirm });
+    const button = holdButton();
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 });
+    act(() => vi.advanceTimersByTime(700));
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Close" }), { pointerId: 2 });
+    expect(button.getAttribute("data-holding")).toBeNull();
+    act(() => vi.advanceTimersByTime(2000));
+    fireEvent.pointerUp(button, { pointerId: 1 });
+    expect(onConfirm).not.toHaveBeenCalled();
+    fireEvent.click(button, { detail: 0 });
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
   it("cancels a hold when Print Partner goes offline mid-hold", () => {
     const onConfirm = vi.fn();
     const { rerender } = openSheet({ onConfirm });

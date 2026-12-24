@@ -355,7 +355,7 @@ function SaveStatus({
   const last = lastOf(writes);
   // A refusal goes once nothing of it is left to save. A 401 stays: it asks to sign in.
   const sent = last.variables?.sent;
-  const failed = sent && !signedOut(last.error) && !edits.isLeft(sent) ? null : last.error;
+  const failed = sent && !signedOut(last.error) && !edits.isLeft(sent, plan) ? null : last.error;
   const left = useFailedEdits(edits, plan);
   const namesOf = (some: typeof left) => some.map(({ name }) => name).join("; ");
   const refused = namesOf(left.filter(({ isUnsure }) => !isUnsure));

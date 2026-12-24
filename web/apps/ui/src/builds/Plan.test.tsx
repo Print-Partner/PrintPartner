@@ -3302,6 +3302,30 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     await waitFor(() => expect(listed(gate)).toContain("stl/gear.stl quantity: 7"));
   });
 
+  it.each([
+    [GEARS, "7", "6", { gear: 6 }],
+    ["Customer", "Acme2", "Beta", { customer: "Beta" }],
+  ])("drops the refusal of %s once it is set to the value saved elsewhere", async (name, refused, saved, elsewhere) => {
+    const { fetchMock: inner, change, answer, waiting: saving, saves } = replacing();
+    const { fetchMock, hold, release, waiting } = slowReads(inner);
+    renderAt(fetchMock);
+    await edit(name, refused);
+    await waitFor(() => expect(saving()).toBe(1));
+    change(elsewhere);
+    hold();
+    answer();
+    // The core refused it, and the Plan is being read again.
+    await waitFor(() => expect(waiting()).toBeGreaterThan(0));
+    fireEvent.change(field(name), { target: { value: saved } });
+    await act(async () => release());
+    await waitFor(() => expect(screen.queryByText("Saving to the draft")).toBeNull());
+    fireEvent.blur(field(name));
+    await act(() => new Promise((go) => setTimeout(go, 20)));
+    expect(screen.queryByText(/^(Not saved|Save not confirmed)/)).toBeNull();
+    expect(field(name).value).toBe(saved);
+    expect(saves).toHaveLength(1);
+  });
+
   it("drops only the edits it showed when the user dismisses them", async () => {
     const { fetchMock: inner, change, answer, waiting: saving } = replacing();
     const { fetchMock, hold, release, waiting } = slowReads(inner);
@@ -3325,6 +3349,10 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     const gate = await openGate();
     await waitFor(() => expect(listed(gate)).toContain("stl/gear.stl quantity: 7"));
     expect(listed(gate)).not.toContain("Customer: Acme2");
+    fireEvent.click(within(gate).getByRole("checkbox", { name: "Go on without them" }));
+    const press = (name: string) => within(gate).getByRole<HTMLButtonElement>("button", { name });
+    await waitFor(() => expect(press("Accept").getAttribute("aria-disabled")).toBeNull());
+    expect(press("Stage for Apply").disabled).toBe(false);
   });
 
   it.each([

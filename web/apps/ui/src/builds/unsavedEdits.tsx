@@ -228,8 +228,12 @@ function createUnsavedEdits() {
       return (plan: PlanData) => readFrom(plan, at);
     },
     hasFailures: () => [...edits.values()].some(({ state }) => state === "failed"),
-    /** Whether a field still holds something of this save, or something typed since it. */
-    isLeft: ({ values }: SentEdits) => Object.keys(values).some((field) => edits.has(field)),
+    /** Whether a field of this save still holds something, sent or typed since, that `plan` lacks. */
+    isLeft: ({ values }: SentEdits, plan: PlanData) =>
+      Object.keys(values).some((field) => {
+        const edit = edits.get(field);
+        return edit !== undefined && !isSavedIn(edit, plan);
+      }),
     /** Known before the save settles, which waits until the Plan has been read again. */
     hasFailed: ({ at }: SentEdits) => failures.has(at),
     /** The edits that `plan` holds, which an Accept of it publishes. */

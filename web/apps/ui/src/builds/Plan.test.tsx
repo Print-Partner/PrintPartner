@@ -1239,7 +1239,10 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
 
   it("toggles Included from the last click while the first toggle is saving", async () => {
     const held: (() => void)[] = [];
+    let included = false;
+    const saved = () => ({ ...workspace(), parts: [part(12, "gear.stl", included, 4)] });
     const fetchMock = core({
+      draft: saved,
       write: (path) =>
         path === "/api/v2/plans/2/drafts/save"
           ? new Promise<Response>((resolve) => {
@@ -1253,7 +1256,7 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
                       snapshot_digest: DIGEST,
                       saved_at: "2026-11-07T00:00:00.000Z",
                     },
-                    workspace: workspace(),
+                    workspace: saved(),
                   }),
                 ),
               );
@@ -1267,6 +1270,7 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     await waitFor(() => expect(box.checked).toBe(true));
     fireEvent.click(box);
     await waitFor(() => expect(box.checked).toBe(false));
+    included = true;
     act(() => held.splice(0).forEach((release) => release()));
     await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
     act(() => held.splice(0).forEach((release) => release()));
@@ -3792,8 +3796,60 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
       // Now the page has said so, and Enter sends it.
       fireEvent.keyDown(field(GEARS), { key: "Enter" });
       await waitFor(() => expect(now.gear).toBe(Number(kept)));
+      fireEvent.blur(field(GEARS));
+      await screen.findByText(/^Saved to the draft/);
+      expect(saves).toHaveLength(2);
     },
   );
+
+  it.each([
+    [GEARS, "7", "8", "after", { gear: 4 }],
+    [GEARS, "7", "8", "before", { gear: 4 }],
+    ["Customer", "Acme2", "Acme3", "after", { customer: "Acme" }],
+    ["Customer", "Acme2", "Acme3", "before", { customer: "Acme" }],
+  ])(
+    "sends no %s over the first value, which another window restored after %s was saved, when %s is typed %s that (GRE-2572)",
+    async (box, first, second, when, restored) => {
+      const { fetchMock: inner, now, saves, change, answer, waiting: saving } = replacing();
+      const { fetchMock, hold, release, waiting } = slowReads(inner);
+      renderAt(fetchMock);
+      await edit(box, first);
+      await waitFor(() => expect(saving()).toBe(1));
+      if (when === "before") await edit(box, second);
+      hold();
+      answer();
+      // The core has saved the first value and its answer says so. The read after it finds this.
+      change(restored);
+      const theirs = { ...now };
+      await waitFor(() => expect(waiting()).toBe(1));
+      if (when === "after") await edit(box, second);
+      await act(async () => release());
+      await refusal();
+      await act(() => new Promise((done) => setTimeout(done, 50)));
+      expect(saves).toHaveLength(1);
+      expect(now).toEqual(theirs);
+      expect(field(box).value).toBe(second);
+      fireEvent.keyDown(field(box), { key: "Enter" });
+      await screen.findByText(/^Saved to the draft/);
+      expect(saves).toHaveLength(2);
+      expect(String(box === GEARS ? now.gear : now.customer)).toBe(second);
+    },
+  );
+
+  it("names a refused quantity while a later save is still running (GRE-2572)", async () => {
+    const { fetchMock: inner, change, answer, waiting: saving } = replacing();
+    const { fetchMock, hold, release } = slowReads(inner);
+    renderAt(fetchMock);
+    await edit(GEARS, "7");
+    await waitFor(() => expect(saving()).toBe(1));
+    await edit("Customer", "Acme2");
+    change({ gear: 6 });
+    hold();
+    answer();
+    await screen.findByText(/^Saving to the draft\. Not saved: .*quantity: 7\.$/);
+    release();
+    await screen.findByText(/^Not saved: .*quantity: 7\. Enter again what you still need\.$/);
+  });
 
   it("does not send a quantity over one that came with the answer to the save before (GRE-2572)", async () => {
     const { fetchMock: inner, now, saves, change, answer, waiting: saving } = replacing();
@@ -3823,7 +3879,9 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
 
   it.each([
     ["Customer", "Acme2", "Acme3", { customer: "Beta" }, { customer: "Acme2" }],
+    ["Customer", "Acme2", "Acme3", { customer: "Beta" }, { customer: "Acme" }],
     [GEARS, "7", "8", { gear: 6 }, { gear: 7 }],
+    [GEARS, "7", "8", { gear: 6 }, { gear: 4 }],
   ])(
     "sends no waiting %s over a value that a read from before the save saw replaced (GRE-2572)",
     async (box, first, second, replacement, again) => {

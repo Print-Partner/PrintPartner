@@ -9,7 +9,7 @@ interface TypedValue {
   /** The value as a save sends it. */
   value: FieldValue;
   /** What the field held as far as the user has seen, which can be older than the Plan here. */
-  was: FieldValue | undefined;
+  was: Taken;
   /** What the same field holds in `plan`, or undefined when it has no such field. */
   read: (plan: PlanData) => FieldValue | undefined;
   /** What the core checks a save of it against: `partsVersion` or `headerVersion`. */
@@ -17,6 +17,12 @@ interface TypedValue {
 }
 
 type FieldValue = string | number | boolean | null;
+
+/** A saved value that a field took from the Plan, and when (`now`). */
+export interface Taken<T extends FieldValue | undefined = FieldValue | undefined> {
+  value: T;
+  at: number;
+}
 
 const isSavedIn = ({ read, value }: TypedValue, plan: PlanData) => read(plan) === value;
 
@@ -88,6 +94,11 @@ function createUnsavedEdits() {
   const failures = new Set<number>();
   /** By field, the values that the Plan can hold because this page sent them. */
   const sentValues = new Map<string, SentValue[]>();
+  /**
+   * By field, the last value of this page that the core saved, and when it said so. Undefined when
+   * a read had already shown that another window replaced it, so nothing on screen is saved.
+   */
+  const confirmed = new Map<string, Taken>();
   /** When a save last had an outcome. The Plan held here can come from its answer. */
   let lastOutcomeAt = 0;
   /** The draft that the last header save left, which can be one it started. */
@@ -115,6 +126,11 @@ function createUnsavedEdits() {
     edit.state === "typed" &&
     !isSameDraft(edit.seenDraftId, draftIdOf(lastRead.plan)) &&
     isSavedIn(edit, lastRead.plan);
+  /** What the user knows the field to hold: what it took, or what this page saved in it since. */
+  const knownIn = (field: string, { was }: TypedValue) => {
+    const own = confirmed.get(field);
+    return own && own.at > was.at ? own.value : was.value;
+  };
   const isNewer = (field: string, at: number) => (edits.get(field)?.at ?? 0) > at;
   const forgetSent = (field: string, isPast: (sent: SentValue) => boolean) =>
     void sentValues.set(
@@ -149,6 +165,8 @@ function createUnsavedEdits() {
   };
   return {
     all: () => edits,
+    /** The moment, for `Taken`. */
+    now: () => clock,
     isNote,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
@@ -185,7 +203,7 @@ function createUnsavedEdits() {
     clear: (field: string, isPlanRead: boolean) => {
       const edit = edits.get(field);
       if (!edit) return;
-      const isSetBack = edit.value === edit.was;
+      const isSetBack = edit.value === knownIn(field, edit);
       const isOnItsWay = sentValues
         .get(field)
         ?.some(({ value, settledAt }) => value === edit.value && settledAt === undefined);
@@ -220,11 +238,12 @@ function createUnsavedEdits() {
      * took the place of the one it is for, or when someone else changed one of its fields.
      */
     start: ({ at, values }: SentEdits, plan: PlanData) => {
-      const maySend = Object.entries(values).every(([field, { read, was, draftId }]) => {
-        if (!isSameDraft(draftId, draftIdOf(plan))) return false;
-        const now = read(plan);
+      const maySend = Object.entries(values).every(([field, value]) => {
+        if (!isSameDraft(value.draftId, draftIdOf(plan))) return false;
+        const now = value.read(plan);
         const isOurs = (sent: SentValue) => sent.at < at && sent.value === now;
-        return now === was || sentValues.get(field)?.some(isOurs);
+        if (now === undefined) return false;
+        return now === knownIn(field, value) || sentValues.get(field)?.some(isOurs);
       });
       if (!maySend) return false;
       for (const [field, { version }] of Object.entries(values)) {
@@ -235,7 +254,9 @@ function createUnsavedEdits() {
     leftDraft: (draftId: number) => void (lastDraftId = draftId),
     saved: ({ at, values }: SentEdits) => {
       lastOutcomeAt = ++clock;
-      for (const field of Object.keys(values)) {
+      for (const [field, { value }] of Object.entries(values)) {
+        const isKept = sentValues.get(field)?.some((sent) => sent.at === at);
+        confirmed.set(field, { value: isKept ? value : undefined, at: lastOutcomeAt });
         forgetSent(field, (sent) => sent.at < at);
         settle(field, at);
       }

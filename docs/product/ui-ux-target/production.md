@@ -106,9 +106,11 @@ its **Prepare Plates** button writes: one `POST /api/v2/plans/{id}/plates/initia
 Plan, Plate revision and unit IDs the form showed. The core arranges the units and picks the number
 of Plates. Nothing is sliced, queued or sent, and Cancel stores nothing.
 
-- **Something changed.** The form reads the Plates again when it opens and after any answer but a
-  success. When the Plan, its units or the printers differ from what it showed, it says what
-  changed, keeps the choices that still apply and goes back to the first step.
+- **Something changed.** The form reads the Plates again when it opens, just before it writes and
+  after any answer but a success. When the Plan, its units or the printers differ from what it
+  showed, it writes nothing, says what changed, keeps the choices that still apply and goes back to
+  the first step. The core itself refuses only another Plan or Plate revision, not a unit printed or
+  a printer changed meanwhile.
 - **A refusal** names the unit and the printer when the core does, for example a unit too large for
   the bed.
 - **A lost answer** or a 5xx is never sent again by itself. If the core then has Plates, the section

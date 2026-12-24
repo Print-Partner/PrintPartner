@@ -2,7 +2,12 @@ import { CoreError } from "../core/client";
 import { reason } from "../core/writes";
 import { plural } from "../screen/plate";
 import { FILE_REASONS } from "./exportDownload";
-import type { PlatePrinter, SetupPlateWorkspace, SetupUnit } from "./managedPlates";
+import {
+  NothingSent,
+  type PlatePrinter,
+  type SetupPlateWorkspace,
+  type SetupUnit,
+} from "./managedPlates";
 
 /** One Part of the accepted Plan with its units still to print. */
 export interface PartUnits {
@@ -60,20 +65,6 @@ export const pickUnits = (parts: readonly PartUnits[], keep: (token: string) => 
     .map((part) => ({ ...part, units: part.units.filter(({ token }) => keep(token)) }))
     .filter((part) => part.units.length > 0);
 
-/** The same text for two reads that leave the user the same choice to make. */
-export const choiceKey = ({
-  basis,
-  expected_plate_revision_id,
-  printers,
-  units,
-}: SetupPlateWorkspace) =>
-  JSON.stringify([
-    basis,
-    expected_plate_revision_id,
-    printers,
-    units.map(({ token, completed }) => [token, completed]),
-  ]);
-
 /** What a newer read changed about the choice on screen, in words. */
 export function changeText(before: SetupPlateWorkspace, after: SetupPlateWorkspace): string {
   const left = (workspace: SetupPlateWorkspace) =>
@@ -85,11 +76,11 @@ export function changeText(before: SetupPlateWorkspace, after: SetupPlateWorkspa
     added > 0 && `${plural(added, "unit")} to print ${added === 1 ? "was" : "were"} added.`,
     gone > 0 && `${plural(gone, "unit")} ${gone === 1 ? "is" : "are"} no longer to print.`,
     JSON.stringify(before.printers) !== JSON.stringify(after.printers) &&
-      "The printers you can choose changed.",
+      "A printer, or its bed size, changed.",
   ].filter((text) => text !== false);
   const what =
     JSON.stringify(before.basis) === JSON.stringify(after.basis)
-      ? "This Build changed while you were choosing."
+      ? "Something changed while you were choosing."
       : "The accepted Plan changed while you were choosing.";
   return [
     what,
@@ -119,6 +110,7 @@ export function refusalText(
   parts: readonly PartUnits[],
   printers: readonly PlatePrinter[],
 ): string {
+  if (error instanceof NothingSent) return error.message;
   if (!(error instanceof CoreError)) return `No Plates were prepared. ${reason(error)}`;
   if (STALE.has(error.code ?? ""))
     return "No Plates were prepared, because the accepted Plan or its Plates had changed.";

@@ -2,10 +2,9 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Dialog } from "../frame/Dialog";
 import { MutationButton } from "../screen/ScreenTemplate";
 import { plural } from "../screen/plate";
-import type { PlatePrinter, SetupPlateWorkspace } from "./managedPlates";
+import { choiceKey, type PlatePrinter, type SetupPlateWorkspace } from "./managedPlates";
 import {
   changeText,
-  choiceKey,
   countUnits,
   partsToPrint,
   pickUnits,
@@ -20,6 +19,9 @@ const FILTER_FROM = 8;
 
 const OFF = "Not on a Plate";
 const MIXED = "mixed";
+
+const printerLabel = ({ name, model }: PlatePrinter) =>
+  name === model ? name : `${name} (${model})`;
 
 function PrinterSelect({
   id,
@@ -50,7 +52,7 @@ function PrinterSelect({
       <option value="">{OFF}</option>
       {printers.map((printer) => (
         <option key={printer.id} value={printer.id}>
-          {printer.name === printer.model ? printer.name : `${printer.name} (${printer.model})`}
+          {printerLabel(printer)}
         </option>
       ))}
     </select>
@@ -193,10 +195,11 @@ function UnitList({ title, parts }: { title: string; parts: readonly PartUnits[]
       <h3 id={id}>
         {title}: {plural(countUnits(parts), "unit")}
       </h3>
-      <ul aria-labelledby={id}>
+      <ul aria-labelledby={id} className="pp-plate-review">
         {parts.map((part) => (
           <li key={part.id}>
             {part.filename} {unitNumbers(part.units.map(({ number }) => number))} of {part.required}
+            {part.detail && <span className="pp-fact-detail">{part.detail}</span>}
           </li>
         ))}
       </ul>
@@ -211,7 +214,7 @@ function Review({ parts, choice }: { parts: readonly PartUnits[]; choice: Choice
       {choice.printers.map((printer) => (
         <UnitList
           key={printer.id}
-          title={printer.name}
+          title={printerLabel(printer)}
           parts={pickUnits(parts, (token) => choice.printerOf(token) === printer.id)}
         />
       ))}

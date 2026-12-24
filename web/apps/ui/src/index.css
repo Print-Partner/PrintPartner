@@ -312,6 +312,10 @@ a.pp-header-button {
   overflow-wrap: anywhere;
 }
 
+.pp-plate-review {
+  overflow-wrap: anywhere;
+}
+
 .pp-plate-choose-all {
   grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
 }

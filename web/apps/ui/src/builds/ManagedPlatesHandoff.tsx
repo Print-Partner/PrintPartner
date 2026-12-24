@@ -17,6 +17,7 @@ import {
   deliverPlateToSlicer,
   managedArchivePath,
   managedPlatesQuery,
+  NothingSent,
   resolvePickerSelection,
   slicerPickerQuery,
   type DefaultPickerStatus,
@@ -490,7 +491,7 @@ function PlatesSetup({
   const problem =
     error === null
       ? null
-      : !resendable(error)
+      : error instanceof NothingSent || !resendable(error)
         ? refusalText(error, parts, workspace.printers)
         : `Print Partner could not confirm whether the Plates were prepared, ${
             readFailed ? "and could not read them again" : "and the core has none for this Plan now"

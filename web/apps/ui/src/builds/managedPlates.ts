@@ -41,7 +41,16 @@ const plateBasisSchema = z.object({
   required_unit_mapping_digest: z.string(),
 });
 
-const platePrinterSchema = z.object({ id: z.string(), name: z.string(), model: z.string() });
+const platePrinterSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  model: z.string(),
+  // Not shown, but a new size is a new choice: what fits on the printer changes with it.
+  bed_width_um: z.number(),
+  bed_depth_um: z.number(),
+  bed_height_um: z.number(),
+  margin_um: z.number(),
+});
 
 const setupUnitSchema = z.object({
   token: z.string(),
@@ -146,10 +155,44 @@ export const managedPlatesQuery = (build: number) => ({
   retry: shouldRetryCoreRead,
 });
 
+/** Prepare Plates stopped before its write, so the core has not changed anything. */
+export class NothingSent extends Error {}
+
+/** Reads the Plates once more, and throws `NothingSent` unless the choice on screen still stands. */
+export async function checkChoice(build: number, shown: SetupPlateWorkspace): Promise<void> {
+  let now: ManagedPlateWorkspace;
+  try {
+    now = await readCheckedJson(`/api/v2/plans/${build}/plates`, plateWorkspaceSchema);
+  } catch {
+    throw new NothingSent(
+      "No Plates were prepared, because Print Partner could not check whether this Build had changed. Nothing was sent to the core.",
+    );
+  }
+  if (now.kind !== "setup" || choiceKey(now) !== choiceKey(shown))
+    throw new NothingSent(
+      "No Plates were prepared, because something had changed since this choice was shown.",
+    );
+}
+
+/** The same text for two reads that leave the user the same choice to make. */
+export const choiceKey = ({
+  basis,
+  expected_plate_revision_id,
+  printers,
+  units,
+}: SetupPlateWorkspace) =>
+  JSON.stringify([
+    basis,
+    expected_plate_revision_id,
+    printers,
+    units.map(({ token, completed }) => [token, completed]),
+  ]);
+
 /**
  * Lays the named units out on new Plates for the accepted Plan that `workspace` shows. The core
  * refuses it when the Plan or its Plates have changed since, and answers a repeat with the
- * Plates it made the first time. It sends nothing to a printer.
+ * Plates it made the first time. It does not see that a unit was printed or that a printer was
+ * changed, so `checkChoice` comes first. It sends nothing to a printer.
  */
 export async function preparePlates(
   build: number,

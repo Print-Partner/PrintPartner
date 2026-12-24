@@ -3,7 +3,9 @@ import { useState } from "react";
 import { resendable } from "../core/writes";
 import { plural } from "../screen/plate";
 import {
+  checkChoice,
   managedPlatesQuery,
+  NothingSent,
   preparePlates,
   type ManagedPlateWorkspace,
   type SetupPlateWorkspace,
@@ -33,7 +35,10 @@ export function usePreparePlates(build: number, plates: UseQueryResult<ManagedPl
   const already = "This Plan already had Plates, so nothing was changed. These are its Plates.";
 
   const { mutate, reset, isPending, error } = useMutation({
-    mutationFn: ({ workspace, printerOf }: Request) => preparePlates(build, workspace, printerOf),
+    mutationFn: async ({ workspace, printerOf }: Request) => {
+      await checkChoice(build, workspace);
+      return preparePlates(build, workspace, printerOf);
+    },
     retry: false,
     onSuccess: async (made, { printerOf }) => {
       await client.cancelQueries({ queryKey });
@@ -47,7 +52,7 @@ export function usePreparePlates(build: number, plates: UseQueryResult<ManagedPl
     },
     onError: (failure) =>
       reread(
-        resendable(failure)
+        resendable(failure) && !(failure instanceof NothingSent)
           ? "The answer to Prepare Plates was lost, so these Plates were read from the core. Nothing was sent to a printer."
           : already,
       ),

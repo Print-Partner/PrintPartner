@@ -14,8 +14,14 @@ const BASIS = {
   plan_revision_digest: "a".repeat(64),
   required_unit_mapping_digest: "b".repeat(64),
 };
-const VORON = { id: "voron", name: "Voron", model: "Voron 2.4" };
-const MICRON = { id: "micron", name: "Micron", model: "Micron" };
+const BED = {
+  bed_width_um: 180_000,
+  bed_depth_um: 180_000,
+  bed_height_um: 180_000,
+  margin_um: 5_000,
+};
+const VORON = { id: "voron", name: "Voron", model: "Voron 2.4", ...BED };
+const MICRON = { id: "micron", name: "Micron", model: "Micron", ...BED };
 
 const unit = (part: number, number: number, completed = false): SetupUnit => ({
   token: `ppu_${part}_${number}`,
@@ -119,7 +125,7 @@ describe("Prepare Plates", () => {
 
     pick("Printer for all 2 units", "voron");
     press("Review");
-    expect(dialog.textContent).toContain("Voron: 2 units");
+    expect(dialog.textContent).toContain("Voron (Voron 2.4): 2 units");
     expect(dialog.textContent).toContain("bracket.stl units 4 and 5 of 5");
     expect(writes).toEqual([]);
 
@@ -157,7 +163,9 @@ describe("Prepare Plates", () => {
     pick("Printer for bracket.stl unit 5", "micron");
     expect(screen.getByLabelText<HTMLSelectElement>("Printer for all 2 units").value).toBe("mixed");
     press("Review");
-    expect(dialog.textContent).toContain("Micron: 1 unitbracket.stl unit 5 of 5");
+    expect(dialog.textContent).toContain(
+      "Micron: 1 unitbracket.stl unit 5 of 5base · frame · main",
+    );
     expect(dialog.textContent).toContain("Not on a Plate: 1 unitbracket.stl unit 4 of 5");
     press("Prepare Plates");
     await waitFor(() => expect(writes).toHaveLength(1));
@@ -197,7 +205,11 @@ describe("Prepare Plates", () => {
     press("Review");
     press("Prepare Plates");
     await waitFor(() => expect(writes).toHaveLength(1));
-    expect(writes[0]?.body).toHaveProperty("assignments.length", 50);
+    // "part_1" matches part_10.stl to part_19.stl.
+    expect(writes[0]?.body).toHaveProperty(
+      "assignments",
+      units.slice(10).map(({ token }) => ({ token, printer_id: "voron" })),
+    );
   });
 
   it("shows what changed when the core refuses an old Plan, and sends nothing again", async () => {
@@ -235,6 +247,75 @@ describe("Prepare Plates", () => {
     expect(writes[1]?.body).toMatchObject({ expected: { plan_revision_id: 10 } });
   });
 
+  it.each([
+    [
+      "a unit was printed",
+      { units: FIVE.map((u, i) => ({ ...u, completed: i < 4 })) },
+      "1 unit is no longer to print.",
+    ],
+    [
+      "a printer was renamed",
+      { printers: [MICRON, { ...VORON, name: "Garage" }] },
+      "A printer, or its bed size, changed.",
+    ],
+    [
+      "a bed got another size",
+      { printers: [MICRON, { ...VORON, bed_depth_um: 90_000 }] },
+      "A printer, or its bed size, changed.",
+    ],
+  ])("sends nothing when %s after the review", async (_, change, text) => {
+    let now = setupWorkspace();
+    const { writes } = open(() => json(now));
+    const dialog = await openForm();
+    pick("Printer for all 2 units", "voron");
+    press("Review");
+    now = setupWorkspace(change);
+    press("Prepare Plates");
+    await waitFor(() =>
+      expect(dialog.textContent).toContain(
+        `Something changed while you were choosing. ${text} Check the printers below before you go on.`,
+      ),
+    );
+    expect(dialog.textContent).toContain(
+      "No Plates were prepared, because something had changed since this choice was shown.",
+    );
+    expect(writes).toEqual([]);
+    press("Review");
+    press("Prepare Plates");
+    await waitFor(() => expect(writes).toHaveLength(1));
+  });
+
+  it("sends nothing when the Plates cannot be read again after the review", async () => {
+    let isDown = false;
+    const { writes } = open(() => (isDown ? json({}, 503) : json(setupWorkspace())));
+    const dialog = await openForm();
+    pick("Printer for all 2 units", "voron");
+    press("Review");
+    isDown = true;
+    press("Prepare Plates");
+    await waitFor(() => expect(dialog.textContent).toContain("Nothing was sent to the core."));
+    expect(writes).toEqual([]);
+  });
+
+  it("tells two Parts with one file name apart in the review", async () => {
+    const units = ["left", "right"].map((folder, i) => ({
+      ...unit(i + 1, 1),
+      filename: "bracket.stl",
+      source_directory: folder,
+    }));
+    open(() => json(setupWorkspace({ units })));
+    const dialog = await openForm();
+    const [left] = screen.getAllByLabelText("Printer for bracket.stl unit 1");
+    fireEvent.change(left!, { target: { value: "voron" } });
+    press("Review");
+    expect(dialog.textContent).toContain(
+      "Voron (Voron 2.4): 1 unitbracket.stl unit 1 of 1base · left · main",
+    );
+    expect(dialog.textContent).toContain(
+      "Not on a Plate: 1 unitbracket.stl unit 1 of 1base · right · main",
+    );
+  });
+
   it("names the unit that does not fit and keeps the choice", async () => {
     open(
       () => json(setupWorkspace()),
@@ -254,6 +335,9 @@ describe("Prepare Plates", () => {
       expect(dialog.textContent).toContain(
         "No Plates were prepared. bracket.stl unit 5 does not fit Micron. Choose another printer for it, or leave it off.",
       ),
+    );
+    expect(screen.getByLabelText<HTMLSelectElement>("Printer for all 2 units").value).toBe(
+      "micron",
     );
     pick("Printer for all 2 units", "voron");
     await waitFor(() => expect(dialog.textContent).not.toContain("does not fit"));
@@ -334,7 +418,7 @@ describe("plate units", () => {
   it("says when a unit was printed meanwhile and the Plan is the same", () => {
     const after = setupWorkspace({ units: FIVE.map((u, i) => ({ ...u, completed: i < 4 })) });
     expect(changeText(setupWorkspace(), after)).toBe(
-      "This Build changed while you were choosing. 1 unit is no longer to print. Check the printers below before you go on.",
+      "Something changed while you were choosing. 1 unit is no longer to print. Check the printers below before you go on.",
     );
   });
 });

@@ -3046,7 +3046,64 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     await edit("Customer", "Acme2");
     await refusal();
     await edit(GEARS, "7");
-    await screen.findByText(/^Not saved: .+ Also not saved: Customer: Acme2\.$/);
+    await screen.findByText(
+      /^Not saved: .+ Edits to check: Customer: Acme2; stl\/gear\.stl quantity: 7\.$/,
+    );
+  });
+
+  it("does not list a typed quantity that the next draft held, once that one changes", async () => {
+    const { fetchMock, change, answer, waiting } = replacing();
+    const { router } = renderRouted(fetchMock);
+    await edit("Customer", "Acme2");
+    await waitFor(() => expect(waiting()).toBe(1));
+    // Still in the field when the other draft comes.
+    fireEvent.change(field(GEARS), { target: { value: "7" } });
+    change({ draftId: 17, gear: 7 });
+    answer();
+    await refusal();
+    await waitFor(() => expect(field(GEARS).value).toBe("7"));
+    expect(notes()).toBeNull();
+    await leave();
+    change({ gear: 6 });
+    await comeBack(router);
+    await waitFor(() => expect(field(GEARS).value).toBe("6"));
+    expect(listed(notes()!)).toEqual(["Customer: Acme2"]);
+    expect(listed(await within(await openGate()).findByRole("alert"))).toEqual(["Customer: Acme2"]);
+  });
+
+  it("names a quantity set back before the Plan was read again, when the user leaves", async () => {
+    const { fetchMock: inner, change, answer, waiting } = replacing();
+    const { fetchMock, hold, release, reads } = slowRead(inner);
+    const { router } = renderRouted(fetchMock);
+    await edit(GEARS, "7");
+    await waitFor(() => expect(waiting()).toBe(1));
+    change({ gear: 6 });
+    await hold();
+    answer();
+    await waitFor(() => expect(reads).toHaveLength(1));
+    // The page still shows the Plan from before the other window's change.
+    fireEvent.change(field(GEARS), { target: { value: "4" } });
+    await leave();
+    release();
+    await comeBack(router);
+    await waitFor(() => expect(field(GEARS).value).toBe("6"));
+    expect(listed(notes()!)).toEqual(["stl/gear.stl quantity: 4"]);
+  });
+
+  it("sends no waiting quantity over the same one from another window, sent there first", async () => {
+    const { fetchMock, now, saves, change, answer, waiting } = replacing();
+    renderAt(fetchMock);
+    await edit("Customer", "Acme2");
+    await waitFor(() => expect(waiting()).toBe(1));
+    await edit(GEARS, "8");
+    await edit(GEARS, "7");
+    change({ gear: 7 });
+    const saved = { ...now };
+    answer();
+    await refusal();
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(saves).toHaveLength(1);
+    expect(now).toEqual(saved);
   });
 
   it("does not claim a quantity is missing from an accepted Plan that it cannot show", async () => {

@@ -346,13 +346,15 @@ function SaveStatus({
   // A refusal goes once nothing of it is left to save. A 401 stays: it asks to sign in.
   const sent = last.variables?.sent;
   const failed = sent && !signedOut(last.error) && !edits.isLeft(sent) ? null : last.error;
-  // The refusal is of the last save, so what an earlier one left is named beside it.
-  const unsaved = useFailedEdits(edits, plan, failed ? sent : undefined).join("; ");
+  const left = useFailedEdits(edits, plan);
+  const unsaved = left.map(({ name }) => name).join("; ");
+  // The refusal is of the last save. Once an earlier one left something too, all are named.
+  const isMore = left.some(({ field }) => !sent || !(field in sent.values));
   const text =
     writes.header.isPending || writes.parts.isPending
       ? "Saving to the draft"
       : failed
-        ? `${failureText(failed)}${unsaved && ` Also not saved: ${unsaved}.`}`
+        ? `${failureText(failed)}${isMore ? ` Edits to check: ${unsaved}.` : ""}`
         : unsaved
           ? `Not saved: ${unsaved}. Enter again what you still need.`
           : last.isSuccess

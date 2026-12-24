@@ -65,6 +65,8 @@ function createUnsavedEdits() {
   const sentValues = new Map<string, SentValue[]>();
   /** The draft that the last header save left, which can be one it started. */
   let lastDraftId: number | null = null;
+  /** The Plan as the core last answered with it. */
+  let lastRead: PlanData | null = null;
   const isSameDraft = (from: number | null, to: number | null) =>
     from === to || (from === null && to === lastDraftId);
   const listeners = new Set<() => void>();
@@ -76,6 +78,12 @@ function createUnsavedEdits() {
   };
   /** Whether no field on screen holds the edit, nor a save that may yet go through. */
   const isNote = ({ owner, state }: Edit) => !onScreen.has(owner) && state !== "sent";
+  /** Whether another draft took the place of the one it was typed in, and holds the same value. */
+  const isInNextDraft = (edit: Edit) =>
+    lastRead !== null &&
+    edit.state === "typed" &&
+    !(edit.seen && isSameDraft(draftIdOf(edit.seen), draftIdOf(lastRead))) &&
+    isSavedIn(edit, lastRead);
   const isNewer = (field: string, at: number) => (edits.get(field)?.at ?? 0) > at;
   const forgetSent = (field: string, isPast: (sent: SentValue) => boolean) =>
     void sentValues.set(
@@ -171,6 +179,7 @@ function createUnsavedEdits() {
     },
     /** The core has just answered with `plan`: what failed but is in it was saved after all. */
     readFrom: (plan: PlanData) => {
+      lastRead = plan;
       // Another window has changed these since, so only it can bring the value back.
       for (const field of sentValues.keys()) {
         forgetSent(field, (sent) => sent.settled && !isSavedIn(sent, plan));
@@ -203,8 +212,13 @@ function createUnsavedEdits() {
     enter: (owner: string) => void onScreen.add(owner),
     leave: (owner: string) => {
       onScreen.delete(owner);
-      // What is a note changed, though no edit did.
-      change(() => {});
+      // A Part's row goes when another draft comes. Of a value that the draft holds, nothing is
+      // left to save. This tells the listeners either way, as what counts as a note changed.
+      change((next) =>
+        edits.forEach(
+          (edit, field) => edit.owner === owner && isInNextDraft(edit) && next.delete(field),
+        ),
+      );
     },
     dismiss: () =>
       change((next) => edits.forEach((edit, field) => isNote(edit) && next.delete(field))),
@@ -240,12 +254,11 @@ const useMissing = (edits: UnsavedEdits, plan: PlanData) =>
     ([, edit]) => !isSavedIn(edit, plan),
   );
 
-/** What the fields on screen still hold of saves that failed, except the one `told` apart. */
-export const useFailedEdits = (edits: UnsavedEdits, plan: PlanData, told?: SentEdits) =>
+/** What the fields on screen still hold of saves that failed. */
+export const useFailedEdits = (edits: UnsavedEdits, plan: PlanData) =>
   useMissing(edits, plan)
-    .filter(([field]) => !told || !(field in told.values))
     .filter(([, edit]) => edit.state === "failed" && !edits.isNote(edit))
-    .map(([, { name }]) => name);
+    .map(([field, { name }]) => ({ field, name }));
 
 /** The edits that no field on the Plan tab shows any more. */
 export function UnsavedNotes({ edits, plan }: { edits: UnsavedEdits; plan: PlanData }) {

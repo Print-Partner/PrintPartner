@@ -32,15 +32,17 @@ export type UndoReceipt = { undo_token?: string | null; version: number };
 /**
  * The last queue write and its Undo step. `id` changes with every write and every Undo.
  * `version` is that write's, and `spent` lists the tokens the farm log says are used up.
+ * `doubtedAt` is when another change may have followed it that this app has no answer about.
  */
 type LastWrite = {
   id: number;
   step: UndoStep | null;
   version: number;
   spent: readonly string[];
+  doubtedAt: number | null;
 };
 const UNDO_KEY = ["ui", "queue-undo"] as const;
-const NO_WRITE: LastWrite = { id: 0, step: null, version: 0, spent: [] };
+const NO_WRITE: LastWrite = { id: 0, step: null, version: 0, spent: [], doubtedAt: null };
 
 const undoQuery = {
   queryKey: UNDO_KEY,
@@ -50,6 +52,7 @@ const undoQuery = {
   gcTime: Infinity,
 };
 
+/** Reads the queue again for the screens that show it. */
 export async function rereadQueue(queryClient: QueryClient) {
   const reread = async (queryKey: readonly string[]) => {
     // Invalidating joins a first read still in flight, which can answer with the queue as it was
@@ -66,7 +69,7 @@ const lastWrite = (queryClient: QueryClient) =>
 
 function setLastWrite(queryClient: QueryClient, change: Partial<LastWrite>) {
   const last = lastWrite(queryClient);
-  const next: LastWrite = { ...last, step: null, ...change, id: last.id + 1 };
+  const next: LastWrite = { ...last, step: null, doubtedAt: null, ...change, id: last.id + 1 };
   return queryClient.setQueryData<LastWrite>(UNDO_KEY, next)!;
 }
 
@@ -86,8 +89,34 @@ export function spendUndo(queryClient: QueryClient, tokens: readonly string[]) {
 /** Which queue write was the last. It changes with every write and every Undo. */
 export const useLastWriteId = () => useQuery(undoQuery).data.id;
 export const lastWriteId = (queryClient: QueryClient) => lastWrite(queryClient).id;
-/** The queue's version after the last write. A newer queue means its Undo is refused. */
-export const lastWriteVersion = (queryClient: QueryClient) => lastWrite(queryClient).version;
+
+/**
+ * The step that Undo may offer. After a doubt that takes a queue read since then, on any screen:
+ * at the version the write left, it is still the last change. A newer queue means the core
+ * refuses its token.
+ */
+function offeredStep(
+  { step, version, doubtedAt }: LastWrite,
+  queue: { data: SendQueue | undefined; dataUpdatedAt: number } | undefined,
+) {
+  if (doubtedAt === null) return step;
+  if (!queue || queue.dataUpdatedAt < doubtedAt) return null;
+  return (queue.data?.version ?? Infinity) <= version ? step : null;
+}
+
+/**
+ * Holds back the Undo of write `id`, if it is still the last, until a queue read shows whether
+ * another change followed it. Reads the queue even when no screen on the page does.
+ */
+export async function doubtUndo(queryClient: QueryClient, id: number) {
+  const { id: last, step } = lastWrite(queryClient);
+  if (last !== id) return;
+  setLastWrite(queryClient, { step, doubtedAt: Date.now() });
+  const queue = queryClient.getQueryCache().find({ queryKey: sendQueueQuery.queryKey });
+  if (queue?.isActive()) return;
+  await queryClient.cancelQueries({ queryKey: sendQueueQuery.queryKey });
+  await queryClient.prefetchQuery({ ...sendQueueQuery, staleTime: 0 });
+}
 
 /** Offers no Undo for write `id`, if it is still the last: one whose answer was lost may have followed. */
 export function forgetUndo(queryClient: QueryClient, id: number) {
@@ -245,7 +274,8 @@ export function QueueUndoBar() {
   const queryClient = useQueryClient();
   const offline = useConnection() === "offline";
   const reasonId = useId();
-  const { step } = useQuery(undoQuery).data;
+  const write = useQuery(undoQuery).data;
+  const step = offeredStep(write, useQuery({ ...sendQueueQuery, enabled: false }));
   const [said, say] = useAnnouncer();
   const [problem, setProblem] = useState<string | null>(null);
   const token = step?.token;
@@ -298,7 +328,8 @@ export function QueueUndoBar() {
   run.current = () => {
     if (!step || queryClient.isMutating({ mutationKey: QUEUE_CHANGE }) > 0) return;
     // A lost answer drops the step a moment before the page shows that.
-    if (lastWrite(queryClient).step?.token !== step.token) return;
+    const read = queryClient.getQueryState<SendQueue>(sendQueueQuery.queryKey);
+    if (offeredStep(lastWrite(queryClient), read)?.token !== step.token) return;
     if (offline) return setProblem(OFFLINE_REASON);
     undo.mutate(step);
   };

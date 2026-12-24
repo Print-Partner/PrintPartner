@@ -515,8 +515,9 @@ moves, the dialog says so and offers **Preview again**. When the answer is lost,
 is any other 5xx or any 404, it says the plates may have moved: a browser sends a
 request again by itself when a kept connection drops, and the core applies a preview
 only once. When the core is too busy to take the request, the dialog says so and to
-check the queue, because an earlier try may have gone through. The change before it
-can still be undone, until the queue is read with a newer version. The outcome shows
+check the queue, because an earlier try may have gone through. After that answer or a
+404, the change before it can be undone again once the queue has been read and is
+still at the version which that change left. The outcome shows
 at once, without waiting for that read, and the dialog stays open if the queue has
 emptied. It sits beside the buttons, which stay in view under a long plan. When the
 plate that has focus leaves the page, focus goes to the Reflow button. An Apply or an Undo pressed offline fails and is
@@ -525,7 +526,7 @@ loading. You can close the dialog or leave the screen while an Apply is running.
 Farm and Today then say that it is still being applied, start no other Reflow
 and undo nothing before its answer. When it failed or its answer was lost, they
 say so, with the time you pressed Apply, until you dismiss that or apply a Reflow
-again. After a lost answer the change before it can no longer be undone here,
+again. After any other lost answer the change before it can no longer be undone here,
 because the Reflow may have followed it. The dialog never sends a file to a
 printer.
 

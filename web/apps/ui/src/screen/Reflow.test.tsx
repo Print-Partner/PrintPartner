@@ -441,16 +441,6 @@ describe("Reflow", () => {
     expect(undos()).toEqual([]);
   });
 
-  it("offers no Undo after a preview the core no longer has, which a resent Apply can answer", async () => {
-    const { answer, undo, undos } = await secondReflow();
-    await answer(problem(404, "not_found"));
-    await screen.findByText(/^Reflow, .*may have been applied already/);
-    expect(screen.queryByText(/^Last change:/)).toBeNull();
-    undo();
-    await act(() => new Promise((settled) => setTimeout(settled, 20)));
-    expect(undos()).toEqual([]);
-  });
-
   it("keeps the Undo of a reorder that followed a lost Reflow", async () => {
     let lose = () => {};
     const { posts } = serve({
@@ -492,15 +482,21 @@ describe("Reflow", () => {
   it.each([
     ["refused", () => problem(409, "queue_changed"), /^Reflow, .*so nothing moved/],
     ["was too busy to take", busyCore, /^Reflow, .*too busy to answer, so check the queue/],
+    ["no longer has", () => problem(404, "not_found"), /^Reflow, .*may have been applied already/],
   ])("still undoes the Reflow before one that the core %s", async (_, end, words) => {
     const { answer, undo, undos } = await secondReflow();
     await answer(end());
     await screen.findByText(words);
+    // Once the queue has been read at the version that Reflow left.
+    await screen.findByText("Last change: Reflow moved 2 plates");
     undo();
     await waitFor(() => expect(undos()).toHaveLength(1));
   });
 
-  it("offers no Undo once the queue shows that a refused try was not the first", async () => {
+  it.each([
+    ["was too busy", busyCore],
+    ["no longer had the preview", () => problem(404, "not_found")],
+  ])("offers no Undo after a second try for which the core %s", async (_, end) => {
     let landed = false;
     const { answer, undo, undos } = await secondReflow({
       reread: () => json({ items: [plate("b", "p3")], version: landed ? 9 : 8 }),
@@ -508,12 +504,57 @@ describe("Reflow", () => {
     expect(screen.getByText(/^Last change:/)).toBeTruthy();
     // The first try moved the plates and lost its answer; the browser's own second one is refused.
     landed = true;
-    await answer(busyCore());
-    await screen.findByText(/^Reflow, .*too busy to answer, so check the queue/);
-    await waitFor(() => expect(screen.queryByText(/^Last change:/)).toBeNull());
+    await answer(end());
+    await screen.findByText(/^Reflow, .*check the queue/);
+    expect(screen.queryByText(/^Last change:/)).toBeNull();
     undo();
     await act(() => new Promise((settled) => setTimeout(settled, 20)));
+    expect(screen.queryByText(/^Last change:/)).toBeNull();
     expect(undos()).toEqual([]);
+  });
+
+  it("offers no Undo of a change that a later queue read on another screen shows is not the last", async () => {
+    let reachable = false;
+    let applied = false;
+    const { posts, router } = serve({
+      apply: () => ((applied = true), busyCore()),
+      reread: () =>
+        reachable ? json({ items: [plate("b", "p3")], version: 9 }) : problem(503, "unavailable"),
+    });
+    const row = await screen.findByRole("row", { name: /b\.gcode/ });
+    fireEvent.keyDown(row, { key: "ArrowUp", altKey: true });
+    await screen.findByText(/^Last change:/);
+    await act(() => router.navigate("/today"));
+    // Today reads no queue while no print has failed.
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    await within(box).findByRole("alert");
+    expect(applied).toBe(true);
+    fireEvent.click(within(box).getByRole("button", { name: "Keep the plan" }));
+    const undo = () => fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await waitFor(() => expect(screen.queryByText(/^Last change:/)).toBeNull());
+    undo();
+    reachable = true;
+    await act(() => router.navigate("/farm"));
+    await screen.findByRole("row", { name: /b\.gcode/ });
+    await act(() => new Promise((settled) => setTimeout(settled, 20)));
+    expect(screen.queryByText(/^Last change:/)).toBeNull();
+    undo();
+    await act(() => new Promise((settled) => setTimeout(settled, 20)));
+    expect(posts.filter((post) => post.path === `${QUEUE}/undo`)).toEqual([]);
+  });
+
+  it("offers the Undo again on Today, which reads the queue for it", async () => {
+    const { router } = serve({ apply: busyCore });
+    const row = await screen.findByRole("row", { name: /b\.gcode/ });
+    fireEvent.keyDown(row, { key: "ArrowUp", altKey: true });
+    await screen.findByText(/^Last change:/);
+    await act(() => router.navigate("/today"));
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    await within(box).findByRole("alert");
+    fireEvent.click(within(box).getByRole("button", { name: "Keep the plan" }));
+    expect(await screen.findByText(/^Last change:/)).toBeTruthy();
   });
 
   it("keeps the outcome when the dialog closes just as the answer is lost", async () => {
@@ -652,6 +693,27 @@ describe("Reflow", () => {
     const stays = await row(/b\.gcode/);
     act(() => stays.focus());
     expect(document.activeElement).toBe(stays);
+  });
+
+  it("still returns focus when the outcome was dismissed before the queue was read", async () => {
+    let queue = (_: Response) => {};
+    serve({
+      apply: () => problem(503, "unavailable"),
+      reread: () => new Promise<Response>((done) => (queue = done)),
+    });
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    await within(box).findByRole("alert");
+    fireEvent.click(within(box).getByRole("button", { name: "Keep the plan" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.queryByText(/^Reflow, /)).toBeNull());
+    const gone = await screen.findByRole("row", { name: /onerror/ });
+    act(() => gone.focus());
+    await act(async () => queue(json({ items: [plate("b", "p3")], version: 8 })));
+    await waitFor(() => expect(gone.isConnected).toBe(false));
+    const button = await trigger();
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    expect(screen.queryByText(/^Reflow, /)).toBeNull();
   });
 
   it("returns focus to the Reflow button when F was pressed on Dismiss", async () => {

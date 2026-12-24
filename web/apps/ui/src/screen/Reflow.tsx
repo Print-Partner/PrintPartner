@@ -1,19 +1,18 @@
-import type { ReflowResult, ScheduleView, SendQueue } from "@print-partner/rust-client";
+import type { ReflowResult, ScheduleView } from "@print-partner/rust-client";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { use, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { CoreError } from "../core/client";
 import { readCore, writeCore } from "../core/rust";
-import { sendQueueQuery } from "../core/sendQueue";
-import { reason, resendable } from "../core/writes";
+import { newKey, reason, resendable } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { Dialog } from "../frame/Dialog";
 import { endPress } from "../frame/press";
 import { SingleKeys, useScreenKey } from "../frame/useShortcuts";
 import { durationText, plural } from "./plate";
 import {
+  doubtUndo,
   forgetUndo,
   lastWriteId,
-  lastWriteVersion,
   oncePerPress,
   QUEUE_CHANGE,
   rereadQueue,
@@ -53,9 +52,16 @@ const APPLYING = "A Reflow is still being applied. What came of it will show her
  * What came of the last Apply. It outlives the dialog and the screen, which can go before the
  * answer. `failed` says when Apply was pressed, so it stays true, and shows until the user
  * dismisses it or applies again. `moved` is for screen readers, until `write` is no longer the
- * last queue write: the queue's Undo step shows the rest. `reread` once the queue was read again.
+ * last queue write: the queue's Undo step shows the rest. `reread` once the queue was read again,
+ * which can take a while after the user has dismissed it. Each has its own `id`.
  */
-type Outcome = (({ failed: string } | { moved: string; write: number }) & { reread?: true }) | null;
+type Outcome =
+  | (({ failed: string; dismissed?: true } | { moved: string; write: number }) & {
+      id: string;
+      reread?: true;
+    })
+  | null;
+type News = { failed: string } | { moved: string; write: number };
 const outcomeQuery = {
   queryKey: ["ui", "reflow-outcome"] as const,
   queryFn: (): Outcome => null,
@@ -87,8 +93,8 @@ async function applyPreview(previewId: string) {
 /**
  * A browser sends a request again by itself when a kept connection drops, so a refusal can answer
  * the second try of an Apply that is done. The core applies a preview once, so its 404 can, whether
- * the body arrived whole or not. When it is too busy it did nothing with that try; only the queue's
- * version then tells whether an earlier one moved the plates.
+ * the body arrived whole or not. When it is too busy it did nothing with that try. After either,
+ * no try is still under way, so the queue's version tells whether one moved the plates.
  */
 const previewGone = (error: Error) => error instanceof CoreError && error.status === 404;
 const tooBusy = (error: Error) =>
@@ -257,21 +263,20 @@ function ReflowDialog({ onClose }: { onClose: () => void }) {
     asked.current = true;
     ask();
   }, [ask]);
-  const setOutcome = (outcome: Outcome) =>
-    queryClient.setQueryData<Outcome>(outcomeQuery.queryKey, outcome);
   /** Shows the outcome at once, then reads the queue again, which may take away focused rows. */
-  const settle = async (outcome: NonNullable<Outcome>) => {
-    const shown = setOutcome(outcome);
+  const settle = async (news: News) => {
+    const id = newKey();
+    queryClient.setQueryData<Outcome>(outcomeQuery.queryKey, (): Outcome => ({ ...news, id }));
     await rereadQueue(queryClient);
     queryClient.setQueryData<Outcome>(outcomeQuery.queryKey, (now) =>
-      now && now === shown ? { ...now, reread: true } : now,
+      now?.id === id ? { ...now, reread: true } : now,
     );
   };
   const apply = useMutation({
     mutationKey: APPLY,
     mutationFn: applyPreview,
     onMutate: () => {
-      setOutcome(null);
+      queryClient.setQueryData<Outcome>(outcomeQuery.queryKey, null);
       return { pressed: when.format(new Date()), after: lastWriteId(queryClient) };
     },
     onSuccess: (receipt) => {
@@ -284,15 +289,11 @@ function ReflowDialog({ onClose }: { onClose: () => void }) {
       onClose();
     },
     onError: (error, _previewId, press) => {
-      const settled = settle({ failed: `Reflow, ${press?.pressed}: ${applyProblem(error)}` });
-      if (!press) return;
       // The change before this one may no longer be the last.
-      const forget = () => forgetUndo(queryClient, press.after);
-      if (!tooBusy(error)) return void (mayHaveMoved(error) && forget());
-      void settled.then(() => {
-        const read = queryClient.getQueryData<SendQueue>(sendQueueQuery.queryKey)?.version;
-        if (read !== undefined && read > lastWriteVersion(queryClient)) forget();
-      });
+      if (press && (previewGone(error) || tooBusy(error))) {
+        void doubtUndo(queryClient, press.after);
+      } else if (press && mayHaveMoved(error)) forgetUndo(queryClient, press.after);
+      void settle({ failed: `Reflow, ${press?.pressed}: ${applyProblem(error)}` });
     },
   });
   const again = () => {
@@ -392,7 +393,9 @@ export function ReflowControl() {
     if (!from.isConnected || !(lost || document.activeElement === from)) opener.current = null;
   });
   const dismiss = () => {
-    queryClient.setQueryData(outcomeQuery.queryKey, null);
+    queryClient.setQueryData<Outcome>(outcomeQuery.queryKey, (now) =>
+      now && "failed" in now ? { ...now, dismissed: true } : now,
+    );
     button.current?.focus();
   };
   return (
@@ -414,7 +417,7 @@ export function ReflowControl() {
           {off}
         </span>
       )}
-      {outcome && "failed" in outcome && (
+      {outcome && "failed" in outcome && !outcome.dismissed && (
         <div className="pp-reflow-outcome">
           <p role="alert">{outcome.failed}</p>
           <button type="button" className="pp-button" {...oncePerPress(dismiss)}>

@@ -1,5 +1,5 @@
 import type { ProfileList } from "@print-partner/rust-client";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { hashKey, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useId, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { buildsQuery } from "../core/builds";
 import { identityOf, type PlanData } from "./plan";
@@ -82,6 +82,7 @@ function createUnsavedEdits() {
   const onScreen = new Set<string>();
   /** The Plan tab keeps its fields while another tab of the Build is open. */
   let isTabOpen = false;
+  let buildName: string | null = null;
   /** When each save that failed was sent. */
   const failures = new Set<number>();
   /** By field, the values that the Plan can hold because this page sent them. */
@@ -159,9 +160,13 @@ function createUnsavedEdits() {
           !(isSetBack && (sentValues.get(field) ?? []).every(isSame))
         );
       }),
-    /** What the Build was called when its Plan was last read. */
-    buildName: () =>
-      (lastRead?.plan ?? [...edits.values()].find(({ seen }) => seen)?.seen)?.build.name,
+    /** What the core last called the Build. */
+    buildName: () => buildName,
+    called: (name: string) => {
+      if (name === buildName) return;
+      buildName = name;
+      change(() => {});
+    },
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);
@@ -324,12 +329,39 @@ function createUnsavedEdits() {
 
 export type UnsavedEdits = ReturnType<typeof createUnsavedEdits>;
 
-const byClient = new WeakMap<QueryClient, Map<number, UnsavedEdits>>();
+type Plans = Map<number, UnsavedEdits>;
+const byClient = new WeakMap<QueryClient, Plans>();
+
+/**
+ * Keeps the name that the core last gave each Build, as its edits can outlive every read of it. A
+ * rename does not wait for the Plan to be read again.
+ */
+function learnNames(client: QueryClient, plans: Plans) {
+  client.getQueryCache().subscribe((event) => {
+    if (event.type !== "updated" || event.action.type !== "success") return;
+    const { queryKey, state } = event.query;
+    const [, kind, id] = queryKey;
+    if (hashKey(queryKey) === hashKey(buildsQuery.queryKey)) {
+      const { profiles } = state.data as ProfileList;
+      for (const build of profiles) plans.get(build.id)?.called(build.name);
+    } else if (queryKey.length === 3 && (kind === "build" || kind === "plan")) {
+      const { build } = state.data as { build: { name: string } };
+      plans.get(id as number)?.called(build.name);
+    }
+  });
+}
+
+function plansOf(client: QueryClient): Plans {
+  const known = byClient.get(client);
+  if (known) return known;
+  const plans: Plans = new Map();
+  byClient.set(client, plans);
+  learnNames(client, plans);
+  return plans;
+}
 
 export function useUnsavedEdits(id: number): UnsavedEdits {
-  const client = useQueryClient();
-  const plans = byClient.get(client) ?? new Map<number, UnsavedEdits>();
-  byClient.set(client, plans);
+  const plans = plansOf(useQueryClient());
   const edits = plans.get(id) ?? createUnsavedEdits();
   plans.set(id, edits);
   return edits;
@@ -341,37 +373,18 @@ export const hasUnsaved = (client: QueryClient) =>
 
 /** The edits, by Build, that no field on screen shows. It follows them, as a save can still land. */
 export function OffScreenEdits({ client }: { client: QueryClient }) {
-  const plans = byClient.get(client) ?? new Map<number, UnsavedEdits>();
-  return [...plans].map(([id, edits]) => (
-    <OffScreenOf key={id} id={id} edits={edits} client={client} />
-  ));
+  return [...plansOf(client)].map(([id, edits]) => <OffScreenOf key={id} id={id} edits={edits} />);
 }
 
-/** What the core last called the Build. A rename does not wait for the Plan to be read again. */
-function nameOf(client: QueryClient, id: number, edits: UnsavedEdits) {
-  const listed = client.getQueryState<ProfileList>(buildsQuery.queryKey);
-  const own = client.getQueryState<{ build: { name: string } }>(["core", "build", id]);
-  const plan = client.getQueryState<PlanData>(["core", "plan", id]);
-  const [latest] = [
-    { name: listed?.data?.profiles.find((build) => build.id === id)?.name, at: listed },
-    { name: own?.data?.build.name, at: own },
-    { name: plan?.data?.build.name, at: plan },
-  ]
-    .filter(({ name }) => name !== undefined)
-    .sort((a, b) => b.at!.dataUpdatedAt - a.at!.dataUpdatedAt);
-  return latest?.name ?? edits.buildName() ?? `Build ${id}`;
-}
-
-function OffScreenOf(props: { id: number; edits: UnsavedEdits; client: QueryClient }) {
-  const { id, edits, client } = props;
+function OffScreenOf({ id, edits }: { id: number; edits: UnsavedEdits }) {
   useSyncExternalStore(edits.subscribe, edits.all);
   const left = edits.offScreen();
   if (!left.length) return null;
   return (
     <>
       <p>
-        These edits to the Plan of {nameOf(client, id, edits)} were not saved, or the core did not
-        confirm them:
+        These edits to the Plan of {edits.buildName() ?? `Build ${id}`} were not saved, or the core
+        did not confirm them:
       </p>
       <ul className="pp-unsaved-edits">
         {left.map(([field, { name }]) => (

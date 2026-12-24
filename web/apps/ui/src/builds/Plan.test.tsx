@@ -5,7 +5,7 @@ import type {
   DraftWorkspace,
   Health,
 } from "@print-partner/rust-client";
-import { onlineManager } from "@tanstack/react-query";
+import { onlineManager, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -2653,7 +2653,14 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     ]);
   });
 
-  it("names a Build as it was last renamed", async () => {
+  it.each([
+    ["", () => {}],
+    // As after five minutes.
+    [
+      ", also once no read of it is kept",
+      (client: QueryClient) => client.removeQueries({ type: "inactive" }),
+    ],
+  ])("names a Build as it was last renamed%s", async (_, later) => {
     const { endSession, queryClient } = await openPlan((path) =>
       path === "/api/v2/plans/2" ? json({ ...build, name: "Spool rack" }) : undefined,
     );
@@ -2664,6 +2671,7 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     // Builds, where the rename is made, has its list.
     queryClient.setQueryData(["core", "builds"], { profiles: [build] });
     await act(async () => void (await renameBuild(queryClient, 2, "Spool rack")));
+    later(queryClient);
     await endSession();
     expect((await kept()).map(({ build }) => build)).toEqual(["Spool rack"]);
   });

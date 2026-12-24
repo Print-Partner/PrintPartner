@@ -225,6 +225,13 @@ const controlAt = (target: EventTarget | null) =>
   target instanceof Element ? target.closest(CONTROL) : null;
 
 /**
+ * Put on a control that stops something on its way, such as a print. Wherever it appears, a press
+ * on it works at once: one that nobody meant only stops, and one that is ignored lets it go on.
+ */
+export const STOPS = { "data-stops": "" };
+const stops = (control: Element | null) => control?.matches("[data-stops]") ?? false;
+
+/**
  * Whether the click of a finger comes to another control than it went down on, which took that
  * one's place in between, as when a list is read again. A mouse makes no such click. A label hands
  * its click to its own field, which is neither a button nor a link. A phone hands a finger that
@@ -290,9 +297,9 @@ function onPointerDown(event: PointerEvent) {
   const now = performance.now();
   const on = controlAt(event.target);
   const at = { x, y, on };
-  const refused = presses.some(
-    (press) => near(press, at) && (now <= press.guarded || movedAway(press, now, at)),
-  );
+  const refused =
+    !stops(on) &&
+    presses.some((press) => near(press, at) && (now <= press.guarded || movedAway(press, now, at)));
   const what = pressed(on, event);
   const around = placesAround(at, what.area);
   const off = isOff(event.target);

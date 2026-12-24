@@ -213,7 +213,7 @@ describe("Production tab", () => {
       const sheet = await openSheet();
       fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
       expect(await screen.findByText(/could not confirm what the core did/)).toBeTruthy();
-      expect(screen.queryByText(/^Not sent:/)).toBeNull();
+      expect(screen.queryByText(/was not sent:/)).toBeNull();
       expect(writes(fetchMock)).toHaveLength(which === "dispatch" ? 2 : 1);
     },
   );
@@ -293,6 +293,17 @@ describe("A Send that is cancelled (GRE-2556)", () => {
     ["Close", "a print", startPrint, press("Close")],
     ["Escape", "a print", startPrint, (d: HTMLElement) => fireEvent.keyDown(d, { key: "Escape" })],
     ["a swipe", "a print", startPrint, swipe],
+    [
+      "a click beside the sheet",
+      "a print",
+      startPrint,
+      () => {
+        const beside = document.querySelector(".pp-sheet-backdrop")!;
+        fireEvent.pointerDown(beside, { clientX: 700 });
+        fireEvent.pointerUp(beside, { clientX: 700 });
+        fireEvent.click(beside, { clientX: 700, detail: 1 });
+      },
+    ],
     ["Cancel", "an upload", uploadOnly, press("Cancel")],
     ["Close", "an upload", uploadOnly, press("Close")],
   ])("%s before Add answers stops %s, and the tab says so", async (_, _what, send, cancel) => {
@@ -311,6 +322,64 @@ describe("A Send that is cancelled (GRE-2556)", () => {
     expect(screen.queryByText(/still being added/)).toBeNull();
     const table = await screen.findByRole("table", { name: "Sends" });
     await waitFor(() => expect(table.textContent).toContain("Not sent"));
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  it("takes a tap on Cancel right after the hold, in the place where Start print was", async () => {
+    const { fetchMock, answer } = holding(ADD);
+    renderAt(fetchMock);
+    const sheet = await openSheet();
+    fireEvent.click(within(sheet).getByRole("radio", { name: "Upload and start print" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
+    const confirm = await screen.findByRole("dialog", { name: "Start this print?" });
+    const place = { clientX: 300, clientY: 700, button: 0 };
+    fireEvent.pointerDown(within(confirm).getByRole("button", { name: "Start print" }), place);
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1), { timeout: 2000 });
+    fireEvent.pointerUp(document.body, place);
+    const cancel = within(confirm).getByRole("button", { name: "Cancel" });
+    fireEvent.pointerDown(cancel, place);
+    fireEvent.pointerUp(cancel, place);
+    fireEvent.click(cancel, { ...place, detail: 1 });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await answer();
+    await screen.findByText(/^Cancelled before plate\.gcode went to the printer/);
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  it("takes a press on Cancel by a second finger, though the hold ends before it", async () => {
+    const { fetchMock, answer } = holding(ADD);
+    renderAt(fetchMock);
+    const sheet = await openSheet();
+    fireEvent.click(within(sheet).getByRole("radio", { name: "Upload and start print" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
+    const confirm = await screen.findByRole("dialog", { name: "Start this print?" });
+    const cancel = within(confirm).getByRole("button", { name: "Cancel" });
+    fireEvent.pointerDown(within(confirm).getByRole("button", { name: "Start print" }), {
+      pointerId: 1,
+      clientX: 500,
+    });
+    const second = { pointerId: 2, clientX: 100 };
+    fireEvent.pointerDown(cancel, second);
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1), { timeout: 2000 });
+    fireEvent.pointerUp(cancel, second);
+    fireEvent(cancel, new PointerEvent("click", { ...second, detail: 1, bubbles: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await answer();
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  it("still says that a cancelled file did not go to the printer when Add's answer is lost", async () => {
+    let lose = () => {};
+    const { fetchMock } = fakeCore({
+      add: () =>
+        new Promise<Response>((_, reject) => (lose = () => reject(new TypeError("network down")))),
+    });
+    renderAt(fetchMock);
+    press("Cancel")(await uploadOnly());
+    await act(async () => lose());
+    await screen.findByText(
+      "Cancelled before plate.gcode went to the printer. The core did not confirm whether it is in the send queue, so look for it in the list below.",
+    );
     expect(writes(fetchMock)).toHaveLength(1);
   });
 
@@ -368,18 +437,29 @@ describe("A Send that is cancelled (GRE-2556)", () => {
     await screen.findByText(/^Cancelled before plate\.gcode went to the printer/);
   });
 
-  it("stops saying that the file is Not sent once Send now or Remove in its row changed that", async () => {
-    const { fetchMock, answer } = holding(ADD);
-    renderAt(fetchMock);
-    press("Cancel")(await uploadOnly());
-    await answer();
-    const notice = () => screen.queryByText(/^Cancelled before plate\.gcode went/);
-    const table = await screen.findByRole("table", { name: "Sends" });
-    await waitFor(() => expect(notice()?.textContent).toMatch(/list below as Not sent/));
-    fireEvent.click(within(table).getByRole("button", { name: /Send now/ }));
-    await waitFor(() => expect(table.textContent).toMatch(/Sending|Sent/));
-    expect(notice()).toBeNull();
-  });
+  it.each([
+    ["Send now", /Sending|Sent/],
+    ["Remove", null],
+  ])(
+    "stops saying that the file is Not sent once %s in its row changed that",
+    async (name, now) => {
+      const { fetchMock, answer } = holding(ADD);
+      renderAt(fetchMock);
+      press("Cancel")(await uploadOnly());
+      await answer();
+      const notice = () => screen.queryByText(/^Cancelled before plate\.gcode went/);
+      const table = await screen.findByRole("table", { name: "Sends" });
+      await waitFor(() => expect(notice()?.textContent).toMatch(/list below as Not sent/));
+      fireEvent.click(within(table).getByRole("button", { name: new RegExp(name) }));
+      if (now) {
+        await waitFor(() => expect(table.textContent).toMatch(now));
+        expect(notice()).toBeNull();
+      } else {
+        await waitFor(() => expect(screen.queryByRole("table", { name: "Sends" })).toBeNull());
+        expect(notice()?.textContent).not.toContain("in the list");
+      }
+    },
+  );
 
   // Each presses somewhere else, or it would count as the double click of the press before it.
   it.each([

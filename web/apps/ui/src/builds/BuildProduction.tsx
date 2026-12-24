@@ -86,6 +86,8 @@ function outcomeText(outcome: SendOutcome, item: QueuedSend | undefined): string
     case "stopping":
       return `Cancelled. ${file} is still being added to the send queue. It will not go to the printer.`;
     case "stopped":
+      if (outcome.id === null)
+        return `Cancelled before ${file} went to the printer. The core did not confirm whether it is in the send queue, so look for it in the list below.`;
       if (item && !waits) return null;
       return `Cancelled before ${file} went to the printer.${waits ? " It is in the list below as Not sent." : ""}`;
   }

@@ -9,7 +9,7 @@ import { reason } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { DetailSheet } from "../frame/DetailSheet";
 import { HoldConfirmButton } from "../frame/HoldConfirmButton";
-import { endPress } from "../frame/press";
+import { endPress, STOPS } from "../frame/press";
 import { MutationButton } from "../screen/ScreenTemplate";
 import { PrinterStatus } from "../status/PrinterStatus";
 import {
@@ -25,12 +25,12 @@ import {
 
 /**
  * What one Send did, for the tab to say once the sheet has closed. `stopping` is for a Send that
- * the user cancelled while Add had no answer, and `stopped` once the file is in the queue. `id` is
- * the file's entry in the queue, or null when Add refused it.
+ * the user cancelled while Add had no answer, and `stopped` once Add has one or lost it. `id` is
+ * the file's entry in the queue, or null when it has none, as far as this page knows.
  */
 export type SendOutcome = { file: string } & (
   | { kind: "sent" | "lost" | "stopping" }
-  | { kind: "stopped"; id: string }
+  | { kind: "stopped"; id: string | null }
   | { kind: "not-sent"; id: string | null; reason: string }
 );
 
@@ -134,7 +134,12 @@ export function StartConfirm({
       <SendStep step={step} />
       <div className="pp-dialog-actions">
         {step !== "sending" && (
-          <button type="button" className="pp-button" onClick={onCancel}>
+          <button
+            type="button"
+            className="pp-button"
+            {...(step === "adding" && STOPS)}
+            onClick={onCancel}
+          >
             Cancel
           </button>
         )}
@@ -353,8 +358,11 @@ export function SendSheet({
     now.current = next;
     setStep(next);
   };
-  // Cancel goes away or changes what it does, so a press that began before that does nothing.
-  useLayoutEffect(endPress, [step]);
+  // Cancel goes away or changes what it does, so a press that began before that does nothing. While
+  // Add has no answer it stops the Send, and then any press on it is to count.
+  useLayoutEffect(() => {
+    if (step !== "adding") endPress();
+  }, [step]);
   const [problem, setProblem] = useState<{ file: string; why: string } | null>(null);
   const ids = { file: useId(), printer: useId() };
   const offline = useConnection() === "offline";
@@ -377,14 +385,19 @@ export function SendSheet({
     sending.current = file.name;
     setProblem(null);
     const isWanted = () => here.current && now.current !== "cancelled";
+    let isOut = false;
     const goOn = () => {
       if (!isWanted()) return false;
+      isOut = true;
       goTo("sending");
       return true;
     };
     try {
       const binding = linked?.binding ?? null;
-      onOutcome(await send({ build, printer: printer.id, file, start, binding, goOn }));
+      const outcome = await send({ build, printer: printer.id, file, start, binding, goOn });
+      // A lost answer to Add, when Send now never went out, leaves no doubt about the printer.
+      const isStopped = outcome.kind === "lost" && !isOut && !isWanted();
+      onOutcome(isStopped ? { kind: "stopped", file: file.name, id: null } : outcome);
       if (isWanted()) onClose();
     } catch (error) {
       const why = error instanceof Error ? reason(error) : String(error);
@@ -449,7 +462,12 @@ export function SendSheet({
       <SendStep step={step} />
       <div className="pp-dialog-actions">
         {step !== "sending" && (
-          <button type="button" className="pp-button" onClick={close}>
+          <button
+            type="button"
+            className="pp-button"
+            {...(step === "adding" && STOPS)}
+            onClick={close}
+          >
             Cancel
           </button>
         )}

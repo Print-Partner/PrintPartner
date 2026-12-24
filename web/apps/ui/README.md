@@ -45,7 +45,9 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   that opens or closes a dialog from acting on the other side of it; ESLint refuses
   the package itself. A dialog that puts another button in a button's place while
   it is open calls `endPress` from `src/frame/press.ts`. So does a list row whose
-  buttons an answer moves; it passes itself, and only a press that began in it ends. The second
+  buttons an answer moves; it passes itself, and only a press that began in it ends. A button that
+  stops something on its way, such as Cancel while a file is being added to the send queue, takes
+  `STOPS` from that file, and a press on it always works, whatever was there before. The second
   press of a double click then does nothing anywhere on the control that the first one was on, or
   just beside it, where a phone still hands a tap to that control. On
   every screen, a tap that began on one button never presses another that took its place, and when a

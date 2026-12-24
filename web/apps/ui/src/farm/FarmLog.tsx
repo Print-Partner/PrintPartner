@@ -7,7 +7,7 @@ import { useModule } from "../core/modules";
 import { readCore, writeCore } from "../core/rust";
 import { useConnection } from "../frame/connection";
 import { UndoOutcome, useBurstUndo } from "../screen/BurstUndo";
-import { OlderEntries, pagedScreenState } from "../screen/OlderEntries";
+import { OlderEntries, usePagedScreenState } from "../screen/OlderEntries";
 import { spendUndo } from "../screen/queueUndo";
 import { MutationButton, ScreenTemplate, type ScreenState } from "../screen/ScreenTemplate";
 import { dateText } from "../builds/format";
@@ -176,10 +176,9 @@ export function FarmLog() {
     // The queue's refusal after a lost undo, as "already undone" is a burst's.
     (error) => error.code === "already_undone",
   );
+  const log = usePagedScreenState(query, connection, (data) => data.pages[0]?.entries.length === 0);
   const state: ScreenState<{ pages: FarmLogPage[] }> =
-    farm?.state === "off"
-      ? { kind: "module-off", module: "Farm", wouldShow: "the farm log" }
-      : pagedScreenState(query, connection, (data) => data.pages[0]?.entries.length === 0);
+    farm?.state === "off" ? { kind: "module-off", module: "Farm", wouldShow: "the farm log" } : log;
   const what = undo.variables && KIND_WORDS[undo.variables.kind].toLowerCase();
   return (
     <ScreenTemplate

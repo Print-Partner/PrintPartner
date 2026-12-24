@@ -507,7 +507,7 @@ with focus on **Keep the plan** and asks for a preview, which it lists:
 Printer names, times and grams come from a `GET /schedule` made after the preview,
 and the dialog shows the plan once both are read. When the schedule cannot be read
 it says so, leaves times and grams out, and names each printer by its ID: the name
-the page has can be an old one. GRE-2546 adds what each target printer then holds.
+the page has can be an old one. Two printers of one name have their ID beside it. GRE-2546 adds what each target printer then holds.
 
 **Apply reflow** is the one confirm. It becomes the queue's last change, so
 the Undo button and Ctrl+Z take it back in one step. On `queue_changed` nothing
@@ -517,7 +517,8 @@ request again by itself when a kept connection drops, and the core applies a pre
 only once. When the core is too busy to take the request, the dialog says so and to
 check the queue, because an earlier try may have gone through. After that answer or a
 404, the change before it can be undone again once the queue has been read and is
-still at the version which that change left. The outcome shows
+still at the version which that change left. While the queue cannot be read, the page
+tries again every 5 seconds until it can. The outcome shows
 at once, without waiting for that read, and the dialog stays open if the queue has
 emptied. It sits beside the buttons, which stay in view under a long plan. When the
 plate that has focus leaves the page, focus goes to the Reflow button. An Apply or an Undo pressed offline fails and is

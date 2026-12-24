@@ -12,6 +12,7 @@ import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { routes } from "../routes";
+import { DOUBT_POLL_MS } from "./queueUndo";
 
 const QUEUE = "/api/v2/printer-send-queue";
 const REFLOW = `${QUEUE}/reflow`;
@@ -238,6 +239,7 @@ const openWithF = async () => {
 const applyButton = (box: HTMLElement) => within(box).getByRole("button", { name: "Apply reflow" });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   onlineManager.setOnline(true);
   vi.unstubAllGlobals();
@@ -579,6 +581,54 @@ describe("Reflow", () => {
     expect(await screen.findByText(/^Last change:/)).toBeTruthy();
   });
 
+  it("offers the Undo again on Today once a core that was down for longer can be read", async () => {
+    let reads = 0;
+    let down = true;
+    serve({
+      apply: busyCore,
+      reread: () => {
+        reads += 1;
+        return down ? busyCore() : json({ items: [plate("b", "p1")], version: 8 });
+      },
+    });
+    const row = await screen.findByRole("row", { name: /b\.gcode/ });
+    fireEvent.keyDown(row, { key: "ArrowUp", altKey: true });
+    await screen.findByText(/^Last change:/);
+    fireEvent.click(document.querySelector('a[href="/today"]')!);
+    const box = await openWithF();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.click(applyButton(box), { detail: 1 });
+    await within(box).findByRole("alert");
+    fireEvent.click(within(box).getByRole("button", { name: "Keep the plan" }));
+    // The read and its three retries all fail.
+    await waitFor(() => expect(reads).toBeGreaterThanOrEqual(4));
+    expect(screen.queryByText(/^Last change:/)).toBeNull();
+    down = false;
+    await act(() => vi.advanceTimersByTimeAsync(DOUBT_POLL_MS));
+    expect(await screen.findByText(/^Last change:/)).toBeTruthy();
+    // It is known now, so the queue is left alone.
+    const told = reads;
+    await act(() => vi.advanceTimersByTimeAsync(3 * DOUBT_POLL_MS));
+    expect(reads).toBe(told);
+  });
+
+  it.each([
+    ["was too busy", busyCore],
+    ["no longer had the preview", () => problem(404, "not_found")],
+  ])("reads no queue on Today when the core %s and there is no Undo", async (_, end) => {
+    let reads = 0;
+    serve({
+      path: "/today",
+      apply: end,
+      reread: () => ((reads += 1), json({ items: [plate("b", "p1")], version: 7 })),
+    });
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    await within(box).findByRole("alert");
+    await act(() => new Promise((settled) => setTimeout(settled, 30)));
+    expect(reads).toBe(0);
+  });
+
   it("applies a plan once when Enter and a click arrive together", async () => {
     const { reflows } = serve({});
     const button = applyButton(await openWithF());
@@ -681,6 +731,16 @@ describe("Reflow", () => {
     const box = await openWithF();
     expect(box.textContent).toContain("from Core One 1 to Left bench");
     expect(box.textContent).not.toContain("Core One 2");
+  });
+
+  it("tells two printers of one name apart", async () => {
+    const alike = SCHEDULE.printers.map((p) =>
+      p.printer_id === "p1" ? p : { ...p, printer_name: "Core One" },
+    );
+    serve({ schedule: () => json({ ...SCHEDULE, printers: alike }) });
+    const box = await openWithF();
+    expect(box.textContent).toContain("from Core One 1 to Core One (printer p2)");
+    expect(box.textContent).toContain("from Core One 1 to Core One (printer p3)");
   });
 
   it("shows no plan before its printer names are read, and IDs when they cannot be", async () => {

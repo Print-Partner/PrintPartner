@@ -149,7 +149,13 @@ function Plan({ preview: { moves, skipped }, schedule }: Proposed) {
   useLayoutEffect(endPress, []);
   const view = schedule instanceof Error ? null : schedule;
   const names = new Map(view?.printers.map((p) => [p.printer_id, p.printer_name]));
-  const nameOf = (id: string) => names.get(id) ?? `printer ${id}`;
+  const shared = [...names.values()].filter((name, i, all) => all.indexOf(name) !== i);
+  const nameOf = (id: string) => {
+    const name = names.get(id);
+    if (name === undefined) return `printer ${id}`;
+    // The core takes two printers of one name, and the user must know which gets the plate.
+    return shared.includes(name) ? `${name} (printer ${id})` : name;
+  };
   const blocks =
     view && new Map(view.printers.flatMap((p) => p.blocks.map((block) => [block.id, block])));
   const details = (plate: Move | Skip) => {

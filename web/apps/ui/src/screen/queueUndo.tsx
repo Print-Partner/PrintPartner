@@ -110,7 +110,7 @@ function offeredStep(
  */
 export async function doubtUndo(queryClient: QueryClient, id: number) {
   const { id: last, step } = lastWrite(queryClient);
-  if (last !== id) return;
+  if (last !== id || step === null) return;
   setLastWrite(queryClient, { step, doubtedAt: Date.now() });
   const queue = queryClient.getQueryCache().find({ queryKey: sendQueueQuery.queryKey });
   if (queue?.isActive()) return;
@@ -263,6 +263,9 @@ const nextControl = (bar: HTMLElement | null) =>
   bar?.parentElement?.querySelector<HTMLElement>('[aria-keyshortcuts="Q"], a[href]') ??
   bar;
 
+/** How often to read the queue again while no read has told whether Undo still holds. */
+export const DOUBT_POLL_MS = 5_000;
+
 const UNDO_MUTATION = [...QUEUE_CHANGE, "undo"] as const;
 
 /**
@@ -281,6 +284,8 @@ export function QueueUndoBar() {
     staleTime: 0,
     // Leaving a screen ends the read that `doubtUndo` began, so the next bar reads the queue.
     enabled: ({ state }) => held !== null && doubtedAt !== null && state.dataUpdatedAt < doubtedAt,
+    // The core can be out of reach for longer than a read tries. This ends with `enabled`.
+    refetchInterval: DOUBT_POLL_MS,
   });
   const step = offeredStep(write, queue);
   const [said, say] = useAnnouncer();

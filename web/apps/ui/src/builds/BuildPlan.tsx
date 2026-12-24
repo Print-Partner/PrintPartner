@@ -27,6 +27,7 @@ import {
 } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
+import { buildsQuery } from "../core/builds";
 import { useModule } from "../core/modules";
 import { PLAN_NETWORK, planScope } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
@@ -1109,9 +1110,13 @@ function AcceptGate({
 
 const refreshAfterAccept = (client: QueryClient, id: number) =>
   Promise.all(
-    [planKey(id), ["core", "build", id], ["core", "workflow", id], ["core", "history", id]].map(
-      (queryKey) => reread(client, queryKey),
-    ),
+    [
+      planKey(id),
+      ["core", "build", id],
+      ["core", "workflow", id],
+      ["core", "history", id],
+      buildsQuery.queryKey,
+    ].map((queryKey) => reread(client, queryKey)),
   );
 
 type PinDraft = (id: number, onlyIfPinned?: boolean) => void;

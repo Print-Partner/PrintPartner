@@ -2524,9 +2524,10 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     ["Build", "/api/v2/plans/2"],
     ["workflow", "/api/v2/plans/2/workflow"],
     ["Plan", "/api/v2/plans/2/drafts"],
+    ["Builds", "/api/v2/plans"],
   ])("reads the %s again when its first read crossed the Accept", async (name, path) => {
     const drafts = () => json({ profile_id: 2, drafts: [DRAFT] });
-    const answer = overview[path] ?? drafts;
+    const answer = overview[path] ?? (name === "Builds" ? () => json({ profiles: [] }) : drafts);
     const { fetchMock, held, old, land, hold } = landing(path, answer, answer);
     const queryClient = renderAt(fetchMock);
     const gate = await openGate();
@@ -2537,7 +2538,7 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     // Overview reads the Build and its workflow. The Plan's own first read is behind the gate,
     // so only a dropped cache starts it again.
     if (name === "Plan") act(() => void queryClient.resetQueries({ queryKey: ["core", "plan", 2] }));
-    else fireEvent.click(screen.getByRole("link", { name: "Overview" }));
+    else fireEvent.click(screen.getByRole("link", { name: name === "Builds" ? name : "Overview" }));
     await waitFor(() => expect(old).toHaveLength(1));
     const asked = () => fetchMock.mock.calls.filter(([url]) => url === path).length;
     const first = asked();

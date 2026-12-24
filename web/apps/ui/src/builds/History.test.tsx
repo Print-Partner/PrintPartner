@@ -831,6 +831,49 @@ describe("GRE-2505 what was pressed stays with the Build, and the user is not pu
     expect(await screen.findByText(/A draft is open/)).toBeTruthy();
   });
 
+  it("reads the Plan again when a restore lands during a refresh the user left", async () => {
+    const { fetchMock, router, first } = await restoring();
+    await act(() => router.navigate("/builds/2/plan"));
+    await screen.findByRole("button", { name: "Start a draft" });
+    await act(() => router.navigate("/builds/2/sources"));
+    const inner = fetchMock.getMockImplementation()!;
+    let old: (() => void) | undefined;
+    fetchMock.mockImplementation((path, init) => {
+      const answer = inner(path, init);
+      if (old || path !== "/api/v2/plans/2/drafts") return answer;
+      return new Promise((done) => (old = () => done(answer)));
+    });
+    await act(() => router.navigate("/builds/2/plan"));
+    await waitFor(() => expect(old).toBeTruthy());
+    await act(() => router.navigate("/builds/2/history"));
+    first.land(restored());
+    await settled();
+    await act(() => router.navigate("/builds/2/plan"));
+    old!();
+    expect(await screen.findByText(/A draft is open/)).toBeTruthy();
+  });
+
+  it("sends a restore although an earlier one lands during the read before it", async () => {
+    const { fetchMock, router, queryClient, first } = await restoring();
+    await act(() => router.navigate("/builds/2/sources"));
+    queryClient.removeQueries({ queryKey: ["core", "plan", 2] });
+    const inner = fetchMock.getMockImplementation()!;
+    let read: (() => void) | undefined;
+    fetchMock.mockImplementation((path, init) => {
+      if (read || path !== "/api/v2/plans/2/drafts") return inner(path, init);
+      return new Promise((done) => (read = () => done(inner(path, init))));
+    });
+    await act(() => router.navigate("/builds/2/history"));
+    await screen.findByText("Snapshot before apply");
+    fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
+    await waitFor(() => expect(read).toBeTruthy());
+    first.land(restored());
+    await settled();
+    read!();
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+    expect(screen.queryByText(/Could not read the Plan/)).toBeNull();
+  });
+
   it("sends no restore when the user left during the read before it", async () => {
     const inner = restoreCore(restored);
     let read: (() => void) | undefined;

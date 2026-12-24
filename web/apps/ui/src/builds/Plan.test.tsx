@@ -2861,9 +2861,14 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
       const as = { ...held!, header: { ...held!.header, customer } };
       return { ...rest, draft_id: now.draftId, draft: as };
     };
+    // As in Rust, every draft gives its Parts new IDs.
+    const partId = (id: number) => now.draftId * 100 + id;
     const parts = () => ({
       ...workspace(draft()),
-      parts: [part(11, "bracket.stl", true, null), part(12, "gear.stl", false, now.gear)],
+      parts: [
+        part(partId(1), "bracket.stl", true, null),
+        part(partId(2), "gear.stl", false, now.gear),
+      ],
     });
     const change = (to: Partial<typeof now>) => {
       Object.assign(now, to, { version: now.version + 1, digest: now.digest + 1 });
@@ -2930,13 +2935,18 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
       change(elsewhere);
       const saved = { ...now };
       answer();
-      await screen.findByText(/^Not saved: /);
+      // A Part's row goes with its draft, so the note names what was typed in it.
+      const rowIsNew = box === GEARS && now.draftId === 17;
+      await (rowIsNew ? waitFor(() => expect(notes()).toBeTruthy()) : refusal());
       await act(() => new Promise((done) => setTimeout(done, 50)));
       expect(saves).toHaveLength(1);
       expect(now).toEqual(saved);
-      // What the user typed is still there. In another draft, only Enter or typing sends it.
-      expect(field(box).value).toBe(second);
-      if (now.draftId === 17) {
+      expect(field(box).value).toBe(rowIsNew ? String(now.gear) : second);
+      if (rowIsNew) {
+        expect(listed(notes()!)).toEqual([`stl/gear.stl quantity: ${Number(second)}`]);
+        fireEvent.change(field(box), { target: { value: second } });
+      } else if (now.draftId === 17) {
+        // In another draft, only Enter or typing sends it.
         fireEvent.focus(field("Name"));
         fireEvent.blur(field("Name"));
         fireEvent.blur(field(box));
@@ -2978,11 +2988,12 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
       await edit(box, second);
       slow = false;
       reads[0]!();
-      await screen.findByText(/^Not saved: /);
+      const rowIsNew = box === GEARS && now.draftId === 17;
+      await (rowIsNew ? waitFor(() => expect(notes()).toBeTruthy()) : refusal());
       await act(() => new Promise((done) => setTimeout(done, 50)));
       expect(saves).toHaveLength(1);
       expect(now).toEqual(saved);
-      expect(field(box).value).toBe(second);
+      expect(field(box).value).toBe(rowIsNew ? String(now.gear) : second);
     },
   );
 
@@ -2999,6 +3010,60 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     await waitFor(() => expect(saves).toHaveLength(2));
     await screen.findByText(/^Saved to the draft/);
     expect(String(box === GEARS ? now.gear : now.customer)).toBe(second);
+  });
+
+  it.each([
+    ["Customer", "Acme2", ["Acme3", "Acme4"], { customer: "Beta" }, { customer: "Acme2" }],
+    [GEARS, "7", ["5", "8"], { gear: 6 }, { gear: 7 }],
+  ])(
+    "does not send %s over the %s that another window set after this one's was replaced",
+    async (box, first, [second, third], others, again) => {
+      const { fetchMock, now, saves, change, answer, waiting } = replacing();
+      const queryClient = renderAt(fetchMock);
+      await edit(box, first);
+      await waitFor(() => expect(waiting()).toBe(1));
+      answer();
+      await screen.findByText(/^Saved to the draft/);
+      change(others);
+      await act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+      await waitFor(() => expect(field(box).value).toBe(String(Object.values(others)[0])));
+      change(again);
+      const saved = { ...now };
+      // Both go in one turn. The core refuses the first, and the second waits behind it.
+      await edit(box, second!);
+      await edit(box, third!);
+      await refusal();
+      await act(() => new Promise((done) => setTimeout(done, 50)));
+      expect(saves).toHaveLength(2);
+      expect(now).toEqual(saved);
+      expect(field(box).value).toBe(third);
+    },
+  );
+
+  it("names every refused edit, not only the last one", async () => {
+    const { fetchMock } = shared();
+    renderAt(fetchMock);
+    await edit("Customer", "Acme2");
+    await refusal();
+    await edit(GEARS, "7");
+    await screen.findByText(/^Not saved: .+ Also not saved: Customer: Acme2\.$/);
+  });
+
+  it("does not claim a quantity is missing from an accepted Plan that it cannot show", async () => {
+    const { fetchMock, held } = shared();
+    const { router } = renderRouted(fetchMock);
+    await edit(GEARS, "7");
+    await refusal();
+    await leave();
+    // Another window saves the same quantity and accepts it.
+    Object.assign(held, { gear: 7, version: 2, open: false });
+    await comeBack(router);
+    expect(listed(notes()!)).toEqual(["stl/gear.stl quantity: 7"]);
+    within(notes()!).getByText(/cannot tell whether the accepted Plan holds them\. Start a draft/);
+    // A draft of that Plan shows that it does.
+    held.open = true;
+    fireEvent.click(await screen.findByRole("button", { name: "Start a draft" }));
+    await waitFor(() => expect(notes()).toBeNull());
   });
 
   it("sends no refused edit to the next draft when the user only passes through a field", async () => {
@@ -3053,6 +3118,22 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     expect(field("Customer").value).toBe("Acme2");
   });
 
+  it("names what was being typed in a Part's row when another draft took its place", async () => {
+    const { fetchMock, saves, change, answer } = replacing();
+    answer();
+    const queryClient = renderAt(fetchMock);
+    await screen.findByRole("textbox", { name: GEARS });
+    fireEvent.change(field(GEARS), { target: { value: "7" } });
+    change({ draftId: 17, gear: 6 });
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+    await waitFor(() => expect(notes()).toBeTruthy());
+    expect(listed(notes()!)).toEqual(["stl/gear.stl quantity: 7"]);
+    expect(field(GEARS).value).toBe("6");
+    fireEvent.keyDown(field(GEARS), { key: "Enter" });
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(saves).toEqual([]);
+  });
+
   it("still names an edit that was not sent once a later one is saved", async () => {
     const { fetchMock, now, change, answer, waiting } = replacing();
     renderAt(fetchMock);
@@ -3084,7 +3165,6 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
   it.each([
     ["Customer", "Acme2", "another draft", { draftId: 17, customer: "Beta" }],
     ["Customer", "Acme2", "a newer value", { customer: "Beta" }],
-    [GEARS, "7", "another draft", { draftId: 17, gear: 6 }],
     [GEARS, "7", "a newer value", { gear: 6 }],
   ])(
     "does not send %s %s over %s that came while it was typed",

@@ -177,12 +177,16 @@ memory only, so a reload drops it.
 Leaving a field saves only what was typed in it since the last try. After a failed
 save the field keeps the typed value, and only typing in it again, or Enter in it,
 sends that value. The status line names such edits, also after a later save of
-another field went through.
+another field went through or was refused too.
 
 A save is for the draft on screen when its value was typed. If another draft takes
 its place, or another window changes the same field meanwhile, the save is not
-sent and the field keeps the typed value. This covers a save that waits behind
-another one and a value typed before the change came in.
+sent. This covers a save that waits behind another one and a value typed before
+the change came in. The field keeps the typed value, except a quantity in another
+draft: its row shows that draft's quantity, and the list names the typed one.
+
+Only a draft shows its Parts. With none open the list says that it cannot tell
+whether the accepted Plan holds a Part edit, and a new draft settles that.
 
 The Sources tab lists each layer's Source and the revision the Accepted Plan
 used, then each Source's files grouped as in Library, with a thumbnail beside

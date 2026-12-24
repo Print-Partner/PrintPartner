@@ -326,6 +326,11 @@ function useSettledWrites(writes: Writes, keys: readonly string[]) {
   });
 }
 
+const failureText = (error: Error) =>
+  staleInputs(error) || error.message === SOURCE_CHANGED
+    ? "Not saved. Your unsaved values are kept in this workspace."
+    : `${resendable(error) ? "Save not confirmed" : "Not saved"}: ${refusalText(error, "save")}`;
+
 /** What the last write did, and what earlier ones left unsaved, read out politely. */
 function SaveStatus({
   writes,
@@ -338,28 +343,23 @@ function SaveStatus({
 }) {
   // Writes run one at a time, so the last submitted is the last settled.
   const last = writes.header.submittedAt >= writes.parts.submittedAt ? writes.header : writes.parts;
-  const unsaved = useFailedEdits(edits, plan);
   // A refusal goes once nothing of it is left to save. A 401 stays: it asks to sign in.
   const sent = last.variables?.sent;
   const failed = sent && !signedOut(last.error) && !edits.isLeft(sent) ? null : last.error;
+  // The refusal is of the last save, so what an earlier one left is named beside it.
+  const unsaved = useFailedEdits(edits, plan, failed ? sent : undefined).join("; ");
   const text =
     writes.header.isPending || writes.parts.isPending
       ? "Saving to the draft"
       : failed
-        ? staleInputs(failed) || failed.message === SOURCE_CHANGED
-          ? "Not saved. Your unsaved values are kept in this workspace."
-          : `${resendable(failed) ? "Save not confirmed" : "Not saved"}: ${refusalText(failed, "save")}`
-        : unsaved.length > 0
-          ? `Not saved: ${unsaved.join("; ")}. Enter again what you still need.`
+        ? `${failureText(failed)}${unsaved && ` Also not saved: ${unsaved}.`}`
+        : unsaved
+          ? `Not saved: ${unsaved}. Enter again what you still need.`
           : last.isSuccess
             ? "Saved to the draft. The Build changes only when you accept."
             : "";
   return (
-    <p
-      role="status"
-      className="pp-save-status"
-      data-failed={failed || unsaved.length > 0 ? "" : undefined}
-    >
+    <p role="status" className="pp-save-status" data-failed={failed || unsaved ? "" : undefined}>
       {failed && signedOut(failed) ? <SignedOutNote /> : text}
     </p>
   );

@@ -55,6 +55,7 @@ import {
 import { DRAFT_OPEN, NO_DRAFT, PLATES_CLEARED } from "./planCopy";
 import {
   acceptBody,
+  previewsPlan,
   fieldName,
   fieldsOf,
   headerOf,
@@ -79,6 +80,7 @@ import {
   useOwner,
   useUnsavedEdits,
   type SentEdits,
+  type SomeEdits,
   type UnsavedEdits,
 } from "./unsavedEdits";
 import "./job-parts.css";
@@ -138,6 +140,8 @@ interface SentAccept {
   draftId: number;
   body: AcceptDraftRequest;
   key: string;
+  /** The edits that the previewed draft holds. */
+  holds: SomeEdits;
 }
 
 const sendAccept = ({ id, draftId, body, key }: SentAccept) =>
@@ -442,15 +446,17 @@ function HeaderForm({
     const base = fieldsOf(saved);
     const value = (text: string) => headerOf({ ...base, [field]: text })[field];
     // The latest unsettled write's value for it, or else the saved value.
-    const sent = held.findLast((write) => carries(write, field) && !edits.hasFailed(write.sent))
-      ?.changes[field];
-    return value(text) !== value(sent ?? base[field]);
+    const last = held.findLast((write) => carries(write, field));
+    // What is saved is not known until the Plan has been read again.
+    if (last && edits.hasFailed(last.sent)) return true;
+    return value(text) !== value(last?.changes[field] ?? base[field]);
   };
   const commit = () => {
     const header = headerOf(fields);
     setInvalid(header.name === "");
     if (header.name === "" || offline || locked || typed.size === 0) return;
     const changed = [...typed].filter((field) => differs(field, fields[field]));
+    for (const field of typed) if (!changed.includes(field)) edits.clear(headerEdit(field));
     setTyped(new Set());
     // Every field now holds its saved value, or the one a save on its way carries.
     if (changed.length === 0) return clearRefusal(writes.header.error, writes.header.reset);
@@ -488,9 +494,7 @@ function HeaderForm({
               onChange={(event) => {
                 setFields({ ...fields, [f.field]: event.target.value });
                 setTyped(new Set(typed).add(f.field));
-                if (differs(f.field, event.target.value))
-                  edits.type(owner, headerEdit(f.field), headerValue(f.field, event.target.value));
-                else edits.clear(headerEdit(f.field));
+                edits.type(owner, headerEdit(f.field), headerValue(f.field, event.target.value));
               }}
               onBlur={commit}
               onKeyDown={onKeyDown}
@@ -531,7 +535,9 @@ function useQuantityField(
   locked: boolean,
   on: {
     save: (choice: PlanChoice) => string;
-    type: (text: string, differs: boolean) => void;
+    type: (text: string) => void;
+    /** Nothing typed is left to save. */
+    clear: () => void;
     /** Whether the core has already refused `queued`, or never confirmed it. */
     hasFailed: () => boolean;
   },
@@ -556,17 +562,14 @@ function useQuantityField(
   }
   const [invalid, setInvalid] = useState(false);
   /** What the field will hold without a write of its text. */
-  const expected = () =>
-    queued?.kind === "set_quantity_override" && !on.hasFailed()
-      ? queued.value
-      : part.quantity_override;
+  const expected = queued?.kind === "set_quantity_override" ? queued.value : part.quantity_override;
   return {
     text,
     invalid,
     type: (value: string) => {
       setText(value);
       setEdited(true);
-      on.type(value, quantityValue(value) !== expected());
+      on.type(value);
     },
     commit: () => {
       const value = quantityValue(text);
@@ -574,7 +577,11 @@ function useQuantityField(
       // A blur with nothing typed since the last write sends nothing.
       if (value === "invalid" || locked || !edited) return;
       setEdited(false);
-      if (value === expected()) return writes.quantityBack(quantityChoice(part, value));
+      // After a failed save, what is saved is not known until the Plan has been read again.
+      if (value === expected && !on.hasFailed()) {
+        on.clear();
+        return writes.quantityBack(quantityChoice(part, value));
+      }
       setSentKey(on.save(quantityChoice(part, value)));
     },
   };
@@ -655,13 +662,11 @@ function PartRow({
     return key;
   };
   const queuedQuantity = queued("set_quantity_override");
+  const quantityField = choiceEdit(quantityChoice(part, null));
   const quantity = useQuantityField(part, writes, queuedQuantity?.choice, locked || offline, {
     save,
-    type: (text, differs) => {
-      const field = choiceEdit(quantityChoice(part, null));
-      if (differs) edits.type(owner, field, quantityEdit(part, text));
-      else edits.clear(field);
-    },
+    type: (text) => edits.type(owner, quantityField, quantityEdit(part, text)),
+    clear: () => edits.clear(quantityField),
     hasFailed: () => Boolean(queuedQuantity?.sent && edits.hasFailed(queuedQuantity.sent)),
   });
   const included = useIncludedField(part, writes, queued("set_included")?.choice, save);
@@ -1047,7 +1052,7 @@ function GateOutcome({
 function useAccept(
   id: number,
   draftId: number,
-  onAccepted: (receipt: AcceptDraftReceipt) => void,
+  onAccepted: (receipt: AcceptDraftReceipt, sent: SentAccept) => void,
   onRefused: () => void,
 ) {
   const client = useQueryClient();
@@ -1071,10 +1076,10 @@ function useAccept(
       waiting.current = false;
     },
   });
-  const send = (previewed: DraftAcceptPreview) => {
+  const send = (previewed: DraftAcceptPreview, holds: SomeEdits) => {
     if (waiting.current) return;
     waiting.current = true;
-    open.current ??= { id, draftId, body: acceptBody(previewed), key: newKey() };
+    open.current ??= { id, draftId, body: acceptBody(previewed), key: newKey(), holds };
     accept.mutate(open.current);
   };
   const forgetRefusal = () => {
@@ -1127,7 +1132,11 @@ function AcceptGate({
   const { accept, send, forgetRefusal } = useAccept(
     id,
     draftId,
-    onAccepted,
+    (receipt, { holds }) => {
+      // This looks at every edit, those that the draft held too.
+      onAccepted(receipt);
+      edits.published(holds);
+    },
     () => void preview.refetch(),
   );
   const stage = useMutation({
@@ -1146,10 +1155,19 @@ function AcceptGate({
   useLayoutEffect(endPress, [match.needed, data, stage.isSuccess]);
   const overdue = useOverdue(accept.isPending, ACCEPT_ANSWER_MS);
   const leftOut = useLeftOut(edits, plan);
+  // The list says what `plan` lacks, so it holds for Accept only when that is what was previewed.
+  // Another window can have saved, or saved over, an edit between the two reads.
+  const apart = edits.all().size > 0 && data !== undefined && !previewsPlan(data, plan);
+  const { refetch } = preview;
+  useEffect(() => {
+    if (!apart || replaced) return;
+    void client.invalidateQueries({ queryKey: planKey(id) });
+    void refetch();
+  }, [apart, replaced, data, plan, client, id, refetch]);
   const blocked = gateBlocked({
     replaced,
     leftOut: leftOut.waiting,
-    preview,
+    preview: { isError: preview.isError, isFetching: preview.isFetching || apart },
     data,
     needsMatch: match.needed,
     offline,
@@ -1192,7 +1210,7 @@ function AcceptGate({
           className="pp-button pp-button-primary"
           aria-disabled={blocked ? true : undefined}
           aria-describedby={blocked ? reasonId : undefined}
-          onClick={() => !blocked && data && send(data)}
+          onClick={() => !blocked && data && send(data, edits.savedIn(plan))}
         >
           Accept
         </button>

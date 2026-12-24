@@ -2668,6 +2668,149 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     expect(listed(notes()!)).toEqual([NAME]);
   });
 
+  /** A core that refuses this window's edits while another window saves what `held` says. */
+  const shared = () => {
+    const held = { customer: "Acme", gear: 4, version: 1, open: true };
+    const reads: (() => void)[] = [];
+    let slow = false;
+    const inner = refusing((path) => {
+      if (!path.endsWith("/apply")) return undefined;
+      held.open = false;
+      return json(RECEIPT);
+    });
+    const now = (path: string) => {
+      const { draft, ...header } = draftHeader(held.version);
+      if (path.endsWith("/accept-preview")) return json(preview(held.version));
+      if (path === "/api/v2/plans/2/drafts")
+        return json({ profile_id: 2, drafts: held.open ? [DRAFT] : [] });
+      if (path === "/api/v2/plans/2/drafts/9/header")
+        return json({
+          ...header,
+          draft: { ...draft!, header: { ...draft!.header, customer: held.customer } },
+        });
+      return json({
+        ...workspace(),
+        parts: [part(11, "bracket.stl", true, null), part(12, "gear.stl", false, held.gear)],
+      });
+    };
+    const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      if (init?.method || !/\/drafts(\/9(\/header|\/accept-preview)?)?$/.test(path)) return inner(path, init);
+      return slow && !path.endsWith("/accept-preview")
+        ? new Promise<Response>((done) => reads.push(() => done(now(path))))
+        : Promise.resolve(now(path));
+    }) as typeof inner;
+    const release = async () => {
+      slow = false;
+      reads.forEach((read) => read());
+      await act(() => new Promise((done) => setTimeout(done, 50)));
+    };
+    return { fetchMock, held, reads, hold: () => void (slow = true), release };
+  };
+  const GEARS = "Quantity of gear.stl, blank for 2 from the Source";
+
+  it.each([
+    ["customer", "Customer", "Acme2", "Acme", "Customer: Acme"],
+    ["quantity", GEARS, "7", "4", "stl/gear.stl quantity: 4"],
+  ])(
+    "names a refused %s set back to the old value while another window's is being read",
+    async (_, box, value, old, name) => {
+      const { fetchMock, held, reads, hold, release } = shared();
+      renderAt(fetchMock);
+      await screen.findByRole("textbox", { name: box });
+      hold();
+      await edit(box, value);
+      await waitFor(() => expect(reads.length).toBeGreaterThan(0));
+      Object.assign(held, { customer: "Beta", gear: 6, version: 2 });
+      await edit(box, old);
+      await release();
+      await refusal();
+      expect(field(box).value).toBe(old);
+      const gate = await openGate();
+      expect(listed(await within(gate).findByRole("alert"))).toEqual([name]);
+      fireEvent.click(within(gate).getByRole("checkbox", { name: "Go on without them" }));
+      const accept = within(gate).getByRole("button", { name: "Accept" });
+      await waitFor(() => expect(accept.getAttribute("aria-disabled")).toBeNull());
+      fireEvent.click(accept);
+      await screen.findByText(/^Accepted\./);
+      const sent = writes(fetchMock).length;
+      const customer = field("Customer");
+      fireEvent.focus(customer);
+      fireEvent.blur(customer);
+      await release();
+      expect(writes(fetchMock)).toHaveLength(sent);
+    },
+  );
+
+  it.each([
+    ["Customer", "Acme2", "Acme", "Beta"],
+    [GEARS, "7", "4", "6"],
+  ])("forgets what was typed in %s once it is set back", async (box, value, old, others) => {
+    const { fetchMock, held } = shared();
+    const queryClient = renderAt(fetchMock);
+    const input = await screen.findByRole<HTMLInputElement>("textbox", { name: box });
+    fireEvent.change(input, { target: { value } });
+    fireEvent.change(input, { target: { value: old } });
+    fireEvent.blur(input);
+    Object.assign(held, { customer: "Beta", gear: 6, version: 2 });
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+    await waitFor(() => expect(input.value).toBe(others));
+    const accept = within(await openGate()).getByRole("button", { name: "Accept" });
+    await waitFor(() => expect(accept.getAttribute("aria-disabled")).toBeNull());
+    expect(writes(fetchMock)).toEqual([]);
+  });
+
+  it("drops an edit from the gate that another window saved since the Plan was read", async () => {
+    const { fetchMock, held } = shared();
+    renderAt(fetchMock);
+    await edit(GEARS, "7");
+    await refusal();
+    await waitFor(() => expect(screen.queryByText("Saving to the draft")).toBeNull());
+    Object.assign(held, { gear: 7, version: 2 });
+    const gate = await openGate();
+    const accept = within(gate).getByRole("button", { name: "Accept" });
+    await waitFor(() => expect(accept.getAttribute("aria-disabled")).toBeNull());
+    expect(within(gate).queryByRole("alert")).toBeNull();
+  });
+
+  it("waits to accept until it knows whether another window saved over an edit", async () => {
+    const { fetchMock, held, hold, release } = shared();
+    renderAt(fetchMock);
+    await edit(GEARS, "7");
+    Object.assign(held, { gear: 7, version: 2 });
+    await refusal();
+    await waitFor(() => expect(screen.queryByText("Saving to the draft")).toBeNull());
+    Object.assign(held, { gear: 8, version: 3 });
+    hold();
+    const gate = await openGate();
+    await within(gate).findByText(/saves a snapshot/);
+    const accept = within(gate).getByRole("button", { name: "Accept" });
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(accept.getAttribute("aria-disabled")).toBe("true");
+    await release();
+    expect(listed(await within(gate).findByRole("alert"))).toEqual(["stl/gear.stl quantity: 7"]);
+    fireEvent.click(within(gate).getByRole("checkbox", { name: "Go on without them" }));
+    await waitFor(() => expect(accept.getAttribute("aria-disabled")).toBeNull());
+  });
+
+  it("does not name a quantity after an Accept that published it", async () => {
+    const { fetchMock, held } = shared();
+    renderAt(fetchMock);
+    await edit(GEARS, "7");
+    Object.assign(held, { gear: 7, version: 2 });
+    await refusal();
+    await edit("Customer", "Acme2");
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+    await refusal();
+    const gate = await openGate();
+    expect(listed(await within(gate).findByRole("alert"))).toEqual(["Customer: Acme2"]);
+    fireEvent.click(within(gate).getByRole("checkbox", { name: "Go on without them" }));
+    const accept = within(gate).getByRole("button", { name: "Accept" });
+    await waitFor(() => expect(accept.getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(accept);
+    await screen.findByRole("button", { name: "Start a draft" });
+    expect(listed(notes()!)).toEqual(["Customer: Acme2"]);
+  });
+
   /** A core that saves quantities and answers each save only when told to. */
   const saving = () => {
     const answers: ((response: Response) => void)[] = [];

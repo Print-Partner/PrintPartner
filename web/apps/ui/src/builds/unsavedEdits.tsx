@@ -26,6 +26,9 @@ export interface SentEdits {
   values: Readonly<Record<string, TypedValue>>;
 }
 
+/** Edits by field, each as it was at one moment. */
+export type SomeEdits = readonly (readonly [string, Edit])[];
+
 /**
  * The edits of one Build's Plan that the core has not saved, one for each field. It outlives the
  * Plan tab, so an edit stays named when its field goes and when its save fails after that.
@@ -55,7 +58,7 @@ function createUnsavedEdits() {
     },
     type: (owner: string, field: string, value: TypedValue) =>
       change((next) => next.set(field, { ...value, at: ++clock, state: "typed", owner })),
-    /** The field holds its saved value again, or the one a save on its way carries. */
+    /** The user left the field with its saved value in it, or the one a save on its way carries. */
     clear: (field: string) => edits.has(field) && change((next) => next.delete(field)),
     send: (owner: string, values: SentEdits["values"]): SentEdits => {
       const at = ++clock;
@@ -81,6 +84,13 @@ function createUnsavedEdits() {
     },
     /** Known before the save settles, which waits until the Plan has been read again. */
     hasFailed: ({ at }: SentEdits) => failures.has(at),
+    /** The edits that `plan` holds, which an Accept of it publishes. */
+    savedIn: (plan: PlanData): SomeEdits => [...edits].filter(([, edit]) => edit.isSavedIn(plan)),
+    /** Lets go of these, except where the user has typed since. */
+    published: (some: SomeEdits) =>
+      change((next) =>
+        some.forEach(([field, edit]) => next.get(field) === edit && next.delete(field)),
+      ),
     enter: (owner: string) => void onScreen.add(owner),
     leave: (owner: string) => {
       onScreen.delete(owner);

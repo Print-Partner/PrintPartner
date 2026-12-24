@@ -41,7 +41,7 @@ const APPLY_REFUSED: Record<string, string> = {
   queue_changed:
     "The queue, a printer or a spool changed since this preview, so nothing moved. Preview again to see the new plan.",
   not_found:
-    "This preview was already applied or is no longer kept, so this press moved nothing. Preview again to see the queue as it is now.",
+    "The core no longer has this preview. It may have been applied already, so check the queue. Preview again to see the plan as it is now.",
 };
 
 const APPLY = [...QUEUE_CHANGE, "reflow"] as const;
@@ -80,6 +80,13 @@ const applyProblem = (error: Error) =>
   (resendable(error)
     ? `The core's answer did not arrive, so the plates may have moved. Check the queue before you try again. ${reason(error)}`
     : `Nothing moved: ${reason(error)}`);
+
+/**
+ * Whether the plates may have moved. The core applies a preview once, and a browser sends a request
+ * again by itself when a kept connection drops: `not_found` can answer that second one.
+ */
+const mayHaveMoved = (error: Error) =>
+  resendable(error) || (error instanceof CoreError && error.code === "not_found");
 
 /** "364 g recorded, 1 plate has no weight": a missing value is counted, never taken as zero. */
 function total(values: (number | null)[], words: (sum: number) => string, missing: string) {
@@ -246,7 +253,7 @@ function ReflowDialog({ printers, onClose }: { printers: Printers; onClose: () =
     mutationFn: applyPreview,
     onMutate: () => {
       setOutcome(null);
-      return when.format(new Date());
+      return { pressed: when.format(new Date()), after: lastWriteId(queryClient) };
     },
     onSuccess: (receipt) => {
       const summary = `Reflow moved ${plural(receipt.moves.length, "plate")}`;
@@ -258,10 +265,10 @@ function ReflowDialog({ printers, onClose }: { printers: Printers; onClose: () =
       onClose();
       void rereadQueue(queryClient);
     },
-    onError: (error, _previewId, pressed) => {
-      setOutcome({ failed: `Reflow, ${pressed}: ${applyProblem(error)}` });
-      // The plates may have moved, so the change before this one may no longer be the last.
-      if (resendable(error)) forgetUndo(queryClient);
+    onError: (error, _previewId, press) => {
+      setOutcome({ failed: `Reflow, ${press?.pressed}: ${applyProblem(error)}` });
+      // The change before this one may no longer be the last.
+      if (press && mayHaveMoved(error)) forgetUndo(queryClient, press.after);
       void rereadQueue(queryClient);
     },
   });
@@ -331,14 +338,14 @@ export function ReflowControl({ printers }: { printers: Printers }) {
   const [refused, setRefused] = useState<string | null>(null);
   if (refused && refused !== off) setRefused(null);
   const button = useRef<HTMLButtonElement>(null);
-  const failure = useRef<HTMLDivElement>(null);
   const start = () => {
     if (off) {
       setRefused(off);
       return say(off);
     }
-    // Apply takes the failure away, and with it the button that focus would come back to.
-    if (failure.current?.contains(document.activeElement)) button.current?.focus();
+    // Apply can take these away, and with them the button that focus would come back to.
+    if (document.activeElement?.closest(".pp-reflow-outcome, .pp-queue-undo"))
+      button.current?.focus();
     setOpen(true);
   };
   useScreenKey("f", start);
@@ -369,7 +376,7 @@ export function ReflowControl({ printers }: { printers: Printers }) {
         </span>
       )}
       {outcome && "failed" in outcome && (
-        <div ref={failure} className="pp-reflow-outcome">
+        <div className="pp-reflow-outcome">
           <p role="alert">{outcome.failed}</p>
           <button type="button" className="pp-button" {...oncePerPress(dismiss)}>
             Dismiss

@@ -171,6 +171,12 @@ function serve({
         version += 1;
         return json({ items: queue, version });
       }
+      const reorder = /\/items\/([^/]+)\/position$/.exec(path);
+      if (reorder) {
+        version += 1;
+        const item = queue.find(({ id }) => id === reorder[1])!;
+        return json({ item, version, undo_token: "undo-2" });
+      }
       return json({}, 405);
     }
     if (path === "/health")
@@ -284,7 +290,11 @@ describe("Reflow", () => {
       () => problem(409, "queue_changed"),
       /changed since this preview, so nothing moved/,
     ],
-    ["not_found", () => problem(404, "not_found"), /already applied or is no longer kept/],
+    [
+      "not_found",
+      () => problem(404, "not_found"),
+      /may have been applied already, so check the queue/,
+    ],
     ["a lost answer", () => Promise.reject(new TypeError("network")), /may have moved/],
   ])("on %s it says so, leaves no undo step and previews again", async (_, apply, words) => {
     const { reflows } = serve({ apply });
@@ -393,6 +403,70 @@ describe("Reflow", () => {
     undo();
     await act(() => new Promise((settled) => setTimeout(settled, 20)));
     expect(undos()).toEqual([]);
+  });
+
+  it("never undoes the Reflow before one whose answer is lost at that moment", async () => {
+    const { answer, undo, undos } = await secondReflow();
+    await act(async () => {
+      const lost = answer(problem(503, "unavailable"));
+      // The answer is in, and the page still offers the Undo.
+      for (let turn = 0; turn < 200 && screen.queryByText(/^Reflow, /) === null; turn += 1) {
+        await Promise.resolve();
+        undo();
+      }
+      expect(screen.getByText(/^Last change:/)).toBeTruthy();
+      await lost;
+    });
+    await screen.findByText(/^Reflow, .*may have moved/);
+    expect(undos()).toEqual([]);
+  });
+
+  it("offers no Undo after a preview the core no longer has, which a resent Apply can answer", async () => {
+    const { answer, undo, undos } = await secondReflow();
+    await answer(problem(404, "not_found"));
+    await screen.findByText(/^Reflow, .*may have been applied already/);
+    expect(screen.queryByText(/^Last change:/)).toBeNull();
+    undo();
+    await act(() => new Promise((settled) => setTimeout(settled, 20)));
+    expect(undos()).toEqual([]);
+  });
+
+  it("keeps the Undo of a reorder that followed a lost Reflow", async () => {
+    let lose = () => {};
+    const { posts } = serve({
+      apply: () => new Promise((_, reject) => (lose = () => reject(new TypeError("network")))),
+    });
+    const box = await openWithF();
+    fireEvent.click(applyButton(box), { detail: 1 });
+    fireEvent.click(await within(box).findByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const row = screen.getByRole("row", { name: /b\.gcode/ });
+    fireEvent.keyDown(row, { key: "ArrowUp", altKey: true });
+    const last = await screen.findByText(/^Last change:/);
+    await act(async () => lose());
+    await screen.findByText(/^Reflow, .*may have moved/);
+    expect(last.isConnected).toBe(true);
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await waitFor(() =>
+      expect(posts.at(-1)).toEqual({ path: `${QUEUE}/undo`, body: { undo_token: "undo-2" } }),
+    );
+  });
+
+  it("returns focus to the Reflow button when F was pressed on an Undo that is gone", async () => {
+    let lost = false;
+    serve({ apply: () => (lost ? problem(503, "unavailable") : undefined) });
+    fireEvent.click(applyButton(await openWithF()), { detail: 1 });
+    await screen.findByText("Last change: Reflow moved 2 plates");
+    lost = true;
+    screen.getByRole("button", { name: "Undo" }).focus();
+    fireEvent.keyDown(document.activeElement!, { key: "f" });
+    const box = await dialog();
+    await within(box).findByText(/^Moves 2 plates/);
+    fireEvent.click(applyButton(box), { detail: 1 });
+    await within(box).findByRole("alert");
+    fireEvent.click(within(box).getByRole("button", { name: "Keep the plan" }));
+    const button = await trigger();
+    await waitFor(() => expect(document.activeElement).toBe(button));
   });
 
   it("still undoes the Reflow before one that the core refused", async () => {

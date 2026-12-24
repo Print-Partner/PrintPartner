@@ -87,8 +87,10 @@ export function spendUndo(queryClient: QueryClient, tokens: readonly string[]) {
 export const useLastWriteId = () => useQuery(undoQuery).data.id;
 export const lastWriteId = (queryClient: QueryClient) => lastWrite(queryClient).id;
 
-/** Offers no Undo: a write whose answer was lost may have followed the last change. */
-export const forgetUndo = (queryClient: QueryClient) => void setLastWrite(queryClient, {});
+/** Offers no Undo for write `id`, if it is still the last: one whose answer was lost may have followed. */
+export function forgetUndo(queryClient: QueryClient, id: number) {
+  if (lastWriteId(queryClient) === id) setLastWrite(queryClient, {});
+}
 
 /** Starts the mutation key of a queue change that Undo waits for: it may be the next last one. */
 export const QUEUE_CHANGE = ["queue-change"] as const;
@@ -293,6 +295,8 @@ export function QueueUndoBar() {
   const run = useRef(() => {});
   run.current = () => {
     if (!step || queryClient.isMutating({ mutationKey: QUEUE_CHANGE }) > 0) return;
+    // A lost answer drops the step a moment before the page shows that.
+    if (lastWrite(queryClient).step?.token !== step.token) return;
     if (offline) return setProblem(OFFLINE_REASON);
     undo.mutate(step);
   };

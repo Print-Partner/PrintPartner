@@ -509,10 +509,11 @@ dialog says so and leaves them out. GRE-2546 adds what each target printer then
 holds.
 
 **Apply reflow** is the one confirm. It becomes the queue's last change, so
-the Undo button and Ctrl+Z take it back in one step. On `queue_changed` or
-`not_found` nothing moves, the dialog says so and offers **Preview again**.
-When the answer is lost, or the core answers 5xx, it says the plates may have
-moved. It says so at once, without waiting for the queue to be read again, and
+the Undo button and Ctrl+Z take it back in one step. On `queue_changed` nothing
+moves, the dialog says so and offers **Preview again**. When the answer is lost,
+or the core answers 5xx or `not_found`, it says the plates may have moved: a
+browser sends a request again by itself when a kept connection drops, and the
+core applies a preview only once. It says so at once, without waiting for the queue to be read again, and
 stays open if the queue has emptied. The outcome shows beside the buttons, which
 stay in view under a long plan. An Apply or an Undo pressed offline fails and is
 never kept to send later. Farm shows the Undo step even while the queue is still

@@ -254,10 +254,10 @@ export function SourceRows({
             {[source.source_type, source.category].filter(Boolean).join(", ")}
           </span>
         </th>
-        <td>
+        <td data-label="Revision">
           <LineCell line={revisionText(source)} />
         </td>
-        <td>
+        <td data-label="Sync">
           <div className={github ? "pp-sync-cell" : undefined}>
             <span role={live}>
               <LineCell line={syncLine(source, phase)} />
@@ -276,7 +276,7 @@ export function SourceRows({
             )}
           </div>
         </td>
-        <td>{activity}</td>
+        <td data-label="Latest activity">{activity}</td>
         <td>
           {source.source_kind !== "github" && (
             <label className="pp-button pp-file-button">

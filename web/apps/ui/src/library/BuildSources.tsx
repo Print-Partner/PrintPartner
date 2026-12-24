@@ -279,10 +279,10 @@ function SourcesBody({ build, layers }: BuildData) {
     }
     return (
       <>
-        <td>
+        <td data-label="Current revision">
           <LineCell line={revisionText(source)} />
         </td>
-        <td>
+        <td data-label="Accepted Plan uses">
           <LineCell line={acceptedRevisionText(build.freshness, source)} />
         </td>
       </>
@@ -311,7 +311,7 @@ function SourcesBody({ build, layers }: BuildData) {
         <tbody>
           {layered.map((layer) => (
             <tr key={layer.id}>
-              <td>{layer.layer_type}</td>
+              <td data-label="Layer">{layer.layer_type}</td>
               <th scope="row">{layer.project_name ?? "No Source"}</th>
               {!layer.project_id ? (
                 <td colSpan={2}>

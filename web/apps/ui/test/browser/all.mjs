@@ -18,6 +18,7 @@ const checks = [
   "reflow.browser.mjs",
   "fleet-spools.browser.mjs",
   "signed-out.browser.mjs",
+  "phone-tables.browser.mjs",
 ];
 const statuses = checks.map((check) => {
   const script = fileURLToPath(new URL(check, import.meta.url));

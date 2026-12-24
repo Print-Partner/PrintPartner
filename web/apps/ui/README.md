@@ -174,10 +174,15 @@ same draft revision, so the list is right for what it publishes. If the Plan
 cannot be read, the gate says so and offers to check again. The list is kept in
 memory only, so a reload drops it.
 
-A save that waits behind another one is for the draft it was made in. If another
-draft takes its place, or another window changes the same field meanwhile, the
-save is not sent and the field keeps the typed value. In a new draft, only typing
-in that field again, or Enter in it, sends that value.
+Leaving a field saves only what was typed in it since the last try. After a failed
+save the field keeps the typed value, and only typing in it again, or Enter in it,
+sends that value. The status line names such edits, also after a later save of
+another field went through.
+
+A save is for the draft on screen when its value was typed. If another draft takes
+its place, or another window changes the same field meanwhile, the save is not
+sent and the field keeps the typed value. This covers a save that waits behind
+another one and a value typed before the change came in.
 
 The Sources tab lists each layer's Source and the revision the Accepted Plan
 used, then each Source's files grouped as in Library, with a thumbnail beside

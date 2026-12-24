@@ -1043,7 +1043,7 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     expect(field("Customer").value).toBe("Acme");
   });
 
-  it("retries a refused header save on the next blur, even while a Part write runs", async () => {
+  it("sends a refused header save again on Enter, even while a Part write runs", async () => {
     const puts: string[] = [];
     const held: (() => void)[] = [];
     const fetchMock = core({
@@ -1071,7 +1071,9 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     await screen.findByText(/Not saved/);
     fireEvent.click(screen.getByRole("checkbox", { name: "Include gear.stl" }));
     await waitFor(() => expect(writes(fetchMock).some((w) => w.path.endsWith("/save"))).toBe(true));
+    // A blur sends only what was typed since the last try.
     fireEvent.blur(field("Name"));
+    fireEvent.keyDown(field("Name"), { key: "Enter" });
     act(() => held.splice(0).forEach((release) => release()));
     await waitFor(() => expect(puts).toEqual(["Bracket kit v3", "Bracket kit v3"]));
   });
@@ -1135,7 +1137,7 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     expect(box.checked).toBe(false);
   });
 
-  it("reports the write that settled last, not an older refusal", async () => {
+  it("still names an older refusal after a later save", async () => {
     const receipt = {
       profile_id: 2,
       draft_id: 9,
@@ -1157,8 +1159,7 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     fireEvent.blur(name);
     await screen.findByText(/Not saved/);
     fireEvent.click(screen.getByRole("checkbox", { name: "Include gear.stl" }));
-    await screen.findByText("Saved to the draft. The Build changes only when you accept.");
-    expect(screen.queryByText(/Not saved/)).toBeNull();
+    await screen.findByText("Not saved: Name: Bracket kit v3. Enter again what you still need.");
   });
 
   it("sends a quantity once when Enter is followed by a blur while it saves", async () => {
@@ -2205,9 +2206,7 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
       ...rest,
       write: (sent) =>
         sent === path
-          ? new Promise<Response>((land, reject) =>
-              held.push({ land, lose: () => reject(lost()) }),
-            )
+          ? new Promise<Response>((land, reject) => held.push({ land, lose: () => reject(lost()) }))
           : undefined,
     });
     return { fetchMock, held };
@@ -2291,9 +2290,7 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
   };
 
   it("keeps to its draft when another one replaces it", async () => {
-    const { fetchMock, held, replace } = replaceable(() =>
-      problem(409, "reconciliation_required"),
-    );
+    const { fetchMock, held, replace } = replaceable(() => problem(409, "reconciliation_required"));
     const gate = await openGate();
     await pressAccept(gate);
     await waitFor(() => expect(held).toHaveLength(1));
@@ -3035,14 +3032,138 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     await refusal();
   });
 
+  it("sends no refused edit again when the user leaves another field, whatever came since", async () => {
+    const { fetchMock, now, saves, change, answer, waiting } = replacing();
+    const queryClient = renderAt(fetchMock);
+    await edit(GEARS, "7");
+    await waitFor(() => expect(waiting()).toBe(1));
+    await edit("Customer", "Acme2");
+    change({ gear: 6, customer: "Beta" });
+    answer();
+    await screen.findByText(/^Not saved: /);
+    change({ customer: "Gamma" });
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+    for (const box of ["Name", "Customer", GEARS]) {
+      fireEvent.focus(field(box));
+      fireEvent.blur(field(box));
+    }
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(saves).toHaveLength(1);
+    expect(now.customer).toBe("Gamma");
+    expect(field("Customer").value).toBe("Acme2");
+  });
+
+  it("still names an edit that was not sent once a later one is saved", async () => {
+    const { fetchMock, now, change, answer, waiting } = replacing();
+    renderAt(fetchMock);
+    await edit(GEARS, "7");
+    await waitFor(() => expect(waiting()).toBe(1));
+    await edit("Customer", "Acme2");
+    await edit(GEARS, "8");
+    change({ customer: "Beta" });
+    now.digest -= 1;
+    answer();
+    await screen.findByText("Not saved: Customer: Acme2. Enter again what you still need.");
+    expect(now).toMatchObject({ gear: 8, customer: "Beta" });
+  });
+
+  it("does not send 8 over a 7 that another window saved while this one's 7 was refused", async () => {
+    const { fetchMock, now, saves, change, answer, waiting } = replacing();
+    renderAt(fetchMock);
+    await edit(GEARS, "7");
+    await waitFor(() => expect(waiting()).toBe(1));
+    await edit(GEARS, "8");
+    change({ gear: 7 });
+    answer();
+    await screen.findByText(/^Not saved: /);
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(saves).toHaveLength(1);
+    expect(now.gear).toBe(7);
+  });
+
+  it.each([
+    ["Customer", "Acme2", "another draft", { draftId: 17, customer: "Beta" }],
+    ["Customer", "Acme2", "a newer value", { customer: "Beta" }],
+    [GEARS, "7", "another draft", { draftId: 17, gear: 6 }],
+    [GEARS, "7", "a newer value", { gear: 6 }],
+  ])(
+    "does not send %s %s over %s that came while it was typed",
+    async (box, value, _, elsewhere) => {
+      const { fetchMock, now, saves, change, answer } = replacing();
+      answer();
+      const queryClient = renderAt(fetchMock);
+      const input = await screen.findByRole<HTMLInputElement>("textbox", { name: box });
+      fireEvent.change(input, { target: { value: value.slice(0, -2) || "1" } });
+      change(elsewhere);
+      await act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+      fireEvent.change(field(box), { target: { value } });
+      fireEvent.blur(field(box));
+      await screen.findByText(/^Not saved: /);
+      expect(saves).toEqual([]);
+      expect(now).toMatchObject(elsewhere);
+      // The page has said so by now, so Enter is the user's choice.
+      fireEvent.keyDown(field(box), { key: "Enter" });
+      await screen.findByText(/^Saved to the draft/);
+      expect(saves).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ["Customer", "Acme2", "Acme", "Beta"],
+    [GEARS, "7", "4", "6"],
+  ])(
+    "keeps what was set back in %s once the Plan can be read and holds another value",
+    async (box, value, old, others) => {
+      const { fetchMock, held } = shared();
+      const queryClient = renderAt(fetchMock);
+      await screen.findByRole("textbox", { name: box });
+      Object.assign(held, { customer: "Beta", gear: 6, version: 2, failing: true });
+      await edit(box, value);
+      await refusal();
+      await waitFor(() => expect(screen.queryByText("Saving to the draft")).toBeNull());
+      await edit(box, old);
+      held.failing = false;
+      const read = () =>
+        act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+      await read();
+      expect(field(box).value).toBe(old);
+      await refusal();
+      // The other window takes the old value too, so nothing is left to save.
+      Object.assign(held, { customer: "Acme", gear: 4, version: 3 });
+      await read();
+      await waitFor(() => expect(screen.queryByText(/^Not saved/)).toBeNull());
+      Object.assign(held, { customer: "Beta", gear: 6, version: 4 });
+      await read();
+      await waitFor(() => expect(field(box).value).toBe(others));
+    },
+  );
+
+  it("names a customer set back on return, before the Plan has been read since its refusal", async () => {
+    const { fetchMock, held, reads, hold, release } = shared();
+    const { router } = renderRouted(fetchMock);
+    await screen.findByRole("textbox", { name: "Customer" });
+    hold();
+    await edit("Customer", "Acme2");
+    await waitFor(() => expect(reads.length).toBeGreaterThan(0));
+    await leave();
+    Object.assign(held, { customer: "Beta", version: 2 });
+    await comeBack(router);
+    fireEvent.change(field("Customer"), { target: { value: "Acm" } });
+    await edit("Customer", "Acme");
+    await release();
+    const gate = await openGate();
+    expect(listed(await within(gate).findByRole("alert"))).toEqual(["Customer: Acme"]);
+  });
+
   it("does not name a quantity after an Accept that published it", async () => {
     const { fetchMock, held } = shared();
     renderAt(fetchMock);
-    await edit(GEARS, "7");
+    // Another window saves the 7 that this one shows and has not sent yet.
+    const input = await screen.findByRole<HTMLInputElement>("textbox", { name: GEARS });
+    fireEvent.change(input, { target: { value: "7" } });
     Object.assign(held, { gear: 7, version: 2 });
-    await refusal();
     await edit("Customer", "Acme2");
-    await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
     await refusal();
     const gate = await openGate();
     expect(listed(await within(gate).findByRole("alert"))).toEqual(["Customer: Acme2"]);
@@ -3343,7 +3464,7 @@ describe("GRE-1183 rapid Plan edits stay draft-only through every failure", () =
     fireEvent.click(bracketBox);
 
     await waitFor(() => expect(commits).toHaveLength(2));
-    await screen.findByText("Saved to the draft. The Build changes only when you accept.");
+    await screen.findByText(/^Not saved: stl\/bracket\.stl quantity: 5\./);
     // The lost save committed once, so the box keeps it; the later click stays too.
     expect(gearBox.checked).toBe(true);
     expect(bracketBox.checked).toBe(false);
@@ -3449,7 +3570,7 @@ describe("GRE-1183 rapid Plan edits stay draft-only through every failure", () =
     expect(bracket).toBe(5);
   });
 
-  it("keeps a refused header field when another window saved the same field, and blur sends it", async () => {
+  it("keeps a refused header field when another window saved the same field, and Enter sends it", async () => {
     let saved = draftHeader(1);
     let otherWindow = true;
     const inner = core();
@@ -3489,7 +3610,7 @@ describe("GRE-1183 rapid Plan edits stay draft-only through every failure", () =
     );
     await act(async () => {});
     expect(name.value).toBe("Bracket kit v3");
-    fireEvent.blur(name);
+    fireEvent.keyDown(name, { key: "Enter" });
     await screen.findByText(/Saved to the draft/);
     expect(sent()).toHaveLength(2);
     expect(sent()[1]!.body).toMatchObject({
@@ -3698,7 +3819,7 @@ describe("GRE-1183 rapid Plan edits stay draft-only through every failure", () =
     await screen.findByText(/^Not saved/);
     await waitFor(() => expect(name.value).toBe("Bracket kit v4"));
     expect(customer.value).toBe("Beta");
-    fireEvent.blur(customer);
+    fireEvent.keyDown(customer, { key: "Enter" });
     await screen.findByText(/Saved to the draft/);
     expect(sent()).toHaveLength(3);
     expect(sent()[2]!.body).toMatchObject({
@@ -3975,9 +4096,11 @@ describe("Plan writes and preview with real loopback redirect servers", () => {
     const gate = await screen.findByRole("dialog", { name: "Accept this draft" });
     const alert = await within(gate).findByRole("alert");
     expect(alert.textContent).toContain("was answered with a redirect");
-    expect(within(gate).getByRole("button", { name: /^Accept$/ }).getAttribute("aria-disabled")).toBe(
-      "true",
-    );
+    expect(
+      within(gate)
+        .getByRole("button", { name: /^Accept$/ })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
     expect(servers.first).toEqual(["GET /api/v2/plans/2/drafts/9/accept-preview"]);
     expect(servers.destination).toEqual([]);
   });

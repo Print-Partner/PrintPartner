@@ -76,6 +76,7 @@ import {
 import { VirtualizedPartsList } from "../screen/VirtualizedPartsList";
 import {
   UnsavedNotes,
+  useFailedEdits,
   useLeftOut,
   useOwner,
   useUnsavedEdits,
@@ -204,7 +205,8 @@ function useDraftWrites(
     shouldRetryDraftWrite(failures, error);
   const scope = planScope(id);
   const mutationKey = draftWriteKey(id);
-  const failed = (_error: Error, { sent }: PlanSave) => sent && edits.failed(sent);
+  const failed = (error: Error, { sent }: PlanSave) =>
+    sent && edits.failed(sent, resendable(error));
   const header = useMutation({
     ...PLAN_NETWORK,
     scope,
@@ -275,16 +277,12 @@ function useDraftWrites(
     onError: failed,
     onSettled: (_data, _error, { key }) => settle(key),
   });
-  /** Clears the refusal of this Part's last quantity, now that the user has set it back. */
-  const quantityBack = (choice: PlanChoice) => {
-    const last = client
-      .getMutationCache()
-      .findAll({ mutationKey })
-      .findLast((mutation) => sentChoice(mutation) !== undefined);
-    if (last && sameField(sentChoice(last)!, choice)) clearRefusal(last.state.error, parts.reset);
+  /** Whether the Plan on screen is as the core has it, as far as this page knows. */
+  const isPlanRead = () => {
+    const read = client.getQueryState(planKey(id));
+    return read?.status === "success" && read.fetchStatus === "idle" && !read.isInvalidated;
   };
-  const isPlanRead = () => client.getQueryState(planKey(id))?.status !== "error";
-  return { header, parts, mutationKey, quantityBack, isPlanRead };
+  return { header, parts, mutationKey, isPlanRead };
 }
 
 /** The refusal of a save that is not sent, in the words of the core's own. */
@@ -303,17 +301,6 @@ interface PlanSave {
 interface PartSave extends PlanSave {
   choice: PlanChoice;
 }
-
-const sentChoice = (mutation: { state: { variables: unknown } }) =>
-  (mutation.state.variables as { choice?: PlanChoice } | undefined)?.choice;
-
-const sameField = (a: PlanChoice, b: PlanChoice) =>
-  a.kind === b.kind && JSON.stringify(a.target) === JSON.stringify(b.target);
-
-/** A refusal goes once nothing of it is left to save. A 401 stays: it asks to sign in. */
-const clearRefusal = (error: Error | null, reset: () => void) => {
-  if (error && !signedOut(error)) reset();
-};
 
 type Writes = ReturnType<typeof useDraftWrites>;
 
@@ -339,11 +326,22 @@ function useSettledWrites(writes: Writes, keys: readonly string[]) {
   });
 }
 
-/** What the last write did, read out politely. */
-function SaveStatus({ writes }: { writes: Writes }) {
+/** What the last write did, and what earlier ones left unsaved, read out politely. */
+function SaveStatus({
+  writes,
+  edits,
+  plan,
+}: {
+  writes: Writes;
+  edits: UnsavedEdits;
+  plan: PlanData;
+}) {
   // Writes run one at a time, so the last submitted is the last settled.
   const last = writes.header.submittedAt >= writes.parts.submittedAt ? writes.header : writes.parts;
-  const failed = last.error;
+  const unsaved = useFailedEdits(edits, plan);
+  // A refusal goes once nothing of it is left to save. A 401 stays: it asks to sign in.
+  const sent = last.variables?.sent;
+  const failed = sent && !signedOut(last.error) && !edits.isLeft(sent) ? null : last.error;
   const text =
     writes.header.isPending || writes.parts.isPending
       ? "Saving to the draft"
@@ -351,11 +349,17 @@ function SaveStatus({ writes }: { writes: Writes }) {
         ? staleInputs(failed) || failed.message === SOURCE_CHANGED
           ? "Not saved. Your unsaved values are kept in this workspace."
           : `${resendable(failed) ? "Save not confirmed" : "Not saved"}: ${refusalText(failed, "save")}`
-        : last.isSuccess
-          ? "Saved to the draft. The Build changes only when you accept."
-          : "";
+        : unsaved.length > 0
+          ? `Not saved: ${unsaved.join("; ")}. Enter again what you still need.`
+          : last.isSuccess
+            ? "Saved to the draft. The Build changes only when you accept."
+            : "";
   return (
-    <p role="status" className="pp-save-status" data-failed={failed ? "" : undefined}>
+    <p
+      role="status"
+      className="pp-save-status"
+      data-failed={failed || unsaved.length > 0 ? "" : undefined}
+    >
       {failed && signedOut(failed) ? <SignedOutNote /> : text}
     </p>
   );
@@ -393,9 +397,8 @@ const carries = (write: HeldWrite, field: keyof HeaderFields) => field in write.
  * The header form. Each field saves to the draft when it loses focus or on Enter, and each
  * write carries only the fields typed since the last one. Once the draft writes settle, the
  * saved header replaces every field not typed since. A field whose write fails, even because
- * another window saved the same field, counts as typed again: it keeps its value and the
- * next blur sends it. Once another draft is on screen, only typing in that field again, or
- * Enter in it, sends it. A blur with nothing typed sends nothing.
+ * another window saved the same field, keeps its value. Only typing in that field again, or
+ * Enter in it, sends it once more: a blur sends nothing but what was typed since the last try.
  */
 function HeaderForm({
   data,
@@ -425,7 +428,7 @@ function HeaderForm({
   if (settled.length > 0) {
     const failed = new Set(settled.filter((write) => write.failed).map((write) => write.key));
     const done = new Set(settled.map((write) => write.key));
-    // A failed write's field counts as typed again, unless a later write carries it.
+    // A failed write's field keeps its text, unless a later write carries it.
     const restored = held.flatMap((write, i) =>
       failed.has(write.key)
         ? (Object.keys(write.changes) as (keyof HeaderFields)[]).filter(
@@ -477,22 +480,16 @@ function HeaderForm({
     setInvalid(header.name === "");
     if (header.name === "" || offline || locked) return;
     const going = [...typed].filter(
-      (f) =>
-        edits.isFor(headerEdit(f), data) ||
-        (f === field && (pressed || edits.isTyped(headerEdit(f)))),
+      (f) => edits.isTyped(headerEdit(f)) || (pressed && f === field),
     );
     if (going.length === 0) return;
     const changed = going.filter((f) => differs(f, fields[f]));
     for (const f of going) {
       if (!changed.includes(f)) edits.clear(headerEdit(f), writes.isPlanRead());
     }
-    const staying = [...typed].filter((f) => !going.includes(f));
-    setTyped(new Set(staying));
-    if (changed.length === 0) {
-      // Every field now holds its saved value, or the one a save on its way carries.
-      if (staying.length === 0) clearRefusal(writes.header.error, writes.header.reset);
-      return;
-    }
+    // A field set back stays as it is until it is known that the core holds its value.
+    setTyped(new Set([...typed].filter((f) => !changed.includes(f) && edits.has(headerEdit(f)))));
+    if (changed.length === 0) return;
     const key = newKey();
     const changes: Partial<HeaderFields> = Object.fromEntries(changed.map((f) => [f, fields[f]]));
     const values = Object.fromEntries(
@@ -557,8 +554,7 @@ const quantityText = (part: PartView) => part.quantity_override?.toString() ?? "
 /**
  * A Part's quantity field. It shows the saved quantity, except text typed since the last
  * save was sent, or sent by a save that failed, even because another window saved this
- * Part: the field keeps that text, and the next blur or Enter sends it. Once another draft is
- * on screen, only typing in it again, or Enter, does.
+ * Part: the field keeps that text, and only typing in it again, or Enter, sends it once more.
  */
 function useQuantityField(
   part: PartView,
@@ -572,8 +568,8 @@ function useQuantityField(
     clear: () => void;
     /** Whether the core has already refused `queued`, or never confirmed it. */
     hasFailed: () => boolean;
-    /** Whether the user typed since the last save, or made the last one in the draft on screen. */
-    isCurrent: () => boolean;
+    /** Whether the user typed since the last save. */
+    isTyped: () => boolean;
     /** Whether what the field keeps is not known to be saved. */
     isUnsaved: () => boolean;
   },
@@ -613,16 +609,15 @@ function useQuantityField(
     commit: (pressed: boolean) => {
       const value = quantityValue(text);
       setInvalid(value === "invalid");
-      // A blur with nothing typed since the last write sends nothing.
       if (value === "invalid" || locked || !edited) return;
-      // Nor does it send to this draft what another one refused.
-      if (!pressed && !on.isCurrent()) return;
-      setEdited(false);
+      // A blur with nothing typed since the last write sends nothing.
+      if (!pressed && !on.isTyped()) return;
       // After a failed save, what is saved is not known until the Plan has been read again.
       if (value === expected && !on.hasFailed()) {
         on.clear();
-        return writes.quantityBack(quantityChoice(part, value));
+        return setEdited(on.isUnsaved());
       }
+      setEdited(false);
       setSentKey(on.save(quantityChoice(part, value)));
     },
   };
@@ -716,7 +711,7 @@ function PartRow({
     clear: () => edits.clear(quantityField, writes.isPlanRead()),
     hasFailed: () => Boolean(queuedQuantity?.sent && edits.hasFailed(queuedQuantity.sent)),
     isUnsaved: () => edits.has(quantityField),
-    isCurrent: () => edits.isTyped(quantityField) || edits.isFor(quantityField, seen.current),
+    isTyped: () => edits.isTyped(quantityField),
   });
   const included = useIncludedField(part, writes, queued("set_included")?.choice, save);
   return (
@@ -1443,7 +1438,7 @@ function PlanBody({
         <p role="status">Draft refreshed from current Sources.</p>
       ) : null}
       <UnsavedNotes edits={edits} plan={data} />
-      <SaveStatus writes={writes} />
+      <SaveStatus writes={writes} edits={edits} plan={data} />
       <HeaderForm
         key={`header-${editor}`}
         data={data}

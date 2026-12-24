@@ -30,7 +30,7 @@ import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
 import { useModule } from "../core/modules";
 import { PLAN_NETWORK, planScope } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
-import { rereadBuild } from "../core/reread";
+import { rereadBuild, rereadOpen } from "../core/reread";
 import { readCore, writeCore } from "../core/rust";
 import { LeftScreen, useHere, whileHere } from "../core/whileHere";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
@@ -1276,7 +1276,10 @@ function useIsUsed(id: number, previewError: Error | null) {
   const client = useQueryClient();
   const isUsed = previewError instanceof CoreError && previewError.code === "already_applied";
   useEffect(() => {
-    if (isUsed) void rereadBuild(client, id);
+    if (!isUsed) return;
+    // A read told this, and no write of this page did, so a refresh from before it needs another.
+    rereadOpen(client);
+    void rereadBuild(client, id);
   }, [isUsed, client, id]);
   return isUsed;
 }

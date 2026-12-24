@@ -4441,6 +4441,34 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     },
   );
 
+  it("shows no draft as open that the gate knows to be accepted, after a refresh from before that (GRE-2573)", async () => {
+    let isUsed = false;
+    const { fetchMock: inner } = replacing();
+    const { fetchMock, hold, release, waiting } = slowReads(
+      vi.fn((path: string, init?: RequestInit) => {
+        if (isUsed && path === "/api/v2/plans/2/drafts")
+          return Promise.resolve(json({ profile_id: 2, drafts: [] }));
+        if (isUsed && path.endsWith("/accept-preview"))
+          return Promise.resolve(problem(409, "already_applied"));
+        return inner(path, init);
+      }) as unknown as typeof inner,
+    );
+    const queryClient = renderAt(fetchMock);
+    await screen.findByDisplayValue("Acme");
+    hold();
+    act(() => void queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+    await waitFor(() => expect(waiting()).toBe(1));
+    // Accepted in another window.
+    isUsed = true;
+    const gate = await openGate();
+    await within(gate).findByText(/^This draft was accepted\./);
+    fireEvent.click(within(gate).getByRole("button", { name: "Cancel" }));
+    await act(async () => release());
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Review and accept" })).toBeNull(),
+    );
+  });
+
   it("does not send a customer over one that came while another save kept it off the screen", async () => {
     const { fetchMock, now, saves, change, answer, waiting } = replacing();
     const queryClient = renderAt(fetchMock);

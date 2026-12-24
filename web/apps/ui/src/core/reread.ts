@@ -38,7 +38,7 @@ export function rereadOpen(client: QueryClient) {
 /**
  * Reads again what a write to one Build's Plan changes, on its own screens and in the lists. Call
  * it once the write is answered: `rereadOpen` then sees to a read that is under way, so this ends
- * none.
+ * none. After a write of another window, call `rereadOpen` first.
  */
 export const rereadBuild = (client: QueryClient, id: number) =>
   Promise.all(

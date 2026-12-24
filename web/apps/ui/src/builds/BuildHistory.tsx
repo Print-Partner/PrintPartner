@@ -8,6 +8,7 @@ import { readCore, writeCore } from "../core/rust";
 import { LeftScreen, useHere, whileHere } from "../core/whileHere";
 import { isAutoRetryableLostSend, lostSend, newKey } from "../core/writes";
 import { useConnection } from "../frame/connection";
+import { useKeptPage } from "../frame/SignedOutBanner";
 import { UndoOutcome, useBurstUndo } from "../screen/BurstUndo";
 import { OlderEntries, pagedScreenState } from "../screen/OlderEntries";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
@@ -334,6 +335,7 @@ export function BuildHistory() {
     if (restore.isError || closed) restoreMessage.current?.focus();
   }, [restore.isError, closed, restore.submittedAt]);
   const state = pagedScreenState(query, connection, (data) => data.pages[0]?.entries.length === 0);
+  const signedOut = useKeptPage() !== null;
   const missing = (error: Error | null) =>
     error instanceof CoreError && error.status === 404 && error.code !== "snapshot_not_found";
   if ((missing(query.error) && !query.data) || missing(restore.error)) {
@@ -367,7 +369,10 @@ export function BuildHistory() {
                 <div role="alert" className="pp-banner" data-kind="stale">
                   <p>
                     The restore of {restore.variables?.summary} may not have reached the core.
-                    Restore it again to check; it will not make a second draft.
+                    {/* Signing in loads the app afresh, without the key that makes a repeat safe. */}
+                    {signedOut
+                      ? "After you sign in, look for its draft on the Plan tab before you restore it again: a second restore makes another draft."
+                      : "Restore it again to check; it will not make a second draft."}
                   </p>
                   <p className="pp-banner-detail">{restore.error.message}</p>
                 </div>

@@ -77,6 +77,13 @@ describe("next", () => {
     ["/builds/3", "/builds/3"],
     ["/builds/3/plan?draft=1#parts", "/builds/3/plan?draft=1#parts"],
     ["/states/printers", "/states/printers"],
+    // Signing in loads the page from the core, which knows only these exact spellings.
+    ["/settings/", "/settings"],
+    ["/Settings//#printers", "/settings#printers"],
+    ["/Library/Ab1/", "/library/Ab1"],
+    ["/BUILDS/3/Plan/?draft=1#Parts", "/builds/3/plan?draft=1#Parts"],
+    ["/%73ettings", "/settings"],
+    ["/", "/"],
   ])("follows %s", (raw, expected) => expect(nextPath(raw, routes)).toBe(expected));
 
   it.each([
@@ -99,6 +106,7 @@ describe("next", () => {
     "/%2e//",
     "/..//?x#y",
     "/nope/nothing",
+    "/library/a.b",
   ])("ignores %s and opens Today", (raw) => expect(nextPath(raw, routes)).toBe("/today"));
 });
 

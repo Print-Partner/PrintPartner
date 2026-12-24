@@ -466,6 +466,22 @@ describe("CHK-03 in-flight and stale writes", () => {
     expect(posts(fetchMock)).toHaveLength(1);
   });
 
+  it("asks for a look at the units, not a Retry, when the session ended with a burst", async () => {
+    const fetchMock = core(reads(units, () => json({ detail: "refused" }, 401)));
+    renderAt(fetchMock);
+    await screen.findByRole("group", { name: /^bracket\.stl/ });
+    const note = document.body.appendChild(document.createElement("textarea"));
+    fireEvent.input(note, { target: { value: "note" } });
+    note.remove();
+    fireEvent.click(box("bracket.stl", 2));
+    fireEvent.click(screen.getByRole("button", { name: "Record 1 picked unit" }));
+    const said = await screen.findByText(/The last burst may have landed/);
+    expect(said.textContent).toContain("After you sign in, look at the units");
+    const failed = screen.getByText("Could not record the burst.").closest<HTMLElement>("div")!;
+    expect(within(failed).queryByRole("button")).toBeNull();
+    expect(posts(fetchMock)).toHaveLength(1);
+  });
+
   it("sends a lost burst no third time once its second try is refused, also after signing in elsewhere", async () => {
     let sends = 0;
     const fetchMock = core(

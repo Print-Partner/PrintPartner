@@ -116,6 +116,7 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
 - **Sign-in.** Email and password go to `/auth/login`, then the app opens the page
   in `next`. `next` is used only when it is a same-origin path to a screen this UI
   routes (`src/auth/next.ts`); `//host`, full URLs and unknown paths open Today.
+  `/Settings/` opens `/settings`, since the core serves only the exact path.
   The email is never filled in from the core.
 - **Password recovery.** The request screen sends an email address to the Rust
   auth routes only when reset mail is configured. It shows the same confirmation
@@ -148,6 +149,8 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   A 401 to a write that was sent is a lost answer, never proof that it did not land
   (`lostSend` in `src/core/writes.ts`), and it is not sent again. What this page held back says
   "You were signed out, so this try was not sent."
+  A restore of a snapshot or a Checkoff burst that may have landed then asks the user to look at
+  the Plan or the units after signing in: the key that makes a repeat safe goes with this load.
   Provisional.
   If `/auth/status` itself answers
   401, the browser's link to the core has ended, and the screen asks for a new

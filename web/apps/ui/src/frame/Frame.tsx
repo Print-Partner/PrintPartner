@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { SIGN_IN } from "../auth/next";
+import { endRequests } from "../core/client";
 import { writeCore } from "../core/rust";
 import { PrinterStreamProvider } from "../farm/printerStream";
 import { PulseLine } from "../farm/PulseLine";
@@ -9,6 +10,7 @@ import { CommandPalette, type Command } from "./CommandPalette";
 import { ConnectionProvider, useConnection } from "./connection";
 import { DESTINATIONS, shortcutLabel } from "./destinations";
 import { HelpDialog } from "./HelpDialog";
+import { SignedOutBanner, useKeptPage } from "./SignedOutBanner";
 import { useNativeMenu } from "./useNativeMenu";
 import { SingleKeys, useCharacterShortcuts, useShortcuts } from "./useShortcuts";
 
@@ -33,12 +35,15 @@ function SignOutButton() {
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const signedOut = useKeptPage() !== null;
   const signOut = () => {
     if (busy) return;
     setBusy(true);
     setFailed(false);
     writeCore("signOut", {})
       .then(async () => {
+        // A save or retry that still waits must not reach whoever signs in next.
+        endRequests(true);
         await navigate(SIGN_IN, { replace: true, state: { signedOut: true } });
         queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "auth" });
       })
@@ -47,6 +52,7 @@ function SignOutButton() {
         setBusy(false);
       });
   };
+  if (signedOut) return null;
   return (
     <>
       <button
@@ -157,6 +163,7 @@ function FrameBody() {
         </ul>
       </nav>
       <main id="main" tabIndex={-1} className="pp-main">
+        <SignedOutBanner />
         <SingleKeys value={characterKeys}>
           <Outlet />
         </SingleKeys>

@@ -1,4 +1,4 @@
-import { KEEP_EDITS, SignedOutNote, signedOut } from "../auth/SignedOutNote";
+import { SignedOutNote } from "../auth/SignedOutNote";
 import type {
   AcceptDraftReceipt,
   AcceptDraftRequest,
@@ -26,7 +26,8 @@ import {
   type RefObject,
 } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
+import { CoreError, RedirectedRead, RedirectedWrite, signedOut } from "../core/client";
+import { KEEP_EDITS, keepEdits, sameWrite } from "../core/keepEdits";
 import { useModule } from "../core/modules";
 import { PLAN_NETWORK, planScope } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
@@ -36,6 +37,7 @@ import { LeftScreen, useHere, whileHere } from "../core/whileHere";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
+import { useKeptPage } from "../frame/SignedOutBanner";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { endPress } from "../frame/press";
 import { queryScreenState } from "../screen/queryState";
@@ -236,7 +238,7 @@ function useDraftWrites(
     scope,
     mutationKey,
     // A 401 keeps the page, so the typed edit stays on screen (`SignedOutNote`).
-    meta: KEEP_EDITS,
+    meta: keepEdits(({ changes }: { changes: Partial<HeaderFields> }) => changes),
     // `changes` holds only the fields typed for this write. The rest come from the header
     // saved when the write starts, so a queued write never resends an older field value.
     mutationFn: ({ changes, key, sent }: PlanSave & { changes: Partial<HeaderFields> }) => {
@@ -269,7 +271,9 @@ function useDraftWrites(
     ...PLAN_NETWORK,
     scope,
     mutationKey,
-    meta: KEEP_EDITS,
+    meta: keepEdits(({ choice: { value, ...part } }: { choice: PlanChoice }) => ({
+      [JSON.stringify(part)]: value,
+    })),
     mutationFn: ({ choice, key, sent }: PartSave) => {
       if (recovery.current) throw new Error(SOURCE_CHANGED);
       const { body, data } = once(key, () => {
@@ -1050,6 +1054,7 @@ function gateBlocked({
   unread,
   needsMatch,
   offline,
+  signedOut,
   accepting,
   isEarlier,
 }: {
@@ -1062,10 +1067,13 @@ function gateBlocked({
   data: DraftAcceptPreview | undefined;
   needsMatch: boolean;
   offline: boolean;
+  /** The page is only to copy from, so no check it could name can be made here. */
+  signedOut: boolean;
   accepting: boolean;
   /** The Accept that runs was pressed in a gate that has been closed since. */
   isEarlier: boolean;
 }): string | null {
+  if (signedOut) return "You were signed out.";
   if (replaced) return accepting ? "Accepting." : "This draft is no longer open.";
   if (!offline && needsMatch) return "Match the printed units first.";
   if (!offline && preview.isError) return "The preview failed. Check again before you accept.";
@@ -1140,6 +1148,10 @@ function GateOutcome({
   accept: { error: Error | null; overdue: boolean } | null;
   stage: { error: Error | null; isSuccess: boolean };
 }) {
+  // This page sends no more, and signing in loads the app afresh, without the key that makes a
+  // second Accept safe.
+  const signedOut = useKeptPage() !== null;
+  const isUnsure = !canAsk && Boolean(accept?.error && resendable(accept.error));
   return (
     <>
       {accept?.overdue && (
@@ -1153,8 +1165,8 @@ function GateOutcome({
       )}
       {accept?.error && (
         <p role="alert" className="pp-field-error">
-          {!canAsk && resendable(accept.error)
-            ? "The core could not confirm whether Accept went through. History lists every accepted revision."
+          {isUnsure
+            ? `The core could not confirm whether Accept went through. ${signedOut ? "After you sign in, look in History before you accept again: it" : "History"} lists every accepted revision.`
             : refusalText(accept.error, "accept")}
         </p>
       )}
@@ -1204,6 +1216,8 @@ function useAccept(
     mutationKey,
     // The next gate of this draft needs the last request, however late it opens.
     gcTime: Infinity,
+    // A second press sends the same body again, with a `stop` of its own.
+    meta: sameWrite(({ body }: SentAccept) => body),
     // Every try sends what was on screen when the user pressed Accept.
     ...whileHere(here, sendAccept, shouldRetryAcceptDraft),
     onSuccess: onAccepted,
@@ -1367,6 +1381,7 @@ function AcceptGate({
     data,
     needsMatch: match.needed,
     offline,
+    signedOut: useKeptPage() !== null,
     accepting: (accept.isPending && !isAccepted) || stage.isPending,
     isEarlier: accept.isEarlier,
   });
@@ -1626,6 +1641,12 @@ export function BuildPlan({ id, active }: { id: number; active: boolean }) {
   // Keep local edits and refresh receipts across tabs. History's explicit Restore starts a new view.
   const key = active && restoredOf(location.state) ? location.key : view.key;
   if (active && (!view.visited || key !== view.key)) setView({ key, visited: true });
+  const edits = useUnsavedEdits(id);
+  useLayoutEffect(() => {
+    if (!active) return;
+    edits.openTab(true);
+    return () => edits.openTab(false);
+  }, [edits, active]);
   if (!active && !view.visited) return null;
   return (
     <div hidden={!active}>

@@ -20,6 +20,10 @@ import {
 } from "./messages";
 import { nextPath } from "./next";
 
+/** Where the app went by loading a page afresh, which jsdom cannot do. */
+const loaded = vi.hoisted(() => vi.fn<(address: string) => void>());
+vi.mock("../frame/leave", () => ({ leaveTo: loaded }));
+
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const problem = (status: number, detail: string) => json({ detail }, status);
@@ -63,6 +67,7 @@ const sent = (fetchMock: ReturnType<typeof core>, path: string) =>
 
 afterEach(() => {
   cleanup();
+  loaded.mockClear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -72,6 +77,14 @@ describe("next", () => {
     ["/builds/3", "/builds/3"],
     ["/builds/3/plan?draft=1#parts", "/builds/3/plan?draft=1#parts"],
     ["/states/printers", "/states/printers"],
+    // Signing in loads the page from the core, which knows only these exact spellings.
+    ["/settings/", "/settings"],
+    ["/Settings//#printers", "/settings#printers"],
+    ["/Library/Ab1/", "/library/Ab1"],
+    ["/BUILDS/3/Plan/?draft=1#Parts", "/builds/3/plan?draft=1#Parts"],
+    ["/%73ettings", "/settings"],
+    ["/library/a%20b", "/library/a%20b"],
+    ["/", "/"],
   ])("follows %s", (raw, expected) => expect(nextPath(raw, routes)).toBe(expected));
 
   it.each([
@@ -94,6 +107,9 @@ describe("next", () => {
     "/%2e//",
     "/..//?x#y",
     "/nope/nothing",
+    "/library/a.b",
+    "/library/a%2Eb",
+    "/library/a%",
   ])("ignores %s and opens Today", (raw) => expect(nextPath(raw, routes)).toBe("/today"));
 });
 
@@ -455,7 +471,7 @@ describe("signed out", () => {
     await waitFor(() => expect(path()).toBe("/login?next=%2Fbuilds%2F3"));
   });
 
-  it("signs out in place of the page, and Back shows no signed-in content", async () => {
+  it("signs out in place of the page, and Back loads the page before afresh", async () => {
     let signedIn = true;
     const answers: Record<string, Answer> = {
       "/health": () => json({}),
@@ -477,8 +493,27 @@ describe("signed out", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
     await screen.findByText("You signed out.");
     expect(path()).toBe("/login");
+    const before = fetchMock.mock.calls.length;
     await act(() => router.navigate(-1));
-    await waitFor(() => expect(path()).toBe("/login?next=%2Ftoday"));
-    expect(screen.queryByRole("navigation", { name: "Main" })).toBeNull();
+    expect(loaded.mock.calls).toEqual([["/today"]]);
+    // What this load of the app still shows until then asks the core for nothing. The sign-in
+    // screen's own read, which needs no session, can still be on its way.
+    const open = ["/health", "/auth/status"];
+    expect(fetchMock.mock.calls.slice(before).filter(([url]) => !open.includes(url))).toEqual([]);
+  });
+
+  it("loads the app afresh after signing in where a session ended", async () => {
+    const fetchMock = core({
+      "/health": () => json({}),
+      "/auth/status": () => json({ setup_required: false }),
+      "/auth/login": () => json({ ok: true, user }),
+    });
+    const { path } = renderAt(["/builds#top"], fetchMock);
+    await waitFor(() => expect(path()).toBe("/login?next=%2Fbuilds%23top"));
+    await fill("Email", "owner@example.com");
+    await fill("Password", "a long password");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(loaded.mock.calls).toEqual([["/builds#top"]]));
+    expect(sent(fetchMock, "/auth/login")).toHaveLength(1);
   });
 });

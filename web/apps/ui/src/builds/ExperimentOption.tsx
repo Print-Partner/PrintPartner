@@ -1,12 +1,13 @@
 import type { DraftAcceptPreview, ExperimentCopy } from "@print-partner/rust-client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { buildsQuery } from "../core/builds";
 import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
 import { resendable } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { NextStep } from "../frame/SignedOutBanner";
 import { refusalText } from "./plan";
 
 /** A Build that holds the order a draft proposes. */
@@ -78,9 +79,17 @@ function blockedReason(
  * experiment. A taken name may be an earlier try's, also one this gate no longer knows of. The
  * text says which name it means, since the field may hold another by now.
  */
-function failureText(error: Error, sent: string): string {
+function failureText(error: Error, sent: string): ReactNode {
   if (resendable(error))
-    return `The core could not confirm the experiment ${sent}. You can start it again: with that same name it cannot make a second one.`;
+    return (
+      <>
+        The core could not confirm the experiment {sent}.{" "}
+        <NextStep
+          here="You can start it again: with that same name it cannot make a second one."
+          later="look for it in the Builds list before you start it again."
+        />
+      </>
+    );
   return error instanceof CoreError && error.code === "duplicate_build_name"
     ? `A Build named ${sent} already exists. If you started this experiment before, look for it in the Builds list. Otherwise choose another name.`
     : refusalText(error);

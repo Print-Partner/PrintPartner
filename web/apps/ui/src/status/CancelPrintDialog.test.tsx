@@ -381,6 +381,8 @@ describe("GRE-2228 Cancel print alertdialog", () => {
     ["an earlier cancel is unresolved", () => problem(409, "cancel_outcome_unknown")],
     ["the job needs reconciling", () => problem(409, "reconciliation_required")],
     ["the answer was lost", () => Promise.reject(new TypeError("Failed to fetch"))],
+    // It can be the answer to a second try that the browser made by itself.
+    ["the session had ended", () => problem(401, "unauthenticated")],
   ])("explains an unknown outcome when %s and never sends again", async (_, answer) => {
     const { posts } = core(answer);
     open();

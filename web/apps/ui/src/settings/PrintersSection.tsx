@@ -1,12 +1,13 @@
 import type { RouteRequest, RouteResponse } from "@print-partner/rust-client";
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { useId, useLayoutEffect, useState, type ComponentProps, type FormEvent } from "react";
-import { CoreError } from "../core/client";
+import { useId, useLayoutEffect, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
+import { CoreError, sentSignedOut } from "../core/client";
 import { readCore, RequestContractError, writeCore } from "../core/rust";
 import { reason, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { endPress } from "../frame/press";
+import { NextStep } from "../frame/SignedOutBanner";
 import {
   HIDDEN_NOTE,
   integrationsQuery,
@@ -40,7 +41,7 @@ const freshIntegrations = () =>
 
 const refused = (failure: unknown) =>
   failure instanceof RequestContractError ||
-  (failure instanceof CoreError && failure.problem && failure.status >= 400 && failure.status < 500);
+  (failure instanceof CoreError && failure.problem && failure.status >= 400 && failure.status < 500 && !sentSignedOut(failure));
 
 /** The forms' names for request fields, by the JSON Pointer the core answers. */
 const FIELD_NAMES: Record<string, string> = {
@@ -73,12 +74,17 @@ function Field({ label, name, hint, ...input }: { label: string; name: string; h
 const answered = (result: Probe | null) => result !== null && result.reachable && result.kind !== null;
 
 /** A failure whose message is already a full sentence for the owner. */
-class Said extends Error {}
+class Said extends Error {
+  /** `next` is what to do about it. */
+  constructor(message: string, readonly next?: ReactNode) {
+    super(message);
+  }
+}
 
 /** Runs one write at a time and keeps its failure text. Nothing is resent automatically. */
 function useWrite() {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<ReactNode>("");
   const run = async (write: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -86,7 +92,8 @@ function useWrite() {
     try {
       await write();
     } catch (failure) {
-      setError(failure instanceof Said ? failure.message : why(failure));
+      const text = failure instanceof Said ? failure.message : why(failure);
+      setError(failure instanceof Said && failure.next ? <>{text} {failure.next}</> : text);
     } finally {
       setBusy(false);
     }
@@ -128,7 +135,8 @@ function AddPrinter({ onClose, onDone }: { onClose: () => void; onDone: (text: s
   const mayAdd = held || checked !== null;
   const unread = (what: string, failure: unknown) => {
     setUnchecked(true);
-    return new Said(`Could not check whether the ${what} was saved: ${why(failure)}. Nothing was sent or deleted. Close this form and reopen Settings to see what was saved.`);
+    return new Said(`Could not check whether the ${what} was saved: ${why(failure)}. Nothing was sent or deleted.`,
+      <NextStep here="Close this form and reopen Settings to see what was saved." later="look in Settings for what was saved." />);
   };
 
   /** The printer that links the saved integration, if one does. A failed read stops the action. */
@@ -174,7 +182,8 @@ function AddPrinter({ onClose, onDone }: { onClose: () => void; onDone: (text: s
     } catch (failure) {
       if (!(failure instanceof Error && resendable(failure))) throw failure;
       setUnsure({ sent: body, known });
-      throw new Said(`The connection may have been saved: ${why(failure)}. Save again and this form checks before it sends anything, or cancel to discard it.`);
+      throw new Said(`The connection may have been saved: ${why(failure)}.`,
+        <NextStep here="Save again and this form checks before it sends anything, or cancel to discard it." later="check Integrations before you add it again." />);
     }
   };
   const check = () =>
@@ -213,11 +222,12 @@ function AddPrinter({ onClose, onDone }: { onClose: () => void; onDone: (text: s
           integration_id: integration.id,
         });
       } catch (failure) {
-        throw new Said(
-          refused(failure)
-            ? `The connection was saved, but the printer was not: ${why(failure)}. Save the printer again, or discard the connection.`
-            : `The connection was saved, but whether the printer was saved is not confirmed: ${why(failure)}. Save the printer again to check before sending, or discard the connection.`,
-        );
+        throw refused(failure)
+          ? new Said(`The connection was saved, but the printer was not: ${why(failure)}. Save the printer again, or discard the connection.`)
+          : new Said(
+              `The connection was saved, but whether the printer was saved is not confirmed: ${why(failure)}.`,
+              <NextStep here="Save the printer again to check before sending, or discard the connection." later="check the list of printers before you add it again." />,
+            );
       }
       onDone(`Added ${text("name")}.`);
     });

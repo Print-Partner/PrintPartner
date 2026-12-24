@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
+import { endRequests } from "../core/client";
 import {
   createPairingCode,
   type Device,
@@ -201,7 +202,9 @@ function useRevoke(onRevoked: (device: Device) => void) {
         await client.invalidateQueries({ queryKey: devicesQuery.queryKey });
         return;
       }
-      // This browser's session is gone: start sign-in over with nothing cached.
+      // This browser's session is gone: start sign-in over with nothing cached. A save or retry
+      // that still waits must not reach whoever signs in next.
+      endRequests(true);
       await navigate(SIGN_IN, { replace: true, state: { signedOut: true } });
       client.removeQueries({ predicate: (query) => query.queryKey[0] !== "auth" });
       await client.invalidateQueries({ queryKey: ["auth", "status"] });

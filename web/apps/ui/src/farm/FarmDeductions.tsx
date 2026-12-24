@@ -5,6 +5,7 @@ import { Link } from "react-router";
 import { DEDUCTION_STATE, SKIP_REASON, deductionsQuery } from "../core/deductions";
 import { useModule } from "../core/modules";
 import { readCore, writeCore } from "../core/rust";
+import { signedOut } from "../core/client";
 import { lostSend, reason } from "../core/writes";
 import { ModuleOff, MutationButton } from "../screen/ScreenTemplate";
 
@@ -258,7 +259,7 @@ export function FarmDeductions() {
         <div role="alert" className="pp-banner" data-kind="error">
           <p>
             {lostSend(answer.error)
-              ? `The answer for the ${gramsText(asked.row.grams)} from ${spoolText(asked.row)} may not have reached the core. The list was read again.`
+              ? `The answer for the ${gramsText(asked.row.grams)} from ${spoolText(asked.row)} may not have reached the core.${signedOut(answer.error) ? "" : " The list was read again."}`
               : `Could not answer the deduction from ${spoolText(asked.row)}.`}
           </p>
           {!lostSend(answer.error) && <p className="pp-banner-detail">{reason(answer.error)}</p>}

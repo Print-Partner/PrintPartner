@@ -1,10 +1,12 @@
 import { routePath, routes, type RouteResponse } from "@print-partner/rust-client";
-import { useId, useLayoutEffect, useRef, useState } from "react";
-import { CoreError, fetchCore } from "../core/client";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { CoreError, fetchCore, reportUnauthorized, sentSignedOut, signedOut } from "../core/client";
+import { startDownload } from "../core/download";
 import { ContractError, RequestContractError, writeCore } from "../core/rust";
 import { reason } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { NextStep } from "../frame/SignedOutBanner";
 import { endPress } from "../frame/press";
 import { restoreAnswer, restoreVerdict } from "./restoreAnswer";
 import { restoreSent, setRestore, useRestore, type Restore } from "./restoreOutcome";
@@ -18,17 +20,6 @@ type Preview = RouteResponse<"stageInstallationRestore">;
  */
 const archiveUrl = (backup: Backup) =>
   `/api/v2/installation/backup/archive?${new URLSearchParams({ sha256: backup.sha256 })}`;
-
-/** Starts a browser download of `href`. The session cookie authenticates the same-origin GET. */
-function save(href: string, name: string): void {
-  const anchor = document.createElement("a");
-  anchor.href = href;
-  anchor.download = name;
-  anchor.hidden = true;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-}
 
 const why = (failure: unknown) => reason(failure instanceof Error ? failure : new Error(String(failure)));
 
@@ -62,21 +53,34 @@ async function sendRestore(preview: Preview): Promise<void> {
     confirmation: preview.confirmation,
   });
   if (!request.success) throw new RequestContractError(path);
-  const response = await fetchCore(path, {
+  const init = {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify(request.data),
-  });
+  };
+  // The page stays when it is refused, to say that the restore may or may not be done.
+  const response = await fetchCore(path, init, { keepPage: true });
   const parsed = routes.restoreInstallation.response.safeParse(await response.json().catch(() => undefined));
   if (!parsed.success) throw new ContractError(path);
 }
 
 export const LOST_RESTORE = "The answer was lost. Reload to see which installation is open.";
+/** A 401 can be the answer to the second try of a restore that is done (`restoreAnswer.ts`). */
+export const SIGNED_OUT_RESTORE =
+  "You were signed out before the core confirmed the restore. Reload and sign in to see which installation is open.";
+
+/** What another page says of a restore that settled there. */
+const RESTORE_NOTES = {
+  done: "Restore complete: this is now the installation from the backup.",
+  lost: "The core did not confirm the restore. Sign in to see which installation is open.",
+};
 
 /** What the section shows for a failed restore; `restoreVerdict` alone decides which. */
 function restoreFailure(failure: unknown): Restore {
   const verdict = restoreVerdict(restoreAnswer(failure));
-  if (verdict === "unknown") return { kind: "lost", text: LOST_RESTORE };
+  if (verdict === "unknown") {
+    return { kind: "lost", text: signedOut(failure) ? SIGNED_OUT_RESTORE : LOST_RESTORE };
+  }
   if (verdict === "unchanged") {
     return { kind: "refused", text: `The restore was refused: ${why(failure)}. This installation is unchanged.` };
   }
@@ -105,7 +109,7 @@ export function BackupsSection() {
   const locked = restoreSent(restore);
   const [creating, setCreating] = useState(false);
   const [backup, setBackup] = useState<Backup | null>(null);
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState<ReactNode>("");
   // Mounted from the start, so a screen reader announces each change while focus stays put.
   const [status, setStatus] = useState("");
   const sending = useRef(false);
@@ -125,7 +129,7 @@ export function BackupsSection() {
       setStatus("Backup made");
     } catch (failure) {
       setStatus("");
-      if (failure instanceof CoreError && failure.problem) {
+      if (failure instanceof CoreError && failure.problem && !sentSignedOut(failure)) {
         // The core keeps a new archive only when it answers 200, so its own refusal leaves the
         // kept backup as it was.
         setNote(`The backup was not made: ${why(failure)}.`);
@@ -134,7 +138,11 @@ export function BackupsSection() {
         // core may have made a new backup and dropped the one shown here. Creating again is
         // safe; it replaces it.
         setBackup(null);
-        setNote("The core did not confirm the backup. Create backup again.");
+        setNote(
+          <>
+            The core did not confirm the backup. <NextStep here="Create backup again." later="create a backup again." />
+          </>,
+        );
       }
     } finally {
       sending.current = false;
@@ -157,7 +165,7 @@ export function BackupsSection() {
       const answer = await fetchCore(href, { method: "HEAD", headers: { accept: "*/*" }, redirect: "error" });
       // Only a 200 says the core will send this archive; any other 2xx saves nothing.
       if (answer.status !== 200) throw new CoreError(answer.status, href);
-      save(href, shown.name);
+      startDownload(href, shown.name);
       setStatus("Download started");
     } catch (failure) {
       setStatus("");
@@ -172,7 +180,11 @@ export function BackupsSection() {
         // A redirect is refused as a network error and never followed. Nothing was saved, and the
         // GET is bound to the shown digest, so trying again cannot save a different file.
         const said = failure instanceof CoreError ? `the core answered ${failure.status}` : "the core did not answer";
-        setNote(`The download did not start: ${said}. Try Download again.`);
+        setNote(
+          signedOut(failure)
+            ? "The download did not start: you were signed out."
+            : `The download did not start: ${said}. Try Download again.`,
+        );
       }
     } finally {
       fetching.current = false;
@@ -242,7 +254,7 @@ type Check =
   | { kind: "none" }
   | { kind: "checking" }
   | { kind: "checked"; preview: Preview }
-  | { kind: "refused"; text: string };
+  | { kind: "refused"; text: ReactNode };
 
 /**
  * "Restore from a backup": posts the chosen file to the stage route, shows what the core read
@@ -276,12 +288,20 @@ function CheckBackup({ offline, reasonId, restore }: { offline: boolean; reasonI
       const text =
         failure instanceof CoreError && failure.problem
           ? `The backup was not accepted: ${why(failure)}. This installation is unchanged.`
-          : "The core did not confirm the check. This installation is unchanged. Check backup again.";
+          : <>
+              The core did not confirm the check. This installation is unchanged.{" "}
+              <NextStep here="Check backup again." later="choose the file again and check it." />
+            </>;
       setCheck({ kind: "refused", text });
     } finally {
       checking.current = false;
     }
   };
+  const isOpen = useRef(false);
+  useEffect(() => {
+    isOpen.current = true;
+    return () => void (isOpen.current = false);
+  }, []);
   const replace = async () => {
     // Reads the store, not this render, so a second press before React renders sends nothing.
     if (!preview || offline || restoreSent()) return;
@@ -293,7 +313,12 @@ function CheckBackup({ offline, reasonId, restore }: { offline: boolean; reasonI
     } catch (failure) {
       outcome = restoreFailure(failure);
     }
-    // Settings may have closed while the request ran; the store keeps the outcome either way.
+    // Nothing this page still holds or waits to send may reach the restored installation.
+    // Settings may have closed while the request ran, so the page that is open then says it.
+    if (outcome.kind === "done" || outcome.kind === "lost") {
+      const note = isOpen.current ? undefined : RESTORE_NOTES[outcome.kind];
+      reportUnauthorized({ keepPage: true, note });
+    }
     setRestore(outcome);
     if (outcome.kind === "refused" && outcome.chooseAgain) {
       setConfirming(false);

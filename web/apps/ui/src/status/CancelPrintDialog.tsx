@@ -5,7 +5,7 @@ import type {
 } from "@print-partner/rust-client";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { CoreError } from "../core/client";
+import { CoreError, sentSignedOut } from "../core/client";
 import { writeCore } from "../core/rust";
 import { newKey, reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
@@ -192,8 +192,8 @@ function CancelPrintDialog({ target, onClose }: { target: OpenTarget; onClose: (
       );
       next = receipt.outcome === "cancelled" ? { kind: "cancelled", receipt } : { kind: "unknown" };
     } catch (error) {
-      if (error instanceof CoreError) next = refusalOf(error);
-      // No answer reached the page: the core may have sent it, so it is not sent again.
+      if (error instanceof CoreError && !sentSignedOut(error)) next = refusalOf(error);
+      // No answer to it reached the page: the core may have sent it, so it is not sent again.
       else next = { kind: "unknown" };
     }
     setPhase(next);

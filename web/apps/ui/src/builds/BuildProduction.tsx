@@ -6,6 +6,7 @@ import { useSpoolJoin } from "../core/spools";
 import { SENDING_POLL_MS, sendQueueQuery } from "../core/sendQueue";
 import { useConnection } from "../frame/connection";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
+import { useKeptPage } from "../frame/SignedOutBanner";
 import { queryScreenState } from "../screen/queryState";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import { BambuConnectHandoff } from "./BambuConnectHandoff";
@@ -87,8 +88,15 @@ function SendRows({
   );
 }
 
-/** What a Send did, or null once a later change to `item`, its entry in the queue, replaced it. */
-function outcomeText(outcome: SendOutcome, item: BuildSend | undefined): string | null {
+/**
+ * What a Send did, or null once a later change to `item`, its entry in the queue, replaced it. A
+ * page that stayed open after the session ended (`signedOut`) reads the list no more.
+ */
+function outcomeText(
+  outcome: SendOutcome,
+  item: BuildSend | undefined,
+  signedOut: boolean,
+): string | null {
   const { file } = outcome;
   const waits = item && buildSendStatus(item) === "Not sent";
   switch (outcome.kind) {
@@ -97,12 +105,14 @@ function outcomeText(outcome: SendOutcome, item: BuildSend | undefined): string 
     case "not-sent":
       return item && !waits ? null : `${file} was not sent: ${outcome.reason}`;
     case "lost":
-      return `Print Partner could not confirm what the core did with ${file}, so the list below shows what the core has. Nothing was sent again.`;
+      return signedOut
+        ? `Print Partner could not confirm what the core did with ${file}. After you sign in, check the send queue and the printer before you try again.`
+        : `Print Partner could not confirm what the core did with ${file}, so the list below shows what the core has. Nothing was sent again.`;
     case "stopping":
       return `Cancelled. ${file} is still being added to the send queue. It will not go to the printer.`;
     case "stopped":
       if (outcome.id === null)
-        return `Cancelled before ${file} went to the printer. The core did not confirm whether it is in the send queue, so look for it in the list below.`;
+        return `Cancelled before ${file} went to the printer. The core did not confirm whether it is in the send queue${signedOut ? ". After you sign in, look for it there before you send it again" : ", so look for it in the list below"}.`;
       if (item && !waits) return null;
       return `Cancelled before ${file} went to the printer.${waits ? " It is in the list below as Not sent." : ""}`;
   }
@@ -112,11 +122,13 @@ function outcomeText(outcome: SendOutcome, item: BuildSend | undefined): string 
 type Outcomes = ReadonlyMap<number, SendOutcome>;
 
 function OutcomeNotices({ outcomes, sends }: { outcomes: Outcomes; sends: BuildSend[] }) {
+  const signedOut = useKeptPage() !== null;
   return [...outcomes].map(([sheet, outcome]) => {
     const id = "id" in outcome ? outcome.id : null;
     const text = outcomeText(
       outcome,
       sends.find((item) => item.id === id),
+      signedOut,
     );
     if (text === null) return null;
     return (

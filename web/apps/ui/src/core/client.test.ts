@@ -13,8 +13,8 @@ afterEach(() => {
 });
 
 describe("fetchCore", () => {
-  it("tells unauthorized listeners about every 401 and whether it was a write", async () => {
-    const answers = [401, 200, 401, 401];
+  it("tells unauthorized listeners about every 401 and what it was for", async () => {
+    const answers = [401, 200, 401, 401, 401, 401];
     vi.stubGlobal(
       "fetch",
       vi.fn(() => Promise.resolve(new Response("{}", { status: answers.shift() }))),
@@ -23,10 +23,19 @@ describe("fetchCore", () => {
     const stop = onUnauthorized(listener);
     await expect(fetchCore("/api/v2/plans")).rejects.toBeInstanceOf(CoreError);
     await fetchCore("/health");
-    await expect(fetchCore("/api/v2/plans", { method: "POST" })).rejects.toBeInstanceOf(CoreError);
+    const write = fetchCore("/api/v2/plans", { method: "POST" }, { keepPage: true });
+    await expect(write).rejects.toBeInstanceOf(CoreError);
+    const login = fetchCore("/auth/login", { method: "POST" });
+    await expect(login).rejects.toBeInstanceOf(CoreError);
+    await expect(fetchCore("/auth/status")).rejects.toBeInstanceOf(CoreError);
     stop();
     await expect(fetchCore("/api/v2/plans")).rejects.toBeInstanceOf(CoreError);
-    expect(listener.mock.calls).toEqual([[{ write: false }], [{ write: true }]]);
+    expect(listener.mock.calls).toEqual([
+      [{ account: false, isPublic: false }],
+      [{ keepPage: true, account: false, isPublic: false }],
+      [{ account: true, isPublic: true }],
+      [{ account: false, isPublic: true }],
+    ]);
   });
 
   it("sends same-origin requests with same-origin credentials", async () => {

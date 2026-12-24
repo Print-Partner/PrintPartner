@@ -1,8 +1,8 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { pairingCode, redeemPairingCode } from "../core/devices";
 import { PAIRING_FORMAT, pairingProblem } from "./messages";
+import { useOpenApp } from "./openApp";
 
 const HASH_PREFIX = "#pairing-code=";
 
@@ -29,8 +29,7 @@ export function usePairingLink(): string | null {
 
 /** Pairs this browser with a six-digit code from Settings on a signed-in device. */
 export function PairingRedeemForm({ initialCode, next }: { initialCode: string | null; next: string }) {
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
+  const openApp = useOpenApp();
   const formId = useId();
   const problemId = useId();
   const [open, setOpen] = useState(initialCode !== null);
@@ -49,11 +48,7 @@ export function PairingRedeemForm({ initialCode, next }: { initialCode: string |
     setBusy(true);
     setProblem(null);
     redeemPairingCode(code, String(form.get("device-name") ?? "").trim())
-      .then(async () => {
-        // Reads that failed while signed out, and the auth status, start over.
-        queryClient.clear();
-        await navigate(next, { replace: true });
-      })
+      .then(() => openApp(next))
       .catch((error: unknown) => setProblem(pairingProblem(error)))
       .finally(() => setBusy(false));
   };

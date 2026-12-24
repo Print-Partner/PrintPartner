@@ -1,5 +1,7 @@
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import type { ProfileList } from "@print-partner/rust-client";
+import { hashKey, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useId, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { buildsQuery } from "../core/builds";
 import { identityOf, type PlanData } from "./plan";
 
 /** One value typed in one field. */
@@ -90,6 +92,9 @@ function createUnsavedEdits() {
   let edits: ReadonlyMap<string, Edit> = new Map();
   let clock = 0;
   const onScreen = new Set<string>();
+  /** The Plan tab keeps its fields while another tab of the Build is open. */
+  let isTabOpen = false;
+  let buildName: string | null = null;
   /** When each save that failed was sent. */
   const failures = new Set<number>();
   /** By field, the values that the Plan can hold because this page sent them. */
@@ -130,6 +135,12 @@ function createUnsavedEdits() {
   const knownIn = (field: string, { was }: TypedValue) => {
     const own = confirmed.get(field);
     return own && own.at > was.at ? own.value : was.value;
+  };
+  /** What the Plan holds as far as this page knows, also what another window put there. */
+  const latestIn = (field: string, edit: TypedValue) => {
+    const own = confirmed.get(field);
+    if (!lastRead || (own && own.at > lastRead.at)) return knownIn(field, edit);
+    return edit.read(lastRead.plan);
   };
   const isNewer = (field: string, at: number) => (edits.get(field)?.at ?? 0) > at;
   const forgetSent = (field: string, isPast: (sent: SentValue) => boolean) =>
@@ -172,6 +183,26 @@ function createUnsavedEdits() {
     /** The moment, for `Taken`. */
     now: () => clock,
     isNote,
+    /**
+     * The edits that the user cannot see in a field, also one whose save has no answer yet. A value set
+     * back to what the Plan holds is none, unless a save that this page sent can have put another there.
+     */
+    offScreen: () =>
+      [...edits].filter(([field, edit]) => {
+        const isSetBack = edit.state === "typed" && edit.value === latestIn(field, edit);
+        const isSame = ({ value }: SentValue) => value === edit.value;
+        return (
+          !(isTabOpen && onScreen.has(edit.owner)) &&
+          !(isSetBack && (sentValues.get(field) ?? []).every(isSame))
+        );
+      }),
+    /** What the core last called the Build. */
+    buildName: () => buildName,
+    called: (name: string) => {
+      if (name === buildName) return;
+      buildName = name;
+      change(() => {});
+    },
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);
@@ -322,6 +353,10 @@ function createUnsavedEdits() {
           }
         });
       }),
+    openTab: (isOpen: boolean) => {
+      isTabOpen = isOpen;
+      change(() => {});
+    },
     enter: (owner: string) => void onScreen.add(owner),
     leave: (owner: string) => {
       onScreen.delete(owner);
@@ -343,15 +378,70 @@ function createUnsavedEdits() {
 
 export type UnsavedEdits = ReturnType<typeof createUnsavedEdits>;
 
-const byClient = new WeakMap<QueryClient, Map<number, UnsavedEdits>>();
+type Plans = Map<number, UnsavedEdits>;
+const byClient = new WeakMap<QueryClient, Plans>();
+
+/**
+ * Keeps the name that the core last gave each Build, as its edits can outlive every read of it. A
+ * rename does not wait for the Plan to be read again.
+ */
+function learnNames(client: QueryClient, plans: Plans) {
+  client.getQueryCache().subscribe((event) => {
+    if (event.type !== "updated" || event.action.type !== "success") return;
+    const { queryKey, state } = event.query;
+    const [, kind, id] = queryKey;
+    if (hashKey(queryKey) === hashKey(buildsQuery.queryKey)) {
+      const { profiles } = state.data as ProfileList;
+      for (const build of profiles) plans.get(build.id)?.called(build.name);
+    } else if (queryKey.length === 3 && (kind === "build" || kind === "plan")) {
+      const { build } = state.data as { build: { name: string } };
+      plans.get(id as number)?.called(build.name);
+    }
+  });
+}
+
+function plansOf(client: QueryClient): Plans {
+  const known = byClient.get(client);
+  if (known) return known;
+  const plans: Plans = new Map();
+  byClient.set(client, plans);
+  learnNames(client, plans);
+  return plans;
+}
 
 export function useUnsavedEdits(id: number): UnsavedEdits {
-  const client = useQueryClient();
-  const plans = byClient.get(client) ?? new Map<number, UnsavedEdits>();
-  byClient.set(client, plans);
+  const plans = plansOf(useQueryClient());
   const edits = plans.get(id) ?? createUnsavedEdits();
   plans.set(id, edits);
   return edits;
+}
+
+/** Whether any Build has an edit that is not saved. */
+export const hasUnsaved = (client: QueryClient) =>
+  [...(byClient.get(client)?.values() ?? [])].some((edits) => edits.all().size > 0);
+
+/** The edits, by Build, that no field on screen shows. It follows them, as a save can still land. */
+export function OffScreenEdits({ client }: { client: QueryClient }) {
+  return [...plansOf(client)].map(([id, edits]) => <OffScreenOf key={id} id={id} edits={edits} />);
+}
+
+function OffScreenOf({ id, edits }: { id: number; edits: UnsavedEdits }) {
+  useSyncExternalStore(edits.subscribe, edits.all);
+  const left = edits.offScreen();
+  if (!left.length) return null;
+  return (
+    <>
+      <p>
+        These edits to the Plan of {edits.buildName() ?? `Build ${id}`} were not saved, or the core
+        did not confirm them:
+      </p>
+      <ul className="pp-unsaved-edits">
+        {left.map(([field, { name }]) => (
+          <li key={field}>{name}</li>
+        ))}
+      </ul>
+    </>
+  );
 }
 
 /** Makes a component the owner of the edits typed in it, for as long as it is on screen. */

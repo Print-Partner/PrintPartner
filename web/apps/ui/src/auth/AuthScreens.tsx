@@ -1,9 +1,10 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router";
 import { CoreError } from "../core/client";
 import { readCore, writeCore, writeCoreAnswer } from "../core/rust";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
+import { useSignInNote } from "../frame/SignedOutBanner";
 import { routes } from "../routes";
 import {
   MISMATCH,
@@ -18,6 +19,7 @@ import {
   statusProblem,
 } from "./messages";
 import { FORGOT_PASSWORD, HOME, RESET_PASSWORD, SETUP, SIGN_IN, nextPath, withNext } from "./next";
+import { useOpenApp } from "./openApp";
 import { PairingRedeemForm, usePairingLink } from "./PairingRedeemForm";
 
 /** Installation-wide auth status. Never cached between visits. */
@@ -45,6 +47,7 @@ function AuthLayout({
 }) {
   const id = useId();
   const heading = useRef<HTMLHeadingElement>(null);
+  const note = useSignInNote();
   // Arriving here is a page change, often a redirect: start reading at the heading.
   useEffect(() => heading.current?.focus(), []);
   return (
@@ -58,6 +61,7 @@ function AuthLayout({
       <h1 id={id} ref={heading} tabIndex={-1}>
         {title}
       </h1>
+      {note && <p role="status">{note}</p>}
       {children}
     </main>
   );
@@ -146,24 +150,21 @@ const text = (form: FormData, name: string) => {
 export function LoginScreen() {
   const [params] = useSearchParams();
   const location = useLocation();
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
+  const openApp = useOpenApp();
   const status = useAuthStatus();
   const problemId = useId();
   const next = nextPath(params.get("next"), routes);
-  const signedOut = (location.state as { signedOut?: boolean } | null)?.signedOut === true;
+  const state = location.state as { signedOut?: boolean } | null;
   const pairingCode = usePairingLink();
   const submit = useSubmit(async (form) => {
     await writeCore("signIn", {}, { email: text(form, "email"), password: text(form, "password") });
-    // Reads that failed while signed out start over.
-    queryClient.clear();
-    await navigate(next, { replace: true });
+    await openApp(next);
   }, signInProblem);
 
   if (status.data?.setup_required) return <Navigate to={`${SETUP}${location.search}`} replace />;
   return (
     <AuthLayout title="Sign in" status={status}>
-      {signedOut && <p role="status">You signed out.</p>}
+      {state?.signedOut === true && <p role="status">You signed out.</p>}
       <StatusProblem status={status} />
       {status.isSuccess && (
         <form className="pp-auth-form" onSubmit={submit.onSubmit}>
@@ -201,8 +202,7 @@ export function LoginScreen() {
 /** First run: create the owner account, then open Today. */
 export function SetupScreen() {
   const location = useLocation();
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
+  const openApp = useOpenApp();
   const status = useAuthStatus();
   const problemId = useId();
   const [mismatch, setMismatch] = useState(false);
@@ -228,8 +228,7 @@ export function SetupScreen() {
       },
     );
     created.current = true;
-    queryClient.clear();
-    await navigate(HOME, { replace: true });
+    await openApp(HOME);
   }, (error) => (error instanceof Error && error.message === MISMATCH ? MISMATCH : setupProblem(error)));
 
   // Sign-in is for an owner who set up earlier, not the one this screen just created.
@@ -320,7 +319,7 @@ export function ForgotPasswordScreen() {
 export function ResetPasswordScreen() {
   const { search, hash } = useLocation();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
+  const openApp = useOpenApp();
   const [token] = useState(() => new URLSearchParams(search).get("token")?.trim());
   const status = useAuthStatus();
   const problemId = useId();
@@ -334,8 +333,7 @@ export function ResetPasswordScreen() {
     setValidation(problem);
     if (problem) return;
     await writeCoreAnswer("redeemPasswordReset", {}, { token, password });
-    queryClient.clear();
-    await navigate(HOME, { replace: true });
+    await openApp(HOME);
   }, (error) => recoveryProblem(error, true));
 
   // Keep the credential only in this screen, not in the current history entry.

@@ -825,7 +825,7 @@ describe("Backups: restore", () => {
     await waitFor(() => expect(fake.restores()).toHaveLength(1));
     await act(() => router.navigate("/farm/log"));
     await act(async () => answer.resolve(settled()));
-    expect((await page().findByText(said)).getAttribute("role")).toBe("alert");
+    expect((await page().findByText(said)).closest("[role=alert]")).toBeTruthy();
     expect(router.state.location.pathname).toBe("/farm/log");
   });
 

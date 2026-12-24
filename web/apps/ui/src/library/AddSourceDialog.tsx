@@ -1,10 +1,10 @@
 import type { CreateSourceRequest, GithubBranchList } from "@print-partner/rust-client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { CoreError, sentSignedOut } from "../core/client";
 import { readCore, writeCore } from "../core/rust";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
-import { nextStep } from "../frame/SignedOutBanner";
+import { NextStep } from "../frame/SignedOutBanner";
 import { Dialog } from "../frame/Dialog";
 import { syncStartFailure } from "./GithubSync";
 import { sourcesQuery } from "../core/sources";
@@ -66,7 +66,7 @@ function AddSourceDialog({ onClose, start }: { onClose: () => void; start: Start
   const offline = useConnection() === "offline";
   const ids = useId();
   const [form, setForm] = useState<SourceForm>(EMPTY);
-  const [failure, setFailure] = useState("");
+  const [failure, setFailure] = useState<ReactNode>("");
   const [branches, setBranches] = useState<BranchField>({ kind: "text", reason: "" });
   const branchRead = useRef(0);
   const sending = useRef(false);
@@ -103,12 +103,17 @@ function AddSourceDialog({ onClose, start }: { onClose: () => void; start: Start
         // A 4xx is the core's refusal; anything else may have added the Source.
         const refused = error instanceof CoreError && error.status < 500 && !sentSignedOut(error);
         setFailure(
-          refused
-            ? (error.detail ?? error.message)
-            : `Could not confirm the Source was added: ${error.message}. ${nextStep(
-                "The list is read again; check it before you press Create again.",
-                "check the Library before you add it again.",
-              )}`,
+          refused ? (
+            (error.detail ?? error.message)
+          ) : (
+            <>
+              Could not confirm the Source was added: {error.message}.{" "}
+              <NextStep
+                here="The list is read again; check it before you press Create again."
+                later="check the Library before you add it again."
+              />
+            </>
+          ),
         );
       },
     });

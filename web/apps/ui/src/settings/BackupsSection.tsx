@@ -1,12 +1,12 @@
 import { routePath, routes, type RouteResponse } from "@print-partner/rust-client";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CoreError, fetchCore, reportUnauthorized, sentSignedOut, signedOut } from "../core/client";
 import { startDownload } from "../core/download";
 import { ContractError, RequestContractError, writeCore } from "../core/rust";
 import { reason } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
-import { nextStep } from "../frame/SignedOutBanner";
+import { NextStep } from "../frame/SignedOutBanner";
 import { endPress } from "../frame/press";
 import { restoreAnswer, restoreVerdict } from "./restoreAnswer";
 import { restoreSent, setRestore, useRestore, type Restore } from "./restoreOutcome";
@@ -109,7 +109,7 @@ export function BackupsSection() {
   const locked = restoreSent(restore);
   const [creating, setCreating] = useState(false);
   const [backup, setBackup] = useState<Backup | null>(null);
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState<ReactNode>("");
   // Mounted from the start, so a screen reader announces each change while focus stays put.
   const [status, setStatus] = useState("");
   const sending = useRef(false);
@@ -138,7 +138,11 @@ export function BackupsSection() {
         // core may have made a new backup and dropped the one shown here. Creating again is
         // safe; it replaces it.
         setBackup(null);
-        setNote(`The core did not confirm the backup. ${nextStep("Create backup again.", "create a backup again.")}`);
+        setNote(
+          <>
+            The core did not confirm the backup. <NextStep here="Create backup again." later="create a backup again." />
+          </>,
+        );
       }
     } finally {
       sending.current = false;
@@ -250,7 +254,7 @@ type Check =
   | { kind: "none" }
   | { kind: "checking" }
   | { kind: "checked"; preview: Preview }
-  | { kind: "refused"; text: string };
+  | { kind: "refused"; text: ReactNode };
 
 /**
  * "Restore from a backup": posts the chosen file to the stage route, shows what the core read
@@ -284,7 +288,10 @@ function CheckBackup({ offline, reasonId, restore }: { offline: boolean; reasonI
       const text =
         failure instanceof CoreError && failure.problem
           ? `The backup was not accepted: ${why(failure)}. This installation is unchanged.`
-          : `The core did not confirm the check. This installation is unchanged. ${nextStep("Check backup again.", "choose the file again and check it.")}`;
+          : <>
+              The core did not confirm the check. This installation is unchanged.{" "}
+              <NextStep here="Check backup again." later="choose the file again and check it." />
+            </>;
       setCheck({ kind: "refused", text });
     } finally {
       checking.current = false;

@@ -1,12 +1,12 @@
 import type { Health } from "@print-partner/rust-client";
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { healthQuery, type ModuleName, type ModuleStatus } from "../core/modules";
 import { writeCore } from "../core/rust";
 import { reason } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
-import { nextStep } from "../frame/SignedOutBanner";
+import { NextStep } from "../frame/SignedOutBanner";
 
 /** What each Module adds when it is on, in the order GET /health lists them. */
 const MODULE_WORDS: Record<ModuleName, { name: string; adds: string }> = {
@@ -35,7 +35,7 @@ export function ModuleList({ modules }: { modules: NonNullable<Health["modules"]
   const unavailableId = useId();
   const [choice, setChoice] = useState<Change | null>(null);
   const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState<ReactNode>("");
   const sending = useRef(false);
   const writing = useIsMutating({ mutationKey: MODULE_CHANGE_KEY }) > 0;
   const writingNow = () => sending.current || client.isMutating({ mutationKey: MODULE_CHANGE_KEY }) > 0;
@@ -54,7 +54,12 @@ export function ModuleList({ modules }: { modules: NonNullable<Health["modules"]
       setMessage("Module settings saved.");
     },
     onError: (failure: Error) => {
-      setError(`Could not confirm the Module change: ${reason(failure)}. ${nextStep("Reload Module state before trying again.", "check the Module before you change it again.")}`);
+      setError(
+        <>
+          Could not confirm the Module change: {reason(failure)}.{" "}
+          <NextStep here="Reload Module state before trying again." later="check the Module before you change it again." />
+        </>,
+      );
     },
     onSettled: () => {
       sending.current = false;

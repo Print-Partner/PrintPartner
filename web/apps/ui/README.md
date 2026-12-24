@@ -143,6 +143,8 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   autosave), or a Plan that waits for a refresh from Sources; its save status then says "You were signed out,
   and this change may not be saved. Copy it before you sign in."
   (`src/auth/SignedOutNote.tsx`).
+  So does any page while a Plan has an edit that is not saved (`src/builds/unsavedEdits.tsx`). The note
+  names those that no field on screen shows, as they go when the app is loaded afresh.
   From then on it is only to copy from. Printer status stops at the last reading; a file's
   preview image can still load. A write whose answer was lost before that still says so, also when
   the user leaves its field or presses Create again. The page
@@ -160,8 +162,9 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   this load as well (`src/auth/openApp.ts`), since a retry from before can wait without any 401.
   A 401 to a write that was sent is a lost answer, never proof that it did not land
   (`lostSend` in `src/core/writes.ts`), and it is not sent again. What this page held back says
-  "You were signed out, so this try was not sent." A message that names a next step asks `nextStep`
-  (`src/frame/SignedOutBanner.tsx`), as a kept page can neither read nor send again.
+  "You were signed out, so this try was not sent." A message that names a next step shows `NextStep`
+  (`src/frame/SignedOutBanner.tsx`), as a kept page can neither read nor send again. It is a
+  component, because the session can end after the message is shown.
   A restore of a snapshot or a Checkoff burst that may have landed then asks the user to look at
   the Plan or the units after signing in: the key that makes a repeat safe goes with this load.
   Provisional.

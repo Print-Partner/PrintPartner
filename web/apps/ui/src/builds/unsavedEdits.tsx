@@ -124,6 +124,9 @@ function createUnsavedEdits() {
   return {
     all: () => edits,
     isNote,
+    /** The edits that no field on screen shows, also one whose save has no answer yet. */
+    offScreen: () =>
+      [...edits.values()].filter(({ owner }) => !onScreen.has(owner)).map(({ name }) => name),
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);
@@ -277,6 +280,13 @@ export function useUnsavedEdits(id: number): UnsavedEdits {
   const edits = plans.get(id) ?? createUnsavedEdits();
   plans.set(id, edits);
   return edits;
+}
+
+/** The edits of every Build that are not saved, or null: the names of those no field shows. */
+export function unsavedIn(client: QueryClient): string[] | null {
+  const plans = [...(byClient.get(client)?.values() ?? [])];
+  if (plans.every((edits) => edits.all().size === 0)) return null;
+  return [...new Set(plans.flatMap((edits) => edits.offScreen()))];
 }
 
 /** Makes a component the owner of the edits typed in it, for as long as it is on screen. */

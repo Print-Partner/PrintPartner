@@ -178,6 +178,7 @@ describe("typed text when the session ends", () => {
     expect(app.path()).toBe("/builds");
     expect(box.isConnected && box.value).toBe("Printer enclos");
     expect(within(dialog).getByRole("alert").textContent).toBe(SIGNED_OUT);
+    expect(within(dialog).getByText("You were signed out.")).toBeTruthy();
   });
 
   it("does not say that a Build was not created when the session had ended: it can be", async () => {

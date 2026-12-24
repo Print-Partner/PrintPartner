@@ -7,6 +7,7 @@ import { readCore, RequestContractError, writeCore } from "../core/rust";
 import { reason } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { NextStep } from "../frame/SignedOutBanner";
 import {
   HIDDEN_NOTE,
   type Integration,
@@ -74,10 +75,17 @@ function pinText(pin: Pin): string {
   return pin.data ? "Not pinned. Test connection to pin." : "Checking the certificate.";
 }
 
-function outcomeNote(outcome: Outcome, checking: boolean, pinned: boolean): string {
+function outcomeNote(outcome: Outcome, checking: boolean, pinned: boolean): ReactNode {
   if (outcome?.kind === "refused") return outcome.text;
   if (outcome?.kind !== "unconfirmed") return "";
-  if (checking) return "The core didn't confirm the reset. Checking the current pin.";
+  if (checking) {
+    return (
+      <>
+        The core didn't confirm the reset.{" "}
+        <NextStep here="Checking the current pin." later="look here whether the certificate is still pinned." />
+      </>
+    );
+  }
   return pinned
     ? "The core didn't confirm the reset, and the certificate is still pinned."
     : "The core didn't confirm the reset. The certificate is no longer pinned.";

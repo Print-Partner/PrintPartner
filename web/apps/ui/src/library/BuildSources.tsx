@@ -6,7 +6,7 @@ import {
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { useOutletContext } from "react-router";
 import {
   BuildTabs,
@@ -19,7 +19,7 @@ import { CoreError, fetchCore } from "../core/client";
 import { ContractError, RequestContractError } from "../core/rust";
 import { sourcesQuery } from "../core/sources";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
-import { nextStep } from "../frame/SignedOutBanner";
+import { NextStep } from "../frame/SignedOutBanner";
 import { queryScreenState } from "../screen/queryState";
 import { NotFound } from "../screen/screens";
 import { ScreenTemplate } from "../screen/ScreenTemplate";
@@ -157,7 +157,15 @@ function SetBaseSource({ buildId }: { buildId: number }) {
   if (build.isError) {
     return (
       <BaseStatus
-        text={`Could not read the Build again. ${nextStep("Press Read again to see whether the base Source was set.", "look whether the base Source was set.")}`}
+        text={
+          <>
+            Could not read the Build again.{" "}
+            <NextStep
+              here="Press Read again to see whether the base Source was set."
+              later="look whether the base Source was set."
+            />
+          </>
+        }
         readAgain={readAgain}
         alert={failed?.conflict ? failed.text : undefined}
       />
@@ -170,7 +178,7 @@ function SetBaseSource({ buildId }: { buildId: number }) {
 }
 
 /** No form: a send is in flight, or the layers are being read again. */
-function BaseStatus({ text, readAgain, alert }: { text: string; readAgain?: () => void; alert?: string }) {
+function BaseStatus({ text, readAgain, alert }: { text: ReactNode; readAgain?: () => void; alert?: string }) {
   return (
     <section aria-label="Base Source">
       <p>This Build has no layers, so it uses no Sources.</p>

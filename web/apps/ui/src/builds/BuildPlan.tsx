@@ -1008,6 +1008,7 @@ function gateBlocked({
   unread,
   needsMatch,
   offline,
+  signedOut,
   accepting,
 }: {
   replaced: boolean;
@@ -1019,8 +1020,11 @@ function gateBlocked({
   data: DraftAcceptPreview | undefined;
   needsMatch: boolean;
   offline: boolean;
+  /** The page is only to copy from, so no check it could name can be made here. */
+  signedOut: boolean;
   accepting: boolean;
 }): string | null {
+  if (signedOut) return "You were signed out.";
   if (replaced) return accepting ? "Accepting." : "This draft is no longer open.";
   if (!offline && needsMatch) return "Match the printed units first.";
   if (!offline && preview.isError) return "The preview failed. Check again before you accept.";
@@ -1266,6 +1270,7 @@ function AcceptGate({
     data,
     needsMatch: match.needed,
     offline,
+    signedOut: useKeptPage() !== null,
     accepting: accept.isPending || stage.isPending,
   });
   return (

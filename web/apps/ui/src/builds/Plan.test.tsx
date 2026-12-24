@@ -2563,6 +2563,55 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     expect(sentTo(fetchMock, reconcile)).toHaveLength(1);
   });
 
+  it("stays on another page, and names an edit that only this page still has", async () => {
+    const { fetchMock, endSession } = await openPlan();
+    enter(field("Name"), "");
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.blur(field("Customer"));
+    fireEvent.click(screen.getByRole("link", { name: "Library" }));
+    await screen.findByRole("heading", { name: "Library" });
+    await endSession();
+    const said = (await screen.findByText(/^You were signed out\./)).closest("[role=alert]")!;
+    expect(within(said as HTMLElement).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "Name: (blank)",
+      "Customer: Acme Tools",
+    ]);
+    expect(writes(fetchMock)).toEqual([]);
+  });
+
+  it("does not list what a field on screen holds", async () => {
+    const { endSession } = await openPlan();
+    enter(field("Customer"), "Acme Tools");
+    await endSession();
+    const said = screen.getByText(/^You were signed out\./).closest("[role=alert]")!;
+    expect(within(said as HTMLElement).queryByRole("listitem")).toBeNull();
+  });
+
+  it("opens sign-in from another page when no edit is left", async () => {
+    const { endSession } = await openPlan();
+    const saved = field("Customer").value;
+    enter(field("Customer"), "Acme Tools");
+    enter(field("Customer"), saved);
+    fireEvent.blur(field("Customer"));
+    fireEvent.click(screen.getByRole("link", { name: "Library" }));
+    await screen.findByRole("heading", { name: "Library" });
+    await endSession();
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Library" })).toBeNull());
+    expect(screen.queryByText(/^You were signed out\./)).toBeNull();
+  });
+
+  it("does not ask to check again in an Accept gate that can no longer read", async () => {
+    const { endSession } = await openPlan();
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    const gate = within(await screen.findByRole("dialog", { name: "Accept this draft" }));
+    await gate.findByText(/saves a snapshot/);
+    await endSession();
+    const accept = gate.getByRole("button", { name: "Accept" });
+    const why = document.getElementById(accept.getAttribute("aria-describedby")!);
+    expect(why!.textContent).toBe("You were signed out.");
+  });
+
   it("stays on another tab of the Build, which keeps the Plan's fields", async () => {
     const { endSession } = await openPlan(() => problem(409, "header_changed"));
     enter(field("Name"), "Bracket kit v9");

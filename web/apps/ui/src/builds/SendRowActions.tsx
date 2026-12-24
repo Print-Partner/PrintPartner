@@ -1,12 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
-import { CoreError } from "../core/client";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { CoreError, signedOut } from "../core/client";
 import { writeCore } from "../core/rust";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
 import { reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { endPress } from "../frame/press";
-import { nextStep } from "../frame/SignedOutBanner";
+import { NextStep } from "../frame/SignedOutBanner";
 import { StartConfirm } from "./SendSheet";
 import {
   actionsFor,
@@ -24,20 +24,25 @@ const LABELS: Readonly<Record<RowAction, string>> = {
 };
 
 /** The queue is read again after a write, but not on a page whose session ended. */
-const unconfirmed = () =>
-  `Print Partner could not confirm what the core did. ${nextStep(
-    "This row shows what the core has. Nothing was sent again.",
-    "check the send queue and the printer before you try again.",
-  )}`;
+const UNCONFIRMED = (
+  <>
+    Print Partner could not confirm what the core did.{" "}
+    <NextStep
+      here="This row shows what the core has. Nothing was sent again."
+      later="check the send queue and the printer before you try again."
+    />
+  </>
+);
 const MOVED = "This file moved to another printer, so this window sent nothing.";
 const GONE = "This file is no longer waiting to be sent, so this window sent nothing.";
+const SIGNED_OUT = "You were signed out, so nothing was sent.";
 const WAITING = "Waiting for the core's answer.";
 
 /**
  * One write for a row. A 4xx is a refusal with the core's reason; a 5xx or no answer is not.
  * Send now names the row's printer, and the core refuses it when the item is on another one.
  */
-async function write(item: QueuedSend, action: RowAction): Promise<string | null> {
+async function write(item: QueuedSend, action: RowAction): Promise<ReactNode> {
   const { id, printer_id } = item;
   try {
     if (action === "send-now") await writeCore("sendQueuedNow", { id }, { printer_id });
@@ -48,7 +53,7 @@ async function write(item: QueuedSend, action: RowAction): Promise<string | null
     }
     return null;
   } catch (error) {
-    if (uncertain(error)) return unconfirmed();
+    if (uncertain(error)) return UNCONFIRMED;
     if (error instanceof CoreError) return reason(error);
     throw error;
   }
@@ -79,7 +84,7 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
   const reasonId = useId();
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<StartTarget | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<ReactNode>(null);
   const actions = actionsFor(item);
   const moved = confirm?.item.printer_id !== item.printer_id;
   if (confirm && (moved || !actions.includes("send-now"))) {
@@ -126,7 +131,12 @@ export function SendRowActions({ item }: { item: QueuedSend }) {
     try {
       const read = await queryClient.fetchQuery(sendPrintersQuery);
       printer = read.printers.find((p) => p.id === item.printer_id);
-    } catch {
+    } catch (error) {
+      if (signedOut(error)) {
+        endPress(row);
+        setBusy(false);
+        return setNotice(SIGNED_OUT);
+      }
       printer = undefined;
     }
     // The question may be about another printer by now, and then only the row changes.

@@ -20,6 +20,7 @@ import {
   requestsEnded,
   signedOut,
 } from "./core/client";
+import { unsavedIn } from "./builds/unsavedEdits";
 import { editsOf, keepsEdits } from "./core/keepEdits";
 import { resendable } from "./core/writes";
 import { leaveTo } from "./frame/leave";
@@ -178,8 +179,9 @@ const savingEdits = (queryClient: QueryClient) =>
  * A 401 means the owner is signed out: open the sign-in screen, which returns to this page
  * afterwards. `fetchCore` reports every one, so no caller can miss this. The page stays open
  * instead, with `SignedOutBanner`, when the user typed on it, when the request says that it holds
- * unsaved work (`keepPage`), or while a mutation marked `KEEP_EDITS` (the Plan's header save and
- * autosave) has no answer or just got this one. It is then only to copy from.
+ * unsaved work (`keepPage`), while a mutation marked `KEEP_EDITS` (the Plan's header save and
+ * autosave) has no answer or just got this one, or while a Plan has an edit that is not saved, also
+ * on another page. It is then only to copy from.
  *
  * Either way, and after **Sign out**, this load of the app sends nothing more (`endRequests`), and
  * going from the sign-in screens, or from a kept page, to anything else loads the app afresh. So no
@@ -202,8 +204,9 @@ function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
       const kept = keptPage.get();
       if (kept) return note && keptPage.set({ ...kept, note });
       const signIn = signInFor(location);
-      if (keepPage || typedHere() || savingEdits(queryClient))
-        return keptPage.set({ signIn, note });
+      const unsaved = unsavedIn(queryClient) ?? undefined;
+      if (keepPage || typedHere() || savingEdits(queryClient) || unsaved)
+        return keptPage.set({ signIn, note, unsaved });
       void router.navigate(signIn, { replace: true });
     });
     let page = pageOf(router.state);

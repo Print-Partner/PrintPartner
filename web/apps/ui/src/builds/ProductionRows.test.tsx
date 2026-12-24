@@ -376,6 +376,49 @@ describe("Production row actions", () => {
     expect(fetchMock.mock.calls.filter(([path]) => path !== "/health")).toHaveLength(1);
   });
 
+  /** The session ends once `path` is asked for, and every read after that is refused too. */
+  const endsAt = (path: string, fetchMock: ReturnType<typeof fakeCore>["fetchMock"]) => {
+    let ended = false;
+    return vi.fn((asked: string, init?: RequestInit) => {
+      ended ||= asked === path && armed;
+      return ended && asked !== "/health"
+        ? Promise.resolve(problem(401, "unauthenticated"))
+        : fetchMock(asked, init);
+    });
+  };
+  let armed = false;
+
+  it("says to look after signing in when the read after an unclear answer ends the session", async () => {
+    armed = false;
+    const { fetchMock } = fakeCore({
+      items: [item("q", { filename: "busy.gcode" })],
+      dispatch: () => ((armed = true), json({ detail: "no" }, 500)),
+    });
+    renderAt(endsAt("/api/v2/printer-send-queue", fetchMock));
+    const actions = await row("busy.gcode");
+    typeOnPage();
+    fireEvent.click(actions.getByRole("button", { name: "Send now" }));
+    await screen.findByText(
+      /confirm what the core did\. After you sign in, check the send queue and the printer before you try again\.$/,
+    );
+    expect(screen.queryByText(/This row shows what the core has/)).toBeNull();
+  });
+
+  it("asks nothing about a start when the session ended before the printer was read", async () => {
+    armed = false;
+    const { fetchMock } = fakeCore({
+      items: [item("s", { filename: "start.gcode", start: true })],
+    });
+    renderAt(endsAt("/api/v2/printers", fetchMock));
+    const actions = await row("start.gcode");
+    typeOnPage();
+    armed = true;
+    fireEvent.click(actions.getByRole("button", { name: "Send now" }));
+    await screen.findByText("You were signed out, so nothing was sent.");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(dispatches(fetchMock)).toEqual([]);
+  });
+
   it("one write at a time: the row's buttons are off while its write is in flight", async () => {
     let release: (r: Response) => void = () => {};
     const { fetchMock } = fakeCore({

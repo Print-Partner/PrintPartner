@@ -6,7 +6,7 @@ import { useSpoolJoin } from "../core/spools";
 import { SENDING_POLL_MS, sendQueueQuery, sendStatus, type QueuedSend } from "../core/sendQueue";
 import { useConnection } from "../frame/connection";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
-import { nextStep } from "../frame/SignedOutBanner";
+import { NextStep } from "../frame/SignedOutBanner";
 import { queryScreenState } from "../screen/queryState";
 import { MutationButton, ScreenTemplate } from "../screen/ScreenTemplate";
 import { BambuConnectHandoff } from "./BambuConnectHandoff";
@@ -84,10 +84,10 @@ function OutcomeNotice({ outcome }: { outcome: SendOutcome | null }) {
       {outcome.kind === "lost" ? (
         <p>
           Print Partner could not confirm what the core did.{" "}
-          {nextStep(
-            "The list below shows what the core has. Nothing was sent again.",
-            "check the send queue and the printer before you try again.",
-          )}
+          <NextStep
+            here="The list below shows what the core has. Nothing was sent again."
+            later="check the send queue and the printer before you try again."
+          />
         </p>
       ) : (
         <p>Not sent: {outcome.reason}</p>

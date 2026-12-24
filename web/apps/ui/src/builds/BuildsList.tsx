@@ -223,7 +223,7 @@ function BuildsTable({
               </span>
             </th>
             {showOrder && (
-              <td className="num">
+              <td className="num" data-label="Order">
                 {build.order_number ?? "None"}
                 {shared.has(build.id) && (
                   <>
@@ -240,13 +240,13 @@ function BuildsTable({
               </td>
             )}
             {showOrder && (
-              <td>
+              <td data-label="Due">
                 {dueDateText(build.due_date) ?? "None"}
                 {isOverdue(build, overdueOn) && <span className="pp-tag">Overdue</span>}
               </td>
             )}
-            <td>{progressText(build.accepted_progress)}</td>
-            <td>
+            <td data-label="Progress">{progressText(build.accepted_progress)}</td>
+            <td data-label="Next action">
               <NextActionCell tasks={tasks} id={build.id} />
             </td>
           </tr>

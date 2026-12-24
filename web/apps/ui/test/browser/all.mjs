@@ -17,6 +17,7 @@ const checks = [
   "send-now.browser.mjs",
   "reflow.browser.mjs",
   "fleet-spools.browser.mjs",
+  "phone-tables.browser.mjs",
 ];
 const statuses = checks.map((check) => {
   const script = fileURLToPath(new URL(check, import.meta.url));

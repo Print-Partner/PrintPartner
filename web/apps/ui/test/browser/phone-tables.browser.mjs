@@ -1,0 +1,136 @@
+// Verifies GRE-2576 in real Chromium. At 390 and 320 px wide, the Builds list, the Library's
+// Sources and a Build's Sources are one card per row: no word breaks that fits on a line, each
+// value says what it is, nothing scrolls sideways, and axe finds no WCAG 2.2 AA violation. At
+// 1440 px they are tables. Synthetic data only. Run `npm run build` first. Standalone:
+// `node test/browser/phone-tables.browser.mjs [screenshot-dir]`. Exits 77 without Chromium.
+import { log } from "node:console";
+import path from "node:path";
+import process from "node:process";
+import { chromium } from "playwright-core";
+import { fakeCore } from "./coreFixture.mjs";
+import { axeViolations, chromiumExecutable, pageOverflow, serveDist } from "./harness.mjs";
+
+const SHOTS = process.argv[2];
+const source = (id, name, extra = {}) => ({
+  id,
+  name,
+  url: `https://example.com/${id}.git`,
+  source_kind: "github",
+  source_type: "kit",
+  role: "primary",
+  category: "Frames",
+  branch: "main",
+  tag: null,
+  local_path: null,
+  content_available: true,
+  last_synced_at: "2026-11-05T10:00:00.000Z",
+  last_commit_sha: "0123456789abcdef0123456789abcdef01234567",
+  current_source_revision_id: 40 + id,
+  docs_url: null,
+  manifest_community_slug: null,
+  metadata: null,
+  naming_use_defaults: true,
+  update_status: "updates_available",
+  update_checked_at: null,
+  doc_count: 0,
+  ...extra,
+});
+const BODIES = {
+  "/api/v1/sources": {
+    sources: [
+      source(1, "Fixture frame kit"),
+      source(2, "Fixture printed parts", { source_kind: "zip", update_status: null }),
+    ],
+  },
+  "/api/v1/sources/activity": {
+    events: [
+      {
+        id: 9,
+        at: "2026-11-06T09:00:00.000Z",
+        kind: "source.sync_failed",
+        source_id: 1,
+        source_name: "Fixture frame kit",
+        detail: "network unreachable",
+      },
+    ],
+  },
+};
+const base = fakeCore(3);
+const core = (pathname, request) =>
+  BODIES[pathname] ? { status: 200, body: BODIES[pathname] } : base(pathname, request);
+
+/** Words that go on over a line although they fit on one, and cells without their name. */
+const cellProblems = (table) =>
+  table.evaluate((element) => {
+    const { document, NodeFilter } = globalThis;
+    const problems = [];
+    for (const cell of element.querySelectorAll("tbody :is(th, td)")) {
+      const texts = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      const width = cell.clientWidth;
+      while (texts.nextNode()) {
+        for (const { index, 0: word } of texts.currentNode.data.matchAll(/\S+/g)) {
+          const range = document.createRange();
+          range.setStart(texts.currentNode, index);
+          range.setEnd(texts.currentNode, index + word.length);
+          const boxes = [...range.getClientRects()];
+          const length = boxes.reduce((sum, box) => sum + box.width, 0);
+          if (new Set(boxes.map((box) => Math.round(box.top))).size > 1 && length < width)
+            problems.push(`"${word}" breaks`);
+        }
+      }
+      const [first] = cell.getClientRects();
+      const isOwnLine =
+        Math.round(first?.left ?? 0) === Math.round(element.getClientRects()[0].left);
+      if (!isOwnLine) problems.push(`"${cell.textContent}" is beside another cell`);
+      const label = globalThis.getComputedStyle(cell, "::before").content;
+      const isNamed = cell.matches("th") || cell.querySelector("input") || label !== "none";
+      if (cell.textContent && !isNamed) problems.push(`"${cell.textContent}" has no name`);
+    }
+    return problems;
+  });
+
+const executablePath = chromiumExecutable();
+if (!executablePath) {
+  log("phone-tables: SKIP, no Chromium found.");
+  process.exit(77);
+}
+const server = await serveDist({ core });
+const origin = `http://127.0.0.1:${server.address().port}`;
+const browser = await chromium.launch({ executablePath });
+const TABLES = [
+  ["/builds", "Builds"],
+  ["/library", "Sources"],
+  ["/builds/3/sources", "Build Sources"],
+];
+try {
+  for (const width of [390, 320, 1440])
+    for (const [address, name] of TABLES) {
+      const context = await browser.newContext({
+        viewport: { width, height: 844 },
+        reducedMotion: "reduce",
+      });
+      const page = await context.newPage();
+      await page.goto(origin + address);
+      const table = page.getByRole("table", { name, exact: true });
+      await table.locator("tbody tr").first().waitFor({ timeout: 20_000 });
+      await page.waitForTimeout(300);
+      const problems = [];
+      const over = await pageOverflow(page);
+      if (over > 0) problems.push(`scrolls sideways by ${over}px`);
+      if (width < 1000) problems.push(...(await cellProblems(table)));
+      else if (!(await table.locator("thead th").first().isVisible())) problems.push("no heading");
+      problems.push(...(await axeViolations(page)));
+      if (SHOTS)
+        await page.screenshot({
+          path: path.join(SHOTS, `${name.replace(" ", "-").toLowerCase()}-${width}.png`),
+        });
+      log(
+        `phone-tables: ${problems.length ? "FAIL" : "ok"} ${name} at ${width} ${problems.join("; ")}`,
+      );
+      if (problems.length) process.exitCode = 1;
+      await context.close();
+    }
+} finally {
+  await browser.close();
+  server.close();
+}

@@ -1,6 +1,6 @@
 /*
- * DetailSheet and HoldConfirmButton (GRE-2216), and the single-column pass for Farm,
- * the Queue and Today below phone width. Colours, sizes and motion come only from
+ * DetailSheet and HoldConfirmButton (GRE-2216), and the single-column pass for the
+ * screens below phone width. Colours, sizes and motion come only from
  * theme/tokens.css.
  */
 
@@ -167,16 +167,16 @@
     min-height: var(--touch-target);
   }
 
-  /* Farm, the Queue and Today: tables become one card per row. */
-  .pp-farm-table,
-  .pp-farm-table tbody,
-  .pp-farm-table tr,
-  .pp-farm-table :is(th, td) {
+  /* Tables become one card per row. */
+  :is(.pp-farm-table, .pp-builds-table, .pp-sources-table),
+  :is(.pp-farm-table, .pp-builds-table, .pp-sources-table) tbody,
+  :is(.pp-farm-table, .pp-builds-table, .pp-sources-table) tr,
+  :is(.pp-farm-table, .pp-builds-table, .pp-sources-table) :is(th, td) {
     display: block;
     width: auto;
   }
 
-  .pp-farm-table thead {
+  :is(.pp-farm-table, .pp-builds-table, .pp-sources-table) thead {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -185,19 +185,28 @@
     white-space: nowrap;
   }
 
-  .pp-farm-table tr {
+  :is(.pp-farm-table, .pp-builds-table, .pp-sources-table) tr {
     padding: 8px 0;
     border-bottom: 1px solid var(--line);
   }
 
-  .pp-farm-table tbody tr > :is(th, td) {
+  :is(.pp-farm-table, .pp-builds-table, .pp-sources-table) tbody tr > :is(th, td) {
     padding: 2px 0;
     border: 0;
   }
 
-  .pp-farm-table td[data-label]::before {
+  :is(.pp-farm-table, .pp-builds-table, .pp-sources-table) td[data-label]::before {
     content: attr(data-label) ": ";
     color: var(--text-muted);
+    font-family: var(--font-sans);
+  }
+
+  .pp-builds-table tbody tr > :is(th, td) {
+    height: auto;
+  }
+
+  .pp-builds-table tbody tr {
+    contain-intrinsic-size: auto 10rem;
   }
 
   .pp-filter-menu {

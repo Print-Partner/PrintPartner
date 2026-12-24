@@ -32,6 +32,15 @@ function moveRowFocus(event: KeyboardEvent<HTMLTableSectionElement>) {
   if (!next) return;
   event.preventDefault();
   next.focus();
+  // Rows get their real height only as they come into view, and the taller ones, such as those
+  // with a long name on a phone, then push this one off the screen again.
+  let frames = 3;
+  const keepInView = () => {
+    if (document.activeElement !== next) return;
+    next.scrollIntoView({ block: "nearest" });
+    if (--frames > 0) requestAnimationFrame(keepInView);
+  };
+  requestAnimationFrame(keepInView);
 }
 
 /** The next-action cell: the projection's task for this Build, or why there is none. */
@@ -223,7 +232,7 @@ function BuildsTable({
               </span>
             </th>
             {showOrder && (
-              <td className="num">
+              <td className="num" data-label="Order">
                 {build.order_number ?? "None"}
                 {shared.has(build.id) && (
                   <>
@@ -240,13 +249,13 @@ function BuildsTable({
               </td>
             )}
             {showOrder && (
-              <td>
+              <td data-label="Due">
                 {dueDateText(build.due_date) ?? "None"}
                 {isOverdue(build, overdueOn) && <span className="pp-tag">Overdue</span>}
               </td>
             )}
-            <td>{progressText(build.accepted_progress)}</td>
-            <td>
+            <td data-label="Progress">{progressText(build.accepted_progress)}</td>
+            <td data-label="Next action">
               <NextActionCell tasks={tasks} id={build.id} />
             </td>
           </tr>

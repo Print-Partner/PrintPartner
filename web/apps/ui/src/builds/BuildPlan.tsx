@@ -790,8 +790,8 @@ function PartRow({
         {part.filename}
         <span className="pp-muted pp-path">{part.relative_path}</span>
       </th>
-      <td>{part.source_layer}</td>
-      <td>
+      <td data-label="Layer">{part.source_layer}</td>
+      <td data-label="Included">
         <input
           type="checkbox"
           checked={included.included}
@@ -807,7 +807,7 @@ function PartRow({
           <span className="pp-field-error">Unsaved: {included.unsaved}</span>
         )}
       </td>
-      <td>
+      <td data-label="Quantity">
         <input
           className="pp-quantity num"
           inputMode="numeric"

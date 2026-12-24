@@ -8,6 +8,7 @@ import { App, createQueryClient } from "../App";
 import { endRequests, fetchCore, reportUnauthorized } from "../core/client";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { routes } from "../routes";
+import { typeOnPage } from "../frame/typedText.test-utils";
 import { LOST_RESTORE, SIGNED_OUT_RESTORE } from "./BackupsSection";
 import { forgetRestore } from "./restoreOutcome";
 
@@ -236,6 +237,18 @@ describe("Backups: create", () => {
     expect(described?.textContent).toMatch(/^Offline: Print Partner cannot reach its core/);
     fireEvent.click(button);
     expect(fake.creates()).toHaveLength(0);
+  });
+
+  it("says to create a backup after signing in when the session ended with the create", async () => {
+    const fake = core(() => json({ detail: "refused" }, 401));
+    renderSettings(fake.fetchMock);
+    const region = await backups();
+    await online(region);
+    typeOnPage();
+    fireEvent.click(within(region).getByRole("button", { name: "Create backup" }));
+    expect((await within(region).findByRole("alert")).textContent).toBe(
+      "The core did not confirm the backup. After you sign in, create a backup again.",
+    );
   });
 
   it("a lost create answer shows no backup and says to create again", async () => {

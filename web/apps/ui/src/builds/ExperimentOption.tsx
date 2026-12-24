@@ -6,6 +6,7 @@ import { CoreError } from "../core/client";
 import { writeCore } from "../core/rust";
 import { resendable } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { nextStep } from "../frame/SignedOutBanner";
 import { refusalText } from "./plan";
 
 /** A Build that holds the order a draft proposes. */
@@ -79,7 +80,10 @@ function blockedReason(
  */
 function failureText(error: Error, sent: string): string {
   if (resendable(error))
-    return `The core could not confirm the experiment ${sent}. You can start it again: with that same name it cannot make a second one.`;
+    return `The core could not confirm the experiment ${sent}. ${nextStep(
+      "You can start it again: with that same name it cannot make a second one.",
+      "look for it in the Builds list before you start it again.",
+    )}`;
   return error instanceof CoreError && error.code === "duplicate_build_name"
     ? `A Build named ${sent} already exists. If you started this experiment before, look for it in the Builds list. Otherwise choose another name.`
     : refusalText(error);

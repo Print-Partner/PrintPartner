@@ -9,7 +9,7 @@ import { chromium } from "playwright-core";
 import { fakeCore } from "./coreFixture.mjs";
 import { chromiumExecutable, serveDist } from "./harness.mjs";
 
-const NOTE = "You were signed out. Copy any text you have not saved before you sign in.";
+const NOTE = "You were signed out. Copy any text you have not saved before you sign in. What this page shows may be out of date, so after you sign in, check your last change before you repeat it.";
 const REFUSED = { type: "about:blank", title: "Unauthorized", status: 401, detail: "refused" };
 
 const SIGNED_IN = {

@@ -4,6 +4,7 @@ import { useEffect, useId, useState, useSyncExternalStore, type FormEvent } from
 import { Link, useNavigate } from "react-router";
 import { sourcesQuery } from "../core/sources";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { nextStep } from "../frame/SignedOutBanner";
 import { Dialog } from "../frame/Dialog";
 import { SourceSelect } from "../screen/SourceSelect";
 import { busy, createStore, startCreate, type CreateState } from "./createBuild";
@@ -156,7 +157,7 @@ function outcomeText(state: CreateState): string | null {
     case "absent":
       return "Could not confirm the Build was created, and the Builds list holds no Build with this name. Pressing Create again is safe: the core refuses a second Build with the same name.";
     case "unread":
-      return "Could not confirm the Build was created, and the Builds list did not load. Check Builds before you press Create again.";
+      return `Could not confirm the Build was created, and the Builds list did not load. ${nextStep("Check Builds before you press Create again.", "check Builds before you create it again.")}`;
     default:
       return null;
   }

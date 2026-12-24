@@ -4,6 +4,7 @@ import { CoreError } from "../core/client";
 import { RequestContractError, writeCoreAnswer } from "../core/rust";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON } from "../frame/connection";
+import { nextStep } from "../frame/SignedOutBanner";
 import { endPress } from "../frame/press";
 import { shownAddress } from "./connections";
 
@@ -115,7 +116,7 @@ export function SpoolmanDialog({ action, offline, onClose, onSaved, refresh, onR
       await refresh();
       onRecovered(`${recoveryText[outcome]} The list is up to date. Review it before making another change.`);
     } catch {
-      setError("The current integrations couldn't be loaded. Reload the list to check what is saved.");
+      setError(`The current integrations couldn't be loaded. ${nextStep("Reload the list to check what is saved.", "check what is saved.")}`);
     }
   };
 

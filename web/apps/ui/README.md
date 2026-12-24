@@ -125,8 +125,10 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   reset link replaces the URL to remove the token. A successful reset uses the
   new session and opens Today; an invalid or expired link offers a fresh request.
 - **Signed out.** A 401 opens `/login?next=<this page>` (`App.tsx`), from any read
-  or write, because `fetchCore` reports each one. A page the user has typed on stays open instead, and says "You were
-  signed out. Copy any text you have not saved before you sign in."
+  or write, because `fetchCore` reports each one. On the sign-in and pairing screens a refused password
+  or code is only that. A page the user has typed on stays open instead, and says "You were
+  signed out. Copy any text you have not saved before you sign in. What this page shows may be out of
+  date, so after you sign in, check your last change before you repeat it."
   (`src/frame/SignedOutBanner.tsx`). So does one with a write that holds an edit
   only on screen, marked `meta: KEEP_EDITS` (the Plan's header save and
   autosave), or a Plan that waits for a refresh from Sources; its save status then says "You were signed out,
@@ -149,7 +151,8 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   this load as well (`src/auth/openApp.ts`), since a retry from before can wait without any 401.
   A 401 to a write that was sent is a lost answer, never proof that it did not land
   (`lostSend` in `src/core/writes.ts`), and it is not sent again. What this page held back says
-  "You were signed out, so this try was not sent."
+  "You were signed out, so this try was not sent." A message that names a next step asks `nextStep`
+  (`src/frame/SignedOutBanner.tsx`), as a kept page can neither read nor send again.
   A restore of a snapshot or a Checkoff burst that may have landed then asks the user to look at
   the Plan or the units after signing in: the key that makes a repeat safe goes with this load.
   Provisional.

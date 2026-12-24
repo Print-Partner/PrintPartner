@@ -14,6 +14,7 @@ import { endRequests } from "../core/client";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
+import { typeOnPage } from "../frame/typedText.test-utils";
 import { routes } from "../routes";
 import { ACCEPT_ANSWER_MS } from "./BuildPlan";
 import { DRAFT_OPEN, NO_DRAFT, PLATES_CLEARED } from "./planCopy";
@@ -938,6 +939,22 @@ describe("UI7-02 duplicate order experiment option", () => {
     ]);
   });
 
+  it("says to look for the experiment after signing in when the session ended with it", async () => {
+    const fetchMock = core({
+      write: (path) => (path.endsWith("/duplicate") ? problem(401, "unauthenticated") : undefined),
+    });
+    renderAt(fetchMock);
+    const gate = await openGate();
+    typeOnPage();
+    fireEvent.click(
+      await within(gate).findByRole("button", { name: "Start an experiment from Other kit" }),
+    );
+    await within(gate).findByText(
+      "The core could not confirm the experiment Other kit experiment. After you sign in, look for it in the Builds list before you start it again.",
+    );
+    expect(duplicates(fetchMock)).toHaveLength(1);
+  });
+
   it("names the experiment after an unknown outcome, and sends it again only on a press", async () => {
     let sends = 0;
     const fetchMock = core({
@@ -1057,7 +1074,7 @@ describe("UI6-01 Plan edits autosave to the draft", () => {
     await screen.findByText(/this change may not be saved/);
     const links = screen.getAllByRole("link", { name: "sign in" });
     expect(links.map((link) => link.closest("p")?.textContent)).toEqual([
-      "You were signed out. Copy any text you have not saved before you sign in.",
+      "You were signed out. Copy any text you have not saved before you sign in. What this page shows may be out of date, so after you sign in, check your last change before you repeat it.",
       "You were signed out, and this change may not be saved. Copy it before you sign in.",
     ]);
     for (const link of links) {

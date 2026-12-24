@@ -7,7 +7,7 @@ import { reason, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { endPress } from "../frame/press";
-import { keptPage } from "../frame/SignedOutBanner";
+import { nextStep } from "../frame/SignedOutBanner";
 import {
   HIDDEN_NOTE,
   integrationsQuery,
@@ -127,7 +127,7 @@ function AddPrinter({ onClose, onDone }: { onClose: () => void; onDone: (text: s
   const mayAdd = held || checked !== null;
   const unread = (what: string, failure: unknown) => {
     setUnchecked(true);
-    return new Said(`Could not check whether the ${what} was saved: ${why(failure)}. Nothing was sent or deleted. Close this form and reopen Settings to see what was saved.`);
+    return new Said(`Could not check whether the ${what} was saved: ${why(failure)}. Nothing was sent or deleted. ${nextStep("Close this form and reopen Settings to see what was saved.", "look in Settings for what was saved.")}`);
   };
 
   /** The printer that links the saved integration, if one does. A failed read stops the action. */
@@ -173,7 +173,7 @@ function AddPrinter({ onClose, onDone }: { onClose: () => void; onDone: (text: s
     } catch (failure) {
       if (!(failure instanceof Error && resendable(failure))) throw failure;
       setUnsure({ sent: body, known });
-      throw new Said(`The connection may have been saved: ${why(failure)}. Save again and this form checks before it sends anything, or cancel to discard it.`);
+      throw new Said(`The connection may have been saved: ${why(failure)}. ${nextStep("Save again and this form checks before it sends anything, or cancel to discard it.", "check Integrations before you add it again.")}`);
     }
   };
   const check = () =>
@@ -215,7 +215,7 @@ function AddPrinter({ onClose, onDone }: { onClose: () => void; onDone: (text: s
         throw new Said(
           refused(failure)
             ? `The connection was saved, but the printer was not: ${why(failure)}. Save the printer again, or discard the connection.`
-            : `The connection was saved, but whether the printer was saved is not confirmed: ${why(failure)}. ${keptPage.get() ? "After you sign in, check the list of printers before you add it again." : "Save the printer again to check before sending, or discard the connection."}`,
+            : `The connection was saved, but whether the printer was saved is not confirmed: ${why(failure)}. ${nextStep("Save the printer again to check before sending, or discard the connection.", "check the list of printers before you add it again.")}`,
         );
       }
       onDone(`Added ${text("name")}.`);

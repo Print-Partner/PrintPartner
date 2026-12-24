@@ -19,6 +19,7 @@ import { CoreError, fetchCore } from "../core/client";
 import { ContractError, RequestContractError } from "../core/rust";
 import { sourcesQuery } from "../core/sources";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { nextStep } from "../frame/SignedOutBanner";
 import { queryScreenState } from "../screen/queryState";
 import { NotFound } from "../screen/screens";
 import { ScreenTemplate } from "../screen/ScreenTemplate";
@@ -156,7 +157,7 @@ function SetBaseSource({ buildId }: { buildId: number }) {
   if (build.isError) {
     return (
       <BaseStatus
-        text="Could not read the Build again. Press Read again to see whether the base Source was set."
+        text={`Could not read the Build again. ${nextStep("Press Read again to see whether the base Source was set.", "look whether the base Source was set.")}`}
         readAgain={readAgain}
         alert={failed?.conflict ? failed.text : undefined}
       />

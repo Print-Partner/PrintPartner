@@ -4,6 +4,7 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { CoreError, sentSignedOut } from "../core/client";
 import { readCore, writeCore } from "../core/rust";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { nextStep } from "../frame/SignedOutBanner";
 import { Dialog } from "../frame/Dialog";
 import { syncStartFailure } from "./GithubSync";
 import { sourcesQuery } from "../core/sources";
@@ -104,7 +105,10 @@ function AddSourceDialog({ onClose, start }: { onClose: () => void; start: Start
         setFailure(
           refused
             ? (error.detail ?? error.message)
-            : `Could not confirm the Source was added: ${error.message}. The list is read again; check it before you press Create again.`,
+            : `Could not confirm the Source was added: ${error.message}. ${nextStep(
+                "The list is read again; check it before you press Create again.",
+                "check the Library before you add it again.",
+              )}`,
         );
       },
     });

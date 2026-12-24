@@ -6,6 +6,7 @@ import { ContractError, RequestContractError, writeCore } from "../core/rust";
 import { reason } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { nextStep } from "../frame/SignedOutBanner";
 import { endPress } from "../frame/press";
 import { restoreAnswer, restoreVerdict } from "./restoreAnswer";
 import { restoreSent, setRestore, useRestore, type Restore } from "./restoreOutcome";
@@ -137,7 +138,7 @@ export function BackupsSection() {
         // core may have made a new backup and dropped the one shown here. Creating again is
         // safe; it replaces it.
         setBackup(null);
-        setNote("The core did not confirm the backup. Create backup again.");
+        setNote(`The core did not confirm the backup. ${nextStep("Create backup again.", "create a backup again.")}`);
       }
     } finally {
       sending.current = false;
@@ -283,7 +284,7 @@ function CheckBackup({ offline, reasonId, restore }: { offline: boolean; reasonI
       const text =
         failure instanceof CoreError && failure.problem
           ? `The backup was not accepted: ${why(failure)}. This installation is unchanged.`
-          : "The core did not confirm the check. This installation is unchanged. Check backup again.";
+          : `The core did not confirm the check. This installation is unchanged. ${nextStep("Check backup again.", "choose the file again and check it.")}`;
       setCheck({ kind: "refused", text });
     } finally {
       checking.current = false;

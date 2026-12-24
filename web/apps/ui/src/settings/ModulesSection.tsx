@@ -6,6 +6,7 @@ import { writeCore } from "../core/rust";
 import { reason } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { nextStep } from "../frame/SignedOutBanner";
 
 /** What each Module adds when it is on, in the order GET /health lists them. */
 const MODULE_WORDS: Record<ModuleName, { name: string; adds: string }> = {
@@ -53,7 +54,7 @@ export function ModuleList({ modules }: { modules: NonNullable<Health["modules"]
       setMessage("Module settings saved.");
     },
     onError: (failure: Error) => {
-      setError(`Could not confirm the Module change: ${reason(failure)}. Reload Module state before trying again.`);
+      setError(`Could not confirm the Module change: ${reason(failure)}. ${nextStep("Reload Module state before trying again.", "check the Module before you change it again.")}`);
     },
     onSettled: () => {
       sending.current = false;

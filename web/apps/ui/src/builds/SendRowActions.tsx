@@ -5,6 +5,7 @@ import { writeCore } from "../core/rust";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
 import { reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { nextStep } from "../frame/SignedOutBanner";
 import { StartConfirm } from "./SendSheet";
 import {
   actionsFor,
@@ -21,8 +22,12 @@ const LABELS: Readonly<Record<RowAction, string>> = {
   "not-printed": "It did not print",
 };
 
-const UNCONFIRMED =
-  "Print Partner could not confirm what the core did, so this row shows what the core has. Nothing was sent again.";
+/** The queue is read again after a write, but not on a page whose session ended. */
+const unconfirmed = () =>
+  `Print Partner could not confirm what the core did. ${nextStep(
+    "This row shows what the core has. Nothing was sent again.",
+    "check the send queue and the printer before you try again.",
+  )}`;
 const WAITING = "Waiting for the core's answer.";
 
 /** One write for a row. A 4xx is a refusal with the core's reason; a 5xx or no answer is not. */
@@ -36,7 +41,7 @@ async function write(item: QueuedSend, action: RowAction): Promise<string | null
     }
     return null;
   } catch (error) {
-    if (uncertain(error)) return UNCONFIRMED;
+    if (uncertain(error)) return unconfirmed();
     if (error instanceof CoreError) return reason(error);
     throw error;
   }

@@ -32,6 +32,9 @@ export const signInNote = pageStore<string>();
 
 /** The kept page, or null. */
 export const useKeptPage = () => useSyncExternalStore(keptPage.subscribe, keptPage.get);
+/** What to do after a request failed: `here`, or `later` on a kept page, which can do nothing. */
+export const nextStep = (here: string, later: string) =>
+  keptPage.get() ? `After you sign in, ${later}` : here;
 export const useSignInNote = () => useSyncExternalStore(signInNote.subscribe, signInNote.get);
 
 /** Says so on a page that stayed open, and in its dialog, where the page behind is hidden. */
@@ -41,7 +44,8 @@ export function SignedOutBanner() {
   return (
     <p role="alert" className="pp-banner" data-kind="error">
       {page.note && `${page.note} `}You were signed out. Copy any text you have not saved before you{" "}
-      <Link to={page.signIn}>sign in</Link>.
+      <Link to={page.signIn}>sign in</Link>. What this page shows may be out of date, so after you
+      sign in, check your last change before you repeat it.
     </p>
   );
 }

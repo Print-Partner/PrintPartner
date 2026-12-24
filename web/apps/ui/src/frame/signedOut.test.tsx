@@ -143,7 +143,8 @@ function openApp(path: string, integrations: unknown[] = []) {
 
 const type = (box: HTMLElement, value: string) => fireEvent.input(box, { target: { value } });
 const NOT_SAVED = /^You were signed out/;
-const SIGNED_OUT = "You were signed out. Copy any text you have not saved before you sign in.";
+const SIGNED_OUT =
+  "You were signed out. Copy any text you have not saved before you sign in. What this page shows may be out of date, so after you sign in, check your last change before you repeat it.";
 const note = async () => {
   const add = await screen.findByRole<HTMLButtonElement>("button", { name: "Add note" });
   await waitFor(() => expect(add.disabled).toBe(false));

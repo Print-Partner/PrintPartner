@@ -305,13 +305,9 @@ function printerPatch(form: FormData, printer: Printer, config: PrinterConfig | 
 /** The printer's bed size. A bed with no height, as an import can bring, is not offered for Plates. */
 function BedFields({ config }: { config: UseQueryResult<PrinterConfig> }) {
   if (config.data) {
-    return (
-      <div className="pp-fields">
-        {SIDES.map((side) => (
-          <Field key={side} {...bedInput(side)} required={config.data[`bed_${side}_mm`] !== null} defaultValue={config.data[`bed_${side}_mm`] ?? ""} />
-        ))}
-      </div>
-    );
+    return SIDES.map((side) => (
+      <Field key={side} {...bedInput(side)} required={config.data[`bed_${side}_mm`] !== null} defaultValue={config.data[`bed_${side}_mm`] ?? ""} />
+    ));
   }
   if (config.isFetching) return <p className="pp-muted">Reading the bed size.</p>;
   return (
@@ -451,8 +447,8 @@ function EditPrinter({ printer, onClose, onDone }: { printer: Printer; onClose: 
       <form onSubmit={save}>
         <div className="pp-fields">
           <Field label="Name" name="name" required maxLength={200} defaultValue={printer.name} />
+          <BedFields config={config} />
         </div>
-        <BedFields config={config} />
         {stored ? <ConnectionFields stored={stored} locked={connectionSaved} /> : <ConnectionNote printer={printer} connections={connections} />}
         {write.error && <p role="alert" className="pp-field-error">{write.error}</p>}
         <div className="pp-dialog-actions">

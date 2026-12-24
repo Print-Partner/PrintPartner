@@ -69,7 +69,7 @@ struct Targets {
 }
 
 impl SendTargets for Targets {
-    fn prepare(&self, item: &Value, idle: bool) -> Prepared {
+    fn prepare(&self, item: &Value, idle: bool, confirmed: Option<&HostIdentity>) -> Prepared {
         let id = item["id"].as_str().unwrap();
         let printer = item["printer_id"].as_str().unwrap();
         if let Some(hook) = self.on_prepare.lock().unwrap().take() {
@@ -77,6 +77,10 @@ impl SendTargets for Targets {
         }
         if self.missing.contains(&id) {
             return Prepared::Missing;
+        }
+        let host = HostIdentity::new("moonraker", printer, "http://127.0.0.1:1");
+        if confirmed.is_some_and(|confirmed| *confirmed != host) {
+            return Prepared::ConnectionChanged;
         }
         if idle && self.busy.contains(&printer) {
             return Prepared::Refused {
@@ -86,7 +90,7 @@ impl SendTargets for Targets {
         }
         Prepared::Ready {
             host_name: format!("{printer} host"),
-            host: HostIdentity::new("moonraker", printer, "http://127.0.0.1:1"),
+            host,
         }
     }
 

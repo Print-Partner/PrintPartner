@@ -126,7 +126,10 @@ describe("Production tab", () => {
     fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
     const confirm = await screen.findByRole("dialog", { name: "Start this print?" });
     printers[0]!.integration!.connection = "other-machine";
+    printers[0]!.name = "Renamed";
     await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+    // The question stays about the machine it was opened for.
+    expect(confirm.textContent).toContain("to Micron and starts");
     fireEvent.click(within(confirm).getByRole("button", { name: "Start print" }));
     await screen.findByText(
       /^plate\.gcode was not sent: The core says that this printer's connection changed/,

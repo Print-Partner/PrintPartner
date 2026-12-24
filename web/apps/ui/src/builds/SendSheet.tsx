@@ -341,8 +341,10 @@ export function SendSheet({
   const [printerId, setPrinterId] = useState("");
   // Upload only is selected every time the sheet opens.
   const [mode, setMode] = useState<Mode>("upload");
-  /** The printer's connection when the start question opened, while it is open. */
-  const [confirming, setConfirming] = useState<string | null>(null);
+  /** The machine the start question is about, as it was when that opened, while it is open. */
+  const [confirming, setConfirming] = useState<{ printerName: string; connection: string } | null>(
+    null,
+  );
   const here = useHere();
   const [step, setStep] = useState<Step>("idle");
   /** The same, for a press that comes before the page shows it. */
@@ -411,7 +413,8 @@ export function SendSheet({
 
   const press = () => {
     if (chosen === "upload") void run(null);
-    else if (printer?.integration) setConfirming(printer.integration.connection);
+    else if (printer?.integration)
+      setConfirming({ printerName: printer.name, connection: printer.integration.connection });
   };
 
   const close = () => {
@@ -422,15 +425,15 @@ export function SendSheet({
     onClose();
   };
 
-  if (confirming !== null && file && printer) {
+  if (confirming && file && printer) {
     return (
       <StartConfirm
         file={file.name}
-        printerName={printer.name}
+        printerName={confirming.printerName}
         bedToClear={printer.state.display === "bed_to_clear"}
         step={step}
         onCancel={() => (now.current === "idle" ? setConfirming(null) : close())}
-        onStart={() => void run(confirming)}
+        onStart={() => void run(confirming.connection)}
       />
     );
   }

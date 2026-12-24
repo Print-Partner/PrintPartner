@@ -106,8 +106,18 @@ fn item(printer: &str, filename: &str, path: &Path) -> Value {
 /// Send now (`idle` false) or Send ready (`idle` true), through the routes'
 /// checks.
 async fn prepare(targets: &Arc<QueueTargets>, item: &Value, idle: bool) -> Prepared {
+    prepare_confirmed(targets, item, idle, None).await
+}
+
+/// The same, for a start the user confirmed on the host `confirmed`.
+async fn prepare_confirmed(
+    targets: &Arc<QueueTargets>,
+    item: &Value,
+    idle: bool,
+    confirmed: Option<HostIdentity>,
+) -> Prepared {
     let (targets, item) = (Arc::clone(targets), item.clone());
-    tokio::task::spawn_blocking(move || targets.prepare(&item, idle))
+    tokio::task::spawn_blocking(move || targets.prepare(&item, idle, confirmed.as_ref()))
         .await
         .unwrap()
 }
@@ -293,6 +303,24 @@ async fn gre_1267_send_ready_waits_for_the_watchers_to_see_idle() {
         assert_eq!(
             prepare(&targets, &item, false).await,
             ready(&farm, id),
+            "{id}"
+        );
+        // GRE-2554: a start confirmed on another host is refused for that,
+        // whatever the present host's status is.
+        let shown = HostIdentity::new("moonraker", id, "http://127.0.0.1:1");
+        for idle in [true, false] {
+            assert_eq!(
+                prepare_confirmed(&targets, &item, idle, Some(shown.clone())).await,
+                Prepared::ConnectionChanged,
+                "{id} {idle}"
+            );
+        }
+        let Prepared::Ready { host, .. } = ready(&farm, id) else {
+            unreachable!()
+        };
+        assert_eq!(
+            prepare_confirmed(&targets, &item, true, Some(host)).await,
+            expected,
             "{id}"
         );
     }

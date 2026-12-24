@@ -436,7 +436,7 @@ pub(crate) struct QueueTargets {
 }
 
 impl SendTargets for QueueTargets {
-    fn prepare(&self, item: &Value, idle: bool) -> Prepared {
+    fn prepare(&self, item: &Value, idle: bool, confirmed: Option<&HostIdentity>) -> Prepared {
         let refused = |status, detail: &str| Prepared::Refused {
             status,
             detail: detail.to_owned(),
@@ -462,6 +462,12 @@ impl SendTargets for QueueTargets {
             Ok(host) => host,
             Err((status, detail)) => return Prepared::Refused { status, detail },
         };
+        let identity = host.identity();
+        // Before the status, which is the new host's and says nothing of the
+        // one the user confirmed.
+        if confirmed.is_some_and(|confirmed| *confirmed != identity) {
+            return Prepared::ConnectionChanged;
+        }
         if idle {
             let wait = "wait for Idle or force dispatch";
             let kind = host.kind.as_str();
@@ -494,7 +500,7 @@ impl SendTargets for QueueTargets {
         match printer_hosts::send_labels(&self.settings, READER_WAIT, printer) {
             Ok(labels) => Prepared::Ready {
                 host_name: labels.host_name.unwrap_or_default(),
-                host: host.identity(),
+                host: identity,
             },
             Err(_) => refused(StatusCode::SERVICE_UNAVAILABLE, SETTINGS_UNAVAILABLE),
         }

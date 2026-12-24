@@ -133,8 +133,10 @@ pub struct ReconcileSendRequest {
 /// over the fleet settings, the staged file and the status watchers.
 pub trait SendTargets: Send + Sync + 'static {
     /// The host the printer is linked to, or why the item cannot be sent.
-    /// `idle` asks for an idle printer. Called on a blocking thread.
-    fn prepare(&self, item: &Value, idle: bool) -> Prepared;
+    /// `idle` asks for an idle printer. `confirmed` is the host the user
+    /// confirmed: another one is `ConnectionChanged`, whatever its status is.
+    /// Called on a blocking thread.
+    fn prepare(&self, item: &Value, idle: bool, confirmed: Option<&HostIdentity>) -> Prepared;
     /// The host name to label a new item for `printer_id` with, or why that
     /// printer cannot take queued sends. Called on a blocking thread.
     fn host(&self, printer_id: &str) -> Result<String, (StatusCode, String)>;
@@ -177,6 +179,8 @@ pub enum Prepared {
     },
     /// The staged file is gone: the item becomes an error.
     Missing,
+    /// The printer has another host than the one the user confirmed.
+    ConnectionChanged,
     Refused {
         status: StatusCode,
         detail: String,
@@ -325,10 +329,8 @@ impl Writes<'_> {
             return Ok(MOVED);
         }
         let idle = item["wait_for_idle"] == true && !force;
-        match targets.prepare(&item, idle) {
-            Prepared::Ready { host, .. } if connection.is_some_and(|shown| shown != host) => {
-                Ok(CONNECTION_CHANGED)
-            }
+        match targets.prepare(&item, idle, connection.as_ref()) {
+            Prepared::ConnectionChanged => Ok(CONNECTION_CHANGED),
             // The job carries `host`, and the worker sends to no other one.
             Prepared::Ready { host_name, host } => {
                 let reply = self.apply(Request::Dispatch {

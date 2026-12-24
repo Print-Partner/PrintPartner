@@ -768,7 +768,8 @@ the printers read ([Farm reads](farm-reads.md#printers)) names that machine: it
 is the same digest as `checked_host`, so it changes when the printer is linked to
 another host or its host gets another address, and not when a name or credential
 changes. The page sends back the one it had when the question opened. Send now
-compares it with the host it checked, before it claims the item. A different one
+compares it with the host it checked, before it looks at that host's status and
+before it claims the item. A different one
 answers 409 `send_connection_changed`: no job is created, no printer is contacted
 and the item stays as it was. An equal one goes into the job, so an edit after
 that is refused by the worker as above.

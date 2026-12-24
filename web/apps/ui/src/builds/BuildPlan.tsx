@@ -12,7 +12,6 @@ import {
   useQuery,
   useQueryClient,
   type Mutation,
-  type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import {
@@ -28,14 +27,12 @@ import {
 } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
-import { buildsQuery } from "../core/builds";
 import { useModule } from "../core/modules";
 import { PLAN_NETWORK, planScope } from "../core/planNetwork";
 import { proposalsQuery } from "../core/proposals";
-import { reread } from "../core/reread";
+import { reread, rereadBuild } from "../core/reread";
 import { readCore, writeCore } from "../core/rust";
 import { LeftScreen, useHere, whileHere } from "../core/whileHere";
-import { tasksQuery } from "../core/workflow";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
@@ -1165,7 +1162,7 @@ function useAccept(
     onSuccess: onAccepted,
     onError: (error) => {
       // This gate is gone and cannot say what happened, so the Plan tab must show it.
-      if (!here.current) void refreshAfterAccept(client, id);
+      if (!here.current) void rereadBuild(client, id);
       // The next Accept is a new request, for a new preview.
       if (!resendable(error)) void reread(client, previewKey(id, draftId));
     },
@@ -1264,7 +1261,7 @@ function AcceptGate({
   // The core knows that it was accepted, though the answer to that Accept was lost.
   const isUsed = preview.error instanceof CoreError && preview.error.code === "already_applied";
   useEffect(() => {
-    if (isUsed) void refreshAfterAccept(client, id);
+    if (isUsed) void rereadBuild(client, id);
   }, [isUsed, client, id]);
   const replaced = isReplaced || accept.isAccepted || isUsed;
   const stage = useMutation({
@@ -1371,18 +1368,6 @@ function AcceptGate({
     </Dialog>
   );
 }
-
-const refreshAfterAccept = (client: QueryClient, id: number) =>
-  Promise.all(
-    [
-      planKey(id),
-      ["core", "build", id],
-      ["core", "workflow", id],
-      ["core", "history", id],
-      buildsQuery.queryKey,
-      tasksQuery.queryKey,
-    ].map((queryKey) => reread(client, queryKey)),
-  );
 
 const typing = () => document.activeElement?.matches(".pp-field input, .pp-quantity") ?? false;
 
@@ -1562,7 +1547,7 @@ function PlanBody({
             }
             setAccepted(receipt);
             setRefreshed(null);
-            void refreshAfterAccept(client, id);
+            void rereadBuild(client, id);
           }}
         />
       )}

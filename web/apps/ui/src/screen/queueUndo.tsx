@@ -64,9 +64,9 @@ const undoQuery = {
   gcTime: Infinity,
 };
 
-/** Reads the queue again for the screens that show it. */
+/** Reads the queue again for the screens that show it, and the next actions that depend on it. */
 export async function rereadQueue(queryClient: QueryClient) {
-  void reread(queryClient, ["core", "schedule"]);
+  for (const key of ["schedule", "workflow", "tasks"]) void reread(queryClient, ["core", key]);
   await reread(queryClient, sendQueueQuery.queryKey);
 }
 

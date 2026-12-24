@@ -204,8 +204,8 @@ describe("Production row actions", () => {
   });
 
   /** Opens the start question from the keyboard; `reread` applies a change from another window. */
-  async function askThenChange() {
-    const { fetchMock, queue } = fakeCore({ items: [START], printers: TWO_PRINTERS });
+  async function askThenChange(items = [START]) {
+    const { fetchMock, queue } = fakeCore({ items, printers: TWO_PRINTERS });
     const { queryClient } = renderAt(fetchMock);
     const group = await screen.findByRole("group", { name: "Actions for start.gcode" });
     const send = within(group).getByRole("button", { name: "Send now" });
@@ -213,13 +213,13 @@ describe("Production row actions", () => {
     fireEvent.click(send);
     await screen.findByRole("dialog", { name: "Start this print?" });
     const reread = async (change: Partial<QueuedSend>) => {
-      Object.assign(queue[0]!, change);
+      Object.assign(queue.find(({ id }) => id === START.id) ?? {}, change);
       await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       // The sheet returns focus a moment after it closes.
       await act(() => new Promise((settled) => setTimeout(settled, 20)));
     };
-    return { fetchMock, reread, group };
+    return { fetchMock, queue, reread, group };
   }
 
   it("keeps focus in the row when the file moved and was sent from its new printer", async () => {
@@ -240,6 +240,69 @@ describe("Production row actions", () => {
     // It says nothing about sending the file again.
     expect(group.textContent).toBe(MOVED);
     expect(document.activeElement).toBe(group);
+  });
+
+  it.each([
+    [
+      "removed",
+      { state: "cancelled" },
+      "Removed",
+      "This file was removed from the send queue, so this window sent nothing.",
+    ],
+    // A full queue drops a file at once, whether it was removed or sent.
+    [
+      "dropped from the queue",
+      null,
+      "No longer listed",
+      "The send queue no longer lists this file, so it was removed or sent. This window sent nothing.",
+    ],
+  ] as const)("keeps the row of a file %s during the question", async (_, change, state, notice) => {
+    const { fetchMock, queue, reread, group } = await askThenChange([
+      item("older", { filename: "older.gcode" }),
+      START,
+      item("newer", { filename: "newer.gcode" }),
+    ]);
+    const files = () => [...group.closest("tbody")!.rows].map((row) => row.cells[0]!.textContent);
+    const before = files();
+    if (!change) queue.splice(1, 1);
+    await reread(change ?? {});
+    expect(files()).toEqual(before);
+    expect(stateOf("start.gcode")).toBe(state);
+    expect(group.textContent).toBe(notice);
+    expect(document.activeElement).toBe(group);
+    expect(dispatches(fetchMock)).toEqual([]);
+  });
+
+  it.each([
+    ["sending", "No longer listed"],
+    ["done", "Sent"],
+    ["cancelled", "Removed"],
+  ] as const)(
+    "keeps what it last read of a file that was moved, was %s and then left the queue",
+    async (state, shown) => {
+      const { queue, reread, group } = await askThenChange([
+        START,
+        item("newer", { filename: "newer.gcode" }),
+      ]);
+      const row = group.closest("tr")!;
+      queue.push(item("newest", { filename: "newest.gcode" }));
+      await reread({ printer_id: "p2", state, updated_at: "2026-09-02T15:05:00Z" });
+      const [file, printer, , at] = [...row.cells].map((cell) => cell.textContent);
+      expect(printer).toBe(TWO_PRINTERS[1]!.name);
+      queue.shift();
+      await reread({});
+      expect(stateOf("start.gcode")).toBe(shown);
+      const [fileAfter, printerAfter, , atAfter] = [...row.cells].map((cell) => cell.textContent);
+      expect([fileAfter, printerAfter, atAfter]).toEqual([file, printer, at]);
+      expect([...row.closest("tbody")!.rows].indexOf(row)).toBe(2);
+    },
+  );
+
+  it("hides a file that is removed once its question was cancelled", async () => {
+    const { reread } = await askThenChange();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await reread({ state: "cancelled" });
+    expect(screen.queryByText("start.gcode")).toBeNull();
   });
 
   it("takes no focus that the user had moved away before the button went", async () => {

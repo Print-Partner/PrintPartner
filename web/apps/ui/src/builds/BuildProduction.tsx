@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useOutletContext } from "react-router";
 import { useModule } from "../core/modules";
 import { useSpoolJoin } from "../core/spools";
-import { SENDING_POLL_MS, sendQueueQuery, sendStatus, type QueuedSend } from "../core/sendQueue";
+import { SENDING_POLL_MS, sendQueueQuery } from "../core/sendQueue";
 import { useConnection } from "../frame/connection";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
 import { useKeptPage } from "../frame/SignedOutBanner";
@@ -16,7 +16,15 @@ import { JobPartsPanel } from "./JobPartsPanel";
 import { ManagedPlatesHandoff } from "./ManagedPlatesHandoff";
 import { SendRowActions } from "./SendRowActions";
 import { SendSheet, type SendOutcome } from "./SendSheet";
-import { buildSends, sendPrintersQuery, type SendPrinter } from "./sends";
+import {
+  buildSends,
+  latestAsked,
+  buildSendStatus,
+  sendPrintersQuery,
+  type AskedSend,
+  type BuildSend,
+  type SendPrinter,
+} from "./sends";
 
 function When({ iso }: { iso: string | null }) {
   if (!iso) return <>Unknown</>;
@@ -29,9 +37,11 @@ function When({ iso }: { iso: string | null }) {
 function SendRows({
   sends,
   printers,
+  onAsk,
 }: {
-  sends: QueuedSend[];
+  sends: BuildSend[];
   printers: Map<string, SendPrinter>;
+  onAsk: (asked: AskedSend | null) => void;
 }) {
   return (
     <table className="pp-farm-table" aria-label="Sends">
@@ -46,8 +56,8 @@ function SendRows({
         </tr>
       </thead>
       <tbody>
-        {sends.map((item) => {
-          const status = sendStatus(item);
+        {sends.map((item, place) => {
+          const status = buildSendStatus(item);
           return (
             <tr key={item.id}>
               <td>{item.filename}</td>
@@ -63,7 +73,10 @@ function SendRows({
                 )}
               </td>
               <td>
-                <SendRowActions item={item} />
+                <SendRowActions
+                  item={item}
+                  onAsk={(isAsked) => onAsk(isAsked ? { item, place } : null)}
+                />
               </td>
             </tr>
           );
@@ -79,11 +92,11 @@ function SendRows({
  */
 function outcomeText(
   outcome: SendOutcome,
-  item: QueuedSend | undefined,
+  item: BuildSend | undefined,
   signedOut: boolean,
 ): string | null {
   const { file } = outcome;
-  const waits = item && sendStatus(item) === "Not sent";
+  const waits = item && buildSendStatus(item) === "Not sent";
   switch (outcome.kind) {
     case "sent":
       return null;
@@ -106,7 +119,7 @@ function outcomeText(
 /** What each Send did, by the number of its sheet. A cancelled one can end after a later one. */
 type Outcomes = ReadonlyMap<number, SendOutcome>;
 
-function OutcomeNotices({ outcomes, sends }: { outcomes: Outcomes; sends: QueuedSend[] }) {
+function OutcomeNotices({ outcomes, sends }: { outcomes: Outcomes; sends: BuildSend[] }) {
   const signedOut = useKeptPage() !== null;
   return [...outcomes].map(([sheet, outcome]) => {
     const id = "id" in outcome ? outcome.id : null;
@@ -142,15 +155,20 @@ export function BuildProduction() {
   /** The number of the sheet that is open, or of the last one. */
   const [sheet, setSheet] = useState({ number: 0, open: false });
   const [outcomes, setOutcomes] = useState<Outcomes>(new Map());
+  /** The send whose start question opened last, until the user answers it. */
+  const [asked, setAsked] = useState<AskedSend | null>(null);
   const queue = useQuery({
     ...sendQueueQuery,
     enabled: farm?.state === "on",
-    select: (data) => buildSends(data, id),
+    select: (data) => buildSends(data, id, asked),
     refetchInterval: (query) =>
       query.state.data && buildSends(query.state.data, id).some((item) => item.state === "sending")
         ? SENDING_POLL_MS
         : false,
   });
+  // Another window can have moved or sent it before the queue drops it.
+  const latest = latestAsked(asked, queue.data ?? []);
+  if (latest !== asked) setAsked(latest);
   const farmOn = farm?.state === "on";
   const printers = useQuery({
     ...sendPrintersQuery,
@@ -201,7 +219,7 @@ export function BuildProduction() {
           <>
             <OutcomeNotices outcomes={outcomes} sends={sends} />
             {sendButton}
-            <SendRows sends={sends} printers={byId} />
+            <SendRows sends={sends} printers={byId} onAsk={setAsked} />
           </>
         )}
         empty={{

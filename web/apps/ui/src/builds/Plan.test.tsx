@@ -14,7 +14,7 @@ import { redirectServers } from "../core/redirectServers.test-utils";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
-import { ACCEPT_ANSWER_MS, planQuery } from "./BuildPlan";
+import { ACCEPT_ANSWER_MS, planQuery, REFRESH_ANSWER_MS } from "./BuildPlan";
 import { DRAFT_OPEN, NO_DRAFT, PLATES_CLEARED } from "./planCopy";
 
 const json = (body: unknown, status = 200) =>
@@ -967,6 +967,32 @@ describe("UI7-02 duplicate order experiment option", () => {
     expect(await within(gate).findByText("No other Build has this order number.")).toBeTruthy();
     expect(within(gate).queryByRole("button", { name: /Start an experiment/ })).toBeNull();
   });
+});
+
+it("says that the Plan could not refresh when the core does not answer, and Retry reads it again", async () => {
+  const fetchMock = core();
+  const queryClient = renderAt(fetchMock);
+  const start = await screen.findByRole("button", { name: "Review and accept" });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const answer = fetchMock.getMockImplementation()!;
+  const isList = (path: string) => path === "/api/v2/plans/2/drafts";
+  fetchMock.mockImplementation((path, init) =>
+    isList(path) ? new Promise(() => {}) : answer(path, init),
+  );
+  act(() => void queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+  await act(() => vi.advanceTimersByTimeAsync(REFRESH_ANSWER_MS - 1_000));
+  expect(screen.queryByText(/Could not refresh/)).toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(1_500));
+  const alert = screen.getByText(/^Could not refresh Plan\. Showing data from/).closest("div")!;
+  expect(alert.textContent).toContain("The core has not answered for 15 seconds.");
+  // The draft, with what the user is doing in it, stays.
+  expect(start.isConnected).toBe(true);
+  fetchMock.mockImplementation(answer);
+  const reads = () => fetchMock.mock.calls.filter(([path]) => isList(path)).length;
+  const before = reads();
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(screen.queryByText(/Could not refresh/)).toBeNull());
+  expect(reads()).toBe(before + 1);
 });
 
 describe("UI6-01 Plan edits autosave to the draft", () => {

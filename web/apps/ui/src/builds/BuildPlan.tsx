@@ -331,6 +331,17 @@ const failureText = (error: Error) =>
     ? "Not saved. Your unsaved values are kept in this workspace."
     : `${resendable(error) ? "Save not confirmed" : "Not saved"}: ${refusalText(error, "save")}`;
 
+/**
+ * Writes run one at a time, so the last sent is the last settled. A click that leaves a field can
+ * send two in the same millisecond.
+ */
+function lastOf({ header, parts }: Writes) {
+  const later =
+    header.submittedAt - parts.submittedAt ||
+    (header.variables?.sent?.at ?? 0) - (parts.variables?.sent?.at ?? 0);
+  return later >= 0 ? header : parts;
+}
+
 /** What the last write did, and what earlier ones left unsaved, read out politely. */
 function SaveStatus({
   writes,
@@ -341,8 +352,7 @@ function SaveStatus({
   edits: UnsavedEdits;
   plan: PlanData;
 }) {
-  // Writes run one at a time, so the last submitted is the last settled.
-  const last = writes.header.submittedAt >= writes.parts.submittedAt ? writes.header : writes.parts;
+  const last = lastOf(writes);
   // A refusal goes once nothing of it is left to save. A 401 stays: it asks to sign in.
   const sent = last.variables?.sent;
   const failed = sent && !signedOut(last.error) && !edits.isLeft(sent) ? null : last.error;
@@ -1529,8 +1539,9 @@ function BuildPlanScreen({ id, active }: { id: number; active: boolean }) {
   const query = useQuery({
     ...planRead,
     queryFn: async (context: { signal: AbortSignal }) => {
+      const readFrom = edits.startRead();
       const plan = await planRead.queryFn(context);
-      if (!context.signal.aborted) edits.readFrom(plan);
+      if (!context.signal.aborted) readFrom(plan);
       return plan;
     },
     enabled: active && !stale,

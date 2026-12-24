@@ -3105,7 +3105,61 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     await waitFor(() => expect(notes() && listed(notes()!)).toEqual(["Customer: Acme"]));
   });
 
-  it("does not call a save refused that was only not confirmed, after a later one", async () => {
+  /** The next read of the Plan holds what the core has now, but arrives at `release`. */
+  const slowReads = (inner: ReturnType<typeof replacing>["fetchMock"]) => {
+    let held: (() => void)[] | null = null;
+    const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      const answer = inner(path, init);
+      // It reads the draft's header beside its Parts, after everything else.
+      if (!held || init?.method || !/drafts\/\d+\/header$/.test(path)) return answer;
+      return new Promise<Response>((done) => held!.push(() => done(answer)));
+    }) as unknown as typeof inner;
+    const release = () => {
+      held?.forEach((go) => go());
+      held = null;
+    };
+    return { fetchMock, hold: () => (held = []), release, waiting: () => held?.length ?? 0 };
+  };
+  const goTo = (router: ReturnType<typeof createMemoryRouter>, tab: string) =>
+    act(() => router.navigate(`/builds/2/${tab}`));
+
+  it.each([
+    ["typed after", { draftId: 17, gear: 7 }],
+    ["refused after", { gear: 7 }],
+  ])(
+    "keeps a quantity that was %s a read began, though that read holds it",
+    async (when, first) => {
+      const { fetchMock: inner, change, answer, waiting: saving } = replacing();
+      const { fetchMock, hold, release, waiting } = slowReads(inner);
+      const { router } = renderRouted(fetchMock);
+      await screen.findByRole("textbox", { name: GEARS });
+      await goTo(router, "sources");
+      change(first);
+      hold();
+      await goTo(router, "plan");
+      // That read holds the first value. Then the other window saves another one.
+      await waitFor(() => expect(waiting()).toBe(1));
+      change({ gear: 6 });
+      fireEvent.change(field(GEARS), { target: { value: "7" } });
+      if (when === "refused after") {
+        fireEvent.blur(field(GEARS));
+        await waitFor(() => expect(saving()).toBe(1));
+        await goTo(router, "sources");
+        await act(async () => answer());
+      }
+      await act(async () => release());
+      await act(() => new Promise((go) => setTimeout(go, 20)));
+      if (when === "refused after") await goTo(router, "plan");
+      const gate = await openGate();
+      await waitFor(() => expect(listed(gate)).toContain("stl/gear.stl quantity: 7"));
+    },
+  );
+
+  it.each([
+    ["a later one", false],
+    ["one sent in the same millisecond", true],
+  ])("does not call a save refused that was only not confirmed, after %s", async (_, isAtOnce) => {
+    if (isAtOnce) vi.spyOn(Date, "now").mockReturnValue(Date.now());
     const { fetchMock: inner, answer } = replacing();
     const fetchMock = vi.fn((path: string, init?: RequestInit) =>
       path === HEADER && init?.method

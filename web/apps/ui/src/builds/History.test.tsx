@@ -687,7 +687,7 @@ describe("UI8-02 R on a snapshot opens Restore as draft into the Accept gate", (
     expect(requested(fetchMock)).toContain("/api/v2/plans/2/drafts/12/accept-preview");
   });
 
-  it("refuses Restore without a network, with the reason, and sends nothing on reconnect", async () => {
+  it("restores at once while the browser reports no network, and nothing on reconnect", async () => {
     const fetchMock = restoreCore(restored, { open: true });
     const { router } = renderAt("/builds/2/plan", fetchMock);
     await screen.findByText("bracket.stl");
@@ -696,27 +696,59 @@ describe("UI8-02 R on a snapshot opens Restore as draft into the Accept gate", (
       // The first visit: History itself loads from the core.
       fireEvent.click(screen.getByRole("link", { name: "History" }));
       await screen.findByText("Snapshot before apply");
-      const restore = screen.getByRole("button", { name: "Restore as draft" });
-      const why = document.getElementById(restore.getAttribute("aria-describedby")!);
-      expect(why?.textContent).toBe(
-        "Restore as draft is off: this device has no network, and Plan edits wait until it is back.",
-      );
-      fireEvent.click(restore);
-      fireEvent.keyDown(row("Snapshot before apply"), { key: "r" });
-      expect(screen.queryByText(/^Restoring/)).toBeNull();
-      fireEvent.click(screen.getByRole("link", { name: "Plan" }));
-      await waitFor(() => expect(router.state.location.pathname).toBe("/builds/2/plan"));
+      fireEvent.click(screen.getByRole("button", { name: "Restore as draft" }));
+      await screen.findByRole("dialog", { name: "Accept this draft" });
+      expect(router.state.location.pathname).toBe("/builds/2/plan");
     } finally {
-      onlineManager.setOnline(true);
+      act(() => onlineManager.setOnline(true));
     }
-    await new Promise((settled) => setTimeout(settled, 100));
+    await act(() => new Promise((settled) => setTimeout(settled, 100)));
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  it("sends no Restore on reconnect whose first read of the Plan failed, once the user has left", async () => {
+    let isDown = false;
+    const inner = restoreCore(restored, { open: true });
+    const fetchMock = vi.fn((path: string, init?: RequestInit) =>
+      isDown && path.startsWith("/api/v2/plans/2/drafts")
+        ? Promise.reject<Response>(new TypeError("Failed to fetch"))
+        : inner(path, init),
+    ) as unknown as typeof inner;
+    const { router } = renderAt("/builds/2/history", fetchMock);
+    await screen.findByText("Snapshot before apply");
+    isDown = true;
+    onlineManager.setOnline(false);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Restore as draft" }));
+      await screen.findByText(/^Restoring/);
+      await act(() => router.navigate("/builds"));
+      isDown = false;
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+    await act(() => new Promise((settled) => setTimeout(settled, 100)));
     expect(writes(fetchMock)).toEqual([]);
-    expect(router.state.location.pathname).toBe("/builds/2/plan");
+  });
+
+  it("names a refused edit of the Plan that Restore as draft replaces", async () => {
+    const plan = restoreCore(restored, { open: true });
+    const fetchMock = core((path, init) =>
+      path === "/api/v2/plans/2/drafts/header" && init?.method === "PUT"
+        ? json({ title: "Conflict", status: 409, code: "duplicate_order" }, 409)
+        : plan(path, init),
+    );
+    renderAt("/builds/2/plan", fetchMock);
+    const name = await screen.findByRole("textbox", { name: "Name" });
+    fireEvent.change(name, { target: { value: "Bracket kit v2" } });
+    fireEvent.keyDown(name, { key: "Enter" });
+    await screen.findByText(/Not saved: Name: Bracket kit v2\./);
     fireEvent.click(screen.getByRole("link", { name: "History" }));
     await screen.findByText("Snapshot before apply");
     fireEvent.click(screen.getByRole("button", { name: "Restore as draft" }));
-    await screen.findByRole("dialog", { name: "Accept this draft" });
-    expect(writes(fetchMock)).toHaveLength(1);
+    const gate = await screen.findByRole("dialog", { name: "Accept this draft" });
+    expect(within(gate).getByRole("alert").textContent).toContain("Name: Bracket kit v2");
+    const notes = screen.getByRole("region", { name: "Unsaved edits", hidden: true });
+    expect(notes.textContent).toContain("Name: Bracket kit v2");
   });
 
   it("refuses Restore until a header edit of the Plan is saved", async () => {

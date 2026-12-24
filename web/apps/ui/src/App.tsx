@@ -150,12 +150,11 @@ class AppQueryClient extends QueryClient {
   }
 
   /**
-   * The base class lets no read go on, once the network or the window is back, until every held
-   * write is done. A Plan edit can be held for a refresh of the Plan that is itself waiting to go
-   * on, and then neither would. `rereadOpen` sees to a read that a write overtakes.
+   * The base class lets no read go on, once the network or the window is back, until every paused
+   * write is done. `rereadOpen` sees to a read that a write overtakes.
    *
    * The base class also does nothing here while the browser is offline, so a retry that a hidden
-   * window paused would wait for the network. What the Plan tab holds (`PLAN_NETWORK`) stays held.
+   * window paused would wait for the network.
    */
   override resumePausedMutations(): Promise<unknown> {
     void this.getMutationCache().resumePausedMutations();

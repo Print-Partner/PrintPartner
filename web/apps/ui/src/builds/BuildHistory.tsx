@@ -3,7 +3,7 @@ import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-q
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Link, useNavigate, useOutletContext } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
-import { PLAN_NETWORK, usePlanHold } from "../core/planNetwork";
+import { usePlanSaving } from "../core/planSaves";
 import { rereadBuild } from "../core/reread";
 import { readCore, writeCore } from "../core/rust";
 import { LeftScreen, useHere, whileHere } from "../core/whileHere";
@@ -263,7 +263,6 @@ function useRestore(id: number) {
     return writeCore("restoreSnapshotAsDraft", snapshot, restore.body, restore.key);
   };
   const mutation = useMutation({
-    ...PLAN_NETWORK,
     ...whileHere(here, send, shouldRetryRestoreDraft),
     onSuccess: (workspace, entry) => {
       pending.current.delete(entry.link.id);
@@ -331,7 +330,7 @@ export function BuildHistory() {
   );
   const restoreMessage = useRef<HTMLDivElement>(null);
   const { mutation: restore, start: startRestore, closed } = useRestore(id);
-  const restoreOff = usePlanHold("Restore as draft");
+  const restoreOff = usePlanSaving("Restore as draft");
   // A refused restore leaves the button in place, so focus moves to what happened.
   useEffect(() => {
     if (restore.isError || closed) restoreMessage.current?.focus();

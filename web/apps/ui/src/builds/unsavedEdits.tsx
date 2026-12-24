@@ -29,10 +29,13 @@ export interface Taken<T extends FieldValue | undefined = FieldValue | undefined
 const isSavedIn = ({ read, value }: TypedValue, plan: PlanData) => read(plan) === value;
 
 const draftIdOf = ({ draft }: PlanData) => draft?.workspace.draft.draft_id ?? null;
+const baseOf = ({ base }: Pick<PlanData, "base">) =>
+  JSON.stringify([base.revision_id, base.plan_version]);
 const seenIn = ({ was }: TypedValue, plan: PlanData) => ({
   was,
   seenDraftId: draftIdOf(plan),
   draftId: draftIdOf(plan),
+  base: baseOf(plan),
 });
 
 /**
@@ -50,6 +53,8 @@ interface SeenValue extends TypedValue {
   seenDraftId: number | null;
   /** The draft it is for. Null for the next one, when none was open or that one was accepted. */
   draftId: number | null;
+  /** The accepted Plan it is for, when `draftId` is null. */
+  base: string;
 }
 
 /** The last value typed in one field. */
@@ -81,6 +86,11 @@ interface SentValue extends TypedValue {
   settledAt?: number;
 }
 
+/** Why the saves that waited are not sent: the last save failed, or no read has answered since. */
+export interface Stopped {
+  reason?: Error;
+}
+
 /** Edits by field, each as it was at one moment. */
 export type SomeEdits = readonly (readonly [string, Edit])[];
 
@@ -106,12 +116,25 @@ function createUnsavedEdits() {
   const confirmed = new Map<string, Taken & Pick<TypedValue, "read">>();
   /** When a save last had an outcome. The Plan held here can come from its answer. */
   let lastOutcomeAt = 0;
-  /** The draft that the last header save left, which can be one it started. */
-  let lastDraftId: number | null = null;
+  /** The draft that the last header save left, which can be one it started, and when. */
+  let lastDraft: { id: number; at: number } | null = null;
+  /** The last save that failed. Those sent before that do not go out after it. */
+  let stopped: (Stopped & { at: number }) | null = null;
+  /** Since when it is not known what the Plan holds. Only a read that began after that can tell. */
+  let unsureSince: number | null = null;
   /** The Plan as the core last answered with it, and when that read began. */
   let lastRead: { plan: PlanData; at: number } | null = null;
   const isSameDraft = (from: number | null, to: number | null) =>
-    from === to || (from === null && to === lastDraftId);
+    from === to || (from === null && to !== null && to === lastDraft?.id);
+  /**
+   * Whether `plan` still is the Plan that the value is for. With no draft open that is the accepted
+   * one, or the draft this page started from it. Once that draft is gone, it is neither.
+   */
+  const isFor = ({ draftId, base }: SeenValue, at: number, plan: PlanData) => {
+    const open = draftIdOf(plan);
+    if (draftId !== null || open !== null) return isSameDraft(draftId, open);
+    return base === baseOf(plan) && (lastDraft?.at ?? 0) < at;
+  };
   const listeners = new Set<() => void>();
   const change = (alter: (next: Map<string, Edit>) => void) => {
     const next = new Map(edits);
@@ -156,6 +179,7 @@ function createUnsavedEdits() {
   const settle = (field: string, at: number) => note(field, at, { settledAt: lastOutcomeAt });
   const readFrom = (plan: PlanData, at: number) => {
     lastRead = { plan, at };
+    if (unsureSince !== null && at > unsureSince) unsureSince = null;
     // The save has landed or never will: it has an outcome, or the version it was for is gone.
     const isPast = ({ went, settledAt, version }: SentValue) =>
       at > (settledAt ?? at) ||
@@ -211,7 +235,7 @@ function createUnsavedEdits() {
       const last = edits.get(field);
       // While that is so, or its save has no answer, the field shows the user's own text, so they
       // have not seen what changed under it since.
-      const { was, seenDraftId, draftId } =
+      const { was, seenDraftId, draftId, base } =
         last && last.state !== "failed" && last.owner === owner ? last : seenIn(value, plan);
       const at = ++clock;
       change((next) =>
@@ -224,6 +248,7 @@ function createUnsavedEdits() {
           was,
           seenDraftId,
           draftId,
+          base,
         }),
       );
     },
@@ -256,8 +281,9 @@ function createUnsavedEdits() {
       const values: Record<string, SeenValue> = {};
       for (const [field, value] of Object.entries(typed)) {
         const last = edits.get(field);
-        const { was, seenDraftId, draftId } = last?.state === "typed" ? last : seenIn(value, plan);
-        values[field] = { ...value, was, seenDraftId, draftId };
+        const seen = last?.state === "typed" ? last : seenIn(value, plan);
+        const { was, seenDraftId, draftId, base } = seen;
+        values[field] = { ...value, was, seenDraftId, draftId, base };
         const before = sentValues.get(field) ?? [];
         sentValues.set(field, [...before, { ...value, at }]);
       }
@@ -274,7 +300,7 @@ function createUnsavedEdits() {
      */
     start: ({ at, values }: SentEdits, plan: PlanData) => {
       const maySend = Object.entries(values).every(([field, value]) => {
-        if (!isSameDraft(value.draftId, draftIdOf(plan))) return false;
+        if (!isFor(value, at, plan)) return false;
         const now = value.read(plan);
         const isOurs = (sent: SentValue) => sent.at < at && sent.value === now;
         if (now === undefined) return false;
@@ -286,7 +312,31 @@ function createUnsavedEdits() {
       }
       return true;
     },
-    leftDraft: (draftId: number) => void (lastDraftId = draftId),
+    leftDraft: (id: number) => {
+      if (lastDraft?.id !== id) lastDraft = { id, at: ++clock };
+    },
+    /** A save failed for this `reason`. */
+    stop: (reason: Error) => void (stopped = { at: ++clock, reason }),
+    /** Why a save whose turn has come must not go out, or null. */
+    stoppedBy: ({ at }: SentEdits): Stopped | null => {
+      if (stopped && at < stopped.at) return stopped;
+      return unsureSince === null ? null : {};
+    },
+    /** Whether a read that began after the moment `at` has answered. */
+    isReadSince: (at: number) => (lastRead?.at ?? 0) > at,
+    /** The Plan could not be read after a save. */
+    doubt: () => {
+      unsureSince = ++clock;
+      change(() => {});
+    },
+    isUnsure: () => unsureSince !== null,
+    /** The user left the field while nothing could be saved, so that it is named and not sent. */
+    leftUnsaved: (field: string) =>
+      change((next) => {
+        const edit = edits.get(field);
+        if (edit?.state === "typed")
+          next.set(field, { ...edit, stateAt: ++clock, state: "failed", isUnsure: false });
+      }),
     saved: ({ at, values }: SentEdits) => {
       lastOutcomeAt = ++clock;
       for (const [field, { value, read }] of Object.entries(values)) {
@@ -342,14 +392,14 @@ function createUnsavedEdits() {
     hasFailed: ({ at }: SentEdits) => failures.has(at),
     /** The edits that `plan` holds, which an Accept of it publishes. */
     savedIn: (plan: PlanData): SomeEdits => [...edits].filter(([, edit]) => isSavedIn(edit, plan)),
-    /** `acceptedId` was accepted. Lets go of these, except where the user has typed since. */
-    published: (acceptedId: number, some: SomeEdits) =>
+    /** `acceptedId` is now `base`. Lets go of these, except where the user has typed since. */
+    published: (acceptedId: number, base: PlanData["base"], some: SomeEdits) =>
       change((next) => {
         some.forEach(([field, edit]) => next.get(field) === edit && next.delete(field));
         // The user pressed Accept, so what they are typing in that draft is for the next one.
         next.forEach((edit, field) => {
           if (edit.state === "typed" && edit.draftId === acceptedId) {
-            next.set(field, { ...edit, draftId: null });
+            next.set(field, { ...edit, draftId: null, base: baseOf({ base }) });
           }
         });
       }),
@@ -408,6 +458,10 @@ function plansOf(client: QueryClient): Plans {
   learnNames(client, plans);
   return plans;
 }
+
+/** Whether the Plan must be read before anything else can be saved (`doubt`). */
+export const useIsUnsure = (edits: UnsavedEdits) =>
+  useSyncExternalStore(edits.subscribe, edits.isUnsure);
 
 export function useUnsavedEdits(id: number): UnsavedEdits {
   const plans = plansOf(useQueryClient());

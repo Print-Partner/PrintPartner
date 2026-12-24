@@ -9,7 +9,7 @@ import {
   type PairingCode,
   revokeDevice,
 } from "../core/devices";
-import { usePlanHold } from "../core/planNetwork";
+import { usePlanSaving } from "../core/planSaves";
 import { reason, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
@@ -170,7 +170,7 @@ function ConfirmSignOut({ busy, problem, onConfirm, onClose }: {
   onClose: () => void;
 }) {
   // Signing out drops the Plan cache, and with it an edit the Plan tab still holds.
-  const off = usePlanHold("Revoke");
+  const off = usePlanSaving("Revoke");
   const offId = useId();
   return (
     <Dialog title="Revoke this device?" onClose={onClose}>

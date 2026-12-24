@@ -11,7 +11,6 @@ import {
   useMutationState,
   useQuery,
   useQueryClient,
-  type Mutation,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import {
@@ -29,11 +28,11 @@ import { Link, useLocation, useNavigate } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite, signedOut } from "../core/client";
 import { KEEP_EDITS, keepEdits, sameWrite } from "../core/keepEdits";
 import { useModule } from "../core/modules";
-import { PLAN_NETWORK, planScope } from "../core/planNetwork";
+import { planScope } from "../core/planSaves";
 import { proposalsQuery } from "../core/proposals";
 import { rereadBuild } from "../core/reread";
 import { readCore, writeCore } from "../core/rust";
-import { LeftScreen, useHere, whileHere } from "../core/whileHere";
+import { useHere, whileHere } from "../core/whileHere";
 import { isAutoRetryableResend, newKey, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { PointOfUseHelp } from "../frame/PointOfUseHelp";
@@ -82,11 +81,13 @@ import {
   partsVersion,
   UnsavedNotes,
   useFailedEdits,
+  useIsUnsure,
   useLeftOut,
   useOwner,
   useUnsavedEdits,
   type SentEdits,
   type SomeEdits,
+  type Stopped,
   type Taken,
   type UnsavedEdits,
 } from "./unsavedEdits";
@@ -111,7 +112,6 @@ const restoredOf = (state: unknown): RestoredState["restored"] | null => {
  * shows comes from the Rust core; nothing here guesses the accepted Plan.
  */
 export const planQuery = (id: number, selected?: RefObject<number | null>) => ({
-  ...PLAN_NETWORK,
   queryKey: planKey(id),
   queryFn: async ({ signal }: { signal: AbortSignal }): Promise<PlanData> => {
     const [drafts, { build, base }] = await Promise.all([
@@ -133,6 +133,8 @@ export const planQuery = (id: number, selected?: RefObject<number | null>) => ({
     failures < 3,
 });
 
+type PlanRead = ReturnType<typeof planQuery>;
+
 export const shouldRetryDraftWrite = (failures: number, error: Error) =>
   !(error instanceof RedirectedWrite) && failures < 2 && isAutoRetryableResend(error);
 
@@ -141,6 +143,9 @@ export const shouldRetryAcceptDraft = (failures: number, error: Error) =>
 
 /** Longer than any Accept takes. Then the gate says that it cannot tell, and can send it again. */
 export const ACCEPT_ANSWER_MS = 60_000;
+
+/** How often the tab reads the Plan while it does not know what the last save left. */
+const UNSURE_POLL_MS = 5_000;
 
 /** How long a refresh of the Plan may take before the tab says that it shows an older one. */
 export const REFRESH_ANSWER_MS = 15_000;
@@ -192,10 +197,14 @@ function useHung(pending: { mutationId: number; submittedAt: number } | null, ms
 function useDraftWrites(
   id: number,
   edits: UnsavedEdits,
-  pinDraft: PinDraft,
-  recovery: RefObject<OpenPlan | null>,
-  markStale: (data: OpenPlan) => void,
+  tab: {
+    pinDraft: PinDraft;
+    recovery: RefObject<OpenPlan | null>;
+    markStale: (data: OpenPlan) => void;
+    read: PlanRead;
+  },
 ) {
+  const { pinDraft, recovery, markStale, read } = tab;
   const client = useQueryClient();
   const latest = () => client.getQueryData<PlanData>(planKey(id));
   // A resend must repeat its first body: the core replays a key only for the same request.
@@ -204,16 +213,31 @@ function useDraftWrites(
     if (!bodies.current.has(key)) bodies.current.set(key, build());
     return bodies.current.get(key) as T;
   };
-  /** The Plan as the last write left it, unless this save was made in another draft or value. */
+  /**
+   * The Plan as the last write left it, unless this save was made in another draft or value, or
+   * waited behind one that failed.
+   */
   const latestFor = (sent: SentEdits | undefined) => {
     const data = latest();
     if (!data) throw new Error("The Plan has not loaded yet");
-    if (sent && !edits.start(sent, data)) throw changedElsewhere();
+    const stopped = sent && edits.stoppedBy(sent);
+    if (stopped) throw notSentAfter(stopped);
+    if (sent && !edits.start(sent, data)) throw refusedHere("draft_changed");
     return data;
   };
-  const settle = (key: string) => {
+  /**
+   * Reads the Plan before the next write in the queue goes. One try, so that the queue never waits
+   * for a retry: without an answer nothing more is sent (`edits.doubt`), and the tab reads on.
+   */
+  const settle = async (key: string, error: Error | null) => {
     bodies.current.delete(key);
-    if (!recovery.current) return client.invalidateQueries({ queryKey: planKey(id) });
+    if (recovery.current || isNotSentAfter(error)) return;
+    await client.cancelQueries({ queryKey: planKey(id), exact: true });
+    const settledAt = edits.now();
+    await client.prefetchQuery({ ...read, retry: false, staleTime: 0 });
+    if (edits.isReadSince(settledAt)) return;
+    edits.doubt();
+    void client.prefetchQuery({ ...read, staleTime: 0 });
   };
   const observed = async <T,>(data: PlanData, save: () => Promise<T>) => {
     try {
@@ -231,10 +255,12 @@ function useDraftWrites(
     shouldRetryDraftWrite(failures, error);
   const scope = planScope(id);
   const mutationKey = draftWriteKey(id);
-  const failed = (error: Error, { sent }: PlanSave) =>
-    sent && edits.failed(sent, resendable(error));
+  const failed = (error: Error, { sent }: PlanSave) => {
+    if (sent) edits.failed(sent, resendable(error));
+    // What was refused here never went out, and says nothing of the saves behind it.
+    if (!isRefusedHere(error)) edits.stop(error);
+  };
   const header = useMutation({
-    ...PLAN_NETWORK,
     scope,
     mutationKey,
     // A 401 keeps the page, so the typed edit stays on screen (`SignedOutNote`).
@@ -265,10 +291,9 @@ function useDraftWrites(
       pinDraft(header.draft_id, true);
     },
     onError: failed,
-    onSettled: (_data, _error, { key }) => settle(key),
+    onSettled: (_data, error, { key }) => settle(key, error),
   });
   const parts = useMutation({
-    ...PLAN_NETWORK,
     scope,
     mutationKey,
     meta: keepEdits(({ choice: { value, ...part } }: { choice: PlanChoice }) => ({
@@ -303,7 +328,7 @@ function useDraftWrites(
       );
     },
     onError: failed,
-    onSettled: (_data, _error, { key }) => settle(key),
+    onSettled: (_data, error, { key }) => settle(key, error),
   });
   /** Whether the Plan on screen is as the core has it, as far as this page knows. */
   const isPlanRead = () => {
@@ -313,12 +338,22 @@ function useDraftWrites(
   return { header, parts, mutationKey, isPlanRead };
 }
 
-/** The refusal of a save that is not sent, in the words of the core's own. */
-function changedElsewhere() {
-  const error = new CoreError(409, "drafts", undefined, "draft_changed");
+/** The refusal of a save that is not sent, in words like the core's own. */
+function refusedHere(code: "draft_changed" | "not_sent", cause?: Error) {
+  const error = new CoreError(409, "drafts", undefined, code);
   error.problem = true;
+  error.sent = false;
+  error.cause = cause;
   return error;
 }
+const isRefusedHere = (error: Error) => error instanceof CoreError && !error.sent;
+/** The refusal of a save that waited behind another. `reason` is what became of that one. */
+const notSentAfter = ({ reason }: Stopped) => refusedHere("not_sent", reason);
+const isNotSentAfter = (error: Error | null) =>
+  error instanceof CoreError && error.code === "not_sent";
+/** What the user is told of: the failure of the save that others waited behind. */
+const rootOf = (error: Error | null) =>
+  isNotSentAfter(error) && error?.cause instanceof Error ? error.cause : error;
 
 /** One save of the Plan tab. Starting a draft carries no edit. */
 interface PlanSave {
@@ -375,15 +410,19 @@ function SaveStatus({
   writes,
   edits,
   plan,
+  waits,
 }: {
   writes: Writes;
   edits: UnsavedEdits;
   plan: PlanData;
+  /** The fields have been read-only for a while, until the Plan has been read. */
+  waits: boolean;
 }) {
   const last = lastOf(writes);
   // A refusal goes once nothing of it is left to save. A 401 stays: it asks to sign in.
   const sent = last.variables?.sent;
-  const failed = sent && !signedOut(last.error) && !edits.isLeft(sent, plan) ? null : last.error;
+  const error = rootOf(last.error);
+  const failed = sent && !signedOut(error) && !edits.isLeft(sent, plan) ? null : error;
   const left = useFailedEdits(edits, plan);
   const namesOf = (some: typeof left) => some.map(({ name }) => name).join("; ");
   const refused = namesOf(left.filter(({ isUnsure }) => !isUnsure));
@@ -409,9 +448,14 @@ function SaveStatus({
       data-failed={failed || left.length > 0 ? "" : undefined}
     >
       {failed && signedOut(failed) ? <SignedOutNote /> : text}
+      {waits && ` ${UNREAD_REASON}`}
     </p>
   );
 }
+
+const UNREAD_REASON = "The Plan can be edited again once the core has answered with it.";
+/** A read that is quicker than this is not worth a sentence. */
+const UNREAD_NOTE_MS = 1_000;
 
 const HEADER_FIELDS = [
   { field: "name", label: "Name", type: "text", orders: false },
@@ -461,12 +505,15 @@ function HeaderForm({
   writes,
   busy,
   locked,
+  unsure,
   edits,
 }: {
   data: PlanData;
   writes: Writes;
   busy: boolean;
   locked: boolean;
+  /** `data` can be from before the last save, so the fields stay as they are, and read-only. */
+  unsure: boolean;
   edits: UnsavedEdits;
 }) {
   const saved = savedHeader(data);
@@ -499,7 +546,7 @@ function HeaderForm({
     setTyped(kept);
   }
   if (settled.length > 0 || isBehind || !sameHeader(saved, savedHeader(taken))) {
-    if (busy) {
+    if (busy || unsure) {
       if (!isBehind) setIsBehind(true);
     } else {
       const after = fieldsOf(saved);
@@ -541,7 +588,8 @@ function HeaderForm({
   const commit = (field: keyof HeaderFields, pressed: boolean) => {
     const header = headerOf(fields);
     setInvalid(header.name === "");
-    if (header.name === "" || offline || locked) return;
+    if (header.name === "" || locked) return;
+    if (offline || unsure) return typed.forEach((f) => edits.leftUnsaved(headerEdit(f)));
     const going = [...typed].filter(
       (f) => edits.isTyped(headerEdit(f)) || (pressed && f === field),
     );
@@ -572,7 +620,7 @@ function HeaderForm({
             <input
               type={f.type}
               value={fields[f.field]}
-              readOnly={offline || locked}
+              readOnly={offline || locked || unsure}
               aria-invalid={f.field === "name" && invalid ? true : undefined}
               aria-describedby={
                 [offline && ids.reason, f.field === "name" && invalid && ids.name]
@@ -625,6 +673,8 @@ function useQuantityField(
   queued: PlanChoice | undefined,
   locked: boolean,
   on: {
+    /** Nothing can be saved for now, so what was typed is named and not sent. */
+    isHeld: boolean;
     /** `was` is the saved quantity as far as the user has seen it. */
     save: (choice: PlanChoice, was: Taken<number | null>) => string;
     type: (text: string, was: Taken<number | null>) => void;
@@ -632,6 +682,8 @@ function useQuantityField(
     now: () => number;
     /** Nothing typed is left to save. */
     clear: () => void;
+    /** The user left the field while nothing could be saved. */
+    leftUnsaved: () => void;
     /** Whether the core has already refused `queued`, or never confirmed it. */
     hasFailed: () => boolean;
     /** Whether the user typed since the last save. */
@@ -678,6 +730,7 @@ function useQuantityField(
       const value = quantityValue(text);
       setInvalid(value === "invalid");
       if (value === "invalid" || locked || !edited) return;
+      if (on.isHeld) return on.leftUnsaved();
       // A blur with nothing typed since the last write sends nothing.
       if (!pressed && !on.isTyped()) return;
       // After a failed save, what is saved is not known until the Plan has been read again.
@@ -747,6 +800,7 @@ function PartRow({
   writes,
   reasonId,
   locked,
+  unsure,
   edits,
 }: {
   part: PartView;
@@ -755,6 +809,7 @@ function PartRow({
   writes: Writes;
   reasonId: string;
   locked: boolean;
+  unsure: boolean;
   edits: UnsavedEdits;
 }) {
   const offline = useConnection() === "offline";
@@ -777,12 +832,15 @@ function PartRow({
   };
   const queuedQuantity = queued("set_quantity_override");
   const quantityField = choiceEdit(quantityChoice(part, null));
-  const quantity = useQuantityField(part, writes, queuedQuantity?.choice, locked || offline, {
+  const isHeld = offline || unsure;
+  const quantity = useQuantityField(part, writes, queuedQuantity?.choice, locked, {
+    isHeld,
     save,
     now: edits.now,
     type: (text, was) =>
       edits.type(owner, quantityField, quantityEdit(part, text, was), seen.current),
     clear: () => edits.clear(quantityField, writes.isPlanRead()),
+    leftUnsaved: () => edits.leftUnsaved(quantityField),
     hasFailed: () => Boolean(queuedQuantity?.sent && edits.hasFailed(queuedQuantity.sent)),
     isUnsaved: () => edits.has(quantityField),
     isTyped: () => edits.isTyped(quantityField),
@@ -800,10 +858,10 @@ function PartRow({
           type="checkbox"
           checked={included.included}
           aria-label={`Include ${part.filename}`}
-          aria-disabled={offline || locked || undefined}
+          aria-disabled={isHeld || locked || undefined}
           aria-describedby={offline ? reasonId : undefined}
           onChange={() => {
-            if (offline || locked) return;
+            if (isHeld || locked) return;
             included.toggle();
           }}
         />
@@ -817,7 +875,7 @@ function PartRow({
           inputMode="numeric"
           value={quantity.text}
           placeholder={String(part.quantity_inferred)}
-          readOnly={offline || locked}
+          readOnly={isHeld || locked}
           aria-label={`Quantity of ${part.filename}, blank for ${part.quantity_inferred} from the Source`}
           aria-invalid={quantity.invalid || undefined}
           aria-describedby={
@@ -848,6 +906,7 @@ const MemoPartRow = memo(
     previous.writes.mutationKey[2] === next.writes.mutationKey[2] &&
     previous.reasonId === next.reasonId &&
     previous.locked === next.locked &&
+    previous.unsure === next.unsure &&
     previous.edits === next.edits,
 );
 
@@ -856,12 +915,14 @@ function PartsTable({
   data,
   writes,
   locked,
+  unsure,
   edits,
 }: {
   parts: PartView[];
   data: PlanData;
   writes: Writes;
   locked: boolean;
+  unsure: boolean;
   edits: UnsavedEdits;
 }) {
   const headingId = useId();
@@ -901,6 +962,7 @@ function PartsTable({
               writes={writes}
               reasonId={reasonId}
               locked={locked}
+              unsure={unsure}
               edits={edits}
             />
           )}
@@ -1189,13 +1251,6 @@ function GateOutcome({
 }
 
 /**
- * An Accept that waited for the network until the user had left. It never went out, so what counts
- * is the one before it. A cancelled retry failed once before, and so may have gone out.
- */
-const neverSent = ({ state: { error, failureCount } }: Mutation) =>
-  error instanceof LeftScreen && failureCount === 1;
-
-/**
  * One Accept of a draft at a time, also when the gate is closed and opened again. `send` is for a
  * press: it sends the preview on screen, unless an earlier Accept has no definite answer yet. That
  * one is then sent again as it was, in place of the first: the core replays its receipt, or accepts
@@ -1210,9 +1265,7 @@ function useAccept(
   const client = useQueryClient();
   const here = useHere();
   const mutationKey = ["core", "accept-draft", id, draftId];
-  const sent = { mutationKey, predicate: (one: Mutation) => !neverSent(one) };
   const accept = useMutation({
-    ...PLAN_NETWORK,
     mutationKey,
     // The next gate of this draft needs the last request, however late it opens.
     gcTime: Infinity,
@@ -1232,7 +1285,7 @@ function useAccept(
   });
   // From the cache and not from `accept`, which knows only what this gate sent.
   const every = useMutationState({
-    filters: sent,
+    filters: { mutationKey },
     select: ({ mutationId, state: { status, error, submittedAt } }) => ({
       mutationId,
       status,
@@ -1248,7 +1301,7 @@ function useAccept(
   const [forgotten, setForgotten] = useState(refusal);
   const send = (previewed: DraftAcceptPreview, holds: SomeEdits) => {
     // The cache knows of a first press before it is on screen.
-    const before = client.getMutationCache().findAll(sent).at(-1);
+    const before = client.getMutationCache().findAll({ mutationKey }).at(-1);
     const { status, error } = before?.state ?? {};
     const isHung = before !== undefined && before.mutationId === hung;
     if (status === "success" || (status === "pending" && !isHung)) return;
@@ -1328,7 +1381,6 @@ function AcceptGate({
   const draftId = workspace.draft.draft_id;
   const reasonId = useId();
   const preview = useQuery({
-    ...PLAN_NETWORK,
     queryKey: previewKey(id, draftId),
     queryFn: ({ signal }) =>
       readCore("previewDraftAccept", { id, draft_id: draftId }, signal, undefined, {
@@ -1341,13 +1393,13 @@ function AcceptGate({
   const accept = useAccept(id, draftId, (receipt, { holds }) => {
     // This looks at every edit, those that the draft held too.
     onAccepted(receipt);
-    edits.published(draftId, holds);
+    const { revision_id, plan_version } = receipt;
+    edits.published(draftId, { revision_id, plan_version }, holds);
   });
   const isUsed = useIsUsed(id, preview.error);
   const isAccepted = accept.isAccepted || isUsed;
   const replaced = isReplaced || isAccepted;
   const stage = useMutation({
-    ...PLAN_NETWORK,
     mutationFn: (previewed: DraftAcceptPreview) =>
       writeCore("stageDraftProposal", { id, draft_id: draftId }, acceptBody(previewed)),
     retry: false,
@@ -1477,6 +1529,7 @@ function PlanBody({
   active,
   stale,
   setStale,
+  read,
 }: {
   id: number;
   queryData: PlanData;
@@ -1485,6 +1538,7 @@ function PlanBody({
   active: boolean;
   stale: OpenPlan | null;
   setStale: (data: OpenPlan | null) => void;
+  read: PlanRead;
 }) {
   const client = useQueryClient();
   const sourceRef = useRef<OpenPlan | null>(null);
@@ -1502,12 +1556,16 @@ function PlanBody({
   });
   const [gate, setGate] = useGate(active, draft?.workspace, restored !== null);
   const edits = useUnsavedEdits(id);
-  const writes = useDraftWrites(id, edits, pinDraft, sourceRef, (source) => {
+  const markStale = (source: OpenPlan) => {
     sourceRef.current = source;
     pinDraft(source.draft.workspace.draft.draft_id);
     setStale(source);
     setGate(null);
-  });
+  };
+  const writes = useDraftWrites(id, edits, { pinDraft, recovery: sourceRef, markStale, read });
+  // A draft that waits to be refreshed is read-only for that reason.
+  const unsure = useIsUnsure(edits) && stale === null;
+  const waits = useOverdue(unsure, UNREAD_NOTE_MS);
   useEffect(() => {
     if (active && restoredOf(location.state)) {
       void navigate(location.pathname, { replace: true, state: null });
@@ -1578,13 +1636,14 @@ function PlanBody({
         <p role="status">Draft refreshed from current Sources.</p>
       ) : null}
       <UnsavedNotes edits={edits} plan={data} />
-      <SaveStatus writes={writes} edits={edits} plan={data} />
+      <SaveStatus writes={writes} edits={edits} plan={data} waits={waits} />
       <HeaderForm
         key={`header-${editor}`}
         data={data}
         writes={writes}
         busy={busy}
         locked={stale !== null}
+        unsure={unsure}
         edits={edits}
       />
       {draft && (
@@ -1594,6 +1653,7 @@ function PlanBody({
           data={data}
           writes={writes}
           locked={stale !== null}
+          unsure={unsure}
           edits={edits}
         />
       )}
@@ -1664,15 +1724,20 @@ function BuildPlanScreen({ id, active }: { id: number; active: boolean }) {
   };
   const edits = useUnsavedEdits(id);
   const planRead = planQuery(id, selected);
-  const query = useQuery({
+  const read: PlanRead = {
     ...planRead,
-    queryFn: async (context: { signal: AbortSignal }) => {
+    queryFn: async (context) => {
       const readFrom = edits.startRead();
       const plan = await planRead.queryFn(context);
       if (!context.signal.aborted) readFrom(plan);
       return plan;
     },
+  };
+  const unsure = useIsUnsure(edits);
+  const query = useQuery({
+    ...read,
     enabled: active && !stale,
+    refetchInterval: unsure && UNSURE_POLL_MS,
   });
   // The old draft stays on screen while a refresh runs, so one that hangs must say so.
   const hangs = useOverdue(query.isFetching && query.data !== undefined, REFRESH_ANSWER_MS);
@@ -1704,6 +1769,7 @@ function BuildPlanScreen({ id, active }: { id: number; active: boolean }) {
           active={active}
           stale={stale}
           setStale={setStale}
+          read={read}
         />
       )}
       empty={{ message: "" }}

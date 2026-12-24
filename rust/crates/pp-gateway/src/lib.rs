@@ -848,8 +848,8 @@ fn is_lan_entry(method: &str, path: &str) -> bool {
 /// gateway only counts it for the drain: it grants nothing, and the product
 /// routes verify the account session or API key against storage. Without
 /// either, only the sign-in page, static assets and the entry paths pass;
-/// other pages redirect to sign-in, and everything else, WebSocket upgrades
-/// included, is refused here before dispatch.
+/// other pages redirect to sign-in, which opens them afterwards, and
+/// everything else, WebSocket upgrades included, is refused here before dispatch.
 fn lan_peer(
     state: &GatewayState,
     request: &Request<Body>,
@@ -868,7 +868,7 @@ fn lan_peer(
             (
                 StatusCode::SEE_OTHER,
                 [
-                    ("location", "/login"),
+                    ("location", assets::sign_in_location(request.uri()).as_str()),
                     ("cache-control", "no-store"),
                     ("referrer-policy", "no-referrer"),
                 ],

@@ -1,9 +1,10 @@
 use anyhow::Context as _;
 use axum::{
     body::{Body, Bytes},
-    http::{HeaderMap, Method, Response, StatusCode},
+    http::{HeaderMap, Method, Response, StatusCode, Uri},
 };
 use http_body::Body as _;
+use pp_drivers::moonraker_driver::encode_uri_component;
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 /// Immutable file bytes retained by release verification.
@@ -300,6 +301,19 @@ fn content_type(path: &Path, relative: &str) -> &'static str {
         Some("otf") => "font/otf",
         Some("wasm") => "application/wasm",
         _ => "application/octet-stream",
+    }
+}
+
+/// Where a signed-out browser that asked for `uri`, a page of the UI, goes: to
+/// sign-in, which opens `next` afterwards. Home is what sign-in opens anyway,
+/// and an account page is not one to come back to: a reset link holds a token.
+pub(super) fn sign_in_location(uri: &Uri) -> String {
+    match uri.path() {
+        "/" | "/login" | "/setup" | "/forgot-password" | "/reset-password" => "/login".to_owned(),
+        path => {
+            let page = uri.path_and_query().map_or(path, |page| page.as_str());
+            format!("/login?next={}", encode_uri_component(page))
+        }
     }
 }
 

@@ -113,6 +113,12 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
 - `readCore` and `writeCore` in `src/core/rust.ts` are the typed GET and write.
   `writeCore` checks the body against the generated request schema before it
   sends, and the answer against the response schema.
+- When a write is answered, or its answer is lost, a read that is still under way
+  can tell what the core held before it. So the page reads that again
+  (`src/core/reread.ts`): a first read is started again, and a refresh is followed
+  by one more. A write itself needs to name only the finished reads it puts out of
+  date. A POST that only asks, such as the Send sheet's preview of units, passes
+  `asks` to `fetchCore` and has `ASKS` as its query's `meta`.
 
 ## Sign-in, setup and recovery
 

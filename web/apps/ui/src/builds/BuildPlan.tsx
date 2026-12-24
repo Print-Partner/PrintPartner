@@ -515,8 +515,7 @@ function useQuantityField(
   writes: Writes,
   queued: PlanChoice | undefined,
   locked: boolean,
-  save: (choice: PlanChoice) => string,
-  onType: (text: string, differs: boolean) => void,
+  on: { save: (choice: PlanChoice) => string; type: (text: string, differs: boolean) => void },
 ) {
   const [text, setText] = useState(part.quantity_override?.toString() ?? "");
   // The quantity the text last took, or undefined after a write settles, so it takes it again.
@@ -544,7 +543,7 @@ function useQuantityField(
     type: (value: string) => {
       setText(value);
       setEdited(true);
-      onType(value, quantityValue(value) !== sent);
+      on.type(value, quantityValue(value) !== sent);
     },
     commit: () => {
       const value = quantityValue(text);
@@ -553,7 +552,7 @@ function useQuantityField(
       if (value === "invalid" || locked || !edited) return;
       setEdited(false);
       if (value === sent) return writes.quantityBack(quantityChoice(part, value));
-      setSentKey(save(quantityChoice(part, value)));
+      setSentKey(on.save(quantityChoice(part, value)));
     },
   };
 }
@@ -624,11 +623,13 @@ function PartRow({
     writes,
     queued("set_quantity_override"),
     locked || offline,
-    save,
-    (text, differs) => {
-      const field = choiceEdit(quantityChoice(part, null));
-      if (differs) edits.type(owner, field, quantityName(part, text));
-      else edits.clear(field);
+    {
+      save,
+      type: (text, differs) => {
+        const field = choiceEdit(quantityChoice(part, null));
+        if (differs) edits.type(owner, field, quantityName(part, text));
+        else edits.clear(field);
+      },
     },
   );
   const included = useIncludedField(part, writes, queued("set_included"), save);

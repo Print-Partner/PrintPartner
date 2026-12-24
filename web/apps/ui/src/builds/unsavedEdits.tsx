@@ -1,10 +1,5 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useState, useSyncExternalStore } from "react";
-
-/** A field on screen. What it holds is not named elsewhere on the Plan tab while it is there. */
-interface Owner {
-  mounted: boolean;
-}
+import { useId, useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 /** The last value typed in one field, as the user would be told of it. */
 interface Edit {
@@ -12,13 +7,14 @@ interface Edit {
   /** When it was typed or sent. An answer to an older save of the same field says nothing of it. */
   at: number;
   state: "typed" | "sent" | "failed";
-  owner: Owner;
+  /** The component it was typed in. */
+  owner: string;
 }
 
 /** One save, and the fields it carries. */
 export interface SentEdits {
   at: number;
-  owner: Owner;
+  owner: string;
   names: Readonly<Record<string, string>>;
 }
 
@@ -29,6 +25,7 @@ export interface SentEdits {
 function createUnsavedEdits() {
   let edits: ReadonlyMap<string, Edit> = new Map();
   let clock = 0;
+  const onScreen = new Set<string>();
   const listeners = new Set<() => void>();
   const change = (alter: (next: Map<string, Edit>) => void) => {
     const next = new Map(edits);
@@ -36,18 +33,21 @@ function createUnsavedEdits() {
     edits = next;
     listeners.forEach((listener) => listener());
   };
+  /** Whether no field on screen holds the edit, nor a save that may yet go through. */
+  const isNote = ({ owner, state }: Edit) => !onScreen.has(owner) && state !== "sent";
   const isNewer = (field: string, at: number) => (edits.get(field)?.at ?? 0) > at;
   return {
     all: () => edits,
+    isNote,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    type: (owner: Owner, field: string, name: string) =>
+    type: (owner: string, field: string, name: string) =>
       change((next) => next.set(field, { name, at: ++clock, state: "typed", owner })),
     /** The field holds its saved value again, or the one a save on its way carries. */
     clear: (field: string) => edits.has(field) && change((next) => next.delete(field)),
-    send: (owner: Owner, names: SentEdits["names"]): SentEdits => {
+    send: (owner: string, names: SentEdits["names"]): SentEdits => {
       const at = ++clock;
       change((next) =>
         Object.entries(names).forEach(([field, name]) =>
@@ -67,17 +67,18 @@ function createUnsavedEdits() {
             !isNewer(field, at) && next.set(field, { name, at, state: "failed", owner }),
         ),
       ),
-    /** Tells the lists that a field came or went. */
-    moved: () => change(() => {}),
+    enter: (owner: string) => void onScreen.add(owner),
+    leave: (owner: string) => {
+      onScreen.delete(owner);
+      // What is a note changed, though no edit did.
+      change(() => {});
+    },
     dismiss: () =>
       change((next) => edits.forEach((edit, field) => isNote(edit) && next.delete(field))),
   };
 }
 
 export type UnsavedEdits = ReturnType<typeof createUnsavedEdits>;
-
-/** Whether no field on screen holds the edit, nor a save that may yet go through. */
-const isNote = ({ owner, state }: Edit) => !owner.mounted && state !== "sent";
 
 const byClient = new WeakMap<QueryClient, Map<number, UnsavedEdits>>();
 
@@ -91,14 +92,11 @@ export function useUnsavedEdits(id: number): UnsavedEdits {
 }
 
 /** Makes a component the owner of the edits typed in it, for as long as it is on screen. */
-export function useOwner(edits: UnsavedEdits): Owner {
-  const [owner] = useState<Owner>(() => ({ mounted: true }));
+export function useOwner(edits: UnsavedEdits) {
+  const owner = useId();
   useLayoutEffect(() => {
-    owner.mounted = true;
-    return () => {
-      owner.mounted = false;
-      edits.moved();
-    };
+    edits.enter(owner);
+    return () => edits.leave(owner);
   }, [edits, owner]);
   return owner;
 }
@@ -106,7 +104,7 @@ export function useOwner(edits: UnsavedEdits): Owner {
 /** The edits that no field on the Plan tab shows any more. */
 export function UnsavedNotes({ edits }: { edits: UnsavedEdits }) {
   const notes = [...useSyncExternalStore(edits.subscribe, edits.all)].filter(([, edit]) =>
-    isNote(edit),
+    edits.isNote(edit),
   );
   if (!notes.length) return null;
   return (

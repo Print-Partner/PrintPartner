@@ -51,7 +51,7 @@ function heldCore() {
     act(async () => held[request]![at]!.land(body, status));
   const lose = (request: string) => act(async () => held[request]!.at(-1)!.lose());
   const write = () => void fetchCore("/write", { method: "POST" }).catch(() => {});
-  return { client, read, show, asked, answer, lose, write };
+  return { client, wrapper, read, show, asked, answer, lose, write };
 }
 
 describe("GRE-2571 a read that is under way when a write is answered", () => {
@@ -101,13 +101,34 @@ describe("GRE-2571 a read that is under way when a write is answered", () => {
     expect(asked("GET /a")).toBe(3);
   });
 
-  it("reads again after a first read that its screen left and came back to", async () => {
+  it("starts a first read again only once while writes follow each other", async () => {
     const { show, asked, answer, write } = heldCore();
-    const first = show("/a");
-    first.unmount();
+    const { result } = show("/a");
+    for (let sent = 0; sent < 5; sent += 1) {
+      write();
+      await answer("POST /write", {});
+    }
+    expect(asked("GET /a")).toBe(2);
+    await answer("GET /a", "between");
+    await waitFor(() => expect(asked("GET /a")).toBe(3));
+    await answer("GET /a", "after");
+    await waitFor(() => expect(result.current.data).toBe("after"));
+    expect(asked("GET /a")).toBe(3);
+  });
+
+  it("reads again after a first read that its screen left and came back to", async () => {
+    const { read, wrapper, asked, answer, write } = heldCore();
+    // The read goes on without its screen, as it does when it takes no abort signal.
+    const query = { ...read("/a"), queryFn: async () => (await fetchCore("/a")).json() };
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) => useQuery({ ...query, enabled }),
+      { wrapper, initialProps: { enabled: true } },
+    );
+    rerender({ enabled: false });
     write();
     await answer("POST /write", {});
-    const { result } = show("/a");
+    expect(asked("GET /a")).toBe(1);
+    rerender({ enabled: true });
     await answer("GET /a", "before", 0);
     await waitFor(() => expect(asked("GET /a")).toBe(2));
     await answer("GET /a", "after");

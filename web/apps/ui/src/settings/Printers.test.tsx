@@ -462,6 +462,54 @@ describe("Editing a printer", () => {
     expect(writes.at(-1)).toEqual(["PATCH /api/v2/printers/p-1", { name: "Big Voron" }]);
   });
 
+  it("sends a name and bed size again after a save with no answer, also when they are back at the first ones", async () => {
+    let lost = true;
+    const { writes, dialog } = await openEdit({
+      [ONE]: () => json(NO_HEIGHT),
+      "PATCH /api/v2/printers/p-1": () => (lost ? problem(503, "Service unavailable") : json(CONFIG)),
+    });
+    await bed(dialog, "width");
+    type("Name", "Big Voron");
+    type("Bed width (mm)", "300");
+    type("Bed height (mm)", "160");
+    press("Save changes");
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("is not confirmed");
+    // The height can be saved by now, and an empty field cannot take that back.
+    expect((await bed(dialog, "height")).required).toBe(true);
+    lost = false;
+    type("Name", "Voron");
+    type("Bed width (mm)", "180");
+    press("Save changes");
+    expect(await screen.findByText("Saved Voron.")).toBeTruthy();
+    expect(writes.at(-1)).toEqual(["PATCH /api/v2/printers/p-1", { name: "Voron", bed_width_mm: 180, bed_height_mm: 160 }]);
+  });
+
+  it("sends an address again after a save with no answer, also when it is back at the first one", async () => {
+    let lost = true;
+    const { writes, dialog } = await openEdit({ "PATCH /api/v2/integrations/i-1": () => (lost ? problem(503, "Service unavailable") : json(STORED)) });
+    const address = await within(dialog).findByLabelText<HTMLInputElement>("Address");
+    const first = address.value;
+    type("Address", "http://other.local");
+    press("Save changes");
+    await within(dialog).findByRole("alert");
+    lost = false;
+    type("Address", first);
+    press("Save changes");
+    expect(await screen.findByText("Saved Voron.")).toBeTruthy();
+    expect(writes.at(-1)).toEqual(["PATCH /api/v2/integrations/i-1", { base_url: first }]);
+  });
+
+  it("saves the name of a printer whose stored bed size is outside the limits", async () => {
+    const odd = { ...NO_HEIGHT, bed_width_mm: 0, bed_depth_mm: 20000 };
+    const { writes, dialog } = await openEdit({ [ONE]: () => json(odd), "PATCH /api/v2/printers/p-1": () => json(CONFIG) });
+    const sides = [await bed(dialog, "width"), await bed(dialog, "depth"), await bed(dialog, "height")];
+    expect(sides.map((side) => side.checkValidity())).toEqual([true, true, true]);
+    type("Name", "Big Voron");
+    press("Save changes");
+    expect(await screen.findByText("Saved Big Voron.")).toBeTruthy();
+    expect(writes).toEqual([["PATCH /api/v2/printers/p-1", { name: "Big Voron" }]]);
+  });
+
   it("reads the bed size again on request when it did not load", async () => {
     let failing = true;
     const { dialog } = await openEdit({ [ONE]: () => (failing ? problem(503, "Service unavailable") : json(NO_HEIGHT)) });

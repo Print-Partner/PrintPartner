@@ -299,25 +299,41 @@ function AddPrinter({ onClose, onDone }: { onClose: () => void; onDone: (text: s
 const SIDES = ["width", "depth", "height"] as const;
 
 const bedInput = (side: (typeof SIDES)[number]) =>
-  ({ label: `Bed ${side} (mm)`, name: `bed_${side}_mm`, type: "number", min: 1, max: 10000, step: 1 }) as const;
+  ({ label: `Bed ${side} (mm)`, name: `bed_${side}_mm` as const, type: "number", min: 1, max: 10000, step: 1 }) as const;
+
+/**
+ * The request fields an earlier Save of this form sent without hearing whether they were saved. The
+ * core can hold what that Save sent, so the next one sends them again, also when they are back at
+ * what the form was opened with.
+ */
+type Unsure = ReadonlySet<string>;
 
 /** What the form changes on the printer: its name, and each side of the bed that was given another size. */
-function printerPatch(form: FormData, printer: Printer, config: PrinterConfig | undefined): PrinterPatch {
+function printerPatch(form: FormData, printer: Printer, config: PrinterConfig | undefined, unsure: Unsure): PrinterPatch {
   const name = String(form.get("name") ?? "").trim();
-  const patch: PrinterPatch = name === printer.name ? {} : { name };
+  const patch: PrinterPatch = name === printer.name && !unsure.has("name") ? {} : { name };
   for (const side of SIDES) {
-    const size = Number(form.get(`bed_${side}_mm`));
-    if (config && size && size !== config[`bed_${side}_mm`]) patch[`bed_${side}_mm`] = size;
+    const field = `bed_${side}_mm` as const;
+    const size = Number(form.get(field));
+    if (config && size && (size !== config[field] || unsure.has(field))) patch[field] = size;
   }
   return patch;
 }
 
-/** The printer's bed size. A bed with no height, as an import can bring, is not offered for Plates. */
-function BedFields({ config }: { config: UseQueryResult<PrinterConfig> }) {
+/**
+ * The printer's bed size. A bed with no height, as an import can bring, is not offered for Plates.
+ * An import can also bring a size outside the limits, which must not keep the rest from being saved.
+ */
+function BedFields({ config, unsure }: { config: UseQueryResult<PrinterConfig>; unsure: Unsure }) {
   if (config.data) {
-    return SIDES.map((side) => (
-      <Field key={side} {...bedInput(side)} required={config.data[`bed_${side}_mm`] !== null} defaultValue={config.data[`bed_${side}_mm`] ?? ""} />
-    ));
+    return SIDES.map((side) => {
+      const input = bedInput(side);
+      const stored = config.data[input.name];
+      return (
+        <Field key={side} {...input} min={Math.min(input.min, stored ?? input.min)} max={Math.max(input.max, stored ?? input.max)}
+          required={stored !== null || unsure.has(input.name)} defaultValue={stored ?? ""} />
+      );
+    });
   }
   if (config.isFetching) return <p className="pp-muted">Reading the bed size.</p>;
   return (
@@ -335,14 +351,14 @@ const secretOf = (stored: Integration) =>
     : { field: "api_key" as const, word: "API key", one: "An API key", held: stored.has_api_key };
 
 /** What the form changes on the connection: only what the owner touched, never a value it was not given. */
-function connectionPatch(form: FormData, stored: Integration): IntegrationPatch {
+function connectionPatch(form: FormData, stored: Integration, unsure: Unsure): IntegrationPatch {
   const text = (name: string) => String(form.get(name) ?? "").trim();
   const secret = secretOf(stored);
   const patch: IntegrationPatch = {};
-  if (text("address") !== formAddress(stored)) patch.base_url = text("address");
+  if (text("address") !== formAddress(stored) || unsure.has("base_url")) patch.base_url = text("address");
   if (form.get("remove_secret")) patch[secret.field] = null;
   else if (text("secret")) patch[secret.field] = text("secret");
-  if (stored.kind === "prusalink" && text("username") !== (stored.username ?? "")) patch.username = text("username") || null;
+  if (stored.kind === "prusalink" && (text("username") !== (stored.username ?? "") || unsure.has("username"))) patch.username = text("username") || null;
   return patch;
 }
 
@@ -418,28 +434,34 @@ function EditPrinter({ printer, onClose, onDone }: { printer: Printer; onClose: 
     gcTime: 0,
   });
   const [connectionSaved, setConnectionSaved] = useState(false);
+  const [unsure, setUnsure] = useState<Unsure>(new Set());
   const write = useWrite();
   const stored = connections.data?.integrations.find(
     (one) => one.id === printer.integration?.id && (one.kind === "moonraker" || one.kind === "prusalink"),
   );
+  /** Keeps what `patch` sent when its answer does not say whether it was saved. */
+  const keepUnsure = (patch: object) => (failure: unknown) => {
+    if (!refused(failure)) setUnsure((before) => new Set([...before, ...Object.keys(patch)]));
+    throw failure;
+  };
   const save = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const name = String(form.get("name") ?? "").trim();
-    const patch = stored && !connectionSaved ? connectionPatch(form, stored) : {};
+    const patch = stored && !connectionSaved ? connectionPatch(form, stored, unsure) : {};
     void write.run(async () => {
       let savedConnection = connectionSaved;
       if (stored && Object.keys(patch).length > 0) {
-        await writeCore("updateIntegration", { id: stored.id }, patch);
+        await writeCore("updateIntegration", { id: stored.id }, patch).catch(keepUnsure(patch));
         setConnectionSaved(true);
         savedConnection = true;
       }
-      const changes = printerPatch(form, printer, config.data);
+      const changes = printerPatch(form, printer, config.data, unsure);
       const keys = Object.keys(changes);
       if (keys.length > 0) {
         const what = !changes.name ? "bed size" : keys.length > 1 ? "name and bed size" : "name";
         const was = keys.length > 1 && changes.name ? "were" : "was";
-        await writeCore("updatePrinter", { id: printer.id }, changes).catch((failure: unknown) => {
+        await writeCore("updatePrinter", { id: printer.id }, changes).catch(keepUnsure(changes)).catch((failure: unknown) => {
           const note = savedConnection ? " The connection change was saved." : "";
           throw new Said(
             refused(failure)
@@ -457,7 +479,7 @@ function EditPrinter({ printer, onClose, onDone }: { printer: Printer; onClose: 
       <form onSubmit={save}>
         <div className="pp-fields">
           <Field label="Name" name="name" required maxLength={200} defaultValue={printer.name} />
-          <BedFields config={config} />
+          <BedFields config={config} unsure={unsure} />
         </div>
         {stored ? <ConnectionFields stored={stored} locked={connectionSaved} /> : <ConnectionNote printer={printer} connections={connections} />}
         {write.error && <p role="alert" className="pp-field-error">{write.error}</p>}

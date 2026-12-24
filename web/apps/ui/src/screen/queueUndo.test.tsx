@@ -16,7 +16,7 @@ import { ConnectionOverride, OFFLINE_REASON, type ConnectionStatus } from "../fr
 import { newPlace } from "../frame/clickAt.test-utils";
 import "../frame/press";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
-import { QueueUndoBar, spendUndo, useRecordUndo, useRequeue } from "./queueUndo";
+import { forgetUndo, QueueUndoBar, spendUndo, useRecordUndo, useRequeue } from "./queueUndo";
 
 afterEach(() => {
   cleanup();
@@ -178,6 +178,94 @@ it("shows no refusal for a late Undo once a later write cleared its step", async
   await core.answer(Response.json({}, { status: 500 }));
   await waitFor(() => expect(core.client.isMutating()).toBe(0));
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("offers a change's Undo before the queue is read again, and not once a newer queue was", async () => {
+  const core = mount(<QueueUndoBar />, () => Response.json({}, { status: 503 }));
+  // The cache tells its screens in a later task.
+  const read = (version: number) =>
+    act(async () => {
+      core.client.setQueryData(sendQueueQuery.queryKey, { items: [], version });
+      await new Promise((told) => setTimeout(told, 10));
+    });
+  await read(7);
+  core.record("reorder", { undo_token: "tok-8", version: 8 }, "Moved a up");
+  const undo = await screen.findByRole("button", { name: "Undo" });
+  await read(8);
+  undo.focus();
+  expect(undo.isConnected).toBe(true);
+  await read(9);
+  await waitFor(() => expect(screen.queryByText(/^Last change:/)).toBeNull());
+  expect(document.activeElement).toBe(screen.getByRole("group", { name: "Queue changes" }));
+  fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+  await act(() => new Promise((sent) => setTimeout(sent, 20)));
+  expect(core.fetchMock).not.toHaveBeenCalled();
+  // Also not once that read is no longer in memory.
+  await act(async () => {
+    core.client.removeQueries({ queryKey: sendQueueQuery.queryKey });
+    await new Promise((told) => setTimeout(told, 10));
+  });
+  core.connect("offline");
+  expect(screen.queryByText(/^Last change:/)).toBeNull();
+  // The next change made here has its own.
+  core.record("reorder", { undo_token: "tok-10", version: 10 }, "Moved b up");
+  expect(await screen.findByText("Last change: Moved b up")).toBeTruthy();
+});
+
+it("undoes a change once the queue was read at the version it left", async () => {
+  const { undone, core } = await undoReplaced();
+  await act(async () => {
+    core.client.setQueryData(sendQueueQuery.queryKey, { items: [], version: 8 });
+    await new Promise((told) => setTimeout(told, 10));
+  });
+  fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+  expect(await undone()).toEqual([{ undo_token: "tok-8" }]);
+});
+
+it("offers no Undo of a change that a lost one may have followed, whichever answer comes first", async () => {
+  const core = mount(<QueueUndoBar />, () => Response.json({}, { status: 503 }));
+  // Sent at version 9, so after the change that left it. That change's answer is still on its way.
+  act(() => forgetUndo(core.client, 9));
+  core.record("reorder", { undo_token: "tok-9", version: 9 }, "Moved a up");
+  await act(() => new Promise((told) => setTimeout(told, 10)));
+  expect(screen.queryByText(/^Last change:/)).toBeNull();
+  // The core refuses a change sent at version 9 once there is a version 10.
+  core.record("reorder", { undo_token: "tok-10", version: 10 }, "Moved b up");
+  expect(await screen.findByText("Last change: Moved b up")).toBeTruthy();
+});
+
+it("keeps the Undo of a change made after signing in again when an older one fails late", async () => {
+  let fail = () => {};
+  const core = mount(
+    <>
+      <QueueUndoBar />
+      <Requeue version={7} />
+    </>,
+    (path) =>
+      path.endsWith("/requeue")
+        ? new Promise((_, reject) => (fail = () => reject(new TypeError("network"))))
+        : Response.json({ items: [], version: 12 }),
+  );
+  core.record("reorder", { undo_token: "tok-7", version: 7 }, "Moved c up");
+  fireEvent.click(screen.getByRole("button", { name: "Re-queue" }));
+  await waitFor(() => expect(core.fetchMock).toHaveBeenCalledTimes(1));
+  // Signing out drops what the app holds.
+  act(() => core.client.clear());
+  cleanup();
+  render(
+    <QueryClientProvider client={core.client}>
+      <ConnectionOverride status="online">
+        <QueueUndoBar />
+      </ConnectionOverride>
+    </QueryClientProvider>,
+  );
+  core.record("reorder", { undo_token: "tok-12", version: 12 }, "Moved a up");
+  await screen.findByText("Last change: Moved a up");
+  await act(async () => {
+    fail();
+    await new Promise((told) => setTimeout(told, 20));
+  });
+  expect(screen.getByText("Last change: Moved a up")).toBeTruthy();
 });
 
 it("keeps a newer cached queue when an older Undo answer arrives late", async () => {

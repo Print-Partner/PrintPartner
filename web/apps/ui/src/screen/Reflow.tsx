@@ -14,8 +14,10 @@ import {
   doubtUndo,
   forgetUndo,
   lastWriteId,
+  noAnswer,
   oncePerPress,
   QUEUE_CHANGE,
+  type SentAt,
   rereadQueue,
   useAnnouncer,
   useLastWriteId,
@@ -85,8 +87,8 @@ async function readPlan(): Promise<Proposed> {
   return { preview, schedule };
 }
 
-async function applyPreview(previewId: string) {
-  const answer = await writeCore("reflowSendQueue", {}, { mode: "apply", preview_id: previewId });
+async function applyPreview({ id }: { id: string } & SentAt) {
+  const answer = await writeCore("reflowSendQueue", {}, { mode: "apply", preview_id: id });
   if (answer.mode !== "apply") throw new Error("The core did not answer that it applied Reflow.");
   return answer;
 }
@@ -108,7 +110,7 @@ const applyProblem = (error: Error) => {
   if (tooBusy(error)) return TOO_BUSY;
   if (error instanceof CoreError && error.code === "queue_changed") return QUEUE_CHANGED;
   return mayHaveMoved(error)
-    ? `The core's answer did not arrive, so the plates may have moved. Check the queue before you try again. ${reason(error)}`
+    ? noAnswer("the plates may have moved", error)
     : `Nothing moved: ${reason(error)}`;
 };
 
@@ -287,7 +289,7 @@ function ReflowDialog({ onClose }: { onClose: () => void }) {
     mutationFn: applyPreview,
     onMutate: () => {
       queryClient.setQueryData<Outcome>(outcomeQuery.queryKey, null);
-      return { pressed: when.format(new Date()), after: lastWriteId(queryClient) };
+      return { pressed: when.format(new Date()) };
     },
     onSuccess: (receipt) => {
       const summary = `Reflow moved ${plural(receipt.moves.length, "plate")}`;
@@ -298,11 +300,10 @@ function ReflowDialog({ onClose }: { onClose: () => void }) {
       });
       onClose();
     },
-    onError: (error, _previewId, press) => {
+    onError: (error, { sentAt }, press) => {
       // The change before this one may no longer be the last.
-      if (press && (previewGone(error) || tooBusy(error))) {
-        void doubtUndo(queryClient, press.after);
-      } else if (press && mayHaveMoved(error)) forgetUndo(queryClient, press.after);
+      if (previewGone(error) || tooBusy(error)) void doubtUndo(queryClient, sentAt);
+      else if (mayHaveMoved(error)) forgetUndo(queryClient, sentAt);
       void settle({ failed: `Reflow, ${press?.pressed}: ${applyProblem(error)}` });
     },
   });
@@ -326,7 +327,7 @@ function ReflowDialog({ onClose }: { onClose: () => void }) {
   const applyOnce = () => {
     if (!ready || applied.current === plan.preview_id) return;
     applied.current = plan.preview_id;
-    apply.mutate(plan.preview_id);
+    apply.mutate({ id: plan.preview_id, sentAt: plan.queue_version });
   };
   return (
     <Dialog title="Reflow the queue" onClose={onClose} className="pp-reflow">

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { endRequests } from "../core/client";
 import { routes } from "../routes";
 
 // GRE-1534: the Production tab's downloads against a scripted core. The STL pack route is
@@ -228,6 +229,19 @@ describe("Production tab downloads", () => {
     fireEvent.click((await downloads()).getByRole("button", { name: "Download checklist" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
     expect(router.state.location.search).toContain("next=%2Fbuilds%2F2%2Fproduction");
+    expect(clicked).toEqual([]);
+  });
+
+  it("starts no download when the session ends while the core answers", async () => {
+    const clicked = captureDownloads();
+    let answer: (response: Response) => void = () => {};
+    renderAt(core(() => new Promise<Response>((resolve) => (answer = resolve))));
+    const actions = await downloads();
+    fireEvent.click(actions.getByRole("button", { name: "Download checklist" }));
+    await actions.findByRole("button", { name: "Preparing download" });
+    endRequests(true);
+    answer(new Response(null, { status: 200 }));
+    expect((await actions.findByRole("alert")).textContent).toContain("You were signed out");
     expect(clicked).toEqual([]);
   });
 

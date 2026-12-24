@@ -28,6 +28,8 @@ export class CoreError extends Error {
    * body or a malformed member such as `"code": null` leaves it false.
    */
   problem = false;
+  /** False when this page refused the request itself (`refuseEnded`), so the core never saw it. */
+  sent = true;
   /** The problem's `type`, when the body is the core's own problem. */
   type?: string;
 
@@ -145,23 +147,82 @@ const SAME_ORIGIN_PATH = /^\/(?![/\\])(?![\s\S]*[\t\r\n])/;
 /** True for a path on this page's own origin, such as `/builds/3`. */
 export const isSameOriginPath = (path: string) => SAME_ORIGIN_PATH.test(path);
 
-/** What a 401 answered: a read (GET or HEAD) or a write. */
-export type Unauthorized = { write: boolean };
-
-const unauthorized = new Set<(answer: Unauthorized) => void>();
+/**
+ * `keepPage` when the page holds unsaved work that the app cannot see for itself. `note` is what
+ * the kept page says first, when no other place on it does.
+ */
+export type Unauthorized = { keepPage?: boolean; note?: string };
+/**
+ * `account` when only a password or a code was refused, which ends no session. `isPublic` when the
+ * request needs no session (`PUBLIC`), as those do.
+ */
+type UnauthorizedAnswer = Unauthorized & { account: boolean; isPublic: boolean };
 
 /**
- * Calls `listener` whenever the core answers 401, from any read or write, so the app can
- * open sign-in. Returns the function that stops the calls.
+ * A request the core refused because the session has ended. For a write that was `sent` this says
+ * nothing of what became of it: a browser sends a request again when a kept connection drops, and
+ * this can be the answer to the second try of a write that landed.
  */
-export function onUnauthorized(listener: (answer: Unauthorized) => void): () => void {
+export const signedOut = (error: unknown): error is CoreError =>
+  error instanceof CoreError && error.status === 401;
+/** A sent request that got such a refusal, so a write may have landed. */
+export const sentSignedOut = (error: unknown) => signedOut(error) && error.sent;
+
+const unauthorized = new Set<(answer: UnauthorizedAnswer) => void>();
+
+/**
+ * Calls `listener` whenever the core answers 401, to any read or write and before its caller
+ * hears of it, so the app can open sign-in. Returns the function that stops the calls.
+ */
+export function onUnauthorized(listener: (answer: UnauthorizedAnswer) => void): () => void {
   unauthorized.add(listener);
   return () => void unauthorized.delete(listener);
 }
 
-/** Tells every listener the core answered 401, as `fetchCore` does unless told not to. */
-export function notifyUnauthorized(write: boolean): void {
-  for (const listener of unauthorized) listener({ write });
+let ended = false;
+
+/**
+ * Whether the session this page was loaded for has ended. The next one can be on other data, such
+ * as a restored backup, and what this page holds or waits to send must not reach that. So nothing
+ * is sent until the app is loaded afresh, except what the sign-in screens need.
+ */
+export const endRequests = (now: boolean) => {
+  ended = now;
+};
+export const requestsEnded = () => ended;
+
+/** What takes a password or a code. */
+const ACCOUNT: ReadonlySet<string> = new Set([
+  "/auth/login",
+  "/auth/register",
+  "/auth/pairing-codes/redeem",
+  "/auth/forgot-password",
+  "/auth/reset-password",
+]);
+/** What the sign-in screens use, and whether the core answers at all: none of it takes a session. */
+const PUBLIC: ReadonlySet<string> = new Set([...ACCOUNT, "/health", "/auth/status"]);
+
+/**
+ * Refuses a request once the page's session ended: a definite refusal, unlike a lost answer. It
+ * speaks of this try only, since one before it can have landed.
+ */
+export function refuseEnded(path: string) {
+  if (!ended || PUBLIC.has(path)) return;
+  const error = new CoreError(401, path, "You were signed out, so this try was not sent.");
+  error.problem = true;
+  error.sent = false;
+  throw error;
+}
+
+type FetchOptions = Unauthorized & { rejectRedirect?: boolean; asks?: boolean };
+
+/**
+ * Ends this page's session. Every 401 comes here, and no caller can hide one. So does a restore
+ * that is done or may be, which ends every session.
+ */
+export function reportUnauthorized({ keepPage, note }: Unauthorized = {}, path = "") {
+  const answer = { keepPage, note, account: ACCOUNT.has(path), isPublic: PUBLIC.has(path) };
+  for (const listener of unauthorized) listener(answer);
 }
 
 const written = new Set<() => void>();
@@ -175,11 +236,16 @@ export function onWritten(listener: () => void): () => void {
   return () => void written.delete(listener);
 }
 
-async function send(path: string, init: RequestInit, changes: boolean): Promise<Response> {
+async function send(path: string, init: RequestInit, write: boolean, options?: FetchOptions) {
   try {
-    return await fetch(path, init);
+    const response = await fetch(path, init);
+    // Before the listeners hear of the write: a page whose session ended reads nothing again. What
+    // a redirect led to is not the core's refusal, where none is followed.
+    const isAnswer = init.redirect !== "manual" || !redirectAnswer(response);
+    if (response.status === 401 && isAnswer) reportUnauthorized(options, path);
+    return response;
   } finally {
-    if (changes) for (const listener of written) listener();
+    if (write && !options?.asks) for (const listener of written) listener();
   }
 }
 
@@ -187,7 +253,7 @@ async function send(path: string, init: RequestInit, changes: boolean): Promise<
 export async function fetchCore(
   path: string,
   init?: RequestInit,
-  options?: { notifyUnauthorized?: boolean; rejectRedirect?: boolean; asks?: boolean },
+  options?: FetchOptions,
 ): Promise<Response> {
   if (!SAME_ORIGIN_PATH.test(path)) {
     throw new TypeError(
@@ -197,19 +263,17 @@ export async function fetchCore(
   const method = (init?.method ?? "GET").toUpperCase();
   const write = method !== "GET" && method !== "HEAD";
   const manual = write || options?.rejectRedirect === true;
+  refuseEnded(path);
   // A followed 307 or 308 sends the write again to the Location.
   const sent: RequestInit = { ...init, credentials: "same-origin" };
   if (manual) sent.redirect = "manual";
-  const response = await send(path, sent, write && !options?.asks);
+  const response = await send(path, sent, write, options);
   if (manual && redirectAnswer(response)) {
     throw write
       ? new RedirectedWrite(method, path, response.status, response.redirected)
       : new RedirectedRead(method, path, response.status, response.redirected);
   }
   if (!response.ok) {
-    if (response.status === 401 && options?.notifyUnauthorized !== false) {
-      notifyUnauthorized(write);
-    }
     const { own, type, detail, code, conflictingBuilds, errors, files } = await problem(response);
     const error = new CoreError(response.status, path, detail, code, conflictingBuilds);
     error.errors = errors ?? [];
@@ -226,7 +290,8 @@ export async function fetchCore(
  * SPA fallback answers that path with index.html, which must not count.
  */
 export async function checkCoreHealth(signal?: AbortSignal): Promise<void> {
-  const response = await fetchCore("/health", { headers: { accept: "application/json" }, signal });
+  const init = { headers: { accept: "application/json" }, signal };
+  const response = await fetchCore("/health", init);
   if (!response.headers.get("content-type")?.includes("application/json")) {
     throw new CoreError(response.status, "/health");
   }

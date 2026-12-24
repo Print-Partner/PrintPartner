@@ -133,7 +133,8 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   date. A POST that only asks, such as the Send sheet's preview of units, passes
   `asks` to `fetchCore` and has `ASKS` as its query's `meta`. The check of a
   printer's address is one too (`ONLY_ASK` in `src/core/rust.ts`), and the
-  connection check has `ASKS`, so that a write does not start its timeout again.
+  connection check has `ASKS`, so that a write does not start its timeout again. Nothing is
+  read again once the session has ended.
 
 ## Sign-in, setup and recovery
 
@@ -146,20 +147,50 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
 - **Sign-in.** Email and password go to `/auth/login`, then the app opens the page
   in `next`. `next` is used only when it is a same-origin path to a screen this UI
   routes (`src/auth/next.ts`); `//host`, full URLs and unknown paths open Today.
-  The gateway fills it in when a signed-out browser on the network asks for a page.
+  `/Settings/` opens `/settings`, since the core serves only the exact path.
+  The gateway fills `next` in when a signed-out browser on the network asks for a page.
   The email is never filled in from the core.
 - **Password recovery.** The request screen sends an email address to the Rust
   auth routes only when reset mail is configured. It shows the same confirmation
   for every address and never displays a reset link from the response. Opening a
   reset link replaces the URL to remove the token. A successful reset uses the
   new session and opens Today; an invalid or expired link offers a fresh request.
-- **Signed out.** A 401 opens `/login?next=<this page>` (`App.tsx`), from a read
-  or a write. Writes that hold an edit only on screen opt out with
-  `meta: KEEP_EDITS` (the Plan's header save and autosave): their 401 never
-  navigates, the save status says "You were signed out, and this change is not
-  saved. Copy it before you sign in.", with a sign-in link
-  (`src/auth/SignedOutNote.tsx`), and while one is pending or refused, read 401s
-  (such as the refetch after the failed save) do not navigate either. Provisional.
+- **Signed out.** A 401 opens `/login?next=<this page>` (`App.tsx`), from any read
+  or write, because `fetchCore` reports each one. On the sign-in and pairing screens a refused password
+  or code is only that. A page the user has typed on stays open instead, and says "You were
+  signed out. Copy any text you have not saved before you sign in. What this page shows may be out of
+  date, so after you sign in, check your last change before you repeat it."
+  (`src/frame/SignedOutBanner.tsx`). So does one with a write that holds an edit
+  only on screen, marked `meta: KEEP_EDITS` (the Plan's header save and
+  autosave), or a Plan that waits for a refresh from Sources; its save status then says "You were signed out,
+  and this change may not be saved. Copy it before you sign in."
+  (`src/auth/SignedOutNote.tsx`).
+  So does any page while a Plan has an edit that is not saved (`src/builds/unsavedEdits.tsx`). The note
+  names those that no field on screen shows, under the Build they belong to, as they go when the app
+  is loaded afresh. It drops one whose save is confirmed after all.
+  From then on it is only to copy from. Printer status stops at the last reading; a file's
+  preview image can still load. A write whose answer was lost before that still says so, also when
+  the user leaves its field or presses Create again. The page
+  stays open even when that text is saved by now: a wrong guess would lose text
+  (`src/frame/typedText.ts`). Search boxes and passwords do not count.
+
+  Once a session ends, by a 401, by **Sign out**, by revoking this device or by a restore that is
+  done or may be, this load of the app sends nothing more
+  (`endRequests` in `src/core/client.ts`) and starts no download, also after signing in again,
+  here or in another tab: the new session can be on other data, such as a restored backup. Only
+  `/health` and what the sign-in screens use still go out. Signing in, Back, or leaving a kept
+  page loads the app afresh (`src/frame/leave.ts`), so a save, a retry or a timer from before is
+  never sent. A restore that settles after the user left Settings is named on the page they are on,
+  on every sign-in screen too, until the app is loaded afresh. An accepted password or code ends
+  this load as well (`src/auth/openApp.ts`), since a retry from before can wait without any 401.
+  A 401 to a write that was sent is a lost answer, never proof that it did not land
+  (`lostSend` in `src/core/writes.ts`), and it is not sent again. What this page held back says
+  "You were signed out, so this try was not sent." A message that names a next step shows `NextStep`
+  (`src/frame/SignedOutBanner.tsx`), as a kept page can neither read nor send again. It is a
+  component, because the session can end after the message is shown.
+  A restore of a snapshot or a Checkoff burst that may have landed then asks the user to look at
+  the Plan or the units after signing in: the key that makes a repeat safe goes with this load.
+  Provisional.
   If `/auth/status` itself answers
   401, the browser's link to the core has ended, and the screen asks for a new
   sign-in link.
@@ -167,7 +198,8 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
   unreachable core each have their own text, with no account detail. An
   unreachable core offers Try again.
 - **Sign out** is in the header. It calls `/auth/logout`, drops cached reads and
-  replaces the page with `/login`, so Back shows no signed-in content. If sign-out
+  replaces the page with `/login`; Back loads the page before afresh, which asks for sign-in
+  again. If sign-out
   does not finish, the header says so and the page stays.
 
 ## Builds

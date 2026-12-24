@@ -3,10 +3,24 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { endRequests } from "../core/client";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
 
+/** Where the app went by loading a page afresh, which jsdom cannot do. */
+const loaded = vi.hoisted(() => vi.fn<(address: string) => void>());
+vi.mock("../frame/leave", () => ({ leaveTo: loaded }));
+
+const OWNER = {
+  user_id: "user-1",
+  login: "owner",
+  display_name: "Owner",
+  email: "owner@example.com",
+  provider: "email",
+  is_admin: true,
+  hasPassword: true,
+};
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
@@ -110,13 +124,13 @@ const reads =
     );
   };
 
-function renderAt(fetchImpl: ReturnType<typeof core>) {
+function renderAt(fetchImpl: ReturnType<typeof core>, retryDelay = 0) {
   vi.stubGlobal("fetch", fetchImpl);
   const router = createMemoryRouter(routes, { initialEntries: ["/builds/2/checkoff"] });
   const queryClient = createQueryClient();
   queryClient.setDefaultOptions({
     queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
-    mutations: { ...queryClient.getDefaultOptions().mutations, retryDelay: 0 },
+    mutations: { ...queryClient.getDefaultOptions().mutations, retryDelay },
   });
   render(<App router={router} queryClient={queryClient} />);
   return router;
@@ -421,6 +435,96 @@ describe("CHK-03 in-flight and stale writes", () => {
     expect(sent).toHaveLength(4);
     for (const body of sent) expect(body).toEqual(sent[0]);
     expect(screen.queryByText(/may have landed/)).toBeNull();
+  });
+
+  it.each([
+    ["before its answer is lost", true],
+    ["before it is sent again", false],
+  ])("a burst that may have landed still says so when the session ends %s", async (_, at) => {
+    const fetchMock = core(
+      reads(units, () => {
+        if (at) endRequests(true);
+        return Promise.reject(new TypeError("Failed to fetch"));
+      }),
+    );
+    renderAt(fetchMock, 50);
+    await screen.findByRole("group", { name: /^bracket\.stl/ });
+    fireEvent.click(box("bracket.stl", 2));
+    fireEvent.click(screen.getByRole("button", { name: "Record 1 picked unit" }));
+    await waitFor(() => expect(posts(fetchMock)).toHaveLength(1));
+    endRequests(true);
+    const failed = async () =>
+      (await screen.findByText("Could not record the burst.")).closest<HTMLElement>(
+        "[role=alert]",
+      )!;
+    const alert = await failed();
+    expect(alert.textContent).toContain("Failed to fetch");
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await act(() => new Promise((settled) => setTimeout(settled, 80)));
+    expect(screen.getByText(/may have landed/)).toBeTruthy();
+    expect((await failed()).textContent).toContain("Failed to fetch");
+    expect(posts(fetchMock)).toHaveLength(1);
+  });
+
+  it("asks for a look at the units, not a Retry, when the session ended with a burst", async () => {
+    const fetchMock = core(reads(units, () => json({ detail: "refused" }, 401)));
+    renderAt(fetchMock);
+    await screen.findByRole("group", { name: /^bracket\.stl/ });
+    const note = document.body.appendChild(document.createElement("textarea"));
+    fireEvent.input(note, { target: { value: "note" } });
+    note.remove();
+    fireEvent.click(box("bracket.stl", 2));
+    fireEvent.click(screen.getByRole("button", { name: "Record 1 picked unit" }));
+    const said = await screen.findByText(/The last burst may have landed/);
+    expect(said.textContent).toContain("After you sign in, look at the units");
+    const failed = screen.getByText("Could not record the burst.").closest<HTMLElement>("div")!;
+    expect(within(failed).queryByRole("button")).toBeNull();
+    expect(posts(fetchMock)).toHaveLength(1);
+  });
+
+  it("sends a lost burst no third time once its second try is refused, also after signing in elsewhere", async () => {
+    let sends = 0;
+    const fetchMock = core(
+      reads(units, () => {
+        sends += 1;
+        if (sends === 2) return json({ detail: "refused" }, 401);
+        return Promise.reject(new TypeError("Failed to fetch"));
+      }),
+    );
+    const router = renderAt(fetchMock);
+    await screen.findByRole("group", { name: /^bracket\.stl/ });
+    fireEvent.click(box("bracket.stl", 2));
+    fireEvent.click(screen.getByRole("button", { name: "Record 1 picked unit" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    await act(() => new Promise((settled) => setTimeout(settled, 80)));
+    expect(posts(fetchMock)).toHaveLength(2);
+  });
+
+  it("sends a lost burst no second time once a password was accepted, though nothing was refused", async () => {
+    let lose: (() => void) | undefined;
+    const burst = () =>
+      new Promise<Response>((_, reject) => (lose = () => reject(new TypeError("Lost"))));
+    const checkoff = reads(units, burst);
+    const fetchMock = core((path, init) => {
+      if (path === "/auth/status") return json({ setup_required: false });
+      return path === "/auth/login" ? json({ ok: true, user: OWNER }) : checkoff(path, init);
+    });
+    const router = renderAt(fetchMock);
+    await screen.findByRole("group", { name: /^bracket\.stl/ });
+    fireEvent.click(box("bracket.stl", 2));
+    fireEvent.click(screen.getByRole("button", { name: "Record 1 picked unit" }));
+    await waitFor(() => expect(lose).toBeTruthy());
+    // Back to a sign-in screen, as from a page opened out of a mail.
+    await act(() => router.navigate("/login?next=%2Fbuilds"));
+    const fill = async (label: string, value: string) =>
+      fireEvent.change(await screen.findByLabelText(label), { target: { value } });
+    await fill("Email", OWNER.email);
+    await fill("Password", "a long password");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(loaded).toHaveBeenCalledWith("/builds"));
+    lose!();
+    await act(() => new Promise((settled) => setTimeout(settled, 80)));
+    expect(posts(fetchMock).filter(({ path }) => path !== "/auth/login")).toHaveLength(1);
   });
 
   it("a Retry that lands keeps a pick of the same unit in the other field", async () => {

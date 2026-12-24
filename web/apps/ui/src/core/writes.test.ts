@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { CoreError, RedirectedWrite } from "./client";
 import { RequestContractError } from "./rust";
-import { isAutoRetryableLostSend, isAutoRetryableResend, lostSend, resendable } from "./writes";
+import {
+  isAutoRetryableLostSend,
+  isAutoRetryableResend,
+  lostSend,
+  offersResend,
+  resendable,
+} from "./writes";
 
 describe("write recovery vs automatic retry helpers", () => {
   const redirect307 = new RedirectedWrite("POST", "/api/v2/plans", 307);
@@ -28,5 +34,16 @@ describe("write recovery vs automatic retry helpers", () => {
     expect(isAutoRetryableResend(core503)).toBe(true);
     expect(isAutoRetryableResend(core409)).toBe(false);
     expect(isAutoRetryableResend(invalidRequest)).toBe(false);
+  });
+
+  it("takes a 401 to a write that was sent for a lost answer, and sends nothing again", () => {
+    const refused = new CoreError(401, "/api/v2/plans", "refused");
+    const blocked = new CoreError(401, "/api/v2/plans", "refused");
+    blocked.sent = false;
+    expect([lostSend(refused), resendable(refused)]).toEqual([true, true]);
+    expect([lostSend(blocked), resendable(blocked)]).toEqual([false, false]);
+    for (const retries of [isAutoRetryableLostSend, isAutoRetryableResend, offersResend])
+      expect([retries(refused), retries(blocked)]).toEqual([false, false]);
+    expect([offersResend(core503), offersResend(networkLost)]).toEqual([true, true]);
   });
 });

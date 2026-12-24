@@ -1,11 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
-import { CoreError } from "../core/client";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { CoreError, requestsEnded, signedOut } from "../core/client";
 import { writeCore } from "../core/rust";
 import { sendQueueQuery, type QueuedSend } from "../core/sendQueue";
 import { reason } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
 import { endPress } from "../frame/press";
+import { NextStep } from "../frame/SignedOutBanner";
 import { StartConfirm } from "./SendSheet";
 import {
   actionsFor,
@@ -23,15 +24,26 @@ const LABELS: Readonly<Record<RowAction, string>> = {
   "not-printed": "It did not print",
 };
 
-const UNCONFIRMED =
-  "Print Partner could not confirm what the core did, so this row shows what the core has. Nothing was sent again.";
+/** The queue is read again after a write, but not on a page whose session ended. */
+const UNCONFIRMED = (
+  <>
+    Print Partner could not confirm what the core did.{" "}
+    <NextStep
+      here="This row shows what the core has. Nothing was sent again."
+      later="check the send queue and the printer before you try again."
+    />
+  </>
+);
 const MOVED = "This file moved to another printer, so this window sent nothing.";
 const GONE = "This file is no longer waiting to be sent, so this window sent nothing.";
 const UNREAD =
   "Print Partner could not read this printer's connection, so it sent nothing. Check the printer, then press Send now again.";
+const SIGNED_OUT = "You were signed out, so nothing was sent.";
 const REMOVED = "This file was removed from the send queue, so this window sent nothing.";
 const UNLISTED =
   "The send queue no longer lists this file, so it was removed or sent. This window sent nothing.";
+/** What a row says when its start question closed by itself. */
+const CLOSED: ReactNode[] = [MOVED, GONE, REMOVED, UNLISTED];
 const WAITING = "Waiting for the core's answer.";
 
 /**
@@ -44,7 +56,7 @@ async function write(
   item: QueuedSend,
   action: RowAction,
   connection: string | null,
-): Promise<string | null> {
+): Promise<ReactNode> {
   const { id, printer_id } = item;
   try {
     if (action === "send-now") await writeCore("sendQueuedNow", { id }, { printer_id, connection });
@@ -97,7 +109,7 @@ export function SendRowActions({
   const reasonId = useId();
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<StartTarget | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<ReactNode>(null);
   const actions = actionsFor(item);
   const moved = confirm?.item.printer_id !== item.printer_id;
   if (confirm && (moved || !actions.includes("send-now"))) {
@@ -111,12 +123,7 @@ export function SendRowActions({
   const focusRow = () => group.current?.focus({ preventScroll: true });
   useEffect(() => {
     // The question closed by itself, and the button that opened it is gone too.
-    if (
-      notice !== null &&
-      [MOVED, GONE, REMOVED, UNLISTED].includes(notice) &&
-      document.activeElement === document.body
-    )
-      focusRow();
+    if (CLOSED.includes(notice) && document.activeElement === document.body) focusRow();
   }, [notice]);
   useEffect(() => {
     if (!focused.current || focused.current.isConnected) return;
@@ -150,7 +157,13 @@ export function SendRowActions({
     try {
       const read = await queryClient.fetchQuery(sendPrintersQuery);
       printer = read.printers.find((p) => p.id === item.printer_id);
-    } catch {
+    } catch (error) {
+      if (signedOut(error)) {
+        endPress(row);
+        setBusy(false);
+        onAsk(false);
+        return setNotice(SIGNED_OUT);
+      }
       printer = undefined;
     }
     // The question may be about another printer by now, and then only the row changes.
@@ -171,6 +184,9 @@ export function SendRowActions({
 
   const press = (action: RowAction) => {
     if (busy || offline) return;
+    // Such a page can send nothing. What it could not confirm before still stands.
+    if (requestsEnded())
+      return setNotice((before) => (before === UNCONFIRMED ? before : SIGNED_OUT));
     setBusy(true);
     setNotice(null);
     void (action === "send-now" && item.start ? askToStart() : run(item, action));

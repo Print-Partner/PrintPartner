@@ -1,10 +1,10 @@
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createQueryClient } from "../App";
 import { ConnectionProvider, HEALTH_TIMEOUT_MS, useConnection } from "../frame/connection";
-import { fetchCore } from "./client";
+import { endRequests, fetchCore, onUnauthorized } from "./client";
 import { ASKS } from "./reread";
 import { writeCore } from "./rust";
 
@@ -15,7 +15,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-type Held = { land: (body: unknown) => void; lose: () => void };
+type Held = { land: (body: unknown, status?: number) => void; lose: () => void };
 
 /** A core that holds every request until the test answers it, by "GET /path". */
 function heldCore() {
@@ -25,7 +25,7 @@ function heldCore() {
     return new Promise<Response>((done, fail) => {
       signal?.addEventListener("abort", () => fail(signal.reason as Error));
       (held[`${method} ${path}`] ??= []).push({
-        land: (body) => done(Response.json(body)),
+        land: (body, status = 200) => done(Response.json(body, { status })),
         lose: () => fail(new TypeError("Failed to fetch")),
       });
     });
@@ -47,8 +47,8 @@ function heldCore() {
   const show = (...query: Parameters<typeof read>) =>
     renderHook(() => useQuery(read(...query)), { wrapper });
   const asked = (request: string) => held[request]?.length ?? 0;
-  const answer = (request: string, body: unknown, at = asked(request) - 1) =>
-    act(async () => held[request]![at]!.land(body));
+  const answer = (request: string, body: unknown, at = asked(request) - 1, status?: number) =>
+    act(async () => held[request]![at]!.land(body, status));
   const lose = (request: string) => act(async () => held[request]!.at(-1)!.lose());
   const write = () => void fetchCore("/write", { method: "POST" }).catch(() => {});
   return { client, wrapper, read, show, asked, answer, lose, write };
@@ -68,6 +68,19 @@ describe("GRE-2571 a read that is under way when a write is answered", () => {
     await answer("GET /a", "after");
     await waitFor(() => expect(result.current.data).toBe("after"));
     expect(asked("GET /a")).toBe(2);
+  });
+
+  it("reads nothing again when the write's answer ends the session", async () => {
+    const { show, asked, answer, write } = heldCore();
+    onTestFinished(onUnauthorized(() => endRequests(true)));
+    onTestFinished(() => endRequests(false));
+    const { result } = show("/a");
+    write();
+    await answer("POST /write", { status: 401 }, 0, 401);
+    expect(asked("GET /a")).toBe(1);
+    expect(result.current.isFetching).toBe(true);
+    await answer("GET /a", "before");
+    await waitFor(() => expect(result.current.data).toBe("before"));
   });
 
   it("lets a refresh go on, and reads once more after it", async () => {

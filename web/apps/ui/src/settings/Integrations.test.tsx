@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import { clickAt } from "../frame/clickAt.test-utils";
+import { typeOnPage } from "../frame/typedText.test-utils";
 import { routes } from "../routes";
 
 const json = (body: unknown, status = 200) =>
@@ -382,6 +383,21 @@ describe("Bambu certificate pin", () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(fake.resets()).toHaveLength(1);
+  });
+
+  it("says to look after signing in when the session ended before the pin was read again", async () => {
+    let ended = false;
+    const fake = core({
+      pin: () => (ended ? json({ detail: "refused" }, 401) : json(PINNED)),
+      reset: () => ((ended = true), Promise.reject(new TypeError("Failed to fetch")) as never),
+    });
+    renderSettings(fake.fetchMock);
+    await screen.findByText(/^Certificate pinned/);
+    typeOnPage();
+    fireEvent.click(within(row("X1C")).getByRole("button", { name: "Reset certificate" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reset certificate" }));
+    await within(dialog).findByText("The core didn't confirm the reset. After you sign in, look here whether the certificate is still pinned.");
   });
 
   it("after a lost reply, sends no second reset and re-reads the pin before Reset works again", async () => {

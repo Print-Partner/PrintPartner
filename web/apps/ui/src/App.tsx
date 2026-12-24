@@ -1,4 +1,5 @@
 import {
+  hashKey,
   QueryClient,
   QueryClientProvider,
   type DefaultError,
@@ -8,23 +9,82 @@ import {
   type QueryObserverOptions,
 } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { RouterProvider, type createBrowserRouter } from "react-router";
+import { createPath, RouterProvider, type createBrowserRouter } from "react-router";
 import { isAuthPath, signInFor } from "./auth/next";
-import { keepsEdits, signedOut } from "./auth/SignedOutNote";
-import { onUnauthorized, onWritten, RedirectedRead, RedirectedWrite } from "./core/client";
+import {
+  endRequests,
+  onUnauthorized,
+  onWritten,
+  RedirectedRead,
+  RedirectedWrite,
+  requestsEnded,
+  signedOut,
+} from "./core/client";
+import { hasUnsaved, OffScreenEdits } from "./builds/unsavedEdits";
+import { editsOf, keepsEdits, writeOf } from "./core/keepEdits";
 import { rereadOpen } from "./core/reread";
+import { resendable } from "./core/writes";
+import { leaveTo } from "./frame/leave";
+import { keptPage, signInNote } from "./frame/SignedOutBanner";
+import { forgetTyped, typedHere } from "./frame/typedText";
 
 type AppRouter = ReturnType<typeof createBrowserRouter>;
 type MutationOptionsAny = NonNullable<Parameters<QueryClient["defaultMutationOptions"]>[0]>;
 
+/** The lost answer to each write that may have landed, by what is sent again (`writeOf`). */
+const lostAnswers = new WeakMap<object, Error>();
+/** The lost answers to edits that may have landed, by Build and field, then by the value sent. */
+type LostEdits = Map<string, Map<unknown, Error>>;
+
+/**
+ * A 401 to a write says nothing about an earlier try of it whose answer was lost, so that one's
+ * error stands. Once the session has ended the write is not even sent. A Plan field whose save
+ * failed can send the same value again as a new write (`keepEdits`), so `lostEdits` finds that
+ * one. Other values tried in between change nothing about it; only a save that worked does.
+ */
+function keepLostAnswer<T extends MutationOptionsAny>(options: T, lostEdits: LostEdits) {
+  const { mutationFn: send, mutationKey, meta } = options;
+  if (!send) return options;
+  const edits = (write: object) =>
+    editsOf(meta, write).map(([field, value]) => [hashKey([mutationKey, field]), value] as const);
+  const lostOf = (write: object) =>
+    lostAnswers.get(writeOf(meta, write)) ??
+    edits(write)
+      .map(([edit, value]) => lostEdits.get(edit)?.get(value))
+      .find(Boolean);
+  const keep = (write: object, error: Error) => {
+    lostAnswers.set(writeOf(meta, write), error);
+    for (const [edit, value] of edits(write))
+      lostEdits.set(edit, new Map(lostEdits.get(edit)).set(value, error));
+  };
+  const mutationFn: typeof send = async (variables: unknown, context) => {
+    const write = typeof variables === "object" && variables !== null ? variables : context;
+    const lost = lostOf(write);
+    if (lost && requestsEnded()) throw lost;
+    try {
+      const answer = await send(variables as never, context);
+      lostAnswers.delete(writeOf(meta, write));
+      for (const [edit] of edits(write)) lostEdits.delete(edit);
+      return answer;
+    } catch (error) {
+      if (lost && signedOut(error)) throw lost;
+      if (error instanceof Error && resendable(error)) keep(write, error);
+      else lostAnswers.delete(writeOf(meta, write));
+      throw error;
+    }
+  };
+  return { ...options, mutationFn };
+}
+
 class AppQueryClient extends QueryClient {
+  readonly #lostEdits: LostEdits = new Map();
   #mounts = 0;
   #stopRereads?: () => void;
 
   override mount(): void {
     super.mount();
     this.#mounts += 1;
-    this.#stopRereads ??= onWritten(() => rereadOpen(this));
+    this.#stopRereads ??= onWritten(() => requestsEnded() || rereadOpen(this));
   }
 
   override unmount(): void {
@@ -76,12 +136,15 @@ class AppQueryClient extends QueryClient {
 
   override defaultMutationOptions<T extends MutationOptionsAny>(options?: T): T {
     const merged = super.defaultMutationOptions(options);
-    if (options?._defaulted || !merged.retry) return merged;
+    if (options?._defaulted) return merged;
+    const sent = keepLostAnswer(merged, this.#lostEdits);
     const retry = merged.retry;
+    if (!retry) return sent;
     return {
-      ...merged,
+      ...sent,
       retry: (failures: number, error: Error) =>
         !(error instanceof RedirectedWrite) &&
+        !requestsEnded() &&
         (typeof retry === "function" ? retry(failures, error) : retry === true || failures < retry),
     };
   }
@@ -116,43 +179,75 @@ export function createQueryClient(): QueryClient {
   });
 }
 
-/** An opted-in write (`KEEP_EDITS`) is in flight or was refused with 401: its edit is unsaved. */
-const unsavedWrite = (queryClient: QueryClient) =>
+/**
+ * A section of the app is one page: a Build's Plan and the Library's dialogs keep what the user
+ * typed while the rest of the address changes. The name is the route's, as an address can spell it
+ * in other ways.
+ */
+const pageOf = ({ matches }: AppRouter["state"]) =>
+  matches.flatMap(({ route }) => route.path?.split("/") ?? []).find((word) => word !== "");
+
+/** An opted-in write (`KEEP_EDITS`) has no answer yet: its edit may be only on screen. */
+const savingEdits = (queryClient: QueryClient) =>
   queryClient
     .getMutationCache()
     .getAll()
-    .some(
-      ({ options, state }) =>
-        keepsEdits(options.meta) &&
-        (state.status === "pending" || (state.status === "error" && signedOut(state.error))),
-    );
+    .some(({ options, state }) => keepsEdits(options.meta) && state.status === "pending");
 
 /**
  * A 401 means the owner is signed out: open the sign-in screen, which returns to this page
- * afterwards. Reads report through `fetchCore`; mutations through the mutation cache. A
- * mutation marked `KEEP_EDITS` (the Plan's header save and autosave) never navigates, so
- * its unsaved edit stays on screen with `SignedOutNote`; while one is pending or refused,
- * read 401s (such as the refetch after the failed save) do not navigate either. Every other
- * mutation's 401 opens sign-in as before. Sign-in clears the cache. Provisional (GRE-1429
- * review). The public account screens handle their own answers.
+ * afterwards. `fetchCore` reports every one, so no caller can miss this. The page stays open
+ * instead, with `SignedOutBanner`, when the user typed on it, when the request says that it holds
+ * unsaved work (`keepPage`), while a mutation marked `KEEP_EDITS` (the Plan's header save and
+ * autosave) has no answer or just got this one, or while a Plan has an edit that is not saved, also
+ * on another page. It is then only to copy from.
+ *
+ * Either way, and after **Sign out**, this load of the app sends nothing more (`endRequests`), and
+ * going from the sign-in screens, or from a kept page, to anything else loads the app afresh. So no
+ * save, retry or timer from the old session is left to reach the next one. Provisional (GRE-1429
+ * review). The public account screens handle their own
+ * refusals.
  */
 function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
   useEffect(() => {
-    const signIn = () => {
+    const refused = onUnauthorized(({ keepPage, note, account, isPublic }) => {
       const location = router.state.location;
-      if (isAuthPath(location.pathname) || unsavedWrite(queryClient)) return;
-      void router.navigate(signInFor(location), { replace: true });
-    };
-    const reads = onUnauthorized(({ write }) => {
-      if (!write) signIn();
+      const signingIn = isAuthPath(location.pathname);
+      // The answer to an old code can come when a password has opened another page.
+      if (account || (signingIn && isPublic)) return;
+      // A write from before can still wait for its retry behind the sign-in screens.
+      endRequests(true);
+      if (signingIn) {
+        return note && signInNote.set(note);
+      }
+      const kept = keptPage.get();
+      if (kept) return note && keptPage.set({ ...kept, note });
+      const signIn = signInFor(location);
+      if (keepPage || typedHere() || savingEdits(queryClient) || hasUnsaved(queryClient)) {
+        const unsaved = <OffScreenEdits client={queryClient} />;
+        return keptPage.set({ signIn, note, unsaved });
+      }
+      void router.navigate(signIn, { replace: true });
     });
-    const writes = queryClient.getMutationCache().subscribe((event) => {
-      if (event.type !== "updated" || event.action.type !== "error") return;
-      if (signedOut(event.action.error) && !keepsEdits(event.mutation.options.meta)) signIn();
+    let page = pageOf(router.state);
+    const moved = router.subscribe((state) => {
+      const { location } = state;
+      const left = pageOf(state) !== page;
+      page = pageOf(state);
+      const kept = keptPage.get();
+      const signingIn = isAuthPath(location.pathname);
+      if (kept && !left) keptPage.set({ ...kept, signIn: signInFor(location) });
+      else if (kept) leaveTo(signingIn ? createPath(location) : signInFor(location));
+      else if (requestsEnded() && !signingIn) leaveTo(createPath(location));
+      else if (left) forgetTyped();
     });
     return () => {
-      reads();
-      writes();
+      refused();
+      moved();
+      forgetTyped();
+      endRequests(false);
+      keptPage.set(null);
+      signInNote.set(null);
     };
   }, [router, queryClient]);
 }

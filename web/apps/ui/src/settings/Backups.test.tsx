@@ -5,9 +5,11 @@ import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-libra
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { endRequests, fetchCore, reportUnauthorized } from "../core/client";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { routes } from "../routes";
-import { LOST_RESTORE } from "./BackupsSection";
+import { typeOnPage } from "../frame/typedText.test-utils";
+import { LOST_RESTORE, SIGNED_OUT_RESTORE } from "./BackupsSection";
 import { forgetRestore } from "./restoreOutcome";
 
 const json = (body: unknown, status = 200) =>
@@ -237,6 +239,18 @@ describe("Backups: create", () => {
     expect(fake.creates()).toHaveLength(0);
   });
 
+  it("says to create a backup after signing in when the session ended with the create", async () => {
+    const fake = core(() => json({ detail: "refused" }, 401));
+    renderSettings(fake.fetchMock);
+    const region = await backups();
+    await online(region);
+    typeOnPage();
+    fireEvent.click(within(region).getByRole("button", { name: "Create backup" }));
+    expect((await within(region).findByRole("alert")).textContent).toBe(
+      "The core did not confirm the backup. After you sign in, create a backup again.",
+    );
+  });
+
   it("a lost create answer shows no backup and says to create again", async () => {
     const fake = core(() => Promise.reject(new TypeError("Failed to fetch")));
     renderSettings(fake.fetchMock);
@@ -402,6 +416,37 @@ describe("Backups: download", () => {
     expect(within(region).getAllByRole("status")[0]?.textContent).toBe("");
     expect(within(region).getByText(SHA)).toBeTruthy();
     expect(clicked).toEqual([]);
+  });
+});
+
+describe("Backups: signed out", () => {
+  it("saves nothing when the session ends while the core answers HEAD", async () => {
+    const clicked = captureDownloads();
+    const head = deferred();
+    const fake = core(() => json(BACKUP), { head: () => head.promise });
+    const region = await created(fake);
+    fireEvent.click(within(region).getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(fake.heads()).toHaveLength(1));
+    endRequests(true);
+    await act(async () => head.resolve(new Response(null, { status: 200 })));
+    expect((await within(region).findByRole("alert")).textContent).toBe(
+      "The download did not start: you were signed out.",
+    );
+    expect(clicked).toEqual([]);
+  });
+
+  it.each([
+    ["the gateway", () => json({ detail: "refused" }, 401)],
+    ["the core", () => restoreProblem(401)],
+  ])("keeps the page after a restore refused by %s, and does not say what came of it", async (_, restore) => {
+    const fake = core(undefined, { stage: () => json(PREVIEW), restore });
+    const { region, dialog, router } = await confirming(fake);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace this installation" }));
+    expect(await within(dialog).findByText(SIGNED_OUT_RESTORE)).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Reload" })).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/settings");
+    expectLocked(region);
+    expect(fake.restores()).toHaveLength(1);
   });
 });
 
@@ -726,7 +771,7 @@ describe("Backups: restore", () => {
     const fake = core(undefined, { stage: () => json(PREVIEW), restore: answer });
     const { region, dialog } = await confirming(fake);
     fireEvent.click(within(dialog).getByRole("button", { name: "Replace this installation" }));
-    expect((await within(dialog).findByRole("alert")).textContent).toBe(LOST_RESTORE);
+    expect(await within(dialog).findByText(LOST_RESTORE)).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Reload" })).toBeTruthy();
     expectLocked(region);
     fireEvent.keyDown(dialog, { key: "Escape" });
@@ -767,9 +812,61 @@ describe("Backups: restore", () => {
     expect(await within(region).findByText(LOST_RESTORE)).toBeTruthy();
     expectLocked(region);
   });
+
+  it.each([
+    ["done", () => json(RESTORED), /^Restore complete: .* You were signed out\./],
+    ["perhaps done", () => new Response("", { status: 504 }), /^The core did not confirm the restore\./],
+    ["refused with 401", () => restoreProblem(401), /^The core did not confirm the restore\./],
+  ])("says on the page the user went to that a restore is %s", async (_, settled, said) => {
+    const answer = deferred();
+    const fake = core(undefined, { stage: () => json(PREVIEW), restore: () => answer.promise });
+    const { router, dialog } = await confirming(fake);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace this installation" }));
+    await waitFor(() => expect(fake.restores()).toHaveLength(1));
+    await act(() => router.navigate("/farm/log"));
+    await act(async () => answer.resolve(settled()));
+    expect((await page().findByText(said)).closest("[role=alert]")).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/farm/log");
+  });
+
+  it("says on sign-in that a restore is done, when another request was refused before it", async () => {
+    const answer = deferred();
+    const fake = core(undefined, { stage: () => json(PREVIEW), restore: () => answer.promise });
+    const { router, dialog } = await confirming(fake);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace this installation" }));
+    await waitFor(() => expect(fake.restores()).toHaveLength(1));
+    await act(() => router.navigate("/farm/log"));
+    act(() => reportUnauthorized());
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    const search = router.state.location.search;
+    await act(async () => answer.resolve(json(RESTORED)));
+    expect(await page().findByText(/^Restore complete: /)).toBeTruthy();
+    expect(router.state.location.search).toBe(search);
+    // It is no part of the address, so Back cannot bring it to a later sign-in.
+    expect(router.state.location.state).toBeNull();
+    await act(() => router.navigate("/forgot-password"));
+    await page().findByRole("heading", { name: "Reset your password" });
+    expect(page().getByText(/^Restore complete: /)).toBeTruthy();
+  });
 });
 
 /** A real loopback server for the restore POST, so Node's own fetch decides whether to follow. */
+describe("Backups: after a restore", () => {
+  it.each([
+    ["done", () => json(RESTORED), /^Restore complete/],
+    ["perhaps done", () => Promise.reject(new TypeError("Failed to fetch")), LOST_RESTORE],
+  ])("sends nothing to the restored installation when the restore is %s", async (_, restore: Answer, said) => {
+    const fake = core(undefined, { stage: () => json(PREVIEW), restore });
+    const { dialog } = await confirming(fake);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace this installation" }));
+    expect(await within(dialog).findByText(said)).toBeTruthy();
+    expect(within(dialog).getByText(/^You were signed out/)).toBeTruthy();
+    const orders = "/api/v2/modules/orders";
+    await expect(fetchCore(orders, { method: "PUT" })).rejects.toThrow("this try was not sent");
+    expect(fake.fetchMock.mock.calls.filter(([path]) => path === orders)).toEqual([]);
+  });
+});
+
 describe("Backups: a redirected restore", () => {
   const received: string[] = [];
   let redirect: { status: 307 | 308; to: "/ok" | "/problem" } = { status: 307, to: "/ok" };
@@ -807,7 +904,7 @@ describe("Backups: a redirected restore", () => {
     const fake = core(undefined, { stage: () => json(PREVIEW), restore: (init) => nodeFetch(`${origin}${RESTORE}`, init) });
     const { region, dialog } = await confirming(fake);
     fireEvent.click(within(dialog).getByRole("button", { name: "Replace this installation" }));
-    expect((await within(dialog).findByRole("alert")).textContent).toBe(LOST_RESTORE);
+    expect(await within(dialog).findByText(LOST_RESTORE)).toBeTruthy();
     expectLocked(region);
     expect(received).toEqual([`POST ${RESTORE}`]);
   });

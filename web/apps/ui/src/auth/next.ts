@@ -17,6 +17,27 @@ export const isAuthPath = (pathname: string) =>
   );
 
 /**
+ * `pathname` as the core serves it. Signing in loads the page afresh, and the core knows only the
+ * exact lower-case paths (`is_replacement_client_path` in pp-gateway), while the router also takes
+ * `/Settings/`. The page's own words come from its route, and an ID stays as it was given.
+ */
+function servedPath(pathname: string, matched: RouteObject[]): string {
+  const given = pathname.split("/").filter(Boolean);
+  const known = matched.flatMap(({ path }) => path?.split("/").filter(Boolean) ?? []);
+  return `/${known.map((word, at) => (word.startsWith(":") ? given[at] : word)).join("/")}`;
+}
+
+/** Whether the core takes `pathname` for a file, by a dot in it. It decodes the path first. */
+function namesFile(pathname: string): boolean {
+  try {
+    return decodeURIComponent(pathname).includes(".");
+  } catch {
+    // The core refuses an address that it cannot decode.
+    return true;
+  }
+}
+
+/**
  * The page to open after sign-in: `raw` when it is a same-origin path to a screen this
  * UI knows, otherwise Today. Anything else, such as `//host`, a full URL or an unknown
  * path, is ignored rather than followed. The check runs on the parsed path too, since
@@ -30,11 +51,12 @@ export function nextPath(raw: string | null, routes: RouteObject[]): string {
   } catch {
     return HOME;
   }
-  const path = `${url.pathname}${url.search}${url.hash}`;
-  if (url.origin !== BASE || !isSameOriginPath(path) || isAuthPath(url.pathname)) return HOME;
-  const leaf = matchRoutes(routes, url.pathname)?.at(-1)?.route;
+  if (url.origin !== BASE || !isSameOriginPath(url.pathname)) return HOME;
+  const matched = matchRoutes(routes, url.pathname)?.map(({ route }) => route) ?? [];
+  const leaf = matched.at(-1);
   if (!leaf || leaf.path === "*" || (leaf.path && isAuthPath(leaf.path))) return HOME;
-  return path;
+  const pathname = servedPath(url.pathname, matched);
+  return namesFile(pathname) ? HOME : `${pathname}${url.search}${url.hash}`;
 }
 
 export function withNext(pathname: string, next?: string): string {
